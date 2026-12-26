@@ -28,7 +28,7 @@ textflow-infer.exe ────────── textflow-models
   RTen CPU / optional ORT + DirectML
 ```
 
-- Studio 直接调用 Rust 库编辑项目、运行工作流、保存批次和导出文件。开发和发布时固定 [gpui-liquid-glass](https://github.com/tylevnovik/gpui-liquid-glass/tree/708cecd7b5813bf6029744a4bab7ce37434f3b75) 与 D3D11 渲染补丁的同一修订。UI 库的排行条、对话框和原生输入配合工作台的表格、节点画布和可选中图表。
+- Studio 直接调用 Rust 库编辑项目、运行工作流、保存批次和导出文件。[Cargo.toml](../Cargo.toml) 将控件库与 D3D11 渲染补丁固定到同一提交。TextFlow Studio v0.3.0 使用 [GPUI Liquid Glass 0.3.2](https://github.com/tylevnovik/gpui-liquid-glass/tree/34838d6f023d0088ae89738b047e981b3a6bd8de)。UI 库的排行条、对话框和原生输入配合工作台的表格、节点画布和可选中图表。
 - [本机语义分析](semantic.md)从原始文本、过滤词项和文献元数据生成模型输入。缺少缓存时才按模型启动独立的 Rust 推理程序。输入与结果走本机有界消息，协调线程在等待时可以响应取消。安装来源、文件摘要与目录由[模型中心](model-center.md)管理。设计理由见[架构决策](adr/2026-12-26-semantic-runtime.md)。
 - 工作流只通过 Rust 本机执行。历史记录保留原有算法和执行标记。未标注 `rust-v1` 的旧流程运行前需要确认，用户可在工作流设置中另存为原生副本。旧 Python 插件不能执行，需要用内置节点替代或改写为 Wasm 表格插件。
 - 独立工具读取本地表格、文档、请求对象或请求快照，输出文件或 JSON。常规计算可独立于桌面工作区运行。语义任务与 Studio 共用本机模型目录。见[使用方法](compute.md)。
