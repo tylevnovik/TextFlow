@@ -1,12 +1,14 @@
 # 产品范围与验证入口
 
-TextFlow 是面向单机用户的项目式文本预处理和基础挖掘工具。默认发行目标为 Windows x64。项目保留原始语料、映射方案、词表、工作流、结果和运行记录。数据保存在本机，导出文件和项目包由用户决定如何分享。
+TextFlow 在本机完成文本预处理、统计挖掘和语义分析。Windows x64 用户可以在 [Studio 桌面端](native-start.md)编辑项目，也可以用 [Compute 命令行](compute.md)批处理文件或重放已保存的计算请求。两者共用 Rust 分析库。普通分析可以离线完成，语义任务按需安装模型。
+
+项目保留原始语料、映射方案、词表、工作流、结果和运行记录。分享项目包或请求快照前，请检查其中的原文、元数据与词表。
 
 | 任务 | 桌面入口及数据 | 主要验证入口 |
 | --- | --- | --- |
 | 管理项目 | 创建、打开、复制、删除、模板、项目包和最近访问 | `textflow-core/tests/standalone.rs`，安装验证 |
 | [迁移旧项目](migration.md) | 全部项目 → 迁移旧项目，核对副本、历史记录和迁移报告 | `textflow-core/tests/migration.rs`，迁移报告与历史产物对照 |
-| 汇集语料 | TXT、CSV、XLS、XLSX、JSON，来源规格、元数据与别名、多字段正文、预览、视图 | `textflow-files`，`textflow-core/src/native/corpus`，导入回放 |
+| 汇集语料 | TXT、CSV/TSV、XLS/XLSX、JSON/JSONL，来源规格、元数据与别名、多字段正文、预览、视图 | `textflow-files`，`textflow-core/src/native/corpus`，导入回放 |
 | 清洗与分词 | 清洗、[正则规则与替换](regex.md)、规范化、短语保护、切词、停用词、同义词、标准词、排除和规则命中 | `textflow-compute` 的预处理与增量测试，项目生命周期 |
 | 管理词表 | 集合与分表、按类型编辑、启停、批量处理、导入导出、审计 | `textflow-core` 的词表和审计测试，语料与词表回放 |
 | 配置并执行 | 编辑节点和连线、调参、预检、运行、取消、进度和增量复用 | `textflow-core/tests/native_samples.rs`，工作流回放 |

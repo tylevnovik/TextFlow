@@ -1,6 +1,8 @@
 # 当前交付状态
 
-这是源代码和本机构建的说明。仓库版本仍由 `textflow.config.json` 中的 `0.2.0` 管理。不要据此推断网上同版本的历史安装包已包含本轮变更。
+本文适用于 Rust 原生版。Studio 使用 GPUI 界面，Compute 可独立运行，二者共用本机分析库。桌面版和命令行版都可以按需调用同目录的 `textflow-infer.exe`。
+
+**如何辨认旧版**　2026 年 5 月发布的 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 使用旧前端和 Python 引擎。原生版开发期间也曾使用这个版本号。请核对安装程序文件名和开始菜单中的“TextFlow Studio (Rust)”，再按[迁移说明](migration.md)处理已有项目。
 
 ## 选择版本
 

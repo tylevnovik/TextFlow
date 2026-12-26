@@ -1,5 +1,7 @@
 [package]
 name = "textflow-infer"
+description = "Local model inference worker for TextFlow Studio and Compute"
+repository = "https://github.com/tylevnovik/TextFlow"
 version.workspace = true
 edition.workspace = true
 publish = false

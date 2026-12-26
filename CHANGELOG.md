@@ -1,6 +1,8 @@
 # TextFlow Studio 更新记录
 
-## 0.2.0 · 本地原生版
+## 尚未发布 · Rust 原生版
+
+下列变更对应 `main` 分支。原生开发构建暂用 `0.2.0` 版本号。已发布的同名历史标签对应旧版，详见下方记录。
 
 - 统一为 Rust / GPUI 桌面、独立 Compute 和按需调用的推理程序。Windows x64 提供安装程序、便携包、独立命令行包和完整性校验文件。
 - 修复长下拉菜单展开时选中值突然跳动或淡出的现象。新增逐帧回放，验证分数缩放下的选中行位置、取消、重开和键盘选择。
@@ -11,3 +13,9 @@
 - 统一开发、测试和发行使用的教学资源。退役的引擎、前端、旧构建及历史文档集中归档到 `deprecated/`。不再构建兼容版。
 
 参阅[当前能力与迁移边界](docs/current-status.md)、[性能记录](docs/benchmark.md)和[推理评测](docs/benchmark-inference.md)。
+
+## 已发布的历史版本
+
+- [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) · 2026-05-26。Tauri / React 工作台与 Python 引擎。需要在新版使用原有数据时，请先[备份并迁移项目](docs/migration.md)。
+- [v0.1.1](https://github.com/tylevnovik/TextFlow/releases/tag/v0.1.1) · 2026-04-25。
+- [v0.1.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.1.0) · 2026-04-22。

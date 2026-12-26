@@ -1,7 +1,7 @@
 # AGENTS.md
 
 ## Project
-Build a desktop-first text preprocessing and basic text mining utility for end users.
+Build TextFlow Studio, a native Rust desktop workbench for reproducible text preprocessing, text mining and local semantic analysis. Share the analysis engine with the standalone TextFlow Compute CLI.
 The first shipping target is Windows, but the architecture must remain portable to macOS.
 The product must be install-and-run without manual configuration of language runtimes or system dependencies.
 
@@ -45,6 +45,7 @@ The product must be install-and-run without manual configuration of language run
 - Ship one Rust edition. The retired UI, engine and original build files in `deprecated/` are historical snapshots. Keep that directory outside all builds, local tests, CI and packaging.
 - Preserve read-only legacy import and explicitly report unsupported nodes. Never execute retired plugins. New table plugins use the Rust/Wasm SDK.
 - Separate UI, domain types, and execution engine cleanly
+- Run local neural inference in `textflow-infer`. Use RTen on CPU by default. Keep model weights and optional ONNX Runtime accelerators out of the main distribution.
 - Do not hardcode workflow logic into UI components
 - Do not couple project file format to transient UI state
 - Preserve the existing graph-based workflow schema, node ports, reproducible snapshots and historical artifacts.
@@ -84,7 +85,7 @@ The product must be install-and-run without manual configuration of language run
 
 ## Deliverables
 - Working native desktop app and independent Rust compute engine
-- Sample project
+- Three synthetic teaching projects
 - Documentation
 - Packaging scripts
 - Automated tests for core logic

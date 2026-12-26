@@ -96,6 +96,19 @@ function previousBody(text, file, {root, pages}) {
   });
 }
 
+// The index uses "- [title](page) · explanation" for each guide. Keep the
+// explanations and introductory paragraphs on Home, out of the narrow sidebar.
+function sidebar(home) {
+  const rows = [];
+  for (const line of home.split("\n")) {
+    if (/^## .+/.test(line)) rows.push("", line, "");
+    const item = /^(- \[[^\]]+\]\(\S+?\)) · .+/.exec(line);
+    if (item) rows.push(item[1]);
+  }
+  if (!rows.some(line => line.startsWith("- "))) return home;
+  return ["**[TextFlow Studio](Home)**", ...rows, ""].join("\n");
+}
+
 function render(root, repository, warnings, legacy = false) {
   const pages = sources(root);
   const context = {root, pages, repository, warnings};
@@ -104,13 +117,13 @@ function render(root, repository, warnings, legacy = false) {
     const body = read(path.join(root, file));
     const value = legacy ? previousBody(body, file, context) : markdown(body, url => destination(url, file, context));
     result.set(name, value);
-    if (file === "docs/README.md") result.set("_Sidebar.md", value);
+    if (file === "docs/README.md") result.set("_Sidebar.md", legacy ? value : sidebar(value));
   }
   return result;
 }
 
 function mark(name, body) {
-  // The sidebar is a byte-identical copy of the Home page.
+  // Keep recognizing previously generated sidebars that used Home's hash key.
   const source = name === "_Sidebar.md" ? "Home.md" : name;
   const hash = createHash("sha256").update(source + "\0" + body).digest("hex");
   return body + `\n\n<!-- textflow-wiki:v1 ${hash} -->\n`;

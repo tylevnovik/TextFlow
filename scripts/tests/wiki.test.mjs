@@ -65,6 +65,23 @@ test("flat Wiki pages keep titles, anchors and code and resolve images and repos
   });
 });
 
+test("the sidebar follows the index and keeps descriptions on Home", () => {
+  fixture(({write, read, sync}) => {
+    write("docs/README.md", "# Start\n\nIntro\n\n## Guides\n\n- [One](sub/page.md#example) · A longer guide\n- [Two](../file.md) · Source");
+    write("docs/sub/page.md", "## Example");
+    write("file.md", "File");
+    const repository = "user/example";
+    const previousHome = "# Start\n\nIntro\n\n## Guides\n\n- [One](sub-page#example) · A longer guide\n- [Two](https://github.com/tylevnovik/TextFlow/blob/main/file.md) · Source";
+    write("out-wiki/_Sidebar.md", previousHome);
+    sync({repository});
+    expect(read("Home.md")).toContain("Intro");
+    expect(read("Home.md")).toContain("A longer guide");
+    const navigation = read("_Sidebar.md").split("\n\n<!--")[0];
+    expect(navigation).toBe("**[TextFlow Studio](Home)**\n\n## Guides\n\n- [One](sub-page#example)\n- [Two](https://github.com/user/example/blob/main/file.md)\n");
+    expect(sync({repository}).written).toBe(0);
+  });
+});
+
 test("pruning affects only known, unchanged generated pages", () => {
   fixture(({root, write, read, sync}) => {
     write("docs/README.md", "# Home");
@@ -134,7 +151,14 @@ test("the repository's Markdown tree generates a stable flat checkout in private
     const report = syncWiki({root, output});
     expect(report.pages).toBe(files.length + 1);
     expect(fs.readdirSync(output)).toHaveLength(report.pages);
-    expect(read("_Sidebar.md")).toBe(read("Home.md"));
+    const nav = read("_Sidebar.md");
+    expect(nav).toContain("[TextFlow Studio](Home)");
+    expect(nav).not.toContain(" · ");
+    for (const file of files) {
+      if (file === "README.md") continue;
+      const page = file.slice(0, -3).replace(/[\\/]/g, "-");
+      expect(nav).toContain("](" + page + ")");
+    }
     expect(syncWiki({root, output, prune: true})).toMatchObject({written: 0, removed: 0});
     expect(report.warnings).toEqual([]);
   });
