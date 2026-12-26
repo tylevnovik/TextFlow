@@ -4,8 +4,9 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 
 [桌面入门](docs/native-start.md) · [命令行](docs/compute.md) · [迁移旧项目](docs/migration.md) · [模型中心](docs/model-center.md) · [文档索引](docs/README.md) · [GitHub Wiki](https://github.com/tylevnovik/TextFlow/wiki)
 
-> [!IMPORTANT]
-> 本页介绍 `main` 分支的 **Rust 原生版**。2026 年 5 月发布的 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 是旧版安装包。原生版开发期间沿用了这个版本号。要体验本页功能，请使用原生构建，或按[源码运行步骤](#从源码开发)启动。
+**[v0.3.0 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.3.0)**　[Studio 安装程序](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/TextFlow-Studio-0.3.0-windows-x64-setup.exe) · [Studio 便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/TextFlow-Studio-0.3.0-windows-x64-portable.zip) · [Compute 命令行](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/TextFlow-Compute-0.3.0-windows-x64.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/SHA256SUMS)
+
+> 从 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 升级时，请先备份项目。打开原生版的“全部项目”，选择“迁移旧项目”，再核对[迁移报告](docs/migration.md)。
 
 ![从项目概览查看年度分布、高频词、处理步骤和最近运行](docs/screens/home.png)
 

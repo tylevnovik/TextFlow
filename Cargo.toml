@@ -10,7 +10,7 @@ exclude = ["deprecated"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 
@@ -19,11 +19,11 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 async-channel = "2"
-gpui-liquid-glass = { default-features = false, git = "https://github.com/tylevnovik/gpui-liquid-glass", rev = "708cecd7b5813bf6029744a4bab7ce37434f3b75" }
+gpui-liquid-glass = { version = "=0.3.2", default-features = false, git = "https://github.com/tylevnovik/gpui-liquid-glass", rev = "34838d6f023d0088ae89738b047e981b3a6bd8de" }
 
 # The host and the glass components must share this exact renderer.
 [patch.crates-io]
-gpui_renderer_d3d11 = { git = "https://github.com/tylevnovik/gpui-liquid-glass", rev = "708cecd7b5813bf6029744a4bab7ce37434f3b75" }
+gpui_renderer_d3d11 = { git = "https://github.com/tylevnovik/gpui-liquid-glass", rev = "34838d6f023d0088ae89738b047e981b3a6bd8de" }
 
 [profile.dev]
 debug = 0
