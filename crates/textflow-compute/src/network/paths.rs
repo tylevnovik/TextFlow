@@ -1,0 +1,124 @@
+use super::{Backbone, Graph, metrics, round};
+use serde_json::{Value, json};
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+// A single topological relaxation computes the heaviest path over all
+// sources and targets. Only explicitly directed inputs carry citation meaning.
+pub(super) fn path(g: &Graph<'_>, mode: Backbone) -> Vec<Value> {
+    if matches!(mode, Backbone::CooccurrenceBackbone) {
+        return forest(g);
+    }
+    let n = g.terms.len();
+    if n == 0 {
+        return vec![];
+    }
+    let mut adj = vec![vec![]; n];
+    let mut degree = vec![0; n];
+    let mut cost = vec![0u64; n];
+    let mut prev = vec![None; n];
+    for &(u, v, w) in &g.edges {
+        adj[u].push((v, w));
+        degree[v] += 1;
+    }
+    let mut roots = degree
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &d)| (d == 0).then_some(Reverse(i)))
+        .collect::<BinaryHeap<_>>();
+    let mut total = 0;
+    let mut last = 0;
+    while let Some(Reverse(u)) = roots.pop() {
+        total += 1;
+        if cost[u] > cost[last] {
+            last = u
+        }
+        for &(v, w) in &adj[u] {
+            let next = cost[u] + w as u64;
+            if next > cost[v] {
+                cost[v] = next;
+                prev[v] = Some(u)
+            }
+            degree[v] -= 1;
+            if degree[v] == 0 {
+                roots.push(Reverse(v))
+            }
+        }
+    }
+    if total == n {
+        let mut vertices = vec![last];
+        while let Some(u) = prev[last] {
+            vertices.push(u);
+            last = u;
+        }
+        let size = vertices.len();
+        return vertices.into_iter().rev().enumerate().map(|(i,u)|json!({
+            "term":g.terms[u],"position":i,"path_length":size,"main_path_mode":"directed_longest_path"
+        })).collect();
+    }
+    let mut ranked = metrics::page_rank(&adj)
+        .into_iter()
+        .enumerate()
+        .collect::<Vec<_>>();
+    ranked.sort_unstable_by(|(i, a), (j, b)| b.total_cmp(a).then_with(|| i.cmp(j)));
+    ranked
+        .into_iter()
+        .enumerate()
+        .map(|(i, (u, v))| {
+            json!({"term":g.terms[u],"position":i,
+        "pagerank":round(v),"path_length":n,"main_path_mode":"weighted_backbone"})
+        })
+        .collect()
+}
+
+fn root(parent: &mut [usize], mut elem: usize) -> usize {
+    while parent[elem] != elem {
+        parent[elem] = parent[parent[elem]];
+        elem = parent[elem];
+    }
+    elem
+}
+
+// Graph edges arrive in descending weight order. Kruskal therefore produces
+// a maximum spanning forest, including disconnected graph components.
+fn forest(g: &Graph<'_>) -> Vec<Value> {
+    let mut parent = (0..g.terms.len()).collect::<Vec<_>>();
+    let mut seen = vec![false; g.terms.len()];
+    let mut nodes = vec![];
+    let mut length = 0;
+    for &(u, v, w) in &g.edges {
+        let a = root(&mut parent, u);
+        let b = root(&mut parent, v);
+        if a == b {
+            continue;
+        }
+        parent[b] = a;
+        length += 1;
+        for i in [u, v] {
+            if !seen[i] {
+                seen[i] = true;
+                nodes.push((i, w))
+            }
+        }
+    }
+    nodes.into_iter().enumerate().map(|(i,(u,w))|json!({
+        "term":g.terms[u],"position":i,"edge_weight":w,"path_length":length,"main_path_mode":"cooccurrence_backbone"
+    })).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn directed_weighted_path_cycle_and_spanning_tree() {
+        let g = Graph::from_edges(&[("a", "c", 7), ("b", "c", 6), ("a", "b", 2)]);
+        let rows = path(&g, Backbone::DirectedCitationOrWeightedBackbone);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["term"], "b");
+        let g = Graph::from_edges(&[("c", "a", 7), ("b", "c", 6), ("a", "b", 2)]);
+        let rows = path(&g, Backbone::DirectedCitationOrWeightedBackbone);
+        assert_eq!(rows[0]["main_path_mode"], "weighted_backbone");
+        let rows = path(&g, Backbone::CooccurrenceBackbone);
+        assert_eq!(rows[0]["path_length"], 2);
+        assert_eq!(rows[2]["edge_weight"], 6);
+    }
+}

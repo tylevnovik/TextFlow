@@ -1,0 +1,419 @@
+//! Read one consistent SQLite snapshot on the worker. Retain typed output here
+//! until the project changes, sending only small previews to the UI.
+use crate::{
+    model::{Progress, field, rows},
+    repository::ProjectSource,
+};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, Transaction};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    time::{SystemTime, UNIX_EPOCH},
+};
+use textflow_compute::{Document, Query, RESULT_KEYS, Report, Rule, Stage, exchange};
+
+fn documents(tx: &Transaction<'_>, selection: &Value) -> Result<Vec<Document>> {
+    let ids = rows(selection);
+    ensure!(
+        !ids.is_empty() && ids.iter().all(Value::is_string),
+        "请先选择要统计的文档"
+    );
+    // json_each avoids SQLite's parameter limit and preserves the user's current sort.
+    let mut stmt = tx.prepare(
+        "SELECT d.doc_id,d.title,d.year,d.source,d.raw_text,d.institution
+        FROM json_each(?1) selection JOIN corpus_documents d ON d.doc_id=selection.value
+        ORDER BY selection.key",
+    )?;
+    let docs = stmt
+        .query_map([selection.to_string()], |r| {
+            Ok(Document {
+                doc_id: r.get(0)?,
+                title: r.get(1)?,
+                year: r.get(2)?,
+                source: r.get(3)?,
+                raw_text: r.get(4)?,
+                institution: r.get(5)?,
+                ..Default::default()
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    ensure!(docs.len() == ids.len(), "语料已更改，请刷新后再统计");
+    Ok(docs)
+}
+
+pub(crate) fn rules(tx: &Connection, regex: bool) -> Result<Vec<Rule>> {
+    selected_rules(tx, regex, &std::collections::HashSet::new())
+}
+
+/// Drive lookups from the small table catalog, then stream enabled rows
+/// through the (table_id, entry_order) index. The global join used to scan
+/// disabled tables and build a second, sorted copy of all dictionary entries.
+pub(crate) fn selected_rules(
+    tx: &Connection,
+    regex: bool,
+    selection: &std::collections::HashSet<String>,
+) -> Result<Vec<Rule>> {
+    let mut meta=tx.prepare("SELECT t.kind,t.table_id FROM dictionary_collections c JOIN dictionary_tables t USING(kind)
+        WHERE t.enabled=1 AND (?1 OR t.kind!='regex_rules')
+        ORDER BY c.collection_order,t.table_order,t.table_id")?;
+    let mut tables = meta.query([regex])?;
+    // The v2 index is (table_id, entry_order). Including the tie breaker
+    // forces SQLite to construct a transient B-tree even on ordered tables.
+    // Retry just that table if a legacy import contains equal positions.
+    const COLUMNS: &str = "SELECT entry_id,source,target_json,entry_order FROM dictionary_entries WHERE table_id=?1 AND kind=?2 AND enabled=1 ORDER BY entry_order";
+    let mut query = tx.prepare(COLUMNS)?;
+    let mut sorted = tx.prepare(&format!("{COLUMNS},entry_pk"))?;
+    let mut values = Vec::new();
+    'table: while let Some(row) = tables.next()? {
+        let group = row.get_ref(0)?.as_str()?;
+        let table = row.get_ref(1)?.as_str()?;
+        if !selection.is_empty()
+            && !selection.contains(&group.to_lowercase())
+            && !selection.contains(&table.to_lowercase())
+        {
+            continue;
+        }
+        let kind = serde_json::from_value(Value::String(group.into()))?;
+        let base = values.len();
+        let mut previous = None;
+        for (stmt, retry) in [(&mut query, false), (&mut sorted, true)] {
+            let mut items = stmt.query([table, group])?;
+            loop {
+                let Some(item) = items.next()? else {
+                    continue 'table;
+                };
+                if !retry {
+                    let order = item.get::<_, i64>(3)?;
+                    if previous == Some(order) {
+                        values.truncate(base);
+                        break;
+                    }
+                    previous = Some(order);
+                }
+                let target = item.get_ref(2)?.as_str()?;
+                values.push(Rule {
+                    kind,
+                    id: item.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    source: item.get(1)?,
+                    target: if target == "null" {
+                        None
+                    } else {
+                        serde_json::from_str(target).context("词条目标不是文本")?
+                    },
+                    enabled: true,
+                });
+            }
+        }
+    }
+    Ok(values)
+}
+
+pub(crate) struct QuickResult {
+    project_id: String,
+    report: Report,
+    originals: [u8; 32],
+}
+
+// The quick report does not retain a second copy of the raw corpus. Make a
+// later lookup fail closed if any of the selected originals have changed.
+fn source_stamp(docs: &[Document]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for d in docs {
+        for s in [
+            Some(d.doc_id.as_str()),
+            d.title.as_deref(),
+            d.source.as_deref(),
+            d.raw_text.as_deref(),
+        ] {
+            let len = s.map_or(u64::MAX, |s| s.len() as u64);
+            hash.update(len.to_le_bytes());
+            if let Some(s) = s {
+                hash.update(s.as_bytes());
+            }
+        }
+        hash.update([d.year.is_some() as u8]);
+        hash.update(d.year.unwrap_or_default().to_le_bytes());
+    }
+    hash.finalize().into()
+}
+
+impl QuickResult {
+    pub fn run(
+        src: &ProjectSource,
+        input: &Value,
+        control: &textflow_compute::RunControl,
+        mut emit: impl FnMut(Progress),
+    ) -> Result<Self> {
+        let id = field(input, "project_id");
+        ensure!(src.matches(id), "当前项目已经切换，请重新选择语料");
+        let options: textflow_compute::Options = serde_json::from_value(input["options"].clone())?;
+        let progress = |progress: f32, message: &str| Progress {
+            progress,
+            message: message.to_owned(),
+            detail: None,
+        };
+        control.start();
+        emit(progress(0.01, "读取所选文档和启用的词表"));
+        control.check()?;
+        let (documents, rules) = {
+            let mut db = src.db()?;
+            let tx = db.transaction()?;
+            let docs = documents(&tx, &input["doc_ids"])?;
+            let rules = if input["include_dictionary"] == true {
+                rules(&tx, options.apply_regex_rules)?
+            } else {
+                Vec::new()
+            };
+            (docs, rules)
+        };
+        let originals = source_stamp(&documents);
+        let query = Query {
+            stage: Stage::Raw,
+            documents,
+            rules: rules.into(),
+            options,
+        };
+        let report = textflow_compute::analyze_cancellable(query, control, |step, message| {
+            emit(progress(0.12 + step * 0.92, message))
+        })?;
+        control.publish()?;
+        Ok(Self {
+            project_id: id.to_owned(),
+            report,
+            originals,
+        })
+    }
+
+    pub(crate) fn concordance(
+        &self,
+        src: &ProjectSource,
+        p: &Value,
+        target: crate::concordance::Target,
+    ) -> Result<crate::concordance::Concordance> {
+        self.check(p)?;
+        ensure!(src.matches(&self.project_id), "当前项目已切换，请重新统计");
+        let table = &self.report.tables.filtered_documents;
+        let selection = json!(table.iter().map(|d| &d.doc_id).collect::<Vec<_>>());
+        let mut db = src.db()?;
+        let original = documents(&db.transaction()?, &selection)?;
+        ensure!(
+            source_stamp(&original) == self.originals,
+            "所选原文或顺序已变化，请重新快速统计"
+        );
+        crate::concordance::collect(
+            target,
+            None,
+            original,
+            crate::concordance::Basis::quick(&self.report, p),
+            table
+                .iter()
+                .map(|d| (d.doc_id.as_ref(), d.filtered_tokens.as_slice())),
+        )
+    }
+
+    pub fn preview(&self) -> Result<Value> {
+        let mut meta = exchange::summarize(&self.report);
+        meta["result_counts"] = json!({});
+        meta["results"] = json!({});
+        for key in RESULT_KEYS {
+            let (count, rows) = self.report.tables.view(key, 50)?;
+            meta["result_counts"][key] = count.into();
+            meta["results"][key] = Value::Array(rows);
+        }
+        Ok(meta)
+    }
+    fn check(&self, p: &Value) -> Result<()> {
+        ensure!(
+            self.project_id == field(p, "project_id")
+                && self.report.input_sha256 == field(p, "input_sha256"),
+            "统计数据已过期，请重新统计"
+        );
+        Ok(())
+    }
+    pub fn packed(&self, p: &Value) -> Result<Option<crate::table::Packed>> {
+        self.check(p)?;
+        let key = field(p, "key");
+        if !RESULT_KEYS.contains(&key) {
+            return Ok(None);
+        }
+        let sheets = exchange::sheets(&self.report.tables)?;
+        let Some(sheet) = sheets
+            .iter()
+            .find(|s| s.key == key && s.count >= crate::table::MIN_ROWS)
+        else {
+            return Ok(None);
+        };
+        let mut buf = Vec::new();
+        sheet.write_json(&mut buf)?;
+        Ok(crate::table::Packed::decode(&buf, sheet.count))
+    }
+    pub fn load(&self, p: &Value) -> Result<Value> {
+        self.check(p)?;
+        let key = field(p, "key");
+        let (_, rows) = self.report.tables.view(key, usize::MAX)?;
+        let mut value = json!({"key":key});
+        value["rows"] = Value::Array(rows);
+        Ok(value)
+    }
+    pub fn export(
+        &self,
+        src: &ProjectSource,
+        p: &Value,
+        control: &textflow_compute::RunControl,
+        emit: &mut dyn FnMut(Progress),
+    ) -> Result<Value> {
+        self.check(p)?;
+        ensure!(src.matches(&self.project_id), "当前项目已经切换");
+        control.start();
+        emit(Progress {
+            progress: 0.05,
+            message: "导出快速统计、图表和报告".into(),
+            detail: None,
+        });
+        control.check()?;
+        let root = src.root();
+        let parent = root.join("exports");
+        if !parent.exists() {
+            fs::create_dir(&parent)?;
+        }
+        ensure!(
+            parent.canonicalize()?.parent() == Some(&root.canonicalize()?),
+            "项目导出目录不在项目内"
+        );
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let out = parent.join(format!(
+            "快速统计-{stamp}-{}",
+            &self.report.input_sha256[..8]
+        ));
+        let files = exchange::export_cancellable(
+            &self.report,
+            &out,
+            textflow_files::Formats::all(),
+            control,
+        )?
+        .into_iter()
+        .map(|path| json!({"path":path,"format":path.extension()}))
+        .collect::<Vec<_>>();
+        Ok(json!({"export_dir":out,"files":files}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::Connection;
+
+    #[test]
+    fn selection_order_enabled_entries_and_expired_exports() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path().join("projects/test.tfproj");
+        fs::create_dir_all(&root).unwrap();
+        let db = Connection::open(root.join("project.db")).unwrap();
+        db.execute_batch("CREATE TABLE corpus_documents(doc_id TEXT PRIMARY KEY,title TEXT,year INTEGER,source TEXT,raw_text TEXT,institution TEXT);
+            INSERT INTO corpus_documents VALUES ('A','A',2020,NULL,'the red river','甲'), ('B','B',NULL,NULL,'the red road','乙'), ('C','C',2021,NULL,'the lake',NULL);
+            CREATE TABLE dictionary_collections(kind TEXT,collection_order INTEGER);
+            CREATE TABLE dictionary_tables(table_id TEXT, kind TEXT,enabled INTEGER,table_order INTEGER);
+            CREATE TABLE dictionary_entries(kind TEXT,table_id TEXT,entry_id TEXT,source TEXT,target_json TEXT,enabled INTEGER,entry_order INTEGER,entry_pk TEXT);
+            INSERT INTO dictionary_collections VALUES ('stopwords',1);
+            INSERT INTO dictionary_tables VALUES ('a','stopwords',1,1),('b','stopwords',0,2);
+            INSERT INTO dictionary_entries VALUES ('stopwords','a','s','the','null',1,1,'s'), ('stopwords','a',NULL,'red','null',0,2,'t'), ('stopwords','b','u','road','null',1,1,'u');").unwrap();
+        drop(db);
+        let src = ProjectSource::resolve(
+            workspace.path(),
+            &json!({"current_project_id":"p","recent_projects":[{"id":"p","path":root}]}),
+        )
+        .unwrap()
+        .unwrap();
+        let mut payload = json!({"project_id":"p","doc_ids":["B","A"],"options":{"include_tokens":true,"similarity":true,"institution_keywords":true},"include_dictionary":true});
+        let result = QuickResult::run(&src, &payload, &Default::default(), |_| {}).unwrap();
+        let preview = result.preview().unwrap();
+        assert_eq!(preview["document_count"], 2);
+        assert_eq!(preview["enabled_rules"], 1);
+        assert_eq!(preview["token_count"], 4);
+        assert_eq!(preview["results"]["filtered_documents"][0]["doc_id"], "B");
+        assert_eq!(preview["result_counts"]["audit_table"], 2);
+        assert_eq!(
+            preview["results"]["similarity_table"][0]["institution_a"],
+            "乙"
+        );
+        assert_eq!(
+            preview["result_counts"]["institution_keyword_cooccurrence"],
+            4
+        );
+        assert!(!root.join("exports").exists());
+        payload["key"] = json!("frequency_table");
+        assert!(result.load(&payload).is_err());
+        assert!(
+            result
+                .export(&src, &payload, &Default::default(), &mut |_| {})
+                .is_err()
+        );
+        payload["input_sha256"] = preview["input_sha256"].clone();
+        assert_eq!(result.load(&payload).unwrap()["rows"][0]["term"], "red");
+        let term =
+            crate::concordance::Target::for_row("frequency_table", &json!({"term":"red"})).unwrap();
+        let matches = result.concordance(&src, &payload, term.clone()).unwrap();
+        assert_eq!(matches.documents.len(), 2);
+        assert_eq!(matches.occurrences, 2);
+        assert_eq!(matches.documents[0].tokens, ["red", "river"]);
+        assert_eq!(matches.documents[0].original, "the red river");
+        Connection::open(root.join("project.db"))
+            .unwrap()
+            .execute(
+                "UPDATE corpus_documents SET raw_text='edited' WHERE doc_id='B'",
+                [],
+            )
+            .unwrap();
+        assert!(result.concordance(&src, &payload, term).is_err());
+        let control = textflow_compute::RunControl::watched();
+        let stopped = result
+            .export(&src, &payload, &control, &mut |_| {
+                assert!(control.request_stop());
+            })
+            .unwrap_err();
+        assert!(stopped.is::<textflow_compute::Stopped>());
+        assert!(!root.join("exports").exists());
+        let control = textflow_compute::RunControl::watched();
+        let files = result
+            .export(&src, &payload, &control, &mut |_| {})
+            .unwrap();
+        assert!(!control.request_stop());
+        assert!(
+            std::path::Path::new(field(&files, "export_dir"))
+                .join("report.json")
+                .is_file()
+        );
+        payload["doc_ids"] = json!(["missing"]);
+        assert!(QuickResult::run(&src, &payload, &Default::default(), |_| {}).is_err());
+    }
+}
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+    #[test]
+    fn retain_dictionary_order_for_equal_positions() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch("
+          CREATE TABLE dictionary_collections(kind TEXT,collection_order INTEGER);
+          CREATE TABLE dictionary_tables(kind TEXT,table_id TEXT,enabled INTEGER,table_order INTEGER);
+          CREATE TABLE dictionary_entries(entry_pk TEXT,entry_id TEXT,source TEXT,target_json TEXT,entry_order INTEGER,table_id TEXT,kind TEXT,enabled INTEGER);
+          CREATE INDEX idx_dictionary_entries_table ON dictionary_entries(table_id,entry_order);
+          INSERT INTO dictionary_collections VALUES('stopwords',1);
+          INSERT INTO dictionary_tables VALUES('stopwords','one',1,1),('stopwords','two',1,2),('stopwords','three',1,3);
+          INSERT INTO dictionary_entries VALUES
+            ('b','b','second','null',2,'one','stopwords',1),
+            ('a','a','first','null',1,'one','stopwords',1),
+            ('c','c','ordered','null',1,'two','stopwords',1),
+            ('e','e','tie2','null',2,'two','stopwords',1),
+            ('d','d','tie1','null',2,'two','stopwords',1),
+            ('f','f','after','null',2,'three','stopwords',1);")?;
+        let ordered = rules(&db, false)?;
+        assert_eq!(
+            ordered.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b", "c", "d", "e", "f"]
+        );
+        Ok(())
+    }
+}

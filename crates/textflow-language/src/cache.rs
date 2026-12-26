@@ -1,0 +1,330 @@
+//! Content-addressed cache scoped by the caller to a single project. No text,
+//! query or model bytes are stored. Values are fixed-width f32 little endian.
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::{path::Path, time::Duration};
+use textflow_neural::{Input, PROTOCOL, Prediction};
+
+/// Only keys which this particular full computation has successfully written
+/// may be read by its later branches. Persist no run id in project files.
+#[derive(Clone, Default)]
+pub struct FreshVectors(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<[u8; 32]>>>);
+pub(super) struct VectorCache {
+    db: Connection,
+    fresh: Option<FreshVectors>,
+    limit: u64,
+    paused: Option<&'static str>,
+}
+const MIB: u64 = 1024 * 1024;
+const RESERVE: u64 = 512 * MIB;
+const VARIABLE: &str = "TEXTFLOW_VECTOR_CACHE_MIB";
+const PAUSED: &str = "向量缓存达到上限或磁盘空间不足，已有向量仍可读取。本次不再写入新向量。";
+
+fn allowance(config: Option<&str>) -> Result<u64> {
+    config
+        .map_or(Some(1024), |s| s.trim().parse::<u64>().ok())
+        .and_then(|n| n.checked_mul(MIB))
+        .with_context(|| format!("{VARIABLE} 应为以 MiB 为单位的非负整数"))
+}
+
+pub(super) fn key(fingerprint: &str, input: &Input) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"textflow-embeddings-v1");
+    h.update(PROTOCOL.to_le_bytes());
+    h.update(fingerprint);
+    h.update([input.query as u8]);
+    h.update(input.text.as_bytes());
+    h.finalize().into()
+}
+
+impl VectorCache {
+    pub fn open(path: &Path, fresh: Option<FreshVectors>) -> Result<Self> {
+        let raw = std::env::var_os(VARIABLE);
+        let limit = allowance(raw.as_ref().map(|s| s.to_string_lossy()).as_deref())?;
+        let free = path
+            .ancestors()
+            .find(|p| p.is_dir())
+            .or_else(|| path.is_relative().then_some(Path::new(".")))
+            .and_then(|p| fs2::available_space(p).ok());
+        Self::bounded(path, fresh, limit, free)
+    }
+    fn bounded(
+        path: &Path,
+        fresh: Option<FreshVectors>,
+        limit: u64,
+        free: Option<u64>,
+    ) -> Result<Self> {
+        ensure!(limit > 0, "{VARIABLE} 已关闭磁盘向量缓存");
+        let existing = path.try_exists()?;
+        let len = if existing {
+            let meta = path.symlink_metadata()?;
+            ensure!(meta.is_file(), "向量缓存路径并非常规文件");
+            meta.len()
+        } else {
+            0
+        };
+        let limit = free.map_or(limit, |bytes| {
+            limit.min(len.saturating_add(bytes.saturating_sub(RESERVE)))
+        });
+        let paused = (limit <= len || (!existing && limit < MIB)).then_some(PAUSED);
+        ensure!(
+            existing || paused.is_none(),
+            "磁盘空间不足，已跳过创建向量缓存"
+        );
+        let dir = path.parent().context("缺少向量缓存目录")?;
+        if !dir.as_os_str().is_empty() {
+            std::fs::create_dir_all(dir)?;
+        }
+        if let Ok(m) = path.symlink_metadata() {
+            ensure!(m.is_file(), "向量缓存路径并非常规文件");
+        }
+        let access = if paused.is_some() {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE
+        };
+        let db = Connection::open_with_flags(
+            path,
+            access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(Duration::from_millis(150))?;
+        db.execute_batch("PRAGMA trusted_schema=OFF;")?;
+        if existing {
+            let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+            let foreign: i64 = db.query_row(
+                "SELECT count(*) FROM sqlite_schema WHERE type IN ('trigger','view')",
+                [],
+                |r| r.get(0),
+            )?;
+            ensure!(app == 0x54465631 && foreign == 0, "缓存文件格式不匹配");
+        }
+        if !existing {
+            // Store the vector in a table leaf. A 4 KiB WITHOUT ROWID index
+            // needs one overflow page even for a typical 384-dimensional row.
+            db.execute_batch(
+                "PRAGMA page_size=16384;
+                PRAGMA application_id=0x54465631;
+                CREATE TABLE IF NOT EXISTS textflow_vectors_v1 (
+                  k BLOB NOT NULL PRIMARY KEY, value BLOB NOT NULL, digest BLOB NOT NULL,
+                  tokens INTEGER NOT NULL
+                );",
+            )?;
+        }
+        db.execute_batch("PRAGMA mmap_size=134217728; PRAGMA cache_size=-12288;")?;
+        if paused.is_none() {
+            let bytes: u32 = db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
+            let pages = (limit / u64::from(bytes)).min(0xffff_fffe);
+            db.query_row(&format!("PRAGMA max_page_count={pages}"), [], |_| Ok(()))?;
+        }
+        Ok(Self {
+            db,
+            fresh,
+            limit,
+            paused,
+        })
+    }
+
+    pub fn record(&self, details: &mut serde_json::Value) {
+        details["vector_cache_limit_bytes"] = self.limit.into();
+        if let Some(reason) = self.paused {
+            details["cache_warning"] = reason.into();
+        }
+    }
+    pub fn get(&self, key: &[u8; 32], dimensions: usize) -> Result<Option<Prediction>> {
+        if let Some(fresh) = &self.fresh
+            && !fresh.0.lock().is_ok_and(|set| set.contains(key))
+        {
+            return Ok(None);
+        }
+        let mut query=self.db.prepare_cached(
+            "SELECT value, digest, tokens FROM textflow_vectors_v1 WHERE k=?1 AND length(value)=?2 AND length(digest)=32")?;
+        let hit = query
+            .query_row(params![key, (dimensions * 4) as i64], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, u32>(2)? as usize,
+                ))
+            })
+            .optional()?;
+        let Some((bytes, digest, tokens)) = hit else {
+            return Ok(None);
+        };
+        if digest != checksum(key, tokens, &bytes) {
+            return Ok(None);
+        }
+        let values = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|i| f32::from_le_bytes(*i))
+            .collect();
+        Ok(Some(Prediction {
+            values,
+            tokens,
+            ..Default::default()
+        }))
+    }
+    pub fn save<'a>(
+        &mut self,
+        rows: impl Iterator<Item = (&'a [u8; 32], &'a Prediction)>,
+    ) -> Result<()> {
+        if self.paused.is_some() {
+            return Ok(());
+        }
+        let result = self.write_batch(rows);
+        if let Err(err) = &result
+            && err
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code)
+                == Some(rusqlite::ErrorCode::DiskFull)
+        {
+            self.paused = Some(PAUSED);
+            return Ok(());
+        }
+        result
+    }
+    fn write_batch<'a>(
+        &mut self,
+        rows: impl Iterator<Item = (&'a [u8; 32], &'a Prediction)>,
+    ) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let mut written = Vec::new();
+        {
+            let mut write=tx.prepare_cached("INSERT OR REPLACE INTO textflow_vectors_v1(k,value,digest,tokens) VALUES(?1,?2,?3,?4)")?;
+            let mut buf = Vec::new();
+            for (key, row) in rows.filter(|(_, r)| !r.truncated) {
+                buf.clear();
+                buf.extend(row.values.iter().flat_map(|v| v.to_le_bytes()));
+                write.execute(params![
+                    key,
+                    buf,
+                    checksum(key, row.tokens, &buf),
+                    row.tokens as i64
+                ])?;
+                if self.fresh.is_some() {
+                    written.push(*key)
+                }
+            }
+        }
+        tx.commit()?;
+        if let Some(fresh) = &self.fresh
+            && let Ok(mut keys) = fresh.0.lock()
+        {
+            keys.extend(written);
+        }
+        Ok(())
+    }
+}
+fn checksum(key: &[u8; 32], tokens: usize, data: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(key);
+    h.update((tokens as u64).to_le_bytes());
+    h.update(data);
+    h.finalize().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn exact_and_scoped_by_model_role_and_text() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("vectors.db");
+        let scope = FreshVectors::default();
+        let mut cache = VectorCache::open(&path, Some(scope.clone()))?;
+        let a = Input {
+            text: "气候".into(),
+            ..Default::default()
+        };
+        let da = key("first", &a);
+        let row = Prediction {
+            values: vec![0.3, 0.5],
+            tokens: 5,
+            ..Default::default()
+        };
+        cache.save(std::iter::once((&da, &row)))?;
+        assert!(cache.get(&da, 2)?.is_some());
+        drop(cache);
+        assert!(
+            VectorCache::open(&path, Some(scope))?
+                .get(&da, 2)?
+                .is_some()
+        );
+        assert!(
+            VectorCache::open(&path, Some(FreshVectors::default()))?
+                .get(&da, 2)?
+                .is_none()
+        );
+        let cache = VectorCache::open(&path, None)?;
+        assert_eq!(cache.get(&da, 2)?.unwrap().values, row.values);
+        assert!(cache.get(&da, 3)?.is_none());
+        assert_ne!(da, key("second", &a));
+        assert_ne!(da, key("first", &Input { query: true, ..a }));
+        cache
+            .db
+            .execute("UPDATE textflow_vectors_v1 SET value=zeroblob(8)", [])?;
+        assert!(cache.get(&da, 2)?.is_none());
+        Ok(())
+    }
+    #[test]
+    fn a_foreign_database_is_never_repurposed() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("foreign.sqlite");
+        Connection::open(&path)?.execute_batch("CREATE TABLE user_data (id INTEGER);")?;
+        assert!(VectorCache::open(&path, None).is_err());
+        let db = Connection::open(&path)?;
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type='table'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn disk_limit_does_not_evict_or_damage_previous_rows() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let path = root.path().join("vectors.db");
+        assert_eq!(allowance(None)?, 1024 * MIB);
+        assert_eq!(allowance(Some("0"))?, 0);
+        assert!(allowance(Some("-5")).is_err());
+        assert!(VectorCache::bounded(&path, None, 0, None).is_err());
+        assert!(VectorCache::bounded(&path, None, MIB, Some(RESERVE)).is_err());
+        assert!(!path.exists());
+        let mut cache = VectorCache::bounded(&path, None, MIB, None)?;
+        let prediction = Prediction {
+            values: vec![0.125; 512],
+            tokens: 25,
+            ..Default::default()
+        };
+        for i in 0_u32..1024 {
+            let key = Sha256::digest(i.to_le_bytes()).into();
+            cache.save(std::iter::once((&key, &prediction)))?;
+            if cache.paused.is_some() {
+                break;
+            }
+        }
+        let first = Sha256::digest(0_u32.to_le_bytes()).into();
+        let mut details = serde_json::json!({});
+        cache.record(&mut details);
+        assert_eq!(details["cache_warning"], PAUSED);
+        assert_eq!(details["vector_cache_limit_bytes"], MIB);
+        assert!(path.metadata()?.len() <= MIB);
+        assert_eq!(cache.get(&first, 512)?.unwrap().values, prediction.values);
+        drop(cache);
+        let mut read = VectorCache::bounded(&path, None, 8 * MIB, Some(RESERVE))?;
+        assert!(read.paused.is_some());
+        let extra = [9; 32];
+        read.save(std::iter::once((&extra, &prediction)))?;
+        assert!(read.get(&extra, 512)?.is_none());
+        assert!(read.get(&first, 512)?.is_some());
+        drop(read);
+        let mut writable = VectorCache::bounded(&path, None, 8 * MIB, None)?;
+        writable.save(std::iter::once((&extra, &prediction)))?;
+        assert!(writable.get(&extra, 512)?.is_some());
+        Ok(())
+    }
+}

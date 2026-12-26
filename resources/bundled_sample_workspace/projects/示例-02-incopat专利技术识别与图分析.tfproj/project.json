@@ -1,0 +1,2726 @@
+{
+  "id": "project-0c3ee4912280",
+  "schema_version": "2.0.0",
+  "name": "示例 02 - IncoPat专利技术识别与图分析",
+  "description": "教学模拟数据，由 TextFlow 生成。文献与专利记录均为虚构，仅用于演示字段映射和分析流程。\n目标：从 IncoPat 稀土专利数据中筛出关键技术词，并形成新兴、核心或衰退技术方向的判断。处理流程：核对专利题名、摘要、权利要求、申请人和年份字段，去重并抽样到可复现规模，执行专利术语清洗、切词和词表归并，先抽取项目级关键词控制图节点数量，再只对加权骨干网络运行中心性、社区、主路径、链接预测和技术指标节点。预期结果：输出技术指标表、技术分类表、关键词聚类、图指标与社区、主路径/链接预测结果，以及可审计的导出报告。",
+  "created_at": "2026-12-26T15:48:52.932820+08:00",
+  "updated_at": "2026-12-26T15:49:05.891701+08:00",
+  "version": "0.2.0",
+  "source_files": [
+    {
+      "id": "source-teaching-incopat-dce527d7",
+      "name": "teaching-incopat.csv",
+      "source_type": "csv",
+      "relative_path": "",
+      "imported_at": "2026-12-26T15:48:54.800758+08:00",
+      "row_count": 240,
+      "retained_in_project": false,
+      "source_profile": "incopat",
+      "seed_id": "incopat-rare-earth",
+      "redistribution": "approved",
+      "license_note": "教学模拟数据，由 TextFlow 生成。文献与专利记录均为虚构，仅用于演示字段映射和分析流程。"
+    }
+  ],
+  "corpus_resources": [],
+  "corpus_views": [],
+  "ingestion_specs": [
+    {
+      "id": "ingestion-sample-02-incopat-patent-technology-graph",
+      "name": "示例 02 - IncoPat专利技术识别与图分析 导入记录",
+      "created_at": "2026-12-26T15:48:55.368559+08:00",
+      "source_profiles": [
+        "incopat"
+      ],
+      "source_file_count": 1,
+      "validation_issue_count": 0,
+      "raw_sources_retained": false
+    }
+  ],
+  "artifact_records": {
+    "storage": "project.db",
+    "table": "artifacts",
+    "current_run_artifact_count": 0,
+    "artifact_count": 0
+  },
+  "review_tasks": [],
+  "experiment_specs": [],
+  "shared_resource_refs": [],
+  "settings": {
+    "default_language": "mixed",
+    "preferred_theme": "paper",
+    "enable_auto_save": true,
+    "enable_update_check": false,
+    "default_export_formats": [
+      "csv",
+      "xlsx",
+      "png",
+      "html"
+    ],
+    "sample_project": {
+      "order": 2,
+      "slug": "sample-02-incopat-patent-technology-graph",
+      "data_revision": 8,
+      "difficulty": "进阶",
+      "goal": "如何从 IncoPat 专利数据中筛出关键技术词，并形成新兴/核心技术判断？",
+      "target_outputs": [
+        "技术指标表",
+        "技术分类表",
+        "关键词聚类",
+        "图指标与社区",
+        "主路径和链接预测"
+      ],
+      "screening_strategy": [
+        "导入后保留可复现样本上限",
+        "按术语词表归并专利技术表达",
+        "用项目级关键词控制图节点规模",
+        "只对加权骨干网络运行图算法"
+      ],
+      "workflow_name": "IncoPat专利技术识别与图分析流程",
+      "guided_steps": [
+        "核对专利字段映射",
+        "运行专利文本清洗与术语归并",
+        "查看技术指标、分类、社区、主路径和链接预测"
+      ],
+      "covered_nodes": [
+        "corpus_input",
+        "normalize_metadata",
+        "deduplicate_documents",
+        "sample_corpus",
+        "clean_text",
+        "normalize_text",
+        "tokenize",
+        "apply_dictionary_rules",
+        "filter_terms",
+        "frequency_statistics",
+        "term_year_analysis",
+        "cooccurrence_analysis",
+        "similarity_analysis",
+        "feature_term_selection",
+        "keyword_extraction",
+        "focus_terms",
+        "keyword_clustering",
+        "topic_modeling",
+        "build_network",
+        "graph_metrics",
+        "community_detection",
+        "main_path_analysis",
+        "link_prediction",
+        "technology_indicators",
+        "technology_classification",
+        "save_csv",
+        "save_xlsx",
+        "save_png",
+        "save_html_report"
+      ],
+      "covered_outputs": [
+        "technology_indicator_table",
+        "technology_classification_table",
+        "focus_term_summary",
+        "similarity_table",
+        "community_table",
+        "main_path_table",
+        "link_prediction_table"
+      ],
+      "default_row_count": 240,
+      "public_row_count": 240,
+      "source_profiles": [
+        "incopat"
+      ],
+      "seed_source_ids": [
+        "incopat-rare-earth"
+      ],
+      "flow_schema_version": "2026-05-new-flow",
+      "raw_sources_retained": false,
+      "license_note": "教学模拟数据，由 TextFlow 生成。文献与专利记录均为虚构，仅用于演示字段映射和分析流程。"
+    }
+  },
+  "paths": {
+    "root": "projects/示例-02-incopat专利技术识别与图分析.tfproj",
+    "corpus_dir": "corpus",
+    "dictionaries_dir": "dictionaries",
+    "runs_dir": "runs",
+    "cache_dir": "cache",
+    "exports_dir": "exports"
+  },
+  "import_template": {
+    "id": "template-incopat",
+    "source_profile": "incopat",
+    "name": "IncoPat 模板",
+    "description": "预置 IncoPat 常见中文字段名与别名。",
+    "field_mappings": [
+      {
+        "source_field": "公开（公告）号",
+        "target_field": "doc_id",
+        "required": true,
+        "aliases": [
+          "公开(公告)号",
+          "申请号",
+          "专利号",
+          "公开号",
+          "授权公告号",
+          "首次公开号"
+        ]
+      },
+      {
+        "source_field": "标题 (中文)",
+        "target_field": "title",
+        "required": true,
+        "aliases": [
+          "标题（中文）",
+          "标题(中文)",
+          "标题",
+          "专利名称",
+          "标题 (英文)",
+          "标题（英文）",
+          "标题(英文)",
+          "标题（小语种原文）"
+        ]
+      },
+      {
+        "source_field": "摘要 (中文)",
+        "target_field": "raw_text",
+        "required": true,
+        "aliases": [
+          "摘要（中文）",
+          "摘要(中文)",
+          "摘要",
+          "摘要 (英文)",
+          "摘要（英文）",
+          "摘要(英文)",
+          "摘要（小语种原文）",
+          "首权翻译",
+          "首项权利要求",
+          "独立权利要求",
+          "简介"
+        ]
+      },
+      {
+        "source_field": "公开（公告）日",
+        "target_field": "year",
+        "required": false,
+        "aliases": [
+          "公开(公告)日",
+          "申请日",
+          "优先权日",
+          "最早优先权日",
+          "年份",
+          "首次公开日",
+          "授权公告日"
+        ]
+      },
+      {
+        "source_field": "申请人",
+        "target_field": "institution",
+        "required": false,
+        "aliases": [
+          "标准化申请人",
+          "当前权利人",
+          "标准化当前权利人",
+          "第一申请人",
+          "专利权人",
+          "申请人(翻译)",
+          "申请人（翻译）"
+        ]
+      },
+      {
+        "source_field": "发明人",
+        "target_field": "author",
+        "required": false,
+        "aliases": [
+          "第一发明(设计)人",
+          "第一发明（设计）人",
+          "发明(设计)人(其他)",
+          "发明（设计）人（其他）",
+          "Inventor"
+        ]
+      },
+      {
+        "source_field": "公开国别",
+        "target_field": "country_or_region",
+        "required": false,
+        "aliases": [
+          "申请人国家/地区",
+          "优先权国别",
+          "同族国家/地区"
+        ]
+      },
+      {
+        "source_field": "IPC",
+        "target_field": "category_or_tag",
+        "required": false,
+        "aliases": [
+          "IPC分类号",
+          "IPC主分类-小组",
+          "CPC"
+        ]
+      },
+      {
+        "source_field": "技术功效短语",
+        "target_field": "keyword_field",
+        "required": false,
+        "aliases": [
+          "技术功效句",
+          "用途",
+          "关键词",
+          "主题词"
+        ]
+      },
+      {
+        "source_field": "引证专利",
+        "target_field": "extra_metadata",
+        "required": false,
+        "aliases": []
+      },
+      {
+        "source_field": "被引证专利",
+        "target_field": "extra_metadata",
+        "required": false,
+        "aliases": []
+      },
+      {
+        "source_field": "被引证次数",
+        "target_field": "extra_metadata",
+        "required": false,
+        "aliases": []
+      },
+      {
+        "source_field": "引证次数",
+        "target_field": "extra_metadata",
+        "required": false,
+        "aliases": []
+      },
+      {
+        "source_field": "技术功效1级",
+        "target_field": "extra_metadata",
+        "required": false,
+        "aliases": [
+          "技术功效2级",
+          "技术功效3级"
+        ]
+      }
+    ],
+    "text_build": {
+      "mode": "concat_fields",
+      "fields": [
+        "标题 (中文)",
+        "标题 (英文)",
+        "摘要 (中文)",
+        "摘要 (英文)",
+        "首权翻译",
+        "首项权利要求",
+        "独立权利要求",
+        "技术功效句",
+        "技术功效短语",
+        "用途"
+      ],
+      "delimiter": "\n\n",
+      "skip_empty": true
+    }
+  },
+  "workflow_definitions": [
+    {
+      "workflow_id": "workflow-sample-02-incopat-patent-technology-graph",
+      "name": "IncoPat专利技术识别与图分析流程",
+      "version": "2.0.0",
+      "graph_mode": "dag",
+      "source": "manual",
+      "meta": {
+        "template_id": "standard_analysis",
+        "output_bundle_id": "full_report",
+        "flow_schema_version": "2026-05-new-flow",
+        "flow_source": "TextFlow Studio · 内置教学流程",
+        "execution_profile": "rust-v1"
+      },
+      "nodes": [
+        {
+          "node_id": "node-corpus-input",
+          "node_type": "corpus_input",
+          "label": "语料输入",
+          "position": {
+            "x": 120,
+            "y": 480
+          },
+          "size": {
+            "w": 420,
+            "h": 340
+          },
+          "inputs": [],
+          "outputs": [
+            {
+              "port_id": "corpus",
+              "port_type": "CorpusTable",
+              "label": "语料"
+            }
+          ],
+          "config": {
+            "resource_mode": "project_corpus",
+            "mode": "all_documents",
+            "year_from": null,
+            "year_to": null
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "scope",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-dictionary-input",
+          "node_type": "dictionary_input",
+          "label": "词表输入",
+          "position": {
+            "x": 120,
+            "y": 40
+          },
+          "size": {
+            "w": 360,
+            "h": 360
+          },
+          "inputs": [],
+          "outputs": [
+            {
+              "port_id": "dictionary_set",
+              "port_type": "DictionarySet",
+              "label": "词表"
+            }
+          ],
+          "config": {
+            "resource_mode": "project_dictionary",
+            "resource_id": "project:dictionary_set",
+            "use_custom_lexicon": true,
+            "use_phrase_lexicon": true,
+            "apply_regex_rules": true,
+            "apply_standard_terms": true,
+            "apply_synonym_map": true,
+            "apply_near_synonym_map": true,
+            "apply_stopwords": true,
+            "apply_exclusion_terms": true
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "resource",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-normalize-metadata",
+          "node_type": "normalize_metadata",
+          "label": "元数据标准化",
+          "position": {
+            "x": 640,
+            "y": 480
+          },
+          "size": {
+            "w": 380,
+            "h": 320
+          },
+          "inputs": [
+            {
+              "port_id": "corpus_in",
+              "port_type": "CorpusTable",
+              "label": "语料输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "normalized_corpus",
+              "port_type": "CorpusTable",
+              "label": "标准化后语料"
+            },
+            {
+              "port_id": "metadata_audit_table",
+              "port_type": "MetadataAuditTable",
+              "label": "元数据审计表",
+              "result_bundle_key": "metadata_audit_table",
+              "include_in_html_audit": true
+            }
+          ],
+          "config": {
+            "institution_aliases_text": "",
+            "country_aliases_text": "",
+            "category_aliases_text": "",
+            "split_delimiters": ";；|",
+            "keep_first_institution": true,
+            "year_source_field": "year"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "normalization",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-deduplicate-documents",
+          "node_type": "deduplicate_documents",
+          "label": "文档去重",
+          "position": {
+            "x": 1080,
+            "y": 480
+          },
+          "size": {
+            "w": 320,
+            "h": 220
+          },
+          "inputs": [
+            {
+              "port_id": "corpus_in",
+              "port_type": "CorpusTable",
+              "label": "语料输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "deduped_corpus",
+              "port_type": "CorpusTable",
+              "label": "去重后语料"
+            }
+          ],
+          "config": {
+            "dedupe_keys_text": "doc_id,title,year",
+            "strategy": "keep_first"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "scope",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-sample-corpus",
+          "node_type": "sample_corpus",
+          "label": "语料抽样",
+          "position": {
+            "x": 1080,
+            "y": 820
+          },
+          "size": {
+            "w": 320,
+            "h": 240
+          },
+          "inputs": [
+            {
+              "port_id": "corpus_in",
+              "port_type": "CorpusTable",
+              "label": "语料输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "sampled_corpus",
+              "port_type": "CorpusTable",
+              "label": "抽样后语料"
+            }
+          ],
+          "config": {
+            "sample_mode": "random",
+            "sample_size": 180,
+            "sample_ratio": null,
+            "seed": 202602
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "scope",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-clean-text",
+          "node_type": "clean_text",
+          "label": "基础清洗",
+          "position": {
+            "x": 1500,
+            "y": 480
+          },
+          "size": {
+            "w": 320,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "corpus_in",
+              "port_type": "CorpusTable",
+              "label": "语料输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "clean_corpus",
+              "port_type": "CleanCorpus",
+              "label": "清洗后语料"
+            }
+          ],
+          "config": {
+            "strip_html": true,
+            "strip_urls": true,
+            "strip_email": false,
+            "strip_phone": false,
+            "normalize_whitespace": true,
+            "normalize_punctuation": true,
+            "full_half_width_normalize": true,
+            "lowercase_english": true,
+            "remove_emoji": false,
+            "remove_special_chars": false
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "cleaning",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-normalize-text",
+          "node_type": "normalize_text",
+          "label": "统一写法",
+          "position": {
+            "x": 1920,
+            "y": 480
+          },
+          "size": {
+            "w": 330,
+            "h": 240
+          },
+          "inputs": [
+            {
+              "port_id": "corpus_in",
+              "port_type": "CleanCorpus",
+              "label": "清洗后语料"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "normalized_corpus",
+              "port_type": "NormalizedCorpus",
+              "label": "标准化语料"
+            },
+            {
+              "port_id": "audit_table",
+              "port_type": "AuditTable",
+              "label": "标准化审计",
+              "result_bundle_key": "audit_table",
+              "include_in_html_audit": true
+            }
+          ],
+          "config": {
+            "convert_traditional_to_simplified": false,
+            "normalize_numbers": false,
+            "normalize_time_expr": false,
+            "apply_regex_rules": true,
+            "regex_rule_priority": "rule_order"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "normalization",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-tokenize",
+          "node_type": "tokenize",
+          "label": "切词",
+          "position": {
+            "x": 2340,
+            "y": 480
+          },
+          "size": {
+            "w": 320,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "corpus_in",
+              "port_type": "NormalizedCorpus",
+              "label": "标准化语料"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "token_corpus",
+              "port_type": "TokenCorpus",
+              "label": "Token 语料"
+            }
+          ],
+          "config": {
+            "language_mode": "mixed",
+            "tokenizer_backend": "default",
+            "use_custom_lexicon": true,
+            "use_phrase_lexicon": true,
+            "preserve_domain_phrases": true,
+            "split_hyphenated_terms": true,
+            "split_slash_terms": false,
+            "normalize_camel_case": true,
+            "keep_original_order": true,
+            "min_token_length_before_filter": 1,
+            "enable_ngrams": true,
+            "ngram_min": 2,
+            "ngram_max": 2
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "tokenization",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-apply-dictionary-rules",
+          "node_type": "apply_dictionary_rules",
+          "label": "套用词表",
+          "position": {
+            "x": 2760,
+            "y": 480
+          },
+          "size": {
+            "w": 340,
+            "h": 240
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "TokenCorpus",
+              "label": "Token 输入"
+            },
+            {
+              "port_id": "dictionary_set_in",
+              "port_type": "DictionarySet",
+              "label": "词表输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "token_corpus",
+              "port_type": "TokenCorpus",
+              "label": "规则处理后 Token"
+            },
+            {
+              "port_id": "audit_table",
+              "port_type": "AuditTable",
+              "label": "审计表",
+              "result_bundle_key": "audit_table",
+              "include_in_html_audit": true
+            }
+          ],
+          "config": {
+            "apply_standard_terms": true,
+            "apply_synonym_map": true,
+            "apply_near_synonym_map": true,
+            "apply_stopwords": true,
+            "apply_exclusion_terms": true,
+            "conflict_resolution": "priority"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "dictionary_application",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-filter-terms",
+          "node_type": "filter_terms",
+          "label": "过滤词项",
+          "position": {
+            "x": 3180,
+            "y": 480
+          },
+          "size": {
+            "w": 320,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "TokenCorpus",
+              "label": "Token 输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "filtered_token_corpus",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "config": {
+            "min_term_frequency": 2,
+            "min_token_length": 2,
+            "filter_numeric_tokens": false,
+            "filter_by_pos": false,
+            "keep_single_char_important_terms": true
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "filtering",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-frequency-statistics",
+          "node_type": "frequency_statistics",
+          "label": "词频统计",
+          "position": {
+            "x": 3660,
+            "y": 40
+          },
+          "size": {
+            "w": 280,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "frequency_table",
+              "port_type": "FrequencyTable",
+              "label": "词频表",
+              "result_bundle_key": "frequency_table",
+              "png_chart_ids": [
+                "frequency_top_terms"
+              ]
+            }
+          ],
+          "config": {
+            "top_n": 200
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-term-document-analysis",
+          "node_type": "term_document_analysis",
+          "label": "词项文档分析",
+          "position": {
+            "x": 3660,
+            "y": 360
+          },
+          "size": {
+            "w": 300,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "term_document_table",
+              "port_type": "TermDocumentTable",
+              "label": "词项文档表",
+              "result_bundle_key": "term_document_table"
+            }
+          ],
+          "config": {},
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-term-year-analysis",
+          "node_type": "term_year_analysis",
+          "label": "词项年份分析",
+          "position": {
+            "x": 3660,
+            "y": 680
+          },
+          "size": {
+            "w": 280,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "term_year_table",
+              "port_type": "TermYearTable",
+              "label": "词项年份表",
+              "result_bundle_key": "term_year_table"
+            }
+          ],
+          "config": {},
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-cooccurrence-analysis",
+          "node_type": "cooccurrence_analysis",
+          "label": "共现分析",
+          "position": {
+            "x": 3660,
+            "y": 1000
+          },
+          "size": {
+            "w": 320,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "cooccurrence_table",
+              "port_type": "CooccurrenceTable",
+              "label": "共现表",
+              "result_bundle_key": "cooccurrence_table"
+            }
+          ],
+          "config": {
+            "cooccurrence_window": 6,
+            "min_cooccurrence": 2
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-similarity-analysis",
+          "node_type": "similarity_analysis",
+          "label": "相似度计算",
+          "position": {
+            "x": 4080,
+            "y": 40
+          },
+          "size": {
+            "w": 340,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "similarity_table",
+              "port_type": "AnyTable",
+              "label": "相似度表",
+              "result_bundle_key": "similarity_table"
+            }
+          ],
+          "config": {
+            "similarity_method": "cosine",
+            "min_similarity": 0.05,
+            "similarity_top_k": 200,
+            "feature_term_count": "1000"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-feature-term-selection",
+          "node_type": "feature_term_selection",
+          "label": "特征词筛选",
+          "position": {
+            "x": 3660,
+            "y": 1320
+          },
+          "size": {
+            "w": 320,
+            "h": 220
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "feature_term_table",
+              "port_type": "FeatureTermTable",
+              "label": "特征词表",
+              "result_bundle_key": "selected_feature_terms"
+            }
+          ],
+          "config": {
+            "feature_term_count": "100"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-keyword-extraction",
+          "node_type": "keyword_extraction",
+          "label": "关键词提取",
+          "position": {
+            "x": 4080,
+            "y": 360
+          },
+          "size": {
+            "w": 320,
+            "h": 220
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "keyword_table",
+              "port_type": "KeywordTable",
+              "label": "关键词表",
+              "result_bundle_key": "keyword_result",
+              "png_chart_ids": [
+                "project_keywords",
+                "keyword_wordcloud"
+              ]
+            }
+          ],
+          "config": {
+            "keyword_method": "engine",
+            "top_k_per_doc": 6,
+            "top_k_project": 80
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-focus-terms",
+          "node_type": "focus_terms",
+          "label": "聚焦词项",
+          "position": {
+            "x": 4080,
+            "y": 1640
+          },
+          "size": {
+            "w": 360,
+            "h": 280
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            },
+            {
+              "port_id": "term_table_in",
+              "port_type": "AnyTable",
+              "label": "候选词表"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "focused_token_corpus",
+              "port_type": "FilteredTokenCorpus",
+              "label": "聚焦后词项"
+            },
+            {
+              "port_id": "focus_term_summary",
+              "port_type": "AnyTable",
+              "label": "聚焦摘要",
+              "result_bundle_key": "focus_term_summary",
+              "include_in_html_audit": true
+            }
+          ],
+          "config": {
+            "term_source": "keywords",
+            "term_field": "keyword",
+            "max_terms": 10,
+            "selected_only": true,
+            "project_keywords_only": true,
+            "on_empty": "pass_through"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "filtering",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-keyword-clustering",
+          "node_type": "keyword_clustering",
+          "label": "关键词聚类",
+          "position": {
+            "x": 4080,
+            "y": 680
+          },
+          "size": {
+            "w": 320,
+            "h": 220
+          },
+          "inputs": [
+            {
+              "port_id": "feature_term_table_in",
+              "port_type": "FeatureTermTable",
+              "label": "特征词输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "keyword_cluster_table",
+              "port_type": "KeywordClusterTable",
+              "label": "关键词聚类表",
+              "result_bundle_key": "keyword_cluster_result"
+            }
+          ],
+          "config": {
+            "keyword_cluster_k": 5,
+            "topic_model_k": 4
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-topic-modeling",
+          "node_type": "topic_modeling",
+          "label": "主题建模",
+          "position": {
+            "x": 4080,
+            "y": 1000
+          },
+          "size": {
+            "w": 360,
+            "h": 260
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "topic_term_table",
+              "port_type": "AnyTable",
+              "label": "主题词项表",
+              "result_bundle_key": "topic_term_table"
+            },
+            {
+              "port_id": "document_topic_table",
+              "port_type": "AnyTable",
+              "label": "文档主题表",
+              "result_bundle_key": "document_topic_table"
+            },
+            {
+              "port_id": "topic_summary_table",
+              "port_type": "AnyTable",
+              "label": "主题摘要表",
+              "result_bundle_key": "topic_summary_table"
+            }
+          ],
+          "config": {
+            "topic_algorithm": "lda",
+            "topic_model_k": 5,
+            "top_terms_per_topic": 6
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-institution-keyword-analysis",
+          "node_type": "institution_keyword_analysis",
+          "label": "机构关键词分析",
+          "position": {
+            "x": 4080,
+            "y": 1320
+          },
+          "size": {
+            "w": 320,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "keyword_table_in",
+              "port_type": "KeywordTable",
+              "label": "关键词输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "institution_keyword_table",
+              "port_type": "InstitutionKeywordTable",
+              "label": "机构关键词表",
+              "result_bundle_key": "institution_keyword_cooccurrence"
+            }
+          ],
+          "config": {},
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-institution-topic-analysis",
+          "node_type": "institution_topic_analysis",
+          "label": "机构主题分析",
+          "position": {
+            "x": 4500,
+            "y": 40
+          },
+          "size": {
+            "w": 300,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "keyword_cluster_table_in",
+              "port_type": "KeywordClusterTable",
+              "label": "主题输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "institution_topic_table",
+              "port_type": "InstitutionTopicTable",
+              "label": "机构主题表",
+              "result_bundle_key": "institution_topic_cooccurrence",
+              "png_chart_ids": [
+                "institution_topic_heatmap"
+              ]
+            }
+          ],
+          "config": {
+            "topic_model_k": 4
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-document-clustering",
+          "node_type": "document_clustering",
+          "label": "文档聚类",
+          "position": {
+            "x": 4500,
+            "y": 360
+          },
+          "size": {
+            "w": 300,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "token_corpus_in",
+              "port_type": "FilteredTokenCorpus",
+              "label": "分析词项"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "document_cluster_table",
+              "port_type": "DocumentClusterTable",
+              "label": "文档聚类表",
+              "result_bundle_key": "clustering_result",
+              "png_chart_ids": [
+                "document_clusters"
+              ]
+            }
+          ],
+          "config": {
+            "document_cluster_k": 4
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-build-network",
+          "node_type": "build_network",
+          "label": "构建网络",
+          "position": {
+            "x": 4500,
+            "y": 680
+          },
+          "size": {
+            "w": 340,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "cooccurrence_table_in",
+              "port_type": "CooccurrenceTable",
+              "label": "共现表输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "graph_node_table",
+              "port_type": "GraphNodeTable",
+              "label": "网络节点表",
+              "result_bundle_key": "graph_node_table"
+            },
+            {
+              "port_id": "graph_edge_table",
+              "port_type": "GraphEdgeTable",
+              "label": "网络边表",
+              "result_bundle_key": "graph_edge_table"
+            }
+          ],
+          "config": {
+            "min_edge_weight": 2,
+            "max_edges": 800
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-graph-metrics",
+          "node_type": "graph_metrics",
+          "label": "网络指标",
+          "position": {
+            "x": 4500,
+            "y": 1000
+          },
+          "size": {
+            "w": 320,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "graph_node_table_in",
+              "port_type": "GraphNodeTable",
+              "label": "节点表输入"
+            },
+            {
+              "port_id": "graph_edge_table_in",
+              "port_type": "GraphEdgeTable",
+              "label": "边表输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "graph_metric_table",
+              "port_type": "GraphMetricTable",
+              "label": "网络指标表",
+              "result_bundle_key": "graph_metric_table"
+            }
+          ],
+          "config": {},
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-community-detection",
+          "node_type": "community_detection",
+          "label": "社区发现",
+          "position": {
+            "x": 4500,
+            "y": 1320
+          },
+          "size": {
+            "w": 340,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "graph_node_table_in",
+              "port_type": "GraphNodeTable",
+              "label": "节点表输入"
+            },
+            {
+              "port_id": "graph_edge_table_in",
+              "port_type": "GraphEdgeTable",
+              "label": "边表输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "community_table",
+              "port_type": "CommunityTable",
+              "label": "社区表",
+              "result_bundle_key": "community_table"
+            }
+          ],
+          "config": {
+            "community_method": "greedy_modularity"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-main-path-analysis",
+          "node_type": "main_path_analysis",
+          "label": "主路径分析",
+          "position": {
+            "x": 4920,
+            "y": 40
+          },
+          "size": {
+            "w": 360,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "graph_node_table_in",
+              "port_type": "GraphNodeTable",
+              "label": "节点表输入"
+            },
+            {
+              "port_id": "graph_edge_table_in",
+              "port_type": "GraphEdgeTable",
+              "label": "边表输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "main_path_table",
+              "port_type": "MainPathTable",
+              "label": "主路径表",
+              "result_bundle_key": "main_path_table"
+            }
+          ],
+          "config": {
+            "main_path_mode": "directed_citation_or_weighted_backbone"
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-link-prediction",
+          "node_type": "link_prediction",
+          "label": "链接预测",
+          "position": {
+            "x": 4920,
+            "y": 360
+          },
+          "size": {
+            "w": 340,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "graph_node_table_in",
+              "port_type": "GraphNodeTable",
+              "label": "节点表输入"
+            },
+            {
+              "port_id": "graph_edge_table_in",
+              "port_type": "GraphEdgeTable",
+              "label": "边表输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "link_prediction_table",
+              "port_type": "LinkPredictionTable",
+              "label": "链接预测表",
+              "result_bundle_key": "link_prediction_table"
+            }
+          ],
+          "config": {
+            "link_prediction_top_n": 120
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-technology-indicators",
+          "node_type": "technology_indicators",
+          "label": "技术指标",
+          "position": {
+            "x": 4920,
+            "y": 680
+          },
+          "size": {
+            "w": 360,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "term_year_table_in",
+              "port_type": "TermYearTable",
+              "label": "词项年份表输入"
+            },
+            {
+              "port_id": "graph_metric_table_in",
+              "port_type": "GraphMetricTable",
+              "label": "网络指标输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "technology_indicator_table",
+              "port_type": "TechnologyIndicatorTable",
+              "label": "技术指标表",
+              "result_bundle_key": "technology_indicator_table"
+            }
+          ],
+          "config": {
+            "indicator_current_year": 2026
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-technology-classification",
+          "node_type": "technology_classification",
+          "label": "技术分类",
+          "position": {
+            "x": 4920,
+            "y": 1000
+          },
+          "size": {
+            "w": 380,
+            "h": 280
+          },
+          "inputs": [
+            {
+              "port_id": "technology_indicator_table_in",
+              "port_type": "TechnologyIndicatorTable",
+              "label": "技术指标表输入"
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "technology_classification_table",
+              "port_type": "TechnologyClassificationTable",
+              "label": "技术分类表",
+              "result_bundle_key": "technology_classification_table"
+            }
+          ],
+          "config": {
+            "threshold_emerging_novelty": 0.65,
+            "threshold_emerging_growth": 1.5,
+            "threshold_disruptive": 0.65,
+            "threshold_core": 0.65,
+            "threshold_declining_growth": 0.75,
+            "threshold_declining_maturity": 0.4
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "analysis",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-save-csv",
+          "node_type": "save_csv",
+          "label": "保存 CSV",
+          "position": {
+            "x": 5340,
+            "y": 40
+          },
+          "size": {
+            "w": 280,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "table_in",
+              "port_type": "AnyTable",
+              "label": "表格输入",
+              "allow_multiple": true
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "artifact",
+              "port_type": "ExportArtifact",
+              "label": "导出产物",
+              "artifact_kind": "export"
+            }
+          ],
+          "config": {
+            "file_prefix": "tables",
+            "export_csv": true
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "export",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-save-xlsx",
+          "node_type": "save_xlsx",
+          "label": "保存 XLSX",
+          "position": {
+            "x": 5340,
+            "y": 360
+          },
+          "size": {
+            "w": 280,
+            "h": 210
+          },
+          "inputs": [
+            {
+              "port_id": "table_in",
+              "port_type": "AnyTable",
+              "label": "表格输入",
+              "allow_multiple": true
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "artifact",
+              "port_type": "ExportArtifact",
+              "label": "导出产物",
+              "artifact_kind": "export"
+            }
+          ],
+          "config": {
+            "file_prefix": "tables",
+            "export_xlsx": true
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "export",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-save-png",
+          "node_type": "save_png",
+          "label": "保存 PNG",
+          "position": {
+            "x": 5340,
+            "y": 680
+          },
+          "size": {
+            "w": 300,
+            "h": 220
+          },
+          "inputs": [
+            {
+              "port_id": "render_in",
+              "port_type": "AnyRenderable",
+              "label": "图像输入",
+              "allow_multiple": true
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "artifact",
+              "port_type": "ExportArtifact",
+              "label": "导出产物",
+              "artifact_kind": "export"
+            }
+          ],
+          "config": {
+            "file_prefix": "charts",
+            "export_png": true,
+            "chart_dpi": 320
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "export",
+            "node_impl_version": "2.0.0"
+          }
+        },
+        {
+          "node_id": "node-save-html-report",
+          "node_type": "save_html_report",
+          "label": "保存 HTML 报告",
+          "position": {
+            "x": 5340,
+            "y": 1000
+          },
+          "size": {
+            "w": 320,
+            "h": 230
+          },
+          "inputs": [
+            {
+              "port_id": "report_in",
+              "port_type": "AnyAnalysisResult",
+              "label": "报告输入",
+              "allow_multiple": true
+            }
+          ],
+          "outputs": [
+            {
+              "port_id": "artifact",
+              "port_type": "ExportArtifact",
+              "label": "导出产物",
+              "artifact_kind": "export"
+            }
+          ],
+          "config": {
+            "file_prefix": "report",
+            "export_html_report": true,
+            "include_audit": true
+          },
+          "ui_state": {
+            "collapsed": false,
+            "bypassed": false
+          },
+          "runtime_meta": {
+            "step_id": "export",
+            "node_impl_version": "2.0.0"
+          }
+        }
+      ],
+      "edges": [
+        {
+          "edge_id": "edge-corpus_input-corpus-to-normalize_metadata-corpus_in",
+          "from_node": "node-corpus-input",
+          "from_port": "corpus",
+          "to_node": "node-normalize-metadata",
+          "to_port": "corpus_in"
+        },
+        {
+          "edge_id": "edge-normalize_metadata-normalized_corpus-to-deduplicate_documents-corpus_in",
+          "from_node": "node-normalize-metadata",
+          "from_port": "normalized_corpus",
+          "to_node": "node-deduplicate-documents",
+          "to_port": "corpus_in"
+        },
+        {
+          "edge_id": "edge-deduplicate_documents-deduped_corpus-to-sample_corpus-corpus_in",
+          "from_node": "node-deduplicate-documents",
+          "from_port": "deduped_corpus",
+          "to_node": "node-sample-corpus",
+          "to_port": "corpus_in"
+        },
+        {
+          "edge_id": "edge-sample_corpus-sampled_corpus-to-clean_text-corpus_in",
+          "from_node": "node-sample-corpus",
+          "from_port": "sampled_corpus",
+          "to_node": "node-clean-text",
+          "to_port": "corpus_in"
+        },
+        {
+          "edge_id": "edge-clean_text-clean_corpus-to-normalize_text-corpus_in",
+          "from_node": "node-clean-text",
+          "from_port": "clean_corpus",
+          "to_node": "node-normalize-text",
+          "to_port": "corpus_in"
+        },
+        {
+          "edge_id": "edge-normalize_text-normalized_corpus-to-tokenize-corpus_in",
+          "from_node": "node-normalize-text",
+          "from_port": "normalized_corpus",
+          "to_node": "node-tokenize",
+          "to_port": "corpus_in"
+        },
+        {
+          "edge_id": "edge-tokenize-token_corpus-to-apply_dictionary_rules-token_corpus_in",
+          "from_node": "node-tokenize",
+          "from_port": "token_corpus",
+          "to_node": "node-apply-dictionary-rules",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-dictionary_input-dictionary_set-to-apply_dictionary_rules-dictionary_set_in",
+          "from_node": "node-dictionary-input",
+          "from_port": "dictionary_set",
+          "to_node": "node-apply-dictionary-rules",
+          "to_port": "dictionary_set_in"
+        },
+        {
+          "edge_id": "edge-apply_dictionary_rules-token_corpus-to-filter_terms-token_corpus_in",
+          "from_node": "node-apply-dictionary-rules",
+          "from_port": "token_corpus",
+          "to_node": "node-filter-terms",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-frequency_statistics-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-frequency-statistics",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-term_document_analysis-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-term-document-analysis",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-term_year_analysis-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-term-year-analysis",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-similarity_analysis-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-similarity-analysis",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-feature_term_selection-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-feature-term-selection",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-keyword_extraction-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-keyword-extraction",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-topic_modeling-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-topic-modeling",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-document_clustering-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-document-clustering",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-filter_terms-filtered_token_corpus-to-focus_terms-token_corpus_in",
+          "from_node": "node-filter-terms",
+          "from_port": "filtered_token_corpus",
+          "to_node": "node-focus-terms",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-keyword_extraction-keyword_table-to-focus_terms-term_table_in",
+          "from_node": "node-keyword-extraction",
+          "from_port": "keyword_table",
+          "to_node": "node-focus-terms",
+          "to_port": "term_table_in"
+        },
+        {
+          "edge_id": "edge-focus_terms-focused_token_corpus-to-cooccurrence_analysis-token_corpus_in",
+          "from_node": "node-focus-terms",
+          "from_port": "focused_token_corpus",
+          "to_node": "node-cooccurrence-analysis",
+          "to_port": "token_corpus_in"
+        },
+        {
+          "edge_id": "edge-keyword_extraction-keyword_table-to-institution_keyword_analysis-keyword_table_in",
+          "from_node": "node-keyword-extraction",
+          "from_port": "keyword_table",
+          "to_node": "node-institution-keyword-analysis",
+          "to_port": "keyword_table_in"
+        },
+        {
+          "edge_id": "edge-feature_term_selection-feature_term_table-to-keyword_clustering-feature_term_table_in",
+          "from_node": "node-feature-term-selection",
+          "from_port": "feature_term_table",
+          "to_node": "node-keyword-clustering",
+          "to_port": "feature_term_table_in"
+        },
+        {
+          "edge_id": "edge-keyword_clustering-keyword_cluster_table-to-institution_topic_analysis-keyword_cluster_table_in",
+          "from_node": "node-keyword-clustering",
+          "from_port": "keyword_cluster_table",
+          "to_node": "node-institution-topic-analysis",
+          "to_port": "keyword_cluster_table_in"
+        },
+        {
+          "edge_id": "edge-cooccurrence_analysis-cooccurrence_table-to-build_network-cooccurrence_table_in",
+          "from_node": "node-cooccurrence-analysis",
+          "from_port": "cooccurrence_table",
+          "to_node": "node-build-network",
+          "to_port": "cooccurrence_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_node_table-to-graph_metrics-graph_node_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_node_table",
+          "to_node": "node-graph-metrics",
+          "to_port": "graph_node_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_edge_table-to-graph_metrics-graph_edge_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_edge_table",
+          "to_node": "node-graph-metrics",
+          "to_port": "graph_edge_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_node_table-to-community_detection-graph_node_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_node_table",
+          "to_node": "node-community-detection",
+          "to_port": "graph_node_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_edge_table-to-community_detection-graph_edge_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_edge_table",
+          "to_node": "node-community-detection",
+          "to_port": "graph_edge_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_node_table-to-main_path_analysis-graph_node_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_node_table",
+          "to_node": "node-main-path-analysis",
+          "to_port": "graph_node_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_edge_table-to-main_path_analysis-graph_edge_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_edge_table",
+          "to_node": "node-main-path-analysis",
+          "to_port": "graph_edge_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_node_table-to-link_prediction-graph_node_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_node_table",
+          "to_node": "node-link-prediction",
+          "to_port": "graph_node_table_in"
+        },
+        {
+          "edge_id": "edge-build_network-graph_edge_table-to-link_prediction-graph_edge_table_in",
+          "from_node": "node-build-network",
+          "from_port": "graph_edge_table",
+          "to_node": "node-link-prediction",
+          "to_port": "graph_edge_table_in"
+        },
+        {
+          "edge_id": "edge-term_year_analysis-term_year_table-to-technology_indicators-term_year_table_in",
+          "from_node": "node-term-year-analysis",
+          "from_port": "term_year_table",
+          "to_node": "node-technology-indicators",
+          "to_port": "term_year_table_in"
+        },
+        {
+          "edge_id": "edge-graph_metrics-graph_metric_table-to-technology_indicators-graph_metric_table_in",
+          "from_node": "node-graph-metrics",
+          "from_port": "graph_metric_table",
+          "to_node": "node-technology-indicators",
+          "to_port": "graph_metric_table_in"
+        },
+        {
+          "edge_id": "edge-technology_indicators-technology_indicator_table-to-technology_classification-technology_indicator_table_in",
+          "from_node": "node-technology-indicators",
+          "from_port": "technology_indicator_table",
+          "to_node": "node-technology-classification",
+          "to_port": "technology_indicator_table_in"
+        },
+        {
+          "edge_id": "edge-frequency_statistics-frequency_table-to-save_csv-table_in",
+          "from_node": "node-frequency-statistics",
+          "from_port": "frequency_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-frequency_statistics-frequency_table-to-save_xlsx-table_in",
+          "from_node": "node-frequency-statistics",
+          "from_port": "frequency_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-term_document_analysis-term_document_table-to-save_csv-table_in",
+          "from_node": "node-term-document-analysis",
+          "from_port": "term_document_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-term_document_analysis-term_document_table-to-save_xlsx-table_in",
+          "from_node": "node-term-document-analysis",
+          "from_port": "term_document_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-term_year_analysis-term_year_table-to-save_csv-table_in",
+          "from_node": "node-term-year-analysis",
+          "from_port": "term_year_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-term_year_analysis-term_year_table-to-save_xlsx-table_in",
+          "from_node": "node-term-year-analysis",
+          "from_port": "term_year_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-cooccurrence_analysis-cooccurrence_table-to-save_csv-table_in",
+          "from_node": "node-cooccurrence-analysis",
+          "from_port": "cooccurrence_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-cooccurrence_analysis-cooccurrence_table-to-save_xlsx-table_in",
+          "from_node": "node-cooccurrence-analysis",
+          "from_port": "cooccurrence_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-similarity_analysis-similarity_table-to-save_csv-table_in",
+          "from_node": "node-similarity-analysis",
+          "from_port": "similarity_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-similarity_analysis-similarity_table-to-save_xlsx-table_in",
+          "from_node": "node-similarity-analysis",
+          "from_port": "similarity_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-feature_term_selection-feature_term_table-to-save_csv-table_in",
+          "from_node": "node-feature-term-selection",
+          "from_port": "feature_term_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-feature_term_selection-feature_term_table-to-save_xlsx-table_in",
+          "from_node": "node-feature-term-selection",
+          "from_port": "feature_term_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-focus_terms-focus_term_summary-to-save_csv-table_in",
+          "from_node": "node-focus-terms",
+          "from_port": "focus_term_summary",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-focus_terms-focus_term_summary-to-save_xlsx-table_in",
+          "from_node": "node-focus-terms",
+          "from_port": "focus_term_summary",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-keyword_extraction-keyword_table-to-save_csv-table_in",
+          "from_node": "node-keyword-extraction",
+          "from_port": "keyword_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-keyword_extraction-keyword_table-to-save_xlsx-table_in",
+          "from_node": "node-keyword-extraction",
+          "from_port": "keyword_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-keyword_clustering-keyword_cluster_table-to-save_csv-table_in",
+          "from_node": "node-keyword-clustering",
+          "from_port": "keyword_cluster_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-keyword_clustering-keyword_cluster_table-to-save_xlsx-table_in",
+          "from_node": "node-keyword-clustering",
+          "from_port": "keyword_cluster_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-topic_term_table-to-save_csv-table_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "topic_term_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-topic_term_table-to-save_xlsx-table_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "topic_term_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-document_topic_table-to-save_csv-table_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "document_topic_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-document_topic_table-to-save_xlsx-table_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "document_topic_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-topic_summary_table-to-save_csv-table_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "topic_summary_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-topic_summary_table-to-save_xlsx-table_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "topic_summary_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-institution_keyword_analysis-institution_keyword_table-to-save_csv-table_in",
+          "from_node": "node-institution-keyword-analysis",
+          "from_port": "institution_keyword_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-institution_keyword_analysis-institution_keyword_table-to-save_xlsx-table_in",
+          "from_node": "node-institution-keyword-analysis",
+          "from_port": "institution_keyword_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-institution_topic_analysis-institution_topic_table-to-save_csv-table_in",
+          "from_node": "node-institution-topic-analysis",
+          "from_port": "institution_topic_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-institution_topic_analysis-institution_topic_table-to-save_xlsx-table_in",
+          "from_node": "node-institution-topic-analysis",
+          "from_port": "institution_topic_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-document_clustering-document_cluster_table-to-save_csv-table_in",
+          "from_node": "node-document-clustering",
+          "from_port": "document_cluster_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-document_clustering-document_cluster_table-to-save_xlsx-table_in",
+          "from_node": "node-document-clustering",
+          "from_port": "document_cluster_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-graph_metrics-graph_metric_table-to-save_csv-table_in",
+          "from_node": "node-graph-metrics",
+          "from_port": "graph_metric_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-graph_metrics-graph_metric_table-to-save_xlsx-table_in",
+          "from_node": "node-graph-metrics",
+          "from_port": "graph_metric_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-community_detection-community_table-to-save_csv-table_in",
+          "from_node": "node-community-detection",
+          "from_port": "community_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-community_detection-community_table-to-save_xlsx-table_in",
+          "from_node": "node-community-detection",
+          "from_port": "community_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-main_path_analysis-main_path_table-to-save_csv-table_in",
+          "from_node": "node-main-path-analysis",
+          "from_port": "main_path_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-main_path_analysis-main_path_table-to-save_xlsx-table_in",
+          "from_node": "node-main-path-analysis",
+          "from_port": "main_path_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-link_prediction-link_prediction_table-to-save_csv-table_in",
+          "from_node": "node-link-prediction",
+          "from_port": "link_prediction_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-link_prediction-link_prediction_table-to-save_xlsx-table_in",
+          "from_node": "node-link-prediction",
+          "from_port": "link_prediction_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-technology_indicators-technology_indicator_table-to-save_csv-table_in",
+          "from_node": "node-technology-indicators",
+          "from_port": "technology_indicator_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-technology_indicators-technology_indicator_table-to-save_xlsx-table_in",
+          "from_node": "node-technology-indicators",
+          "from_port": "technology_indicator_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-technology_classification-technology_classification_table-to-save_csv-table_in",
+          "from_node": "node-technology-classification",
+          "from_port": "technology_classification_table",
+          "to_node": "node-save-csv",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-technology_classification-technology_classification_table-to-save_xlsx-table_in",
+          "from_node": "node-technology-classification",
+          "from_port": "technology_classification_table",
+          "to_node": "node-save-xlsx",
+          "to_port": "table_in"
+        },
+        {
+          "edge_id": "edge-cooccurrence_analysis-cooccurrence_table-to-save_png-render_in",
+          "from_node": "node-cooccurrence-analysis",
+          "from_port": "cooccurrence_table",
+          "to_node": "node-save-png",
+          "to_port": "render_in"
+        },
+        {
+          "edge_id": "edge-keyword_clustering-keyword_cluster_table-to-save_png-render_in",
+          "from_node": "node-keyword-clustering",
+          "from_port": "keyword_cluster_table",
+          "to_node": "node-save-png",
+          "to_port": "render_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-topic_summary_table-to-save_png-render_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "topic_summary_table",
+          "to_node": "node-save-png",
+          "to_port": "render_in"
+        },
+        {
+          "edge_id": "edge-document_clustering-document_cluster_table-to-save_png-render_in",
+          "from_node": "node-document-clustering",
+          "from_port": "document_cluster_table",
+          "to_node": "node-save-png",
+          "to_port": "render_in"
+        },
+        {
+          "edge_id": "edge-institution_topic_analysis-institution_topic_table-to-save_png-render_in",
+          "from_node": "node-institution-topic-analysis",
+          "from_port": "institution_topic_table",
+          "to_node": "node-save-png",
+          "to_port": "render_in"
+        },
+        {
+          "edge_id": "edge-frequency_statistics-frequency_table-to-save_html_report-report_in",
+          "from_node": "node-frequency-statistics",
+          "from_port": "frequency_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-term_document_analysis-term_document_table-to-save_html_report-report_in",
+          "from_node": "node-term-document-analysis",
+          "from_port": "term_document_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-term_year_analysis-term_year_table-to-save_html_report-report_in",
+          "from_node": "node-term-year-analysis",
+          "from_port": "term_year_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-cooccurrence_analysis-cooccurrence_table-to-save_html_report-report_in",
+          "from_node": "node-cooccurrence-analysis",
+          "from_port": "cooccurrence_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-similarity_analysis-similarity_table-to-save_html_report-report_in",
+          "from_node": "node-similarity-analysis",
+          "from_port": "similarity_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-feature_term_selection-feature_term_table-to-save_html_report-report_in",
+          "from_node": "node-feature-term-selection",
+          "from_port": "feature_term_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-focus_terms-focus_term_summary-to-save_html_report-report_in",
+          "from_node": "node-focus-terms",
+          "from_port": "focus_term_summary",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-keyword_extraction-keyword_table-to-save_html_report-report_in",
+          "from_node": "node-keyword-extraction",
+          "from_port": "keyword_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-keyword_clustering-keyword_cluster_table-to-save_html_report-report_in",
+          "from_node": "node-keyword-clustering",
+          "from_port": "keyword_cluster_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-topic_term_table-to-save_html_report-report_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "topic_term_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-document_topic_table-to-save_html_report-report_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "document_topic_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-topic_modeling-topic_summary_table-to-save_html_report-report_in",
+          "from_node": "node-topic-modeling",
+          "from_port": "topic_summary_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-institution_keyword_analysis-institution_keyword_table-to-save_html_report-report_in",
+          "from_node": "node-institution-keyword-analysis",
+          "from_port": "institution_keyword_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-institution_topic_analysis-institution_topic_table-to-save_html_report-report_in",
+          "from_node": "node-institution-topic-analysis",
+          "from_port": "institution_topic_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-document_clustering-document_cluster_table-to-save_html_report-report_in",
+          "from_node": "node-document-clustering",
+          "from_port": "document_cluster_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-graph_metrics-graph_metric_table-to-save_html_report-report_in",
+          "from_node": "node-graph-metrics",
+          "from_port": "graph_metric_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-community_detection-community_table-to-save_html_report-report_in",
+          "from_node": "node-community-detection",
+          "from_port": "community_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-main_path_analysis-main_path_table-to-save_html_report-report_in",
+          "from_node": "node-main-path-analysis",
+          "from_port": "main_path_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-link_prediction-link_prediction_table-to-save_html_report-report_in",
+          "from_node": "node-link-prediction",
+          "from_port": "link_prediction_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-technology_indicators-technology_indicator_table-to-save_html_report-report_in",
+          "from_node": "node-technology-indicators",
+          "from_port": "technology_indicator_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-technology_classification-technology_classification_table-to-save_html_report-report_in",
+          "from_node": "node-technology-classification",
+          "from_port": "technology_classification_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-apply_dictionary_rules-audit_table-to-save_html_report-report_in",
+          "from_node": "node-apply-dictionary-rules",
+          "from_port": "audit_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        },
+        {
+          "edge_id": "edge-normalize_metadata-metadata_audit_table-to-save_html_report-report_in",
+          "from_node": "node-normalize-metadata",
+          "from_port": "metadata_audit_table",
+          "to_node": "node-save-html-report",
+          "to_port": "report_in"
+        }
+      ],
+      "groups": [],
+      "viewport": {
+        "x": 0,
+        "y": 0,
+        "zoom": 0.82
+      },
+      "created_at": "2026-12-26T15:48:55.375151+08:00",
+      "updated_at": "2026-12-26T15:48:55.375151+08:00"
+    }
+  ],
+  "active_workflow_id": "workflow-sample-02-incopat-patent-technology-graph",
+  "run_history": [],
+  "results": {
+    "storage": "project.db",
+    "table": "result_tables",
+    "keys": {
+      "frequency_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "term_document_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "term_year_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "cooccurrence_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "similarity_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "selected_feature_terms": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "focus_term_summary": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "keyword_result": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "keyword_cluster_result": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "institution_keyword_cooccurrence": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "institution_topic_cooccurrence": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "clustering_result": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "graph_node_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "graph_edge_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "graph_metric_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "community_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "main_path_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "link_prediction_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "technology_indicator_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "technology_classification_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "metadata_audit_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "audit_table": {
+        "row_count": 0,
+        "preview_rows": 0
+      },
+      "report_files": {
+        "row_count": 0,
+        "preview_rows": 0
+      }
+    }
+  },
+  "dictionary_set": {
+    "id": "dict-default",
+    "name": "默认词表集",
+    "version": "2.0.0",
+    "bound_to_project": true,
+    "storage": "project.db",
+    "table": "dictionary_tables",
+    "collections": {
+      "stopwords": {
+        "kind": "stopwords",
+        "name": "停用词",
+        "description": "过滤无分析意义的虚词、常用词和套话。",
+        "table_count": 3,
+        "entry_count": 2092
+      },
+      "custom_lexicon": {
+        "kind": "custom_lexicon",
+        "name": "自定义词典",
+        "description": "告诉切词器哪些术语和专名应该整体保留。",
+        "table_count": 4,
+        "entry_count": 37876
+      },
+      "phrase_lexicon": {
+        "kind": "phrase_lexicon",
+        "name": "短语词典",
+        "description": "把多词短语或固定表达当成一个整体处理。",
+        "table_count": 2,
+        "entry_count": 8521
+      },
+      "synonym_map": {
+        "kind": "synonym_map",
+        "name": "同义词表",
+        "description": "把别名、区域说法和常见替代表达归并成统一写法。",
+        "table_count": 2,
+        "entry_count": 531
+      },
+      "near_synonym_map": {
+        "kind": "near_synonym_map",
+        "name": "近义词表",
+        "description": "保留可选的扩展归并资源，适合更强的术语合并。",
+        "table_count": 2,
+        "entry_count": 19
+      },
+      "standard_terms": {
+        "kind": "standard_terms",
+        "name": "标准词库",
+        "description": "用确定的一对一规则做词形和标准写法归一。",
+        "table_count": 5,
+        "entry_count": 31422
+      },
+      "exclusion_terms": {
+        "kind": "exclusion_terms",
+        "name": "排除词表",
+        "description": "在当前课题无关时可整批排除的人名、地名或噪声词。",
+        "table_count": 3,
+        "entry_count": 58464
+      },
+      "regex_rules": {
+        "kind": "regex_rules",
+        "name": "Regex 规则",
+        "description": "用于清洗和标准化的正则表达式规则。",
+        "table_count": 1,
+        "entry_count": 0
+      }
+    }
+  },
+  "incremental_state": {},
+  "document_count": 240,
+  "run_count": 0
+}

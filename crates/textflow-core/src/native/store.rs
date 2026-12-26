@@ -1,0 +1,325 @@
+//! v2 projects have a SQLite data plane plus small, readable JSON manifests.
+//! Store the next manifest in the *same* transaction as the data. Replay a
+//! committed but unpublished manifest after a crash. No user paths in the journal.
+use crate::{model::field, repository::file};
+use anyhow::{Context, Result, ensure};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File},
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use uuid::Uuid;
+
+const PENDING: &str = "native_pending_v1";
+const METADATA: [&str; 3] = ["import_template", "corpus_views", "ingestion_specs"];
+
+pub(super) fn digest(payload: &Value) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut sorted = payload.clone();
+    sorted.sort_all_objects();
+    let mut s = "sha256:".to_string();
+    for b in Sha256::digest(serde_json::to_vec(&sorted)?) {
+        write!(&mut s, "{b:02x}")?;
+    }
+    Ok(s)
+}
+
+pub(super) fn id(prefix: &str) -> String {
+    format!("{prefix}-{}", &Uuid::new_v4().simple().to_string()[..16])
+}
+
+pub(super) fn now() -> Result<String> {
+    Ok(OffsetDateTime::now_utc().format(&Rfc3339)?)
+}
+
+pub(super) fn lock(workspace: &Path) -> Result<File> {
+    let p = workspace.join(".studio.lock");
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(p)?;
+    lock.try_lock()
+        .context("另一个 TextFlow 窗口正在保存同一工作区，请稍后重试")?;
+    Ok(lock)
+}
+
+pub(super) fn save_new(path: &Path, data: &Value) -> Result<()> {
+    let tmp = tempfile::NamedTempFile::new_in(path.parent().context("请输入目标文件名")?)?;
+    {
+        let mut writer = BufWriter::new(tmp.as_file());
+        serde_json::to_writer_pretty(&mut writer, data)?;
+        writer.flush()?;
+    }
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(path)
+        .context("无法保存，请选择新的文件名")?;
+    Ok(())
+}
+
+pub(super) fn atomic(path: &Path, data: &Value) -> Result<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().context("路径缺少父目录")?)?;
+    {
+        let mut writer = BufWriter::new(tmp.as_file_mut());
+        serde_json::to_writer_pretty(&mut writer, data)?;
+        writer.write_all(b"\n")?;
+        writer.flush()?;
+    }
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)
+        .with_context(|| format!("无法写入 {}", path.display()))?;
+    Ok(())
+}
+
+/// Resolve one application-owned child. Defend against junctions and symlinks
+/// in a project moved here from another computer.
+pub(super) fn child(parent: &Path, name: &str) -> Result<PathBuf> {
+    ensure!(
+        Path::new(name).file_name() == Some(name.as_ref()) && !name.contains([':', '/', '\\']),
+        "项目内文件名无效"
+    );
+    let target = parent.join(name);
+    if target.try_exists()? {
+        ensure!(
+            !target.is_symlink()
+                && target.canonicalize()?.parent() == Some(&parent.canonicalize()?),
+            "项目路径异常，请检查链接"
+        );
+    } else {
+        ensure!(!target.is_symlink(), "项目路径指向无效链接");
+    }
+    Ok(target)
+}
+
+pub(super) fn directory(parent: &Path, name: &str) -> Result<PathBuf> {
+    let path = child(parent, name)?;
+    if !path.try_exists()? {
+        fs::create_dir(&path)?;
+    }
+    ensure!(path.is_dir(), "项目目录被其他文件占用");
+    Ok(path)
+}
+
+pub(super) fn connect(root: &Path, write: bool) -> Result<Connection> {
+    let flag = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let db = Connection::open_with_flags(
+        child(root, "project.db")?,
+        flag | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(Duration::from_secs(4))?;
+    db.execute_batch("PRAGMA trusted_schema=OFF;PRAGMA foreign_keys=ON;")?;
+    if write {
+        db.execute_batch("PRAGMA synchronous=FULL;")?;
+    }
+    check_schema(&db, write)?;
+    Ok(db)
+}
+
+fn check_schema(db: &Connection, write: bool) -> Result<()> {
+    let version: String = db.query_row(
+        "SELECT value FROM schema_meta WHERE key='schema_version'",
+        [],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        version == "2026-05-v1",
+        "此数据库版本无法直接写入。请备份原项目，尝试通过“迁移旧项目”另存副本。"
+    );
+    if write {
+        let triggers: i64 = db.query_row(
+            "SELECT COUNT(*) FROM sqlite_schema WHERE type='trigger'",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(triggers == 0, "数据库含有非标准触发器，已取消写入");
+    }
+    Ok(())
+}
+
+fn pending(db: &Connection) -> Result<Option<String>> {
+    Ok(db
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key=?1",
+            [PENDING],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+pub(super) fn validate(m: &Value) -> Result<()> {
+    ensure!(
+        m["schema_version"] == "2.0.0"
+            && !field(m, "id").is_empty()
+            && m["dictionary_set"]["storage"] == "project.db"
+            && m["results"]["storage"] == "project.db"
+            && m["workflow_definitions"].is_array()
+            && m["run_history"].is_array(),
+        "不是标准 v2 项目，写入已取消"
+    );
+    Ok(())
+}
+
+pub(super) fn metadata(root: &Path, m: &Value) -> Result<()> {
+    let dir = directory(root, "metadata")?;
+    for key in METADATA {
+        let target = child(&dir, &format!("{key}.json"))?;
+        if !target.try_exists()? || file(&target).ok().as_ref() != Some(&m[key]) {
+            atomic(&target, &m[key])?;
+        }
+    }
+    Ok(())
+}
+
+fn publish(root: &Path, db: &Connection, m: &Value, previous: &Value) -> Result<()> {
+    let path = child(root, "project.json")?;
+    let current = file(&path)?;
+    validate(m)?;
+    ensure!(
+        current["id"] == m["id"] && (current["updated_at"] == *previous || current == *m),
+        "项目在另一个程序中已变更，已保留待恢复版本"
+    );
+    metadata(root, m)?;
+    if current != *m {
+        atomic(&path, m)?;
+    }
+    db.execute("DELETE FROM schema_meta WHERE key=?1", [PENDING])?;
+    Ok(())
+}
+
+/// A normal open needs no writes. Retry after obtaining the workspace lock so
+/// another window cannot race the publication of an in-flight command.
+pub(crate) fn recover(root: &Path) -> Result<bool> {
+    if pending(&connect(root, false)?)?.is_some() {
+        let _guard = lock(
+            root.parent()
+                .and_then(Path::parent)
+                .context("项目目录无效")?,
+        )?;
+        recover_locked(root)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+pub(super) fn recover_locked(root: &Path) -> Result<()> {
+    let db = connect(root, true)?;
+    if let Some(data) = pending(&db)? {
+        let journal: Value = serde_json::from_str(&data).context("保存记录损坏")?;
+        publish(root, &db, &journal["manifest"], &journal["previous"])?;
+    }
+    Ok(())
+}
+
+pub(super) fn mutate<T>(
+    root: &Path,
+    project_id: &str,
+    edit: impl FnOnce(&Connection, &mut Value) -> Result<T>,
+) -> Result<T> {
+    let mut db = connect(root, true)?;
+    mutate_on(&mut db, root, project_id, edit)
+}
+
+pub(super) fn mutate_on<T>(
+    db: &mut Connection,
+    root: &Path,
+    project_id: &str,
+    edit: impl FnOnce(&Connection, &mut Value) -> Result<T>,
+) -> Result<T> {
+    if pending(db)?.is_some() {
+        recover_locked(root)?;
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Revalidate under the write lock, including on a reused connection.
+    check_schema(&tx, true)?;
+    let path = child(root, "project.json")?;
+    let mut m = file(&path)?;
+    validate(&m)?;
+    ensure!(m["id"] == project_id, "项目编号已变化，请重新打开项目");
+    let previous = m["updated_at"].take();
+    m["updated_at"] = now()?.into();
+    let value = edit(&tx, &mut m)?;
+    ensure!(m["id"] == project_id, "编辑不得修改项目编号");
+    validate(&m)?;
+    let doc_count: i64 = tx.query_row("SELECT COUNT(*) FROM corpus_documents", [], |r| r.get(0))?;
+    m["document_count"] = doc_count.into();
+    m["run_count"] = m["run_history"].as_array().unwrap().len().into();
+    let mut journal = json!({"previous":previous});
+    journal["manifest"] = m;
+    let encoded = serde_json::to_string(&journal)?;
+    tx.execute(
+        "INSERT INTO schema_meta (key,value) VALUES (?1,?2)",
+        [PENDING, &encoded],
+    )?;
+    tx.commit()?;
+    publish(root, db, &journal["manifest"], &previous)
+        .context("操作已提交，清单尚未发布。请重新打开工作区恢复，勿重复提交")?;
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use anyhow::bail;
+    #[test]
+    fn rollback_and_recover_committed_sqlite_update() -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = work.path().join("projects/new.tfproj");
+        fs::create_dir_all(&root)?;
+        let db = Connection::open(root.join("project.db"))?;
+        db.execute_batch(
+            "CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT);
+            INSERT INTO schema_meta VALUES('schema_version','2026-05-v1');
+            CREATE TABLE corpus_documents(id TEXT);",
+        )?;
+        let path = root.join("project.json");
+        let mut manifest = json!({"id":"x","schema_version":"2.0.0","updated_at":"then","workflow_definitions":[],"run_history":[],
+            "dictionary_set":{"storage":"project.db"},"results":{"storage":"project.db"},"corpus_views":[]});
+        atomic(&path, &manifest)?;
+        let failure = mutate::<()>(&root, "x", |db, _| {
+            db.execute("INSERT INTO corpus_documents VALUES ('a')", [])?;
+            bail!("failure")
+        });
+        assert!(failure.is_err());
+        assert_eq!(file(&path)?, manifest);
+        assert_eq!(
+            db.query_row("SELECT COUNT(*) FROM corpus_documents", [], |r| r
+                .get::<_, i64>(0))?,
+            0
+        );
+        manifest["updated_at"] = json!("next");
+        manifest["corpus_views"] = json!([{"name":"例"}]);
+        db.execute(
+            "INSERT INTO schema_meta VALUES (?1,?2)",
+            [
+                PENDING,
+                &json!({"previous":"then","manifest":manifest}).to_string(),
+            ],
+        )?;
+        recover(&root)?;
+        recover(&root)?;
+        assert!(pending(&db)?.is_none());
+        assert_eq!(file(&path)?, manifest);
+        assert_eq!(
+            file(&root.join("metadata/corpus_views.json"))?,
+            manifest["corpus_views"]
+        );
+        mutate(&root, "x", |db, _| {
+            db.execute("INSERT INTO corpus_documents VALUES ('a')", [])?;
+            Ok(())
+        })?;
+        assert_eq!(file(&path)?["document_count"], 1);
+        assert!(child(&root, "../outside").is_err());
+        let _locked = lock(work.path())?;
+        assert!(lock(work.path()).is_err());
+        Ok(())
+    }
+}

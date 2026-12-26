@@ -1,0 +1,33 @@
+*{box-sizing:border-box}
+html{background:#f0f5fc;color:#182942;font:15px/1.6 system-ui,"Microsoft YaHei UI","PingFang SC",sans-serif}
+body{margin:0}
+main{max-width:1232px;margin:0 auto;padding:38px 28px}
+header,section,figure{background:white;border:1px solid #dce6f2;border-radius:19px;overflow:hidden;margin:0;break-inside:avoid}
+header{background:linear-gradient(114deg,#112b59,#154f91 68%,#11706f);color:white;padding:30px 38px}
+.brand{display:flex;align-items:center;gap:11px;color:#d8ebff;font-weight:600}
+.brand i{width:22px;height:22px;border:5px solid #48d7cc;border-bottom-color:#eefbff;border-radius:50%}
+h1,h2,h3,p,dl,dt,dd{margin:0;overflow-wrap:anywhere}
+h1{font-size:clamp(28px,3vw,42px);margin:21px 0 24px;line-height:1.35}
+dl{display:flex;flex-wrap:wrap;gap:18px 58px}
+dt{color:#d8ebff;font-size:14px}
+dd{font-size:24px;font-weight:650;font-variant-numeric:tabular-nums}
+.plots{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0 26px}
+figure:only-child{grid-column:1/-1}
+figure svg{width:100%;height:auto;display:block}
+h2{margin:22px 0 6px;font-size:23px}
+p,footer{color:#566c85;font-size:14px}
+.notes{padding:20px 26px}
+.notes h2{margin-top:0;font-size:16px;color:#1359ab}
+.notes p{margin:3px 0}
+section{margin:16px 0}
+.cap{display:flex;align-items:center;justify-content:space-between;padding:16px 22px}
+h3{font-size:18px}
+b{font-size:13px;font-weight:550;color:#116660;background:#e9f8f5;border-radius:20px;padding:3px 14px}
+.scroll{overflow:auto}
+table{width:100%;border-spacing:0;text-align:left;font-size:14px;font-variant-numeric:tabular-nums}
+th,td{padding:11px 20px;white-space:nowrap;border-top:1px solid #e5edf5}
+th{color:#395573;background:#f4f7fd;font-weight:600}
+tr:hover td{background:#edf7ff}
+footer{margin:24px 0 10px}
+@media(max-width:900px){main{padding:14px}.plots{grid-template-columns:1fr}header{padding:22px}}
+@media print{html{background:white}main{padding:0}header{color:#172a44;background:white}dt,.brand{color:#355477}.plots{grid-template-columns:1fr}th,td{padding:4px;white-space:normal;word-break:break-word;font-size:9px}.scroll{overflow:visible}table{table-layout:fixed}}

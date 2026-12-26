@@ -1,0 +1,200 @@
+//! The document and term axes represent different questions. Cluster each
+//! on its own vectors; only the document assignments feed institution topics.
+use super::{
+    Matrix, decimal,
+    spherical::{Row, Vectors},
+};
+use crate::{
+    ClusterInfo, DocumentCluster, InstitutionTopic, KeywordCluster, Options, Tables, Topic,
+    prepare::Prepared,
+};
+use indexmap::IndexMap;
+use std::sync::Arc;
+
+impl Matrix<'_> {
+    fn vectors(&self, transpose: bool, feature_limit: Option<usize>) -> Vectors {
+        let docs = self.offsets.len() - 1;
+        let terms = self.terms.len();
+        let (height, width) = if transpose {
+            (terms, docs)
+        } else {
+            (docs, terms)
+        };
+        let mut result = Vectors {
+            control: self.control.clone(),
+            rows: vec![Row::new(); height],
+            width,
+        };
+        for (i, pair) in self.offsets.windows(2).enumerate() {
+            if !transpose {
+                result.rows[i].reserve_exact(pair[1] - pair[0]);
+            }
+            for p in pair[0]..pair[1] {
+                let weight = self.values[p];
+                if weight <= 0. {
+                    continue;
+                }
+                let term = self.indices[p];
+                if transpose {
+                    if feature_limit.is_some_and(|k| self.ranks[term] >= k) {
+                        continue;
+                    }
+                    result.rows[term].push((i, weight));
+                } else {
+                    result.rows[i].push((term, weight));
+                }
+            }
+        }
+        result.normalize();
+        result
+    }
+
+    pub(super) fn group_documents(
+        &self,
+        docs: &[Prepared],
+        options: &Options,
+        tables: &mut Tables,
+    ) -> ClusterInfo {
+        let data = self.vectors(false, None);
+        let fit = || data.fit(options.cluster_k);
+        let project = || options.document_clusters.then(|| data.coordinates());
+        // The scatter uses the input vectors independently of the assignments.
+        // Only the outer reductions run concurrently; each row keeps its order.
+        let (mut groups, xy) = if options.document_clusters
+            && self.indices.len() >= 65_536
+            && textflow_kernels::runtime::threads() > 1
+        {
+            textflow_kernels::runtime::install(|| rayon::join(fit, project))
+        } else {
+            (fit(), project())
+        };
+        let mut terms: Vec<Vec<Arc<str>>> = Vec::new();
+        let mut labels: Vec<Arc<str>> = Vec::new();
+        for center in &mut groups.centers {
+            center.sort_unstable_by(|&(i, a), &(j, b)| {
+                b.total_cmp(&a)
+                    .then_with(|| self.terms[i].cmp(self.terms[j]))
+            });
+            let best = center
+                .iter()
+                .take(6)
+                .map(|&(i, _)| Arc::from(self.terms[i]))
+                .collect::<Vec<Arc<str>>>();
+            labels.push(label(&best));
+            terms.push(best);
+        }
+        let mut totals = vec![(0usize, 0.); groups.centers.len()];
+        let mut relations = IndexMap::<(Arc<str>, usize, Option<i64>), usize>::new();
+        for (i, doc) in docs.iter().enumerate() {
+            let Some(id) = groups.labels[i] else {
+                continue;
+            };
+            totals[id].0 += 1;
+            totals[id].1 += groups.cosine[i];
+            if let Some(points) = &xy {
+                let (x, y) = points[i];
+                tables.clustering_result.push(DocumentCluster {
+                    doc_id: doc.id.clone(),
+                    cluster_id: id,
+                    x: decimal(x, 1e9),
+                    y: decimal(y, 1e9),
+                    title: doc.title.clone(),
+                    year: doc.year,
+                    source: doc.source.clone(),
+                    institution: doc.institution.clone(),
+                    topic_label: labels[id].clone(),
+                    distance_to_centroid: decimal(1. - groups.cosine[i], 1e6),
+                });
+            }
+            if options.institution_topics
+                && options.institution_topic_k.is_none()
+                && let Some(name) = doc.institution.as_ref().filter(|s| !s.trim().is_empty())
+            {
+                *relations.entry((name.clone(), id, doc.year)).or_default() += 1;
+            }
+        }
+        tables.institution_topic_cooccurrence = relations
+            .into_iter()
+            .map(|((institution, id, year), count)| InstitutionTopic {
+                institution,
+                topic_id: id,
+                topic_label: labels[id].clone(),
+                cooccurrence_count: count,
+                representative_terms: terms[id].iter().take(3).cloned().collect(),
+                year,
+            })
+            .collect();
+        tables.topic_summary_table = totals
+            .into_iter()
+            .enumerate()
+            .map(|(id, (count, total))| Topic {
+                topic_id: id,
+                topic_label: labels[id].clone(),
+                topic_algorithm: groups.info.method,
+                document_count: count,
+                average_topic_score: decimal(total / count as f64, 1e6),
+                top_terms: terms[id]
+                    .iter()
+                    .map(AsRef::as_ref)
+                    .collect::<Vec<&str>>()
+                    .join(" / "),
+            })
+            .collect();
+        groups.info
+    }
+
+    pub(super) fn group_terms(&self, options: &Options, tables: &mut Tables) -> ClusterInfo {
+        let (k, limit) = options
+            .branches
+            .as_ref()
+            .map_or((options.cluster_k, None), |axes| {
+                (axes.keyword_cluster_k, options.feature_term_count)
+            });
+        let data = self.vectors(true, limit.filter(|_| !self.ranks.is_empty()));
+        let groups = data.fit(k);
+        let mut members = vec![Vec::new(); groups.centers.len()];
+        for (i, &id) in groups.labels.iter().enumerate() {
+            if let Some(id) = id {
+                members[id].push(i);
+            }
+        }
+        for (id, mut terms) in members.into_iter().enumerate() {
+            terms.sort_unstable_by(|&i, &j| {
+                groups.cosine[j]
+                    .total_cmp(&groups.cosine[i])
+                    .then_with(|| self.terms[i].cmp(self.terms[j]))
+            });
+            let selected = terms
+                .iter()
+                .take(3)
+                .map(|&i| Arc::from(self.terms[i]))
+                .collect::<Vec<Arc<str>>>();
+            let title = label(&selected);
+            tables
+                .keyword_cluster_result
+                .extend(
+                    terms
+                        .into_iter()
+                        .enumerate()
+                        .map(|(rank, i)| KeywordCluster {
+                            term: self.terms[i].to_owned(),
+                            cluster_id: id,
+                            distance_to_centroid: decimal(1. - groups.cosine[i], 1e6),
+                            is_label_term: rank < 3,
+                            topic_label: title.clone(),
+                        }),
+                );
+        }
+        groups.info
+    }
+}
+
+fn label(terms: &[Arc<str>]) -> Arc<str> {
+    terms
+        .iter()
+        .take(3)
+        .map(AsRef::as_ref)
+        .collect::<Vec<&str>>()
+        .join(" / ")
+        .into()
+}

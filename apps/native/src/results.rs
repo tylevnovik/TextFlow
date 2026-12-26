@@ -1,0 +1,831 @@
+use super::*;
+use textflow_core::result_base;
+mod columns;
+mod compare;
+mod concordance;
+pub use columns::Complete;
+mod quick;
+#[derive(Default)]
+pub struct Analysis {
+    pub key: String,
+    pub chart: bool,
+    pub plot: charts::Plot,
+    pub flip: bool,
+    pub full: Option<columns::Complete>,
+    pub loading: Option<Task<()>>,
+    pub quick: Option<Value>,
+    pub columns: Vec<String>,
+    pub all_frequencies: bool,
+    pub evidence: Option<concordance::Reader>,
+    pub comparison: Option<compare::View>,
+}
+
+fn frequency_limit(run: Option<&Value>, loaded: usize, total: usize) -> Option<usize> {
+    let n = usize::try_from(run?["execution_plan"]["frequency_top_n"].as_u64()?).ok()?;
+    (n > 0 && n < total && total == loaded).then_some(n)
+}
+
+impl Analysis {
+    pub fn frequency_limit(&self, pr: &Project, loaded: usize) -> Option<usize> {
+        if result_base(&self.key) != "frequency_table" || self.quick.is_some() {
+            return None;
+        }
+        let total = *pr.result_counts.get(&self.key)?;
+        if self.key == "frequency_table" {
+            return frequency_limit(pr.latest(), loaded, total);
+        }
+        let n = usize::try_from(
+            pr.latest()?["execution_plan"]["analysis_outputs"][&self.key]["top_n"].as_u64()?,
+        )
+        .ok()?;
+        (n > 0 && n < total && total == loaded).then_some(n)
+    }
+    pub fn sync(&mut self, ws: &Workspace, op: Op) {
+        self.evidence = None;
+        self.comparison = None;
+        if self.quick.is_some() {
+            *self = Self::default()
+        }
+        self.loading = None;
+        self.full = None;
+        if let Some(pr) = &ws.current_project {
+            let keys = pr.result_keys();
+            if !keys.contains(&self.key.as_str())
+                || matches!(op, Op::RunWorkflow | Op::RunExperimentMatrix)
+            {
+                self.key = keys.first().copied().unwrap_or("").to_owned();
+                self.chart = true;
+                self.all_frequencies = false;
+                self.columns.clear();
+            }
+        }
+    }
+}
+pub fn status(s: &str) -> &str {
+    match s {
+        "open" => "待复核",
+        "resolved" => "已解决",
+        "running" => "运行中",
+        "completed" | "success" => "已完成",
+        "failed" | "error" => "失败",
+        "partial" => "部分完成",
+        "skipped" => "已跳过",
+        "warning" => "需注意",
+        "ready" => "就绪",
+        "cancelled" => "已取消",
+        "pending" => "待处理",
+        _ => s,
+    }
+}
+pub fn column_name(s: &str) -> &str {
+    match s {
+        "id" => "编号",
+        "share_percent" => "占比（%）",
+        "left_count" => "左表",
+        "right_count" => "右表",
+        "count_delta" => "差值",
+        "count_change" => "变化",
+        "title" => "标题",
+        "title_a" => "标题 A",
+        "title_b" => "标题 B",
+        "doc_id_a" => "文档编号 A",
+        "doc_id_b" => "文档编号 B",
+        "year_a" => "年份 A",
+        "year_b" => "年份 B",
+        "institution_a" => "机构 A",
+        "institution_b" => "机构 B",
+        "similarity" => "相似度",
+        "similarity_method" => "相似度算法",
+        "topic_score" => "主题得分",
+        "topic_algorithm" => "主题算法",
+        "top_terms" => "代表词",
+        "document_count" => "文档数",
+        "term_count" => "词频",
+        "group_field" => "分组字段",
+        "group_value" => "分组值",
+        "baseline_group" => "基准组",
+        "comparison_group" => "比较组",
+        "normalized_frequency" => "相对频率",
+        "baseline_normalized_frequency" => "基准组频率",
+        "comparison_normalized_frequency" => "比较组频率",
+        "baseline_term_count" => "基准组词频",
+        "baseline_total_terms" => "基准组总词数",
+        "comparison_term_count" => "比较组词频",
+        "baseline_document_count" => "基准组文档数",
+        "comparison_document_count" => "比较组文档数",
+        "ratio_vs_baseline" | "relative_ratio" => "与基准组之比",
+        "llr" => "对数似然比",
+        "total_terms" => "总词数",
+        "silhouette_score" => "轮廓系数",
+        "davies_bouldin_score" => "DB 指数",
+        "cluster_count" => "分组数",
+        "cluster_size" => "组内数量",
+        "cluster_share" => "组内占比",
+        "row_type" => "统计层级",
+        "centroid_x" => "中心 X",
+        "centroid_y" => "中心 Y",
+        "time_bucket" => "时间段",
+        "split_name" => "子集",
+        "metric" => "指标",
+        "metric_field" => "指标字段",
+        "source_kind" => "条件来源",
+        "values" => "条件值",
+        "matched_count" => "匹配",
+        "unmatched_count" => "未匹配",
+        "corpus_input_count" => "输入文档",
+        "table_input_count" => "输入行数",
+        "passed" => "已放行",
+        "waiting" => "待复核",
+        "required_status" => "放行条件",
+        "threshold" => "阈值",
+        "observed_value" => "观测值",
+        "input_count" => "输入数量",
+        "operator" => "判断条件",
+        "candidate_row_count" => "候选行数",
+        "selected_term_count" => "入选词数",
+        "tokens_before" => "聚焦前词数",
+        "tokens_after" => "聚焦后词数",
+        "token_retention_ratio" => "词项保留率",
+        "selected_terms_preview" => "入选词预览",
+        "term_source" => "词项来源",
+        "term_field" => "词项字段",
+        "max_terms" => "最多词项",
+        "on_empty" => "无匹配时",
+        "average_topic_score" => "主题平均得分",
+        "weight" => "权重",
+        "community_id" => "社群编号",
+        "community_size" => "社群规模",
+        "degree" => "节点度数",
+        "pagerank" => "PageRank",
+        "betweenness" => "中介中心性",
+        "closeness" => "接近中心性",
+        "edge_weight" => "连边权重",
+        "path_length" => "路径长度",
+        "main_path_mode" => "主路径算法",
+        "total_tf" => "总词频",
+        "total_df" => "总文档频次",
+        "baseline_tf" => "基期词频",
+        "recent_tf" => "近期词频",
+        "growth_rate" => "增长率",
+        "novelty_score" => "新颖性",
+        "disruption_score" => "颠覆性",
+        "maturity_score" => "成熟度",
+        "technology_class" => "技术类别",
+        "confidence" => "置信度",
+        "primary_reason" => "主要依据",
+        "field" => "字段",
+        "before" | "old_value" => "原值",
+        "after" | "new_value" => "新值",
+        "cache_key" => "缓存标识",
+        "error" => "错误原因",
+        "fusion_group" => "融合组",
+        "algorithm" => "计算方法",
+        "name" => "名称",
+        "kind" => "类型",
+        "term" => "词项",
+        "tf" => "词频",
+        "df" => "文档频次",
+        "ratio" => "占比",
+        "first_year" => "首次出现",
+        "last_year" => "最后出现",
+        "word_length" => "词长",
+        "avg_per_doc" => "篇均频次",
+        "term_a" => "词项 A",
+        "term_b" => "词项 B",
+        "cooccurrence_count" => "共现次数",
+        "rank" => "排名",
+        "score" => "得分",
+        "term_count_in_doc" => "文档内频次",
+        "tf_in_year" => "年度词频",
+        "df_in_year" => "年度文档数",
+        "ratio_in_year" => "年度占比",
+        "scope" => "范围",
+        "keyword" => "关键词",
+        "cluster_id" => "分组",
+        "topic_id" => "主题编号",
+        "topic_label" => "主题",
+        "distance_to_centroid" => "中心距离",
+        "is_label_term" => "代表词",
+        "representative_terms" => "代表词项",
+        "selected" => "选用",
+        "year" => "年份",
+        "source" => "来源",
+        "doc_id" => "文档编号",
+        "source_profile" => "来源类型",
+        "raw_text" => "原始正文",
+        "clean_text" => "清洗后正文",
+        "normalized_text" => "标准化正文",
+        "tokens" => "词项",
+        "phrase_hits" => "命中短语",
+        "filtered_tokens" => "保留词项",
+        "institution" => "机构",
+        "author" => "作者",
+        "country_or_region" => "国家或地区",
+        "category_or_tag" => "类别或标签",
+        "keyword_field" => "关键词字段",
+        "status" => "状态",
+        "raw_hash" => "原文指纹",
+        "extra_metadata" => "补充信息",
+        "language" => "语言",
+        "target" => "目标",
+        "notes" => "备注",
+        "last_hits" => "上次审计命中",
+        "occurrences" => "出现次数",
+        "rule_entry_id" => "词条编号",
+        "hits" => "词表原始计数",
+        "enabled" => "启用",
+        "tags" => "标签",
+        "position" => "位置",
+        "source_term" => "原词",
+        "target_term" => "目标词",
+        "rule_type" => "规则类型",
+        "rule_source" => "规则来源",
+        "rule_key" => "规则键",
+        "action" => "动作",
+        "review_id" => "任务编号",
+        "review_type" => "复核类型",
+        "description" => "说明",
+        "payload" => "建议",
+        "target_ref" => "对象",
+        "resolution" => "处理结果",
+        "experiment_id" => "实验编号",
+        "variant_matrix" => "实验方案",
+        "workflow_id" => "流程编号",
+        "workflow_name" => "工作流",
+        "project_id" => "项目编号",
+        "run_id" => "运行编号",
+        "updated_at" => "更新时间",
+        "created_at" => "创建时间",
+        "started_at" => "开始时间",
+        "ended_at" => "结束时间",
+        "duration_ms" => "耗时 (ms)",
+        "cache_hit" => "使用缓存",
+        "node_id" => "节点编号",
+        "node_type" => "节点类型",
+        "label" => "名称",
+        "output_summary" => "输出摘要",
+        "processed_document_count" => "处理文档",
+        "run_mode" => "运行模式",
+        "level" => "级别",
+        "message" => "信息",
+        "step" => "步骤",
+        "timestamp" => "时间",
+        "row_count" => "行数",
+        "path" => "路径",
+        "artifact_id" => "产物编号",
+        "preview_rows" => "预览行数",
+        _ => columns::semantic_name(s),
+    }
+}
+pub mod charts;
+
+pub fn result_name(key: &str) -> &str {
+    match key {
+        "filtered_documents" => "逐篇分词",
+        "frequency_table" => "词频统计",
+        "term_document_table" => "词项与文档",
+        "term_year_table" => "词项与年份",
+        "cooccurrence_table" => "词项共现",
+        "similarity_table" => "相似文档",
+        "topic_summary_table" => "主题概览",
+        "topic_term_table" => "主题与词项",
+        "document_topic_table" => "文档与主题",
+        "selected_feature_terms" => "特征词筛选",
+        "focus_term_summary" => "关注词汇总",
+        "keyword_result" => "关键词提取",
+        "keyword_cluster_result" => "关键词聚类",
+        "institution_keyword_cooccurrence" => "机构与关键词",
+        "institution_topic_cooccurrence" => "机构与主题",
+        "clustering_result" => "文档聚类",
+        "graph_node_table" => "网络节点",
+        "graph_edge_table" => "网络连边",
+        "graph_metric_table" => "网络指标",
+        "community_table" => "社群划分",
+        "main_path_table" => "主路径",
+        "link_prediction_table" => "关联预测",
+        "technology_indicator_table" => "技术指标",
+        "technology_classification_table" => "技术分类",
+        "audit_table" => "规则命中记录",
+        "metadata_audit_table" => "元数据更改记录",
+        "time_bucket_assignments" => "时间分桶",
+        "split_assignments" => "语料子集",
+        "group_compare_table" => "分组比较",
+        "keyness_table" => "关键性分析",
+        "cluster_evaluation_table" => "聚类评估",
+        "conditional_route_summary" => "分流摘要",
+        "matched_table" => "匹配记录",
+        "unmatched_table" => "未匹配记录",
+        "joined_table" => "连接结果",
+        "result_gate_summary" => "阈值判定",
+        "passed_table" => "通过阈值",
+        "blocked_table" => "未通过阈值",
+        "review_gate_summary" => "复核判定",
+        "approved_payload" => "复核已放行",
+        "blocked_payload" => "复核待放行",
+        "wasm_table" => "插件结果",
+        _ => textflow_core::semantic::title(key).unwrap_or(key),
+    }
+}
+
+impl Studio {
+    pub(super) fn result_title(&self, key: &str) -> String {
+        let base = result_base(key);
+        let title = result_name(base);
+        if self.analysis.quick.is_some() {
+            return title.to_owned();
+        }
+        let Some(run) = self.project().and_then(Project::latest) else {
+            return title.to_owned();
+        };
+        let map = &run["execution_plan"]["analysis_outputs"];
+        let info = &map[key];
+        let title = if base == "wasm_table" && !field(info, "label").is_empty() {
+            field(info, "label")
+        } else {
+            title
+        };
+        if let Some(route) = info["route"].as_u64().and_then(|n| n.checked_sub(1))
+            && let Some(name) = run["execution_plan"]["route_names"][route as usize].as_str()
+        {
+            let index = info["ordinal"].as_u64().unwrap_or(1);
+            let suffix = if let Some(w) = info["window"].as_u64() {
+                format!(" · 窗口 {w}")
+            } else {
+                String::new()
+            };
+            return format!("{title} {index} · {}{suffix}", clip(name, 14));
+        }
+        if info.is_null() || (base == key && map.get(format!("{base}__2")).is_none()) {
+            return title.to_owned();
+        }
+        let n = info["ordinal"].as_u64().unwrap_or(1);
+        let label = field(info, "label");
+        if let Some(window) = info["window"].as_u64() {
+            return format!("{title} {n} · 窗口 {window}");
+        }
+        if let Some(top) = info["top_n"].as_u64() {
+            return format!("{title} {n} · 前 {top} 项");
+        }
+        if label.is_empty() || title == label {
+            format!("{title} {n}")
+        } else {
+            format!("{title} {n} · {label}")
+        }
+    }
+    pub(super) fn result_choices(&self) -> Vec<&str> {
+        if let Some(meta) = &self.analysis.quick {
+            quick::quick_keys(meta)
+        } else {
+            self.project().map_or_else(Vec::new, Project::result_keys)
+        }
+    }
+    pub fn choose_result(&mut self, key: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.analysis = Analysis {
+            key,
+            chart: true,
+            quick: self.analysis.quick.take(),
+            ..Default::default()
+        };
+        if self.page != Page::Results {
+            self.go(Page::Results, w, cx);
+            return;
+        }
+        self.grid.reset();
+        self.clear_query(w, cx);
+        w.focus(&self.focus, cx);
+        self.prefetch_result(w, cx);
+        cx.notify();
+    }
+
+    /// Selection cancels the previous task. This is a background read, never
+    /// a busy/modal action. An error leaves the explicit loading path intact.
+    pub fn prefetch_result(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.engine.is_none()
+            || self.page != Page::Results
+            || self.busy.is_some()
+            || self.analysis.full.is_some()
+            || self.analysis.comparison.is_some()
+            || self.analysis.loading.is_some()
+        {
+            return;
+        }
+        let Some(pr) = self.project() else { return };
+        let key = self.analysis.key.clone();
+        let (op, expected, payload) = if let Some(meta) = &self.analysis.quick {
+            (
+                Op::LoadQuickTable,
+                meta["result_counts"][&key].as_u64().unwrap_or_default() as usize,
+                json!({"project_id":pr.id,"key":key,"input_sha256":meta["input_sha256"]}),
+            )
+        } else {
+            (
+                Op::LoadResult,
+                pr.result_counts.get(&key).copied().unwrap_or_default(),
+                json!({"project_id":pr.id,"key":key,"prefetch":true}),
+            )
+        };
+        if expected <= self.record_count() || expected > 12_000 || !charts::supported(&key) {
+            return;
+        }
+        self.analysis.loading = Some(cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(45))
+                .await;
+            let rx = this
+                .update(cx, |s, _| s.engine.as_ref()?.submit(op, payload).ok())
+                .ok()
+                .flatten();
+            let mut loaded = None;
+            if let Some(rx) = rx {
+                while let Ok(event) = rx.recv().await {
+                    if let Event::Complete(res) = event {
+                        if let Ok(mut response) = res
+                            && response.value["key"] == key
+                            && rows(&response.value["rows"]).len() == expected
+                        {
+                            loaded = Some(response.value["rows"].take());
+                        }
+                        break;
+                    }
+                }
+            }
+            let _ = this.update(cx, |s, cx| {
+                if s.page == Page::Results
+                    && s.analysis.key == key
+                    && (op == Op::LoadQuickTable) == s.analysis.quick.is_some()
+                {
+                    s.analysis.loading = None;
+                    if loaded.is_some() {
+                        s.analysis.full = loaded.map(Into::into);
+                        s.rebuild_grid(cx);
+                    }
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    pub fn results(&self, p: Palette, cx: &Context<Self>) -> Div {
+        if let Some(reader) = &self.analysis.evidence {
+            return self.evidence_view(reader, p, cx);
+        }
+        if let Some(view) = &self.analysis.comparison {
+            return self.counts_body(view, p, cx);
+        }
+        let Some(pr) = self.project() else {
+            return div();
+        };
+        let quick = self.analysis.quick.as_ref();
+        let keys = self.result_choices();
+        if keys.is_empty() {
+            return col()
+                .flex_1()
+                .justify_center()
+                .items_center()
+                .gap(px(8.))
+                .child(div().child(blank(
+                    Icon::ChartNoAxesCombined,
+                    "尚无分析结果",
+                    "运行工作流后，在这里查看图表、检索每条记录或导出报告。",
+                    p,
+                )))
+                .child(
+                    button("open-workflow", Icon::Workflow, "查看工作流", false, cx)
+                        .on_click(cx.listener(|s, _, w, cx| s.go(Page::Workflow, w, cx))),
+                );
+        }
+        let key = &self.analysis.key;
+        let wide = self.panel_width > 815.;
+        let loaded = self.record_count();
+        let total = quick
+            .map_or_else(
+                || pr.result_counts.get(key).copied(),
+                |meta| meta["result_counts"][key].as_u64().map(|n| n as usize),
+            )
+            .unwrap_or(loaded);
+        let subset = loaded < total;
+        let limit = self.analysis.frequency_limit(pr, loaded);
+        let chart = charts::supported(key);
+        let options = keys
+            .into_iter()
+            .map(|k| Choice::new(self.result_title(k), k == key, k.to_owned()))
+            .collect();
+        let selector = Picker::new(
+            "result-picker",
+            "结果表",
+            options,
+            cx.listener(|s, key: &String, w, cx| s.choose_result(key.clone(), w, cx)),
+        );
+        let bar = row()
+            .gap(px(if wide { 11. } else { 6. }))
+            .flex_shrink_0()
+            .child(selector)
+            .child(self.search_row(p))
+            .when(subset && self.analysis.loading.is_some(), |d| {
+                d.child(tiny(format!("读取 {} 行", count(total)), p))
+            })
+            .when(subset && self.analysis.loading.is_none(), |d| {
+                d.child(
+                    link("load-all", format!("加载全部 {}", count(total)), p).on_click(
+                        cx.listener(|s, _, w, cx| {
+                            if let Some(meta) = &s.analysis.quick {
+                                s.send(
+                                Op::LoadQuickTable,
+                                json!({"key":s.analysis.key,"input_sha256":meta["input_sha256"]}),
+                                w,
+                                cx,
+                            )
+                            } else {
+                                s.send(Op::LoadResult, json!({"key":s.analysis.key}), w, cx)
+                            }
+                        }),
+                    ),
+                )
+            })
+            .when(self.evidence_target().is_some(), |d| {
+                let reader = if wide {
+                    link("read-evidence", "查语境", p).child(icon(Icon::BookOpen, 15., brand(p)))
+                } else {
+                    mini("read-evidence", Icon::BookOpen, "查语境  Ctrl+E", p)
+                };
+                d.child(
+                    row()
+                        .flex_shrink_0()
+                        .on_children_prepainted(|_bounds, _, _cx| {
+                            #[cfg(feature = "capture")]
+                            gpui_liquid_glass::capture::record("read-evidence", &_bounds, _cx)
+                        })
+                        .child(reader.on_click(cx.listener(|s, _, w, cx| s.open_evidence(w, cx)))),
+                )
+            })
+            .when(wide && self.grid.items.selected.is_some(), |d| {
+                d.child(
+                    mini("copy-result", Icon::Copy, "复制选中行和列名  Ctrl+C", p)
+                        .on_click(cx.listener(|s, _, _, cx| s.copy_result(false, cx))),
+                )
+            })
+            .when(
+                self.height <= 620. && quick.is_none() && self.grid.items.selected.is_some(),
+                |d| {
+                    d.child(
+                        mini("review-result", Icon::ClipboardCheck, "提交复核", p)
+                            .on_click(cx.listener(|s, _, w, cx| s.new_review(w, cx))),
+                    )
+                },
+            )
+            .child(
+                mini("columns", Icon::Columns3, "选择显示列", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.choose_columns(w, cx))),
+            )
+            .when(chart, |d| {
+                d.child(
+                    tool(
+                        "chart-switch",
+                        Icon::ChartColumn,
+                        "显示或收起图表",
+                        self.analysis.chart,
+                        cx,
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.analysis.chart = !s.analysis.chart;
+                        cx.notify()
+                    })),
+                )
+            })
+            .child(
+                mini("row-details", Icon::Info, "查看完整记录", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.activate_row(w, cx))),
+            );
+        let mut body = col()
+            .flex_1()
+            .min_h_0()
+            .p(px(if wide { 19. } else { 13. }))
+            .gap(px(if self.height < 540. { 7. } else { 12. }))
+            .when_some(quick, |body, meta| {
+                body.child(self.quick_banner(meta, p, cx))
+            })
+            .child(bar);
+        let indices = &self.grid.items.visible;
+        if subset {
+            body = body.child(
+                row()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .child(icon(Icon::Info, 14., p.blue))
+                    .child(tiny(
+                        format!(
+                            "正在预览前 {} 行。筛选和图表仅覆盖已加载的数据，导出使用完整结果。",
+                            count(loaded)
+                        ),
+                        p,
+                    )),
+            );
+        }
+        if let Some(n) = limit {
+            let (hint, action) = if self.analysis.all_frequencies {
+                (
+                    format!("完整词表 · 共 {} 项", count(total)),
+                    format!("只看前 {} 项", count(n)),
+                )
+            } else {
+                (
+                    format!("仅在前 {} 个高频词中筛选，导出保留全部。", count(n)),
+                    format!("显示全部 {} 项", count(total)),
+                )
+            };
+            body = body.child(
+                row()
+                    .flex_shrink_0()
+                    .gap(px(7.))
+                    .child(icon(Icon::Info, 14., p.blue))
+                    .child(tiny(hint, p))
+                    .child(
+                        link("toggle-top", action, p).on_click(cx.listener(|s, _, _, cx| {
+                            s.analysis.all_frequencies = !s.analysis.all_frequencies;
+                            s.rebuild_grid(cx);
+                            cx.notify()
+                        })),
+                    ),
+            );
+        }
+        if chart && self.analysis.chart && !indices.is_empty() {
+            let h = (self.height * 0.295 - if subset || limit.is_some() { 21. } else { 0. })
+                .clamp(148., 320.);
+            body = body.child(self.chart(h, p, cx))
+        }
+        let columns = self.result_columns();
+        body = body.child(self.grid_view(columns, p, cx));
+        if self.height > 620. && quick.is_none() {
+            let stamp = pr
+                .latest()
+                .map_or_else(String::new, |r| timestamp(field(r, "started_at")));
+            body =
+                body.child(
+                    row()
+                        .gap(px(9.))
+                        .flex_shrink_0()
+                        .child(tiny(
+                            if wide {
+                                "单击列名排序   ·   双击行查看所有字段   ·   Ctrl+C 复制"
+                            } else {
+                                "Ctrl+C 复制选中行"
+                            },
+                            p,
+                        ))
+                        .child(gap())
+                        .when(self.grid.items.selected.is_some(), |d| {
+                            d.child(
+                                link("review-result", "提交复核", p)
+                                    .on_click(cx.listener(|s, _, w, cx| s.new_review(w, cx))),
+                            )
+                        })
+                        .child(link("source-run", format!("运行于 {stamp}"), p).on_click(
+                            cx.listener(|s, _, w, cx| {
+                                s.history.tab = 0;
+                                s.history.index = s
+                                    .project()
+                                    .map_or(0, |pr| pr.run_history.len().saturating_sub(1));
+                                s.go(Page::History, w, cx)
+                            }),
+                        )),
+                )
+        }
+        body
+    }
+
+    pub fn export_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.export_run(false, w, cx);
+    }
+    pub fn export_history(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.export_run(true, w, cx);
+    }
+    fn export_run(&mut self, history: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(project) = self.project() else {
+            return;
+        };
+        let Some(run) = (if history {
+            project.run_history.get(self.history.index)
+        } else {
+            project.latest()
+        }) else {
+            return;
+        };
+        let run_id = field(run, "run_id").to_owned();
+        let files = rows(&project.results["report_files"]);
+        let rebuild = history || files.is_empty();
+        let reported = |ext: &str| {
+            rebuild
+                || files
+                    .iter()
+                    .any(|f| f.as_str().is_some_and(|v| v.ends_with(ext)))
+        };
+        let formats = [
+            ("xlsx", "Excel 工作簿  ·  XLSX", true),
+            ("csv", "独立数据表  ·  CSV", reported(".csv")),
+            ("png", "图表  ·  PNG", reported(".png")),
+            ("html", "分析报告  ·  HTML", reported(".html")),
+        ];
+        let mut fields: Vec<Item> = formats
+            .into_iter()
+            .map(|(k, label, on)| Item::flag(k, label, on))
+            .collect();
+        let (title, hint) = if rebuild {
+            fields.push(
+                Item::flag("include_audit", "包含规则命中、元数据修改和逐篇词项", false)
+                    .hint("这些表可能含有原文片段。其他表也可能包含标题和机构名称。"),
+            );
+            (
+                if history {
+                    "导出所选运行"
+                } else {
+                    "导出本次运行"
+                },
+                "从这次运行保存的数据表生成新文件，无需重跑。",
+            )
+        } else {
+            fields.push(
+                Item::flag("from_snapshot", "从已保存的数据表重新生成", false).hint(
+                    "勾选后可补齐格式，重新绘图。需要导出完整规则记录时，请从运行记录中导出。",
+                ),
+            );
+            ("导出本次运行", "默认复制本次输出，缺少 Excel 时自动生成。")
+        };
+        self.show(Form::new(title,fields).detail(format!("{}   ·   {}\n{}保存到项目的 exports 目录。",field(run,"workflow_name"),timestamp(field(run,"started_at")),hint))
+            .commit("开始导出",move|s,v,w,cx|{
+                let enabled=formats.iter().filter_map(|(key,_,_)|(v[key]==true).then_some(*key)).collect::<Vec<_>>();
+                anyhow::ensure!(!enabled.is_empty(),"请选择至少一种格式");
+                s.send(Op::ExportProject,json!({"formats":enabled,"run_id":run_id,"from_snapshot":rebuild||v["from_snapshot"]==true,"include_audit":v["include_audit"]==true}),w,cx);
+                Ok(())
+            }),w,cx)
+    }
+
+    pub fn export_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(export) = &self.export else { return };
+        let dir = PathBuf::from(field(export, "export_dir"));
+        let names = rows(&export["files"])
+            .iter()
+            .filter_map(|f| std::path::Path::new(field(f, "path")).file_name()?.to_str())
+            .collect::<Vec<_>>();
+        let mut fields = vec![
+            Item::note("文件夹", dir.display().to_string()),
+            Item::note(
+                "已导出",
+                if names.is_empty() {
+                    "没有找到所选格式的输出文件。".to_owned()
+                } else {
+                    names.join("\n")
+                },
+            ),
+        ];
+        if !rows(&export["missing_formats"]).is_empty() {
+            fields.insert(
+                0,
+                Item::note(
+                    "本次运行未生成",
+                    format!(
+                        "{}。{}",
+                        display(&export["missing_formats"]),
+                        if export["from_snapshot"] == true {
+                            "本次运行没有可绘制的相应数据。"
+                        } else {
+                            "可勾选从已保存的数据表重新生成，或检查工作流输出节点。"
+                        }
+                    ),
+                ),
+            );
+        }
+        self.show(
+            Form::new(format!("导出完成 · {} 个文件", names.len()), fields).commit(
+                "打开文件夹",
+                move |_, _, _, cx| {
+                    anyhow::ensure!(dir.is_dir(), "导出目录已经移动");
+                    cx.open_with_system(&dir);
+                    Ok(())
+                },
+            ),
+            w,
+            cx,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::result_name;
+    use serde_json::json;
+    #[test]
+    fn frequency_view_never_implies_the_preview_is_complete() {
+        let run = json!({"execution_plan":{"frequency_top_n":15}});
+        assert_eq!(super::frequency_limit(Some(&run), 50, 780), None);
+        assert_eq!(super::frequency_limit(Some(&run), 780, 780), Some(15));
+        assert_eq!(super::frequency_limit(Some(&run), 13, 13), None);
+        assert_eq!(super::frequency_limit(None, 780, 780), None);
+    }
+    #[test]
+    fn builtins_are_localized_and_custom_keys_are_preserved() {
+        for k in textflow_core::model::RESULT_ORDER {
+            assert_ne!(result_name(k), *k);
+        }
+        assert_eq!(result_name("my_plugin"), "my_plugin");
+    }
+}

@@ -1,0 +1,151 @@
+//! Resolve an identical result or execute the current compiled plan. Both
+//! paths return a complete product awaiting the same publication boundary.
+use super::{
+    cache, history,
+    memo::{Product, Saved},
+    notify,
+    outputs::{self, Delivery},
+};
+use crate::model::Progress;
+use anyhow::Result;
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{path::Path, time::Instant};
+use textflow_compute::{Report, RowCache, Snapshot, exchange};
+use textflow_kernels::runtime;
+
+pub(super) struct Job<'a> {
+    pub root: &'a Path,
+    pub key: &'a str,
+    pub incremental: bool,
+    pub target: Delivery<'a>,
+}
+pub(super) struct Completed {
+    pub product: Product,
+    pub source: Option<String>,
+    pub cache: Option<cache::Cache>,
+    reused_tables: usize,
+    package_ms: f64,
+}
+
+impl Job<'_> {
+    pub fn run(
+        &self,
+        db: &Connection,
+        request: Snapshot,
+        prior: Option<Box<Saved>>,
+        archive: &mut history::ArchiveCache,
+        programs: &mut textflow_compute::ProgramCache,
+        emit: &mut dyn FnMut(Progress),
+    ) -> Result<Completed> {
+        let plan = self.target.plan;
+        let control = self.target.control;
+        if let Some(saved) = prior {
+            notify(
+                emit,
+                0.22,
+                "输入和工作流未变，核验上次计算并生成新文件",
+                plan,
+            );
+            control.check()?;
+            let start = Instant::now();
+            if let Some((product, source)) = saved.reissue(db, &self.target)? {
+                notify(emit, 0.72, "已复用相同输入的结果，准备独立存档", plan);
+                control.check()?;
+                return Ok(Completed {
+                    reused_tables: product.tables.len(),
+                    product,
+                    source: Some(source),
+                    cache: None,
+                    package_ms: start.elapsed().as_secs_f64() * 1000.,
+                });
+            }
+        }
+        let mut cache = cache::Cache::open(
+            self.root,
+            &plan.graph.workflow_id,
+            self.incremental,
+            !plan.options.text_routes.is_empty(),
+        )
+        .ok();
+        if let Some(store) = &mut cache {
+            store.programs = std::mem::take(programs);
+        }
+        let report = request.analyze_cancellable(
+            cache.as_mut().map(|s| s as &mut dyn RowCache),
+            control,
+            |step, message| notify(emit, 0.22 + 0.49 * step, message, plan),
+        )?;
+        if let Some(store) = &mut cache {
+            *programs = std::mem::take(&mut store.programs);
+        }
+        notify(emit, 0.72, "打包统计结果，生成图表和报告", plan);
+        control.check()?;
+        let start = Instant::now();
+        let product = self.package(report, archive)?;
+        Ok(Completed {
+            product,
+            cache,
+            source: None,
+            reused_tables: archive.hits,
+            package_ms: start.elapsed().as_secs_f64() * 1000.,
+        })
+    }
+
+    fn package(&self, report: Report, archive: &mut history::ArchiveCache) -> Result<Product> {
+        let target = &self.target;
+        let check = || target.control.check();
+        let mut files = exchange::analysis_report(&report, target.title)?;
+        for table in &mut files.sheets {
+            table.set_checkpoint(&check);
+        }
+        let mut pack = || archive.pack(self.key, self.incremental, &files.sheets);
+        let write = || outputs::write(target.plan, target.dir, target.run, &files, target.cache);
+        let (packed, written) = if runtime::threads() > 1 && report.token_count < 2_000_000 {
+            runtime::install(|| rayon::join(pack, write))
+        } else {
+            let packed = pack();
+            check()?;
+            let tables = packed?;
+            (Ok(tables), write())
+        };
+        // Serializers can wrap a stop as an I/O error. Prefer the typed stop
+        // before any output can be published.
+        check()?;
+        let (tables, exports) = (packed?, written?);
+        drop(files);
+        let comparison = history::comparison(&report);
+        Ok(Product {
+            report,
+            tables,
+            exports,
+            comparison,
+        })
+    }
+}
+
+impl Completed {
+    pub fn timings(
+        &self,
+        input_ms: f64,
+        snapshot_ms: f64,
+        rules_reused: bool,
+        request_reused: bool,
+    ) -> Value {
+        let mut output_times = json!({});
+        let mut reused = 0;
+        for op in &self.product.exports {
+            let total = output_times[op.format].as_f64().unwrap_or_default();
+            output_times[op.format] = history::ms(total + op.elapsed).into();
+            reused += op.reused;
+        }
+        json!({
+            "rules_reused":rules_reused, "request_reused":request_reused,
+            "program_reused":self.product.report.reuse.as_ref().is_some_and(|r|r.program_reused),
+            "input_ms":history::ms(input_ms), "snapshot_ms":history::ms(snapshot_ms),
+            "prepared_cache_ms":history::ms(self.cache.as_ref().map_or(0.,cache::Cache::elapsed_ms)),
+            "export_ms":output_times,"reused_tables":self.reused_tables,
+            "reused_files":reused,"package_ms":history::ms(self.package_ms)
+        })
+    }
+}

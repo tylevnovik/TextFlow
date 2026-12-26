@@ -1,0 +1,682 @@
+use super::*;
+use textflow_core::concordance::{Concordance, Passage, Spelling, Target};
+
+pub struct Reader {
+    pub data: std::sync::Arc<Concordance>,
+    pub doc: usize,
+    pub occurrence: usize,
+    scroll: UniformListScrollHandle,
+}
+impl Reader {
+    fn current(&self) -> &Passage {
+        &self.data.documents[self.doc]
+    }
+    fn offset(&self) -> usize {
+        self.current().positions[self.occurrence]
+    }
+    fn end(&self, at: usize) -> usize {
+        (at + self.data.window.unwrap_or(1)).min(self.current().tokens.len())
+    }
+    fn index_label(&self, at: usize) -> String {
+        if self.data.window.is_some() {
+            format!("{}–{}", count(at + 1), count(self.end(at)))
+        } else {
+            count(at + 1)
+        }
+    }
+    fn window_line(&self, at: usize, p: Palette, cap: usize) -> StyledText {
+        let mut text = String::new();
+        let mut colors = Vec::new();
+        for t in &self.current().tokens[at..self.end(at)] {
+            if !text.is_empty() {
+                text.push_str("    ");
+            }
+            let first = text.len();
+            text.push_str(&clip(t, cap));
+            if t == &self.data.target.term {
+                colors.push((first..text.len(), style(p, brand(p))));
+            } else if self.data.target.second.as_ref() == Some(t) {
+                colors.push((first..text.len(), style(p, teal(p))));
+            }
+        }
+        StyledText::new(text).with_highlights(colors)
+    }
+    fn select(&mut self, i: usize) {
+        self.doc = i.min(self.data.documents.len() - 1);
+        self.occurrence = 0;
+        self.scroll
+            .scroll_to_item(self.doc, ScrollStrategy::Nearest);
+    }
+    fn step(&mut self, next: bool) {
+        if next {
+            if self.occurrence + 1 < self.current().positions.len() {
+                self.occurrence += 1
+            } else {
+                self.select((self.doc + 1) % self.data.documents.len())
+            }
+        } else if self.occurrence > 0 {
+            self.occurrence -= 1;
+        } else {
+            self.select(if self.doc == 0 {
+                self.data.documents.len() - 1
+            } else {
+                self.doc - 1
+            });
+            self.occurrence = self.current().positions.len() - 1;
+        }
+    }
+    fn context(&self, radius: usize) -> (&[String], &str, &[String]) {
+        let i = self.offset();
+        let words = &self.current().tokens;
+        (
+            &words[i.saturating_sub(radius)..i],
+            &words[i],
+            &words[i + 1..(i + radius + 1).min(words.len())],
+        )
+    }
+    fn citation(&self) -> String {
+        let d = self.current();
+        if let Some(width) = self.data.window {
+            let i = self.offset();
+            return format!(
+                "{}  ·  {}  ·  {}  ·  {}\n{}  ·  窗口宽度 {width}  ·  词序 {}\n{}",
+                d.title,
+                d.id,
+                self.data.run_id.as_deref().unwrap_or("快速统计"),
+                self.data.result_key,
+                self.data.target.label(),
+                self.index_label(i),
+                d.tokens[i..self.end(i)].join(" ")
+            );
+        }
+        let (left, word, right) = self.context(8);
+        format!(
+            "{}  ·  {}  ·  {}  ·  词序 {}\n{} 【{}】 {}",
+            d.title,
+            d.id,
+            self.data.run_id.as_deref().unwrap_or("快速统计"),
+            self.offset() + 1,
+            left.join(" "),
+            word,
+            right.join(" ")
+        )
+    }
+}
+
+fn style(p: Palette, color: u32) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(rgb(color).into()),
+        font_weight: Some(FontWeight::SEMIBOLD),
+        background_color: Some(tint(color, if p.dark { 38 } else { 26 }).into()),
+        ..Default::default()
+    }
+}
+fn wrap_words(words: &[String], n: usize) -> String {
+    words
+        .iter()
+        .map(|w| clip(w, n))
+        .collect::<Vec<_>>()
+        .join("   ")
+}
+
+impl Studio {
+    pub fn evidence_target(&self) -> Option<Target> {
+        if self.analysis.quick.is_none()
+            && !self.project()?.latest().is_some_and(|r| {
+                rows(&r["artifacts"])
+                    .iter()
+                    .any(|a| a["result_key"] == "filtered_documents" && a["kind"] == "table")
+            })
+        {
+            return None;
+        }
+        Target::for_row(&self.analysis.key, self.selected()?.as_ref())
+    }
+    pub fn open_evidence(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let left = self
+            .grid
+            .items
+            .selected
+            .is_some_and(|i| !self.cell(i, "left_count").is_null());
+        self.count_context(left, w, cx)
+    }
+    pub fn count_context(&mut self, left: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.evidence_target() else {
+            self.notice
+                .attention("选中词项、关键词或共现词对后可查看语境");
+            cx.notify();
+            return;
+        };
+        let mut p = json!({"target":target,"result_key":self.analysis.key});
+        if target.second.is_some()
+            && let Some(i) = self.grid.items.selected
+        {
+            let column = if self.analysis.comparison.is_some() {
+                if left { "left_count" } else { "right_count" }
+            } else {
+                "cooccurrence_count"
+            };
+            p["expected_count"] = self.cell(i, column).clone();
+        }
+        if let Some(meta) = &self.analysis.quick {
+            p["input_sha256"] = meta["input_sha256"].clone()
+        } else if let Some(run) = self.project().and_then(Project::latest) {
+            p["run_id"] = run["run_id"].clone();
+            p["result_key"] = self.analysis.comparison.as_ref().map_or_else(
+                || Value::from(self.analysis.key.clone()),
+                |v| v.meta[if left { "left" } else { "right" }].clone(),
+            );
+        }
+        self.send(Op::Concordance, p, w, cx)
+    }
+    pub fn receive_evidence(
+        &mut self,
+        data: std::sync::Arc<Concordance>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Results
+            || self.evidence_target().as_ref() != Some(&data.target)
+            || self.analysis.quick.is_some() != data.run_id.is_none()
+        {
+            return;
+        }
+        if data.documents.is_empty() {
+            self.notice
+                .attention("逐篇分词表中没有保留该词项，请检查聚焦、合并或过滤规则");
+            cx.notify();
+            return;
+        }
+        self.analysis.evidence = Some(Reader {
+            data,
+            doc: 0,
+            occurrence: 0,
+            scroll: Default::default(),
+        });
+        w.focus(&self.focus, cx);
+        reset(&self.inspector);
+        cx.notify()
+    }
+    pub fn close_evidence(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.analysis.evidence = None;
+        w.focus(&self.focus, cx);
+        cx.notify()
+    }
+    pub fn copy_evidence(&mut self, cx: &mut Context<Self>) {
+        if let Some(reader) = self.analysis.evidence.as_ref() {
+            self.copy(reader.citation(), cx)
+        }
+    }
+    pub fn export_evidence(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &self.analysis.evidence {
+            self.send(
+                Op::ExportConcordance,
+                json!({"handle":view.data.handle}),
+                w,
+                cx,
+            )
+        }
+    }
+    fn evidence_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(reader) = &self.analysis.evidence {
+            let doc = reader.current();
+            self.show(
+                Form::new(
+                    "原始文档",
+                    vec![
+                        Item::note("标题", &doc.title),
+                        Item::note("文档编号", &doc.id),
+                        Item::note("正文", &doc.original),
+                    ],
+                ),
+                w,
+                cx,
+            )
+        }
+    }
+    pub fn evidence_key(
+        &mut self,
+        key: &str,
+        ctrl: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(view) = self.analysis.evidence.as_mut() else {
+            return false;
+        };
+        match (ctrl, key) {
+            (true, "c") => self.copy_evidence(cx),
+            (true, "e") | (false, "escape") => self.close_evidence(w, cx),
+            (false, "enter") => self.evidence_detail(w, cx),
+            (false, "up") => view.select(view.doc.saturating_sub(1)),
+            (false, "down") => view.select(view.doc + 1),
+            (false, "home") => view.select(0),
+            (false, "end") => view.select(view.data.documents.len() - 1),
+            (false, "right" | "left") => view.step(key == "right"),
+            (true, "f") => {
+                self.close_evidence(w, cx);
+                self.search.update(cx, |s, cx| s.focus(w, cx))
+            }
+            _ => return false,
+        }
+        reset(&self.inspector);
+        cx.notify();
+        true
+    }
+    fn evidence_documents(&self, reader: &Reader, p: Palette, cx: &Context<Self>) -> Div {
+        let n = reader.data.documents.len();
+        let list = uniform_list(
+            "evidence-docs",
+            n,
+            cx.processor(move |s, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|i| {
+                        let view = s.analysis.evidence.as_ref()?;
+                        let doc = view.data.documents.get(i)?;
+                        let selected = view.doc == i;
+                        let title = clip(&doc.title, 120);
+                        Some(
+                            div().w_full().h(px(69.)).pb(px(4.)).child(
+                                col()
+                                    .id(("concordance-doc", i))
+                                    .h_full()
+                                    .w_full()
+                                    .justify_center()
+                                    .px(px(12.))
+                                    .rounded(px(10.))
+                                    .gap(px(5.))
+                                    .cursor_pointer()
+                                    .aria_label(title.clone())
+                                    .bg(if selected {
+                                        tint(brand(p), if p.dark { 42 } else { 22 })
+                                    } else {
+                                        tint(brand(p), 0)
+                                    })
+                                    .hover(move |d| d.bg(tint(brand(p), 29)))
+                                    .child(
+                                        text(title, 13., if selected { brand(p) } else { ink(p) })
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate(),
+                                    )
+                                    .child(
+                                        row()
+                                            .gap(px(6.))
+                                            .child(tiny(
+                                                doc.year.map_or("年份未知".to_owned(), |y| {
+                                                    y.to_string()
+                                                }),
+                                                p,
+                                            ))
+                                            .child(tiny(clip(&doc.id, 44), p).flex_1())
+                                            .child(bold(
+                                                format!("{} 次", count(doc.positions.len())),
+                                                12.,
+                                                if selected { brand(p) } else { teal(p) },
+                                            )),
+                                    )
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if let Some(view) = &mut s.analysis.evidence {
+                                            view.select(i)
+                                        }
+                                        reset(&s.inspector);
+                                        cx.notify()
+                                    })),
+                            ),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&reader.scroll)
+        .size_full();
+        col()
+            .w(px((self.panel_width * 0.30).clamp(224., 338.)))
+            .flex_shrink_0()
+            .gap(px(10.))
+            .min_h_0()
+            .child(
+                row()
+                    .px(px(10.))
+                    .child(bold("命中文档", 13., ink(p)))
+                    .child(gap())
+                    .child(tiny("按命中次数", p)),
+            )
+            .child(
+                div().relative().min_h_0().flex_1().child(list).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::vertical(&reader.scroll)),
+                ),
+            )
+    }
+    fn hit_lines(&self, reader: &Reader, p: Palette, cx: &Context<Self>) -> Div {
+        let doc = reader.current();
+        let n = doc.positions.len();
+        let first = reader.occurrence.saturating_sub(2).min(n.saturating_sub(5));
+        let end = n.min(first + 5);
+        let count_label = if n > 5 {
+            format!("第 {} 至 {} 处，共 {} 处", first + 1, end, count(n))
+        } else {
+            "点击一行定位上下文".into()
+        };
+        col()
+            .gap(px(3.))
+            .child(
+                row()
+                    .gap(px(8.))
+                    .px(px(3.))
+                    .pb(px(4.))
+                    .child(bold(
+                        if reader.data.window.is_some() {
+                            "命中窗口"
+                        } else {
+                            "本篇命中"
+                        },
+                        13.,
+                        ink(p),
+                    ))
+                    .child(tiny(count_label, p)),
+            )
+            .children((first..end).map(|i| {
+                let at = doc.positions[i];
+                let before = wrap_words(&doc.tokens[at.saturating_sub(3)..at], 14);
+                let after = wrap_words(&doc.tokens[at + 1..(at + 4).min(doc.tokens.len())], 14);
+                let color = if doc.tokens[at] == reader.data.target.term {
+                    brand(p)
+                } else {
+                    teal(p)
+                };
+                let selected = i == reader.occurrence;
+                if reader.data.window.is_some() {
+                    return tap(("window-line", i))
+                        .w_full()
+                        .h(px(32.))
+                        .rounded(px(7.))
+                        .px(px(8.))
+                        .gap(px(7.))
+                        .aria_label(format!("命中窗口 {}", reader.index_label(at)))
+                        .bg(tint(brand(p), if selected { 22 } else { 0 }))
+                        .hover(move |d| d.bg(tint(brand(p), 29)))
+                        .child(tiny(reader.index_label(at), p).w(px(84.)).flex_shrink_0())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(12.))
+                                .text_color(rgb(ink(p)))
+                                .truncate()
+                                .child(reader.window_line(at, p, 18)),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if let Some(view) = &mut s.analysis.evidence
+                                && i < view.current().positions.len()
+                            {
+                                view.occurrence = i;
+                                reset(&s.inspector);
+                                cx.notify()
+                            }
+                        }));
+                }
+                tap(("context-line", i))
+                    .w_full()
+                    .h(px(31.))
+                    .rounded(px(7.))
+                    .gap(px(9.))
+                    .px(px(8.))
+                    .aria_label(format!("词序 {}，{}", at + 1, clip(&doc.tokens[at], 55)))
+                    .bg(tint(color, if selected { 23 } else { 0 }))
+                    .hover(move |s| s.bg(tint(color, 28)))
+                    .child(tiny(count(at + 1), p).w(px(41.)).flex_shrink_0())
+                    .child(
+                        text(before, 12.5, muted(p))
+                            .flex_1()
+                            .min_w_0()
+                            .text_right()
+                            .truncate(),
+                    )
+                    .child(
+                        bold(clip(&doc.tokens[at], 25), 13., color)
+                            .truncate()
+                            .text_center()
+                            .w(px(94.))
+                            .flex_shrink_0(),
+                    )
+                    .child(text(after, 12.5, muted(p)).flex_1().min_w_0().truncate())
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(view) = &mut s.analysis.evidence
+                            && i < view.current().positions.len()
+                        {
+                            view.occurrence = i;
+                            reset(&s.inspector);
+                            cx.notify()
+                        }
+                    }))
+            }))
+    }
+    pub fn evidence_view(&self, reader: &Reader, p: Palette, cx: &Context<Self>) -> Div {
+        let data = &reader.data;
+        let doc = reader.current();
+        let small = self.panel_width < 727.;
+        let compact = self.height < 600.;
+        let gap_size = if compact { 9. } else { 16. };
+        let (left, word, right) = reader.context(if small { 5 } else { 8 });
+        let excerpt = doc.snippet(
+            reader.occurrence,
+            data.window,
+            if small { 142 } else { 310 },
+        );
+        let explanation = match excerpt.spelling {
+            Spelling::Literal => "按字面定位，次数以分词结果为准",
+            Spelling::Approximate => "按短语或字面近似定位，位置供参考",
+            Spelling::Partial => "仅定位到部分拼写，请核对原文和规则",
+            Spelling::Missing => "",
+        };
+        let found = excerpt.spelling != Spelling::Missing;
+        let marks = excerpt
+            .highlights
+            .into_iter()
+            .map(|(span, second)| {
+                (
+                    span,
+                    style(
+                        p,
+                        if data.window.is_none() || second {
+                            teal(p)
+                        } else {
+                            brand(p)
+                        },
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        let snippet = StyledText::new(excerpt.text).with_highlights(marks);
+        let mut near = wrap_words(left, 24);
+        let before = if left.is_empty() { "" } else { "    " };
+        near.push_str(before);
+        let start = near.len();
+        near.push_str(&clip(word, 55));
+        let end = near.len();
+        near.push_str("    ");
+        near.push_str(&wrap_words(right, 24));
+        let stem = if data.run_id.is_some() {
+            "运行快照"
+        } else {
+            "快速统计"
+        };
+        let subtitle = if let Some(width) = data.window {
+            format!(
+                "{} · 窗口宽度 {width}，每个同时包含两词的窗口计一次，文末保留短窗口。",
+                if data.focused {
+                    "聚焦词项"
+                } else {
+                    "过滤后词项"
+                }
+            )
+        } else if data.target.second.is_some() {
+            "旧记录没有保存窗口输入。这里列出同篇文档的两词命中，不能逐窗复核。".to_owned()
+        } else {
+            "按过滤后的完整词项匹配。词序从 1 开始，原文保留导入时的写法。".to_owned()
+        };
+        let source = if doc.source.trim().is_empty() {
+            String::new()
+        } else {
+            format!("   ·   {}", clip(&doc.source, 76))
+        };
+        let title = row()
+            .gap(px(10.))
+            .flex_shrink_0()
+            .child(tag_icon(Icon::BookOpen, brand(p), 32.))
+            .child(
+                col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        row()
+                            .gap(px(8.))
+                            .child(
+                                bold(
+                                    if data.window.is_some() {
+                                        "共现窗口"
+                                    } else {
+                                        "词项语境"
+                                    },
+                                    16.,
+                                    ink(p),
+                                )
+                                .flex_shrink_0(),
+                            )
+                            .child(bold(clip(&data.target.label(), 64), 16., brand(p)).truncate()),
+                    )
+                    .when(!compact, |d| d.child(tiny(subtitle.clone(), p))),
+            )
+            .child(
+                bold(
+                    format!(
+                        "{} 篇   ·   {} 次",
+                        count(data.documents.len()),
+                        count(data.occurrences)
+                    ),
+                    13.,
+                    teal(p),
+                )
+                .flex_shrink_0(),
+            );
+        let pager = row()
+            .flex_shrink_0()
+            .gap(px(7.))
+            .child(
+                mini("evidence-doc-up", Icon::ArrowUp, "上一篇文档", p).on_click(cx.listener(
+                    |s, _, w, cx| {
+                        s.evidence_key("up", false, w, cx);
+                    },
+                )),
+            )
+            .child(tiny(
+                format!(
+                    "文档 {} / {}",
+                    count(reader.doc + 1),
+                    count(data.documents.len())
+                ),
+                p,
+            ))
+            .child(
+                mini("evidence-doc-down", Icon::ArrowDown, "下一篇文档", p).on_click(cx.listener(
+                    |s, _, w, cx| {
+                        s.evidence_key("down", false, w, cx);
+                    },
+                )),
+            );
+        let controls = row()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(
+                mini("occurrence-before", Icon::ArrowLeft, "上一处命中  ←", p).on_click(
+                    cx.listener(|s, _, w, cx| {
+                        s.evidence_key("left", false, w, cx);
+                    }),
+                ),
+            )
+            .child(bold(
+                format!(
+                    "{} / {}",
+                    count(reader.occurrence + 1),
+                    count(doc.positions.len())
+                ),
+                13.,
+                brand(p),
+            ))
+            .child(
+                mini("occurrence-after", Icon::ArrowRight, "下一处命中  →", p).on_click(
+                    cx.listener(|s, _, w, cx| {
+                        s.evidence_key("right", false, w, cx);
+                    }),
+                ),
+            );
+        let guide = row()
+            .gap(px(6.))
+            .flex_shrink_0()
+            .child(bold(
+                data.window
+                    .map_or_else(|| "分词上下文".to_owned(), |w| format!("窗口宽度 {w}")),
+                13.,
+                brand(p),
+            ))
+            .child(tiny(
+                format!("词序 {}", reader.index_label(reader.offset())),
+                p,
+            ))
+            .child(gap())
+            .child(controls);
+        let text_panel=col().gap(px(gap_size)).pb(px(12.))
+            .child(col().gap(px(5.))
+                .child(row().gap(px(7.)).child(heading(clip(&doc.title,160),p).min_w_0().flex_1())
+                    .child(link("evidence-full","查看全文",p).on_click(cx.listener(|s,_,w,cx|s.evidence_detail(w,cx)))))
+                .child(tiny(format!("{}   ·   {}{}",clip(&doc.id,60),doc.year.map_or("年份未知".to_owned(),|y|format!("{y} 年")),source),p)))
+            .child(col().bg(tint(brand(p),if p.dark{26}else{13})).rounded(px(13.))
+                .gap(px(5.)).px(px(15.)).pt(px(9.)).pb(px(16.)).child(guide)
+                .child(div().w_full().text_color(rgb(ink(p))).text_size(px(15.)).line_height(px(28.))
+                   .child(if data.window.is_some(){reader.window_line(reader.offset(),p,55)}else{StyledText::new(near).with_highlights([(start..end,style(p,brand(p)))])})))
+            .child(col().gap(px(9.)).px(px(3.))
+                .child(row().gap(px(8.)).child(dot(teal(p))).child(bold("原文片段",13.,ink(p)))
+                    .when(found,|d|d.child(tiny(explanation,p))))
+                .when(!found,|d|d.child(text("原文中未逐字找到该词。这里显示开头，请核对规范化、近义词或短语规则。",13.,p.amber).line_height(px(21.))))
+                .child(div().w_full().text_color(rgb(ink(p))).text_size(px(14.)).line_height(px(25.)).child(snippet)))
+            .when(compact,|d|d.child(text(subtitle,12.,muted(p)).line_height(px(19.))))
+            .when(doc.positions.len()>1,|d|d.child(self.hit_lines(reader,p,cx)))
+            .child(hairline(p))
+            .child(tiny(format!("{stem}   ·   {}",data.run_id.as_deref().unwrap_or("已核对所选文档")),p));
+        let right = paper(p)
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .p(px(if compact { 12. } else { 19. }))
+            .gap(px(9.))
+            .when(small, |d| {
+                d.child(row().child(pager).child(gap()).child(tiny(stem, p)))
+                    .child(hairline(p))
+            })
+            .child(scroll("evidence-text", &self.inspector, text_panel));
+        col()
+            .flex_1()
+            .min_h_0()
+            .p(px(if compact { 12. } else { 20. }))
+            .gap(px(gap_size))
+            .child(title)
+            .child(
+                row()
+                    .items_stretch()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(14.))
+                    .when(!small, |d| d.child(self.evidence_documents(reader, p, cx)))
+                    .child(right),
+            )
+            .when(!compact, |d| {
+                d.child(tiny(
+                    "↑ ↓ 切换文档    ·    ← → 切换命中    ·    Enter 查看全文    ·    Esc 返回结果",
+                    p,
+                ))
+            })
+    }
+}

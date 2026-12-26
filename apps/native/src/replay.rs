@@ -1,0 +1,402 @@
+//! Captures and input dispatch are compiled only with the capture feature.
+use super::*;
+use anyhow::{Context as _, Result, ensure};
+use gpui_liquid_glass::capture;
+mod exercise;
+mod extensions;
+mod models;
+mod pickers;
+mod semantic;
+use std::{fs, time::Duration};
+
+pub fn requested() -> bool {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--verify")) {
+        return false;
+    }
+    let output = PathBuf::from(args.next().expect("supply a new output directory"));
+    fs::create_dir(&output).expect("use a fresh directory");
+    let source = args.next();
+    let exercise = source.as_deref() == Some(std::ffi::OsStr::new("--exercise"));
+    let branch = source.as_deref() == Some(std::ffi::OsStr::new("--branches"));
+    let extensions = source.as_deref() == Some(std::ffi::OsStr::new("--extensions"));
+    let models = source.as_deref() == Some(std::ffi::OsStr::new("--models"));
+    let semantic = source.as_deref() == Some(std::ffi::OsStr::new("--semantic"));
+    let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
+    let workspace = engine::default_workspace().expect("test workspace");
+    assert!(
+        std::env::var_os("TEXTFLOW_WORKSPACE_ROOT").is_some()
+            && workspace.starts_with(std::env::temp_dir()),
+        "a private workspace under TEMP is required"
+    );
+    if exercise || branch || extensions || models || semantic || pickers {
+        assert!(
+            !workspace.exists(),
+            "exercise requires a fresh temporary workspace"
+        );
+    }
+    let loaded = source
+        .filter(|_| !exercise && !branch && !extensions && !models && !semantic && !pickers)
+        .map(|path| {
+            serde_json::from_slice::<Workspace>(&fs::read(path).expect("load snapshot"))
+                .expect("workspace schema")
+        });
+    capture::run(
+        Settings {
+            mode: Mode::Light,
+            motion: Motion::Reduced,
+            ..Default::default()
+        },
+        move |w, cx| Studio::new(loaded, w, cx),
+        async move |h, view, cx| {
+            let host = Host { h, view, output };
+            if pickers {
+                host.ready(cx).await?;
+                host.pickers(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI picker replay complete",
+                )?;
+                return Ok(());
+            }
+            if models || semantic {
+                host.ready(cx).await?;
+                host.models(cx).await?;
+                if semantic {
+                    host.semantic(cx).await?;
+                    fs::write(
+                        host.output.join("verified.txt"),
+                        "GPUI semantic replay complete",
+                    )?;
+                } else {
+                    fs::write(
+                        host.output.join("verified.txt"),
+                        "GPUI models replay complete",
+                    )?;
+                }
+                return Ok(());
+            }
+            if extensions {
+                host.ready(cx).await?;
+                host.extensions(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI extensions replay complete",
+                )?;
+                return Ok(());
+            }
+            if branch {
+                host.ready(cx).await?;
+                let next = host
+                    .update(cx, |s, _, _| {
+                        s.ws.recent_projects
+                            .iter()
+                            .max_by_key(|p| p.document_count)
+                            .map(|p| p.id.clone())
+                    })?
+                    .context("missing teaching project")?;
+                host.update(cx, |s, w, cx| {
+                    s.send(Op::OpenProject, json!({"project_id":next}), w, cx)
+                })?;
+                host.ready(cx).await?;
+                capture::resize(host.h, (1280., 800.), cx).await?;
+                host.parallel_nodes(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI branch replay complete",
+                )?;
+                return Ok(());
+            }
+            if exercise {
+                host.populate(cx).await?
+            }
+            host.verify(cx).await?;
+            if exercise {
+                host.roundtrip(cx).await?;
+                host.large_table(cx).await?;
+                host.find_objects(cx).await?;
+                host.extensions(cx).await?;
+                host.models(cx).await?;
+                host.semantic(cx).await?
+            }
+            fs::write(host.output.join("verified.txt"), "GPUI replay complete")?;
+            Ok(())
+        },
+    );
+    true
+}
+
+struct Host {
+    h: AnyWindowHandle,
+    view: Entity<Studio>,
+    output: PathBuf,
+}
+impl Host {
+    async fn ready(&self, cx: &mut AsyncApp) -> Result<()> {
+        for _ in 0..6000 {
+            cx.background_executor()
+                .timer(Duration::from_millis(36))
+                .await;
+            let done = cx.update(|cx| {
+                self.h.update(cx, |_, w, cx| {
+                    w.refresh();
+                    w.draw(cx).clear(cx);
+                    let s = self.view.read(cx);
+                    if let Some(err) = s.error.clone() {
+                        anyhow::bail!("{err}")
+                    }
+                    Ok(s.busy.is_none() && s.analysis.loading.is_none() && s.grid.job.is_none())
+                })
+            })??;
+            if done {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("workspace loading timed out")
+    }
+    async fn frame(&self, label: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.ready(cx).await?;
+        cx.update(|cx| {
+            self.h.update(cx, |_, w, cx| {
+                capture::Pointer::Move.dispatch(point(px(1.), px(1.)), w, cx);
+                w.draw(cx).clear(cx);
+            })
+        })?;
+        capture::save_frame(self.h, self.output.join(format!("{label}.png")), cx)
+    }
+    fn click(&self, label: &str, i: usize, cx: &mut AsyncApp) -> Result<()> {
+        cx.update(|cx| {
+            self.h
+                .update(cx, |_, w, cx| capture::click(label, i, w, cx))
+        })?
+    }
+    fn key(&self, k: &'static str, cx: &mut AsyncApp) -> Result<()> {
+        cx.update(|cx| self.h.update(cx, |_, w, cx| capture::key(k, w, cx)))?
+    }
+    fn update<T>(
+        &self,
+        cx: &mut AsyncApp,
+        f: impl FnOnce(&mut Studio, &mut Window, &mut Context<Studio>) -> T,
+    ) -> Result<T> {
+        cx.update(|cx| {
+            self.h
+                .update(cx, |_, w, cx| self.view.update(cx, |s, cx| f(s, w, cx)))
+        })
+    }
+    async fn verify(&self, cx: &mut AsyncApp) -> Result<()> {
+        capture::resize(self.h, (1280., 800.), cx).await?;
+        self.frame("overview", cx).await?;
+        self.click("destinations", 0, cx)?;
+        self.frame("projects", cx).await?;
+        self.click("destinations", 2, cx)?;
+        // The preceding run is already captured with its acknowledgment.
+        self.update(cx, |s, _, _| s.notice.clear())?;
+        self.frame("home", cx).await?;
+        self.click("guide-open", 0, cx)?;
+        self.frame("guide", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title)
+                == Some("第一次做分析")
+                && !s.accepts_files())?,
+            "guide entry failed"
+        );
+        self.key("pagedown", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.guide.as_ref().is_some_and(|g| g
+                .reader
+                .offset()
+                .y
+                < px(0.)))?,
+            "guide page down failed"
+        );
+        self.key("down", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title)
+                == Some("项目、模板与备份"))?,
+            "guide keyboard selection failed"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.click("destinations", 3, cx)?;
+        self.frame("corpus", cx).await?;
+        cx.update(|cx| self.h.update(cx, |_, w, cx| capture::key("enter", w, cx)))??;
+        self.frame("editor", cx).await?;
+        let previous = self.update(cx, |_, w, cx| w.focused(cx))?;
+        self.key("f1", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_some()
+                && s.guide.as_ref().and_then(guide::Guide::title)
+                    == Some("导入语料与构造正文"))?,
+            "guide focus over modal editor"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, w, cx| s.guide.is_none()
+                && s.editor.is_some()
+                && w.focused(cx) == previous)?,
+            "guide displaced editor"
+        );
+        cx.update(|cx| self.h.update(cx, |_, w, cx| capture::key("escape", w, cx)))??;
+        capture::resize(self.h, (760., 548.), cx).await?;
+        self.frame("compact", cx).await?;
+        cx.update(|cx| {
+            self.h
+                .update(cx, |_, w, cx| appearance::set_mode(Mode::Dark, w, cx))
+        })?;
+        self.frame("dark", cx).await?;
+        capture::resize(self.h, (724., 501.), cx).await?;
+        self.key("f1", cx)?;
+        self.ready(cx).await?;
+        self.update(cx, |s, w, cx| {
+            s.guide
+                .as_ref()
+                .context("guide is closed")?
+                .input
+                .update(cx, |t, cx| t.set_value("乱码 GB18030", w, cx));
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.frame("guide-query", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title)
+                == Some("遇到乱码、说明行或多张表"))?,
+            "guide query failed"
+        );
+        self.key("f1", cx)?;
+        self.ready(cx).await?;
+        capture::resize(self.h, (760., 548.), cx).await?;
+        self.click("destinations", 4, cx)?;
+        self.frame("compact-dag", cx).await?;
+        cx.update(|cx| {
+            self.h
+                .update(cx, |_, w, cx| appearance::set_mode(Mode::Light, w, cx))
+        })?;
+        capture::resize(self.h, (1280., 800.), cx).await?;
+        self.frame("workflow", cx).await?;
+        if self.update(cx, |s, _, _| s.graph.draft.native_profile())? {
+            self.key("ctrl-k", cx)?;
+            self.frame("check", cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title == "原生工作流检查通过"))?,
+                "workflow preflight failed"
+            );
+            self.key("escape", cx)?;
+        }
+        self.graph_gestures(cx).await?;
+        self.key("-", cx)?;
+        self.key("right", cx)?;
+        self.frame("pan", cx).await?;
+        self.key("enter", cx)?;
+        self.frame("params", cx).await?;
+        self.key("escape", cx)?;
+        self.key("home", cx)?;
+        self.frame("fit", cx).await?;
+        self.key("=", cx)?;
+        self.frame("detail-zoom", cx).await?;
+        self.key("home", cx)?;
+        self.ready(cx).await?;
+        self.click("destinations", 4, cx)?;
+        self.frame("dictionary", cx).await?;
+        self.update(cx, |s, w, cx| s.go(Page::Settings, w, cx))?;
+        self.frame("settings", cx).await?;
+        if self.update(cx, |s, _, _| s.ws.workflow().is_some())? {
+            for (index, incremental) in [(1, true), (0, false)] {
+                self.click("run-mode", index, cx)?;
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.graph.incremental)? == incremental,
+                    "workflow run policy did not change"
+                );
+            }
+        }
+        for (index, n) in [(2, 2), (0, 0)] {
+            self.click("thread-limit", index, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.prefs.threads)? == n,
+                "thread selector failed: {n}"
+            );
+        }
+        self.click("destinations", 7, cx)?;
+        self.frame("results", cx).await?;
+        if self.update(cx, |s, _, _| {
+            s.project().is_some_and(|p| {
+                p.name == "城市与知识流动"
+                    && p.latest()
+                        .is_some_and(|run| run["execution_plan"]["mode"] == "rust")
+            })
+        })? {
+            self.concordance(cx).await?;
+        }
+        if self.update(cx, |s, _, _| {
+            s.analysis.key == "frequency_table" && s.analysis.plot_size() > 1
+        })? {
+            self.click("result-bars", 1, cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| s.grid.items.selected.is_some_and(|i| i > 0))?,
+                "click on rank did not change selection"
+            );
+        }
+        for (key, label) in [
+            ("term_year_table", "trend"),
+            ("cooccurrence_table", "network"),
+            ("clustering_result", "scatter"),
+            ("topic_summary_table", "topics"),
+            ("audit_table", "audit"),
+        ] {
+            if self.update(cx, |s, _, _| {
+                s.project()
+                    .is_some_and(|pr| pr.result_keys().contains(&key))
+            })? {
+                self.update(cx, |s, w, cx| s.choose_result(key.to_owned(), w, cx))?;
+                self.frame(label, cx).await?;
+                if key == "cooccurrence_table"
+                    && self.update(cx, |s, _, _| {
+                        s.evidence_target().is_some()
+                            && s.project().is_some_and(|p| p.name == "城市与知识流动")
+                    })?
+                {
+                    self.key("ctrl-e", cx)?;
+                    self.frame("pair-context", cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.analysis.evidence.as_ref().is_some_and(
+                            |v| v.data.target.second.is_some() && !v.data.documents.is_empty()
+                        ))?,
+                        "pair context missing"
+                    );
+                    self.key("escape", cx)?;
+                    self.ready(cx).await?;
+                }
+                ensure!(
+                    self.update(cx, |s, _, _| {
+                        let expected = s
+                            .project()
+                            .unwrap()
+                            .result_counts
+                            .get(key)
+                            .copied()
+                            .unwrap_or_default();
+                        expected > 12_000
+                            || s.record_count() == expected
+                            || s.project().unwrap().name != "城市与知识流动"
+                    })?,
+                    "small chart table was not fully loaded: {key}"
+                );
+            }
+        }
+        capture::resize(self.h, (724., 501.), cx).await?;
+        self.frame("mini-results", cx).await?;
+        self.update(cx, |s, w, cx| s.export_form(w, cx))?;
+        self.frame("export", cx).await?;
+        self.key("escape", cx)?;
+        capture::resize(self.h, (1280., 800.), cx).await?;
+        self.audit_views(cx).await?;
+        Ok(())
+    }
+}

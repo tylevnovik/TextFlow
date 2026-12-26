@@ -1,0 +1,247 @@
+//! Independently bounded chronological windows. Scores shared by all
+//! document kinds, earlier papers and earlier patents are evaluated once.
+use super::{Data, Kind, emit};
+use crate::{Output, Progress, index::Hit};
+use anyhow::Result;
+use rayon::prelude::*;
+use serde_json::{Value, json};
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+type Dated = (i64, usize);
+
+struct Timeline {
+    all: Vec<Dated>,
+    papers: Vec<Dated>,
+    patents: Vec<Dated>,
+}
+
+struct Past<'a> {
+    rows: &'a [Dated],
+    capped: bool,
+}
+
+impl<'a> Past<'a> {
+    fn new(items: &'a [Dated], year: i64, limit: usize) -> Self {
+        let end = items.partition_point(|&(y, _)| y < year);
+        Self {
+            rows: &items[end.saturating_sub(limit)..end],
+            capped: end > limit,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Links {
+    earlier: Option<Hit>,
+    papers: BinaryHeap<Reverse<Hit>>,
+    route: Option<Hit>,
+    first: Option<Hit>,
+    second: Option<Hit>,
+}
+
+impl Links {
+    fn observe(&mut self, data: &Data<'_, '_>, hit: Hit, novelty: bool, patent: bool) {
+        if novelty && self.earlier.is_none_or(|v| hit > v) {
+            self.earlier = Some(hit);
+        }
+        if !patent || hit.score < data.options.min_similarity {
+            return;
+        }
+        match data.kinds[hit.id] {
+            Kind::Other => (),
+            Kind::Paper => {
+                if self.papers.len() < data.options.top_k {
+                    self.papers.push(Reverse(hit));
+                } else if let Some(mut last) = self.papers.peek_mut()
+                    && hit > last.0
+                {
+                    *last = Reverse(hit);
+                }
+            }
+            Kind::Patent => {
+                if self.route.is_none_or(|v| hit > v) {
+                    self.route = Some(hit);
+                }
+                let Some(group) = data.groups[hit.id] else {
+                    return;
+                };
+                if self.first.is_none_or(|v| hit > v) {
+                    if self.first.is_some_and(|v| data.groups[v.id] != Some(group)) {
+                        self.second = self.first;
+                    }
+                    self.first = Some(hit);
+                } else if self.first.is_some_and(|v| data.groups[v.id] != Some(group))
+                    && self.second.is_none_or(|v| hit > v)
+                {
+                    self.second = Some(hit);
+                }
+            }
+        }
+    }
+}
+
+fn edge(data: &Data<'_, '_>, id: usize, source: Hit, rank: usize, past: &Past<'_>) -> Value {
+    let (a, b) = (&data.records[source.id], &data.records[id]);
+    let (y, z) = (data.years[source.id].unwrap(), data.years[id].unwrap());
+    json!({
+        "source_doc_id":a.doc.id,"source_title":a.doc.title,"source_year":y,
+        "source_topic_id":data.groups[source.id],"target_doc_id":b.doc.id,
+        "target_title":b.doc.title,"target_year":z,"target_topic_id":data.groups[id],
+        "year_gap":z-y,"rank":rank,"similarity":source.score,
+        "prior_count":past.rows.len(),"horizon_capped":past.capped,
+    })
+}
+
+struct Row {
+    novelty: Value,
+    transfer: Vec<Value>,
+    route: Option<Value>,
+    convergence: Option<Value>,
+    caps: [usize; 3],
+}
+
+fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
+    (data.check)()?;
+    let doc = data.records[id].doc;
+    let stamp = data.years[id];
+    // Invalid years and the year zero sentinel both give an empty prefix.
+    let year = stamp.unwrap_or_default();
+    let limit = data.options.prior_limit;
+    let patent = data.kinds[id] == Kind::Patent;
+    let all = Past::new(&timeline.all, year, limit);
+    let papers = Past::new(&timeline.papers, if patent { year } else { 0 }, limit);
+    let patents = Past::new(&timeline.patents, if patent { year } else { 0 }, limit);
+    let mut links = Links::default();
+    let row = data.matrix[id];
+    let mut score = |slice: &[Dated], novelty: bool| -> Result<()> {
+        for (i, &(_, j)) in slice.iter().enumerate() {
+            if i % 512 == 0 {
+                (data.check)()?;
+            }
+            let hit = Hit {
+                id: j,
+                score: row.similarity(data.matrix[j]),
+            };
+            links.observe(data, hit, novelty, patent);
+        }
+        Ok(())
+    };
+    score(all.rows, true)?;
+    if patent && let Some(&first) = all.rows.first() {
+        // A class-specific window can reach farther into the past, but never
+        // excludes a same-class item already in the global window.
+        for rows in [papers.rows, patents.rows] {
+            let extra = rows.partition_point(|&v| v < first);
+            score(&rows[..extra], false)?;
+        }
+    }
+    let best = links.earlier;
+    let novelty = json!({
+        "doc_id":doc.id,"title":doc.title,"year":stamp,
+        "prior_count":all.rows.len(),"earliest_year":all.rows.first().map(|v|v.0),
+        "matched_doc_id":best.map(|v|data.records[v.id].doc.id),
+        "matched_year":best.and_then(|v|data.years[v.id]),
+        "similarity":best.map(|v|v.score),"novelty":best.map(|v|1.-v.score as f64),
+        "horizon_capped":all.capped,
+        "status":if stamp.is_none() {"缺少年份"} else if best.is_none() {"无更早记录"} else {"已比较"}
+    });
+    let transfer: Vec<_> = links
+        .papers
+        .into_sorted_vec()
+        .into_iter()
+        .enumerate()
+        .map(|(i, v)| edge(data, id, v.0, i + 1, &papers))
+        .collect();
+    let route = links.route.map(|v| edge(data, id, v, 1, &patents));
+    let convergence = links.first.zip(links.second).map(|(a, b)| {
+        json!({
+            "doc_id":doc.id,"title":doc.title,"year":stamp,
+            "source_doc_a":data.records[a.id].doc.id,"source_doc_b":data.records[b.id].doc.id,
+            "source_year_a":data.years[a.id],"source_year_b":data.years[b.id],
+            "topic_a":data.groups[a.id],"topic_b":data.groups[b.id],
+            "similarity_a":a.score,"similarity_b":b.score,"bridge_similarity":b.score,
+            "source_distance":1.-data.matrix[a.id].similarity(data.matrix[b.id]) as f64,
+            "prior_count":patents.rows.len(),"horizon_capped":patents.capped,
+        })
+    });
+    data.budget.row("文献新颖度", &novelty)?;
+    for v in &transfer {
+        data.budget.row("论文与专利关联", v)?;
+    }
+    if let Some(v) = &route {
+        data.budget.row("技术路线候选", v)?;
+    }
+    if let Some(v) = &convergence {
+        data.budget.row("技术融合线索", v)?;
+    }
+    Ok(Row {
+        novelty,
+        transfer,
+        route,
+        convergence,
+        caps: [
+            all.capped as usize,
+            papers.capped as usize,
+            patents.capped as usize,
+        ],
+    })
+}
+
+pub(super) fn measure(
+    data: &Data<'_, '_>,
+    out: &mut Output,
+    progress: &mut Progress<'_>,
+) -> Result<()> {
+    let mut all: Vec<_> = data
+        .years
+        .iter()
+        .enumerate()
+        .filter_map(|(id, y)| y.map(|v| (v, id)))
+        .collect();
+    all.sort_unstable();
+    let collect = |kind| {
+        all.iter()
+            .copied()
+            .filter(|&(_, i)| data.kinds[i] == kind)
+            .collect::<Vec<_>>()
+    };
+    let timeline = Timeline {
+        papers: collect(Kind::Paper),
+        patents: collect(Kind::Patent),
+        all,
+    };
+    let n = data.records.len();
+    let mut novelty = Vec::with_capacity(n);
+    let mut transfer = Vec::new();
+    let mut routes = Vec::new();
+    let mut convergence = Vec::new();
+    let mut caps = [0usize; 3];
+    for start in (0..n).step_by(256) {
+        (data.check)()?;
+        progress(0.1 + 0.5 * start as f32 / n as f32, "对照更早文献和专利");
+        let rows: Vec<_> = (start..(start + 256).min(n))
+            .into_par_iter()
+            .map(|id| compare(id, data, &timeline))
+            .collect::<Result<_>>()?;
+        for row in rows {
+            novelty.push(row.novelty);
+            transfer.extend(row.transfer);
+            routes.extend(row.route);
+            convergence.extend(row.convergence);
+            for (n, incr) in caps.iter_mut().zip(row.caps) {
+                *n += incr;
+            }
+        }
+    }
+    out.details["history"] = json!({
+        "strictly_earlier_years":true,"prior_limit_per_kind":data.options.prior_limit,
+        "dated_papers":timeline.papers.len(),"dated_patents":timeline.patents.len(),
+        "novelty_capped":caps[0],"papers_capped":caps[1],"patents_capped":caps[2],
+        "tie_break":"input_order","threshold_applies_to":["transfer","routes","convergence"],
+    });
+    emit(out, "novelty", novelty);
+    emit(out, "transfer", transfer);
+    emit(out, "routes", routes);
+    emit(out, "convergence", convergence);
+    Ok(())
+}

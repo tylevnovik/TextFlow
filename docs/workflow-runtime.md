@@ -1,194 +1,57 @@
-# 工作流与运行时
+# 原生工作流如何执行
 
-本文档只描述当前仓库已经实现并被代码验证的 workflow 运行模型。
+本文面向维护项目格式、工作流编译器和分析算子的开发者。[节点目录与端口](node-catalog-schema.md)描述编辑器能创建什么图，本文解释一个保存的图怎样变成可审计的一次运行。用户可从[原生执行引擎](native-engine.md)了解使用方式。
 
-## 当前结论
+## 从桌面命令到项目
 
-TextFlow 现在采用的是：
+| 边界 | 实际职责 |
+| --- | --- |
+| [engine.rs](../crates/textflow-core/src/engine.rs) | GPUI 通过 `Engine::submit_watched` 提交 `Action`、JSON 参数和 `RunControl`。专用线程按顺序复用 `Session`，在事件通道发送 `Progress` 和 `Complete`。界面无需持有数据库连接。 |
+| [native_index.rs](../crates/textflow-core/src/native_index.rs) | 读取与产品版本匹配的目录、示例修订号和项目索引。仅在工作区没有 `projects` 目录时，从 `sqlite-delta-v1` 模板在暂存区还原独立副本。已存在的工作区直接读取自身项目，不要求原模板仍在，也不会因示例更新而被覆盖。 |
+| [repository.rs](../crates/textflow-core/src/repository.rs) | `ProjectSource::resolve` 核对当前项目、路径和数据库。`project()` 提供编辑所需的元数据和语料，完整词表、结果和历史产物按需读取。 |
+| [native.rs](../crates/textflow-core/src/native.rs) | 分派项目操作，核对工作区、当前项目编号与目录。`RunWorkflow` 执行活动流程，`RunExperimentMatrix` 执行实验指定的流程和参数组。 |
+| [pipeline.rs](../crates/textflow-core/src/native/pipeline.rs) | 解析有效流程、编译端口和参数、准备输入、调用 Rust 计算库、发布结果并记录历史。 |
 
-> workflow graph 是唯一真相、唯一执行入口、唯一项目持久化模型。
+`Config::detect()` 读取工作区设置和原生资源目录。资源默认位于可执行文件旁的 `resources/`，调试构建可使用仓库内同名目录。`TEXTFLOW_NATIVE_RESOURCES` 可明确指定资源根，错误路径会直接报错。`Config::for_workspace` 供测试和无界面工具传入隔离工作区。项目包无法指定可执行程序或加载另一个引擎。
 
-当前不再保留任何独立流程快照作为项目文件中的中心结构，也不再保留 bridge / native DAG 双轨执行。
+`Session::execute` 返回类型化的 `Reply`，例如 `LoadWorkspace` 通过 `Reply.workspace` 返回项目。`Session::call` 供 JSON 调用方读取投影。两条路径都使用原生索引和 SQLite。写入成功但刷新失败时，调用方应重新加载工作区，避免重复提交。
 
-## 当前模型
+## 从保存的图确定本次算法
 
-- 项目持久化保存 `workflow_definitions` 与 `active_workflow_id`
-- 运行时始终从 active workflow 直接进入 native DAG
-- 运行过程中会生成只读的 `runtime_profile`，用于导出、日志和运行快照
-- 当前代码不会再从历史快照字段恢复项目真相；任何残留字段都只会被忽略
+项目在 `workflow_definitions` 保存图，由 `active_workflow_id` 指定活动图。实验从 `experiment_specs` 找到自己的 `workflow_id`，逐组应用 `variant_matrix[*].node_overrides`。覆盖项按 `node_id` 生效，不能指向已停用的节点。各组先全部预检，再按组执行。后续组失败或用户停止时，已提交的运行仍然保留。
 
-## 项目中的 workflow
+- 新流程通过 `Workflow::mark_native()` 标记 `meta.execution_profile = "rust-v1"`。请求省略 `execution_mode` 或传入 `auto` 时，执行器会核对实际选中的图，实验不会借用活动图的标记。
+- 打开未标记的历史图不会自动改写。用户核对差异并确认本次使用原生算法后，请求可传 `execution_mode = "rust"`。这次确认记入 `params_snapshot.json` 的 `runtime_profile.confirmed_legacy_workflow`，保存的图保持原样。另存原生副本可为新图加标记。
+- 旧请求中的 `reference` 和 `compatibility` 会在写入前报错。无法识别的插件、分词器和算法需要在副本中调整。显式迁移会保存转换报告和警告，保留原有运行和结果。详见[旧项目迁移](migration.md)。
 
-当前项目真相层关键字段是：
+## 编译和共享计算
 
-- `workflow_definitions`
-- `active_workflow_id`
-- `run_history`
-- `results`
+编辑器调用 `textflow_core::inspect_workflow`，实际运行调用同一套 [Plan::compile](../crates/textflow-core/src/native/pipeline/plan.rs)。预检返回 `Inspection`，包含批次、文本路径、重复分析轮次、可共享的统计、输出和所需模型。错误通过 `Issue` 提供说明和可定位的节点编号。预检不会分词、下载模型或生成结果，输入预览只统计起始选择，后续过滤和抽样仍会改变文档数。
 
-其中：
+1. 先校验节点与边的编号、连线端点和端口，再按依赖计数拓扑分层。循环直接报错。`group`、`note` 和停用节点不进入执行批次。解析上游时，只对允许透传的语料、文本处理和词典节点沿规定入口追溯。
+2. [paths.rs](../crates/textflow-core/src/native/pipeline/plan/paths.rs) 根据实际生产节点和端口解析词项来源。同一份语料经不同清洗、分词或筛选设置得到不同文本路径。即使只有一个筛选节点，同时读取筛选前后的词项也需要区分两路。
+3. [schedule.rs](../crates/textflow-core/src/native/pipeline/plan/schedule.rs) 把重复的分析算子分配到可兼容的轮次。一个轮次内同一种算子只绑定一个实例。公共上游可以成为多轮的前置条件，每个实例的结果只由指定轮次发布。`AnalysisBinding` 保留节点编号、算子、序号和标签。
+4. 词频、词项文档、词项年份和共现分析按上游节点编号、输出端口及分析轮次分组，共享同一输入的统计工作。例如，词频和词年表都读取 `filter_terms` 的输出时可以分组。若词频改读过滤前的词项，就必须区分两路。执行计划仍分别记录每个节点的产物和耗时范围。
+5. 编译器将设置转换为 `textflow_compute::Options` 并校验。计算库和 `textflow-kernels` 在可并行的文档或分析分支上使用工作线程。`batches` 描述依赖层次，实际并行情况看 `parallel_branches` 和 `workers`，不能把同层节点数当作线程数。
 
-- `workflow_definitions` 负责保存画布节点、边、节点配置和 meta
-- `active_workflow_id` 指向当前工作流
-- `run_history` 保存实际运行记录
-- `results` 保存最近一次项目级结果快照
+语义节点另由 [semantics.rs](../crates/textflow-core/src/native/pipeline/plan/semantics.rs) 校验输入和模型参数。缺少模型会提示用户前往[模型中心](model-center.md)。标准路径使用独立的 `textflow-infer` 进程做模型推理，工作流调度、项目写入和产物发布仍由原生执行器负责。[Wasm 表格插件](wasm.md)从工作区登记表按摘要绑定，历史项目中的路径不授予加载权限。
 
-新保存的项目不再写独立默认流程配置文件，`project.json` 里只保留 workflow 真相层字段。
+## 一次运行留下什么
 
-## 节点体系
+新运行先在项目 `runs/` 下的 `.active-*` 暂存目录中准备内容。项目会话在 SQLite 事务内读取当前图和规则，创建请求，再计算、导出并写入历史。成功时，暂存目录改名为 `runs/<run_id>/`，并提交项目变更。取消或失败时执行器回滚未提交的数据，清理本次未提交的输出。不要把 SQLite 事务和目录改名视作同一个文件系统原子操作。恢复逻辑见 [store.rs](../crates/textflow-core/src/native/store.rs)。
 
-节点 catalog 由 Python registry 生成，来源是 `services/python-engine/app/workflow/nodes/*.py` 和插件目录。每个节点 definition 同时声明运行时元数据、端口、参数、默认配置、画布信息和动态 UI schema；前端不维护内置节点 schema，只解释后端 catalog。
+| 位置 | 诊断用途 |
+| --- | --- |
+| `runs/<run_id>/params_snapshot.json` | 保存应用实验覆盖后的图、图摘要、实际计算模式、参数、规则摘要与请求文件名。 |
+| `runs/<run_id>/request.json.gz` | 本次分析输入快照。可能含原文和词典内容，排查问题时应按项目数据处理。 |
+| `runs/<run_id>/logs.json`、`logs.txt` | 结构化日志和便于阅读的文本记录。 |
+| `project.json` 中的 `run_history` | 按运行查找 `execution_plan`、`node_runs`、运行和实验标识。相同输入再次运行也会生成独立运行编号。 |
+| `project.db` 中的结果和历史产物 | 当前预览与完整数据按需加载。指定 `from_snapshot` 和 `run_id` 导出历史时，使用对应运行的产物。 |
 
-当前内置节点分为五类：
+排查某个结果为何变化，先对照 `workflow_hash`、`input_sha256`、`dictionary_hash` 和 `algorithms`，再检查 `text_routes`、`analysis_passes`、`groups` 及 `node_runs[*].output_ports`。重复结果的第二份起带 `__2`、`__3` 等序号。统计分组及复用的计时可能共享范围，不能简单相加。
 
-- 输入节点：`corpus_input`、`dictionary_input`
-- 处理节点：`merge_corpora`、`clean_text`、`normalize_text`、`tokenize`、`apply_dictionary_rules`、`filter_terms`
-- 分析节点：`frequency_statistics`、`term_document_analysis`、`term_year_analysis`、`cooccurrence_analysis`、`similarity_analysis`、`feature_term_selection`、`keyword_extraction`、`keyword_clustering`、`topic_modeling`、`institution_keyword_analysis`、`institution_topic_analysis`、`document_clustering`
-- 输出节点：`save_csv`、`save_xlsx`、`save_png`、`save_html_report`
-- 辅助节点：`note`、`group`
+## 增量复用与验证
 
-节点 catalog 还会下发 `port_compatibility`。桌面端连线校验使用后端派生的 `table_sources`、`renderable_sources`、`analysis_result_sources` 和 `corpus_order`；缺少 catalog 时只允许完全相同的端口类型，避免空态误连。
+[会话](../crates/textflow-core/src/native/pipeline/session.rs)维护规则、请求、插件和导出缓存。[整次结果复用](../crates/textflow-core/src/native/pipeline/memo.rs)还核对当前数据库连接的 `data_version`、项目与标题、图摘要、请求输入摘要及最近运行编号。需要从数据库重新取得压缩表时会核对其长度与内容摘要。`result_reuse_source`、`reused_documents` 和 `io` 下的 `rules_reused`、`request_reused`、`program_reused` 分别表示不同层次的复用。
 
-## 执行方式
-
-当前只有一条执行路径：
-
-1. 读取 active workflow
-2. 归一化节点和边
-3. 从输出节点回溯活跃子图
-4. 按拓扑层分批执行节点；同层就绪且 `parallel-safe` 的节点可并行运行
-5. 写回结果 bundle、run history、导出产物和运行快照
-
-当前 native DAG 已支持：
-
-- 活跃子图裁剪
-- 同层就绪节点的保守并行调度
-- 节点级缓存
-- 节点级运行摘要 `node_runs`
-- 中途进度回传
-- 节点状态增量同步与完成时全量状态对齐
-- result bundle 与显式 `artifact_kind` 输出口写入 run artifact store
-- `artifact_records` 索引和 preview/payload 懒加载
-
-当前 revised-flow 主图额外覆盖：
-
-- `tokenize` 可按节点配置生成 2-5 gram，n-gram 追加在基础 token 后，仍进入后续词表和过滤链路。
-- `similarity_analysis` 基于 TF-IDF 特征矩阵计算文档对 cosine 相似度，输出 `similarity_table`，可导出到 CSV/XLSX/HTML。
-- `topic_modeling` 支持 NMF 与 LDA 两种本地 scikit-learn 算法；BerTopic 尚未作为内置 sidecar 依赖打包。
-
-## Artifact Store
-
-运行时会在每次 run 结束时把可表格化或对象化的结果写入项目 artifact store：
-
-- 内置分析节点通过 `result_bundle_key` 绑定到结果 bundle，再生成 artifact record。
-- 插件或自定义节点可以在输出口声明 `artifact_kind`，executor 返回该输出口的普通 JSON payload 后，native DAG 会生成 artifact payload、preview 和 handle。
-- `run_record.artifacts` 保存本次 run 的 handle 摘要，`manifest.artifact_records` 保存项目级索引，前端节点产物弹窗只在用户点击时加载 preview。
-
-新项目默认使用 `.tfproj/project.db` 中的 `artifacts` 表保存 payload 和 preview，artifact record 的 `path`/`preview_path` 使用 `project.db:artifacts/<artifact_id>/...` 逻辑路径。旧项目如果只有 `runs/*/artifacts/*.json.gz`，读取层仍会兼容。
-
-桌面端不再提供独立 artifact 检视页面。用户在工作流运行完成后，直接在已完成且有产物的节点上点击“产物”按钮，打开该节点的产物预览弹窗。
-
-## 活跃子图规则
-
-运行时不是“画布上所有节点都执行”，而是：
-
-1. 先归一化边和端口连接
-2. 计算可达节点
-3. 从输出 sink 节点反向追踪活跃子图
-4. 只执行真正参与当前输出的节点
-
-因此：
-
-- 没连到输出节点的分支不会进入本次执行
-- 缺少必需输入的多输入节点不会进入活跃子图
-- 输出节点由 catalog 中的 `runtime.output_node` 标记，决定本次真正写出哪些结果
-
-## runtime_profile
-
-虽然项目不再保存独立流程快照，但运行时仍会从 workflow 派生一个只读 `runtime_profile`，用于：
-
-- 汇总 `run_scope / cleaning / normalization / tokenization / dictionary / filtering / analysis / export`
-- 生成 `enabled_steps`
-- 生成 `recipe_id` 与 `output_bundle_id`
-- 写入 `params_snapshot.json`
-
-它的作用只是运行时视图，不是项目真相，也不会写回项目持久化结构。
-
-默认工作流和模板图创建节点时也使用后端 catalog 工厂，节点 label、ports、默认 config、尺寸和默认位置都来自同一份 definition。
-
-## 运行快照与输出
-
-每次运行仍会写出：
-
-- `runs/<run_id>/params_snapshot.json`
-- `runs/<run_id>/logs.json`
-- `runs/<run_id>/logs.txt`
-- `runs/<run_id>/corpus_snapshot.json`
-
-其中 `params_snapshot.json` 现在保存的是：
-
-- `workflow_definition`
-- `workflow_hash`
-- `runtime_profile`
-
-而不是旧的独立流程快照。
-
-其中 `corpus_snapshot.json` 当前已经做了轻量化：
-
-- 小语料仍保留完整文本快照，方便审计与复现
-- 大语料默认只保存预览文本、计数与元数据，避免运行结束时的大块写盘拖慢 UI
-
-## 进度事件
-
-当前 workflow 运行中的进度 detail 采用两种模式：
-
-- 高频中途事件只回传 `node_state_delta`
-- 运行完成时再做一次 `full_node_state_sync`
-
-这样可以让桌面端持续拿到节点级状态变化，同时避免每个轮询周期都重复发送整张节点状态表。
-
-## 节点缓存
-
-当前 native DAG 会把节点缓存写到：
-
-```text
-cache/nodes/<node_id>/<cache_key>.pkl
-```
-
-缓存 key 会综合：
-
-- `project_id`
-- `workflow_id`
-- `workflow_hash`
-- `dictionary_version`
-- 节点配置
-- 输入 hash
-
-其中 `workflow_hash` 只覆盖执行相关 payload；画布 viewport、节点位置、分组、折叠等 UI 状态不会触发缓存失效。
-
-## 当前阶段策略
-
-当前已经没有“历史流程快照读取迁移”这一层：
-
-- 项目真相只认 `workflow_definitions` 与 `active_workflow_id`
-- 残留的旧运行快照字段不再参与恢复、迁移或回填
-- 当前未发布阶段不保留旧聚合节点兼容层；内部 demo、测试和样例都应迁移到当前节点 catalog。
-
-## 当前限制
-
-以下能力仍未完成：
-
-- 更细粒度的 ready-queue / 动态并行调度
-- 面向用户的局部重跑
-- 更细粒度的 dirty 传播可视化
-- 跨项目 artifact registry 和 artifact 生命周期治理
-- 更细粒度的中间结果浏览器
-- 安全隔离和签名分发级别的插件生态
-
-## 当前最重要的判断
-
-当前仓库已经不应再描述成“workflow + 兼容旧流程快照 + bridge/native 混合运行”。
-
-更准确的描述是：
-
-> 当前仓库采用 workflow-only 持久化 + workflow-only native DAG 执行；历史流程快照已不再参与项目模型恢复。
+修改流程解释、执行或存储逻辑后，先运行 `cargo test --locked -p textflow-core`。再用 `bun run test:workflows` 覆盖教学项目、真实连线、迁移、取消、历史导出和插件。语义测试区分无需权重的图预检和提供本地模型后的真实推理，不能用前者证明后者成功。

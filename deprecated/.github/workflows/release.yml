@@ -1,0 +1,93 @@
+name: Release App
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_INCREMENTAL: '0'
+  PYTHONUTF8: '1'
+  TEXTFLOW_REQUIRE_KERNEL: '1'
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun for repository scripts
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8
+        with:
+          version: '0.10.9'
+          enable-cache: true
+          cache-dependency-glob: services/python-engine/uv.lock
+
+      - name: Install pinned Python
+        working-directory: services/python-engine
+        run: uv python install
+
+      - name: Install pinned Rust and check repository versions
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          bun run config:check
+
+      - name: Bootstrap Python
+        shell: powershell
+        run: .\scripts\bootstrap-python.ps1 -Locked
+
+      - name: Build optional Rust extension
+        run: bun run build:kernel
+
+      - name: Verify native third-party notices
+        run: .\services\python-engine\.venv\Scripts\python.exe scripts/test_native_notices.py
+
+      - name: Check the release tag and install NSIS
+        shell: pwsh
+        run: |
+          $version = (Get-Content textflow.config.json -Raw | ConvertFrom-Json).product.version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag and product versions do not match." }
+          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+          }
+
+      - name: Run full engine suite
+        run: bun run test:engine:full
+
+      - name: Build GPUI, standalone compute, bundled engine and installer
+        run: bun run build
+
+      - name: Check packaged projects, standalone EXE and installation
+        shell: pwsh
+        run: |
+          $python = '.\services\python-engine\.venv\Scripts\python.exe'
+          $stage = @(Get-ChildItem target -Directory -Filter 'native-stage-*')
+          if ($stage.Count -ne 1) { throw "Expected one fresh release tree." }
+          & ./scripts/test-native-workflows.ps1 -ApplicationRoot (Join-Path $stage[0].FullName 'studio') -ReleaseTests
+          $engine = Join-Path $stage[0].FullName 'studio-compat\engine\textflow-engine.exe'
+          & $python services/python-engine/tools/check_packaged_workflows.py $engine
+          if ($LASTEXITCODE -ne 0) { throw "Frozen engine checks failed." }
+          & $python scripts/verify_native_package.py --require-compat
+          if ($LASTEXITCODE -ne 0) { throw "Installation checks failed." }
+
+      - name: Create draft for manual review
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $artifacts = @(Get-ChildItem -LiteralPath dist/native -File)
+          if ($artifacts.Count -ne 6) { throw "Expected two installers, two portable archives, CLI and checksums." }
+          gh release create $env:GITHUB_REF_NAME --draft --verify-tag --title "TextFlow Studio $env:GITHUB_REF_NAME" --generate-notes $artifacts.FullName

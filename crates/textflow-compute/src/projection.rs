@@ -1,0 +1,339 @@
+//! One analytical projection of a prepared token stream. The common case
+//! can still consume owned tokens. Additional projections borrow the same
+//! corpus and get their own typed tables, vector axes and timing information.
+use super::*;
+
+#[derive(Default)]
+pub(super) struct Computed {
+    pub tables: Tables,
+    pub operations: std::collections::BTreeMap<String, StageRun>,
+    pub clusters: Clusters,
+    pub batches: Vec<&'static str>,
+    pub statistics_ms: f64,
+    pub vectors_ms: f64,
+    pub parallel_branches: bool,
+}
+
+pub(super) enum Rows<'a> {
+    Unique(&'a mut [prepare::Prepared]),
+    Shared(&'a [prepare::Prepared]),
+}
+impl Rows<'_> {
+    fn view(&self) -> &[prepare::Prepared] {
+        match self {
+            Self::Unique(rows) => rows,
+            Self::Shared(rows) => rows,
+        }
+    }
+}
+
+pub(super) struct Execution<'a> {
+    pub sources: &'a language::Sources,
+    pub token_count: usize,
+    pub parallelism: usize,
+    pub labels: &'a contrast::Labels,
+    pub control: &'a RunControl,
+}
+impl Execution<'_> {
+    pub fn calculate(
+        &self,
+        mut input: Rows<'_>,
+        options: &Options,
+        matrix: Option<&features::Shared<'_>>,
+        report: &mut dyn FnMut(f32, &'static str),
+    ) -> Result<Computed> {
+        let Execution {
+            sources,
+            token_count,
+            parallelism,
+            labels,
+            control,
+        } = *self;
+        // Keep the last 26 percentage points for language inference, which
+        // follows *all* statistics, including late network/technology steps.
+        // Some independent classical analyses have overlapping milestones.
+        let mut last = 0.50_f32;
+        let mut emit = |fraction: f32, message| {
+            last = last.max(fraction.min(0.92));
+            report(last, message);
+        };
+        let mut progress = |fraction: f32, message| {
+            let fraction = if options.semantic.is_some() {
+                0.50 + (fraction - 0.50) * (0.16 / 0.42)
+            } else {
+                fraction
+            };
+            emit(fraction, message);
+        };
+        let docs = input.view();
+        let mut tables = Tables::default();
+        let mut operations = std::collections::BTreeMap::new();
+        let mut batches = Vec::new();
+        let mut clusters = Clusters::default();
+        let mut statistics_ms = 0.;
+        let mut vectors_ms = 0.;
+        control.check()?;
+        let mut count_request = Request {
+            frequency: options.frequency,
+            by_document: options.term_document,
+            by_year: options.term_year,
+            cooccurrence: options
+                .cooccurrence
+                .then_some((options.cooccurrence_window, options.min_cooccurrence)),
+        };
+        let focus_request = options.focus.as_ref().map(|f| f.split(&mut count_request));
+        let raw_counts = count_request.frequency
+            || count_request.by_document
+            || count_request.by_year
+            || count_request.cooccurrence.is_some();
+        let counts = || {
+            shared_statistics(
+                docs.iter()
+                    .map(|d| (d.id.as_ref(), d.year, d.tokens.iter().map(String::as_str))),
+                count_request,
+            )
+        };
+        let parallel_branches = parallelism > 1
+            && options.uses_vectors()
+            && raw_counts
+            && (16_384..=2_000_000).contains(&token_count);
+        let mut statistics = None;
+        if options.uses_vectors() {
+            let uses_yake = options.uses_yake(docs);
+            let uses_tfidf = options.needs_matrix(uses_yake);
+            if parallel_branches {
+                progress(
+                    0.56,
+                    if uses_yake {
+                        "并行统计词项与提取 YAKE 关键词"
+                    } else {
+                        "并行统计词项与 TF-IDF 特征"
+                    },
+                );
+                control.check()?;
+                let (vectors, outputs) = runtime::install(|| {
+                    rayon::join(
+                        || {
+                            let start = Instant::now();
+                            let result = features::project(
+                                (docs, matrix, control),
+                                options,
+                                &mut tables,
+                                &mut clusters,
+                                &mut operations,
+                                &mut |_, _| {},
+                            );
+                            vectors_ms = start.elapsed().as_secs_f64() * 1000.;
+                            result
+                        },
+                        || {
+                            let start = Instant::now();
+                            let result = counts();
+                            statistics_ms = start.elapsed().as_secs_f64() * 1000.;
+                            result
+                        },
+                    )
+                });
+                vectors?;
+                statistics = Some(outputs);
+            } else {
+                progress(
+                    0.56,
+                    if uses_yake {
+                        "提取 YAKE 关键词"
+                    } else {
+                        "计算 TF-IDF 特征与文档关联"
+                    },
+                );
+                control.check()?;
+                let start = Instant::now();
+                features::project(
+                    (docs, matrix, control),
+                    options,
+                    &mut tables,
+                    &mut clusters,
+                    &mut operations,
+                    &mut progress,
+                )?;
+                vectors_ms = start.elapsed().as_secs_f64() * 1000.;
+            }
+            if uses_tfidf {
+                batches.push("tfidf");
+            }
+            if let Some(spec) = options.topic_model {
+                batches.push(match spec.topic_algorithm {
+                    Algorithm::Nmf => "nmf",
+                    Algorithm::Lda => "lda",
+                })
+            }
+            if options.institution_topic_k.is_some() {
+                batches.push("institution_nmf")
+            }
+            if options.keywords || options.institution_keywords {
+                batches.push(if uses_yake {
+                    "yake_keywords"
+                } else {
+                    "tfidf_keywords"
+                });
+                if !uses_yake && options.keyword_method == KeywordMethod::Auto {
+                    operations.insert("keyword_extraction".into(),StageRun{
+                        method:"自动 · 平滑 TF-IDF",duration_ms:vectors_ms,
+                        input_count:docs.len(),output_count:tables.keyword_result.len(),samples:vec![],
+                        details:serde_json::json!({"requested_keyword_method":"auto","keyword_method":"tfidf","timing_scope":"vectors"}),
+                    });
+                }
+            }
+            if options.similarity {
+                batches.push("sparse_cosine_top_k");
+            }
+            if clusters.documents.is_some() {
+                batches.push("spherical_document_clusters");
+            }
+            if clusters.terms.is_some() {
+                batches.push("spherical_term_clusters");
+            }
+        }
+        if options.cluster_evaluation {
+            progress(0.73, "评估聚类的分离度");
+            control.check()?;
+            evaluation::run(
+                &mut tables,
+                &mut operations,
+                options.preview_stages,
+                control,
+            );
+            control.check()?;
+            batches.push("cluster_evaluation");
+        }
+        if options.group_compare.is_some() || options.keyness.is_some() {
+            progress(0.75, "计算分组词频与关键性");
+            control.check()?;
+            labels.run(docs, None, options, &mut tables, &mut operations);
+            batches.push("group_statistics");
+        }
+        if raw_counts && statistics.is_none() {
+            progress(0.78, "统计词频、文档、年份和共现");
+            control.check()?;
+            let start = Instant::now();
+            statistics = Some(
+                if options.include_tokens
+                    || options.semantic.is_some()
+                    || options.focus.is_some()
+                    || options.preview_stages
+                    || !matches!(&input, Rows::Unique(_))
+                {
+                    counts()
+                } else if let Rows::Unique(docs) = &mut input {
+                    shared_statistics(
+                        docs.iter_mut()
+                            .map(|d| (d.id.as_ref(), d.year, std::mem::take(&mut d.tokens))),
+                        count_request,
+                    )
+                } else {
+                    unreachable!()
+                },
+            );
+            statistics_ms = start.elapsed().as_secs_f64() * 1000.;
+        }
+        let docs = input.view();
+        let mut frequency_total = token_count;
+        if let (Some(cfg), Some(req)) = (&options.focus, focus_request) {
+            progress(0.84, "按候选词聚焦和统计");
+            control.check()?;
+            let output = cfg.run(docs, &mut tables, req, &mut operations, options, labels);
+            let all = statistics.get_or_insert_with(Default::default);
+            if req.frequency {
+                all.0 = output.rows.0;
+                frequency_total = output.total;
+            }
+            if req.by_document {
+                all.1 = output.rows.1;
+            }
+            if req.by_year {
+                all.2 = output.rows.2;
+            }
+            if req.cooccurrence.is_some() {
+                all.3 = output.rows.3;
+            }
+            batches.push("focus_terms");
+        }
+        if let Some((freq, by_doc, years, pairs)) = statistics {
+            batches.push("token_statistics");
+            tables.frequency_table = freq
+                .into_iter()
+                .map(|(term, tf, df, first_year, last_year)| Frequency {
+                    word_length: term.chars().count(),
+                    term,
+                    tf,
+                    df,
+                    first_year,
+                    last_year,
+                    ratio: tf as f64 / frequency_total.max(1) as f64,
+                    avg_per_doc: tf as f64 / df as f64,
+                })
+                .collect();
+            tables.term_document_table = by_doc
+                .into_iter()
+                .map(|(term, i, term_count_in_doc)| {
+                    let d = &docs[i];
+                    TermDoc {
+                        term,
+                        doc_id: d.id.clone(),
+                        title: d.title.clone(),
+                        year: d.year,
+                        source: d.source.clone(),
+                        term_count_in_doc,
+                    }
+                })
+                .collect();
+            tables.term_year_table = years
+                .into_iter()
+                .map(|(term, year, tf, df, size)| TermYear {
+                    term,
+                    year,
+                    tf_in_year: tf,
+                    df_in_year: df,
+                    ratio_in_year: tf as f64 / size as f64,
+                })
+                .collect();
+            tables.cooccurrence_table = pairs
+                .into_iter()
+                .map(|(term_a, term_b, n)| Cooccurrence {
+                    term_a,
+                    term_b,
+                    cooccurrence_count: n,
+                    score: (((n as f64 + 1.).ln() * 10_000.).round_ties_even()) / 10_000.,
+                })
+                .collect();
+        }
+        if let Some(network) = &options.network {
+            progress(0.88, "分析网络与社群");
+            control.check()?;
+            network.run(&mut tables, &mut operations, control);
+            control.check()?;
+            batches.push("network");
+        }
+        if let Some(tech) = &options.technology {
+            progress(0.92, "计算技术指标与分类依据");
+            control.check()?;
+            tech.run(&mut tables, &mut operations)?;
+            batches.push("technology");
+        }
+
+        if let Some(spec) = &options.semantic {
+            let timer = Instant::now();
+            sources.project(spec, docs, control, &mut tables, &mut operations, &mut emit)?;
+            batches.push("semantic_inference");
+            vectors_ms += timer.elapsed().as_secs_f64() * 1000.;
+        }
+        Ok(Computed {
+            tables,
+            operations,
+            clusters,
+            batches,
+            parallel_branches,
+            statistics_ms,
+            vectors_ms,
+        })
+    }
+}

@@ -3,20 +3,19 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "workspaces": [
-    "apps/*",
-    "packages/*"
-  ],
+  "packageManager": "bun@1.3.14",
   "scripts": {
-    "config:sync": "node scripts/sync-project-config.mjs",
-    "config:check": "node scripts/sync-project-config.mjs --check",
-    "dev": "npm run dev --workspace apps/desktop",
-    "build": "npm run config:check && npm run build --workspace apps/desktop",
-    "lint": "npm run lint --workspace apps/desktop",
-    "dev:desktop:real": "node scripts/smoke-desktop-real.mjs --keep-open",
-    "smoke:desktop:real": "node scripts/smoke-desktop-real.mjs",
-    "test:engine": "powershell -ExecutionPolicy Bypass -File .\\scripts\\test-engine.ps1",
-    "test:engine:fast": "powershell -ExecutionPolicy Bypass -File .\\scripts\\test-engine.ps1 -Suite fast",
-    "test:engine:full": "powershell -ExecutionPolicy Bypass -File .\\scripts\\test-engine.ps1 -Suite full"
+    "config:sync": "bun scripts/sync-project-config.mjs",
+    "config:check": "bun scripts/sync-project-config.mjs --check",
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/dev-native.ps1",
+    "build": "bun run config:check && powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-desktop-release.ps1",
+    "build:compute": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-native-binaries.ps1 -ComputeOnly",
+    "lint": "cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
+    "test:desktop": "cargo test --locked --workspace --all-features",
+    "test:workflows": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-native-workflows.ps1",
+    "test:package": "cargo run --locked -p textflow-dist -- verify",
+    "test:tools": "cargo test --locked --manifest-path tools/native-notices/Cargo.toml && cargo test --locked --manifest-path tools/inference-bench/worker/Cargo.toml && bun test ./scripts/tests",
+    "smoke:desktop:real": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/smoke-native.ps1",
+    "wiki": "bun scripts/sync-to-wiki.mjs"
   }
 }

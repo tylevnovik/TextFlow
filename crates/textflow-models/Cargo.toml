@@ -1,0 +1,18 @@
+[package]
+name = "textflow-models"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+fs2 = "0.4.3"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.11"
+tempfile = "3"
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

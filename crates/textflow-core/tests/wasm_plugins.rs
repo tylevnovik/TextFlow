@@ -1,0 +1,380 @@
+//! Exercise the same engine session and graph editor APIs as Studio. Keep the
+//! installed copy, the file under review and the project entirely disposable.
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::{env, fs, path::PathBuf, sync::Arc};
+use textflow_compute::{exchange, wasm};
+use textflow_core::{
+    engine::{Action, Action::*, Config, Reply, Session},
+    model::{Workspace, field, rows},
+    workflow::{Position, Workflow},
+};
+
+fn call(session: &mut Session, action: Action, payload: Value) -> Result<Reply> {
+    let response = session.execute(action, &payload, |_| {});
+    response.with_context(|| format!("Executing {action:?}"))
+}
+
+fn rejected(session: &mut Session, action: Action, payload: Value, why: &str) -> Result<()> {
+    let error = call(session, action, payload)
+        .err()
+        .with_context(|| format!("{action:?} unexpectedly succeeded"))?;
+    ensure!(
+        format!("{error:#}").contains(why),
+        "Expected {why} in {error:#}"
+    );
+    Ok(())
+}
+
+fn graph(ws: &Workspace, flow: &mut Workflow, kind: &str) -> Result<[String; 2]> {
+    // Keep the active workflow's identity, build its nodes from the current catalog.
+    for n in std::mem::take(&mut flow.nodes) {
+        flow.remove(&n.node_id);
+    }
+    let add = |flow: &mut Workflow, kind: &str| -> Result<String> {
+        let def = ws
+            .node_definitions
+            .iter()
+            .find(|n| n.kind == kind)
+            .with_context(|| format!("Missing catalog entry {kind}"))?;
+        Ok(flow.add(def, Position::default()))
+    };
+    let source = add(flow, "corpus_input")?;
+    let tokens = add(flow, "tokenize")?;
+    flow.node_mut(&tokens).unwrap().config["language_mode"] = "en".into();
+    let filter = add(flow, "filter_terms")?;
+    let frequency = add(flow, "frequency_statistics")?;
+    let first = add(flow, kind)?;
+    let second = add(flow, kind)?;
+    assert_eq!(
+        flow.node(&first).unwrap().config,
+        json!({"min_tf":2,"show_count":true})
+    );
+    flow.node_mut(&second).unwrap().config = json!({"min_tf":3,"show_count":false});
+    let save = add(flow, "save_csv")?;
+    for (from, out, to, input) in [
+        (&source, "corpus", &tokens, "corpus_in"),
+        (&tokens, "token_corpus", &filter, "token_corpus_in"),
+        (
+            &filter,
+            "filtered_token_corpus",
+            &frequency,
+            "token_corpus_in",
+        ),
+        (&frequency, "frequency_table", &first, "table_in"),
+        (&frequency, "frequency_table", &second, "table_in"),
+        (&first, "wasm_table", &save, "table_in"),
+        (&second, "wasm_table", &save, "table_in"),
+    ] {
+        flow.connect(from, out, to, input, &ws.port_compatibility)?;
+    }
+    let info =
+        textflow_core::inspect_workflow(flow).expect("Native graph with two catalog plugins");
+    assert_eq!(info.outputs.len(), 1);
+    assert_eq!(info.outputs[0].1, 2);
+    Ok([first, second])
+}
+
+#[test]
+#[ignore = "Needs the sealed native catalog and TEXTFLOW_TEST_WASM pointing to term_share.wasm"]
+fn wasm_plugins_round_trip_through_native_engine() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().join("workspace");
+    let config = Config::for_workspace(&root)?;
+    let source = PathBuf::from(
+        env::var_os("TEXTFLOW_TEST_WASM")
+            .context("Set TEXTFLOW_TEST_WASM to the Rust term-share sample")?,
+    );
+    let bytes = wasm::read(&source)?;
+    let file = temp.path().join("词频占比.wasm");
+    fs::write(&file, &bytes)?;
+    let mut session = Session::new(config.clone());
+    call(&mut session, LoadWorkspace, json!({}))?;
+    let inspected = call(&mut session, InspectPlugin, json!({"path":file}))?.value;
+    assert_eq!(inspected["manifest"]["id"], "studio.term-share");
+    let hash = field(&inspected, "sha256");
+    assert_eq!(hash, wasm::digest(&bytes));
+    let kind = format!("wasm_{hash}");
+    let catalog_count = |session: &mut Session| -> Result<usize> {
+        let catalog = call(session, GetNodeCatalog, json!({}))?.value;
+        Ok(catalog["node_definitions"]
+            .as_array()
+            .context("Missing node catalog")?
+            .iter()
+            .filter(|node| node["type"] == kind)
+            .count())
+    };
+    let install = json!({"path":file,"sha256":hash});
+    // The supplied file can change between inspection and confirmation.
+    fs::write(&file, b"changed")?;
+    rejected(&mut session, InstallPlugin, install.clone(), "改变")?;
+    fs::write(&file, &bytes)?;
+    for _ in 0..2 {
+        let reply = call(&mut session, InstallPlugin, install.clone())?;
+        assert_eq!(reply.value["enabled"], true);
+        let ws = reply.workspace.context("No plugin list after installing")?;
+        assert_eq!(ws.wasm_plugins.len(), 1);
+        assert_eq!(catalog_count(&mut session)?, 1);
+        assert_eq!(
+            ws.node_definitions
+                .iter()
+                .filter(|d| d.kind == kind)
+                .count(),
+            1
+        );
+    }
+    let raw_catalog = session.call(GetNodeCatalog, &json!({}), |_| {})?;
+    assert!(
+        rows(&raw_catalog["node_definitions"])
+            .iter()
+            .any(|n| n["type"] == kind)
+    );
+    let installed = root.join("wasm-plugins").join(format!("{hash}.wasm"));
+    assert_eq!(fs::read(&installed)?, bytes);
+    // Reload from the persisted registry. No request carries executable bytes.
+    drop(session);
+    let mut session = Session::new(config);
+    call(&mut session, LoadWorkspace, json!({}))?;
+    let ws = call(
+        &mut session,
+        CreateProject,
+        json!({"name":"Wasm 插件隔离测试"}),
+    )?
+    .workspace
+    .unwrap();
+    let project = ws.current_project.as_ref().context("No project")?;
+    let dir = &ws
+        .recent_projects
+        .iter()
+        .find(|p| p.id == project.id)
+        .unwrap()
+        .path;
+    let id = &project.id;
+    let mut workflows = project.workflow_definitions.clone();
+    let flow = workflows
+        .iter_mut()
+        .find(|w| w.workflow_id == project.active_workflow_id)
+        .context("No active workflow")?;
+    let nodes = graph(&ws, flow, &kind)?;
+    call(
+        &mut session,
+        SaveProject,
+        json!({"id":id,"workflow_definitions":workflows}),
+    )?;
+    call(
+        &mut session,
+        UpdateCorpusDocument,
+        json!({"project_id":id,"document":{"title":"Sample","raw_text":"river river river lake lake tree"}}),
+    )?;
+    let run = |mode: &str| json!({"project_id":id,"run_mode":mode,"execution_mode":"auto"});
+    for mode in ["reference", "compatibility"] {
+        rejected(
+            &mut session,
+            RunWorkflow,
+            json!({"project_id":id,"execution_mode":mode}),
+            "此计算模式已停用",
+        )?;
+    }
+    let saved = call(&mut session, RunWorkflow, run("full"))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    let latest = saved.latest().context("No run")?;
+    let plan = &latest["execution_plan"];
+    assert_eq!(latest["status"], "completed");
+    assert_eq!(plan["mode"], "rust");
+    let request = dir.join(field(plan, "request_path"));
+    // A saved request only names the module by digest. Replaying without
+    // the caller's explicit opt-in must fail.
+    assert!(textflow_compute::analyze(exchange::load(&request)?).is_err());
+    let mut query = exchange::load(&request)?;
+    let program = Arc::new(wasm::Plugin::compile(&bytes)?);
+    let mut resolves = 0;
+    query.options.bind_plugins(|requested| {
+        assert_eq!(requested, hash);
+        resolves += 1;
+        Ok(program.clone())
+    })?;
+    assert_eq!(resolves, 1);
+    let replay = textflow_compute::analyze(query)?;
+    assert_eq!(replay.input_sha256, plan["input_sha256"]);
+    let mut artifacts = Vec::new();
+    let expected = [
+        json!([{"term":"river","tf":3,"share_percent":50.0},{"term":"lake","tf":2,"share_percent":33.33}]),
+        json!([{"term":"river","share_percent":50.0}]),
+    ];
+    for (i, node) in nodes.iter().enumerate() {
+        let op = &plan["operations"][format!("@{node}")];
+        let details = &op["details"];
+        let key = field(details, "output_table");
+        assert!(matches!(key, "wasm_table" | "wasm_table__2"), "{op}");
+        assert_eq!(details["input_table"], "frequency_table");
+        assert_eq!(details["plugin_id"], "studio.term-share");
+        assert_eq!(details["version"], "1.0.0");
+        assert_eq!(details["sha256"], hash);
+        assert_eq!(details["params"]["min_tf"], i + 2);
+        assert_eq!(details["params"]["show_count"], i == 0);
+        assert_eq!(plan["analysis_outputs"][key]["node_id"], *node);
+        assert_eq!(plan["analysis_outputs"][key]["plugin_sha256"], hash);
+        assert_eq!(op["input_count"], 3);
+        assert_eq!(op["output_count"], 2 - i);
+        let trace = rows(&latest["node_runs"])
+            .iter()
+            .find(|n| n["node_id"] == *node)
+            .context("No node audit")?;
+        assert_eq!(trace["output_previews"]["wasm_table"]["rows"], expected[i]);
+        assert_eq!(saved.result_counts[key], 2 - i);
+        let result = call(&mut session, LoadResult, json!({"project_id":id,"key":key}))?.value;
+        assert_eq!(result["rows"], expected[i]);
+        assert_eq!(replay.tables.view(key, 10)?.1, rows(&expected[i]));
+        let artifact = rows(&latest["artifacts"])
+            .iter()
+            .find(|a| a["result_key"] == key)
+            .context("No plugin artifact")?;
+        artifacts.push(artifact["artifact_id"].clone());
+        let suffix = format!("{key}.csv");
+        let relative = rows(&saved.results["report_files"])
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|v| v.ends_with(&suffix))
+            .context("Missing plugin CSV")?;
+        let mut csv = csv::Reader::from_path(dir.join(relative))?;
+        let header = csv.headers()?.clone();
+        assert_eq!(header.iter().any(|k| k == "tf"), i == 0);
+        let values = csv
+            .deserialize::<std::collections::HashMap<String, String>>()
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        assert_eq!(values.len(), 2 - i);
+        assert_eq!(values[0]["term"], "river");
+        assert_eq!(values[0]["share_percent"].parse::<f64>()?, 50.);
+    }
+    assert_ne!(artifacts[0], artifacts[1]);
+    let again = call(&mut session, RunWorkflow, run("incremental"))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(
+        again.latest().unwrap()["execution_plan"]["input_sha256"],
+        plan["input_sha256"]
+    );
+    // Parameter edits must invalidate result reuse even though preparation
+    // and the installed Wasm module are unchanged.
+    let active = workflows
+        .iter_mut()
+        .find(|w| w.workflow_id == project.active_workflow_id)
+        .unwrap();
+    active.node_mut(&nodes[1]).unwrap().config["min_tf"] = 1.into();
+    call(
+        &mut session,
+        SaveProject,
+        json!({"id":id,"workflow_definitions":workflows}),
+    )?;
+    let updated = call(&mut session, RunWorkflow, run("incremental"))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    let rerun = &updated.latest().unwrap()["execution_plan"];
+    assert_ne!(rerun["input_sha256"], plan["input_sha256"]);
+    assert_eq!(rerun["reused_documents"], 1);
+    let changed = field(
+        &rerun["operations"][format!("@{}", nodes[1])]["details"],
+        "output_table",
+    );
+    assert_eq!(updated.result_counts[changed], 3);
+    // A matrix can override a plugin and an ordinary node in the same
+    // variant. Validate the later variants before publishing any history.
+    let frequency = updated
+        .workflow()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|n| n.node_type == "frequency_statistics")
+        .unwrap();
+    let experiment = json!({"project_id":id,"experiment":{
+        "name":"插件最低词频",
+        "variant_matrix":[
+            {"label":"最低词频 2","node_overrides":{(&nodes[0]):{"min_tf":2}}},
+            {"label":"最低词频 3","node_overrides":{
+                (&nodes[0]):{"min_tf":3,"show_count":false},(&frequency.node_id):{"top_n":10}
+            }}
+        ]
+    }});
+    for (bad, reason) in [
+        (json!({"show_count":"false"}), "类型错误"),
+        (json!({"extra":1}), "未声明"),
+    ] {
+        let mut invalid = experiment.clone();
+        invalid["experiment"]["variant_matrix"][1]["node_overrides"][&nodes[0]] = bad;
+        rejected(&mut session, SaveExperimentSpec, invalid, reason)?;
+    }
+    let spec = call(&mut session, SaveExperimentSpec, experiment.clone())?.value;
+    let matrix = json!({"project_id":id,"experiment_id":spec["experiment"]["experiment_id"],"execution_mode":"auto"});
+    let result = call(&mut session, RunExperimentMatrix, matrix.clone())?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(result.workflow(), updated.workflow());
+    assert_eq!(result.experiment_specs.len(), 1);
+    assert_eq!(result.run_history.len(), updated.run_history.len() + 2);
+    let runs = &result.run_history[updated.run_history.len()..];
+    for (i, v) in runs.iter().enumerate() {
+        assert_eq!(v["variant_index"], i);
+        let op = &v["execution_plan"]["operations"][format!("@{}", nodes[0])];
+        assert_eq!(op["output_count"], 2 - i);
+        assert_eq!(op["details"]["sha256"], hash);
+        assert_eq!(
+            op["details"]["params"],
+            json!({"min_tf":2+i,"show_count":i==0})
+        );
+    }
+    assert_ne!(
+        runs[0]["execution_plan"]["input_sha256"],
+        runs[1]["execution_plan"]["input_sha256"]
+    );
+    let toggle = |enabled: bool| json!({"sha256":hash,"enabled":enabled});
+    let disabled = call(&mut session, SetPluginEnabled, toggle(false))?
+        .workspace
+        .unwrap();
+    assert_eq!(disabled.wasm_plugins[0]["enabled"], false);
+    assert_eq!(catalog_count(&mut session)?, 0);
+    assert!(!disabled.node_definitions.iter().any(|d| d.kind == kind));
+    rejected(&mut session, RunWorkflow, run("incremental"), "停用")?;
+    rejected(&mut session, SaveExperimentSpec, experiment, "停用")?;
+    rejected(&mut session, RunExperimentMatrix, matrix.clone(), "停用")?;
+    call(&mut session, SetPluginEnabled, toggle(true))?;
+    // Alter the disposable registry copy only. Cached runs cannot bypass
+    // revalidation, while saved artifacts are still readable without code.
+    fs::write(&installed, b"modified")?;
+    rejected(&mut session, RunWorkflow, run("incremental"), "修改")?;
+    rejected(&mut session, RunExperimentMatrix, matrix, "修改")?;
+    let kept = call(&mut session, LoadWorkspace, json!({}))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(kept.run_history.len(), result.run_history.len());
+    call(&mut session, SetPluginEnabled, toggle(false))?;
+    rejected(&mut session, SetPluginEnabled, toggle(true), "修改")?;
+    for (artifact, want) in artifacts.iter().zip(expected) {
+        let restored = call(
+            &mut session,
+            LoadArtifactPayload,
+            json!({"project_id":id,"artifact_id":artifact}),
+        )?
+        .value;
+        assert_eq!(restored, want);
+    }
+    call(&mut session, InstallPlugin, install)?;
+    let repaired = call(&mut session, RunWorkflow, run("full"))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(repaired.latest().unwrap()["status"], "completed");
+    assert_eq!(fs::read(&installed)?, bytes);
+    Ok(())
+}

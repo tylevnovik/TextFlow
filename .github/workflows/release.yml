@@ -3,60 +3,75 @@ name: Release App
 on:
   push:
     tags:
-      - 'v*' # 匹配 v1.0.0, v0.2.0 等版本标签
+      - 'v*'
 
 permissions:
   contents: write
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   build-and-release:
     runs-on: windows-latest
-
+    timeout-minutes: 110
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      # 1. 设置 Node.js
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: 24
-          cache: 'npm'
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/deprecated/
 
-      # 2. 设置 Python
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: oven-sh/setup-bun@v2
         with:
-          python-version: '3.14'
-          cache: 'pip'
+          bun-version: 1.3.14
 
-      # 3. 设置 Rust (Tauri 编译必需)
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Check pinned toolchain and repository versions
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE) { throw "Rust toolchain setup failed." }
+          bun run config:check
 
-      # 4. 安装前端依赖
-      - name: Install Frontend Dependencies
-        run: npm ci
+      - name: Check the release tag and install NSIS
+        shell: pwsh
+        run: |
+          $version = (Get-Content textflow.config.json -Raw | ConvertFrom-Json).product.version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag and product versions do not match." }
+          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis --yes --no-progress
+          }
 
-      # 5. 初始化 Python 虚拟环境并安装依赖
-      # beforeBuildCommand 包含 build-python-sidecar.ps1，它需要 .venv
-      - name: Bootstrap Python Virtual Environment
-        shell: powershell
-        run: .\scripts\bootstrap-python.ps1
+      - name: Test release tools
+        run: bun run test:tools
 
-      # 6. 使用 Tauri 官方 Action 进行前端构建和 Tauri 打包
-      # 它内部会执行 cargo tauri build，进而自动触发 beforeBuildCommand (即 build-desktop-release-local-samples.ps1)
-      - name: Build Tauri App & Publish
-        uses: tauri-apps/tauri-action@v0
+      - name: Run Rust workspace tests
+        run: bun run test:desktop
+
+      - name: Build native desktop, Compute and installer
+        run: bun run build
+
+      - name: Exercise release resources and the shipped WebAssembly plugin
+        shell: pwsh
+        run: |
+          $stage = @(Get-ChildItem target -Directory -Filter 'native-stage-*')
+          if ($stage.Count -ne 1) { throw "Expected one fresh release tree." }
+          & ./scripts/test-native-workflows.ps1 -ApplicationRoot (Join-Path $stage[0].FullName 'studio') -ReleaseTests
+
+      - name: Verify both archives and the installer
+        run: bun run test:package
+
+      - name: Create draft for manual review
+        shell: pwsh
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: 'TextFlow Studio v__VERSION__'
-          releaseBody: 'See the assets below to download.'
-          releaseDraft: true
-          prerelease: false
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content textflow.config.json -Raw | ConvertFrom-Json).product.version
+          $names = @("TextFlow-Studio-$version-windows-x64-setup.exe",
+            "TextFlow-Studio-$version-windows-x64-portable.zip",
+            "TextFlow-Compute-$version-windows-x64.zip", "SHA256SUMS")
+          $artifacts = @($names | ForEach-Object { (Get-Item -LiteralPath "dist/native/$_" -ErrorAction Stop).FullName })
+          gh release create $env:GITHUB_REF_NAME --draft --verify-tag --title "TextFlow Studio $env:GITHUB_REF_NAME" --generate-notes @artifacts

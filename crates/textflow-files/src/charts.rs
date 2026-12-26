@@ -1,0 +1,383 @@
+mod keywords;
+mod matrix;
+mod semantic;
+use crate::{Sheet, value_text};
+use anyhow::{Context, Result};
+use resvg::{tiny_skia, usvg};
+use std::{
+    collections::BTreeMap,
+    fmt::Write as _,
+    fs::File,
+    io::BufWriter,
+    path::Path,
+    sync::{Arc, OnceLock},
+};
+
+const PALETTE: [&str; 8] = [
+    "#1369DB", "#00867D", "#7351CC", "#DC7B18", "#CC4B62", "#1894BA", "#7B9943", "#B056BA",
+];
+
+pub(crate) fn escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c if !c.is_control() || matches!(c, '\n' | '\t' | '\r') => out.push(c),
+            _ => (),
+        }
+    }
+    out
+}
+pub(crate) fn clip(s: &str, n: usize) -> String {
+    let mut part = s.chars();
+    let mut out = part.by_ref().take(n).collect::<String>();
+    if part.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
+#[derive(Clone)]
+pub(crate) struct Chart {
+    pub key: String,
+    pub svg: String,
+}
+
+fn frame(title: &str, subtitle: &str, body: &str) -> String {
+    format!(
+        r##"<svg width="1200" height="740" viewBox="0 0 1200 740" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{title}">
+<rect width="1200" height="740" fill="#ffffff" rx="20"/>
+<g font-family="Microsoft YaHei UI,Microsoft YaHei,PingFang SC,Noto Sans CJK SC,SimHei,Arial,sans-serif" fill="#162840">
+<rect x="45" y="45" width="7" height="48" rx="3" fill="#0870df"/>
+<text x="71" y="82" font-size="36" font-weight="700">{title}</text>
+<text x="1150" y="77" text-anchor="end" font-size="22" fill="#526A86">{subtitle}</text>
+<path d="M45 121H1155M45 666H1155" stroke="#DDE6F4" stroke-width="2"/>
+{body}
+<text x="46" y="710" font-size="18" fill="#5B7190">TextFlow Studio</text>
+</g></svg>"##
+    )
+}
+
+fn ranking(title: &str, unit: &str, items: &[(String, u64)], color: &str) -> String {
+    bars(title, unit, items, color, false)
+}
+
+fn bars(title: &str, unit: &str, items: &[(String, u64)], color: &str, scores: bool) -> String {
+    let max = items.iter().map(|x| x.1).max().unwrap_or(1).max(1);
+    let mut body = String::new();
+    let advance = |c: char| match c {
+        ' ' | '.' | ',' | '/' | 'i' | 'l' => 8,
+        'a'..='z' | '0'..='9' => 14,
+        _ => 22,
+    };
+    let label_width = items
+        .iter()
+        .take(10)
+        .map(|(name, _)| name.chars().map(advance).sum::<usize>())
+        .max()
+        .unwrap_or(0)
+        .clamp(183, 455);
+    let x = 120 + label_width;
+    let track = if scores { 1020 - x } else { 1041 - x };
+    let count = items.len().clamp(1, 10);
+    let step = (520 / count).min(108);
+    let height = (step / 2).min(42);
+    let top = -(height as i32) / 2;
+    for (i, (name, n)) in items.iter().take(10).enumerate() {
+        let y = 394 + step * i - step * (count - 1) / 2;
+        let mut label = name.clone();
+        if name.chars().map(advance).sum::<usize>() > label_width {
+            let mut used = 22;
+            label = name
+                .chars()
+                .take_while(|&c| {
+                    used += advance(c);
+                    used <= label_width
+                })
+                .collect();
+            label.push('…');
+        }
+        let width = track as f64 * (*n as f64 / max as f64);
+        let n = if scores {
+            format!("{:.4}", *n as f64 / 1e6)
+        } else {
+            n.to_string()
+        };
+        let _ = write!(
+            &mut body,
+            r##"<g transform="translate(0,{y})"><title>{}</title>
+<text x="45" y="8" font-size="18" fill="#6A7D92">{:02}</text>
+<text x="90" y="8" font-size="21">{}</text>
+<rect x="{x}" y="{top}" height="{height}" rx="6" width="{track}" fill="#EFF4FA"/>
+<rect x="{x}" y="{top}" height="{height}" rx="6" width="{width:.2}" fill="{color}"/>
+<text x="1154" y="8" font-size="21" text-anchor="end">{n}</text></g>"##,
+            escape(name),
+            i + 1,
+            escape(&label)
+        );
+    }
+    frame(title, unit, &body)
+}
+
+fn scatter(sheet: &Sheet<'_>) -> Result<Option<String>> {
+    let mut points = Vec::new();
+    let mut groups = BTreeMap::<usize, usize>::new();
+    let mut xbounds = (f64::MAX, f64::MIN);
+    let mut ybounds = (f64::MAX, f64::MIN);
+    for i in 0..sheet.count {
+        let r = sheet.row(i)?;
+        let (Some(x), Some(y), Some(g)) =
+            (r["x"].as_f64(), r["y"].as_f64(), r["cluster_id"].as_u64())
+        else {
+            continue;
+        };
+        xbounds = (xbounds.0.min(x), xbounds.1.max(x));
+        ybounds = (ybounds.0.min(y), ybounds.1.max(y));
+        *groups.entry(g as usize).or_default() += 1;
+        points.push((x, y, g as usize));
+    }
+    if points.is_empty() {
+        return Ok(None);
+    }
+    let mut body = String::new();
+    for i in 0..6 {
+        let _ = write!(
+            body,
+            r##"<path d="M45 {}H919" stroke="#E9EFF7" stroke-width="2"/>"##,
+            153 + i * 96
+        );
+    }
+    let map = |v, (min, max): (f64, f64)| -> f64 {
+        if max > min {
+            (v - min) / (max - min)
+        } else {
+            0.5
+        }
+    };
+    let step = points.len().div_ceil(6000);
+    let size = if points.len() < 150 { 9 } else { 5 };
+    for &(x, y, g) in points.iter().step_by(step) {
+        let _ = write!(
+            body,
+            r##"<circle cx="{:.2}" cy="{:.2}" r="{size}" fill="{}" fill-opacity=".76" stroke="#fff" stroke-width="1"/>"##,
+            63. + 834. * map(x, xbounds),
+            620. - 449. * map(y, ybounds),
+            PALETTE[g % PALETTE.len()]
+        );
+    }
+    for (i, (&g, &n)) in groups.iter().take(10).enumerate() {
+        let y = 170 + 46 * i;
+        let _ = write!(
+            body,
+            r##"<circle cx="974" cy="{y}" r="8" fill="{}"/><text x="995" y="{}" font-size="19">组 {g}</text>
+<text x="1150" y="{}" text-anchor="end" font-size="19" fill="#526A86">{n} 篇</text>"##,
+            PALETTE[g % PALETTE.len()],
+            y + 6,
+            y + 6
+        );
+    }
+    let extra = if groups.len() > 10 {
+        " · 图例显示前 10 组"
+    } else {
+        ""
+    };
+    let sample = if step > 1 { " · 散点抽样" } else { "" };
+    Ok(Some(frame(
+        "文档聚类",
+        &format!("{} 篇 · {} 组{extra}{sample}", points.len(), groups.len()),
+        &body,
+    )))
+}
+
+pub(crate) fn build(
+    sheets: &[Sheet<'_>],
+    cache: Option<&crate::ExportCache>,
+) -> Result<Vec<Chart>> {
+    let mut out = Vec::new();
+    for s in sheets.iter().filter(|s| s.count > 0) {
+        let (base, index) = s
+            .key
+            .rsplit_once("__")
+            .filter(|(_, n)| !n.starts_with(['0', '+']) && n.parse::<usize>().is_ok_and(|i| i > 1))
+            .map_or((s.key, None), |(base, n)| (base, Some(n)));
+        let start = out.len();
+        render_sheet(s, base, &mut out, cache)?;
+        if let Some(index) = index {
+            let caption = escape(&clip(s.label, 44));
+            for chart in &mut out[start..] {
+                chart.key.push_str("__");
+                chart.key.push_str(index);
+                chart.svg = chart.svg.replacen(
+                    ">TextFlow Studio</text>",
+                    &format!(">TextFlow Studio · {caption}</text>"),
+                    1,
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+fn render_sheet(
+    s: &Sheet<'_>,
+    base: &str,
+    out: &mut Vec<Chart>,
+    cache: Option<&crate::ExportCache>,
+) -> Result<()> {
+    if base.starts_with("semantic_") || base.starts_with("research_") {
+        out.extend(semantic::render(s, base)?);
+        return Ok(());
+    }
+    let (key, title, unit, field, metric, color) = match base {
+        "keyword_result" => {
+            keywords::projects(s, out, cache)?;
+            return Ok(());
+        }
+        "institution_topic_cooccurrence" => {
+            if let Some(chart) = matrix::heatmap(s)? {
+                out.push(chart);
+            }
+            return Ok(());
+        }
+        "keyword_cluster_result" | "technology_classification_table" => {
+            let (id, label, name, caption) = if base == "keyword_cluster_result" {
+                (
+                    "keyword_clusters",
+                    "topic_label",
+                    "关键词聚类",
+                    "每组包含的关键词数",
+                )
+            } else {
+                (
+                    "technology_classes",
+                    "technology_class",
+                    "技术分类",
+                    "每类包含的技术词数",
+                )
+            };
+            let mut counts = BTreeMap::new();
+            for i in 0..s.count {
+                let r = s.row(i)?;
+                let mut group = value_text(&r[label]);
+                if base == "keyword_cluster_result" {
+                    group = format!("{} · {}", value_text(&r["cluster_id"]), group);
+                }
+                *counts.entry(group).or_default() += 1;
+            }
+            let mut ranks = counts.into_iter().collect::<Vec<_>>();
+            ranks.sort_by_key(|r| std::cmp::Reverse(r.1));
+            out.push(Chart {
+                key: id.into(),
+                svg: ranking(name, caption, &ranks, PALETTE[2]),
+            });
+            return Ok(());
+        }
+        "frequency_table" => ("frequency", "高频词", "按词频降序 · 次", "term", "tf", 0),
+        "cooccurrence_table" => (
+            "cooccurrence",
+            "高频共现词对",
+            "窗口内共现 · 次",
+            "term_a",
+            "cooccurrence_count",
+            1,
+        ),
+        "topic_summary_table" => (
+            "topics",
+            "主题分布",
+            "按文档数降序 · 篇",
+            "topic_label",
+            "document_count",
+            2,
+        ),
+        "clustering_result" => {
+            if let Some(svg) = scatter(s)? {
+                out.push(Chart {
+                    key: "clusters".into(),
+                    svg,
+                });
+            }
+            return Ok(());
+        }
+        _ => return Ok(()),
+    };
+    let mut records = Vec::with_capacity(11);
+    for i in s.chart_rows.clone() {
+        let row = s.row(i)?;
+        let Some(n) = row[metric].as_u64() else {
+            continue;
+        };
+        let pos = records.partition_point(|(_, v)| *v >= n);
+        if pos < 10 {
+            let mut name = value_text(&row[field]);
+            if base == "cooccurrence_table" {
+                name = format!(
+                    "{} · {}",
+                    clip(&name, 9),
+                    clip(&value_text(&row["term_b"]), 9)
+                );
+            }
+            records.insert(pos, (name, n));
+            records.truncate(10);
+        }
+    }
+    if !records.is_empty() {
+        out.push(Chart {
+            key: key.into(),
+            svg: ranking(title, unit, &records, PALETTE[color]),
+        });
+    }
+    Ok(())
+}
+
+/// Overlap the one-time system font scan with upstream work, if an
+/// export will need text shaping. No global Rayon pool is created here.
+pub fn warm_fonts() {
+    let _ = svg_options();
+}
+
+fn svg_options() -> usvg::Options<'static> {
+    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    usvg::Options {
+        fontdb: FONTS
+            .get_or_init(|| {
+                let mut fonts = usvg::fontdb::Database::new();
+                fonts.load_system_fonts();
+                Arc::new(fonts)
+            })
+            .clone(),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn png(chart: &Chart, path: &Path, dpi: u32) -> Result<()> {
+    let tree = usvg::Tree::from_str(&chart.svg, &svg_options())?;
+    let scale = dpi as f32 * 1.5 / 320.;
+    let width = (1200. * scale).ceil() as u32;
+    let height = (740. * scale).ceil() as u32;
+    let mut pixels = tiny_skia::Pixmap::new(width, height).context("无法分配图表像素")?;
+    pixels.fill(tiny_skia::Color::WHITE);
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixels.as_mut(),
+    );
+    let pp_meter = (dpi as f64 / 0.0254).round() as u32;
+    let mut out = BufWriter::new(File::create_new(path)?);
+    let mut png = png::Encoder::new(&mut out, width, height);
+    png.set_pixel_dims(Some(png::PixelDimensions {
+        xppu: pp_meter,
+        yppu: pp_meter,
+        unit: png::Unit::Meter,
+    }));
+    png.set_color(png::ColorType::Rgba);
+    png.set_depth(png::BitDepth::Eight);
+    png.set_compression(png::Compression::Fast);
+    let mut png = png.write_header()?;
+    png.write_image_data(pixels.data())?;
+    png.finish()?;
+    std::io::Write::flush(&mut out)?;
+    Ok(())
+}

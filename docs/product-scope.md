@@ -1,75 +1,28 @@
-# 产品范围与完成度
+# 产品范围与验证入口
 
-本文档以 AGENTS 和当前产品目标为基线，逐项对照仓库现状，明确哪些已经落地，哪些仍是边界或后续工作。
+TextFlow 是面向单机用户的项目式文本预处理和基础挖掘工具。默认发行目标为 Windows x64。项目保留原始语料、映射方案、词表、工作流、结果和运行记录。数据保存在本机，导出文件和项目包由用户决定如何分享。
 
-## 产品目标
-
-- 稳定可交付优先于炫技功能
-- 以项目为中心组织数据、词表、流程、输出和运行历史
-- 预处理流程可复跑、可审计
-- UI 不阻塞长任务
-- 为后续更强的节点式编排保留扩展位
-
-## V1 必做项完成度
-
-| V1 目标 | 当前状态 | 备注 |
+| 任务 | 桌面入口及数据 | 主要验证入口 |
 | --- | --- | --- |
-| 项目管理 | 已完成 | 支持创建、打开、复制、删除、最近项目、当前项目持久化、模板与项目包导入导出。 |
-| 从 `txt/csv/xlsx/xls/json` 导入语料 | 已完成 | Python 引擎已实际处理五类格式。 |
-| 元数据映射与 source profile | 已完成 | 已内置 `generic/literature/wos/scopus/patent/incopat/business_reserved`。 |
-| 主文本由一个或多个字段构建 | 已完成 | 支持 `single_field/concat_fields`、连接符和空值跳过。 |
-| 清洗与标准化流程 | 已完成 | 清洗、正则规则、数字归一、时间表达归一、繁简处理均已在引擎落地。 |
-| 保留短语的切词 | 已完成 | 已支持自定义词典、短语词典和短语命中记录。 |
-| 词表中心 | 已完成 | 当前已经是集合、表资源、sheet 三层结构。 |
-| 停用词 / 同义词 / 标准词 / 排除词处理 | 已完成 | 已纳入默认词表与运行时规则链。 |
-| 词频统计 | 已完成 | 已有结果表与 PNG 图。 |
-| 词文档关系 | 已完成 | 已输出 `term_document_table`。 |
-| 词年份关系 | 已完成 | 已输出 `term_year_table`。 |
-| 共现分析 | 已完成 | 已输出共现表并参与图表与报告。 |
-| 基础聚类可视化 | 已完成 | 已有关键词聚类、文档聚类和散点图。 |
-| 特征词筛选 | 已完成 | 已落地 `TF-IDF` 特征词链路。 |
-| 关键词提取 | 已完成 | 当前使用 `YAKE`，并有大语料快速路径。 |
-| 关键词聚类 | 已完成 | 已输出聚类结果并写入报告。 |
-| 机构-关键词 / 机构-主题分析 | 已完成 | 已有两个结果表和热力图。 |
-| 导出到 CSV / XLSX / PNG / HTML | 已完成 | 已全部支持，并可按 sink 节点裁剪输出。 |
-| 运行记录和日志 | 已完成 | `run_history` 和 run 目录产物已稳定生成。 |
+| 管理项目 | 创建、打开、复制、删除、模板、项目包和最近访问 | `textflow-core/tests/standalone.rs`，安装验证 |
+| [迁移旧项目](migration.md) | 全部项目 → 迁移旧项目，核对副本、历史记录和迁移报告 | `textflow-core/tests/migration.rs`，迁移报告与历史产物对照 |
+| 汇集语料 | TXT、CSV、XLS、XLSX、JSON，来源规格、元数据与别名、多字段正文、预览、视图 | `textflow-files`，`textflow-core/src/native/corpus`，导入回放 |
+| 清洗与分词 | 清洗、[正则规则与替换](regex.md)、规范化、短语保护、切词、停用词、同义词、标准词、排除和规则命中 | `textflow-compute` 的预处理与增量测试，项目生命周期 |
+| 管理词表 | 集合与分表、按类型编辑、启停、批量处理、导入导出、审计 | `textflow-core` 的词表和审计测试，语料与词表回放 |
+| 配置并执行 | 编辑节点和连线、调参、预检、运行、取消、进度和增量复用 | `textflow-core/tests/native_samples.rs`，工作流回放 |
+| 查看统计 | 词频、词项与文档、词项与年份、共现、按词追溯语境与导出 | `textflow-kernels`，`textflow-core` 的语境与长表测试 |
+| 进一步分析 | 特征词、[YAKE 或 TF-IDF 关键词提取](yake.md)与聚类、文档聚类、机构关键词与机构主题、主题、相似文档、分组与网络分析 | `textflow-compute`，三条教学流程与内置节点连接图 |
+| [本机语义分析](semantic.md) | 模型下载和校验、向量、检索与重排、主题和地图、研究指标、情感、实体、零样本分类与立场 | `textflow-core/tests/semantic_workflow.rs`、`textflow-compute/tests/semantic_branches.rs`、`scripts/verify-semantic-release.mjs` 和桌面回放 |
+| [扩展表格计算](wasm.md) | 设置 → 表格插件，检查来源和版本后启用，在工作流中连接输入表、设参数、导出结果 | `textflow-wasm`，`textflow-core/tests/wasm_plugins.rs`，桌面与独立引擎对照 |
+| 解释与复算 | 图表和行详情、节点预览、快照、日志、历史比较、人工复核、参数实验与独立重放 | 项目生命周期、图形回放、`textflow-compute.exe` |
+| 导出 | CSV、XLSX、PNG 和离线 HTML，按已保存的结果补齐导出 | `textflow-files`，归档和安装包验证 |
 
-## 与 V1 目标对齐但超出原始骨架的能力
+表中 Rust 路径均相对 `crates/`。`apps/native/src/replay` 的窗口回放用于补充核心逻辑测试，检查常用操作、长表、浅色与深色、窄窗口和焦点。图形回放需要支持 Direct3D 的桌面。自动测试无法穷举所有数据、图形设备和插件组合。
 
-这些不是最初骨架阶段就有的，但现在已经进入仓库主链：
+## 范围限制
 
-- workflow 画布已经成为主流程入口
-- `workflow_definitions + active_workflow_id` 已写入项目模型
-- manual/template workflow 已可走 native DAG
-- 节点缓存和节点级运行摘要已接入
-- 语料资源、语料视图、导入规格、artifact records、review tasks 和 experiment specs 已写入项目模型
-- 桌面端已提供 Resource Browser、节点产物弹窗、Review Queue、Experiment Matrix 和 Run Diff surface
-- 本地纯 Python 插件节点已可被 sidecar 扫描并注册
-- 首次启动恢复 3 个 revised-flow 预构建场景样例项目，覆盖 WoS、IncoPat 和论文专利融合流程
+- Rust 本机计算支持内置节点和单表输入、单表输出的 Wasm 节点，连接方式见[当前状态](current-status.md)。旧项目保留历史元数据与产物。旧 Python 插件无法执行，需在副本中替换为内置节点或改写为 Wasm 表格插件。
+- 提供面向文本分析的工作流画布。通用可视化编程、托管计算、云同步、多用户协作和移动客户端不在本版范围。
+- 安装包和便携版支持离线运行。语义分析需要先[下载或离线导入对应模型](model-center.md)。macOS 仍需要单独适配和验收。
 
-## 当前仍不算“已交付完成”的部分
-
-| 主题 | 当前判断 | 原因 |
-| --- | --- | --- |
-| Windows 发版质量 | 仍需收敛 | 安装包链路已配置，但缺少持续 release 验证和分发流程说明。 |
-| macOS 兼容性 | 未验证完成 | 代码层尽量保持可移植，但没有正式构建与测试闭环。 |
-| workflow 产品化体验 | 部分完成 | 核心能力已有，但交互、文案、调试体验和用户理解成本仍需打磨。 |
-| 前端测试体系 | 未完成 | 当前主测试面在 Python 引擎。 |
-| CI / 自动回归 | 部分完成 | 仓库中已配置基于 GitHub Actions 的 CI 与 Release 自动构建工作流，但仍缺少前端 E2E 自动化测试覆盖。 |
-
-## 明确的非目标
-
-以下内容仍不属于当前 V1 交付范围：
-
-- 拖拽式节点市场或云端模板市场
-- 云同步
-- 多用户协作
-- 移动端 App
-- 跨项目 artifact registry
-- 面向终端用户的局部重跑和 dirty 传播 UI
-
-## 当前建议的交付口径
-
-如果以“现在这个仓库可以对外怎么描述”为标准，更准确的口径应该是：
-
-> TextFlow 已具备一个可运行的桌面端文本处理与基础挖掘闭环，V1 目标能力基本齐备，同时已经提前接入 workflow 画布、native DAG 和插件节点这些面向后续版本的基础设施；但在前端 E2E 测试、打包发版验证和 workflow 产品化体验上仍需继续收敛。
+[操作入门](native-start.md) · [开发与验证](development.md) · [性能数据](benchmark.md) · [工作流运行时](workflow-runtime.md)

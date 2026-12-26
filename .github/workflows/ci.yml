@@ -1,50 +1,62 @@
-name: CI (Code Quality & Test)
+name: CI (Native desktop and engine)
 
 on:
   push:
-    branches: [ main ]
+    branches: [main]
   pull_request:
-    branches: [ main ]
+    branches: [main]
+
+permissions:
+  contents: read
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   test:
     runs-on: windows-latest
-
+    timeout-minutes: 75
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      # 1. 设置 Node.js 环境
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@v4
         with:
-          node-version: 24
-          cache: 'npm'
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/deprecated/
 
-      # 2. 安装前端依赖
-      - name: Install Frontend Dependencies
-        run: npm ci
-
-      # 3. 设置 Python 环境
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: oven-sh/setup-bun@v2
         with:
-          python-version: '3.14'
-          cache: 'pip'
+          bun-version: 1.3.14
 
-      # 4. 初始化 Python 虚拟环境并安装依赖
-      - name: Bootstrap Python
-        shell: powershell
-        run: .\scripts\bootstrap-python.ps1
+      - name: Check pinned toolchain and repository versions
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          if ($LASTEXITCODE) { throw "Rust toolchain setup failed." }
+          bun run config:check
 
-      # 5. 运行前端规范检查 (Lint)
-      - name: Run Frontend Lint
-        run: npm run lint
+      - name: Check formatting and Clippy
+        run: bun run lint
 
-      # 6. 运行 Python 引擎快速测试
-      - name: Run Python Engine Tests
-        shell: powershell
-        run: npm run test:engine:fast
+      - name: Test the packaging, documentation and replay tools
+        run: bun run test:tools
+
+      - name: Test Rust plugin SDK and example
+        run: cargo test --manifest-path plugins/rust/Cargo.toml --locked --target-dir target/plugin-sdk
+
+      - name: Test the pinned UI library with Picker regressions
+        run: cargo test --locked -p gpui-liquid-glass --lib
+
+      - name: Run Rust tests including capture
+        run: bun run test:desktop
+
+      - name: Check shipping features
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Verify the bundled teaching resources
+        run: cargo run --locked -p textflow-dist -- resources
+
+      - name: Exercise project lifecycle, workflows, migration and WebAssembly
+        run: bun run test:workflows

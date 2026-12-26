@@ -1,0 +1,1364 @@
+{
+  "product": "TextFlow Studio",
+  "version": "0.2.0",
+  "platform": "Windows x64",
+  "day": "2026-12-26",
+  "artifacts": {
+    "TextFlow-Compute-0.2.0-windows-x64.zip": "a7a87689dbac664c4c01e85f2e4ba89d67efe2def190842d13d4a949a29c3175",
+    "TextFlow-Studio-0.2.0-windows-x64-portable.zip": "26b3fe87e9dda675c97d518839b50396596c142981ed419dca0418bf1a942ab1",
+    "TextFlow-Studio-0.2.0-windows-x64-setup.exe": "1822197595d959fae109e4bccd770dd7b6c992a709a9093e3c126b508a2ab8d9"
+  },
+  "studio": {
+    "schema": 1,
+    "threads": 6,
+    "compute_sha256": "888088fb31861b325301d680433e7aaeb50efcab82d4a6a7d22d60325aacf938",
+    "infer_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6",
+    "corpus": {
+      "rows": 342,
+      "sha256": "36e8000807d9d370246d756e684f598099c1cb0e32060d588942b0e1e6341bc3",
+      "sources": {
+        "paper": 256,
+        "patent": 86
+      }
+    },
+    "models": {
+      "bge-m3": {
+        "bytes": 585555489,
+        "precision": "int8",
+        "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+        "model_sha256": "69c1833ae23c7e53018f7d1ffa90a68bc9e8140a7d64c8fa566626f306c8ebe0"
+      },
+      "bge-small-zh-v1.5": {
+        "bytes": 95291778,
+        "precision": "fp32",
+        "revision": "7999e1d3359715c523056ef9478215996d62a620",
+        "model_sha256": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb"
+      },
+      "bge-small-zh-v1.5-int8": {
+        "bytes": 24450743,
+        "precision": "int8",
+        "revision": "7999e1d3359715c523056ef9478215996d62a620",
+        "model_sha256": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782"
+      },
+      "chinese-ner": {
+        "bytes": 13068300,
+        "precision": "int8",
+        "revision": "2e6990291be3ec0407ef0d559e8346893b8ff4e9",
+        "model_sha256": "3a8c5493a1dfdea82ab75db70f849ddc67f7bc4eeb7e736cdb4bb639ac9b3dd2"
+      },
+      "chinese-sentiment-bert": {
+        "bytes": 103527178,
+        "precision": "int8",
+        "revision": "0ba0d8015358458384dc36eff0af0b90ace128ea",
+        "model_sha256": "801f52d846eecd399d331037cc498f44373a2ebc61cb4f3c3ceb589a8a809ddd"
+      },
+      "minilm-xnli": {
+        "bytes": 445233980,
+        "precision": "fp32",
+        "revision": "0a71e92a985b6e1ad1828cf67ce9c459639c1dca",
+        "model_sha256": "6cf354045da57376d2bc6768b9c2f6d2dc047722834cf2626ebdc4782f3af69b"
+      },
+      "mmarco-reranker": {
+        "bytes": 135703567,
+        "precision": "int8",
+        "revision": "1427fd652930e4ba29e8149678df786c240d8825",
+        "model_sha256": "8050ecece6446320abfc7e831c27521586ee84320d86854461a9e2d64de185b5"
+      },
+      "multilingual-e5-small": {
+        "bytes": 135430209,
+        "precision": "int8",
+        "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+        "model_sha256": "0c78b3a19b6fa898546583a58f1395e2472f2e179c94a181c2342f4e97a884e1"
+      },
+      "ort-directml-x64": {
+        "bytes": 36226346,
+        "precision": "",
+        "revision": "1.24.4",
+        "model_sha256": "b0c5e3fdf78b70b629b5ad2dd7edb4c5828374282cbd55a988b46bc0ca274309"
+      }
+    },
+    "offline_import_verify_remove": true,
+    "runs": {
+      "fp32": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.307,
+        "compute_ms": 265.11,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 33,
+          "inferred": 33,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32,
+          "semantic_search": 10
+        },
+        "tables_sha256": "84f7a787e3bf67c6fe4489d9e7d6a12ed2e0ac27ac08f566a832f61a79090cc6"
+      },
+      "fp32_warm": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 3.247,
+        "compute_ms": 12.35,
+        "backend": "rten",
+        "engines": [],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 33,
+          "inferred": 0,
+          "repeated": 0,
+          "cache_hits": 33,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32,
+          "semantic_search": 10
+        },
+        "tables_sha256": "84f7a787e3bf67c6fe4489d9e7d6a12ed2e0ac27ac08f566a832f61a79090cc6"
+      },
+      "fp32_one_edit": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.223,
+        "compute_ms": 176.5,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 33,
+          "inferred": 1,
+          "repeated": 0,
+          "cache_hits": 32,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32,
+          "semantic_search": 10
+        },
+        "tables_sha256": "1a4bf522f09ad21e54c17c3fb0b6ac74d94d9c1ff17a07f19740a50ecdb79869"
+      },
+      "int8": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.194,
+        "compute_ms": 148.43,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 32,
+          "inferred": 32,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32
+        },
+        "tables_sha256": "5b1f796fef9ae2883045af93ca742b804c6b2bf3e0d3f1cad744b6a305bb8451"
+      },
+      "int8_one_edit": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.215,
+        "compute_ms": 169.24,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 32,
+          "inferred": 32,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32
+        },
+        "tables_sha256": "1308e6520cda209fd0c8fe693492376029e2854fdb66fde017e0ca898e78a473"
+      },
+      "int8_fresh": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 3.379,
+        "compute_ms": 155.02,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 32,
+          "inferred": 32,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32
+        },
+        "tables_sha256": "1308e6520cda209fd0c8fe693492376029e2854fdb66fde017e0ca898e78a473"
+      },
+      "zh_all": {
+        "documents": 13,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 5.064,
+        "compute_ms": 4115.6,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "chinese-ner",
+          "chinese-sentiment-bert",
+          "minilm-xnli",
+          "mmarco-reranker"
+        ],
+        "batches": {
+          "inputs": 206,
+          "inferred": 206,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 0,
+          "research_disciplines": 20,
+          "research_drift": 5,
+          "research_emerging": 7,
+          "research_gaps": 0,
+          "research_institutions": 36,
+          "research_novelty": 13,
+          "research_routes": 0,
+          "research_transfer": 0,
+          "semantic_clusters": 13,
+          "semantic_duplicates": 0,
+          "semantic_embedding": 13,
+          "semantic_keywords": 39,
+          "semantic_neighbors": 43,
+          "semantic_ner": 12,
+          "semantic_projection": 13,
+          "semantic_rerank": 5,
+          "semantic_search": 5,
+          "semantic_sentiment": 13,
+          "semantic_stance": 13,
+          "semantic_topic_terms": 6,
+          "semantic_topics": 13,
+          "semantic_zero_shot": 13
+        },
+        "tables_sha256": "080776f7535d79a50ac81bed80251dd39336ead265e41738ae72cbd39134471b",
+        "exports": {
+          "semantic_csv": 18,
+          "sheets": 22,
+          "png": 20,
+          "html": true,
+          "json": true
+        }
+      },
+      "m3_sentences": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 1.5,
+        "compute_ms": 1460.33,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-m3"
+        ],
+        "batches": {
+          "inputs": 11,
+          "inferred": 11,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 11
+        },
+        "tables_sha256": "75c02c82c59a4106cf986677ee5bdf2134267db66dd18214037dfa7904f83f57"
+      },
+      "paragraphs": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.256,
+        "compute_ms": 208.66,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 5,
+          "inferred": 5,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 4
+        },
+        "tables_sha256": "dd2c2daa77fae43d1011b2f88b5195de11a00a196a5addacac827d5645cd4c7d"
+      },
+      "terms": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.293,
+        "compute_ms": 252.27,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 3,
+          "inferred": 3,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 2
+        },
+        "tables_sha256": "94a063d1b9ef52d0091689e8ed94803002d4f2dfdda3f81192beca0743eddc20"
+      },
+      "ort": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.529,
+        "compute_ms": 486.57,
+        "backend": "ort",
+        "engines": [
+          "ort/1.24.4"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "ort-directml-x64"
+        ],
+        "batches": {
+          "inputs": 3,
+          "inferred": 3,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 2
+        },
+        "tables_sha256": "6cd20751b8b8bbf45bbcf3662ada7206c94cff11145365023f915701c5a4b6af",
+        "min_cosine_rten": 1
+      },
+      "directml": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.829,
+        "compute_ms": 781.5,
+        "backend": "directml",
+        "engines": [
+          "directml/1.15.4+ort/1.24.4"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "ort-directml-x64"
+        ],
+        "batches": {
+          "inputs": 3,
+          "inferred": 3,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 2
+        },
+        "tables_sha256": "273e175402f66d88b10f7ae092e3be3e0fdbcc1f7e2235af207c3c73910381e7",
+        "min_cosine_rten": 1
+      },
+      "synthetic_contracts": {
+        "documents": 10,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 2.167,
+        "compute_ms": 2118.39,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "chinese-ner",
+          "chinese-sentiment-bert",
+          "minilm-xnli"
+        ],
+        "batches": {
+          "inputs": 66,
+          "inferred": 66,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 10,
+          "semantic_ner": 7,
+          "semantic_sentiment": 10,
+          "semantic_stance": 10,
+          "semantic_zero_shot": 10
+        },
+        "tables_sha256": "37d88abdf61665f5475c0116fa9c96d576254f1830e3b1de49e99ec827dcf45b",
+        "short_negation_correct": false
+      },
+      "e5": {
+        "documents": 342,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 9.413,
+        "compute_ms": 9015.78,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "multilingual-e5-small"
+        ],
+        "batches": {
+          "inputs": 894,
+          "inferred": 894,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 64,
+          "research_disciplines": 245,
+          "research_drift": 36,
+          "research_emerging": 18,
+          "research_gaps": 4,
+          "research_institutions": 1122,
+          "research_novelty": 342,
+          "research_routes": 64,
+          "research_transfer": 430,
+          "semantic_clusters": 342,
+          "semantic_duplicates": 113,
+          "semantic_embedding": 342,
+          "semantic_neighbors": 2588,
+          "semantic_projection": 342,
+          "semantic_search": 10,
+          "semantic_topic_terms": 20,
+          "semantic_topics": 342
+        },
+        "tables_sha256": "14f225bd9c2460601a1d1139250aff50cf113a590bdd3833e69b7af536416c9b"
+      },
+      "e5_warm": {
+        "documents": 342,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.538,
+        "compute_ms": 182.31,
+        "backend": "rten",
+        "engines": [],
+        "models": [
+          "multilingual-e5-small"
+        ],
+        "batches": {
+          "inputs": 894,
+          "inferred": 0,
+          "repeated": 0,
+          "cache_hits": 894,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 64,
+          "research_disciplines": 245,
+          "research_drift": 36,
+          "research_emerging": 18,
+          "research_gaps": 4,
+          "research_institutions": 1122,
+          "research_novelty": 342,
+          "research_routes": 64,
+          "research_transfer": 430,
+          "semantic_clusters": 342,
+          "semantic_duplicates": 113,
+          "semantic_embedding": 342,
+          "semantic_neighbors": 2588,
+          "semantic_projection": 342,
+          "semantic_search": 10,
+          "semantic_topic_terms": 20,
+          "semantic_topics": 342
+        },
+        "tables_sha256": "14f225bd9c2460601a1d1139250aff50cf113a590bdd3833e69b7af536416c9b"
+      },
+      "e5_one_edit": {
+        "documents": 342,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 1.381,
+        "compute_ms": 1012.4,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "multilingual-e5-small"
+        ],
+        "batches": {
+          "inputs": 894,
+          "inferred": 9,
+          "repeated": 0,
+          "cache_hits": 885,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 64,
+          "research_disciplines": 245,
+          "research_drift": 36,
+          "research_emerging": 18,
+          "research_gaps": 4,
+          "research_institutions": 1122,
+          "research_novelty": 342,
+          "research_routes": 64,
+          "research_transfer": 430,
+          "semantic_clusters": 342,
+          "semantic_duplicates": 113,
+          "semantic_embedding": 342,
+          "semantic_neighbors": 2589,
+          "semantic_projection": 342,
+          "semantic_search": 10,
+          "semantic_topic_terms": 20,
+          "semantic_topics": 342
+        },
+        "tables_sha256": "ea8b4872c4657fa8759e2a9c6c2d1663e847098cf589a30e7cecc835d6bef43b"
+      },
+      "bounded_cache": {
+        "documents": 640,
+        "database_bytes": 999424,
+        "partial_hits": 400,
+        "identical_to_disabled": true
+      },
+      "example": {
+        "documents": 12,
+        "example_sha256": "c855cf132aa793280dab19d1c09d482bb2221401256575d1d9d8066c96ea8dad",
+        "first_results": [
+          "A2",
+          "A1"
+        ],
+        "duplicate_pairs": 1,
+        "research_tables": 9
+      }
+    }
+  },
+  "compute": {
+    "schema": 1,
+    "threads": 6,
+    "compute_sha256": "888088fb31861b325301d680433e7aaeb50efcab82d4a6a7d22d60325aacf938",
+    "infer_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6",
+    "corpus": {
+      "rows": 342,
+      "sha256": "36e8000807d9d370246d756e684f598099c1cb0e32060d588942b0e1e6341bc3",
+      "sources": {
+        "paper": 256,
+        "patent": 86
+      }
+    },
+    "models": {
+      "bge-m3": {
+        "bytes": 585555489,
+        "precision": "int8",
+        "revision": "5617a9f61b028005a4858fdac845db406aefb181",
+        "model_sha256": "69c1833ae23c7e53018f7d1ffa90a68bc9e8140a7d64c8fa566626f306c8ebe0"
+      },
+      "bge-small-zh-v1.5": {
+        "bytes": 95291778,
+        "precision": "fp32",
+        "revision": "7999e1d3359715c523056ef9478215996d62a620",
+        "model_sha256": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb"
+      },
+      "bge-small-zh-v1.5-int8": {
+        "bytes": 24450743,
+        "precision": "int8",
+        "revision": "7999e1d3359715c523056ef9478215996d62a620",
+        "model_sha256": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782"
+      },
+      "chinese-ner": {
+        "bytes": 13068300,
+        "precision": "int8",
+        "revision": "2e6990291be3ec0407ef0d559e8346893b8ff4e9",
+        "model_sha256": "3a8c5493a1dfdea82ab75db70f849ddc67f7bc4eeb7e736cdb4bb639ac9b3dd2"
+      },
+      "chinese-sentiment-bert": {
+        "bytes": 103527178,
+        "precision": "int8",
+        "revision": "0ba0d8015358458384dc36eff0af0b90ace128ea",
+        "model_sha256": "801f52d846eecd399d331037cc498f44373a2ebc61cb4f3c3ceb589a8a809ddd"
+      },
+      "minilm-xnli": {
+        "bytes": 445233980,
+        "precision": "fp32",
+        "revision": "0a71e92a985b6e1ad1828cf67ce9c459639c1dca",
+        "model_sha256": "6cf354045da57376d2bc6768b9c2f6d2dc047722834cf2626ebdc4782f3af69b"
+      },
+      "mmarco-reranker": {
+        "bytes": 135703567,
+        "precision": "int8",
+        "revision": "1427fd652930e4ba29e8149678df786c240d8825",
+        "model_sha256": "8050ecece6446320abfc7e831c27521586ee84320d86854461a9e2d64de185b5"
+      },
+      "multilingual-e5-small": {
+        "bytes": 135430209,
+        "precision": "int8",
+        "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
+        "model_sha256": "0c78b3a19b6fa898546583a58f1395e2472f2e179c94a181c2342f4e97a884e1"
+      },
+      "ort-directml-x64": {
+        "bytes": 36226346,
+        "precision": "",
+        "revision": "1.24.4",
+        "model_sha256": "b0c5e3fdf78b70b629b5ad2dd7edb4c5828374282cbd55a988b46bc0ca274309"
+      }
+    },
+    "offline_import_verify_remove": true,
+    "runs": {
+      "fp32": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 3.751,
+        "compute_ms": 279.15,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 33,
+          "inferred": 33,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32,
+          "semantic_search": 10
+        },
+        "tables_sha256": "84f7a787e3bf67c6fe4489d9e7d6a12ed2e0ac27ac08f566a832f61a79090cc6"
+      },
+      "fp32_warm": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.06,
+        "compute_ms": 13.79,
+        "backend": "rten",
+        "engines": [],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 33,
+          "inferred": 0,
+          "repeated": 0,
+          "cache_hits": 33,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32,
+          "semantic_search": 10
+        },
+        "tables_sha256": "84f7a787e3bf67c6fe4489d9e7d6a12ed2e0ac27ac08f566a832f61a79090cc6"
+      },
+      "fp32_one_edit": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.24,
+        "compute_ms": 193.67,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 33,
+          "inferred": 1,
+          "repeated": 0,
+          "cache_hits": 32,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32,
+          "semantic_search": 10
+        },
+        "tables_sha256": "1a4bf522f09ad21e54c17c3fb0b6ac74d94d9c1ff17a07f19740a50ecdb79869"
+      },
+      "int8": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 3.754,
+        "compute_ms": 191.42,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 32,
+          "inferred": 32,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32
+        },
+        "tables_sha256": "5b1f796fef9ae2883045af93ca742b804c6b2bf3e0d3f1cad744b6a305bb8451"
+      },
+      "int8_one_edit": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.254,
+        "compute_ms": 204.29,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 32,
+          "inferred": 32,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32
+        },
+        "tables_sha256": "1308e6520cda209fd0c8fe693492376029e2854fdb66fde017e0ca898e78a473"
+      },
+      "int8_fresh": {
+        "documents": 32,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.246,
+        "compute_ms": 190.7,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 32,
+          "inferred": 32,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 32
+        },
+        "tables_sha256": "1308e6520cda209fd0c8fe693492376029e2854fdb66fde017e0ca898e78a473"
+      },
+      "zh_all": {
+        "documents": 13,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 6.383,
+        "compute_ms": 5264.06,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "chinese-ner",
+          "chinese-sentiment-bert",
+          "minilm-xnli",
+          "mmarco-reranker"
+        ],
+        "batches": {
+          "inputs": 206,
+          "inferred": 206,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 0,
+          "research_disciplines": 20,
+          "research_drift": 5,
+          "research_emerging": 7,
+          "research_gaps": 0,
+          "research_institutions": 36,
+          "research_novelty": 13,
+          "research_routes": 0,
+          "research_transfer": 0,
+          "semantic_clusters": 13,
+          "semantic_duplicates": 0,
+          "semantic_embedding": 13,
+          "semantic_keywords": 39,
+          "semantic_neighbors": 43,
+          "semantic_ner": 12,
+          "semantic_projection": 13,
+          "semantic_rerank": 5,
+          "semantic_search": 5,
+          "semantic_sentiment": 13,
+          "semantic_stance": 13,
+          "semantic_topic_terms": 6,
+          "semantic_topics": 13,
+          "semantic_zero_shot": 13
+        },
+        "tables_sha256": "080776f7535d79a50ac81bed80251dd39336ead265e41738ae72cbd39134471b",
+        "exports": {
+          "semantic_csv": 18,
+          "sheets": 22,
+          "png": 20,
+          "html": true,
+          "json": true
+        }
+      },
+      "m3_sentences": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 1.525,
+        "compute_ms": 1488.33,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-m3"
+        ],
+        "batches": {
+          "inputs": 11,
+          "inferred": 11,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 11
+        },
+        "tables_sha256": "75c02c82c59a4106cf986677ee5bdf2134267db66dd18214037dfa7904f83f57"
+      },
+      "paragraphs": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.266,
+        "compute_ms": 224.74,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5-int8"
+        ],
+        "batches": {
+          "inputs": 5,
+          "inferred": 5,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 4
+        },
+        "tables_sha256": "dd2c2daa77fae43d1011b2f88b5195de11a00a196a5addacac827d5645cd4c7d"
+      },
+      "terms": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.305,
+        "compute_ms": 264.83,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5"
+        ],
+        "batches": {
+          "inputs": 3,
+          "inferred": 3,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 2
+        },
+        "tables_sha256": "94a063d1b9ef52d0091689e8ed94803002d4f2dfdda3f81192beca0743eddc20"
+      },
+      "ort": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.668,
+        "compute_ms": 624.23,
+        "backend": "ort",
+        "engines": [
+          "ort/1.24.4"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "ort-directml-x64"
+        ],
+        "batches": {
+          "inputs": 3,
+          "inferred": 3,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 2
+        },
+        "tables_sha256": "6cd20751b8b8bbf45bbcf3662ada7206c94cff11145365023f915701c5a4b6af",
+        "min_cosine_rten": 1
+      },
+      "directml": {
+        "documents": 2,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 1.134,
+        "compute_ms": 1076.51,
+        "backend": "directml",
+        "engines": [
+          "directml/1.15.4+ort/1.24.4"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "ort-directml-x64"
+        ],
+        "batches": {
+          "inputs": 3,
+          "inferred": 3,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 2
+        },
+        "tables_sha256": "273e175402f66d88b10f7ae092e3be3e0fdbcc1f7e2235af207c3c73910381e7",
+        "min_cosine_rten": 1
+      },
+      "synthetic_contracts": {
+        "documents": 10,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 2.938,
+        "compute_ms": 2885.21,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "bge-small-zh-v1.5",
+          "chinese-ner",
+          "chinese-sentiment-bert",
+          "minilm-xnli"
+        ],
+        "batches": {
+          "inputs": 66,
+          "inferred": 66,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "semantic_embedding": 10,
+          "semantic_ner": 7,
+          "semantic_sentiment": 10,
+          "semantic_stance": 10,
+          "semantic_zero_shot": 10
+        },
+        "tables_sha256": "37d88abdf61665f5475c0116fa9c96d576254f1830e3b1de49e99ec827dcf45b",
+        "short_negation_correct": false
+      },
+      "e5": {
+        "documents": 342,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 10.058,
+        "compute_ms": 9643.48,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "multilingual-e5-small"
+        ],
+        "batches": {
+          "inputs": 894,
+          "inferred": 894,
+          "repeated": 0,
+          "cache_hits": 0,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 64,
+          "research_disciplines": 245,
+          "research_drift": 36,
+          "research_emerging": 18,
+          "research_gaps": 4,
+          "research_institutions": 1122,
+          "research_novelty": 342,
+          "research_routes": 64,
+          "research_transfer": 430,
+          "semantic_clusters": 342,
+          "semantic_duplicates": 113,
+          "semantic_embedding": 342,
+          "semantic_neighbors": 2588,
+          "semantic_projection": 342,
+          "semantic_search": 10,
+          "semantic_topic_terms": 20,
+          "semantic_topics": 342
+        },
+        "tables_sha256": "14f225bd9c2460601a1d1139250aff50cf113a590bdd3833e69b7af536416c9b"
+      },
+      "e5_warm": {
+        "documents": 342,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 0.605,
+        "compute_ms": 190.3,
+        "backend": "rten",
+        "engines": [],
+        "models": [
+          "multilingual-e5-small"
+        ],
+        "batches": {
+          "inputs": 894,
+          "inferred": 0,
+          "repeated": 0,
+          "cache_hits": 894,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 64,
+          "research_disciplines": 245,
+          "research_drift": 36,
+          "research_emerging": 18,
+          "research_gaps": 4,
+          "research_institutions": 1122,
+          "research_novelty": 342,
+          "research_routes": 64,
+          "research_transfer": 430,
+          "semantic_clusters": 342,
+          "semantic_duplicates": 113,
+          "semantic_embedding": 342,
+          "semantic_neighbors": 2588,
+          "semantic_projection": 342,
+          "semantic_search": 10,
+          "semantic_topic_terms": 20,
+          "semantic_topics": 342
+        },
+        "tables_sha256": "14f225bd9c2460601a1d1139250aff50cf113a590bdd3833e69b7af536416c9b"
+      },
+      "e5_one_edit": {
+        "documents": 342,
+        "threads": 6,
+        "engine_version": "0.2.0",
+        "wall_seconds": 1.481,
+        "compute_ms": 1086.16,
+        "backend": "rten",
+        "engines": [
+          "rten/0.28.0"
+        ],
+        "models": [
+          "multilingual-e5-small"
+        ],
+        "batches": {
+          "inputs": 894,
+          "inferred": 9,
+          "repeated": 0,
+          "cache_hits": 885,
+          "truncated": 0
+        },
+        "rows": {
+          "research_convergence": 64,
+          "research_disciplines": 245,
+          "research_drift": 36,
+          "research_emerging": 18,
+          "research_gaps": 4,
+          "research_institutions": 1122,
+          "research_novelty": 342,
+          "research_routes": 64,
+          "research_transfer": 430,
+          "semantic_clusters": 342,
+          "semantic_duplicates": 113,
+          "semantic_embedding": 342,
+          "semantic_neighbors": 2589,
+          "semantic_projection": 342,
+          "semantic_search": 10,
+          "semantic_topic_terms": 20,
+          "semantic_topics": 342
+        },
+        "tables_sha256": "ea8b4872c4657fa8759e2a9c6c2d1663e847098cf589a30e7cecc835d6bef43b"
+      },
+      "bounded_cache": {
+        "documents": 640,
+        "database_bytes": 999424,
+        "partial_hits": 400,
+        "identical_to_disabled": true
+      },
+      "example": {
+        "documents": 12,
+        "example_sha256": "c855cf132aa793280dab19d1c09d482bb2221401256575d1d9d8066c96ea8dad",
+        "first_results": [
+          "A2",
+          "A1"
+        ],
+        "duplicate_pairs": 1,
+        "research_tables": 9
+      }
+    }
+  },
+  "worker_timings": {
+    "dataset": "ATEC+LCQMC",
+    "runs": [
+      {
+        "backend": "directml",
+        "batch": 16,
+        "batches_per_pass": 32,
+        "corpus_sha256": "b17c26599a8a37620ba3132ac02d6586cd0ab81de0dc9f363b193f3f8c7a6146",
+        "dimensions": 512,
+        "engine": "directml/1.15.4+ort/1.24.4",
+        "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+        "last_batch": 16,
+        "max_abs_l2_error": 4.898467802494366E-07,
+        "median_seconds": 0.4497441,
+        "model": "bge-small-zh-v1.5",
+        "passes_seconds": [
+          0.4637722,
+          0.4497441,
+          0.4476756
+        ],
+        "precision": "fp32",
+        "protocol": 2,
+        "repeats": 3,
+        "skipped_blank_lines": 0,
+        "startup_ms": 661.5822000000001,
+        "texts": 512,
+        "texts_per_second": 1138.425162220027,
+        "threads": 6,
+        "tokens": 6987,
+        "tokens_per_second": 15535.501188342438,
+        "truncated": 0,
+        "warmup_seconds": 0.5083425,
+        "worker_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6"
+      },
+      {
+        "backend": "directml",
+        "batch": 16,
+        "batches_per_pass": 32,
+        "corpus_sha256": "b17c26599a8a37620ba3132ac02d6586cd0ab81de0dc9f363b193f3f8c7a6146",
+        "dimensions": 512,
+        "engine": "directml/1.15.4+ort/1.24.4",
+        "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+        "last_batch": 16,
+        "max_abs_l2_error": 5.349748473104654E-07,
+        "median_seconds": 1.1740868,
+        "model": "bge-small-zh-v1.5-int8",
+        "passes_seconds": [
+          1.1750118999999999,
+          1.1740868,
+          1.1677959
+        ],
+        "precision": "int8",
+        "protocol": 2,
+        "repeats": 3,
+        "skipped_blank_lines": 0,
+        "startup_ms": 543.1969,
+        "texts": 512,
+        "texts_per_second": 436.08360131465577,
+        "threads": 6,
+        "tokens": 6987,
+        "tokens_per_second": 5951.00805153418,
+        "truncated": 0,
+        "warmup_seconds": 1.2553245,
+        "worker_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6"
+      },
+      {
+        "backend": "ort",
+        "batch": 16,
+        "batches_per_pass": 32,
+        "corpus_sha256": "b17c26599a8a37620ba3132ac02d6586cd0ab81de0dc9f363b193f3f8c7a6146",
+        "dimensions": 512,
+        "engine": "ort/1.24.4",
+        "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+        "last_batch": 16,
+        "max_abs_l2_error": 5.113661065703212E-07,
+        "median_seconds": 0.2840343,
+        "model": "bge-small-zh-v1.5-int8",
+        "passes_seconds": [
+          0.2840343,
+          0.286353,
+          0.27218
+        ],
+        "precision": "int8",
+        "protocol": 2,
+        "repeats": 3,
+        "skipped_blank_lines": 0,
+        "startup_ms": 189.0604,
+        "texts": 512,
+        "texts_per_second": 1802.599193125619,
+        "threads": 6,
+        "tokens": 6987,
+        "tokens_per_second": 24599.141723376364,
+        "truncated": 0,
+        "warmup_seconds": 0.3114719,
+        "worker_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6"
+      },
+      {
+        "backend": "rten",
+        "batch": 16,
+        "batches_per_pass": 32,
+        "corpus_sha256": "b17c26599a8a37620ba3132ac02d6586cd0ab81de0dc9f363b193f3f8c7a6146",
+        "dimensions": 512,
+        "engine": "rten/0.28.0",
+        "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+        "last_batch": 16,
+        "max_abs_l2_error": 5.089659533830115E-07,
+        "median_seconds": 0.3637558,
+        "model": "bge-small-zh-v1.5-int8",
+        "passes_seconds": [
+          0.3756718,
+          0.3637558,
+          0.3590183
+        ],
+        "precision": "int8",
+        "protocol": 2,
+        "repeats": 3,
+        "skipped_blank_lines": 0,
+        "startup_ms": 78.3721,
+        "texts": 512,
+        "texts_per_second": 1407.5376942443254,
+        "threads": 6,
+        "tokens": 6987,
+        "tokens_per_second": 19207.941151728715,
+        "truncated": 0,
+        "warmup_seconds": 0.3547935,
+        "worker_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6"
+      },
+      {
+        "backend": "ort",
+        "batch": 16,
+        "batches_per_pass": 32,
+        "corpus_sha256": "b17c26599a8a37620ba3132ac02d6586cd0ab81de0dc9f363b193f3f8c7a6146",
+        "dimensions": 512,
+        "engine": "ort/1.24.4",
+        "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+        "last_batch": 16,
+        "max_abs_l2_error": 5.250934194123147E-07,
+        "median_seconds": 0.6823269,
+        "model": "bge-small-zh-v1.5",
+        "passes_seconds": [
+          0.6661961,
+          0.6823269,
+          0.7172157
+        ],
+        "precision": "fp32",
+        "protocol": 2,
+        "repeats": 3,
+        "skipped_blank_lines": 0,
+        "startup_ms": 293.82390000000004,
+        "texts": 512,
+        "texts_per_second": 750.3734646838634,
+        "threads": 6,
+        "tokens": 6987,
+        "tokens_per_second": 10239.959761222957,
+        "truncated": 0,
+        "warmup_seconds": 0.7159377,
+        "worker_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6"
+      },
+      {
+        "backend": "rten",
+        "batch": 16,
+        "batches_per_pass": 32,
+        "corpus_sha256": "b17c26599a8a37620ba3132ac02d6586cd0ab81de0dc9f363b193f3f8c7a6146",
+        "dimensions": 512,
+        "engine": "rten/0.28.0",
+        "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+        "last_batch": 16,
+        "max_abs_l2_error": 5.248116428102634E-07,
+        "median_seconds": 0.5784883,
+        "model": "bge-small-zh-v1.5",
+        "passes_seconds": [
+          0.5784883,
+          0.572418,
+          0.5892134
+        ],
+        "precision": "fp32",
+        "protocol": 2,
+        "repeats": 3,
+        "skipped_blank_lines": 0,
+        "startup_ms": 144.49509999999998,
+        "texts": 512,
+        "texts_per_second": 885.0654369327781,
+        "threads": 6,
+        "tokens": 6987,
+        "tokens_per_second": 12078.031655955705,
+        "truncated": 0,
+        "warmup_seconds": 0.5879046,
+        "worker_sha256": "f7e5e235730b5aff17c37ee9c443e7f4385dff9796034ec1320a4ae646bb26a6"
+      }
+    ]
+  }
+}

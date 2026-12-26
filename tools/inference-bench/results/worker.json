@@ -1,0 +1,248 @@
+[
+  {
+    "model": "bge-small-zh-v1.5",
+    "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+    "engine": "rten/0.28.0",
+    "texts": 512,
+    "tokens": 6987,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 141.74050000292482,
+    "warmup_seconds": 0.6301456999935908,
+    "passes_seconds": [
+      0.6022492999982205,
+      0.5994127000012668,
+      0.5959166999964509
+    ],
+    "texts_per_second": 854.1694228349148,
+    "peak_rss_mib": 191.3359375,
+    "corpus": "ATEC+LCQMC",
+    "mean_cosine_to_first": 1.0,
+    "auc": 0.9039671682626539
+  },
+  {
+    "model": "bge-small-zh-v1.5",
+    "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+    "engine": "rten/0.28.0",
+    "texts": 64,
+    "tokens": 8409,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 141.8368000013288,
+    "warmup_seconds": 0.5012405999950715,
+    "passes_seconds": [
+      0.48634429999947315,
+      0.487345199995616,
+      0.48634820000006584
+    ],
+    "texts_per_second": 131.59296158594054,
+    "peak_rss_mib": 191.30078125,
+    "corpus": "T2Retrieval",
+    "mean_cosine_to_first": 1.0
+  },
+  {
+    "model": "bge-small-zh-v1.5",
+    "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+    "engine": "ort/1.24.4",
+    "texts": 512,
+    "tokens": 6987,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 291.79129999829456,
+    "warmup_seconds": 0.67008050000004,
+    "passes_seconds": [
+      0.7067325000025448,
+      0.6758348000003025,
+      0.6561594000013429
+    ],
+    "texts_per_second": 757.5815865057124,
+    "peak_rss_mib": 256.33984375,
+    "corpus": "ATEC+LCQMC",
+    "mean_cosine_to_first": 0.9999999999992716,
+    "auc": 0.9039671682626539
+  },
+  {
+    "model": "bge-small-zh-v1.5",
+    "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+    "engine": "ort/1.24.4",
+    "texts": 64,
+    "tokens": 8409,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 275.8170000015525,
+    "warmup_seconds": 0.5901905999999144,
+    "passes_seconds": [
+      0.6152689000009559,
+      0.5847772999986773,
+      0.6073047999962
+    ],
+    "texts_per_second": 105.3836557860245,
+    "peak_rss_mib": 256.39453125,
+    "corpus": "T2Retrieval",
+    "mean_cosine_to_first": 0.9999999999994871
+  },
+  {
+    "model": "bge-small-zh-v1.5",
+    "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+    "engine": "directml/1.15.4+ort/1.24.4",
+    "texts": 512,
+    "tokens": 6987,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 617.2775000013644,
+    "warmup_seconds": 0.5105843999990611,
+    "passes_seconds": [
+      0.458646699997189,
+      0.455677600002673,
+      0.4519144000005326
+    ],
+    "texts_per_second": 1123.6014234559623,
+    "peak_rss_mib": 286.9921875,
+    "corpus": "ATEC+LCQMC",
+    "mean_cosine_to_first": 0.9999999999996712,
+    "auc": 0.9039671682626539
+  },
+  {
+    "model": "bge-small-zh-v1.5",
+    "fingerprint": "6ec096668b5170602e0a7858be6204d13826fb00c5c3fe1c70fdc023289770bb",
+    "engine": "directml/1.15.4+ort/1.24.4",
+    "texts": 64,
+    "tokens": 8409,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 570.7875000007334,
+    "warmup_seconds": 0.1316831000003731,
+    "passes_seconds": [
+      0.1001038000031258,
+      0.09694460000173422,
+      0.09747090000018943
+    ],
+    "texts_per_second": 656.6062281139871,
+    "peak_rss_mib": 286.50390625,
+    "corpus": "T2Retrieval",
+    "mean_cosine_to_first": 0.9999999999995475
+  },
+  {
+    "model": "bge-small-zh-v1.5-int8",
+    "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+    "engine": "rten/0.28.0",
+    "texts": 512,
+    "tokens": 6987,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 79.47740000236081,
+    "warmup_seconds": 0.41164890000072774,
+    "passes_seconds": [
+      0.37792980000085663,
+      0.3889599999965867,
+      0.38324180000199703
+    ],
+    "texts_per_second": 1335.971180589727,
+    "peak_rss_mib": 58.43359375,
+    "corpus": "ATEC+LCQMC",
+    "mean_cosine_to_first": 0.99092008629401,
+    "auc": 0.9006155950752395
+  },
+  {
+    "model": "bge-small-zh-v1.5-int8",
+    "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+    "engine": "rten/0.28.0",
+    "texts": 64,
+    "tokens": 8409,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 79.27349999954458,
+    "warmup_seconds": 0.30693299999984447,
+    "passes_seconds": [
+      0.2894543000002159,
+      0.2930010000054608,
+      0.29389699999592267
+    ],
+    "texts_per_second": 218.42928863316916,
+    "peak_rss_mib": 113.07421875,
+    "corpus": "T2Retrieval",
+    "mean_cosine_to_first": 0.9891177949842835
+  },
+  {
+    "model": "bge-small-zh-v1.5-int8",
+    "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+    "engine": "ort/1.24.4",
+    "texts": 512,
+    "tokens": 6987,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 187.0268999991822,
+    "warmup_seconds": 0.3189289000001736,
+    "passes_seconds": [
+      0.2949471000029007,
+      0.2905328000051668,
+      0.28665280000132043
+    ],
+    "texts_per_second": 1762.279508512962,
+    "peak_rss_mib": 123.02734375,
+    "corpus": "ATEC+LCQMC",
+    "mean_cosine_to_first": 0.9909746562835671,
+    "auc": 0.8999316005471957
+  },
+  {
+    "model": "bge-small-zh-v1.5-int8",
+    "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+    "engine": "ort/1.24.4",
+    "texts": 64,
+    "tokens": 8409,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 182.924799999455,
+    "warmup_seconds": 0.22240569999848958,
+    "passes_seconds": [
+      0.21879539999645203,
+      0.20786800000496441,
+      0.23215870000422
+    ],
+    "texts_per_second": 292.51072006558553,
+    "peak_rss_mib": 175.6171875,
+    "corpus": "T2Retrieval",
+    "mean_cosine_to_first": 0.9890864525483575
+  },
+  {
+    "model": "bge-small-zh-v1.5-int8",
+    "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+    "engine": "directml/1.15.4+ort/1.24.4",
+    "texts": 512,
+    "tokens": 6987,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 484.47220000525704,
+    "warmup_seconds": 1.2149960000024294,
+    "passes_seconds": [
+      1.159061299993482,
+      1.1734699999942677,
+      1.1359339999980875
+    ],
+    "texts_per_second": 441.73677440777226,
+    "peak_rss_mib": 124.82421875,
+    "corpus": "ATEC+LCQMC",
+    "mean_cosine_to_first": 0.9909607382388244,
+    "auc": 0.900547195622435
+  },
+  {
+    "model": "bge-small-zh-v1.5-int8",
+    "fingerprint": "5788b49598e26e60ffd13c55e61b63c620f1266b3d5e5b7638fec49f11dc1782",
+    "engine": "directml/1.15.4+ort/1.24.4",
+    "texts": 64,
+    "tokens": 8409,
+    "threads": 6,
+    "batch": 16,
+    "startup_ms": 483.21640000358457,
+    "warmup_seconds": 0.21712770000158343,
+    "passes_seconds": [
+      0.1632196999998996,
+      0.1598706000004313,
+      0.16031959999963874
+    ],
+    "texts_per_second": 399.2025928217399,
+    "peak_rss_mib": 125.3515625,
+    "corpus": "T2Retrieval",
+    "mean_cosine_to_first": 0.989160609694606
+  }
+]

@@ -1,0 +1,71 @@
+{
+  "model": "minilm-xnli",
+  "threads": 6,
+  "pairs_per_language": 5010,
+  "labels": [
+    "entailment",
+    "neutral",
+    "contradiction"
+  ],
+  "worker_sha256": "be1b0fca848664b4c6078ee1c9b6a15ff5aef4030352a2871d1114ba25bf0a62",
+  "runs": [
+    {
+      "engine": "rten/0.28.0",
+      "fingerprint": "6cf354045da57376d2bc6768b9c2f6d2dc047722834cf2626ebdc4782f3af69b",
+      "results": {
+        "zh": [
+          {
+            "mode": "by_length",
+            "pairs_per_second": 407.8824048159949,
+            "seconds": 12.282952000001387,
+            "confusion": [
+              [
+                1224,
+                275,
+                171
+              ],
+              [
+                258,
+                1161,
+                251
+              ],
+              [
+                176,
+                269,
+                1225
+              ]
+            ],
+            "accuracy": 0.720558882235529,
+            "max_tokens": 96
+          }
+        ],
+        "en": [
+          {
+            "mode": "by_length",
+            "pairs_per_second": 311.65271556295454,
+            "seconds": 16.07558589999826,
+            "confusion": [
+              [
+                1236,
+                261,
+                173
+              ],
+              [
+                136,
+                1327,
+                207
+              ],
+              [
+                62,
+                219,
+                1389
+              ]
+            ],
+            "accuracy": 0.7888223552894211,
+            "max_tokens": 96
+          }
+        ]
+      }
+    }
+  ]
+}

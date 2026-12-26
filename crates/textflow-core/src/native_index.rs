@@ -1,0 +1,372 @@
+//! Fast startup for current v2 projects and a sealed teaching template.
+//! Migrations are explicit imports. Only readable v2 projects are indexed,
+//! without modifying older projects or reseeding an existing workspace.
+use crate::{
+    engine::Config,
+    model::{field, rows},
+    repository::file,
+};
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    fs::create_dir(dst)?;
+    let canonical = src.canonicalize()?;
+    for child in fs::read_dir(src)? {
+        let child = child?;
+        let path = child.path();
+        let kind = child.file_type()?;
+        ensure!(
+            !kind.is_symlink() && path.canonicalize()?.parent() == Some(&canonical),
+            "教学模板包含异常路径"
+        );
+        let target = dst.join(child.file_name());
+        if kind.is_dir() {
+            copy_tree(&path, &target)?;
+        } else {
+            ensure!(kind.is_file(), "教学模板包含非常规文件");
+            fs::copy(&path, &target)?;
+        }
+    }
+    Ok(())
+}
+
+fn seed_if_absent(workspace: &Path, template: &Path, revision: u64) -> Result<()> {
+    let projects = workspace.join("projects");
+    if projects.try_exists()? {
+        return Ok(());
+    }
+    let manifest = file(&template.join("bundled_workspace.json"))?;
+    ensure!(
+        manifest["source_set"] == "generated-teaching"
+            && manifest["seed_format"] == "sqlite-delta-v1"
+            && manifest["builtin_samples_revision"] == revision,
+        "教学模板格式或版本不匹配，请检查原生资源目录"
+    );
+    let source = template.join("projects");
+    let index = project_summaries(&source, revision)?;
+    ensure!(
+        index["current_project_id"].is_string()
+            && manifest["project_count"] == rows(&index["recent_projects"]).len(),
+        "示例项目清单不完整"
+    );
+    fs::create_dir_all(workspace)?;
+    let temp = tempfile::Builder::new()
+        .prefix(".tf-seed-")
+        .tempdir_in(workspace)?;
+    let staged = temp.path().join("projects");
+    copy_tree(&source, &staged)?;
+    crate::native::expand_teaching(template, &staged)?;
+    let rebuilt = project_summaries(&staged, revision)?;
+    ensure!(
+        rows(&rebuilt["recent_projects"]).len() == rows(&index["recent_projects"]).len(),
+        "教学项目还原不完整"
+    );
+    // The staged tree is on the same filesystem. A partial copy cannot become
+    // the active project root. Never merge into an existing project directory.
+    if !projects.try_exists()? {
+        fs::rename(staged, projects)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    id: String,
+    name: String,
+    description: String,
+    updated_at: String,
+    schema_version: String,
+    document_count: usize,
+    run_count: usize,
+    dictionary_set: Option<Storage>,
+    results: Option<Storage>,
+}
+
+#[derive(Deserialize)]
+struct Storage {
+    storage: Option<String>,
+}
+
+fn project_summaries(root: &Path, revision: u64) -> Result<Value> {
+    read_index(root, Some(revision))
+}
+
+/// An absent recent list can be reconstructed from manifests. Do not
+/// overwrite a damaged file or upgrade someone else's workspace on read.
+pub(crate) fn read_state(path: &Path) -> Result<Value> {
+    if !path.try_exists()? {
+        return Ok(
+            json!({"version":"1.0.0","current_project_id":null,"recent_project_ids":[],"bootstrap_completed":false}),
+        );
+    }
+    ensure!(
+        !path.symlink_metadata()?.is_symlink(),
+        "工作区索引不能是链接"
+    );
+    let state = file(path).context("无法读取 workspace.json，请备份工作区后检查该文件")?;
+    ensure!(
+        state["version"] == "1.0.0",
+        "工作区版本不受支持，请先备份原目录，再从单独的工作区迁移旧项目"
+    );
+    Ok(state)
+}
+
+fn read_manifest(root: &Path, path: &Path, live: bool) -> Result<Manifest> {
+    ensure!(
+        path.canonicalize()?.parent() == Some(root) && !path.symlink_metadata()?.is_symlink(),
+        "项目目录指向工作区以外或为链接"
+    );
+    let manifest = path.join("project.json");
+    ensure!(
+        manifest.is_file() && !manifest.symlink_metadata()?.is_symlink(),
+        "未找到有效的项目描述"
+    );
+    let read = || -> Result<Manifest> {
+        let m: Manifest = serde_json::from_slice(&fs::read(&manifest)?)
+            .context("无法读取项目描述，旧项目可通过“迁移旧项目”另存副本")?;
+        ensure!(
+            m.schema_version == "2.0.0"
+                && !m.id.is_empty()
+                && [m.dictionary_set.as_ref(), m.results.as_ref()]
+                    .into_iter()
+                    .all(|s| s.map_or(!live, |s| s.storage.as_deref() == Some("project.db"))),
+            "项目存储格式较旧，请通过“迁移旧项目”另存副本"
+        );
+        Ok(m)
+    };
+    // Do not open or replay the database of a project that still needs
+    // migration. Even a read-only SQLite connection can create WAL files.
+    let m = read()?;
+    // Resources belong to the installation. Never recover a database there,
+    // even if an obsolete template happened to contain a complete database.
+    if live {
+        ensure!(
+            path.join("project.db").is_file(),
+            "缺少项目数据库，旧项目可通过“迁移旧项目”另存副本"
+        );
+        if crate::native::recover(path)? {
+            return read();
+        }
+    }
+    Ok(m)
+}
+
+fn read_index(root: &Path, revision: Option<u64>) -> Result<Value> {
+    let state = read_state(&root.join("workspace.json"))?;
+    if let Some(rev) = revision {
+        ensure!(
+            state["bootstrap_completed"] == true
+                && state["builtin_samples_revision"]
+                    .as_u64()
+                    .is_some_and(|r| r >= rev),
+            "需要更新示例项目"
+        );
+    }
+    let mut warnings = Vec::new();
+    let paths = fs::read_dir(root)?
+        .map(|e| e.map(|p| p.path()))
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut paths = paths
+        .into_iter()
+        .filter(|p| p.is_dir() && p.extension().is_some_and(|e| e == "tfproj"))
+        .collect::<Vec<_>>();
+    paths.sort();
+    let canonical = root.canonicalize()?;
+    let mut records = HashMap::new();
+    let mut remaining = Vec::new();
+    let mut ambiguous = HashSet::new();
+    for path in paths {
+        let m = match read_manifest(&canonical, &path, revision.is_none()) {
+            Ok(m) => m,
+            Err(err) if revision.is_none() => {
+                warnings.push(format!(
+                    "已跳过 {}。{err:#}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
+        if records.contains_key(&m.id) || ambiguous.contains(&m.id) {
+            ensure!(revision.is_none(), "检测到重复项目编号");
+            if ambiguous.insert(m.id.clone()) {
+                warnings.push(format!(
+                    "项目编号 {} 重复。为避免误改，已隐藏同编号项目。请通过备份导入创建副本。",
+                    m.id
+                ));
+                records.remove(&m.id);
+            }
+            continue;
+        }
+        remaining.push((m.updated_at.clone(), m.id.clone()));
+        let record = json!({"id":m.id,"name":m.name,"description":m.description,"updated_at":m.updated_at,
+            "path":path,"document_count":m.document_count,"run_count":m.run_count});
+        records.insert(m.id, record);
+    }
+    let current = field(&state, "current_project_id");
+    let active = if records.contains_key(current) {
+        json!(current)
+    } else {
+        ensure!(
+            revision.is_none() || (records.is_empty() && state["current_project_id"].is_null()),
+            "需要修复当前项目索引"
+        );
+        Value::Null
+    };
+    let mut recent = Vec::new();
+    ensure!(
+        revision.is_none() || state["recent_project_ids"].is_array(),
+        "缺失最近项目"
+    );
+    for key in rows(&state["recent_project_ids"]) {
+        if let Some(record) = key.as_str().and_then(|k| records.remove(k)) {
+            recent.push(record);
+        } else {
+            ensure!(revision.is_none(), "需要整理最近项目");
+        }
+    }
+    remaining.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, id) in remaining {
+        if let Some(record) = records.remove(&id) {
+            recent.push(record)
+        }
+    }
+    Ok(json!({"recent_projects":recent,"current_project_id":active,"index_warnings":warnings}))
+}
+
+pub(crate) fn template(config: &Config) -> PathBuf {
+    config.resources.join("bundled_sample_workspace")
+}
+
+pub(crate) fn catalog(config: &Config) -> Result<Value> {
+    let catalog = config.resources.join("native-catalog.json");
+    let mut value = file(&catalog)?;
+    ensure!(
+        value["schema_version"] == "1.0"
+            && value["product_version"] == env!("CARGO_PKG_VERSION")
+            && !rows(&value["node_definitions"]).is_empty()
+            && !rows(&value["profiles"]).is_empty(),
+        "目录版本不匹配"
+    );
+    // Compose the built-ins before attaching workspace plugins. The editor,
+    // headless clients and experiment validation must share one definition.
+    let nodes = value["node_definitions"]
+        .as_array_mut()
+        .context("无法读取内置节点定义")?;
+    nodes.extend(crate::semantic_nodes::definitions());
+    let mut kinds = HashSet::new();
+    for node in nodes {
+        let kind = node["type"].as_str().context("内置节点类型缺失")?;
+        ensure!(
+            !kind.is_empty() && kinds.insert(kind),
+            "内置节点类型为空或重复（{kind}）"
+        );
+    }
+    Ok(value)
+}
+
+pub(crate) fn load(config: &Config) -> Result<Value> {
+    let mut value = catalog(config)?;
+    let revision = value["builtin_samples_revision"]
+        .as_u64()
+        .context("示例版本缺失")?;
+    seed_if_absent(&config.workspace, &template(config), revision)?;
+    let mut index = read_index(&config.workspace.join("projects"), None)?;
+    value["index_warnings"] = index["index_warnings"].take();
+    value["recent_projects"] = index["recent_projects"].take();
+    value["current_project_id"] = index["current_project_id"].take();
+    Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ordered_recents_and_bootstrap_are_non_destructive() {
+        let root = tempfile::tempdir().unwrap();
+        let template = root.path().join("template");
+        let dest = root.path().join("workspace");
+        let projects = template.join("projects");
+        fs::create_dir_all(&projects).unwrap();
+        for (id, updated) in [("a", "2020"), ("b", "2019"), ("c", "2024")] {
+            let dir = projects.join(format!("{id}.tfproj"));
+            fs::create_dir(&dir).unwrap();
+            fs::write(
+                dir.join("project.json"),
+                json!({"id":id,"name":id,"description":"",
+                "schema_version":"2.0.0","document_count":1,"run_count":2,"updated_at":updated})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let path = template.join("bundled_workspace.json");
+        let mut spec = json!({"source_set":"local","project_count":3,"builtin_samples_revision":8});
+        fs::write(&path, spec.to_string()).unwrap();
+        let state = json!({"version":"1.0.0","bootstrap_completed":true,"builtin_samples_revision":8,
+            "current_project_id":"b","recent_project_ids":["b"]});
+        fs::write(projects.join("workspace.json"), state.to_string()).unwrap();
+        assert!(seed_if_absent(&dest, &template, 8).is_err());
+        assert!(!dest.exists());
+        spec["source_set"] = json!("generated-teaching");
+        fs::write(&path, spec.to_string()).unwrap();
+        assert!(seed_if_absent(&dest, &template, 8).is_err());
+        assert!(!dest.exists());
+        spec["seed_format"] = json!("sqlite-delta-v1");
+        fs::write(&path, spec.to_string()).unwrap();
+        // The manifest alone is insufficient. A missing database must not
+        // leave a partially seeded workspace behind.
+        assert!(seed_if_absent(&dest, &template, 8).is_err());
+        let live = dest.join("projects");
+        assert!(!live.exists());
+        fs::create_dir_all(&dest).unwrap();
+        copy_tree(&projects, &live).unwrap();
+        let index = project_summaries(&live, 8).unwrap();
+        let ids = rows(&index["recent_projects"])
+            .iter()
+            .map(|s| field(s, "id"))
+            .collect::<Vec<_>>();
+        assert_eq!(ids, ["b", "c", "a"]);
+        assert!(project_summaries(&live, 9).is_err());
+        fs::write(live.join("workspace.json"), "changed").unwrap();
+        // Existing workspaces don't need a valid template, even when the
+        // resource revision is newer and the live index needs attention.
+        seed_if_absent(&dest, &template.join("missing"), 9).unwrap();
+        assert_eq!(
+            fs::read_to_string(live.join("workspace.json")).unwrap(),
+            "changed"
+        );
+        assert!(project_summaries(&live, 8).is_err());
+    }
+
+    #[test]
+    fn catalog_rejects_conflicts_before_publishing_any_projects() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let config = Config {
+            workspace: tmp.path().join("workspace"),
+            resources: tmp.path().to_path_buf(),
+        };
+        let catalog = json!({
+            "schema_version":"1.0",
+            "product_version":env!("CARGO_PKG_VERSION"),
+            "profiles":[{}],
+            "node_definitions":[{"type":"semantic_embedding"}],
+            "builtin_samples_revision":8
+        });
+        fs::write(
+            config.resources.join("native-catalog.json"),
+            catalog.to_string(),
+        )?;
+        let error = load(&config).unwrap_err().to_string();
+        assert!(error.contains("重复") && error.contains("semantic_embedding"));
+        assert!(!config.workspace.exists());
+        Ok(())
+    }
+}

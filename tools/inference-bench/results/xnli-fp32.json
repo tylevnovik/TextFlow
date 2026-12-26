@@ -1,0 +1,499 @@
+{
+  "model": "minilm-xnli",
+  "threads": 6,
+  "pairs_per_language": 512,
+  "labels": [
+    "entailment",
+    "neutral",
+    "contradiction"
+  ],
+  "worker_sha256": "be1b0fca848664b4c6078ee1c9b6a15ff5aef4030352a2871d1114ba25bf0a62",
+  "runs": [
+    {
+      "engine": "rten/0.28.0",
+      "fingerprint": "6cf354045da57376d2bc6768b9c2f6d2dc047722834cf2626ebdc4782f3af69b",
+      "results": {
+        "zh": [
+          {
+            "mode": "single",
+            "pairs_per_second": 257.4327160375487,
+            "seconds": 1.9888692000022274,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78
+          },
+          {
+            "mode": "batched",
+            "pairs_per_second": 326.5330695720041,
+            "seconds": 1.567988200004038,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78,
+            "changed_from_single": 0,
+            "max_logit_delta": 2.7999999998584713e-06
+          },
+          {
+            "mode": "by_length",
+            "pairs_per_second": 403.4624326435396,
+            "seconds": 1.2690153000003193,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78,
+            "changed_from_single": 0,
+            "max_logit_delta": 2.7999999998584713e-06
+          }
+        ],
+        "en": [
+          {
+            "mode": "single",
+            "pairs_per_second": 178.3335903264789,
+            "seconds": 2.8710238999992725,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80
+          },
+          {
+            "mode": "batched",
+            "pairs_per_second": 278.5945470992006,
+            "seconds": 1.8377962000013213,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80,
+            "changed_from_single": 0,
+            "max_logit_delta": 2.600000000185787e-06
+          },
+          {
+            "mode": "by_length",
+            "pairs_per_second": 350.39758149038846,
+            "seconds": 1.461197299999185,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80,
+            "changed_from_single": 0,
+            "max_logit_delta": 2.600000000185787e-06
+          }
+        ]
+      }
+    },
+    {
+      "engine": "ort/1.24.4",
+      "fingerprint": "6cf354045da57376d2bc6768b9c2f6d2dc047722834cf2626ebdc4782f3af69b",
+      "results": {
+        "zh": [
+          {
+            "mode": "single",
+            "pairs_per_second": 367.647111621069,
+            "seconds": 1.3926398000039626,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78
+          },
+          {
+            "mode": "batched",
+            "pairs_per_second": 309.23907919441996,
+            "seconds": 1.6556769000017084,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78,
+            "changed_from_single": 0,
+            "max_logit_delta": 0.0
+          },
+          {
+            "mode": "by_length",
+            "pairs_per_second": 392.03795417578857,
+            "seconds": 1.3059959999955026,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78,
+            "changed_from_single": 0,
+            "max_logit_delta": 0.0
+          }
+        ],
+        "en": [
+          {
+            "mode": "single",
+            "pairs_per_second": 288.94674846843424,
+            "seconds": 1.7719528000015998,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80
+          },
+          {
+            "mode": "batched",
+            "pairs_per_second": 263.3402947060253,
+            "seconds": 1.9442524000041885,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80,
+            "changed_from_single": 0,
+            "max_logit_delta": 0.0
+          },
+          {
+            "mode": "by_length",
+            "pairs_per_second": 334.92133142685753,
+            "seconds": 1.5287172000025748,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80,
+            "changed_from_single": 0,
+            "max_logit_delta": 0.0
+          }
+        ]
+      }
+    },
+    {
+      "engine": "directml/1.15.4+ort/1.24.4",
+      "fingerprint": "6cf354045da57376d2bc6768b9c2f6d2dc047722834cf2626ebdc4782f3af69b",
+      "results": {
+        "zh": [
+          {
+            "mode": "single",
+            "pairs_per_second": 35.650601544716515,
+            "seconds": 14.36160899999959,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78
+          },
+          {
+            "mode": "batched",
+            "pairs_per_second": 587.2536817738671,
+            "seconds": 0.8718549000041094,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78,
+            "changed_from_single": 0,
+            "max_logit_delta": 9.119999999973594e-06
+          },
+          {
+            "mode": "by_length",
+            "pairs_per_second": 579.3132445161402,
+            "seconds": 0.8838050999984262,
+            "confusion": [
+              [
+                109,
+                21,
+                22
+              ],
+              [
+                28,
+                120,
+                28
+              ],
+              [
+                13,
+                27,
+                144
+              ]
+            ],
+            "accuracy": 0.728515625,
+            "max_tokens": 78,
+            "changed_from_single": 0,
+            "max_logit_delta": 9.119999999973594e-06
+          }
+        ],
+        "en": [
+          {
+            "mode": "single",
+            "pairs_per_second": 35.92209059832353,
+            "seconds": 14.253067999998166,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80
+          },
+          {
+            "mode": "batched",
+            "pairs_per_second": 665.6110491423134,
+            "seconds": 0.769218000001274,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80,
+            "changed_from_single": 0,
+            "max_logit_delta": 5.73999999997632e-06
+          },
+          {
+            "mode": "by_length",
+            "pairs_per_second": 677.6753617355611,
+            "seconds": 0.7555240000001504,
+            "confusion": [
+              [
+                112,
+                24,
+                16
+              ],
+              [
+                11,
+                143,
+                22
+              ],
+              [
+                2,
+                23,
+                159
+              ]
+            ],
+            "accuracy": 0.80859375,
+            "max_tokens": 80,
+            "changed_from_single": 0,
+            "max_logit_delta": 5.73999999997632e-06
+          }
+        ]
+      }
+    }
+  ]
+}

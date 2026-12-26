@@ -1,0 +1,27 @@
+[package]
+name = "textflow-compute"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+textflow-files = { path="../textflow-files" }
+textflow-kernels = { path = "../textflow-kernels" }
+anyhow.workspace = true
+serde = { workspace = true, features = ["rc"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+regex = "1"
+fancy-regex = { version = "=0.22.0", default-features = false, features = ["std", "unicode", "perf"] }
+rayon = "1"
+jieba-rs = "0.12.1"
+zhhz = "=0.8.2"
+indexmap = "2"
+foldhash = "0.2"
+sha2 = "0.11"
+flate2 = "1"
+textflow-wasm = { path = "../textflow-wasm" }
+textflow-language = { path = "../textflow-language" }
+
+[dev-dependencies]
+csv = "1"
+tempfile = "3"

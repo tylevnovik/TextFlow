@@ -1,0 +1,250 @@
+//! A single committed computation, not a disk cache. Only a fully identical
+//! request can reuse all global operators. This retains compressed table bytes
+//! (shared with the existing archive cache) and bounded previews, never the
+//! original corpus or the typed result vectors.
+use super::{
+    Plan,
+    history::Table,
+    outputs::{self, Delivery, Export},
+    plan, store,
+};
+use anyhow::Result;
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::io::{self, Write};
+use textflow_compute::{Report, Reuse, Snapshot};
+
+pub(super) struct Product {
+    pub report: Report,
+    pub tables: Vec<Table>,
+    pub exports: Vec<Export>,
+    pub comparison: Value,
+}
+
+#[derive(Eq, PartialEq)]
+pub(super) struct Identity {
+    revision: i64,
+    digest: String,
+}
+impl Identity {
+    pub fn read(
+        db: &Connection,
+        project: &str,
+        title: &str,
+        workflow: &str,
+        request: &Snapshot,
+    ) -> Result<Self> {
+        // This is the same connection and BEGIN IMMEDIATE as the input read.
+        let revision = db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let digest = store::digest(&json!([project, title, workflow, request.input_sha256()]))?;
+        Ok(Self { revision, digest })
+    }
+}
+
+pub(super) struct Saved {
+    tag: Identity,
+    previous: String,
+    source: String,
+    product: Product,
+    detached: Vec<Detached>,
+}
+
+/// The latest projection already stores these exact compressed bytes. Pin
+/// only their fingerprints in this process if the in-memory budget is full.
+/// Never trust the DB, a saved manifest, row count or previews alone.
+struct Detached {
+    pos: usize,
+    bytes: usize,
+    digest: [u8; 32],
+}
+impl Detached {
+    fn take(pos: usize, data: &mut std::sync::Arc<Vec<u8>>) -> Self {
+        let owned = std::mem::take(data);
+        Self {
+            pos,
+            bytes: owned.len(),
+            digest: Sha256::digest(owned.as_slice()).into(),
+        }
+    }
+    fn load(&self, db: &Connection, table: &Table) -> Option<Vec<u8>> {
+        let data: Vec<u8> = db
+            .query_row(
+                "SELECT payload_json_gz FROM result_tables
+             WHERE result_key=?1 AND row_count=?2 AND length(payload_json_gz)=?3",
+                params![table.key, table.count as i64, self.bytes as i64],
+                |row| row.get(0),
+            )
+            .ok()?;
+        let digest: [u8; 32] = Sha256::digest(&data).into();
+        (digest == self.digest).then_some(data)
+    }
+}
+
+impl Saved {
+    pub fn matches(&self, tag: &Identity, last: Option<&str>) -> bool {
+        self.tag == *tag && last == Some(self.previous.as_str())
+    }
+    pub fn reissue(
+        mut self,
+        db: &Connection,
+        target: &Delivery<'_>,
+    ) -> Result<Option<(Product, String)>> {
+        for detached in self.detached {
+            target.control.check()?;
+            let t = &mut self.product.tables[detached.pos];
+            let Some(bytes) = detached.load(db, t) else {
+                return Ok(None);
+            };
+            t.data = std::sync::Arc::new(bytes);
+        }
+        if !outputs::reissue(
+            target,
+            &self.product.report,
+            &self.previous,
+            &self.source,
+            &mut self.product.exports,
+        )? {
+            return Ok(None);
+        }
+        Ok(Some((self.product, self.source)))
+    }
+    pub fn remember(
+        tag: Identity,
+        id: &str,
+        source: Option<String>,
+        mut product: Product,
+    ) -> Option<Box<Self>> {
+        if !product.exports.iter().all(Export::cacheable) {
+            return None;
+        }
+        let mut detached = Vec::new();
+        let mut remaining = 32usize << 20;
+        for (pos, t) in product.tables.iter_mut().enumerate() {
+            if let Some(left) = remaining.checked_sub(t.data.capacity()) {
+                remaining = left;
+            } else {
+                detached.push(Detached::take(pos, &mut t.data));
+            }
+        }
+        // Repeated runs only change the delivery paths, with an id of the same length.
+        if source.is_none() {
+            let mut metadata = Budget(2 << 20);
+            for t in &product.tables {
+                serde_json::to_writer(&mut metadata, &t.preview).ok()?;
+            }
+            for sink in &product.exports {
+                serde_json::to_writer(&mut metadata, &sink.files).ok()?;
+            }
+            let report = &mut product.report;
+            report.tables = Default::default();
+            clear_work(report);
+            serde_json::to_writer(&mut metadata, &(&*report, &product.comparison)).ok()?;
+        }
+        Some(Box::new(Self {
+            detached,
+            tag,
+            previous: id.into(),
+            source: source.unwrap_or_else(|| id.into()),
+            product,
+        }))
+    }
+}
+
+fn clear_work(report: &mut Report) {
+    report.reuse = Some(Reuse {
+        hits: report.document_count,
+        program_reused: false,
+        misses: 0,
+        changed: vec![],
+        shared_from: None,
+    });
+    report.duration_ms = 0.;
+    report.parallel_branches = false;
+    report.statistics_ms = 0.;
+    report.preparation_ms = 0.;
+    report.vectors_ms = 0.;
+    for route in &mut report.routes {
+        route.reused = route.documents;
+        route.shared_from = None;
+        route.duration_ms = 0.;
+        route.preparation_ms = 0.;
+        route.statistics_ms = 0.;
+        route.vectors_ms = 0.;
+    }
+    for op in report.operations.values_mut() {
+        op.duration_ms = 0.;
+        if let Some(fields) = op.details.as_object_mut() {
+            for key in ["scan_ms", "shared_group_index", "shared_model"] {
+                fields.remove(key);
+            }
+        }
+    }
+}
+
+pub(super) fn analysis(kind: &str) -> bool {
+    kind != "corpus_input" && !plan::RESOURCES.contains(&kind) && !plan::SINKS.contains(&kind)
+}
+pub(super) fn annotate(trace: &mut Value, source: &str, plan: &Plan) {
+    trace["result_reuse_source"] = source.into();
+    trace["cache_hits"] = plan
+        .ordered()
+        .filter(|n| analysis(&n.node_type))
+        .count()
+        .into();
+    trace["shared_inputs"] = json!({});
+    trace["groups"] = json!([]);
+}
+
+// Count serialized metadata without materializing a second representation.
+struct Budget(usize);
+impl Write for Budget {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(data.len())
+            .ok_or_else(|| io::Error::other("metadata budget"))?;
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    #[test]
+    fn detached_table_rejects_modified_payload_even_at_equal_length() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE result_tables(result_key TEXT, row_count INTEGER, payload_json_gz BLOB);
+            INSERT INTO result_tables VALUES('table',81,X'00010203')",
+        )?;
+        let mut t = Table {
+            key: "table".into(),
+            count: 81,
+            data: Arc::new(vec![0, 1, 2, 3]),
+            preview: json!([]),
+        };
+        let item = Detached::take(0, &mut t.data);
+        assert!(t.data.is_empty());
+        assert_eq!(item.load(&db, &t), Some(vec![0, 1, 2, 3]));
+        db.execute("UPDATE result_tables SET payload_json_gz=X'00010204'", [])?;
+        assert!(item.load(&db, &t).is_none());
+        db.execute(
+            "UPDATE result_tables SET payload_json_gz=X'00010203', row_count=82",
+            [],
+        )?;
+        assert!(item.load(&db, &t).is_none());
+        db.execute("DELETE FROM result_tables", [])?;
+        assert!(item.load(&db, &t).is_none());
+        Ok(())
+    }
+    #[test]
+    fn metadata_budget_stops_before_retaining_excessive_previews() {
+        let mut budget = Budget(128);
+        assert!(serde_json::to_writer(&mut budget, &json!({"a":"短"})).is_ok());
+        assert!(serde_json::to_writer(&mut budget, &"b".repeat(129)).is_err());
+    }
+}

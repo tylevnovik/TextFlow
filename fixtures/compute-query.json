@@ -1,0 +1,45 @@
+{
+  "stage": "raw",
+  "documents": [
+    {
+      "doc_id": "R1",
+      "title": "城市出行",
+      "source": "示例",
+      "year": 2023,
+      "institution": "交通研究室",
+      "raw_text": "本文研究轨道交通与公共交通。轨道交通改善了通勤效率。"
+    },
+    {
+      "doc_id": "R2",
+      "title": "交通与环境",
+      "source": "示例",
+      "year": 2024,
+      "institution": "环境研究室",
+      "raw_text": "城市轨交与公共交通共同降低碳排放。公共交通连接城市。"
+    }
+  ],
+  "rules": [
+    { "kind": "phrase_lexicon", "source": "轨道交通", "id": "phrase-01" },
+    { "kind": "phrase_lexicon", "source": "公共交通", "id": "phrase-02" },
+    { "kind": "phrase_lexicon", "source": "城市轨交", "id": "phrase-03" },
+    { "kind": "synonym_map", "source": "城市轨交", "target": "轨道交通", "id": "synonym-01" },
+    { "kind": "stopwords", "source": "本文", "id": "stop-01" }
+  ],
+  "options": {
+    "min_token_length": 2,
+    "min_term_frequency": 1,
+    "cooccurrence_window": 5,
+    "min_cooccurrence": 1,
+    "feature_terms": true,
+    "keywords": true,
+    "institution_keywords": true,
+    "similarity": true,
+    "document_clusters": true,
+    "keyword_clusters": true,
+    "institution_topics": true,
+    "cluster_k": 2,
+    "min_similarity": 0.1,
+    "audit": true,
+    "include_tokens": true
+  }
+}

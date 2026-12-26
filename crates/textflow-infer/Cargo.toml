@@ -1,0 +1,18 @@
+[package]
+name = "textflow-infer"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+rten = "=0.28.0"
+serde.workspace = true
+serde_json.workspace = true
+textflow-models = { path = "../textflow-models" }
+textflow-neural = { path = "../textflow-neural" }
+tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"] }
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-22", "directml"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }

@@ -1,0 +1,1030 @@
+use super::*;
+use std::{cell::Cell, rc::Rc};
+use workflow::{Lineage, Node, Position};
+
+mod arrange;
+mod canvas_view;
+mod commands;
+mod labels;
+mod semantic;
+
+const WIDTH: f32 = 168.;
+const HEIGHT: f32 = 75.;
+const SX: f32 = 0.51;
+const SY: f32 = 0.38;
+const MAP_W: f32 = 164.;
+const MAP_H: f32 = 89.;
+
+#[derive(Default, Clone, Copy, Debug)]
+struct Camera {
+    x: f32,
+    y: f32,
+    z: f32,
+}
+impl Camera {
+    fn project(self, pos: Position) -> (f32, f32) {
+        (self.x + pos.x * SX * self.z, self.y + pos.y * SY * self.z)
+    }
+    fn inverse(self, x: f32, y: f32) -> Position {
+        Position {
+            x: (x - self.x) / self.z / SX,
+            y: (y - self.y) / self.z / SY,
+        }
+    }
+    fn zoom(&mut self, dx: f32, x: f32, y: f32) {
+        let new = (self.z * dx).clamp(0.09, 1.85);
+        self.x = x + (self.x - x) * new / self.z;
+        self.y = y + (self.y - y) * new / self.z;
+        self.z = new;
+    }
+}
+/// Compress long horizontal gaps left by optional stages on the original canvas.
+/// Store only the breakpoints in the view. The inverse map keeps drags in project units.
+#[derive(Default)]
+struct Axis(Vec<(f32, f32, f32)>);
+impl Axis {
+    fn from_columns(mut xs: Vec<f32>) -> Self {
+        xs.sort_by(f32::total_cmp);
+        let mut removed = 0.;
+        let mut cuts = vec![];
+        for pair in xs.windows(2) {
+            let span = pair[1] - pair[0];
+            if span > 500. {
+                cuts.push((pair[0], span, removed));
+                removed += span - 500.;
+            }
+        }
+        Self(cuts)
+    }
+    fn map(&self, x: f32) -> f32 {
+        for &(start, span, removed) in self.0.iter().rev() {
+            if x >= start {
+                let delta = x - start;
+                return start - removed + delta.min(span) * 500. / span + (delta - span).max(0.);
+            }
+        }
+        x
+    }
+    fn unmap(&self, x: f32) -> f32 {
+        for &(start, span, removed) in self.0.iter().rev() {
+            let delta = x - (start - removed);
+            if delta >= 0. {
+                return start + delta.min(500.) * span / 500. + (delta - 500.).max(0.);
+            }
+        }
+        x
+    }
+}
+enum Drag {
+    Canvas {
+        start: Point<Pixels>,
+        old: Camera,
+    },
+    Node {
+        start: Point<Pixels>,
+        original: Position,
+        id: String,
+    },
+}
+
+#[derive(Default)]
+pub struct Graph {
+    pub draft: Workflow,
+    saved: Workflow,
+    tree_compact: bool,
+    pub dirty: bool,
+    pub saving: bool,
+    pub selected: String,
+    camera: Camera,
+    axis: Axis,
+    width: f32,
+    height: f32,
+    drag: Option<Drag>,
+    undo: Vec<Workflow>,
+    redo: Vec<Workflow>,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    mini_bounds: Rc<Cell<Bounds<Pixels>>>,
+    map_hidden: bool,
+    tree_hidden: bool,
+    tree: ScrollHandle,
+    pending_camera: bool,
+    traced_from: Option<(Camera, String)>,
+    pub incremental: bool,
+    checking: Option<Task<()>>,
+}
+fn category(p: Palette, kind: &str) -> (Icon, u32, &'static str) {
+    match kind {
+        "input" => (Icon::Database, teal(p), "输入"),
+        "process" => (Icon::SlidersHorizontal, brand(p), "处理"),
+        "analysis" => (Icon::ChartNoAxesCombined, p.card[3], "分析"),
+        "output" => (Icon::FileDown, p.amber, "输出"),
+        _ => (Icon::Box, muted(p), "辅助"),
+    }
+}
+impl Graph {
+    pub fn load(&mut self, workflow: Option<&Workflow>, reset: bool) {
+        self.checking = None;
+        let reset = reset
+            || workflow.map(|g| g.workflow_id.as_str()).unwrap_or_default()
+                != self.draft.workflow_id;
+        if reset {
+            self.incremental = false;
+        }
+        self.draft = workflow.cloned().unwrap_or_default();
+        self.saved = self.draft.clone();
+        self.dirty = false;
+        self.saving = false;
+        self.drag = None;
+        self.undo.clear();
+        self.redo.clear();
+        if reset || self.draft.node(&self.selected).is_none() {
+            self.selected = self
+                .draft
+                .nodes
+                .first()
+                .map(|n| n.node_id.clone())
+                .unwrap_or_default();
+            self.axis = Axis::from_columns(self.draft.nodes.iter().map(|n| n.position.x).collect());
+            self.pending_camera = true;
+            self.traced_from = None;
+            self.tree.set_offset(point(px(0.), px(0.)));
+        }
+    }
+    fn tree_width(&self) -> f32 {
+        if self.tree_hidden {
+            39.
+        } else if self.tree_compact {
+            173.
+        } else {
+            201.
+        }
+    }
+    pub fn layout(&mut self, width: f32, height: f32) {
+        let (old_height, old_width) = (self.height, self.width);
+        let center = self.center_y();
+        self.tree_compact = width < 775.;
+        self.width = width - self.tree_width() - 1.;
+        self.height = height.max(180.);
+        if self.pending_camera && self.width > 180. {
+            let z = ((self.width - 54.) / (WIDTH + 500. * SX)).clamp(0.72, 1.);
+            let anchor = self
+                .draft
+                .nodes
+                .first()
+                .map(|n| n.position)
+                .unwrap_or_default();
+            // Frame the two input nodes together where space permits.
+            let (lo, hi) = self
+                .draft
+                .nodes
+                .iter()
+                .filter(|n| (n.position.x - anchor.x).abs() < 20.)
+                .fold((anchor.y, anchor.y), |(lo, hi), n| {
+                    (lo.min(n.position.y), hi.max(n.position.y))
+                });
+            let available = self.height - self.bottom_inset() - 66.;
+            let span = (hi - lo) * SY + HEIGHT;
+            let (start, z) = if span * 0.72 <= available {
+                ((hi + lo) * 0.5, z.min(available / span))
+            } else {
+                (anchor.y, z)
+            };
+            self.camera = Camera {
+                x: 26. - self.axis.map(anchor.x) * SX * z,
+                y: self.center_y() - (start * SY + HEIGHT / 2.) * z,
+                z,
+            };
+            self.pending_camera = false;
+        } else if old_height > 0. && (old_height != self.height || old_width != self.width) {
+            // Keep the vertical focal point when switching from full-size
+            // to a small desktop window. Retain the horizontal reading edge.
+            if self.traced_from.is_some() {
+                self.camera = self.fit_workflow();
+                self.reveal_selected();
+                return;
+            }
+            self.camera.y += self.center_y() - center;
+            if let Some(n) = self.draft.node(&self.selected) {
+                let z = self.camera.z;
+                let x = self.camera.x + self.axis.map(n.position.x) * SX * z;
+                let y = self.camera.y + n.position.y * SY * z;
+                let prev = y - self.center_y() + center;
+                let bottom = self.height - self.bottom_inset() - HEIGHT * z - 6.;
+                if prev >= 0. && prev + HEIGHT * z <= old_height && bottom >= 52. {
+                    self.camera.y += y.clamp(52., bottom) - y;
+                }
+                if x >= 0. && x + WIDTH * z <= old_width && x + WIDTH * z > self.width - 12. {
+                    self.camera.x -= x + WIDTH * z - self.width + 12.;
+                }
+            }
+        }
+    }
+    fn bottom_inset(&self) -> f32 {
+        if self.map_hidden { 48. } else { MAP_H + 24. }
+    }
+    fn center_y(&self) -> f32 {
+        (self.height + 46. - self.bottom_inset()) * 0.5
+    }
+    fn fit_workflow(&self) -> Camera {
+        let top = 46.;
+        let mut camera = self.fit(
+            self.width,
+            (self.height - top - self.bottom_inset()).max(60.),
+            16.,
+        );
+        camera.y += top;
+        camera
+    }
+    fn fit(&self, width: f32, height: f32, pad: f32) -> Camera {
+        let (mut x1, mut y1, mut x2, mut y2) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        if self.draft.nodes.is_empty() {
+            return Camera {
+                x: pad,
+                y: pad,
+                z: 1.,
+            };
+        }
+        for n in &self.draft.nodes {
+            x1 = x1.min(self.axis.map(n.position.x) * SX);
+            y1 = y1.min(n.position.y * SY);
+            x2 = x2.max(self.axis.map(n.position.x) * SX + WIDTH);
+            y2 = y2.max(n.position.y * SY + HEIGHT);
+        }
+        let z = ((width - 2. * pad) / (x2 - x1))
+            .min((height - 2. * pad) / (y2 - y1))
+            .clamp(0.00001, 1.25);
+        Camera {
+            x: (width - (x1 + x2) * z) / 2.,
+            y: (height - (y1 + y2) * z) / 2.,
+            z,
+        }
+    }
+    fn reveal_selected(&self) {
+        if let Some(i) = self
+            .draft
+            .nodes
+            .iter()
+            .position(|n| n.node_id == self.selected)
+        {
+            self.tree.scroll_to_item(i);
+        }
+    }
+    fn step(&mut self, next: bool) {
+        let Some(index) = self
+            .draft
+            .nodes
+            .iter()
+            .position(|n| n.node_id == self.selected)
+        else {
+            return;
+        };
+        let target = if next {
+            index + 1
+        } else {
+            index.saturating_sub(1)
+        };
+        if let Some(node) = self.draft.nodes.get(target) {
+            self.center(&node.node_id.clone());
+        }
+    }
+    fn toggle_trace(&mut self) {
+        self.reveal_selected();
+        if self.drag.is_some() {
+            return;
+        }
+        if let Some((camera, original)) = self.traced_from.take() {
+            self.camera = camera;
+            if self.selected != original {
+                self.center(&self.selected.clone());
+            }
+        } else if self.draft.node(&self.selected).is_some() {
+            self.traced_from = Some((self.camera, self.selected.clone()));
+            self.camera = self.fit_workflow();
+        }
+    }
+    pub(super) fn center(&mut self, id: &str) {
+        if let Some(n) = self.draft.node(id) {
+            self.selected = id.to_string();
+            self.reveal_selected();
+            if self.traced_from.is_some() {
+                self.camera = self.fit_workflow();
+                return;
+            }
+            let z = self.camera.z.max(0.84);
+            self.camera = Camera {
+                x: self.width / 2. - z * (self.axis.map(n.position.x) * SX + WIDTH / 2.),
+                y: self.center_y() - z * (n.position.y * SY + HEIGHT / 2.),
+                z,
+            };
+        }
+    }
+    fn zoom(&mut self, factor: f32) {
+        self.camera.zoom(factor, self.width / 2., self.center_y());
+    }
+    fn start_edit(&mut self) {
+        if self.undo.len() >= 32 {
+            self.undo.remove(0);
+        }
+        self.undo.push(self.draft.clone());
+        self.redo.clear();
+        self.dirty = true;
+        self.draft.meta.insert("source".into(), json!("manual"));
+    }
+    pub(super) fn select_documents(&mut self, ids: Option<Vec<String>>) -> anyhow::Result<()> {
+        let (id, config) = self.draft.corpus_scope_edit(ids)?;
+        if self.draft.node(&id).is_some_and(|n| n.config != config) {
+            self.start_edit();
+            self.draft.node_mut(&id).expect("selected input").config = config;
+        }
+        self.tree_hidden = false;
+        self.center(&id);
+        Ok(())
+    }
+    pub fn history(&mut self, forward: bool) {
+        let fit = self.fit_workflow();
+        let refit = (self.camera.z - fit.z).abs() < 0.0001
+            && (self.camera.x - fit.x).abs() < 0.5
+            && (self.camera.y - fit.y).abs() < 0.5;
+        let (from, to) = if forward {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
+        if let Some(last) = from.pop() {
+            to.push(std::mem::replace(&mut self.draft, last));
+            self.dirty = self.draft != self.saved;
+            self.axis = Axis::from_columns(self.draft.nodes.iter().map(|n| n.position.x).collect());
+            if refit {
+                self.camera = self.fit_workflow();
+            }
+            if self.draft.node(&self.selected).is_none() {
+                self.selected = self
+                    .draft
+                    .nodes
+                    .first()
+                    .map(|n| n.node_id.clone())
+                    .unwrap_or_default();
+            }
+        }
+    }
+    pub fn remove(&mut self, id: &str) {
+        self.start_edit();
+        self.draft.remove(id);
+        self.selected = self
+            .draft
+            .nodes
+            .first()
+            .map(|n| n.node_id.clone())
+            .unwrap_or_default();
+    }
+    fn follow(&mut self, at: Point<Pixels>) {
+        match &self.drag {
+            Some(Drag::Canvas { start, old }) => {
+                let d = at - *start;
+                self.camera.x = old.x + f32::from(d.x);
+                self.camera.y = old.y + f32::from(d.y);
+            }
+            Some(Drag::Node {
+                start,
+                original,
+                id,
+            }) => {
+                let d = at - *start;
+                if let Some(node) = self.draft.node_mut(id) {
+                    node.position = Position {
+                        x: self
+                            .axis
+                            .unmap(
+                                self.axis.map(original.x) + f32::from(d.x) / (SX * self.camera.z),
+                            )
+                            .round(),
+                        y: (original.y + f32::from(d.y) / (SY * self.camera.z)).round(),
+                    };
+                }
+            }
+            None => {}
+        }
+    }
+    fn release(&mut self, cancel: bool) {
+        match self.drag.take() {
+            Some(Drag::Canvas { old, .. }) if cancel => self.camera = old,
+            Some(Drag::Node { original, id, .. }) => {
+                if let Some(n) = self.draft.node_mut(&id) {
+                    let pos = std::mem::replace(&mut n.position, original);
+                    if !cancel && pos != original {
+                        self.start_edit();
+                        self.draft.node_mut(&id).unwrap().position = pos;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn new_location(&self) -> Position {
+        let mut position = self.camera.inverse(
+            self.width / 2. - WIDTH * self.camera.z / 2.,
+            self.height * 0.4,
+        );
+        position.x = self.axis.unmap(position.x);
+        for _ in 0..=self.draft.nodes.len() {
+            if !self.draft.nodes.iter().any(|n| {
+                (self.axis.map(n.position.x) - self.axis.map(position.x)).abs() * SX < WIDTH + 18.
+                    && (n.position.y - position.y).abs() * SY < HEIGHT + 18.
+            }) {
+                break;
+            }
+            position.y += (HEIGHT + 24.) / SY;
+        }
+        position
+    }
+}
+
+impl Studio {
+    pub fn save_graph(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.graph.dirty || self.busy.is_some() {
+            return;
+        }
+        if let Some(project) = self.project() {
+            let data = project.workflow_patch(&self.graph.draft);
+            self.graph.saving = true;
+            self.send(Op::SaveProject, data, w, cx);
+        }
+    }
+
+    fn arrange_nodes(&mut self, cx: &mut Context<Self>) {
+        if self.busy.is_some() || self.graph.drag.is_some() {
+            return;
+        }
+        match self.graph.arrange() {
+            Ok(true) => self.notice.done("已整理节点，Ctrl+Z 可撤销"),
+            Ok(false) => self.notice.done("节点已对齐"),
+            Err(error) => self.notice.attention(format!("{error:#}")),
+        }
+        cx.notify();
+    }
+    pub fn graph_key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(w) {
+            return;
+        }
+        let g = &mut self.graph;
+        match key {
+            "escape" if g.drag.is_none() && g.traced_from.is_some() => g.toggle_trace(),
+            "f" => g.toggle_trace(),
+            "l" => self.arrange_nodes(cx),
+            "pagedown" => g.step(true),
+            "pageup" => g.step(false),
+            "escape" => g.release(true),
+            "enter" => self.edit_node(w, cx),
+            "delete" if self.busy.is_none() => self.remove_node(w, cx),
+            "home" | "0" => g.camera = g.fit_workflow(),
+            "=" | "+" => g.zoom(1.24),
+            "-" => g.zoom(0.806),
+            "left" => g.camera.x += 70.,
+            "right" => g.camera.x -= 70.,
+            "up" => g.camera.y += 70.,
+            "down" => g.camera.y -= 70.,
+            _ => return,
+        }
+        cx.notify()
+    }
+    fn node_status(&self, id: &str) -> &str {
+        if matches!(self.busy, Some(Op::RunWorkflow | Op::RunExperimentMatrix)) {
+            return self
+                .node_progress
+                .get(id)
+                .map_or("pending", |v| field(v, "status"));
+        }
+        self.project()
+            .and_then(Project::latest)
+            .and_then(|r| {
+                rows(&r["node_runs"])
+                    .iter()
+                    .find(|item| item["node_id"] == id)
+            })
+            .map_or("", |n| field(n, "status"))
+    }
+    fn class(&self, n: &Node, p: Palette) -> (Icon, u32, &'static str) {
+        category(
+            p,
+            self.ws.definition(&n.node_type).map_or("", |d| &d.category),
+        )
+    }
+
+    fn objects(&self, p: Palette, trace: Option<&Lineage<'_>>, cx: &Context<Self>) -> Div {
+        let g = &self.graph;
+        let collapse = mini(
+            "workflow-objects",
+            if g.tree_hidden {
+                Icon::PanelLeftOpen
+            } else {
+                Icon::PanelLeftClose
+            },
+            "切换节点列表",
+            p,
+        )
+        .on_click(cx.listener(|s, _, _, cx| {
+            s.graph.tree_hidden = !s.graph.tree_hidden;
+            if !s.graph.tree_hidden {
+                s.graph.reveal_selected();
+            }
+            cx.notify()
+        }));
+        if g.tree_hidden {
+            return col()
+                .w(px(39.))
+                .items_center()
+                .pt(px(8.))
+                .gap(px(8.))
+                .child(collapse)
+                .child(
+                    mini("semantic-quick", Icon::Network, "添加语义分析", p)
+                        .on_click(cx.listener(|s, _, w, cx| s.semantic_picker(w, cx))),
+                );
+        }
+        let mut body = col()
+            .h_full()
+            .w(px(g.tree_width()))
+            .flex_shrink_0()
+            .py(px(10.))
+            .px(px(9.))
+            .gap(px(8.));
+        let mut list = col()
+            .id("object-tree")
+            .size_full()
+            .gap(px(2.))
+            .pb(px(6.))
+            .overflow_y_scroll()
+            .track_scroll(&g.tree);
+        for (index, n) in g.draft.nodes.iter().enumerate() {
+            let id = n.node_id.clone();
+            let on = g.selected == id;
+            let (glyph, color, _) = self.class(n, p);
+            let status = self.node_status(&id);
+            let tip = format!("{}  ·  {}", n.label, n.node_type);
+            list = list.child(
+                tap(format!("tree-{id}"))
+                    .h(px(31.))
+                    .flex_shrink_0()
+                    .w_full()
+                    .rounded(px(8.))
+                    .px(px(6.))
+                    .gap(px(6.))
+                    .when(trace.is_some_and(|path| !path.includes(&id)), |d| {
+                        d.opacity(0.53)
+                    })
+                    .when(on, |d| d.bg(tint(brand(p), 26)))
+                    .when(!on, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
+                    .when(g.camera.z < labels::INDEX_ZOOM, |d| {
+                        d.child(bold(format!("{:02}", index + 1), 11., color).w(px(16.)))
+                    })
+                    .when(g.camera.z >= labels::INDEX_ZOOM, |d| {
+                        d.child(icon(glyph, 14., if n.bypassed() { p.faint } else { color }))
+                    })
+                    .child(
+                        text(n.label.clone(), 12.5, if on { brand(p) } else { ink(p) })
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .when(n.bypassed(), |d| d.child(icon(Icon::Pause, 12., p.faint)))
+                    .when(!n.bypassed(), |d| match status {
+                        "running" => d.child(dot(brand(p))),
+                        "completed" => d.child(icon(Icon::Check, 13., teal(p))),
+                        "failed" => d.child(dot(p.minus)),
+                        _ if g.camera.z >= labels::INDEX_ZOOM => {
+                            d.child(text(format!("{:02}", index + 1), 10., p.faint))
+                        }
+                        _ => d,
+                    })
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        s.graph.center(&id);
+                        w.focus(&s.focus, cx);
+                        if e.click_count() >= 2 {
+                            s.edit_node(w, cx)
+                        }
+                        cx.notify()
+                    })),
+            );
+        }
+        let selected = g.draft.node(&g.selected);
+        let tools = row()
+            .justify_between()
+            .child(
+                mini("add-node", Icon::Plus, "添加节点", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.add_node(w, cx))),
+            )
+            .when(g.draft.can_branch(&g.selected), |bar| {
+                bar.child(
+                    row()
+                        .flex_shrink_0()
+                        .on_children_prepainted(|_bounds, _, _cx| {
+                            #[cfg(feature = "capture")]
+                            gpui_liquid_glass::capture::record("branch-node", &_bounds, _cx)
+                        })
+                        .child(
+                            mini(
+                                "branch-node",
+                                Icon::Copy,
+                                if g.draft.is_text_step(&g.selected) {
+                                    "复制当前处理路径  ·  Ctrl + D"
+                                } else {
+                                    "用新参数复制分析  ·  Ctrl + D"
+                                },
+                                p,
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| s.branch_node(w, cx))),
+                        ),
+                )
+            })
+            .child(
+                mini("connect", Icon::Link2, "从选中节点连线", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.link_node(w, cx))),
+            )
+            .child(
+                mini("unlink", Icon::Unlink, "查看和断开连接", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.unlink_node(w, cx))),
+            )
+            .child(
+                mini("drop-node", Icon::Trash, "删除选中节点", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.remove_node(w, cx))),
+            );
+        body = body
+            .child(
+                row()
+                    .pl(px(4.))
+                    .child(bold("流程节点", 14., ink(p)))
+                    .child(gap())
+                    .child(bold(
+                        if !g.draft.native_profile() {
+                            "旧版流程"
+                        } else if g.incremental {
+                            "增量运行"
+                        } else {
+                            "完整复算"
+                        },
+                        12.,
+                        if g.draft.native_profile() {
+                            teal(p)
+                        } else {
+                            p.amber
+                        },
+                    ))
+                    .child(gap())
+                    .child(collapse),
+            )
+            .child(
+                row()
+                    .justify_between()
+                    .child(
+                        mini("flow-settings", Icon::Settings2, "工作流与运行方式", p)
+                            .on_click(cx.listener(|s, _, w, cx| s.workflow_settings(w, cx))),
+                    )
+                    .child(
+                        mini("undo", Icon::Undo2, "撤销编辑", p)
+                            .opacity(if g.undo.is_empty() { 0.37 } else { 1. })
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if s.busy.is_none() {
+                                    s.graph.history(false);
+                                    cx.notify()
+                                }
+                            })),
+                    )
+                    .child(
+                        mini("redo", Icon::Redo2, "重做", p)
+                            .opacity(if g.redo.is_empty() { 0.37 } else { 1. })
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if s.busy.is_none() {
+                                    s.graph.history(true);
+                                    cx.notify()
+                                }
+                            })),
+                    )
+                    .child(
+                        mini(
+                            "check-workflow",
+                            Icon::ListChecks,
+                            "检查原生工作流  Ctrl + K",
+                            p,
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.check_graph(true, w, cx);
+                        })),
+                    )
+                    .child(
+                        mini("show-map", Icon::Map, "切换小地图", p).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.graph.map_hidden = !s.graph.map_hidden;
+                                cx.notify()
+                            },
+                        )),
+                    ),
+            )
+            .child(hairline(p))
+            .child(
+                row()
+                    .w_full()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .on_children_prepainted(|_bounds, _, _cx| {
+                        #[cfg(feature = "capture")]
+                        gpui_liquid_glass::capture::record("semantic-tools", &_bounds, _cx)
+                    })
+                    .child(
+                        button("semantic-quick", Icon::Network, "语义分析", false, cx)
+                            .min_w_0()
+                            .flex_1()
+                            .justify_center()
+                            .on_click(cx.listener(|s, _, w, cx| s.semantic_picker(w, cx))),
+                    )
+                    .child(
+                        mini("semantic-models", Icon::Box, "打开模型中心", p)
+                            .on_click(cx.listener(|s, _, w, cx| s.open_models(w, cx))),
+                    ),
+            )
+            .child(
+                div().relative().min_h_0().flex_1().child(list).child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(Scrollbar::vertical(&g.tree)),
+                ),
+            )
+            .child(hairline(p))
+            .child(tools);
+        if let Some(n) = selected {
+            body = body
+                .child(
+                    row()
+                        .gap(px(5.))
+                        .child(
+                            button("edit-node", Icon::Pencil, "参数", false, cx)
+                                .flex_1()
+                                .justify_center()
+                                .on_click(cx.listener(|s, _, w, cx| s.edit_node(w, cx))),
+                        )
+                        .child(
+                            row()
+                                .flex_shrink_0()
+                                .on_children_prepainted(|_bounds, _, _cx| {
+                                    #[cfg(feature = "capture")]
+                                    gpui_liquid_glass::capture::record("trace-path", &_bounds, _cx)
+                                })
+                                .child(
+                                    mini(
+                                        "trace-path",
+                                        Icon::Route,
+                                        if trace.is_some() {
+                                            "退出路径高亮  ·  Esc"
+                                        } else {
+                                            "高亮上游与下游  ·  F"
+                                        },
+                                        p,
+                                    )
+                                    .when(trace.is_some(), |d| d.bg(tint(brand(p), 36)))
+                                    .on_click(cx.listener(
+                                        |s, _, w, cx| {
+                                            s.graph.toggle_trace();
+                                            w.focus(&s.focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            mini("node-output", Icon::Eye, "节点产物与审计", p)
+                                .on_click(cx.listener(|s, _, w, cx| s.graph_preview(w, cx))),
+                        ),
+                )
+                .child(tiny(
+                    format!(
+                        "{} · {} 入 / {} 出",
+                        n.label,
+                        n.inputs.len(),
+                        n.outputs.len()
+                    ),
+                    p,
+                ));
+        }
+        body.child(
+            row()
+                .justify_between()
+                .child(
+                    mini("smaller", Icon::ZoomOut, "缩小", p).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.graph.zoom(0.82);
+                            cx.notify()
+                        },
+                    )),
+                )
+                .child(
+                    link("100", format!("{:.0}%", g.camera.z * 100.), p).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.graph.zoom(1. / s.graph.camera.z);
+                            cx.notify()
+                        },
+                    )),
+                )
+                .child(
+                    mini("larger", Icon::ZoomIn, "放大", p).on_click(cx.listener(|s, _, _, cx| {
+                        s.graph.zoom(1.22);
+                        cx.notify()
+                    })),
+                )
+                .child(
+                    row()
+                        .flex_shrink_0()
+                        .on_children_prepainted(|_bounds, _, _cx| {
+                            #[cfg(feature = "capture")]
+                            gpui_liquid_glass::capture::record("auto-arrange", &_bounds, _cx)
+                        })
+                        .child(
+                            mini("auto-arrange", Icon::LayoutGrid, "按依赖整理节点  ·  L", p)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    w.focus(&s.focus, cx);
+                                    s.arrange_nodes(cx)
+                                })),
+                        ),
+                )
+                .child(
+                    mini("fit", Icon::Maximize, "显示整张图  ·  Home", p).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            let g = &mut s.graph;
+                            g.camera = g.fit_workflow();
+                            cx.notify()
+                        },
+                    )),
+                ),
+        )
+    }
+    pub fn workflow(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let trace = self
+            .graph
+            .traced_from
+            .as_ref()
+            .and_then(|_| self.graph.draft.lineage(&self.graph.selected));
+        row()
+            .min_h_0()
+            .flex_1()
+            .items_stretch()
+            .child(self.objects(p, trace.as_ref(), cx))
+            .child(div().w(px(1.)).bg(rgb(line(p))))
+            .child(self.dag(p, trace.as_ref(), cx))
+    }
+}
+
+#[cfg(feature = "capture")]
+impl Graph {
+    pub fn tracing(&self) -> bool {
+        self.traced_from.is_some()
+    }
+    pub fn probe(&self) -> (Bounds<Pixels>, Bounds<Pixels>, Point<Pixels>, [f32; 3]) {
+        let c = self.camera;
+        let b = self.bounds.get();
+        let center = self
+            .draft
+            .node(&self.selected)
+            .map(|n| {
+                let (x, y) = c.project(Position {
+                    x: self.axis.map(n.position.x),
+                    y: n.position.y,
+                });
+                b.origin + point(px(x + WIDTH * c.z / 2.), px(y + HEIGHT * c.z / 2.))
+            })
+            .unwrap_or(b.center());
+        (b, self.mini_bounds.get(), center, [c.x, c.y, c.z])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Camera, Graph, HEIGHT, Node, Position, Workflow};
+    #[test]
+    fn projection_is_reversible_after_skipped_layers() {
+        let map = super::Axis::from_columns(vec![120., 120., 1500., 1920., 2450., 3860.]);
+        assert_eq!(map.map(1500.), 620.);
+        for x in [-33., 57., 120., 245., 1920., 2400., 3860., 3900.] {
+            assert!((map.unmap(map.map(x)) - x).abs() < 0.001);
+        }
+    }
+    #[test]
+    fn focal_point_survives_zoom() {
+        let mut cam = Camera {
+            x: -11.,
+            y: 100.,
+            z: 1.,
+        };
+        let pos = cam.inverse(138., 180.);
+        cam.zoom(0.57, 138., 180.);
+        let (x, y) = cam.project(pos);
+        assert!((x - 138.).abs() < 0.001 && (y - 180.).abs() < 0.001)
+    }
+    #[test]
+    fn undo_limit_keeps_unsaved_changes_dirty() {
+        let mut g = Graph::default();
+        g.load(Some(&Workflow::default()), true);
+        for n in 1..=40 {
+            g.start_edit();
+            g.draft.name = n.to_string();
+        }
+        for _ in 0..40 {
+            g.history(false);
+        }
+        assert_eq!(g.draft.name, "8");
+        assert!(g.dirty);
+        for x in [740., 774., 775., 790., 815.] {
+            g.layout(x, 450.);
+            assert_eq!(g.width + g.tree_width() + 1., x);
+        }
+    }
+    #[test]
+    fn fitting_and_resizing_keep_nodes_above_minimap() {
+        let mut g = Graph::default();
+        let wf = Workflow {
+            nodes: [0., 500., 1130.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, y)| Node {
+                    node_id: i.to_string(),
+                    position: Position { x: 0., y },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        g.load(Some(&wf), true);
+        g.layout(1068., 744.);
+        g.layout(634., 411.);
+        let (_, y) = g.camera.project(g.draft.nodes[0].position);
+        assert!(y >= 46. && y + HEIGHT * g.camera.z <= g.height - g.bottom_inset());
+        let cam = g.fit_workflow();
+        for n in &g.draft.nodes {
+            let (_, y) = cam.project(n.position);
+            assert!(y >= 46. && y + HEIGHT * cam.z <= g.height - g.bottom_inset());
+        }
+    }
+    #[test]
+    fn compact_input_column_fits_between_overlays() {
+        let wf = Workflow {
+            nodes: [500., 60.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, y)| Node {
+                    node_id: i.to_string(),
+                    position: Position { x: 10., y },
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut g = Graph::default();
+        g.load(Some(&wf), true);
+        g.layout(632., 411.);
+        for n in &g.draft.nodes {
+            let (_, y) = g.camera.project(n.position);
+            assert!(y > 46. && y + HEIGHT * g.camera.z < g.height - g.bottom_inset());
+        }
+    }
+    #[test]
+    fn run_policy_survives_saving_and_stays_local_to_its_workflow() {
+        let mut g = Graph::default();
+        let mut flow = Workflow {
+            workflow_id: "old".into(),
+            nodes: vec![Node {
+                node_id: "input".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        g.load(Some(&flow), true);
+        g.incremental = true;
+        g.selected = "node-removed".into();
+        g.load(Some(&flow), false);
+        assert!(g.incremental);
+        // Different workflows can use identical node identifiers.
+        flow.workflow_id = "other".into();
+        g.load(Some(&flow), false);
+        assert!(!g.incremental);
+        g.incremental = true;
+        g.load(Some(&flow), true);
+        assert!(!g.incremental);
+    }
+    #[test]
+    fn undo_removal_preserves_workflow() {
+        let mut g = Graph::default();
+        let wf = Workflow {
+            nodes: vec![Node {
+                node_id: "a".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        g.load(Some(&wf), true);
+        g.remove("a");
+        assert!(g.dirty);
+        g.history(false);
+        assert!(!g.dirty);
+        assert_eq!(g.draft, wf);
+        g.history(true);
+        assert!(g.draft.nodes.is_empty());
+    }
+}

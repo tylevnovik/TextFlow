@@ -1,51 +1,35 @@
-# 内置场景样例
+# 用三个教学项目练习
 
-TextFlow 首次打开空工作区时，会优先从安装包里的预构建样例工作区恢复 3 个官方样例项目。样例不是前端 demo，而是由 Python sidecar 预先导入 seed、写入 `.tfproj/project.db`、保存 workflow 和词表后的真实项目。
+首次启动 Studio 时，若工作区尚无 `projects/` 目录，程序会还原下列教学项目。已有工作区不会自动补回示例。数据由程序生成，使用 WoS 和 IncoPat 风格字段。论文、专利、机构和研究人员均为虚构。请勿用这些结果推断真实研究热点或机构表现。
 
-## 当前内置样例
+| 打开哪个项目 | 导入记录 | 默认入选 | 建议先核对 |
+| --- | ---: | ---: | --- |
+| 示例 01 · WoS 论文关键词与主题流程 | 240 | 180 | 标题与摘要如何组成正文，哪些关键词进入主题模型 |
+| 示例 02 · IncoPat 专利技术识别与图分析 | 240 | 180 | 中文标题、摘要、申请人和年份如何映射到技术指标 |
+| 示例 03 · 论文专利融合分析流程 | 360 | 260 | 中英文来源是否使用相同统计口径，文档编号怎样回溯来源 |
 
-| 样例 | Source profile | 主要覆盖 | 预期先看 |
-| --- | --- | --- | --- |
-| 示例 01 - WoS论文关键词与主题流程 | `wos` | WoS 字段映射、主文本拼接、元数据标准化、去重、清洗、切词、词表、特征词、关键词、主题、年份趋势、关键词白名单后的共现网络、导出 | 聚焦词项、工作流节点上的产物按钮 |
-| 示例 02 - IncoPat专利技术识别与图分析 | `incopat` | 专利元数据标准化、claims 文本、关键词收窄、共现网络、图指标、社区、主路径、链接预测、技术指标和技术分类 | 聚焦词项摘要、技术指标、图分析和 HTML 报告产物 |
-| 示例 03 - 论文专利融合分析流程 | `wos + incopat` | 多来源合并、source profile 保留、机构关键词/主题、跨来源统计、关键词白名单后的融合图谱与技术输出 | 多来源节点、机构分析、聚焦图谱和导出节点产物 |
+默认入选数对应原始教学模板，修改筛选条件和语料后会变化。每个模板包含 34 个执行节点。你可以先复制一个项目练习，再使用自己的文件。
 
-这些样例的工作流目标不是“把所有节点串起来演示一遍”，而是先回答一个具体分析问题，再把相关节点放进可审计链路。每个样例的项目描述都会直接写清楚目标、处理流程和预期结果。复杂图计算默认不吃全量词项，而是经过语料范围控制、去重、词表规则、词频过滤、项目级关键词抽取和 `聚焦词项` 白名单后，再进入共现、构图和图算法节点。
+首次练习可在 **设置 → 本机计算** 选择“完整复算”。反复修改分析参数时，可为当前流程选择“增量运行”。本次会话内，在工作流侧栏的 **工作流与运行方式 → 工作流设置** 中也可用“本次会话使用增量运行”调整同一个选项。
 
-Scopus 已有 import profile 和测试夹具，但当前没有内置 Scopus 样例。等拿到可再分发的 Scopus seed 后再加入新的官方样例。
+## 练习一 · 从高频词回到原文
 
-## Seed 与授权
+打开示例 01，按 F5，等待进入“分析结果”。选择词频统计，观察一个词的词频和文档频次。点击排名条定位行，再点“查语境”。上下键切换文档，左右键依次浏览词项命中。按 Enter 查看原文，按 Esc 返回。检查原文里是否真的有这个写法，如果没有，可以再查词表规则命中。
 
-WoS、Scopus 和 IncoPat 导出通常受订阅协议限制，默认只能作为本地开发 seed。构建样例时使用这些环境变量：
+## 练习二 · 理解共现
 
-```powershell
-$env:TEXTFLOW_SAMPLE_WOS_SOURCE = "C:\path\to\wos.xls"
-$env:TEXTFLOW_SAMPLE_INCOPAT_SOURCE = "C:\path\to\incopat.xlsx"
-$env:TEXTFLOW_ALLOW_RESTRICTED_SAMPLE_DATA = "1"
-```
+打开示例 02，进入工作流，按 Ctrl+K 查看计算计划。在画布定位“聚焦词项”和“共现分析”。对照上游输入，检查为什么词频、文档和年度统计可以共享一次计算，而基于关键词白名单的共现另行执行。运行后选中共现词对并查语境。“同篇出现”和“在给定窗口共现”统计口径不同，注意查看分析节点中的窗口宽度。
 
-也可以通过脚本参数传入：
+## 练习三 · 检索长表并重算
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build-bundled-sample-workspace.ps1 `
-  -WosSeed "C:\path\to\wos.xls" `
-  -IncopatSeed "C:\path\to\incopat.xlsx" `
-  -AllowRestrictedSampleData `
-  -RowLimit 120
-```
+在示例 03 运行默认流程。打开“词项与文档”关系表，预览只显示一部分行。点“加载全部”，搜索 `DEMO-P-00169`，单击表头排序，选择所需列，再双击一行查看全部字段。打开“运行记录”，查看这一批结果和节点产物。按[独立引擎示例](compute.md)用本次运行的 `request.json.gz` 复算。
 
-`sample_seed_sources/private/` 已被 git 忽略，适合放本地 seed。公开发布构建不应使用 `-AllowRestrictedSampleData`，除非 seed 元数据已经明确标记为可再分发。
+## 练习四 · 在同一批资料上修改一个参数
 
-## 存储形态
+跟随[工作流截图与词对实例](native-tour.md)在示例 03 中并排计算窗口 5 和窗口 11 的共现表。回到同一篇文档，检查为什么命中窗口会增加，文档数却没有变。
 
-- 样例 `.tfproj` 内包含 `project.json` 和 `project.db`。
-- 语料行写入 `project.db` 的 `corpus_documents` 表。
-- 运行产物写入 `project.db` 的 `artifacts` 表，并通过 `artifact_records` 暴露懒加载索引。
-- 打包样例不保留 `corpus/imported/*` 或 `metadata/sample_seed/*` 原始 seed 文件。
-- `source_files` 只保留审计元数据；`relative_path` 为空，`retained_in_project=false`。
+## 改用自己的数据
 
-## 使用提醒
+按 Ctrl+N 新建项目，按 Ctrl+I 导入资料。可以从 `fixtures/native-smoke.csv` 开始，选择 `title` 和 `text` 组成正文，再核对 `id`、`year` 和 `institution`。它是 18 篇独立测试文本，和三个教学项目分开使用。
 
-- 样例创建时不预跑分析；用户需要手动运行 workflow。
-- 运行完成后，在工作流页面已完成且有产物的节点上点击“产物”按钮查看预览。
-- 开发测试可通过 `TEXTFLOW_SAMPLE_PROJECT_ROW_LIMIT` 或脚本 `-RowLimit` 缩小样例规模；当前不再要求偶数或英中配比。
+[样例的制作与恢复](sample-projects.md) · [入门](native-start.md) · [迁移边界](current-status.md)

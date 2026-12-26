@@ -1,0 +1,78 @@
+# 用 Rust 和 WebAssembly 扩展工作流
+
+## 试用词频占比
+
+1. 在 Studio 的“设置”中找到“表格插件”，点“查看随包示例”。也可以点“安装插件”选择 `term-share.wasm` 或其他本地模块。在确认页检查名称、版本、来源和 SHA-256，再点“安装并启用”。
+2. 打开一个有语料、词频统计和 CSV 导出节点的项目，将计算模式选为“Rust 原生”。在工作流中添加“分析 · 词频占比”。选中“词频统计”，用连接命令把“词频表”接到“词频占比”的“输入表”。再把“插件结果”接到 CSV 导出的表格输入。可同时保留原来的词频表导出。
+3. 双击插件节点调整“最低词频”和“显示词频”，按 F5 保存并运行。在“分析结果”中选中“词频占比”。例如“河”出现 3 次，“桥”出现 1 次，最低词频为 2 时只显示“河”，占比仍为 75%。计算分母包括筛选前表中的全部词频。
+4. 在“设置”里停用插件后，历史结果仍可查阅。再次运行依赖它的流程前请重新启用。若更换机器，请安装校验值相同的文件。原文件损坏时可以从可信副本重新安装。
+
+一个模块提供一个表格节点。每个节点接收一张表，返回一张可查看、可继续连接的表。多个实例可以使用不同参数。每个流程最多 32 个 Wasm 节点。在对照实验里可以给同一个插件的参数设置多组取值。内置耗时较长的文本处理和模型仍由 Rust 引擎直接执行。
+
+## 在独立 Compute 复算
+
+在发行包目录打开 PowerShell，使用 UTF-8 的终端执行以下示例。运行已保存的 `request.json.gz` 时，同样通过 `--plugin` 明确提供原文件。一个进程可以重复传入这个选项。`--stdio` 模式在启动时载入模块，后续帧只传数据。
+
+```powershell
+$module = '.\term-share.wasm'
+$info = .\textflow-compute.exe --plugin-info $module | ConvertFrom-Json
+$info.manifest
+$query = @{
+  stage = 'filtered'
+  documents = @(@{doc_id = 'a'; filtered_tokens = @('河','桥','河','河')})
+  options = @{table_steps = @(@{
+    inputs = @{table_in = 'frequency_table'}
+    action = @{step = 'wasm_table'; config = @{
+      sha256 = $info.sha256
+      ordinal = 1
+      label = '词频占比'
+      params = @{min_tf = 2; show_count = $true}
+    }}
+  })}
+} | ConvertTo-Json -Depth 12
+$file = Join-Path $env:TEMP ("tf-" + [guid]::NewGuid().ToString('N') + ".json")
+[IO.File]::WriteAllText($file, $query, [Text.UTF8Encoding]::new($false))
+.\textflow-compute.exe --plugin $module --input $file
+```
+
+`tables.wasm_table` 包含 `term`、`tf` 和 `share_percent`。第 2 个实例使用 `wasm_table__2`。`ordinal` 在同一请求内不能重复。每次运行记录模块编号、版本、完整 SHA-256、输入表、输出表和生效参数。缺少模块、内容不一致或参数错误会中断本次运行。
+
+## 编写插件
+
+参考 [Rust SDK](../plugins/rust/sdk/src/lib.rs) 和[示例工程](../plugins/rust/term-share/src/lib.rs)。SDK 是独立的 Cargo 工作区。用 Rust 编写自己的表格函数时，在 `[lib]` 中设置 `crate-type = ["cdylib"]` 并依赖 `textflow-plugin`。下面的例子保留有词项的行。
+
+```rust
+use textflow_plugin::{Value, json, table_plugin};
+
+table_plugin!(json!({
+    "id":"local.keep-terms", "name":"保留词项", "version":"1.0.0",
+    "description":"仅保留 term 列非空的行"
+}), keep);
+
+fn keep(rows: &[Value], _: &Value) -> textflow_plugin::Result {
+    Ok(rows.iter()
+        .filter(|row| row["term"].as_str().is_some_and(|s| !s.trim().is_empty()))
+        .cloned().collect())
+}
+```
+
+在仓库根目录编译随包示例，仅开发者需要 Rust 工具链。
+
+```powershell
+cargo test --locked --manifest-path plugins/rust/Cargo.toml --target-dir target/plugin-sdk
+cargo build --locked --manifest-path plugins/rust/Cargo.toml --target-dir target/plugin-sdk --release --target wasm32-unknown-unknown -p term-share
+```
+
+生成的插件位于 `target/plugin-sdk/wasm32-unknown-unknown/release/term_share.wasm`。宿主按文件内容识别模块，更改或重新编译后可能产生新校验值。请保留旧文件以便复算旧流程。
+
+## 表格接口 v1 和限制
+
+- 模块不允许导入外部函数、WASI 或宿主内存。仅向插件提供输入表与参数。模块必须导出 `memory`、`textflow_manifest_v1() -> i64`、`textflow_alloc(len: i32) -> i32` 和 `textflow_run() -> i64`。两个 i64 返回值的高 32 位是字节偏移，低 32 位是字节数。整数作为无符号位模式解释。
+- 清单为 UTF-8 JSON，必填 `id`、`name`、`version`，可选 `description` 和 `params`。每个参数需要 `key`、`label`、`kind` 和 `default`。最多 16 个参数，类型为 `number`、`text` 或 `bool`。编号和参数键以 ASCII 字母开始，允许 ASCII 字母、数字、点、下划线或短横线，最长 64 字节。文本参数最多 4,096 字节。
+- 宿主调用分配函数后写入 UTF-8 JSON `{"config":{},"rows":[]}`，再调用运行函数。输出应为扁平对象数组或 `{"error":"说明"}`。可返回空数组。行中必须有列名，列名不能重复，列值限数字、文本、布尔值和空值。
+- 模块最大 4 MiB，清单最大 32 KiB。输入和输出各不超过 8 MiB、10 万行。输出至多 128 个不同列名、50 万个单元格。桌面端在当前项目会话中最多复用 3 个不超过 1 MiB 的已编译模块，每次复用前仍检查启用状态和文件校验值。每次执行创建独立实例，线性内存上限 64 MiB。初始化和读取说明共享 400 万个计量单位，分配输入与执行共享 2 亿个计量单位。达到计算或内存限制时，可先筛选、汇总或缩小表格。
+- 插件安装目录为本机工作区下的 `wasm-plugins`。项目文件只保存工作流引用和参数，宿主不从项目中的路径或附件自动加载代码。校验值用于固定版本，无法证明作者身份。插件能看到连入的表，请仅安装可信来源的文件。
+
+## 从 Python 节点迁移
+
+把原执行器中只依赖一张表与参数的计算提取为 Rust 函数。用同一输入核对行数、列名、顺序、空值和舍入，再在项目副本里用新节点替换旧节点的连线。Wasm 节点需要 Rust 原生引擎。若旧流程混有 Python 节点，请先替换它们，或将两段流程分开执行。旧 `.py` 文件、动态编译钩子、跨多张表的自定义执行器、依赖磁盘或网络的代码需要保留[兼容版](current-status.md)或另行改写。迁移工具不会运行或自动翻译这些脚本。

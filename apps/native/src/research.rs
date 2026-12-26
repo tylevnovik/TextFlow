@@ -1,0 +1,615 @@
+use super::*;
+#[derive(Default)]
+pub struct History {
+    pub index: usize,
+    pub tab: usize,
+    pub artifact: results::Complete,
+    pub artifact_id: String,
+    pub more: bool,
+    pub open_only: bool,
+}
+impl History {
+    pub fn sync(&mut self, ws: &Workspace, op: Op) {
+        let n = ws
+            .current_project
+            .as_ref()
+            .map_or(0, |pr| pr.run_history.len());
+        if self.index >= n
+            || matches!(
+                op,
+                Op::RunWorkflow | Op::RunExperimentMatrix | Op::LoadWorkspace | Op::OpenProject
+            )
+        {
+            self.index = n.saturating_sub(1);
+            self.tab = 0;
+            self.artifact = Default::default();
+            self.artifact_id.clear();
+        }
+    }
+}
+impl Studio {
+    pub fn open_reviews(&self) -> usize {
+        self.project().map_or(0, |pr| {
+            pr.review_tasks
+                .iter()
+                .filter(|r| r["status"] == "open")
+                .count()
+        })
+    }
+}
+pub fn review_label(s: &str) -> &str {
+    match s {
+        "keyword_merge" => "关键词合并",
+        "institution_merge" => "机构归并",
+        "cluster_rename" => "聚类命名",
+        "document_patch" => "文档修订",
+        "dictionary_patch" => "词条修订",
+        _ => s,
+    }
+}
+mod experiments;
+mod plan;
+mod reviews;
+
+fn run_name(run: &Value, i: usize) -> String {
+    let label = field(run, "variant_label");
+    let time = timestamp(field(run, "started_at"));
+    if label.is_empty() {
+        format!("#{} · {time}", i + 1)
+    } else {
+        format!("#{} · {} · {time}", i + 1, clip(label, 10))
+    }
+}
+
+fn history_columns(tab: usize, wide: bool) -> grid::Columns {
+    use grid::columns;
+    match tab {
+        0 if wide => columns(&[
+            ("started_at", "开始时间", 21.),
+            ("workflow_name", "工作流", 22.),
+            ("run_mode", "运行模式", 14.),
+            ("processed_document_count", "处理文档", 12.),
+            ("variant_label", "实验方案", 17.),
+            ("status", "状态", 12.),
+        ]),
+        0 => columns(&[
+            ("started_at", "开始时间", 31.),
+            ("workflow_name", "工作流", 30.),
+            ("processed_document_count", "文档", 16.),
+            ("status", "状态", 20.),
+        ]),
+        1 if wide => columns(&[
+            ("label", "节点", 20.),
+            ("status", "状态", 11.),
+            ("duration_ms", "耗时 (ms)", 14.),
+            ("cache_hit", "缓存命中", 12.),
+            ("output_summary", "输出摘要", 42.),
+        ]),
+        1 => columns(&[
+            ("label", "节点", 27.),
+            ("status", "状态", 17.),
+            ("duration_ms", "毫秒", 14.),
+            ("output_summary", "输出摘要", 42.),
+        ]),
+        2 => columns(&[
+            ("timestamp", "时间", if wide { 19. } else { 28. }),
+            ("level", "级别", 12.),
+            ("step", "阶段", 16.),
+            ("message", "信息", if wide { 53. } else { 44. }),
+        ]),
+        _ => columns(&[
+            ("node_id", "输出节点", 28.),
+            ("kind", "类型", 16.),
+            ("row_count", "行数", 12.),
+            ("preview_rows", "预览行数", 13.),
+            ("artifact_id", "产物编号", 31.),
+        ]),
+    }
+}
+impl Studio {
+    pub fn run_tab(&mut self, tab: usize, w: &mut Window, cx: &mut Context<Self>) {
+        self.history.tab = tab;
+        reset(&self.aux);
+        if tab != 4 {
+            self.history.artifact = Default::default();
+        }
+        self.grid.reset();
+        self.clear_query(w, cx);
+        w.focus(&self.focus, cx);
+        cx.notify()
+    }
+
+    pub fn runs(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let Some(pr) = self.project() else {
+            return div();
+        };
+        let runs = &pr.run_history;
+        let Some(run) = runs.get(self.history.index) else {
+            return blank(
+                Icon::FileClock,
+                "还没有运行记录",
+                "运行工作流后，可在这里检查每个节点的输入输出、耗时、缓存和日志。",
+                p,
+            );
+        };
+        let wide = self.panel_width > 822.;
+        let tab = self.history.tab;
+        let mut tabs = Tabs::new("history-tabs", row().gap(px(3.)));
+        for (i, label) in [
+            (0, "运行"),
+            (1, "节点"),
+            (2, "日志"),
+            (3, "产物"),
+            (5, "计划"),
+        ] {
+            let active = tab == i || tab == 4 && i == 3;
+            tabs.item(
+                active,
+                row()
+                    .id(("history-tab", i))
+                    .h(px(32.))
+                    .px(px(if wide { 16. } else { 11. }))
+                    .aria_label(label)
+                    .child(bold(label, 13., if active { brand(p) } else { muted(p) })),
+                cx.listener(move |s, _, w, cx| s.run_tab(i, w, cx)),
+            )
+        }
+        let choices = runs
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, r)| Choice::new(run_name(r, i), i == self.history.index, i))
+            .collect();
+        let pick = Picker::new(
+            "history-run",
+            "运行",
+            choices,
+            cx.listener(|s, i: &usize, w, cx| {
+                s.history.index = *i;
+                s.run_tab(if s.history.tab == 4 { 3 } else { s.history.tab }, w, cx)
+            }),
+        )
+        .style(PickerStyle::End);
+        let actions = row()
+            .gap(px(8.))
+            .child(pick)
+            .child(
+                mini("run-details", Icon::Info, "运行信息与参数快照", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.run_detail(w, cx))),
+            )
+            .child(
+                mini("history-export", Icon::FileDown, "导出所选运行", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.export_history(w, cx))),
+            )
+            .when(runs.len() > 1, |d| {
+                d.child(
+                    button("compare", Icon::GitCompare, "对比", false, cx)
+                        .on_click(cx.listener(|s, _, w, cx| s.compare_form(w, cx))),
+                )
+            });
+        let bar = if wide {
+            row().gap(px(8.)).child(tabs).child(gap()).child(actions)
+        } else {
+            col()
+                .gap(px(5.))
+                .child(tabs)
+                .child(row().justify_end().child(actions))
+        }
+        .flex_shrink_0();
+        if tab == 5 {
+            return col()
+                .flex_1()
+                .min_h_0()
+                .p(px(if wide { 19. } else { 13. }))
+                .gap(px(13.))
+                .child(bar)
+                .child(self.execution_plan(run, p, cx));
+        }
+        let hint = match tab {
+            0 => "双击检查节点",
+            1 => "双击查看端口与样例",
+            2 => "双击查看完整信息",
+            3 => "双击预览产物",
+            _ => "双击查看记录",
+        };
+        let tools = row()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .child(self.search_row(p))
+            .when(tab == 4, |d| {
+                d.child(
+                    link("back-artifacts", "返回产物列表", p)
+                        .on_click(cx.listener(|s, _, w, cx| s.run_tab(3, w, cx))),
+                )
+            })
+            .when(tab == 4 && self.history.more, |d| {
+                d.child(
+                    link("full-artifact", "加载全部", p)
+                        .on_click(cx.listener(|s, _, w, cx| s.read_artifact(true, w, cx))),
+                )
+            })
+            .when(tab != 4 || wide, |d| d.child(tiny(hint, p)))
+            .child(
+                mini("activate-history", Icon::ArrowUpRight, "打开所选项", p)
+                    .on_click(cx.listener(|s, _, w, cx| s.activate_row(w, cx))),
+            );
+        let columns = if tab == 4 {
+            self.history.artifact.default_columns(self.panel_width)
+        } else {
+            history_columns(tab, wide)
+        };
+        let mut body = col()
+            .flex_1()
+            .min_h_0()
+            .p(px(if wide { 19. } else { 13. }))
+            .gap(px(12.))
+            .child(bar);
+        if self.height >= 612. {
+            let issues = rows(&run["errors"]).len() + rows(&run["warnings"]).len();
+            let cache = rows(&run["node_runs"])
+                .iter()
+                .filter(|n| n["cache_hit"] == true)
+                .count();
+            body = body.child(
+                row()
+                    .bg(rgb(wash(p)))
+                    .px(px(14.))
+                    .gap(px(14.))
+                    .flex_shrink_0()
+                    .h(px(58.))
+                    .rounded(px(12.))
+                    .child(tag_icon(Icon::Workflow, teal(p), 31.))
+                    .child(
+                        col()
+                            .flex_1()
+                            .child(
+                                bold(field(run, "workflow_name").to_string(), 14., ink(p))
+                                    .truncate(),
+                            )
+                            .child(tiny(field(run, "run_scope_summary").to_string(), p)),
+                    )
+                    .child(tiny(format!("{} 个节点", rows(&run["node_runs"]).len()), p))
+                    .child(tiny(format!("{cache} 次缓存命中"), p))
+                    .child(badge(
+                        format!("{issues} 条提醒"),
+                        if issues > 0 { p.amber } else { teal(p) },
+                    )),
+            );
+        }
+        body.child(tools).child(self.grid_view(columns, p, cx))
+    }
+    fn run_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self
+            .project()
+            .and_then(|pr| pr.run_history.get(self.history.index))
+        else {
+            return;
+        };
+        let mut fields = vec![
+            Item::note("运行编号", field(r, "run_id")),
+            Item::note("执行范围", field(r, "run_scope_summary")),
+            Item::note(
+                "起止时间",
+                format!("{}\n{}", field(r, "started_at"), field(r, "ended_at")),
+            ),
+            Item::note("工作流版本", string(&r["workflow_hash"])),
+            Item::note("词表版本", string(&r["dictionary_version"])),
+        ];
+        if let Some(digest) = r["execution_plan"]["dictionary_hash"].as_str() {
+            fields.push(Item::note("词表内容校验值 · SHA-256", digest));
+        }
+        let trace = &r["execution_plan"];
+        if let Some(request) = trace["request_path"].as_str() {
+            fields.push(Item::note("独立复算文件",format!("{request}\n包含本次语料和启用的规则，可用 TextFlow Compute 复算。分享前请检查原文与词表内容。")));
+        }
+        if let Some(times) = plan::timings(trace) {
+            fields.push(Item::note("分阶段耗时", times));
+        }
+        for (k, label) in [
+            ("warnings", "提醒"),
+            ("errors", "错误"),
+            ("dirty_node_ids", "变更节点"),
+            ("incremental_scope", "增量范围"),
+        ] {
+            if !r[k].is_null() && r[k] != json!([]) {
+                fields.push(Item::note(label, pretty(&r[k])))
+            }
+        }
+        let snapshot = self.ws.active_summary().and_then(|s| {
+            let dir = s.path.canonicalize().ok()?;
+            let path = dir
+                .join(field(r, "params_snapshot_path"))
+                .canonicalize()
+                .ok()?;
+            (path.starts_with(&dir)
+                && path.extension()?.eq_ignore_ascii_case("json")
+                && path.is_file())
+            .then_some(path)
+        });
+        let mut form = Form::new("运行信息", fields);
+        if let Some(path) = snapshot {
+            form.fields
+                .push(Item::note("参数快照", path.display().to_string()));
+            form = form.commit("定位参数文件", move |_, _, _, cx| {
+                cx.reveal_path(&path);
+                Ok(())
+            });
+        }
+        self.show(form, w, cx);
+    }
+    pub fn node_detail(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(r) = self
+            .project()
+            .and_then(|pr| pr.run_history.get(self.history.index))
+        else {
+            return;
+        };
+        let Some(n) = rows(&r["node_runs"]).get(index) else {
+            return;
+        };
+        let mut fields = vec![
+            Item::note(
+                "执行情况",
+                format!(
+                    "{}  ·  {} ms  ·  {}\n{}",
+                    results::status(field(n, "status")),
+                    display(&n["duration_ms"]),
+                    if n["cache_hit"] == true {
+                        "读取缓存"
+                    } else {
+                        "本次执行"
+                    },
+                    field(n, "output_summary")
+                ),
+            ),
+            Item::note("节点编号", field(n, "node_id")),
+        ];
+        if let Some(stage) = plan::stage(n) {
+            fields.push(Item::note(
+                "计时范围",
+                format!("显示整个{stage}阶段的用时，同一阶段的节点共享这段时间。"),
+            ));
+        }
+        if let Some(group) = n["fusion_group"].as_u64() {
+            fields.push(Item::note(
+                "执行方式",
+                format!("Rust 统计融合组 {group} · 多个节点共享输入扫描"),
+            ));
+        }
+        if let Some(method) = n
+            .get("algorithm")
+            .or_else(|| r["execution_plan"]["algorithms"].get(field(n, "node_id")))
+        {
+            fields.push(Item::note("计算方法", plan::algorithm(method)));
+        }
+        if let Some(details) = plan::details(&r["execution_plan"], n) {
+            fields.push(Item::note("计算详情", details));
+        }
+        if let Some(ports) = n["output_previews"].as_object() {
+            for (name, v) in ports {
+                fields.push(Item::note(
+                    &format!("端口 {name} · {} 条", v["row_count"]),
+                    clip(&pretty(v), 4800),
+                ))
+            }
+        } else if !n["sample_outputs"].is_null() {
+            fields.push(Item::note("输出样例", pretty(&n["sample_outputs"])))
+        }
+        for key in ["error", "message", "cache_key"] {
+            if !n[key].is_null() {
+                fields.push(Item::note(results::column_name(key), string(&n[key])))
+            }
+        }
+        let mut form = Form::new(format!("{} · 执行记录", field(n, "label")), fields)
+            .detail(run_name(r, self.history.index));
+        let artifact = self.project().and_then(|pr| {
+            pr.artifact_records
+                .iter()
+                .find(|a| a["node_id"] == n["node_id"] && a["run_id"] == r["run_id"])
+        });
+        if let Some(a) = artifact {
+            let id = string(&a["artifact_id"]);
+            form = form.commit("预览产物", move |s, _, w, cx| {
+                s.history.artifact_id = id.clone();
+                s.send(
+                    Op::LoadArtifactPreview,
+                    json!({"artifact_id":id,"limit":60}),
+                    w,
+                    cx,
+                );
+                Ok(())
+            })
+        }
+        self.show(form, w, cx)
+    }
+    pub fn read_artifact(&mut self, full: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if !full {
+            let active = self.selected();
+            let Some(r) = active.as_deref() else {
+                return;
+            };
+            self.history.artifact_id = string(&r["artifact_id"]);
+        }
+        self.send(
+            if full {
+                Op::LoadArtifactPayload
+            } else {
+                Op::LoadArtifactPreview
+            },
+            json!({"artifact_id":self.history.artifact_id,"limit":60}),
+            w,
+            cx,
+        )
+    }
+
+    pub fn artifact_detail(
+        &mut self,
+        mut v: Value,
+        op: Op,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preview = op == Op::LoadArtifactPreview;
+        self.history.more =
+            preview && v["row_count"].as_u64().unwrap_or(0) > rows(&v["rows"]).len() as u64;
+        if preview {
+            self.history.artifact_id = string(&v["artifact_id"]);
+            v = v["rows"].take();
+        }
+        if !v.is_array() {
+            v = Value::Array(vec![v]);
+        }
+        for row in v.as_array_mut().unwrap() {
+            if !row.is_object() {
+                *row = json!({"value":row.take()})
+            }
+        }
+        self.history.artifact = v.into();
+        self.history.tab = 4;
+        self.go(Page::History, w, cx)
+    }
+
+    pub fn compare_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = self.project() else { return };
+        let list = &p.run_history;
+        if list.len() < 2 {
+            return;
+        }
+        let other = self.history.index.checked_sub(1).unwrap_or(1);
+        let mut pair = [other, self.history.index];
+        pair.sort();
+        let choices = list
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, r)| (string(&r["run_id"]), run_name(r, i)))
+            .collect::<Vec<_>>();
+        self.show(
+            Form::new(
+                "对比两次运行",
+                vec![
+                    Item::pick(
+                        "left_run_id",
+                        "基准",
+                        field(&list[pair[0]], "run_id"),
+                        choices.clone(),
+                    ),
+                    Item::pick(
+                        "right_run_id",
+                        "对照",
+                        field(&list[pair[1]], "run_id"),
+                        choices,
+                    ),
+                ],
+            )
+            .detail("变化量按对照值减去基准值计算。")
+            .commit("对比", |s, v, w, cx| {
+                anyhow::ensure!(
+                    v["left_run_id"] != v["right_run_id"],
+                    "请选择两次不同的运行"
+                );
+                s.send(Op::CompareRuns, v, w, cx);
+                Ok(())
+            }),
+            w,
+            cx,
+        );
+    }
+    pub fn compare_detail(&mut self, v: Value, w: &mut Window, cx: &mut Context<Self>) {
+        let mut fields = vec![Item::note(
+            "基准 → 对照",
+            format!(
+                "{}\n{}",
+                field(&v, "left_run_id"),
+                field(&v, "right_run_id")
+            ),
+        )];
+        let formats = |r: &Value| {
+            format!(
+                "{} → {}    ({:+})",
+                r["left"],
+                r["right"],
+                r["delta"].as_i64().unwrap_or(0)
+            )
+        };
+        let summary = [
+            ("processed_document_count", "处理文档"),
+            ("artifact_count", "产物"),
+            ("warning_count", "提醒"),
+            ("error_count", "错误"),
+        ]
+        .into_iter()
+        .map(|(key, name)| format!("{name}    {}", formats(&v["metrics"][key])))
+        .collect::<Vec<_>>()
+        .join("\n");
+        fields.push(Item::note("执行统计", summary));
+        let profile = &v["runtime_profile_diff"]["workflow_hash"];
+        fields.push(Item::note(
+            "流程配置",
+            if profile["left"] == profile["right"] {
+                "流程版本相同"
+            } else {
+                "流程版本有变化"
+            },
+        ));
+        for (key, label) in [("top_term_diff", "高频词"), ("top_keyword_diff", "关键词")] {
+            let diff = &v[key];
+            let describe = |k: &str| {
+                if rows(&diff[k]).is_empty() {
+                    "无".to_owned()
+                } else {
+                    display(&diff[k])
+                }
+            };
+            fields.push(Item::note(
+                label,
+                if diff["available"] == true {
+                    format!(
+                        "新增    {}\n移出    {}",
+                        describe("added"),
+                        describe("removed")
+                    )
+                } else {
+                    "缺少可比的历史数据".to_owned()
+                },
+            ))
+        }
+        if v["cluster_count_diff"]["available"] == true {
+            fields.push(Item::note(
+                "关键词聚类数",
+                formats(&v["cluster_count_diff"]),
+            ))
+        }
+        let diffs = rows(&v["artifact_diffs"])
+            .iter()
+            .map(|d| {
+                format!(
+                    "{}    {} → {}    ({:+})",
+                    field(d, "step"),
+                    d["left_record_count"],
+                    d["right_record_count"],
+                    d["record_count_delta"].as_i64().unwrap_or(0)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if !diffs.is_empty() {
+            fields.push(Item::note("产物记录数", diffs))
+        }
+        self.show(Form::new("运行对比", fields), w, cx)
+    }
+}
+fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{history_columns, run_name};
+    use serde_json::json;
+    #[test]
+    fn history_gives_each_variant_its_own_label() {
+        assert!(run_name(&json!({"variant_label":"对照"}), 1).starts_with("#2 · 对照"));
+        assert!(history_columns(1, true).iter().any(|c| c.0 == "cache_hit"));
+    }
+}

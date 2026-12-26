@@ -1,0 +1,78 @@
+name: CI (Native desktop and engine)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  CARGO_INCREMENTAL: '0'
+  PYTHONUTF8: '1'
+  TEXTFLOW_REQUIRE_KERNEL: '1'
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Bun for repository scripts
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v8
+        with:
+          version: '0.10.9'
+          enable-cache: true
+          cache-dependency-glob: services/python-engine/uv.lock
+
+      - name: Install pinned Python
+        working-directory: services/python-engine
+        run: uv python install
+
+      - name: Install pinned Rust and check repository versions
+        shell: pwsh
+        run: |
+          rustup show active-toolchain
+          bun run config:check
+
+      - name: Bootstrap Python
+        shell: powershell
+        run: .\scripts\bootstrap-python.ps1 -Locked
+
+      - name: Build optional Rust extension
+        run: bun run build:kernel
+
+      - name: Verify native third-party notices
+        run: .\services\python-engine\.venv\Scripts\python.exe scripts/test_native_notices.py
+
+      - name: Check formatting and Clippy
+        run: bun run lint
+
+      - name: Test Rust plugin SDK and example
+        run: cargo test --manifest-path plugins/rust/Cargo.toml --locked --target-dir target/plugin-sdk
+
+      - name: Build the example WebAssembly plugin
+        run: cargo build --manifest-path plugins/rust/Cargo.toml --target-dir target/plugin-sdk --locked --release --target wasm32-unknown-unknown -p term-share
+
+      - name: Run Rust tests including capture and PyO3 features
+        run: bun run test:desktop
+
+      - name: Check the shipping feature set
+        run: cargo check --locked --workspace --all-targets
+
+      - name: Exercise project lifecycle and all built-in nodes without Python
+        run: bun run test:workflows
+
+      - name: Run fast engine suite with native kernels required
+        run: bun run test:engine:fast

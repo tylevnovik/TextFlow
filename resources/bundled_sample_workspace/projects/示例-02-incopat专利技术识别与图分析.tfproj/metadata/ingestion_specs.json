@@ -1,0 +1,13 @@
+[
+  {
+    "id": "ingestion-sample-02-incopat-patent-technology-graph",
+    "name": "示例 02 - IncoPat专利技术识别与图分析 导入记录",
+    "created_at": "2026-12-26T15:48:55.368559+08:00",
+    "source_profiles": [
+      "incopat"
+    ],
+    "source_file_count": 1,
+    "validation_issue_count": 0,
+    "raw_sources_retained": false
+  }
+]

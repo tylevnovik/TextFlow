@@ -1,0 +1,11 @@
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs><linearGradient id="lagoon" x1="0" y1="0" x2=".65" y2="1">
+    <stop stop-color="#0bc5c6"/><stop offset=".5" stop-color="#058fcd"/><stop offset="1" stop-color="#1d50df"/>
+  </linearGradient></defs>
+  <rect x="6" y="6" width="244" height="244" rx="72" fill="url(#lagoon)"/>
+  <g fill="none" stroke="white" stroke-width="17" stroke-linecap="round">
+    <path d="M43 103 C101 11 150 160 213 64"/>
+    <path d="M43 144 C101 52 150 201 213 105" opacity=".91"/>
+    <path d="M43 185 C101 93 150 242 213 146" opacity=".83"/>
+  </g>
+</svg>

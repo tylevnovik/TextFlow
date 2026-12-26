@@ -1,177 +1,72 @@
 # TextFlow Studio
 
-TextFlow Studio 是一个桌面优先的本地文本预处理与基础文本挖掘工具，面向研究、舆情、内容分析和语料整理场景。项目当前采用 `Tauri + React + TypeScript + Python` 架构，目标是提供一个安装即用、项目化、可复跑、可审计的桌面工作台。
+TextFlow 是本地运行的文本预处理和文本挖掘工作台。把论文、专利、访谈记录或其他文本导入项目，配置词表与处理流程，核对结果、追溯规则并导出分析报告。
 
-当前仓库已经不是空骨架，而是具备可运行的桌面端、Python sidecar、词表中心、workflow 画布、分析导出、官方场景样例和自动化测试基线的开发中版本。
+桌面端使用 Rust 和 [gpui-liquid-glass](https://github.com/tylevnovik/gpui-liquid-glass)。Windows x64 版使用同一套原生界面和本地计算引擎，可安装或直接解压运行，无需另配运行环境。
 
-## 项目目标
+![从项目概览查看年度分布、高频词、处理步骤和最近运行](docs/screens/home.png)
 
-- 稳定可交付优先于炫技功能
-- 以项目为中心组织语料、词表、流程和输出
-- 让文本预处理流程可复跑、可审计、可回看
-- 保持 Windows 首发可交付，同时兼顾 macOS 可移植性
-- 为后续更强的节点式流程编辑器预留架构空间
+[图解案例 · 同一对词，为什么多了 799 次共现？](docs/native-tour.md) 打开教学项目，添加一组对照，循着两张表里的差值找到对应文档。
 
-## 当前能力
+## 从摘要到主题地图
 
-### 项目与数据
+在[模型中心](docs/model-center.md)选择中文 BGE 或多语言 E5。进入工作流，点“语义分析 → 主题地图”，确认输入和模型，按 F5 运行。可以从图上的点回到文献，也可以复用这些向量检索、查重和提取短语。模型按需下载或离线导入。默认使用 Rust CPU 引擎 RTen，Windows x64 可选装 ORT CPU 与 DirectML。
 
-- 工作区与 `.tfproj` 项目目录管理
-- 项目创建、打开、复制、删除、项目包导入导出
-- `txt/csv/xlsx/xls/json` 导入
-- `source profile`、字段映射、主文本拼接
-- 文档搜索、预览、编辑、删除
-- 首次启动从安装包内置模板恢复 3 个后端构建的 revised-flow 示例项目
+![同一组教学摘要的语义地图和文献列表](docs/screens/semantic-map.png)
 
-### 文本处理
+[九种任务和操作步骤](docs/semantic.md) · [研究指标与解释边界](docs/semantic-research.md) · [真实模型与语料测试](docs/benchmark-inference.md)
 
-- 清洗、标准化、切词、词表规则、过滤
-- 自定义词典、短语词典、停用词、同义词、标准词、排除词
-- 内置词表快照与项目级自定义词表资源
+## 先完成一次分析
 
-### 分析与输出
+1. 在构建产物中选择 `TextFlow-Studio-<版本>-windows-x64-setup.exe`。便携版请先完整解压。
+2. 首次打开空工作区会得到三个使用合成数据的教学项目。打开其中一个，按 F5，在结果页选择“词频统计”或“词项与文档”。选中词项后按 Ctrl+E，核对原文和每次命中的上下文。
+3. 按 Ctrl+P 输入“结果 词频”或“节点 词频”，可以直接跳到表格和流程中的对应位置。进入“运行记录”，查看执行计划、各阶段耗时、节点预览、日志和文件。用自己的数据时，按 Ctrl+N 新建项目，按 Ctrl+I 导入，也可以将文件拖入概览或语料库。
 
-- 词频、词文档、词年份、共现
-- TF-IDF 特征词
-- YAKE 关键词
-- 关键词聚类、文档聚类
-- 机构关键词、机构主题
-- CSV / XLSX / PNG / HTML 导出
-- 运行历史、参数快照、日志、审计表
-- 项目概览只展示最近运行摘要，完整运行历史放在结果页；节点产物预览直接从工作流节点弹窗查看
+操作时按 F1 查看当前页面的离线指南，可以搜索“共现 窗口”“乱码”“线程”等关键词，或复制命令行示例。
 
-### workflow 与运行时
+也可单独解压 TextFlow Compute，运行 `textflow-compute.exe --input example.csv --all --reports --export study`。批量调用时，[词表会话](docs/compute.md#多次查询共用词表)支持加载一次并按摘要引用，省去每次重发和编译大型词表的开销。
 
-- workflow 画布已成为主流程入口
-- 节点注册表与 schema 驱动前后端同步
-- workflow-only native DAG 执行主链
-- 同层就绪的 parallel-safe 分析/导出节点会并行执行
-- 运行时会从 workflow 派生只读 `runtime_profile`
-- 节点级缓存与节点级运行摘要
-- 增量进度回传、最终全量状态同步与轻量 `corpus_snapshot`
-- 项目保存支持按脏区写盘与 unchanged JSON 跳过写入
-- 本地纯 Python 插件节点加载
-- 语料资源、语料视图、导入规格、运行产物、复核队列和实验矩阵已进入桌面 UI
-- 节点输出可写入 project-local SQLite artifact store，并可从已运行节点按需加载 preview
+[桌面使用说明](docs/native-start.md) · [命令行示例](docs/compute.md) · [计算与复现](docs/native-engine.md) · [测试与性能记录](docs/benchmark.md)
 
-## 当前状态
+| 需求 | 入口 |
+| --- | --- |
+| 整理多个来源 | 用 TXT、CSV/TSV、XLS/XLSX、JSON/JSONL 导入器逐文件设置编码、分隔符、工作表和表头，预览映射后拼接正文 |
+| 先看看选中语料的特点 | 筛选后运行快速统计，或点“设为流程输入”把本批编号固定到草稿 |
+| 查看工作流 | Home 查看全图，F 高亮上下游，L 自动整理，Ctrl+Z 撤销 |
+| 复跑正式流程 | 在画布配置节点、端口和参数。Ctrl+K 检查原生流程，Ctrl+S 保存，F5 运行 |
+| 解释处理过程 | 从词表查看规则命中，从节点追溯预览、缓存、批次和输入快照 |
+| 在本机理解文本 | 文档、段落与句子向量，混合检索、重排、语义去重、聚类、地图、主题、关键词、情感、实体、自定义分类与立场识别 |
+| 比较主题与机构 | 使用词频、文档和年度关系、共现网络、特征词、关键词、聚类、主题模型和机构统计 |
+| 提交人工修改 | 在分析结果选择一行，提交复核。核对建议后再应用到项目 |
+| 对照两张表 | 在词频、文档、年度或共现表按 Ctrl+D，按变化筛选，核对左右语境并导出 CSV |
+| 比较不同参数 | 在画布选中预处理或分析节点，按 Ctrl+D 添加对照路径。需要分别保存多次运行时用对照实验 |
+| 交付或复算 | 导出 CSV、XLSX、PNG 和离线 HTML。使用 Compute 重放保存的 `request.json.gz` |
 
-- 版本：`0.2.0`
-- 当前阶段：开发中，已可运行，但仍在持续收敛交付质量
-- 已验证：
-  - `npm run test --workspace apps/desktop`
-  - `npm run lint`
-  - `npm run test:engine`
-  - `npm run test:engine:full`
-  - `powershell -ExecutionPolicy Bypass -File .\scripts\build-python-sidecar.ps1`
-  - `npm run tauri:build --workspace apps/desktop`
+新流程默认使用 Rust。先备份早期项目，再从“全部项目”选择[迁移旧项目](docs/migration.md)。程序会创建独立副本并生成报告。原生版支持 [YAKE 和 TF-IDF](docs/yake.md)、[正则环视与分组替换](docs/regex.md)及 [Rust/Wasm 表格插件](docs/wasm.md)。在设置中点“查看随包示例”即可试用词频占比。
 
-最新对外版本：
+迁移时会列出需要复核或替换的节点。历史结果可保留，重新执行前请先查看[迁移边界](docs/current-status.md)。
 
-- [GitHub Release v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0)
+## 从源码开发
 
-## 技术栈
-
-- Desktop shell: `Tauri 2`
-- Frontend: `React 18 + TypeScript + Vite`
-- Engine: `Python 3.11+`
-- Analysis libs: `jieba`, `pandas`, `scikit-learn`, `matplotlib`, `wordcloud`, `yake`
-- Packaging:
-  - Python sidecar via `PyInstaller`
-  - Windows installer via `NSIS`
-
-## 仓库结构
-
-```text
-TextFlow/
-  apps/desktop/              # Tauri + React 桌面端
-  services/python-engine/    # Python sidecar、分析引擎、benchmark、测试
-  packages/shared-types/     # 前后端共享领域类型
-  plugins/nodes/             # 本地纯 Python 节点插件
-  docs/                      # 当前有效文档
-  docs/archive/              # 历史方案、旧规格、旧计划
-  scripts/                   # 引导、测试、打包、词表更新脚本
-  sample_seed_sources/       # 本地样例数据种子源（如 wos、incopat 样本数据）
-```
-
-## 快速开始
-
-### 环境要求
-
-- Node.js `24+`
-- npm `11+`
-- Python `3.11+`
-- Rust / Cargo
-
-### 初始化
+Windows 开发环境需要 Git、Rust MSVC、Visual Studio C++ 构建工具、Windows SDK 和 Bun 1.3.14。Rust 版本和 WebAssembly 目标由 `rust-toolchain.toml` 固定。Bun 只运行仓库脚本，不需要安装前端依赖。生成安装程序时另需 NSIS 3。
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap-python.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\bootstrap-frontend.ps1
+bun run config:check
+bun run dev
 ```
-
-### 本地开发
-
-- **网页端（浏览器模式开发）**：
-  ```powershell
-  npm run dev
-  ```
-- **桌面客户端（Tauri 调试模式开发）**：
-  ```powershell
-  npm run tauri:dev --workspace apps/desktop
-  ```
-
-### 常用验证命令
 
 ```powershell
-npm run lint
-npm run test:engine
-npm run test:engine:full
+bun run lint
+bun run test:desktop
+bun run test:tools
+bun run test:workflows
+bun run smoke:desktop:real
+bun run build
+bun run test:package
 ```
 
-### 构建 sidecar
+`bun run build` 在 `dist/native` 生成一份安装程序、一个 Studio 便携包、一个独立 Compute 压缩包和 `SHA256SUMS`。只构建命令行和推理程序可用 `bun run build:compute`。模型、加速包、个人工作区和开发用归档目录均不进入发行物。
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\build-python-sidecar.ps1
-```
+版本由 `textflow.config.json` 管理。更改后执行 `bun run config:sync` 并核对锁文件。
 
-### 构建 Windows 安装包
-
-```powershell
-npm run tauri:build --workspace apps/desktop
-```
-
-`tauri:build` 会自动执行 `beforeBuildCommand` 中配置的 `scripts/build-desktop-release-local-samples.ps1`，该脚本利用本地的样例数据种子（位于 `sample_seed_sources` 目录下）重新构建 Python sidecar 并打入安装包，然后再产出 NSIS 安装包。
-
-## Built-In Scenario Samples
-
-On first launch, TextFlow restores a prebuilt bundled sample workspace that contains three backend-built revised-flow sample projects: WoS paper keyword/topic analysis, IncoPat patent technology graph analysis, and an integrated paper-patent map. Sample corpus rows are stored in each `.tfproj/project.db`, and packaged samples do not retain raw seed files.
-
-See `docs/examples.md`.
-
-## 当前文档
-
-- [文档索引](./docs/README.md)
-- [当前现状](./docs/current-status.md)
-- [产品范围与完成度](./docs/product-scope.md)
-- [架构说明](./docs/architecture.md)
-- [工作流与运行时](./docs/workflow-runtime.md)
-- [开发与构建说明](./docs/development.md)
-- [内置场景样例](./docs/examples.md)
-- [大规模压测记录](./docs/benchmark.md)
-- [技术全景与架构设计](./docs/technical-overview.md)
-- [样例项目内置与管理](./docs/sample-projects.md)
-- [节点 Catalog 规范定义](./docs/node-catalog-schema.md)
-- [架构决策记录 (ADR)](./docs/adr/)
-- [插件节点说明](./plugins/nodes/README.md)
-- [发布记录](./CHANGELOG.md)
-- [历史方案与旧文档归档](./docs/archive/README.md)
-
-## 已知仍需继续收敛的部分
-
-- **工作台与画布体验**：workflow 画布虽然可用，但仍然偏工程态，距离“稳定交付给终端用户”的产品化体验还有一定差距。
-- **质量保障**：虽然已配置 GitHub Actions CI 工作流，但前端仍缺少系统化的 E2E 自动化测试覆盖，需要进一步补齐前端测试用例。
-- **native DAG 调度与产物管理**：目前仍缺少更细粒度的 ready-queue 调度、面向用户的局部重跑支持、跨项目 artifact registry，以及更完整的 dirty 传播可视化。
-- **插件节点安全性**：本地纯 Python 插件节点尚未进行签名、隔离与安全边界设计，目前仅适合开发态本地扩展。
-- **多平台验证**：虽然 Windows 安装链路已通过本地手动打包及 GitHub Actions Release 自动构建流配置，但依然缺少成体系的 macOS 构建与运行验证。
-- **大项目性能表现**：超大项目的冷启动、大语料导出、结果页首屏以及大文件 snapshot 写盘 I/O 仍有较大的持续优化空间。
+[开发、构建与验证](docs/development.md) · [架构](docs/architecture.md) · [文档索引](docs/README.md) · [版本记录](CHANGELOG.md) · [许可证](LICENSE)

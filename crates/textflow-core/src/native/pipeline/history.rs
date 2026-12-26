@@ -1,0 +1,573 @@
+//! Persist one complete run. Only the latest result index is replaced.
+//! Historical artifacts remain addressable even after subsequent experiments.
+use super::{
+    outputs::Export,
+    plan::{self, Plan},
+};
+use crate::{
+    model::{field, rows},
+    native::store,
+};
+use anyhow::Result;
+use flate2::{Compression, write::GzEncoder};
+mod encoded;
+pub(super) use encoded::ArchiveCache;
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    io::{BufWriter, Write},
+    path::Path,
+};
+use textflow_compute::Report;
+use textflow_kernels::runtime;
+
+fn gzip(write: impl FnOnce(&mut dyn Write) -> Result<()>) -> Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    {
+        let mut writer = BufWriter::with_capacity(65536, &mut encoder);
+        write(&mut writer)?;
+        writer.flush()?;
+    }
+    Ok(encoder.finish()?)
+}
+fn compressed(v: &Value) -> Result<Vec<u8>> {
+    gzip(|w| Ok(serde_json::to_writer(w, v)?))
+}
+
+pub struct Table {
+    pub(super) key: String,
+    pub(super) count: usize,
+    pub(super) data: Arc<Vec<u8>>,
+    pub(super) preview: Value,
+}
+struct Archive<'a> {
+    db: &'a Connection,
+    run: &'a str,
+    now: &'a str,
+    records: Vec<Value>,
+    index: Value,
+    unchanged: usize,
+}
+impl Archive<'_> {
+    fn table(&mut self, t: &Table) -> Result<()> {
+        let n = rows(&t.preview).len();
+        // Unlike artifacts, this is only the latest projection. Rewriting
+        // unchanged blobs journals the entire previous result on Windows.
+        // Compare every byte in SQLite, including changes after row 50.
+        let changed = self.db.execute(
+            "INSERT INTO result_tables
+            (result_key,row_count,preview_json,payload_json_gz,updated_at) VALUES(?1,?2,?3,?4,?5)
+            ON CONFLICT(result_key) DO UPDATE SET
+              row_count=excluded.row_count,preview_json=excluded.preview_json,
+              payload_json_gz=excluded.payload_json_gz,updated_at=excluded.updated_at
+            WHERE result_tables.row_count IS NOT excluded.row_count
+               OR result_tables.preview_json IS NOT excluded.preview_json
+               OR result_tables.payload_json_gz IS NOT excluded.payload_json_gz",
+            params![
+                t.key,
+                t.count as i64,
+                t.preview.to_string(),
+                t.data.as_slice(),
+                self.now
+            ],
+        )?;
+        self.unchanged += usize::from(changed == 0);
+        self.index[&t.key] = json!({"row_count":t.count,"preview_rows":n});
+        Ok(())
+    }
+    fn artifact(&mut self, node: &str, kind: &str, t: &Table) -> Result<&mut Value> {
+        let id = store::id("artifact");
+        let preview = rows(&t.preview).len();
+        self.db.execute("INSERT INTO artifacts (artifact_id,run_id,node_id,kind,row_count,preview_json,payload_json_gz,created_at)
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,self.run,node,kind,t.count as i64,t.preview.to_string(),t.data.as_slice(),self.now])?;
+        self.records.push(json!({"artifact_id":id,"result_key":t.key,"run_id":self.run,"node_id":node,"kind":kind,
+            "path":format!("project.db:artifacts/{id}/payload"),"preview_path":format!("project.db:artifacts/{id}/preview"),
+            "row_count":t.count,"preview_rows":preview}));
+        Ok(self.records.last_mut().unwrap())
+    }
+}
+
+fn retain_keys(db: &Connection, tables: &[Table]) -> Result<()> {
+    let keep = tables.iter().map(|t| &t.key).collect::<Vec<_>>();
+    db.execute(
+        "DELETE FROM result_tables WHERE result_key IS NULL
+         OR result_key NOT IN (SELECT value FROM json_each(?1))",
+        [serde_json::to_string(&keep)?],
+    )?;
+    Ok(())
+}
+
+// created_at follows the compressed BLOB in the v2 record. A table scan
+// for this sort key may walk every overflow page in every historical run.
+// Build once on a writable publication, never as a side effect of reading.
+fn index_history(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_artifacts_history ON artifacts(created_at,artifact_id);",
+    )?;
+    Ok(())
+}
+
+pub fn persist(
+    db: &Connection,
+    m: &mut Value,
+    run: &mut Value,
+    plan: &Plan,
+    tables: &[Table],
+    exports: &[Export],
+) -> Result<()> {
+    index_history(db)?;
+    retain_keys(db, tables)?;
+    let lookup = plan.owners();
+    let mut archive = Archive {
+        db,
+        run: field(run, "run_id"),
+        now: field(run, "ended_at"),
+        records: vec![],
+        index: json!({}),
+        unchanged: 0,
+    };
+    for t in tables {
+        archive.table(t)?;
+        if let Some(&i) = lookup.get(&t.key) {
+            archive.artifact(&plan.graph.nodes[i].node_id, "table", t)?;
+        }
+    }
+    let mut files = vec![];
+    for e in exports {
+        let info = json!({"kind":e.format,"count":e.files.len()});
+        let t = Table {
+            key: e.node.clone(),
+            count: 1,
+            data: Arc::new(compressed(&info)?),
+            preview: json!([info]),
+        };
+        let record = archive.artifact(&e.node, "export", &t)?;
+        record["output_files"] = json!(e.files);
+        files.extend(e.files.iter().cloned());
+    }
+    archive.table(&Table {
+        key: "report_files".into(),
+        count: files.len(),
+        preview: json!(files),
+        data: Arc::new(compressed(&json!(files))?),
+    })?;
+    let n: i64 = db.query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get(0))?;
+    m["results"] = json!({"storage":"project.db","table":"result_tables","keys":archive.index});
+    m["artifact_records"] = json!({"storage":"project.db","table":"artifacts","current_run_artifact_count":archive.records.len(),"artifact_count":n});
+    let Archive {
+        records, unchanged, ..
+    } = archive;
+    run["artifacts"] = Value::Array(records);
+    run["execution_plan"]["io"]["unchanged_tables"] = unchanged.into();
+    Ok(())
+}
+
+fn terms<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    values
+        .filter(|v| !v.is_empty() && seen.insert(*v))
+        .take(25)
+        .collect()
+}
+pub fn comparison(report: &Report) -> Value {
+    let t = &report.tables;
+    json!({"frequency_table":terms(t.frequency_table.iter().map(|r|r.term.as_str())),
+        "keyword_result":terms(t.keyword_result.iter().map(|r|r.keyword.as_ref())),
+        "keyword_cluster_result":t.keyword_cluster_result.iter().map(|r|r.cluster_id).collect::<HashSet<_>>().len()})
+}
+
+pub fn trace(
+    plan: &Plan,
+    report: &Report,
+    workflow_hash: &str,
+    dictionary_hash: &str,
+    compile_ms: f64,
+) -> Value {
+    let mut groups = vec![];
+    let mut candidates = vec![];
+    for nodes in plan.groups() {
+        let ids = nodes.iter().map(|n| n.node_id.as_str()).collect::<Vec<_>>();
+        candidates.extend(ids.iter().copied());
+        if nodes.len() >= 2
+            && let Some((parent, port)) = plan.producer_of(nodes[0], "token_corpus_in")
+        {
+            let duration =
+                if let Some(op) = report.operations.get(&format!("@{}", nodes[0].node_id)) {
+                    op.duration_ms
+                } else if parent.node_type == "focus_terms" {
+                    report
+                        .operations
+                        .get("focused_statistics")
+                        .map_or(report.statistics_ms, |op| op.duration_ms)
+                } else {
+                    report.statistics_ms
+                };
+            groups.push(json!({"backend":"rust","operator":"token_statistics","node_ids":ids,
+                "source":[parent.node_id,port],"analysis_pass":plan.pass(nodes[0]),"route":plan.stream_of(nodes[0]),"document_count":report.routes.get(plan.stream_of(nodes[0])-1).map_or(report.document_count,|v|v.documents),"duration_ms":ms(duration)}));
+        }
+    }
+    let mut readers = HashMap::<usize, usize>::new();
+    for node in plan
+        .ordered()
+        .filter(|n| plan::VECTORS.contains(&n.node_type.as_str()))
+    {
+        if node.node_type == "keyword_extraction"
+            && report
+                .operations
+                .get(&format!("@{}", node.node_id))
+                .or_else(|| report.operations.get("keyword_extraction"))
+                .is_some_and(|op| op.details["keyword_method"] == "yake")
+        {
+            continue;
+        }
+        let route = plan.stream_of(node);
+        let same = if route == 1 {
+            "shared_tfidf".to_string()
+        } else {
+            format!("shared_tfidf__{route}")
+        };
+        let assignment = if report.operations.contains_key(&same) {
+            route + plan.pass_count()
+        } else {
+            plan.pass(node)
+        };
+        *readers.entry(assignment).or_default() += 1;
+    }
+    let tfidf = readers.values().map(|n| n - 1).sum::<usize>();
+    let reused = report.reuse.as_ref().map_or(0, |c| c.hits);
+    let cached = if reused == report.document_count {
+        plan.ordered().filter(|n| local(&n.node_type)).count()
+    } else {
+        0
+    };
+    let mut algorithms = json!({});
+    for n in plan.ordered() {
+        let method = match n.node_type.as_str() {
+            "tokenize" if n.config["language_mode"] == "en" => "英文词切分与短语保护",
+            "tokenize" if n.config["language_mode"] == "zh" => "中文 jieba-rs 与短语保护",
+            "tokenize" => "jieba-rs 与中英文分段切词",
+            "apply_dictionary_rules" if n.config["conflict_resolution"] == "first_match" => {
+                "同类规则首条优先 · 命中后停止"
+            }
+            "filter_terms" if n.config["filter_by_pos"] == true => "词频与中文词性过滤 · jieba-rs",
+            "overlay_dictionary_rules" => "按节点顺序叠加本次临时规则",
+            "select_dictionary_tables" => "按分表编号或类型选择规则",
+            "clean_text" | "normalize_text" | "apply_dictionary_rules" | "filter_terms" => {
+                "逐文档规则处理"
+            }
+            "keyword_extraction" | "feature_term_selection" => "平滑 TF-IDF",
+            "similarity_analysis" => "稀疏余弦相似度 · 全局 Top K",
+            "keyword_clustering" => "球面 K 均值 · 词向量",
+            "document_clustering" => "球面 K 均值 · 稀疏主成分投影",
+            "institution_topic_analysis" => "文档簇主题汇总",
+            "institution_keyword_analysis" => "按机构、关键词与年份汇总",
+            kind if plan::COUNTS.contains(&kind) => "词项计数",
+            kind if plan::SINKS.contains(&kind) => "本地文件导出",
+            _ => "项目数据读取",
+        };
+        let method = report
+            .operations
+            .get(&format!("@{}", n.node_id))
+            .or_else(|| report.operations.get(&n.node_type))
+            .filter(|op| {
+                op.details.get("timing_scope").is_none()
+                    || op.details.get("keyword_method").is_some()
+            })
+            .map_or(method, |s| s.method);
+        algorithms[&n.node_id] = json!({"backend":"rust","method":method});
+    }
+    json!({"version":2,"mode":"rust","engine":report.engine,"engine_version":report.version,"workflow_hash":workflow_hash,
+        "frequency_top_n":plan.config("frequency_statistics")["top_n"],
+        "count_inputs":plan.count_inputs(),
+        "input_sha256":report.input_sha256,"dictionary_hash":dictionary_hash,"workers":runtime::threads(),
+        "batches":plan.batches_json(),"analysis_outputs":plan.published(),"analysis_passes":plan.pass_count(),"text_routes":report.routes,"route_names":plan.route_names(),"candidates":candidates,"groups":groups,"cache_hits":cached,"reused_documents":reused,"document_count":report.document_count,
+        "compile_ms":ms(compile_ms),"statistics_ms":ms(report.statistics_ms),"preparation_ms":ms(report.preparation_ms),
+        "vectors_ms":ms(report.vectors_ms),"total_compute_ms":ms(report.duration_ms),"parallel_branches":report.parallel_branches,
+        "operations":report.operations,"algorithms":algorithms,"fallback_reasons":[],"chart_cache_hits":[],
+        "shared_inputs":{"tfidf":tfidf,"keywords":plan.has("institution_keyword_analysis") as usize,
+            "group_index":report.operations.get("group_compare").is_some_and(|op|op.details["shared_group_index"]==true) as usize}})
+}
+fn local(kind: &str) -> bool {
+    matches!(
+        kind,
+        "clean_text" | "normalize_text" | "tokenize" | "apply_dictionary_rules"
+    )
+}
+
+pub fn ms(ms: f64) -> f64 {
+    (ms * 1000.).round() / 1000.
+}
+pub struct Details<'a> {
+    pub plan: &'a Plan,
+    pub report: &'a Report,
+    pub tables: &'a [Table],
+    pub exports: &'a [Export],
+    pub inputs: &'a [Value],
+    pub input_count: usize,
+    pub input_ms: f64,
+    pub trace: &'a Value,
+}
+
+impl Details<'_> {
+    pub fn node_runs(&self) -> Vec<Value> {
+        let by_key = self
+            .tables
+            .iter()
+            .map(|t| (t.key.as_str(), t))
+            .collect::<HashMap<_, _>>();
+        let mut records = vec![];
+        let plan = self.plan;
+        for node in plan.ordered() {
+            let kind = node.node_type.as_str();
+            let export = self.exports.iter().find(|e| e.node == node.node_id);
+            let op = self
+                .report
+                .operations
+                .get(&format!("@{}", node.node_id))
+                .or_else(|| self.report.operations.get(kind));
+            let (duration, scope) = if let Some(info) = op {
+                (
+                    info.duration_ms,
+                    info.details["timing_scope"].as_str().unwrap_or("node"),
+                )
+            } else if let Some(e) = export {
+                (e.elapsed, "node")
+            } else if plan::COUNTS.contains(&kind) {
+                (
+                    if plan.is_focused(kind) {
+                        self.report
+                            .operations
+                            .get("focused_statistics")
+                            .map_or(self.report.statistics_ms, |op| op.duration_ms)
+                    } else {
+                        self.report.statistics_ms
+                    },
+                    "statistics",
+                )
+            } else if plan::VECTORS.contains(&kind) || kind == "institution_keyword_analysis" {
+                (self.report.vectors_ms, "vectors")
+            } else if kind == "corpus_input" || plan::RESOURCES.contains(&kind) {
+                (self.input_ms, "input")
+            } else {
+                (
+                    self.report
+                        .routes
+                        .first()
+                        .map_or(self.report.preparation_ms, |r| r.preparation_ms),
+                    "preparation",
+                )
+            };
+            let mut previews = json!({});
+            let mut counts = vec![];
+            let mut ports = vec![];
+            for port in &node.outputs {
+                let alias = &port.port_id;
+                ports.push(alias);
+                let (n, samples) = if let Some(e) = export {
+                    (e.files.len(), json!(e.files))
+                } else if let Some(t) = by_key.get(plan.result_key(node, alias).as_str()) {
+                    (
+                        t.count,
+                        Value::Array(rows(&t.preview).iter().take(5).cloned().collect()),
+                    )
+                } else if let Some(info) = op
+                    && alias == "unmatched_corpus"
+                    && info.details.get("unmatched_count").is_some()
+                {
+                    (
+                        info.details["unmatched_count"].as_u64().unwrap_or_default() as usize,
+                        info.details["unmatched_preview"].clone(),
+                    )
+                } else if let Some(info) = op {
+                    (info.output_count, Value::Array(info.samples.clone()))
+                } else if plan::RESOURCES.contains(&kind) {
+                    (
+                        self.report.enabled_rules,
+                        json!([{"enabled_rules":self.report.enabled_rules,"sha256":self.trace["dictionary_hash"]}]),
+                    )
+                } else if kind == "corpus_input" {
+                    (self.input_count, Value::Array(self.inputs.to_vec()))
+                } else {
+                    let fields: &[&str] = match kind {
+                        "clean_text" => &["clean_text"],
+                        "normalize_text" => &["normalized_text"],
+                        "tokenize" => &["tokens", "phrase_hits"],
+                        "apply_dictionary_rules" => &["applied_tokens"],
+                        _ => &["filtered_tokens"],
+                    };
+                    (
+                        self.report
+                            .routes
+                            .first()
+                            .map_or(self.report.document_count, |r| r.documents),
+                        Value::Array(
+                            self.report
+                                .stage_previews
+                                .iter()
+                                .map(|row| {
+                                    let mut v =
+                                        json!({"doc_id":row["doc_id"],"title":row["title"]});
+                                    for f in fields {
+                                        v[f] = row[f].clone();
+                                    }
+                                    v
+                                })
+                                .collect(),
+                        ),
+                    )
+                };
+                counts.push(format!("{} · {} 条", port.label, n));
+                previews[alias] = json!({"kind":"table","row_count":n,"rows":samples});
+            }
+            let mut record = json!({"node_id":node.node_id,"text_route":plan.stream_of(node),"label":node.label,"node_type":kind,"status":"completed",
+                "duration_ms":ms(duration),"timing_scope":scope,"cache_hit":local(kind)&&self.trace["cache_hits"].as_u64().unwrap_or(0)>0,
+                "output_ports":ports,"output_summary":counts.join("，"),"output_previews":previews,"sample_outputs":[]});
+            if self.trace["result_reuse_source"].is_string() && super::memo::analysis(kind) {
+                record["timing_scope"] = "result_reuse".into();
+                record["duration_ms"] = 0.into();
+                record["cache_hit"] = true.into();
+            }
+            if let Some(g) = rows(&self.trace["groups"])
+                .iter()
+                .position(|g| rows(&g["node_ids"]).iter().any(|n| *n == node.node_id))
+            {
+                record["fusion_group"] = (g + 1).into();
+            }
+            records.push(record);
+        }
+        records
+    }
+}
+
+pub fn save_logs(target: &Path, run: &Value) -> Result<()> {
+    store::atomic(&target.join("logs.json"), &run["logs"])?;
+    let mut log = BufWriter::new(std::fs::File::create_new(target.join("logs.txt"))?);
+    for entry in rows(&run["logs"]) {
+        writeln!(
+            log,
+            "{} [{}] {}  {}",
+            field(entry, "timestamp"),
+            field(entry, "level"),
+            field(entry, "step"),
+            field(entry, "message")
+        )?;
+    }
+    log.flush()?;
+    Ok(())
+}
+#[cfg(test)]
+mod projection {
+    use super::*;
+
+    #[test]
+    fn history_index_preserves_tie_breaks_and_skips_sorting_large_payloads() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE artifacts(
+             artifact_id TEXT PRIMARY KEY,run_id TEXT,node_id TEXT,kind TEXT,row_count INTEGER,
+             preview_json TEXT,payload_json_gz BLOB,created_at TEXT);
+             INSERT INTO artifacts VALUES
+             ('z','r1','n','table',100,'[1]',zeroblob(1048576),'2026-01-01'),
+             ('a','r2','n','table',120,'[2]',zeroblob(1048576),'2026-01-02'),
+             ('b','r1','n','table',200,'[3]',zeroblob(1048576),'2026-01-01');",
+        )?;
+        let before = crate::repository::artifacts(&db)?;
+        assert_eq!(before[0]["artifact_id"], "b");
+        assert_eq!(before[1]["artifact_id"], "z");
+        assert_eq!(before[2]["artifact_id"], "a");
+        let tx = db.transaction()?;
+        index_history(&tx)?;
+        index_history(&tx)?;
+        assert_eq!(crate::repository::artifacts(&tx)?, before);
+        let sql = format!("EXPLAIN QUERY PLAN {}", crate::repository::ARTIFACT_HEADERS);
+        let plan = tx
+            .prepare(&sql)?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .join(" ");
+        assert!(
+            plan.contains("idx_artifacts_history") && !plan.contains("TEMP B-TREE"),
+            "{plan}"
+        );
+        tx.rollback()?;
+        let n: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name='idx_artifacts_history'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(n, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn retains_only_unchanged_results_and_still_records_history() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE result_tables(
+            result_key TEXT PRIMARY KEY,row_count INTEGER NOT NULL,preview_json TEXT NOT NULL,
+            payload_json_gz BLOB NOT NULL,updated_at TEXT NOT NULL);
+            CREATE TABLE artifacts(
+            artifact_id TEXT PRIMARY KEY,run_id TEXT,node_id TEXT,kind TEXT,row_count INTEGER,
+            preview_json TEXT,payload_json_gz BLOB,created_at TEXT);
+            INSERT INTO result_tables VALUES('obsolete',0,'[]',X'00','before');",
+        )?;
+        let data = |end: u64| -> Result<Table> {
+            let mut rows = (0..50).map(|i| json!({"n":i})).collect::<Vec<_>>();
+            let preview = json!(rows);
+            rows.push(json!({"n":end}));
+            Ok(Table {
+                key: "样本".to_string(),
+                count: rows.len(),
+                data: Arc::new(compressed(&json!(rows))?),
+                preview,
+            })
+        };
+        let save = |db: &Connection, stamp: &str, t: &Table| -> Result<usize> {
+            retain_keys(db, std::slice::from_ref(t))?;
+            let mut a = Archive {
+                db,
+                run: stamp,
+                now: stamp,
+                records: vec![],
+                index: json!({}),
+                unchanged: 0,
+            };
+            a.table(t)?;
+            a.artifact("node", "table", t)?;
+            Ok(a.unchanged)
+        };
+        let read = |db: &Connection| {
+            db.query_row(
+                "SELECT updated_at,payload_json_gz FROM result_tables WHERE result_key='样本'",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+        };
+        let count = |db: &Connection, table: &str| {
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0)
+            })
+        };
+        let first = data(50)?;
+        let last = data(51)?;
+        assert_eq!(save(&db, "1", &first)?, 0);
+        assert_eq!(count(&db, "result_tables")?, 1);
+        assert_eq!(save(&db, "2", &first)?, 1);
+        assert_eq!(read(&db)?, ("1".into(), first.data.as_ref().clone()));
+        assert_eq!(count(&db, "artifacts")?, 2);
+        assert_eq!(save(&db, "3", &last)?, 0);
+        assert_eq!(read(&db)?, ("3".into(), last.data.as_ref().clone()));
+        {
+            let tx = db.transaction()?;
+            assert_eq!(save(&tx, "4", &first)?, 0);
+            tx.rollback()?;
+        }
+        assert_eq!(read(&db)?, ("3".into(), last.data.as_ref().clone()));
+        assert_eq!(count(&db, "artifacts")?, 3);
+        retain_keys(&db, &[])?;
+        assert_eq!(count(&db, "result_tables")?, 0);
+        Ok(())
+    }
+}

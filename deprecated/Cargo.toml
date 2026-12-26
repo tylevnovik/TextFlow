@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "apps/native", "crates/textflow-core", "crates/textflow-kernels",
+    "crates/textflow-compute", "crates/textflow-files", "crates/textflow-wasm",
+    "crates/textflow-semantic", "crates/textflow-models",
+    "crates/textflow-neural", "crates/textflow-language", "crates/textflow-infer"
+]
+exclude = ["apps/desktop/src-tauri"]
+resolver = "3"
+
+[workspace.package]
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+async-channel = "2"
+gpui-liquid-glass = { default-features = false, git = "https://github.com/tylevnovik/gpui-liquid-glass", rev = "1ba8f3f294777a40801f39781bfc352cf14324d2" }
+
+# The host and the glass components must share this exact renderer.
+[patch.crates-io]
+gpui_renderer_d3d11 = { git = "https://github.com/tylevnovik/gpui-liquid-glass", rev = "1ba8f3f294777a40801f39781bfc352cf14324d2" }
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = "debuginfo"
+opt-level = 2

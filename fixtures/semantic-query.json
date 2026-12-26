@@ -1,0 +1,170 @@
+{
+  "stage": "raw",
+  "documents": [
+    {
+      "doc_id": "A1",
+      "title": "地铁换乘与通勤时间",
+      "raw_text": "轨道交通换乘站的站台距离影响通勤时间，优化换乘路径能够减少步行距离。",
+      "year": 2018,
+      "source": "论文",
+      "institution": "青禾大学",
+      "metadata": {
+        "discipline": "交通工程"
+      }
+    },
+    {
+      "doc_id": "A2",
+      "title": "公交接驳线路规划",
+      "raw_text": "接驳公交与地铁列车协调发车，能够缩短从住宅区到车站的等待时间。",
+      "year": 2019,
+      "source": "论文",
+      "institution": "青禾大学",
+      "metadata": {
+        "discipline": "交通工程"
+      }
+    },
+    {
+      "doc_id": "A3",
+      "title": "换乘导航装置",
+      "raw_text": "一种地铁换乘路径导航装置，依据站台距离和客流强度选择换乘通道。",
+      "year": 2021,
+      "source": "专利",
+      "institution": "路网研究院",
+      "metadata": {
+        "discipline": "交通工程"
+      }
+    },
+    {
+      "doc_id": "A4",
+      "title": "轨道客流调度系统",
+      "raw_text": "一种预测轨道交通客流的调度系统，联动调整地铁换乘通道和接驳公交的发车间隔。",
+      "year": 2024,
+      "source": "专利",
+      "institution": "海棠工程中心",
+      "metadata": {
+        "discipline": "自动化"
+      }
+    },
+    {
+      "doc_id": "B1",
+      "title": "雨洪管理与绿地",
+      "raw_text": "城市绿地会影响雨水下渗，研究比较了不同地表覆盖条件下的暴雨径流。",
+      "year": 2018,
+      "source": "论文",
+      "institution": "渡川大学",
+      "metadata": {
+        "discipline": "环境科学"
+      }
+    },
+    {
+      "doc_id": "B2",
+      "title": "雨水花园与积水",
+      "raw_text": "雨水花园能够延缓短时径流高峰，植物根系和土壤结构决定蓄水能力。",
+      "year": 2020,
+      "source": "论文",
+      "institution": "渡川大学",
+      "metadata": {
+        "discipline": "环境科学"
+      }
+    },
+    {
+      "doc_id": "B3",
+      "title": "透水路面储水结构",
+      "raw_text": "一种由透水砖、滤水层和蓄水层构成的路面结构，用于缓解暴雨后的道路积水。",
+      "year": 2022,
+      "source": "专利",
+      "institution": "路网研究院",
+      "metadata": {
+        "discipline": "材料工程"
+      }
+    },
+    {
+      "doc_id": "B4",
+      "title": "雨水花园蓄水调节器",
+      "raw_text": "一种用于雨水花园的蓄水调节装置，通过土壤含水量传感器控制排水时机。",
+      "year": 2023,
+      "source": "专利",
+      "institution": "海棠工程中心",
+      "metadata": {
+        "discipline": "环境科学"
+      }
+    },
+    {
+      "doc_id": "C1",
+      "title": "知识共享网络",
+      "raw_text": "研究通过图书馆开放数据刻画研究者之间的知识共享与学术合作网络。",
+      "year": 2017,
+      "source": "论文",
+      "institution": "青禾大学",
+      "metadata": {
+        "discipline": "情报学"
+      }
+    },
+    {
+      "doc_id": "C2",
+      "title": "数字图书馆的合作网络",
+      "raw_text": "数字图书馆通过开放数据支持知识共享，研究机构之间形成新的学术合作网络。",
+      "year": 2019,
+      "source": "论文",
+      "institution": "渡川大学",
+      "metadata": {
+        "discipline": "情报学"
+      }
+    },
+    {
+      "doc_id": "C3",
+      "title": "研究机构与合作关系",
+      "raw_text": "合作论文的作者与机构信息可用于识别跨学科科研协作关系。",
+      "year": 2021,
+      "source": "论文",
+      "institution": "青禾大学",
+      "metadata": {
+        "discipline": "情报学"
+      }
+    },
+    {
+      "doc_id": "C4",
+      "title": "研究机构与合作关系副本",
+      "raw_text": "合作论文的作者与机构信息可用于识别跨学科科研协作关系。",
+      "year": 2021,
+      "source": "论文",
+      "institution": "渡川大学",
+      "metadata": {
+        "discipline": "情报学"
+      }
+    }
+  ],
+  "options": {
+    "semantic": {
+      "embedding": {
+        "model": "bge-small-zh-v1.5-int8",
+        "export_vectors": false
+      },
+      "analysis": {
+        "neighbors": true,
+        "duplicates": true,
+        "search": true,
+        "hybrid": true,
+        "clusters": true,
+        "cluster_k": 3,
+        "projection": "umap",
+        "topics": true,
+        "keywords": true,
+        "min_topic_size": 2,
+        "top_k": 5,
+        "keyword_k": 4,
+        "candidate_limit": 12
+      },
+      "query": "怎样缩短地铁换乘时间？",
+      "research": {
+        "kind_field": "source",
+        "discipline_field": "discipline",
+        "options": {
+          "cluster_k": 3,
+          "top_k": 3,
+          "min_similarity": 0.45
+        }
+      }
+    }
+  }
+}

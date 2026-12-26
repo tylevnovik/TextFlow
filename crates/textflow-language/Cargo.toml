@@ -1,0 +1,19 @@
+[package]
+name = "textflow-language"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+fs2 = "0.4.3"
+serde.workspace = true
+serde_json.workspace = true
+textflow-models = { path = "../textflow-models" }
+textflow-neural = { path = "../textflow-neural" }
+textflow-semantic = { path = "../textflow-semantic" }
+sha2 = "0.11"
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3"

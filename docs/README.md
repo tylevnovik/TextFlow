@@ -1,42 +1,35 @@
-# 文档索引
+# TextFlow 文档
 
-这套文档只描述当前仓库已经实现或已经被代码验证的能力，不再把历史方案、迁移草图和未来目标混写成“当前规格”。
+## 从项目开始
 
-## 当前有效文档
+- [桌面入门](native-start.md) · 安装、导入、词表、快速统计、工作流和复核
+- [同一对词，为什么多了 799 次共现？](native-tour.md) · 跟随截图添加对照、计算差值并查阅原文
+- [教学项目](examples.md) · 论文、专利和融合语料的练习
+- [当前能力与迁移边界](current-status.md) · 已有项目、旧算法和插件
+- [迁移旧项目](migration.md) · JSON 与 SQLite 副本、历史结果和报告
+- [YAKE 关键词](yake.md) · 算法选择、评分和结果对照
+- [正则规则](regex.md) · 环视、反向引用和分组替换
+- [Rust/Wasm 表格插件](wasm.md) · 安装、示例、SDK、离线复算
+- [模型中心](model-center.md) · 本机存放位置、按需下载、离线导入与选装加速包
+- [语义分析](semantic.md) · 九个工作流向导、模型输入与人工复核
+- [语义分析方法与复核](semantic-algorithms.md) · 近邻、去重、检索、聚类、投影、主题和短语
+- [研究趋势与关联](semantic-research.md) · 论文与专利、跨学科比较、机构距离与时间趋势
+- [产品范围](product-scope.md) · 基本功能与验证入口
+- [独立 Compute 引擎](compute.md) · 命令行、参数、批处理和请求重放
 
-- [当前现状](./current-status.md)
-  当前仓库能跑到什么程度、哪些部分稳定、哪些部分还在打磨。
-- [产品范围与完成度](./product-scope.md)
-  以 V1 目标为基线，逐项对照当前完成情况。
-- [架构说明](./architecture.md)
-  说明桌面端、Python sidecar、项目存储、词表、运行记录和打包结构。
-- [工作流与运行时](./workflow-runtime.md)
-  说明 workflow-only 持久化、native DAG、缓存和插件节点的当前关系。
-- [开发与构建说明](./development.md)
-  开发环境、脚本、测试、打包、压测入口。
-- [示例项目说明](./sample-projects.md)
-  首次启动从安装包内置模板恢复的 3 个官方 revised-flow 样例及用途。
-- [内置场景样例](./examples.md)
-  官方样例矩阵、seed 授权、存储形态和使用提醒。
-- [大规模压测记录](./benchmark.md)
-  当前仓库保留的万条级工作流压测数据与性能边界。
-- [技术全景与架构设计](./technical-overview.md)
-  当前技术栈、前后端边界、节点 catalog、测试覆盖和已知差距的全景说明。
-- [节点 Catalog Schema](./node-catalog-schema.md)
-  后端驱动节点 definition、UI schema、slot 白名单和插件示例。
-- [ADR](./adr/)
-  架构决策记录，说明重要迁移和边界选择的背景。
-- [插件节点说明](../plugins/nodes/README.md)
-  本地纯 Python 节点插件的加载方式、注册接口和当前运行边界。
+## 运行与验证
 
-## 目录约定
+- [从按钮到结果](technical-overview.md) · 沿一条具体操作理解模块分工
+- [系统架构](architecture.md) · GPUI、Rust 工作区、项目和本地推理
+- [原生执行引擎](native-engine.md) · 图编译、算子融合、并行、增量、复现
+- [性能记录](benchmark.md) · 测试口径、复现命令与结果
+- [推理引擎评测](benchmark-inference.md) · ATEC、LCQMC、T2Retrieval 与 XNLI 的测试条件及结果
+- [本机推理架构决策](adr/2026-12-26-semantic-runtime.md) · CPU 选择、工作进程和缓存约束
+- [开发与构建](development.md) · 编译、测试、交互回放和打包
+- [教学资源](sample-projects.md) · 合成数据、首次加载和校验
 
-- `docs/` 根目录放当前有效文档。
-- `docs/archive/` 放历史方案、旧规格和旧计划，仅供追溯，不再作为当前实现依据。
-- `plugins/nodes/README.md` 放插件节点接口说明，因为它直接对应插件目录本身。
+## 节点与扩展
 
-## 不再作为当前依据的文档
-
-旧版 `PRD`、线性流程规格、V2 迁移规格、画布布局草图和实施计划已移入归档区：
-
-- [归档说明](./archive/README.md)
+- [节点目录](node-catalog-schema.md) · 定义、端口、界面字段和注册
+- [工作流运行时](workflow-runtime.md) · 执行计划、复用与运行记录
+- [推理进程计时](../tools/inference-bench/README.md) · 使用自己的文本比较后端、批次与线程数

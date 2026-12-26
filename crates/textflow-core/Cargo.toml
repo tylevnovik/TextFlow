@@ -1,0 +1,28 @@
+[package]
+name = "textflow-core"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+csv = "1"
+textflow-files = { path="../textflow-files" }
+textflow-kernels = { path="../textflow-kernels" }
+rayon = "1"
+indexmap = "2"
+foldhash = "0.2"
+same-file = "1.0.6"
+md-5 = "0.11"
+sha2 = "0.11"
+time = { version = "0.3", features = ["formatting", "parsing","local-offset"] }
+uuid = { version = "1", features = ["v4"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
+textflow-compute = { path = "../textflow-compute" }
+textflow-models = { path = "../textflow-models" }
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+async-channel.workspace = true
+rusqlite = { version = "0.44.0", features = ["bundled", "backup", "hooks"] }
+flate2 = "1.1.11"
+tempfile = "3"

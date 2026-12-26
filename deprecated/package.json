@@ -1,0 +1,35 @@
+{
+  "name": "textflow-studio",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.3.14",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "config:sync": "bun scripts/sync-project-config.mjs",
+    "config:check": "bun scripts/sync-project-config.mjs --check",
+    "dev": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/dev-native.ps1",
+    "build": "bun run config:check && powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-desktop-release.ps1",
+    "build:rust": "bun run config:check && powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-desktop-release.ps1 -RustOnly",
+    "build:compute": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-native-binaries.ps1 -ComputeOnly",
+    "build:kernel": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/build-kernels.ps1",
+    "lint": "cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
+    "test:desktop": "cargo test --locked --workspace --all-features",
+    "test:native": "bun run test:desktop",
+    "test:workflows": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-native-workflows.ps1",
+    "dev:desktop:real": "bun run dev",
+    "smoke:desktop:real": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/smoke-native.ps1",
+    "legacy:dev": "bun --filter @textflow/desktop dev",
+    "legacy:build": "bun --filter @textflow/desktop build",
+    "legacy:lint": "bun --filter @textflow/desktop lint",
+    "legacy:test": "bun --filter @textflow/desktop test",
+    "legacy:smoke": "bun scripts/smoke-desktop-real.mjs",
+    "legacy:tauri": "bun --filter @textflow/desktop tauri",
+    "test:engine": "powershell -ExecutionPolicy Bypass -File ./scripts/test-engine.ps1",
+    "test:engine:fast": "powershell -ExecutionPolicy Bypass -File ./scripts/test-engine.ps1 -Suite fast",
+    "test:engine:full": "powershell -ExecutionPolicy Bypass -File ./scripts/test-engine.ps1 -Suite full"
+  }
+}

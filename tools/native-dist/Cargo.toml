@@ -1,0 +1,17 @@
+[package]
+name = "textflow-dist"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Validate native resources, stage the Windows application and verify release archives"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+flate2 = "1"
+object = { version = "0.40", default-features = false, features = ["read_core","pe","std"] }
+regex = "1"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+sha2 = "0.11"
+tempfile = "3"
+zip = { version = "9", default-features = false, features = ["deflate"] }

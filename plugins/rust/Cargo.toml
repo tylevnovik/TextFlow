@@ -1,0 +1,10 @@
+[workspace]
+members = ["sdk", "term-share"]
+resolver = "3"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"
+panic = "abort"
