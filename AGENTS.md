@@ -74,6 +74,7 @@ The product must be install-and-run without manual configuration of language run
 - The native UI is not a Vite page. Use `bun run smoke:desktop:real` for the GPUI interaction replay and inspect the generated frames at desktop and compact sizes. For packaged resources see `scripts/smoke-native.ps1 -ApplicationRoot <app> -ReleaseCapture`.
 - Use isolated workspaces for smoke tests. Packaging and verification commands are in `docs/development.md`.
 - For popup or positioning changes run `./scripts/smoke-native.ps1 -PickersOnly` and inspect transition frames. Exercise long lists at fractional desktop scaling.
+- For modal overlays and file drop zones run `./scripts/smoke-native.ps1 -ModalsOnly`. Check `modal-layout.csv` and the foreground and background tooltip frames in both window sizes.
 
 ## CI/CD Diagnosis Rules
 - Future agents can check GitHub Actions workflow status and logs directly from the terminal if the local system has an authenticated GitHub CLI (`gh`).

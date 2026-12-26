@@ -110,6 +110,7 @@ pub struct Studio {
     pub(super) engine: Option<Engine>,
     pub error: Option<String>,
     pub focus: FocusHandle,
+    modal_tooltip: AnyTooltip,
     pub notice: Notice,
     pub confirm: Dialog<Confirm>,
     pub editor: Option<Editor>,
@@ -167,6 +168,11 @@ impl Studio {
             engine: None,
             error: None,
             focus,
+            modal_tooltip: AnyTooltip {
+                view: cx.new(|_| EmptyView).into(),
+                mouse_position: Point::default(),
+                check_visible_and_update: std::rc::Rc::new(|_, _, _| true),
+            },
             notice: Notice::default(),
             confirm: Dialog::default(),
             editor: None,
@@ -1434,14 +1440,22 @@ impl Render for Studio {
         let confirm = self.confirm.layer(w, cx, Self::answer);
         let editor = self.editor.as_ref().map(|e| e.render(w, p, cx));
         let bar = self.bar(p, cx);
+        #[cfg(feature = "capture")]
+        let bar = bar.on_children_prepainted(|bounds, _, cx| {
+            gpui_liquid_glass::capture::record("page-bar", &bounds, cx)
+        });
         let document = self.document(p, cx);
-        let document = if self.accepts_files() {
+        let document = if self.has_file_drop_zone() {
+            // Keep the same two-pixel border, child IDs and scroll position
+            // while a dialog or a background task temporarily blocks drops.
+            let enabled = self.accepts_files() && confirm.is_none();
             gpui_liquid_glass::drop_zone(
                 "corpus-drop",
                 "拖放语料文件，预览后确认导入",
                 p,
                 cx.listener(Self::dropped_files),
             )
+            .can_drop(move |_, _, _| enabled)
             .w_full()
             .flex_1()
             .min_h_0()
@@ -1514,6 +1528,24 @@ impl Render for Studio {
                 )
             })
             .child(document);
+        // GPUI 0.3 resolves tooltip requests in reverse prepaint order, after
+        // overlays. A pending hover on the opener can outlive its click.
+        // An empty fallback immediately before each modal masks older requests
+        // while letting controls in the topmost modal show their own tips.
+        let add_modal = |parent: Div, layer: Div| {
+            let fallback = self.modal_tooltip.clone();
+            parent
+                .child(
+                    canvas(
+                        move |_, w, _| {
+                            w.set_tooltip(fallback);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute(),
+                )
+                .child(layer)
+        };
         row()
             .relative()
             .size_full()
@@ -1543,11 +1575,17 @@ impl Render for Studio {
                     .child(self.rail(nav, p, cx))
                     .child(body),
             )
-            .children(editor)
+            .when_some(editor, add_modal)
             .children(notice)
-            .children(self.find.as_ref().map(|find| find.render(w, p, cx)))
-            .children(self.guide.as_ref().map(|guide| guide.render(w, p, cx)))
-            .children(confirm)
+            .when_some(
+                self.find.as_ref().map(|find| find.render(w, p, cx)),
+                add_modal,
+            )
+            .when_some(
+                self.guide.as_ref().map(|guide| guide.render(w, p, cx)),
+                add_modal,
+            )
+            .when_some(confirm, add_modal)
     }
 }
 

@@ -356,7 +356,7 @@ impl Host {
         );
         self.click("destinations", 2, cx)?;
         self.ready(cx).await?;
-        self.click("first-run", 4, cx)?;
+        self.click("overview-sections", 4, cx)?;
         self.frame("first-check", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.page == Page::Workflow

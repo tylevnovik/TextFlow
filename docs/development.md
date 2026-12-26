@@ -37,9 +37,12 @@ bun run dev
 | 开关 | 场景 |
 | --- | --- |
 | `-PickersOnly` | 逐帧检查语料库长菜单、取消、重开、鼠标、减少动画和键盘操作。175% 缩放下对照 `positions.csv` 和 `opening-040.png`。小窗口选择末项时，用 `last-positions.csv` 检查文字跟随展开边缘的轨迹 |
+| `-ModalsOnly` | 在项目概览和语料库检查弹窗开关、叠加指南、后台忙碌、延时提示和文件拖放。宽屏深色玻璃与紧凑浅色窗口的 `modal-layout.csv` 记录布局和相对弹窗打开前的最大边缘位移（物理像素）。`wide-home-hover.png` 应没有背景按钮提示，`wide-home-foreground-tip.png` 应显示查找框内的关闭提示 |
 | `-RoutesOnly` | 按[图解案例](native-tour.md)构造对照路径，保存 `routes.json.gz` |
 | `-ExtensionsOnly` | 迁移与复核、安装随包示例、配置 YAKE 和 Wasm、保存和执行 |
 | `-ModelsOnly`、`-SemanticOnly` | 模型中心或语义向导 |
+
+全量回放也运行弹窗检查。概览和语料库的拖放区带有透明边框。打开弹窗或执行任务时，保留拖放区，只禁用拖放命中。这样可以维持页面尺寸、滚动位置和子控件状态。回放的 `left`、`top`、`width`、`height` 使用逻辑像素，概览记录首张卡片，语料库记录范围选择器。`drift_px` 还会比较其余概览区块的四条边。
 
 插件与算法验收可使用完整或扩展回放的根目录。`--report` 必须是新文件。若同时传入 `--dist`，脚本会从发行物中提取 Compute 进行对照。示例程序以 [Wasm 指南](wasm.md)为准。
 

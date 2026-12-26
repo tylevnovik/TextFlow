@@ -496,6 +496,11 @@ impl Finder {
                         .child(Scrollbar::vertical(&self.scroll)),
                 )
         };
+        let header = row().p(px(15.)).gap(px(9.));
+        #[cfg(feature = "capture")]
+        let header = header.on_children_prepainted(|bounds, _, cx| {
+            gpui_liquid_glass::capture::record("find-header", &bounds, cx)
+        });
         let panel = col()
             .id("find-sheet")
             .role(Role::Dialog)
@@ -506,9 +511,7 @@ impl Finder {
             .shadow(p.floating_shadow(true))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
-                row()
-                    .p(px(15.))
-                    .gap(px(9.))
+                header
                     .child(
                         div().flex_1().child(
                             search_field(p, &self.input)

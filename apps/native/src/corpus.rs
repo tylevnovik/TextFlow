@@ -51,11 +51,16 @@ impl Studio {
             cx,
         )
     }
-    pub fn accepts_files(&self) -> bool {
+    /// The drop zone owns a border and the element IDs of the page below it.
+    /// Its lifetime follows the document, not transient input availability.
+    pub(super) fn has_file_drop_zone(&self) -> bool {
         self.ready
             && matches!(self.page, Page::Overview | Page::Corpus)
             && self.project().is_some()
             && !self.import.active
+    }
+    pub fn accepts_files(&self) -> bool {
+        self.has_file_drop_zone()
             && self.editor.is_none()
             && self.find.is_none()
             && self.guide.is_none()

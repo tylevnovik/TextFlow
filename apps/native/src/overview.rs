@@ -273,41 +273,40 @@ impl Studio {
                     .on_click(cx.listener(|s, _, w, cx| s.go(Page::History, w, cx))),
             );
         } else if !self.ws.corpus.is_empty() && graph.is_some() {
-            body = body
-                .on_children_prepainted(|_bounds, _, _cx| {
-                    #[cfg(feature = "capture")]
-                    gpui_liquid_glass::capture::record("first-run", &_bounds, _cx)
-                })
-                .child(
-                    tap("preview-first-run")
-                        .w_full()
-                        .flex_shrink_0()
-                        .h(px(56. - 12. * density))
-                        .gap(px(10.))
-                        .rounded(px(12.))
-                        .px(px(14.))
-                        .bg(rgb(wash(p)))
-                        .aria_label("运行前检查输入与执行计划")
-                        .hover(move |s| s.bg(tint(brand(p), 21)))
-                        .child(icon(Icon::ListChecks, 18., brand(p)))
-                        .child(bold("首次运行", 13., ink(p)))
-                        .child(tiny(
-                            if narrow {
-                                "核对输入后按 F5 运行"
-                            } else {
-                                "先核对输入范围与处理步骤，再按 F5 运行。"
-                            },
-                            p,
-                        ))
-                        .child(gap())
-                        .child(bold("检查流程", 13., brand(p)))
-                        .child(icon(Icon::ArrowRight, 15., brand(p)))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.go(Page::Workflow, w, cx);
-                            s.check_graph(true, w, cx);
-                        })),
-                );
+            body = body.child(
+                tap("preview-first-run")
+                    .w_full()
+                    .flex_shrink_0()
+                    .h(px(56. - 12. * density))
+                    .gap(px(10.))
+                    .rounded(px(12.))
+                    .px(px(14.))
+                    .bg(rgb(wash(p)))
+                    .aria_label("运行前检查输入与执行计划")
+                    .hover(move |s| s.bg(tint(brand(p), 21)))
+                    .child(icon(Icon::ListChecks, 18., brand(p)))
+                    .child(bold("首次运行", 13., ink(p)))
+                    .child(tiny(
+                        if narrow {
+                            "核对输入后按 F5 运行"
+                        } else {
+                            "先核对输入范围与处理步骤，再按 F5 运行。"
+                        },
+                        p,
+                    ))
+                    .child(gap())
+                    .child(bold("检查流程", 13., brand(p)))
+                    .child(icon(Icon::ArrowRight, 15., brand(p)))
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.go(Page::Workflow, w, cx);
+                        s.check_graph(true, w, cx);
+                    })),
+            );
         }
+        #[cfg(feature = "capture")]
+        let body = body.on_children_prepainted(|bounds, _, cx| {
+            gpui_liquid_glass::capture::record("overview-sections", &bounds, cx)
+        });
         scroll("overview", &self.scroll, body)
     }
 

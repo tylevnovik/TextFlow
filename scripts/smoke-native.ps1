@@ -5,6 +5,7 @@ param(
     [switch]$ExtensionsOnly,
     [switch]$ModelsOnly,
     [switch]$PickersOnly,
+    [switch]$ModalsOnly,
     [switch]$SemanticOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,7 @@ try {
         $build += @('-p','textflow-infer')
         & (Join-Path $PSScriptRoot 'prepare-native.ps1')
     }
-    if (-not ($RoutesOnly -or $PickersOnly)) { & (Join-Path $PSScriptRoot 'prepare-test-plugin.ps1') -ApplicationRoot $ApplicationRoot }
+    if (-not ($RoutesOnly -or $PickersOnly -or $ModalsOnly)) { & (Join-Path $PSScriptRoot 'prepare-test-plugin.ps1') -ApplicationRoot $ApplicationRoot }
     & cargo @build
     if ($LASTEXITCODE -ne 0) { throw 'Replay build failed.' }
     $buildRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
@@ -48,7 +49,7 @@ try {
         $program = Join-Path $smoke 'replay.exe'
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     }
-    $scenario = if ($PickersOnly) { '--pickers' } elseif ($RoutesOnly) { '--branches' } elseif ($ExtensionsOnly) { '--extensions' } elseif ($ModelsOnly) { '--models' } elseif ($SemanticOnly) { '--semantic' } else { '--exercise' }
+    $scenario = if ($ModalsOnly) { '--modals' } elseif ($PickersOnly) { '--pickers' } elseif ($RoutesOnly) { '--branches' } elseif ($ExtensionsOnly) { '--extensions' } elseif ($ModelsOnly) { '--models' } elseif ($SemanticOnly) { '--semantic' } else { '--exercise' }
     $run = Start-Process -FilePath $program -WorkingDirectory $smoke -WindowStyle Hidden -PassThru -Wait -ArgumentList @(
         '--verify', ('"' + $frames + '"'), $scenario
     ) -RedirectStandardOutput (Join-Path $smoke 'replay.log') -RedirectStandardError (Join-Path $smoke 'replay.err')
@@ -57,7 +58,7 @@ try {
         throw "The GPUI interaction replay failed ($($run.ExitCode)). Inspect $smoke."
     }
     if ($ExtensionsOnly) { Write-Host "GPUI extensions passed. Screenshots: $frames"; return }
-    if ($ModelsOnly -or $SemanticOnly -or $PickersOnly) { Write-Host "GPUI $scenario passed. Screenshots: $frames"; return }
+    if ($ModelsOnly -or $SemanticOnly -or $PickersOnly -or $ModalsOnly) { Write-Host "GPUI $scenario passed. Screenshots: $frames"; return }
     if ($RoutesOnly) {
         # The last operation of --branches runs the second preprocessing path.
         $request = Get-ChildItem -LiteralPath (Join-Path $workspace 'projects') -File -Filter request.json.gz -Recurse |

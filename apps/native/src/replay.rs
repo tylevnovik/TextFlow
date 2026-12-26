@@ -4,6 +4,7 @@ use anyhow::{Context as _, Result, ensure};
 use gpui_liquid_glass::capture;
 mod exercise;
 mod extensions;
+mod modals;
 mod models;
 mod pickers;
 mod semantic;
@@ -23,24 +24,24 @@ pub fn requested() -> bool {
     let models = source.as_deref() == Some(std::ffi::OsStr::new("--models"));
     let semantic = source.as_deref() == Some(std::ffi::OsStr::new("--semantic"));
     let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
+    let modals = source.as_deref() == Some(std::ffi::OsStr::new("--modals"));
+    let interactive = exercise || branch || extensions || models || semantic || pickers || modals;
     let workspace = engine::default_workspace().expect("test workspace");
     assert!(
         std::env::var_os("TEXTFLOW_WORKSPACE_ROOT").is_some()
             && workspace.starts_with(std::env::temp_dir()),
         "a private workspace under TEMP is required"
     );
-    if exercise || branch || extensions || models || semantic || pickers {
+    if interactive {
         assert!(
             !workspace.exists(),
             "exercise requires a fresh temporary workspace"
         );
     }
-    let loaded = source
-        .filter(|_| !exercise && !branch && !extensions && !models && !semantic && !pickers)
-        .map(|path| {
-            serde_json::from_slice::<Workspace>(&fs::read(path).expect("load snapshot"))
-                .expect("workspace schema")
-        });
+    let loaded = source.filter(|_| !interactive).map(|path| {
+        serde_json::from_slice::<Workspace>(&fs::read(path).expect("load snapshot"))
+            .expect("workspace schema")
+    });
     capture::run(
         Settings {
             mode: Mode::Light,
@@ -50,6 +51,17 @@ pub fn requested() -> bool {
         move |w, cx| Studio::new(loaded, w, cx),
         async move |h, view, cx| {
             let host = Host { h, view, output };
+            if modals || exercise {
+                host.ready(cx).await?;
+                host.modals(modals, cx).await?;
+                if modals {
+                    fs::write(
+                        host.output.join("verified.txt"),
+                        "GPUI modal replay complete",
+                    )?;
+                    return Ok(());
+                }
+            }
             if pickers {
                 host.ready(cx).await?;
                 host.pickers(cx).await?;
