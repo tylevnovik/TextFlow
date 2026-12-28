@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "product_version": "0.4.1",
+  "product_version": "0.4.2",
   "builtin_samples_revision": 8,
   "node_definitions": [
     {

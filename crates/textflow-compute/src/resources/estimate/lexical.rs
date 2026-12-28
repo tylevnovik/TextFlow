@@ -182,7 +182,7 @@ fn vectors(c: Corpus, o: &Options, threads: u64, shared: bool, concurrent: bool)
         let space = sum([
             height.saturating_mul(88),
             width.saturating_mul(24),
-            c.nonzero.saturating_mul(20),
+            c.nonzero.saturating_mul(32),
             centers.saturating_mul(16),
         ]);
         scratch = if concurrent {

@@ -6,6 +6,7 @@ mod attention;
 #[allow(unsafe_code)]
 mod attention_avx512;
 mod block;
+pub(super) mod gpu;
 mod linear;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
@@ -22,18 +23,18 @@ use textflow_neural::{Backend, Input, Prediction};
 use weights::{Embedding, Weights};
 
 #[derive(Clone, Copy)]
-struct Profile {
-    width: usize,
-    heads: usize,
-    depth: usize,
-    roberta: bool,
-    scale_qk: bool,
-    cls: bool,
-    quantize: bool,
+pub(super) struct Profile {
+    pub(super) width: usize,
+    pub(super) heads: usize,
+    pub(super) depth: usize,
+    pub(super) roberta: bool,
+    pub(super) scale_qk: bool,
+    pub(super) cls: bool,
+    pub(super) quantize: bool,
 }
 
 impl Profile {
-    fn for_model(model: &Model, backend: Backend) -> Result<Self> {
+    pub(super) fn for_model(model: &Model, backend: Backend) -> Result<Self> {
         let (width, heads, depth, roberta) = match model.id.as_str() {
             "bge-small-zh-v1.5" | "bge-small-zh-v1.5-int8" => (512, 8, 4, false),
             "multilingual-e5-small" => (384, 12, 12, false),
@@ -67,7 +68,7 @@ impl Profile {
         })
     }
 
-    fn position(self, token: u32, index: usize, non_pad: &mut usize) -> usize {
+    pub(super) fn position(self, token: u32, index: usize, non_pad: &mut usize) -> usize {
         if !self.roberta {
             return index;
         }

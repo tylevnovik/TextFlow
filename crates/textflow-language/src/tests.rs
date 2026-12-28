@@ -7,6 +7,7 @@ struct Fake {
     max_chars: Option<usize>,
     group_size: usize,
     inferences: usize,
+    gpu: Option<(&'static str, &'static str)>,
     active: bool,
 }
 impl Runtime for Fake {
@@ -16,7 +17,13 @@ impl Runtime for Fake {
     fn start(&mut self, spec: &Model, _: &Check<'_>) -> Result<String> {
         self.current = Some(spec.task);
         self.active = true;
-        Ok("fixture/1".into())
+        Ok(match self.gpu {
+            Some((kernel, _)) => format!("{}+{kernel}", Backend::SpecializedGpu.cache_namespace()),
+            None => "fixture/1".into(),
+        })
+    }
+    fn gpu_profile(&self) -> Option<&str> {
+        self.gpu.map(|(_, profile)| profile)
     }
     fn predict(&mut self, items: &[Input], _: &Check<'_>) -> Result<Vec<Prediction>> {
         self.inferences += items.len();
@@ -159,6 +166,40 @@ fn fp32_reuse_is_per_input_and_preserves_order() -> Result<()> {
     assert_eq!(f.inferences, 3);
     Ok(())
 }
+#[test]
+fn gpu_cache_tracks_the_live_kernel_and_driver_even_on_full_hits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let file = dir.path().join("embedding.db");
+    let mut f = Fake::default();
+    let mut p = plan();
+    p.backend = Backend::SpecializedGpu;
+    let rows = [doc("a", "这是水"), doc("b", "测试")];
+    for (kernel, driver, precision, hits) in [
+        ("fp16+vk-coop", "a1", "fp16", 0),
+        ("fp16+vk-coop", "a1", "fp16", 2),
+        ("fp32+vk-tiled", "a1", "fp32", 0),
+        ("fp32+vk-tiled", "a1", "fp32", 2),
+        ("fp32+vk-tiled", "a2", "fp32", 0),
+        ("fp16+vk-coop", "a1", "fp16", 2),
+    ] {
+        f.gpu = Some((kernel, driver));
+        let out = test_run(&p, &rows, &mut f, Some(&file))?;
+        let audit = &out.details["batches"][0];
+        assert_eq!(audit["cache_hits"], hits);
+        assert_eq!(audit["precision"], precision);
+        assert_eq!(audit["gpu_profile"], driver);
+        assert_eq!(audit["engine"].is_null(), hits != 0);
+        assert!(audit["cache_engine"].as_str().unwrap().ends_with(kernel));
+        assert!(!f.active);
+    }
+    assert_eq!(f.inferences, 6);
+    f.gpu = Some(("fp16+vk-tiled", "a1"));
+    assert!(test_run(&p, &rows, &mut f, Some(&file)).is_err());
+    assert_eq!(f.inferences, 6);
+    assert!(!f.active);
+    Ok(())
+}
+
 #[test]
 fn quantized_cache_requires_the_whole_batch() -> Result<()> {
     let dir = tempfile::tempdir()?;

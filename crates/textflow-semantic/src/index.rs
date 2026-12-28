@@ -91,23 +91,187 @@ pub(super) fn build(
         ))
     } else {
         Ok((
-            exact(matrix, k, check, progress)?,
+            exact(matrix, k, budget, check, progress)?,
             json!({"method":"exact","k":k,"approximate":false,"query_block":ROWS,"target_block":COLS}),
         ))
     }
 }
 
-const ROWS: usize = 16;
-const COLS: usize = 96;
+const ROWS: usize = 32;
+const COLS: usize = 64;
 
 fn exact(
     matrix: &[Unit<'_>],
     k: usize,
+    budget: &super::budget::Budget,
     check: &Check<'_>,
     progress: &mut Progress<'_>,
 ) -> Result<Graph> {
     let n = matrix.len();
+    if n == 0 {
+        return Ok(Vec::new());
+    }
     let mut graph: Graph = vec![Vec::new(); n];
+    // Symmetric upper-triangle blocked evaluation with per-task local reduction:
+    // compute each unordered pair (i, j) with i < j exactly once using 1x4 batched
+    // dots that keep `dot()`'s exact 16-lane reduction order (bit-identical results),
+    // merging directly into each task's private N-row heaps so memory scales as
+    // O(workers * N * k) instead of O(N^2 * k / 64).
+    if n <= 16_384 && n > COLS {
+        let tile = COLS;
+        let n_blocks = n.div_ceil(tile);
+        let pair_count = n_blocks.div_ceil(2);
+        let workers = rayon::current_num_threads().clamp(1, 32);
+        let num_tasks = workers.min(pair_count).max(1);
+        let extra = (num_tasks - 1)
+            .saturating_mul(storage(n, k))
+            .saturating_add(num_tasks.saturating_mul(n.saturating_mul(std::mem::size_of::<Hit>())));
+        if let Ok(_workspace) = budget.reserve("精确近邻分块工作集", extra) {
+            let task_heaps: Vec<Vec<Best>> = (0..num_tasks)
+                .into_par_iter()
+                .map(|task_id| -> Result<Vec<Best>> {
+                    check()?;
+                    let mut heaps: Vec<Best> = (0..n).map(|_| Best::with_capacity(k)).collect();
+                    let mut worsts: Vec<Hit> = vec![
+                        Hit {
+                            id: usize::MAX,
+                            score: f32::NEG_INFINITY,
+                        };
+                        n
+                    ];
+                    for p in (task_id..pair_count).step_by(num_tasks) {
+                        check()?;
+                        let mirror = n_blocks - 1 - p;
+                        let pair = if mirror > p {
+                            [Some(p), Some(mirror)]
+                        } else {
+                            [Some(p), None]
+                        };
+                        for bi in pair.into_iter().flatten() {
+                            check()?;
+                            let r0 = bi * tile;
+                            let r1 = (r0 + tile).min(n);
+                            for bj in bi..n_blocks {
+                                check()?;
+                                let c0 = bj * tile;
+                                let c1 = (c0 + tile).min(n);
+                                if bi == bj {
+                                    let row_heaps = &mut heaps[r0..r1];
+                                    let row_worsts = &mut worsts[r0..r1];
+                                    for i in r0..r1 {
+                                        let q = matrix[i];
+                                        let li = i - r0;
+                                        let (_, right_heaps) = row_heaps.split_at_mut(li);
+                                        let (ri_heap, rest_heaps) =
+                                            right_heaps.split_first_mut().unwrap();
+                                        let (_, right_worsts) = row_worsts.split_at_mut(li);
+                                        let (ri_worst, rest_worsts) =
+                                            right_worsts.split_first_mut().unwrap();
+                                        for (off, &target) in matrix[(i + 1)..c1].iter().enumerate()
+                                        {
+                                            let j = i + 1 + off;
+                                            let sim = q.similarity(target);
+                                            let hi = Hit { id: j, score: sim };
+                                            if ri_heap.len() < k || hi > *ri_worst {
+                                                offer(ri_heap, k, hi);
+                                                if ri_heap.len() == k {
+                                                    *ri_worst = ri_heap.peek().unwrap().0;
+                                                }
+                                            }
+                                            let hj = Hit { id: i, score: sim };
+                                            let ch = &mut rest_heaps[off];
+                                            let cw = &mut rest_worsts[off];
+                                            if ch.len() < k || hj > *cw {
+                                                offer(ch, k, hj);
+                                                if ch.len() == k {
+                                                    *cw = ch.peek().unwrap().0;
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    let (left_h, right_h) = heaps.split_at_mut(c0);
+                                    let (left_w, right_w) = worsts.split_at_mut(c0);
+                                    let row_heaps = &mut left_h[r0..r1];
+                                    let row_worsts = &mut left_w[r0..r1];
+                                    let col_heaps = &mut right_h[..(c1 - c0)];
+                                    let col_worsts = &mut right_w[..(c1 - c0)];
+                                    let cols = &matrix[c0..c1];
+                                    let (col_quads, col_rem) = cols.as_chunks::<4>();
+                                    for (li, &q) in matrix[r0..r1].iter().enumerate() {
+                                        let i = r0 + li;
+                                        let r_heap = &mut row_heaps[li];
+                                        let r_worst = &mut row_worsts[li];
+                                        for (qi, quad) in col_quads.iter().enumerate() {
+                                            let sims = q.similarity_4(*quad);
+                                            let base = c0 + qi * 4;
+                                            for (t, &sim) in sims.iter().enumerate() {
+                                                let j = base + t;
+                                                let hi = Hit { id: j, score: sim };
+                                                if r_heap.len() < k || hi > *r_worst {
+                                                    offer(r_heap, k, hi);
+                                                    if r_heap.len() == k {
+                                                        *r_worst = r_heap.peek().unwrap().0;
+                                                    }
+                                                }
+                                                let lj = qi * 4 + t;
+                                                let hj = Hit { id: i, score: sim };
+                                                let ch = &mut col_heaps[lj];
+                                                let cw = &mut col_worsts[lj];
+                                                if ch.len() < k || hj > *cw {
+                                                    offer(ch, k, hj);
+                                                    if ch.len() == k {
+                                                        *cw = ch.peek().unwrap().0;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        let rem_base = c0 + col_quads.len() * 4;
+                                        for (t, target) in col_rem.iter().enumerate() {
+                                            let j = rem_base + t;
+                                            let sim = q.similarity(*target);
+                                            let hi = Hit { id: j, score: sim };
+                                            if r_heap.len() < k || hi > *r_worst {
+                                                offer(r_heap, k, hi);
+                                                if r_heap.len() == k {
+                                                    *r_worst = r_heap.peek().unwrap().0;
+                                                }
+                                            }
+                                            let lj = col_quads.len() * 4 + t;
+                                            let hj = Hit { id: i, score: sim };
+                                            let ch = &mut col_heaps[lj];
+                                            let cw = &mut col_worsts[lj];
+                                            if ch.len() < k || hj > *cw {
+                                                offer(ch, k, hj);
+                                                if ch.len() == k {
+                                                    *cw = ch.peek().unwrap().0;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Ok(heaps)
+                })
+                .collect::<Result<_>>()?;
+            let mut iter = task_heaps.into_iter();
+            let mut final_heaps = iter.next().expect("at least one exact task");
+            for other in iter {
+                for (dst, src) in final_heaps.iter_mut().zip(other) {
+                    for rev in src {
+                        offer(dst, k, rev.0);
+                    }
+                }
+            }
+            for (slot, heap) in graph.iter_mut().zip(final_heaps) {
+                *slot = finish(heap);
+            }
+            progress(1.0, "分块计算文档近邻");
+            return Ok(graph);
+        }
+    }
     for (batch, outputs) in graph.chunks_mut(512).enumerate() {
         check()?;
         progress((batch * 512) as f32 / n as f32, "分块计算文档近邻");
@@ -120,19 +284,48 @@ fn exact(
                     (0..block.len()).map(|_| Best::with_capacity(k)).collect();
                 for (column, targets) in matrix.chunks(COLS).enumerate() {
                     check()?;
+                    let (quads, rem) = targets.as_chunks::<4>();
                     for (row, heap) in heaps.iter_mut().enumerate() {
-                        let query = matrix[row + start];
-                        for (i, target) in targets.iter().enumerate() {
-                            let id = column * COLS + i;
-                            if id != row + start {
-                                offer(
-                                    heap,
-                                    k,
-                                    Hit {
-                                        id,
-                                        score: query.similarity(*target),
-                                    },
-                                );
+                        let q_id = row + start;
+                        let query = matrix[q_id];
+                        let mut worst = if heap.len() == k {
+                            heap.peek().unwrap().0
+                        } else {
+                            Hit {
+                                id: usize::MAX,
+                                score: f32::NEG_INFINITY,
+                            }
+                        };
+                        for (qi, quad) in quads.iter().enumerate() {
+                            let sims = query.similarity_4(*quad);
+                            let base = column * COLS + qi * 4;
+                            for (t, &sim) in sims.iter().enumerate() {
+                                let id = base + t;
+                                if id != q_id {
+                                    let hi = Hit { id, score: sim };
+                                    if heap.len() < k || hi > worst {
+                                        offer(heap, k, hi);
+                                        if heap.len() == k {
+                                            worst = heap.peek().unwrap().0;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let rem_base = column * COLS + quads.len() * 4;
+                        for (t, target) in rem.iter().enumerate() {
+                            let id = rem_base + t;
+                            if id != q_id {
+                                let hi = Hit {
+                                    id,
+                                    score: query.similarity(*target),
+                                };
+                                if heap.len() < k || hi > worst {
+                                    offer(heap, k, hi);
+                                    if heap.len() == k {
+                                        worst = heap.peek().unwrap().0;
+                                    }
+                                }
                             }
                         }
                     }
@@ -220,6 +413,11 @@ impl Hnsw {
             if nearest.len() == ef && nearest.peek().is_some_and(|h| h.0 > head) {
                 break;
             }
+            let mut worst = if nearest.len() == ef {
+                Some(nearest.peek().unwrap().0)
+            } else {
+                None
+            };
             for link in &self.nodes[head.id][level] {
                 if !visits.first(link.id) {
                     continue;
@@ -228,8 +426,11 @@ impl Hnsw {
                     id: link.id,
                     score: q.similarity(matrix[link.id]),
                 };
-                if offer(&mut nearest, ef, item) {
+                if worst.is_none_or(|w| item > w) && offer(&mut nearest, ef, item) {
                     work.push(item);
+                    if nearest.len() == ef {
+                        worst = Some(nearest.peek().unwrap().0);
+                    }
                 }
             }
         }
@@ -242,9 +443,10 @@ impl Hnsw {
         let mut kept: Vec<Hit> = Vec::with_capacity(M);
         let mut fallback = Vec::with_capacity(M);
         for &hit in candidates {
+            let cand = matrix[hit.id];
             if kept
                 .iter()
-                .any(|v| matrix[hit.id].similarity(matrix[v.id]) > hit.score)
+                .any(|v| cand.similarity(matrix[v.id]) > hit.score)
             {
                 if fallback.len() < M {
                     fallback.push(hit);
@@ -270,7 +472,9 @@ impl Hnsw {
         for layer in ((height + 1)..=max_level).rev() {
             entry = self.greedy(matrix, q, entry, layer);
         }
-        self.nodes[id] = vec![Vec::new(); height + 1];
+        self.nodes[id] = (0..=height)
+            .map(|lvl| Vec::with_capacity(if lvl == 0 { 2 * M + 2 } else { M }))
+            .collect();
         for level in (0..=max_level.min(height)).rev() {
             let nearest = self.search_layer(matrix, q, entry, level, EF_BUILD, visits);
             entry = nearest[0];
@@ -381,5 +585,65 @@ impl Hnsw {
             )?;
         }
         Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::budget::{Budget, with_host_budget};
+
+    fn make_vectors(n: usize, dim: usize) -> Vec<Vec<f32>> {
+        let mut rng = Sequence::new(0x1234_5678);
+        (0..n)
+            .map(|_| (0..dim).map(|_| (rng.uniform() - 0.5) as f32).collect())
+            .collect()
+    }
+
+    fn graphs_eq(a: &Graph, b: &Graph) -> bool {
+        a.len() == b.len()
+            && a.iter().zip(b).all(|(ra, rb)| {
+                ra.len() == rb.len()
+                    && ra
+                        .iter()
+                        .zip(rb)
+                        .all(|(ha, hb)| ha.id == hb.id && ha.score.to_bits() == hb.score.to_bits())
+            })
+    }
+
+    #[test]
+    fn exact_local_reduction_matches_single_thread_and_tight_budget_fallback() -> Result<()> {
+        let n = 320;
+        let k = 12;
+        let vecs = make_vectors(n, 32);
+        let units: Vec<Unit<'_>> = vecs.iter().map(|v| Unit::new(v, "vec").unwrap()).collect();
+        let check = || Ok(());
+        let mut noop = |_, _| {};
+
+        let one_thread = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()?
+            .install(|| {
+                let budget = Budget::new()?;
+                exact(&units, k, &budget, &check, &mut noop)
+            })?;
+        let multi_thread = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()?
+            .install(|| {
+                let budget = Budget::new()?;
+                exact(&units, k, &budget, &check, &mut noop)
+            })?;
+        let fallback = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()?
+            .install(|| {
+                let tight = with_host_budget(Some(0), Budget::new)?;
+                exact(&units, k, &tight, &check, &mut noop)
+            })?;
+
+        assert!(graphs_eq(&one_thread, &multi_thread));
+        assert!(graphs_eq(&one_thread, &fallback));
+        Ok(())
     }
 }

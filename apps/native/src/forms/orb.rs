@@ -166,6 +166,26 @@ impl Form {
 
     fn orb_purpose(&self, item: &Item) -> Option<&'static str> {
         let key = item.key.as_str();
+        if key == "backend" && (self.node.is_some() || self.title.ends_with(" · 设置")) {
+            return Some(match item.value.as_str() {
+                "specialized_gpu" => {
+                    "优先使用 FP16 协作矩阵，设备不支持时用 FP32 分块。可在「运行记录 → 计划」核对实际精度。初始化失败时可改回 RTen。"
+                }
+                "specialized_q8" => {
+                    "只对 BGE Small 和 MiniLM 的 FP32 权重额外量化。可能改变排序或类别，建议与原引擎对照。"
+                }
+                "specialized" => {
+                    "按模型选择专用 CPU 算子。INT8 逐词元量化可能影响排序或实体范围，建议先用少量文档复核。"
+                }
+                "directml" | "ort" => {
+                    "可在模型中心准备 ONNX Runtime 和 DirectML 加速包。没有加速包时，可直接选 RTen。"
+                }
+                "inherit" => "沿用同一组文本向量的推理引擎。没有可沿用的值时使用 RTen CPU。",
+                _ => {
+                    "第一次运行可以保留默认值。用同一批文档对照结果，再决定是否换用专用 CPU 或 Vulkan GPU。"
+                }
+            });
+        }
         if self.node.is_some() {
             if let Some((meaning, example)) = self.orb_node_tip(key) {
                 return Some(if item.current_hint().trim().is_empty() {
@@ -465,6 +485,28 @@ impl Item {
 #[cfg(test)]
 mod tests {
     use super::{Form, Item};
+
+    #[test]
+    fn assistant_explains_vulkan_and_directml_separately() {
+        let choices = textflow_core::semantic::backend_choices(true)
+            .into_iter()
+            .map(|(value, label)| (value.into(), label.into()))
+            .collect();
+        let mut form = Form::new(
+            "主题地图 · 设置",
+            vec![Item::pick(
+                "backend",
+                "推理引擎",
+                "specialized_gpu",
+                choices,
+            )],
+        );
+        let (_, gpu) = form.orb_description("backend", None).unwrap();
+        assert!(gpu.contains("FP16") && gpu.contains("FP32") && gpu.contains("运行记录"));
+        form.fields[0].value = "directml".into();
+        let (_, dml) = form.orb_description("backend", None).unwrap();
+        assert!(dml.contains("加速包") && !dml.contains("协作矩阵"));
+    }
 
     #[test]
     fn project_guidance_explains_the_choice_without_echoing_drafts() {

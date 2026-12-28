@@ -608,3 +608,81 @@ fn sequential_models_are_replaced_and_vector_output_uses_real_dimensions() {
     };
     assert!(estimate(input, &semantic(fine), 6).bytes() > bare.bytes() + extra);
 }
+
+#[test]
+fn synced_estimates_cover_partitioned_cooc_gpu_load_and_exact_local_reduction() {
+    use crate::semantic::semantic::IndexKind;
+
+    // 1. Multi-thread co-occurrence switches from Dense to partitioned when cells > 262_144.
+    let cooc = Options {
+        cooccurrence: true,
+        cooccurrence_window: 12,
+        min_cooccurrence: 1,
+        frequency: false,
+        term_document: false,
+        term_year: false,
+        ..Default::default()
+    };
+    let input = InputSize {
+        stage: Stage::Filtered,
+        documents: 64,
+        tokens: Some(120_000),
+        text_bytes: 600_000,
+        max_text_bytes: 12_000,
+        sampled_vocabulary: Some(1_000), // cells = 499_500 (> 262_144, <= 2_097_152, <= updates/2)
+        sampled_bigrams: Some(60_000),
+        ..Default::default()
+    };
+    let est_1t = estimate(input, &cooc, 1).bytes();
+    let est_6t = estimate(input, &cooc, 6).bytes();
+    assert!(
+        est_6t > est_1t,
+        "6T partitioned ({est_6t}) should exceed 1T dense ({est_1t})"
+    );
+
+    // 2. SpecializedGpu cold-start model allowance covers 2.1x ONNX packing peak for bge-m3.
+    let m3_spec = crate::semantic::models::model("bge-m3").expect("bge-m3 catalog entry");
+    let m3_onnx = m3_spec
+        .files
+        .iter()
+        .find(|f| f.name == "model.onnx")
+        .map_or(0, |f| f.size);
+    let gpu_plan = Plan {
+        backend: crate::semantic::Backend::SpecializedGpu,
+        embedding: Some(Embedding {
+            model: "bge-m3".into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let gpu_models = models(&estimate(raw(64, 128), &semantic(gpu_plan), 6));
+    assert!(
+        gpu_models >= m3_onnx * 210 / 100,
+        "GPU load estimate ({gpu_models}) should cover 2.1x ONNX ({})",
+        m3_onnx * 210 / 100
+    );
+
+    // 3. Explicit Exact graph working set scales with worker threads when units <= 16_384.
+    let mut exact_plan = Plan {
+        embedding: Some(Embedding {
+            export_vectors: false,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    exact_plan.analysis.neighbors = true;
+    exact_plan.analysis.top_k = 32;
+    exact_plan.analysis.index = IndexKind::Exact;
+    let exact_input = raw(16_000, 128);
+    let exact_corpus = Corpus::new(exact_input, &semantic(exact_plan.clone()));
+    let w1 = neural::analyze(exact_input, exact_corpus, &exact_plan, 1)
+        .peak
+        .semantic;
+    let w6 = neural::analyze(exact_input, exact_corpus, &exact_plan, 6)
+        .peak
+        .semantic;
+    assert!(
+        w6 > w1,
+        "6T exact working set ({w6}) should exceed 1T ({w1})"
+    );
+}

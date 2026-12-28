@@ -10,7 +10,7 @@ import { selectedBackends } from "./main.mjs";
 const usage = `bun tools/inference-bench/compare-cpu/throughput.mjs --bench <worker-bench> --worker <infer>
   --model-dir <directory> --model <catalog ID> --corpus <jsonl or json> [--output <new.json>]
   [--order length|source] [--threads 6] [--batch 16] [--group 6] [--plain] [--rounds 3] [--repeats 5]
-  [--backends rten,rten_parallel,specialized,specialized_q8]`;
+  [--backends rten,rten_parallel,specialized,specialized_q8,specialized_gpu]`;
 
 export function lines(plan) {
   const data = plan.indices.map(i => {
@@ -112,6 +112,9 @@ function main() {
       check(run.backend === backend && run.model === model.id && run.group === g && run.batch === batch &&
         run.threads === threads && run.repeats === repeats && run.texts === plan.items.length &&
         run.corpus_sha256 === corpusHash && run.worker_sha256 === workerHash, "wrong timing inputs or worker");
+      if (backend === "specialized_gpu" && process.env.TEXTFLOW_GPU_FORCE_TILED === "1") {
+        check(run.precision === "fp32" && run.engine.endsWith("+fp32+vk-tiled"), "expected Vulkan FP32");
+      }
       runs.push(run);
       console.error(model.id, r + 1, backend, run.texts_per_second.toFixed(1), "rows/s");
     }

@@ -27,7 +27,6 @@ pattern!(URLS, r"https?://\S+|www\.\S+");
 pattern!(MAIL, r"\b[\w.-]+@[\w.-]+\.\w+\b");
 pattern!(PHONE, r"\b(?:\+?\d[\d -]{7,}\d)\b");
 pattern!(EMOJI, r"[\x{10000}-\x{10ffff}]");
-pattern!(PUNCT, r"[，、；：。！？!?,.;:]");
 pattern!(SPECIAL, r"[^\w\s一-鿿-]");
 pattern!(
     DATE,
@@ -38,7 +37,6 @@ pattern!(DIGITS, r"^\d+$");
 pattern!(CJK, r"[一-鿿]");
 pattern!(TOKEN, r"[一-鿿]+|[A-Za-z0-9_]+(?:[-/][A-Za-z0-9_]+)*");
 pattern!(CAMEL, r"([a-z])([A-Z])");
-pattern!(WIDTH, r"[　！-～]");
 
 // The embedded OpenCC converter owns mutable scratch space. Initialize
 // lazily per thread and reuse it across documents without a global lock.
@@ -128,49 +126,119 @@ fn lower(s: &str) -> Cow<'_, str> {
 fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+#[inline]
+fn is_builtin_punct(c: char) -> bool {
+    matches!(
+        c,
+        '，' | '、' | '；' | '：' | '。' | '！' | '？' | '!' | '?' | ',' | '.' | ';' | ':'
+    )
+}
+
+#[inline]
+fn is_special_char(c: char) -> bool {
+    if c.is_ascii() {
+        !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c.is_ascii_whitespace())
+    } else if ('\u{4e00}'..='\u{9fff}').contains(&c) || c.is_whitespace() || c.is_alphanumeric() {
+        false
+    } else {
+        let mut buf = [0u8; 4];
+        SPECIAL.is_match(c.encode_utf8(&mut buf))
+    }
+}
+
 fn clean(mut s: String, options: &Options) -> String {
-    if options.strip_control_chars {
-        // Keep whitespace boundaries and emoji joiners. Remove invisible
-        // marks that otherwise split words copied from PDFs or spreadsheets.
-        s.retain(|c| {
-            (c.is_whitespace() || !c.is_control())
-                && !matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}')
-        });
+    if options.strip_html
+        && s.as_bytes().contains(&b'<')
+        && let Cow::Owned(cleaned) = HTML.replace_all(&s, " ")
+    {
+        s = cleaned;
     }
-    for (enabled, re, replacement) in [
-        (options.strip_html, &*HTML, " "),
-        (options.strip_urls, &*URLS, " "),
-        (options.strip_email, &*MAIL, " "),
-        (options.strip_phone, &*PHONE, " "),
-        (options.remove_emoji, &*EMOJI, ""),
-    ] {
-        if enabled && let std::borrow::Cow::Owned(cleaned) = re.replace_all(&s, replacement) {
-            s = cleaned
+    if options.strip_urls
+        && (s.contains("://") || s.contains("www."))
+        && let Cow::Owned(cleaned) = URLS.replace_all(&s, " ")
+    {
+        s = cleaned;
+    }
+    if options.strip_email
+        && s.as_bytes().contains(&b'@')
+        && let Cow::Owned(cleaned) = MAIL.replace_all(&s, " ")
+    {
+        s = cleaned;
+    }
+    if options.strip_phone
+        && s.as_bytes().iter().any(u8::is_ascii_digit)
+        && let Cow::Owned(cleaned) = PHONE.replace_all(&s, " ")
+    {
+        s = cleaned;
+    }
+    if options.remove_emoji
+        && s.as_bytes().iter().any(|&b| b >= 0xF0)
+        && let Cow::Owned(cleaned) = EMOJI.replace_all(&s, "")
+    {
+        s = cleaned;
+    }
+
+    let strip_ctrl = options.strip_control_chars;
+    let width_norm = options.full_half_width_normalize;
+    let lower_en = options.lowercase_english;
+    let norm_punct = options.normalize_punctuation;
+    let norm_ws = options.normalize_whitespace || options.remove_special_chars;
+    let rm_special = options.remove_special_chars;
+
+    // Single-pass fused character stream: control filtering, full/half-width
+    // normalization, casing, punctuation/special replacement, and whitespace
+    // collapsing without intermediate Vec<&str> / regex allocations.
+    let mut out = String::with_capacity(s.len());
+    let mut pending_space = false;
+    let mut emit = |ch: char| {
+        if norm_ws && ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            return;
         }
-    }
-    if options.full_half_width_normalize && WIDTH.is_match(&s) {
-        s = s
-            .chars()
-            .map(|c| match c {
-                '　' => ' ',
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    };
+
+    for mut c in s.chars() {
+        if strip_ctrl
+            && ((!c.is_whitespace() && c.is_control())
+                || matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}'))
+        {
+            continue;
+        }
+        if width_norm {
+            c = match c {
+                '\u{3000}' => ' ',
                 '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
                 _ => c,
-            })
-            .collect()
+            };
+        }
+        if lower_en {
+            if c.is_ascii() {
+                c = c.to_ascii_lowercase();
+            } else if !c.is_lowercase() {
+                for lc in c.to_lowercase() {
+                    if (norm_punct && is_builtin_punct(lc)) || (rm_special && is_special_char(lc)) {
+                        emit(' ');
+                    } else {
+                        emit(lc);
+                    }
+                }
+                continue;
+            }
+        }
+        if (norm_punct && is_builtin_punct(c)) || (rm_special && is_special_char(c)) {
+            emit(' ');
+        } else {
+            emit(c);
+        }
     }
-    if options.lowercase_english {
-        s = s.to_lowercase()
-    }
-    if options.normalize_punctuation {
-        s = PUNCT.replace_all(&s, " ").into_owned()
-    }
-    if options.normalize_whitespace {
-        s = collapse(&s)
-    }
-    if options.remove_special_chars {
-        s = collapse(&SPECIAL.replace_all(&s, " "))
-    }
-    s
+    out
 }
 
 impl<'a> Program<'a> {
@@ -554,4 +622,93 @@ fn borrowed_keys_match_unicode_lowercase() {
         assert_eq!(lower(word), word.to_lowercase());
     }
     assert!(matches!(lower("文本_123"), Cow::Borrowed(_)));
+}
+
+#[test]
+fn fused_clean_matches_reference_pipeline() {
+    let punct_re = Regex::new(r"[，、；：。！？!?,.;:]").unwrap();
+    let width_re = Regex::new(r"[　！-～]").unwrap();
+    let reference = |mut s: String, o: &Options| {
+        if o.strip_control_chars {
+            s.retain(|c| {
+                (c.is_whitespace() || !c.is_control())
+                    && !matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}')
+            });
+        }
+        for (enabled, re, rep) in [
+            (o.strip_html, &*HTML, " "),
+            (o.strip_urls, &*URLS, " "),
+            (o.strip_email, &*MAIL, " "),
+            (o.strip_phone, &*PHONE, " "),
+            (o.remove_emoji, &*EMOJI, ""),
+        ] {
+            if enabled && let Cow::Owned(cleaned) = re.replace_all(&s, rep) {
+                s = cleaned;
+            }
+        }
+        if o.full_half_width_normalize && width_re.is_match(&s) {
+            s = s
+                .chars()
+                .map(|c| match c {
+                    '　' => ' ',
+                    '！'..='～' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+                    _ => c,
+                })
+                .collect();
+        }
+        if o.lowercase_english {
+            s = s.to_lowercase();
+        }
+        if o.normalize_punctuation {
+            s = punct_re.replace_all(&s, " ").into_owned();
+        }
+        if o.normalize_whitespace {
+            s = collapse(&s);
+        }
+        if o.remove_special_chars {
+            s = collapse(&SPECIAL.replace_all(&s, " "));
+        }
+        s
+    };
+    let samples = [
+        "",
+        "   \t\n  ",
+        "<p>Ｈｅｌｌｏ　Ｗｏｒｌｄ！</p>",
+        "Visit https://example.com/a?x=1 or www.test.org, mail a@b.com or call 13800138000!",
+        "中文，英文、分号；冒号：句号。感叹！问号？a-b_c@#￥%🚀🔥",
+        "Zero\u{200b}width\u{feff}and\u{0007}ctrl  spaces\t\tİΩǅ",
+        "Keep-hyphens and _underscores_ with numbers 2026.",
+    ];
+    let all_on = Options {
+        strip_control_chars: true,
+        strip_html: true,
+        strip_urls: true,
+        strip_email: true,
+        strip_phone: true,
+        remove_emoji: true,
+        full_half_width_normalize: true,
+        lowercase_english: true,
+        normalize_punctuation: true,
+        normalize_whitespace: true,
+        remove_special_chars: true,
+        ..Default::default()
+    };
+    let no_special = Options {
+        remove_special_chars: false,
+        ..all_on.clone()
+    };
+    let no_ws = Options {
+        normalize_whitespace: false,
+        remove_special_chars: false,
+        ..all_on.clone()
+    };
+    for opts in [all_on, no_special, no_ws] {
+        for &s in &samples {
+            assert_eq!(
+                clean(s.to_owned(), &opts),
+                reference(s.to_owned(), &opts),
+                "mismatch for {s:?}"
+            );
+        }
+    }
 }

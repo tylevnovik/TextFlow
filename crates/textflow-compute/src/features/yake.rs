@@ -6,15 +6,15 @@ use crate::{
     AnalysisTuning, KeywordMethod, Options, RunControl, StageRun, Tables, prepare::Prepared,
 };
 use anyhow::Result;
+use foldhash::{HashMap, HashSet, fast::RandomState};
 use indexmap::IndexMap;
 use rayon::prelude::*;
 use regex::Regex;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::{Arc, LazyLock},
-    time::Instant,
-};
+use std::sync::{Arc, LazyLock};
+use std::time::Instant;
 use textflow_kernels::runtime;
+
+type FIndexMap<K, V> = IndexMap<K, V, RandomState>;
 
 // Independent, compact function-word lists. The application-level stopword
 // dictionary already ran on the body. YAKE still needs title and connector
@@ -30,6 +30,83 @@ part per perhaps put rather same second see several seven should since six some 
 under until upon use used using value very was well were what whatever when where whether which while who whom whose why will with within without would yet you your yours yourself yourselves
 ".split_whitespace().collect()
 });
+
+// Zero-regex fast scanner matching `PARTS` identically for ASCII, CJK unified
+// ideographs (U+4E00..=U+9FFF), and common CJK punctuation.
+fn scan_fast(text: &str, visit: &mut impl FnMut(usize, usize, usize) -> Result<()>) -> Result<()> {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut count = 0usize;
+    let is_han = |c: char| ('\u{4E00}'..='\u{9FFF}').contains(&c);
+    let is_word = |b: u8| b.is_ascii_alphanumeric();
+    let is_join = |b: u8| matches!(b, b'-' | b'\'');
+    while i < len {
+        let b = bytes[i];
+        if b.is_ascii() {
+            if b.is_ascii_whitespace() {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            if is_word(b) {
+                i += 1;
+                while i < len && bytes[i].is_ascii() && is_word(bytes[i]) {
+                    i += 1;
+                }
+                loop {
+                    if i + 1 < len && is_join(bytes[i]) && is_word(bytes[i + 1]) {
+                        i += 2;
+                        while i < len && bytes[i].is_ascii() && is_word(bytes[i]) {
+                            i += 1;
+                        }
+                    } else if i < len && bytes[i] == 0xe2 {
+                        let rest = &text[i..];
+                        if let Some(after) = rest.strip_prefix('’')
+                            && after.as_bytes().first().is_some_and(|&nb| is_word(nb))
+                        {
+                            i += '’'.len_utf8() + 1;
+                            while i < len && bytes[i].is_ascii() && is_word(bytes[i]) {
+                                i += 1;
+                            }
+                            continue;
+                        }
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+                visit(count, start, i)?;
+                count += 1;
+            } else {
+                i += 1;
+                visit(count, start, i)?;
+                count += 1;
+            }
+        } else {
+            let ch = text[i..].chars().next().unwrap();
+            let start = i;
+            if is_han(ch) {
+                i += ch.len_utf8();
+                while i < len && !bytes[i].is_ascii() {
+                    let nc = text[i..].chars().next().unwrap();
+                    if is_han(nc) {
+                        i += nc.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                visit(count, start, i)?;
+                count += 1;
+            } else {
+                i += ch.len_utf8();
+                visit(count, start, i)?;
+                count += 1;
+            }
+        }
+    }
+    Ok(())
+}
 
 static ZH: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     "
@@ -115,19 +192,35 @@ impl Word {
 struct DocumentModel {
     // Keep the displayed spellings distinct even when singular and plural
     // share the same term statistics.
-    forms: IndexMap<Arc<str>, usize>,
-    words: IndexMap<Arc<str>, Word>,
+    forms: FIndexMap<Arc<str>, usize>,
+    words: FIndexMap<Arc<str>, Word>,
     links: HashMap<(usize, usize), usize>,
-    candidates: IndexMap<Phrase, usize>,
+    candidates: FIndexMap<Phrase, usize>,
     sentences: usize,
+    lower_buf: String,
 }
 impl DocumentModel {
     fn intern(&mut self, token: &str, stops: &HashSet<&str>) -> (usize, usize) {
-        let name = token.to_lowercase();
-        if let Some((form, _, &term)) = self.forms.get_full(name.as_str()) {
+        let lower: &str = if token.bytes().any(|b| b.is_ascii_uppercase())
+            || !token.is_ascii()
+                && token
+                    .chars()
+                    .any(|c| !('\u{4E00}'..='\u{9FFF}').contains(&c) && c.is_uppercase())
+        {
+            self.lower_buf.clear();
+            for c in token.chars() {
+                for lc in c.to_lowercase() {
+                    self.lower_buf.push(lc);
+                }
+            }
+            self.lower_buf.as_str()
+        } else {
+            token
+        };
+        if let Some((form, _, &term)) = self.forms.get_full(lower) {
             return (form, term);
         }
-        let name = Arc::<str>::from(name);
+        let name = Arc::<str>::from(lower);
         let stem = name
             .strip_suffix('s')
             .filter(|base| base.chars().take(3).count() == 3)
@@ -147,38 +240,63 @@ impl DocumentModel {
     fn parse(text: &str, max_words: usize, control: &RunControl) -> Result<Self> {
         let mut model = Self::default();
         let (mut latin, mut han) = (0, 0);
+        let mut fast_ok = true;
         for c in text.chars() {
-            if c.is_ascii_alphabetic() {
-                latin += 1;
+            if c.is_ascii() {
+                if c.is_ascii_alphabetic() {
+                    latin += 1;
+                }
             } else if ('一'..='鿿').contains(&c) {
                 han += 1;
+            } else if !matches!(
+                c,
+                '，' | '。'
+                    | '；'
+                    | '、'
+                    | '：'
+                    | '！'
+                    | '？'
+                    | '（'
+                    | '）'
+                    | '“'
+                    | '”'
+                    | '‘'
+                    | '’'
+                    | '【'
+                    | '】'
+                    | '《'
+                    | '》'
+                    | '—'
+                    | '…'
+            ) {
+                fast_ok = false;
             }
         }
         let stops = if han >= latin { &*ZH } else { &*EN };
         let mut head = true;
         let (mut a, mut b) = (GAP, GAP);
         let mut consumed = 0;
-        for (i, m) in PARTS.find_iter(text).enumerate() {
+        let mut visit = |i: usize, start: usize, end: usize| -> Result<()> {
             if i.is_multiple_of(512) {
                 control.check()?
             }
-            if m.start() < consumed {
-                continue;
+            if start < consumed {
+                return Ok(());
             }
-            let token = m.as_str();
+            let token = &text[start..end];
             if !token.chars().any(char::is_alphabetic) {
                 if matches!(token, "." | "!" | "?" | "。" | "！" | "？") {
                     head = true;
                 }
                 (a, b) = (GAP, GAP);
-                continue;
+                return Ok(());
             }
             if head {
                 model.sentences += 1;
             }
-            let token = if attached_period(&text[m.end()..]) {
-                consumed = m.end() + 1;
-                &text[m.start()..consumed]
+            let token = if attached_period(&text[end..]) {
+                consumed = end + 1;
+                &text[start..consumed]
             } else {
                 token
             };
@@ -196,19 +314,25 @@ impl DocumentModel {
                 }
                 *count += 1;
             }
-            // Up to three contiguous terms; a stopword can bridge two
-            // content words, but is never a valid phrase boundary.
             if !model.words[term].excluded {
-                for (start, key) in [(c, [c, GAP, GAP]), (b, [b, c, GAP]), (a, [a, b, c])]
+                for (st, key) in [(c, [c, GAP, GAP]), (b, [b, c, GAP]), (a, [a, b, c])]
                     .into_iter()
                     .take(max_words)
                 {
-                    if start != GAP && !model.words[model.forms[start]].excluded {
+                    if st != GAP && !model.words[model.forms[st]].excluded {
                         *model.candidates.entry(key).or_default() += 1;
                     }
                 }
             }
             (a, b) = (b, c);
+            Ok(())
+        };
+        if fast_ok {
+            scan_fast(text, &mut visit)?;
+        } else {
+            for (i, m) in PARTS.find_iter(text).enumerate() {
+                visit(i, m.start(), m.end())?;
+            }
         }
         Ok(model)
     }
@@ -274,10 +398,10 @@ impl DocumentModel {
             }
             scores.push((self.cost(key, count), index));
         }
-        let mut accepted = HashMap::<Signature, usize>::new();
+        let mut accepted = HashMap::<Signature, usize>::default();
         let mut ranked = Vec::new();
         let mut candidates = scores.as_mut_slice();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut batch = limit.saturating_mul(3).max(32);
         while !candidates.is_empty() {
             control.check()?;
@@ -400,12 +524,12 @@ fn rank_document(
     }
     // The legacy backend ranks by token count when no eligible phrases
     // remain (notably Chinese two-character tokens and short acronyms).
-    let mut counts = IndexMap::<&str, usize>::new();
+    let mut counts = FIndexMap::<&str, usize>::default();
     for token in &doc.tokens {
         *counts.entry(token).or_default() += 1;
     }
     counts.sort_by(|_, a, _, b| b.cmp(a));
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     // Preserve the original frequency fallback's raw prefix when no new
     // candidate limits were requested, including punctuation-only entries.
     let scan = if cfg.keyword_min_chars == 1 && cfg.yake_max_words == 3 {
@@ -552,5 +676,25 @@ mod tests {
         );
         assert_eq!(&*report.tables.keyword_result[0].keyword, "稀土");
         Ok(())
+    }
+
+    #[test]
+    fn fast_scanner_matches_regex_parts_exactly() {
+        let samples = [
+            "Vulkan 1.4 memory-bandwidth and GPU’s cache-hit ratio!",
+            "新能源汽车动力电池，2026年同比增长35%！don't stop.",
+            "foo--bar foo' 'bar (test) e.g. next word。中文与English混合。",
+            "   \t\n  123-456 a-b-c U.S.A. 中文—破折号……“引号”",
+        ];
+        for s in samples {
+            let expected: Vec<&str> = super::PARTS.find_iter(s).map(|m| m.as_str()).collect();
+            let mut got = Vec::new();
+            super::scan_fast(s, &mut |_, st, ed| {
+                got.push(&s[st..ed]);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(got, expected, "mismatch on: {s:?}");
+        }
     }
 }

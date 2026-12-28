@@ -32,7 +32,8 @@ const USAGE:&str="TextFlow Compute  ·  原生 Rust 文本统计
   --model-install <ID> 显式下载，--model-import <ID> <目录> 离线导入
   --model-verify <ID> 核验本机内容，--model-remove <ID> 移除用户安装的副本
   --embed <模型ID> 按文档计算向量，可加 --search <检索文本>
-  --backend <引擎> 与 --embed 同用，默认 rten，可选 rten_parallel、specialized、specialized_q8、ort、directml
+  --backend <引擎> 与 --embed 同用，默认 rten，可选 rten_parallel、specialized、specialized_q8、specialized_gpu、ort、directml
+  specialized_gpu 使用 Windows x64 上的 Vulkan 驱动，自动选择 FP16 协作矩阵或 FP32 分块
   specialized_q8 把 BGE Small 和 MiniLM 的 FP32 编码器临时量化为 INT8，可能改变结果
   --vector-cache <目录> 按模型、引擎和输入复用向量，默认不写缓存
   --threads <1..32> 设置 CPU 工作线程的上限（含 --stdio），优先于 TEXTFLOW_THREADS

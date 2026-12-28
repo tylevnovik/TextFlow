@@ -46,6 +46,48 @@ impl<'a> Unit<'a> {
         s.clamp(-1., 1.) as f32
     }
 
+    /// Compare one query against four targets in a single pass over `self.row`,
+    /// preserving the exact 16-lane reduction order of `dot()`.
+    #[inline]
+    pub fn similarity_4(self, targets: [Self; 4]) -> [f32; 4] {
+        let a = self.row;
+        let (a_chunks, a_tail) = a.as_chunks::<16>();
+        let (t0, t0_tail) = targets[0].row.as_chunks::<16>();
+        let (t1, t1_tail) = targets[1].row.as_chunks::<16>();
+        let (t2, t2_tail) = targets[2].row.as_chunks::<16>();
+        let (t3, t3_tail) = targets[3].row.as_chunks::<16>();
+        let mut l0 = [0f32; 16];
+        let mut l1 = [0f32; 16];
+        let mut l2 = [0f32; 16];
+        let mut l3 = [0f32; 16];
+        for ((((ac, b0), b1), b2), b3) in a_chunks.iter().zip(t0).zip(t1).zip(t2).zip(t3) {
+            for lane in 0..16 {
+                let av = ac[lane];
+                l0[lane] += av * b0[lane];
+                l1[lane] += av * b1[lane];
+                l2[lane] += av * b2[lane];
+                l3[lane] += av * b3[lane];
+            }
+        }
+        for i in 0..a_tail.len() {
+            let av = a_tail[i];
+            l0[i] += av * t0_tail[i];
+            l1[i] += av * t1_tail[i];
+            l2[i] += av * t2_tail[i];
+            l3[i] += av * t3_tail[i];
+        }
+        let s0 = l0.into_iter().map(f64::from).sum::<f64>() * (self.scale * targets[0].scale);
+        let s1 = l1.into_iter().map(f64::from).sum::<f64>() * (self.scale * targets[1].scale);
+        let s2 = l2.into_iter().map(f64::from).sum::<f64>() * (self.scale * targets[2].scale);
+        let s3 = l3.into_iter().map(f64::from).sum::<f64>() * (self.scale * targets[3].scale);
+        [
+            s0.clamp(-1., 1.) as f32,
+            s1.clamp(-1., 1.) as f32,
+            s2.clamp(-1., 1.) as f32,
+            s3.clamp(-1., 1.) as f32,
+        ]
+    }
+
     pub fn iter(self) -> impl Iterator<Item = f64> + 'a {
         self.row.iter().map(move |&x| (x as f64) * self.scale)
     }

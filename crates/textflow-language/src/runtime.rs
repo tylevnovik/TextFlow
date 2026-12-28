@@ -29,6 +29,11 @@ pub trait Runtime {
             requested.cache_namespace()
         ))
     }
+    /// Stable adapter/driver arithmetic profile of the active Vulkan session.
+    /// External runtimes already have a private cache namespace by default.
+    fn gpu_profile(&self) -> Option<&str> {
+        None
+    }
     fn start(&mut self, model: &Model, check: &Check<'_>) -> Result<String>;
     fn predict(&mut self, items: &[Input], check: &Check<'_>) -> Result<Vec<Prediction>>;
     /// Never concatenate inputs before inference. Dynamic quantization can
@@ -89,6 +94,7 @@ struct Worker {
     child: Child,
     _registration: Registration,
     compact: bool,
+    gpu_profile: Option<String>,
     input: SyncSender<Vec<u8>>,
     output: Receiver<Result<Reply>>,
 }
@@ -138,6 +144,9 @@ impl Worker {
         if let Some(root) = root {
             cmd.env("TEXTFLOW_MODEL_DIR", root);
         }
+        if backend.specialized_gpu() {
+            cmd.arg("--defer-gpu-weights");
+        }
         cmd.args([
             "--model",
             &model.id,
@@ -164,6 +173,7 @@ impl Worker {
         let (tx, output) = mpsc::sync_channel(1);
         let worker = Self {
             _registration: Registration::new(child.id()),
+            gpu_profile: None,
             child,
             compact: backend.grouped() && model.task == textflow_models::Task::Embedding,
             input,
@@ -268,17 +278,36 @@ impl Runtime for Local {
         Ok(self.backend.cache_namespace())
     }
 
+    fn gpu_profile(&self) -> Option<&str> {
+        self.worker.as_ref()?.gpu_profile.as_deref()
+    }
+
     fn start(&mut self, model: &Model, check: &Check<'_>) -> Result<String> {
         self.finish();
         check()?;
-        let worker = Worker::open(model, self.threads, self.backend, self.root.as_deref())?;
-        let Reply::Ready {
-            protocol,
-            engine,
-            fingerprint,
-        } = worker.receive(check)?
-        else {
-            bail!("推理程序没有完成初始化");
+        let mut worker = Worker::open(model, self.threads, self.backend, self.root.as_deref())?;
+        let (protocol, engine, fingerprint) = match worker.receive(check)? {
+            Reply::Ready {
+                protocol,
+                engine,
+                fingerprint,
+            } if !self.backend.specialized_gpu() => (protocol, engine, fingerprint),
+            Reply::GpuReady {
+                protocol,
+                engine,
+                fingerprint,
+                profile,
+            } if self.backend.specialized_gpu() => {
+                ensure!(
+                    !profile.is_empty()
+                        && profile.len() <= 64
+                        && profile.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
+                    "Vulkan 设备信息无效"
+                );
+                worker.gpu_profile = Some(profile);
+                (protocol, engine, fingerprint)
+            }
+            _ => bail!("推理程序没有完成初始化，请确认使用同一版本的程序和推理组件"),
         };
         ensure!(
             protocol == PROTOCOL

@@ -78,7 +78,9 @@ fn infer(m: &Model, backend: Backend, threads: &str, frames: &[Value]) -> Vec<Ve
                     assert_eq!(*dimensions, m.dimensions);
                 }
                 Reply::Error { message } => panic!("{} {backend:?}: {message}", m.id),
-                Reply::Ready { .. } => panic!("unexpected second handshake"),
+                Reply::Ready { .. } | Reply::GpuReady { .. } => {
+                    panic!("unexpected second handshake")
+                }
             }
             reply.into_predictions().unwrap()
         })
@@ -438,5 +440,156 @@ fn independent_batches_recover_source_order_without_combining_quantization_range
                 );
             }
         }
+    }
+}
+
+fn try_probe_gpu(m: &Model) -> bool {
+    let Ok(directory) = std::env::var("TEXTFLOW_MODEL_DIR") else {
+        return false;
+    };
+    let mut child = Command::new(env!("CARGO_BIN_EXE_textflow-infer"))
+        .args([
+            "--model",
+            &m.id,
+            "--backend",
+            Backend::SpecializedGpu.name(),
+            "--threads",
+            "1",
+        ])
+        .env("TEXTFLOW_MODEL_DIR", directory)
+        .env("TOKENIZERS_PARALLELISM", "false")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if let Some(line) = stdout.lines().next()
+        && let Ok(Reply::Ready { engine, .. }) = serde_json::from_str::<Reply>(line)
+    {
+        assert!(out.status.success());
+        assert!(Backend::SpecializedGpu.accepts(&engine));
+        if std::env::var("TEXTFLOW_GPU_FORCE_TILED").as_deref() == Ok("1") {
+            assert_eq!(Backend::SpecializedGpu.gpu_precision(&engine), Some("fp32"));
+        }
+        eprintln!("Vulkan engine verified: {engine}");
+        return true;
+    }
+    eprintln!(
+        "no usable Vulkan GPU for specialized_gpu test ({stdout} {}); skipping",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
+#[test]
+#[ignore = "requires the eight verified models in TEXTFLOW_MODEL_DIR and a Vulkan GPU"]
+fn gpu_models_match_rten_on_mixed_and_overflow_frames() {
+    let probe = model("bge-small-zh-v1.5").unwrap();
+    if !try_probe_gpu(probe) {
+        assert_ne!(
+            std::env::var("TEXTFLOW_TEST_VULKAN").as_deref(),
+            Ok("1"),
+            "Vulkan test requested but no usable device or model was found"
+        );
+        return;
+    }
+    for id in [
+        "bge-small-zh-v1.5",
+        "bge-small-zh-v1.5-int8",
+        "multilingual-e5-small",
+        "chinese-ner",
+        "chinese-sentiment-bert",
+        "mmarco-reranker",
+        "minilm-xnli",
+        "bge-m3",
+    ] {
+        let m = model(id).unwrap();
+        let mut input = samples(m);
+        let ordinary = input.len();
+        let long = if m.id == "bge-m3" {
+            "\u{fdfa}".repeat(513)
+        } else {
+            "人 ".repeat(600)
+        };
+        input.push(Input {
+            text: long,
+            ..input[0].clone()
+        });
+        input.push(input[0].clone());
+        let frame = json!({"items": input});
+        let base = infer(m, Backend::Rten, "3", std::slice::from_ref(&frame)).remove(0);
+        check_shape(m, &input, &base);
+        assert!(base[ordinary].truncated);
+        check_semantics(m, &input, &base);
+
+        let mut result = infer(
+            m,
+            Backend::SpecializedGpu,
+            "3",
+            &[frame.clone(), frame.clone()],
+        );
+        let rows = result.remove(0);
+        check_shape(m, &input, &rows);
+        check_semantics(m, &input, &rows);
+        assert_eq!(rows.len(), base.len());
+        for (row, expected) in rows.iter().zip(&base) {
+            assert_eq!(
+                (row.tokens, row.truncated),
+                (expected.tokens, expected.truncated),
+                "{id} token/truncation mismatch"
+            );
+            if row.truncated {
+                continue;
+            }
+            if m.task == Task::Embedding {
+                let cosine = dot(&row.values, &expected.values);
+                let floor = if m.precision == "fp32" { 0.999 } else { 0.90 };
+                assert!(cosine >= floor, "{id} specialized_gpu cosine {cosine}");
+            }
+        }
+        assert!(
+            json!(rows) == json!(result[0]),
+            "{id} specialized_gpu repeated frame changed"
+        );
+
+        let mut frames = input[..ordinary]
+            .iter()
+            .map(|item| json!({"items": [item]}))
+            .collect::<Vec<_>>();
+        frames.push(frame.clone());
+        let mut serial = infer(m, Backend::SpecializedGpu, "1", &frames);
+        assert!(
+            json!(rows) == json!(serial.pop().unwrap()),
+            "{id} specialized_gpu thread count changed predictions"
+        );
+        assert!(
+            json!(&rows[..ordinary]) == json!(serial.into_iter().flatten().collect::<Vec<_>>())
+                && json!(rows[0]) == json!(rows[ordinary + 1]),
+            "{id} specialized_gpu neighboring inputs changed predictions"
+        );
+
+        let batches = vec![json!({"items": &input[..1]}), json!({"items": &input[1..]})];
+        let mut gframes = batches.clone();
+        gframes.push(json!({"batches": batches}));
+        if m.task == Task::Embedding {
+            gframes.push(json!({"vectors": {"batches": batches}}));
+        }
+        let mut gres = infer(m, Backend::SpecializedGpu, "3", &gframes);
+        if m.task == Task::Embedding {
+            let compact = gres.pop().unwrap();
+            assert!(
+                json!(compact) == json!(gres.last().unwrap()),
+                "{id} specialized_gpu compact reply mismatch"
+            );
+        }
+        let together = gres.pop().unwrap();
+        let separate = gres.into_iter().flatten().collect::<Vec<_>>();
+        assert!(
+            json!(together) == json!(separate),
+            "{id} specialized_gpu grouped batches mismatch"
+        );
     }
 }

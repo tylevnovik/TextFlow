@@ -147,6 +147,7 @@ pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
     let mut groups = BTreeMap::new();
     let mut warnings = BTreeSet::new();
     let mut engines = BTreeSet::new();
+    let mut cached_engines = BTreeSet::new();
     if let Some(s) = data["cache_warning"].as_str() {
         warnings.insert(s);
     }
@@ -160,6 +161,8 @@ pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
         }
         if let Some(engine) = batch["engine"].as_str() {
             engines.insert(engine);
+        } else if let Some(engine) = batch["cache_engine"].as_str() {
+            cached_engines.insert(engine);
         }
         groups
             .entry((id, textflow_core::semantic::precision_label(batch)))
@@ -180,6 +183,9 @@ pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
         if let Some(hash) = data["models"][id].as_str() {
             report.push(format!("模型版本摘要 {}", clip(hash, 16)));
         }
+    }
+    for engine in cached_engines.difference(&engines) {
+        report.push(format!("缓存向量的计算引擎 {engine}"));
     }
     for engine in engines {
         report.push(format!("实际引擎 {engine}"));
@@ -238,6 +244,19 @@ mod tests {
         assert!(info.contains("FP32 转 INT8 · 逐词元量化"));
         assert!(info.contains("6 批 · 分 1 组提交"));
         assert!(info.contains("缓存命中 4 条") && info.contains("avx512vnni"));
+    }
+
+    #[test]
+    fn gpu_history_distinguishes_cached_vectors_from_live_execution() {
+        let details = json!({"backend":"specialized_gpu","threads":4,"batch_size":16,"batches":[
+            {"model":"bge","precision":"fp32","weight_precision":"int8","gpu_profile":"abc",
+            "batches":0,"groups":0,"cache_hits":4,"engine":null,
+            "cache_engine":"specialized_gpu/2+fp32+vk-tiled"}
+        ]});
+        let info = detail(&json!({}), &details).unwrap();
+        assert!(info.contains("FP32 · Vulkan 分块"));
+        assert!(info.contains("缓存向量的计算引擎 specialized_gpu/2+fp32+vk-tiled"));
+        assert!(!info.contains("实际引擎"));
     }
 
     #[test]

@@ -129,7 +129,12 @@ impl Streams {
         if estimate == 0 || min > self.ids.len() {
             return vec![];
         }
-        let dense = cells <= DENSE_BUDGET && cells <= estimate / 2;
+        let dense_limit = if parallel && runtime::threads() > 1 {
+            262_144
+        } else {
+            DENSE_BUDGET
+        };
+        let dense = cells <= dense_limit && cells <= estimate / 2;
         if !dense
             && terms <= 65_536
             && (131_072..=PARTITION_BUDGET).contains(&estimate)

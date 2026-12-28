@@ -50,6 +50,10 @@
 - [计算基准](benchmark.md) · 测试口径、复现命令与结果
 - [推理引擎评测](benchmark-inference.md) · ATEC、LCQMC、T2Retrieval 与 XNLI 的测试条件及结果
 - [本地 CPU 推理引擎](cpu-inference.md) · 八个模型的专用计算、并行 RTen 和精度复核
+- [CPU 推理优化实测](cpu-inference-optimization-2026-12-28.md) · 集成前的专项记录
+- [GPU 推理优化实测](gpu-inference-optimization-2026-12-28.md) · 集成前的专项记录
+- [后续性能优化路线图](optimization-roadmap-2026-12-28.md) · 集成前的专项记录
+- [全栈性能优化总结报告](full-optimization-report-2026-12-28.md) · 集成前的专项记录
 - [推理架构决策](adr/2026-12-26-semantic-runtime.md) · CPU 后端选择、工作进程和缓存约束
 - [自行测试推理性能](../tools/inference-bench/README.md) · 用自己的文本比较后端、批次与线程数
 

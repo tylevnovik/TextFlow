@@ -96,6 +96,32 @@ bun run smoke:desktop:real
 
 对随包程序做八模型验收时，可将 `--model-dir` 指向新建的空目录，核对报告里的 `bundled` 字段。独立计时程序和源码推理测试仍需单独准备用户模型库，参阅[推理评测](benchmark-inference.md#复现)。性能对照见[计算引擎基准](benchmark.md)。[中英文关键词评测](benchmark-keywords.md)说明如何准备两个固定测试集、复算 F1 和去重指标、比较 1 与 6 线程的结果表和冷暖缓存。评测语料留在仓库外。两种分发包仅附带评测汇总 `tools/inference-bench/results/keywords-windows-x64.csv`。更新时先复核列名、测试集指纹、统计值和隐私字段，再按 LF 换行计算 SHA-256，更新 `tools/native-dist/src/package.rs` 的允许值并跑打包验收。
 
+### 验证 Vulkan 两条计算路径
+
+需要兼容的 Windows x64 设备、已核验的本地模型库和含模型的 Studio 便携目录。运行前将 `TEXTFLOW_MODEL_DIR` 指向已安装的模型库，将 `$app` 设为解压后的便携目录。日常测试默认无需显卡。单独设置 `TEXTFLOW_TEST_VULKAN=1` 后，缺少模型或无法初始化 GPU 会导致对应专项测试失败。
+
+```powershell
+$env:TEXTFLOW_TEST_MODEL_SOURCE = Join-Path $app 'bundled-models\bge-small-zh-v1.5-int8'
+$env:TEXTFLOW_TEST_VULKAN = '1'
+try {
+    foreach ($mode in '0','1') {
+        $env:TEXTFLOW_GPU_FORCE_TILED = $mode
+        cargo test --locked --release -p textflow-infer --test specialized gpu_models -- --ignored --nocapture
+        if ($LASTEXITCODE) { throw 'GPU model test failed' }
+        bun run test:workflows -ApplicationRoot $app -ReleaseTests
+        if ($LASTEXITCODE) { throw 'GPU workflow test failed' }
+        bun run smoke:desktop:real -ApplicationRoot $app -ReleaseCapture -SemanticOnly
+        if ($LASTEXITCODE) { throw 'GPU desktop replay failed' }
+    }
+} finally {
+    $env:TEXTFLOW_TEST_VULKAN = $null
+    $env:TEXTFLOW_TEST_MODEL_SOURCE = $null
+    $env:TEXTFLOW_GPU_FORCE_TILED = $null
+}
+```
+
+自动模式只有在设备满足要求时才会选用 `vk-coop`。强制分块模式必须显示 `vk-tiled` 和 FP32。回放从下拉菜单选取真实选项，检查主题地图的 18 篇文档，再复用 18 条文档向量完成一次新查询。协议 2 的普通客户端仍收到 `ready`。本机宿主显式传入 `--defer-gpu-weights` 时，先接收 `gpu_ready` 和设备配置，首个请求才触发权重加载。
+
 ## Windows 分发
 
 默认只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包自带 Compute、推理程序和 8 个本地模型，无需安装 NSIS。模型、分词器及配置合计约 1.54 GB。构建机默认按固定修订从模型仓库获取并校验，用户首次使用无需联网。若已准备好本地文件，可在打包前设置 `$env:TEXTFLOW_BUNDLE_SOURCE = 'D:\TextFlowModels'`。指定绝对路径，下面按模型编号分目录存放三个文件，可直接使用已安装的模型库或完整发行包的 `bundled-models`。显式指定时缺失或校验失败会终止构建，绝不回退到联网下载。构建机要为应用目录、压缩包、临时副本和验证解压预留空间。

@@ -4,7 +4,7 @@
 
 ## 开始测量
 
-1. 在 Studio 模型中心或 Compute 中安装需要的模型。运行 `textflow-compute.exe --models` 可以查看模型库路径和状态。RTen 和专用 CPU 可直接使用，Windows x64 上的 `ort` 和 `directml` 另需安装加速包。
+1. 在 Studio 模型中心或 Compute 中安装需要的模型。运行 `textflow-compute.exe --models` 可以查看模型库路径和状态。RTen 和专用 CPU 可直接使用。Windows x64 还可使用 [Vulkan GPU](../../docs/semantic.md#vulkan-gpu)，Windows x64 上的 `ort` 和 `directml` 另需安装加速包。
 2. 向量、情感、实体识别使用 UTF-8 文本文件，每行一条文档。XNLI 和重排使用含 `text` 和 `pair` 的 JSONL。支持 BOM、LF、CRLF，跳过空白行，保留其他行的空格、顺序和重复项。整个文件上限 128 MiB，每个文本字段上限 256 KiB。请选取模型能完整处理的文本。
 3. 在仓库根目录打开 PowerShell，替换下列三个本地路径后运行。程序只向标准输出写一份 JSON。可加 `--output D:\bench\rten.json` 另存到新文件，父目录须存在，已存在的报告不会被覆盖。
 
@@ -21,7 +21,7 @@ cargo run --release --locked --manifest-path $manifest -- `
 
 只指定 `--worker`、`--model-dir` 和 `--corpus` 时，其余选项默认使用示例中的值。`--model` 支持八个内置推理模型。每次可请求 1–256 个线程，1–64 条文本一批，1–1000 轮热运行。最后一批按实际行数发送。请求帧超过 16 MiB 时应调小批量。
 
-`rten_parallel`、`specialized` 和 `specialized_q8` 支持 `--group` 合并多批发送。用 `--plain` 对照普通向量回复。模型、分组和传输格式见[工作进程工具](worker/README.md)。用[质量对照和自动选参工具](compare-cpu/README.md)检查预测、检索、标签和批次稳定性，或让 `tune.mjs` 在本机为每个后端分别试选线程数和批量。引擎适用范围见[本地 CPU 推理](../../docs/cpu-inference.md)。
+`rten_parallel`、`specialized`、`specialized_q8` 和 `specialized_gpu` 支持 `--group` 合并多批发送。用 `--plain` 对照普通向量回复。模型、分组和传输格式见[工作进程工具](worker/README.md)。用[质量对照和自动选参工具](compare-cpu/README.md)检查预测、检索、标签和批次稳定性，或让 `tune.mjs` 在本机为每个后端分别试选线程数和批量。引擎适用范围见[本地 CPU 推理](../../docs/cpu-inference.md)。
 
 ## 读懂结果
 

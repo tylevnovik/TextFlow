@@ -2,6 +2,8 @@
 //! dense feature-sized scratch vector is reused for the inner products.
 //! There is no document-by-document or term-by-term distance matrix.
 use crate::ClusterInfo;
+use rayon::prelude::*;
+use textflow_kernels::runtime;
 
 pub(super) type Row = Vec<(usize, f64)>;
 
@@ -33,8 +35,12 @@ fn dot(row: &Row, v: &[f64]) -> f64 {
 
 impl Vectors {
     pub fn normalize(&mut self) {
-        for row in &mut self.rows {
-            unit(row)
+        if self.rows.len() >= 256 && runtime::threads() > 1 {
+            runtime::install(|| self.rows.par_iter_mut().for_each(unit));
+        } else {
+            for row in &mut self.rows {
+                unit(row)
+            }
         }
     }
 
@@ -51,14 +57,36 @@ impl Vectors {
         for &(c, v) in candidate {
             scratch[c] = v;
         }
-        for (i, row) in self.rows.iter().enumerate() {
-            if row.is_empty() {
-                continue;
-            }
-            let s = dot(row, scratch).clamp(0., 1.);
-            if s > best[i] {
-                best[i] = s;
-                labels[i] = Some(group);
+        if self.rows.len() >= 512 && runtime::threads() > 1 {
+            let dense: &[f64] = scratch;
+            runtime::install(|| {
+                self.rows
+                    .par_chunks(256)
+                    .zip(best.par_chunks_mut(256))
+                    .zip(labels.par_chunks_mut(256))
+                    .for_each(|((rows, b_chunk), l_chunk)| {
+                        for ((row, b), l) in rows.iter().zip(b_chunk).zip(l_chunk) {
+                            if row.is_empty() {
+                                continue;
+                            }
+                            let s = dot(row, dense).clamp(0., 1.);
+                            if s > *b {
+                                *b = s;
+                                *l = Some(group);
+                            }
+                        }
+                    });
+            });
+        } else {
+            for (i, row) in self.rows.iter().enumerate() {
+                if row.is_empty() {
+                    continue;
+                }
+                let s = dot(row, scratch).clamp(0., 1.);
+                if s > best[i] {
+                    best[i] = s;
+                    labels[i] = Some(group);
+                }
             }
         }
         for &(c, _) in candidate {
@@ -210,6 +238,38 @@ impl Vectors {
         let mut scores = vec![0.; self.rows.len()];
         let mut axes = Vec::<Vec<f64>>::new();
         let mut result = vec![(0., 0.); self.rows.len()];
+        let use_col_csr = self.rows.len() >= 512 && self.rows.len() <= u32::MAX as usize;
+        let parallel = use_col_csr && runtime::threads() > 1;
+        // Build a single column-major transpose once instead of allocating
+        // `n_blocks * self.width` dense scratch vectors on every iteration.
+        let (col_ends, col_rows, col_vals) = if use_col_csr {
+            let mut counts = vec![0usize; self.width + 1];
+            for row in &self.rows {
+                for &(c, _) in row {
+                    counts[c + 1] += 1;
+                }
+            }
+            for c in 0..self.width {
+                counts[c + 1] += counts[c];
+            }
+            let total_nnz = counts[self.width];
+            let mut cursor = counts[..self.width].to_vec();
+            let mut col_rows = vec![0u32; total_nnz];
+            let mut col_vals = vec![0.0f64; total_nnz];
+            for (i, row) in self.rows.iter().enumerate() {
+                let ri = i as u32;
+                for &(c, v) in row {
+                    let at = cursor[c];
+                    col_rows[at] = ri;
+                    col_vals[at] = v;
+                    cursor[c] = at + 1;
+                }
+            }
+            (counts, col_rows, col_vals)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new())
+        };
+        let block = 512usize;
         for component in 0..2 {
             let mut seed = 137u64 + component;
             let mut axis = (0..self.width)
@@ -222,14 +282,51 @@ impl Vectors {
                 if self.control.should_abort_work() {
                     break;
                 }
-                for (row, s) in self.rows.iter().zip(&mut scores) {
-                    *s = dot(row, &axis);
+                if parallel {
+                    let ax: &[f64] = &axis;
+                    runtime::install(|| {
+                        self.rows
+                            .par_chunks(block)
+                            .zip(scores.par_chunks_mut(block))
+                            .for_each(|(rows, sc)| {
+                                for (row, s) in rows.iter().zip(sc) {
+                                    *s = dot(row, ax);
+                                }
+                            });
+                    });
+                } else {
+                    for (row, s) in self.rows.iter().zip(&mut scores) {
+                        *s = dot(row, &axis);
+                    }
                 }
                 let average = scores.iter().sum::<f64>() / n as f64;
-                axis.fill(0.);
-                for (row, &value) in self.rows.iter().zip(&scores) {
-                    for &(c, v) in row {
-                        axis[c] += v * (value - average);
+                if use_col_csr {
+                    let sc: &[f64] = &scores;
+                    let col_fn = |(c, out): (usize, &mut f64)| {
+                        let start = col_ends[c];
+                        let end = col_ends[c + 1];
+                        let mut acc = 0.0f64;
+                        for (&ri, &v) in col_rows[start..end].iter().zip(&col_vals[start..end]) {
+                            acc += v * (sc[ri as usize] - average);
+                        }
+                        *out = acc;
+                    };
+                    if parallel {
+                        runtime::install(|| {
+                            axis.par_iter_mut()
+                                .enumerate()
+                                .with_min_len(64)
+                                .for_each(col_fn);
+                        });
+                    } else {
+                        axis.iter_mut().enumerate().for_each(col_fn);
+                    }
+                } else {
+                    axis.fill(0.);
+                    for (row, &value) in self.rows.iter().zip(&scores) {
+                        for &(c, v) in row {
+                            axis[c] += v * (value - average);
+                        }
                     }
                 }
                 for basis in &axes {
@@ -247,8 +344,22 @@ impl Vectors {
                     *value /= norm;
                 }
             }
-            for (row, s) in self.rows.iter().zip(&mut scores) {
-                *s = dot(row, &axis);
+            if parallel {
+                let ax: &[f64] = &axis;
+                runtime::install(|| {
+                    self.rows
+                        .par_chunks(block)
+                        .zip(scores.par_chunks_mut(block))
+                        .for_each(|(rows, sc)| {
+                            for (row, s) in rows.iter().zip(sc) {
+                                *s = dot(row, ax);
+                            }
+                        });
+                });
+            } else {
+                for (row, s) in self.rows.iter().zip(&mut scores) {
+                    *s = dot(row, &axis);
+                }
             }
             let average = scores.iter().sum::<f64>() / n as f64;
             for (i, p) in result.iter_mut().enumerate() {
@@ -266,5 +377,61 @@ impl Vectors {
             axes.push(axis);
         }
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spherical_kmeans_and_pca_are_bitwise_identical_across_threads() {
+        let mut s = 0x1357_9bdf_2468_ace0u64;
+        let mut next = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 32) as usize
+        };
+        let width = 300;
+        let rows: Vec<Row> = (0..700)
+            .map(|_| {
+                let mut r: Row = (0..12)
+                    .map(|_| (next() % width, 1.0 + (next() % 5) as f64))
+                    .collect();
+                r.sort_unstable_by_key(|x| x.0);
+                r.dedup_by_key(|x| x.0);
+                r
+            })
+            .collect();
+        let run = |t| {
+            runtime::with_threads(t, || {
+                let mut v = Vectors {
+                    control: crate::RunControl::default(),
+                    rows: rows.clone(),
+                    width,
+                };
+                v.normalize();
+                let part = v.fit(8, 12);
+                let coords = v.coordinates();
+                (part.labels, part.cosine, coords)
+            })
+            .unwrap()
+        };
+        let (l1, s1, c1) = run(1);
+        let (l6, s6, c6) = run(6);
+        assert_eq!(l1, l6);
+        assert_eq!(
+            s1.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            s6.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            c1.iter()
+                .map(|&(a, b)| (a.to_bits(), b.to_bits()))
+                .collect::<Vec<_>>(),
+            c6.iter()
+                .map(|&(a, b)| (a.to_bits(), b.to_bits()))
+                .collect::<Vec<_>>()
+        );
     }
 }

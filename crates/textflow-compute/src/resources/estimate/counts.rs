@@ -52,7 +52,8 @@ fn pairs(c: Corpus, o: &Options, threads: u64) -> (u64, u64) {
         width.saturating_sub(min).max(1),
         width.saturating_sub(1).max(min),
     );
-    let index = if cells <= 2_097_152 && cells <= updates / 2 {
+    let dense_limit = if threads > 1 { 262_144 } else { 2_097_152 };
+    let index = if cells <= dense_limit && cells <= updates / 2 {
         let copies = if c.tokens >= 16_384 {
             threads
                 .min(c.docs)

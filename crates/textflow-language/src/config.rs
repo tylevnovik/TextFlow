@@ -36,6 +36,7 @@ pub fn backend_label(name: &str) -> &str {
         Some(Backend::RtenParallel) => "RTen CPU · 并行批次",
         Some(Backend::Specialized) => "专用 CPU · 实验",
         Some(Backend::SpecializedQ8) => "专用 CPU · Q8（实验）",
+        Some(Backend::SpecializedGpu) => "Vulkan GPU · 实验",
         Some(Backend::Ort) => "ONNX Runtime CPU",
         Some(Backend::Directml) => "DirectML GPU",
         None => name,
@@ -50,12 +51,19 @@ pub fn backend_choices(allow_q8: bool) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-pub const BACKEND_HELP: &str = "Q8 仅对 BGE Small 和 MiniLM 的 FP32 权重额外量化。专用 INT8 可能改变排序、类别或实体范围。仅 ONNX Runtime 和 DirectML 需要加速包。";
+pub const BACKEND_HELP: &str = "默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime 和 DirectML 需加速包。切换引擎可能改变结果。";
 
 /// Interpret only the metadata recorded with the result. Older runs do not
 /// have enough information to infer the activation scaling policy.
 pub fn precision_label(batch: &serde_json::Value) -> &str {
     let precision = batch["precision"].as_str().unwrap_or_default();
+    if batch["gpu_profile"].is_string() {
+        return match precision {
+            "fp16" => "FP16 · Vulkan 协作矩阵",
+            "fp32" => "FP32 · Vulkan 分块",
+            _ => precision,
+        };
+    }
     if precision == "int8" && batch["activation_quantization"] == "per_token" {
         if batch["weight_precision"] == "fp32" {
             "FP32 转 INT8 · 逐词元量化"

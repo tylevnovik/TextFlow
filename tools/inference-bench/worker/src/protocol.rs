@@ -116,9 +116,10 @@ pub(super) fn run(
         "Requested {}, got {engine}",
         options.backend.name()
     );
-    let (precision, activation_quantization) = options
+    let (requested, activation_quantization) = options
         .backend
         .precision(&options.model.id, &options.model.precision);
+    let precision = options.backend.gpu_precision(&engine).unwrap_or(requested);
     ensure!(
         fingerprint.len() == 64 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid model fingerprint"

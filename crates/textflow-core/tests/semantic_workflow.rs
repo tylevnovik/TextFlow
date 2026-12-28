@@ -358,8 +358,12 @@ fn semantic_saved_graph_uses_host_model_and_incremental_cache() -> Result<()> {
 
 #[test]
 #[ignore = "requires native resources and a local bge-small-zh-v1.5-int8 fixture"]
-fn saved_cpu_engine_switch_does_not_reuse_another_engines_vectors() -> Result<()> {
+fn saved_engine_switch_does_not_reuse_another_engines_vectors() -> Result<()> {
     let Some(source) = env::var_os("TEXTFLOW_TEST_MODEL_SOURCE").filter(|s| !s.is_empty()) else {
+        ensure!(
+            env::var("TEXTFLOW_TEST_VULKAN").as_deref() != Ok("1"),
+            "Vulkan workflow test requires TEXTFLOW_TEST_MODEL_SOURCE"
+        );
         return Ok(());
     };
     let (_dir, _config, mut engine, ws) = setup()?;
@@ -440,6 +444,30 @@ fn saved_cpu_engine_switch_does_not_reuse_another_engines_vectors() -> Result<()
     assert_eq!(warm["batches"][0]["cache_hits"], 7);
     assert_eq!(warm["batches"][0]["groups"], 0);
     assert_eq!(warm["batches"][1]["inferred"], 1);
+
+    if env::var("TEXTFLOW_TEST_VULKAN").as_deref() == Ok("1") {
+        let gpu = semantic::Backend::SpecializedGpu;
+        graph.node_mut(&vectors).unwrap().config["backend"] = json!(gpu);
+        let cold = run(&mut engine, &graph)?;
+        let batch = &cold["batches"][0];
+        let kernel = batch["engine"].as_str().context("Vulkan engine missing")?;
+        assert_eq!(cold["backend"], gpu.name());
+        assert_eq!(batch["inferred"], 7);
+        assert_eq!(batch["cache_hits"], 0);
+        assert_eq!(batch["precision"], gpu.gpu_precision(kernel).unwrap());
+        assert!(batch["gpu_profile"].is_string());
+        assert_eq!(cold["batches"][1]["engine"], kernel);
+        graph.node_mut(&edit.focus).unwrap().config["query"] = json!("公共交通");
+        let hit = run(&mut engine, &graph)?;
+        let cached = &hit["batches"][0];
+        assert_eq!(cached["cache_hits"], 7);
+        assert_eq!(cached["cache_engine"], kernel);
+        assert_eq!(cached["gpu_profile"], batch["gpu_profile"]);
+        assert_eq!(cached["precision"], batch["precision"]);
+        assert!(cached["engine"].is_null());
+        assert_eq!(hit["batches"][1]["inferred"], 1);
+        assert_eq!(hit["batches"][1]["engine"], kernel);
+    }
     Ok(())
 }
 

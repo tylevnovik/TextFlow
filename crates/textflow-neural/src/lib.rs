@@ -16,6 +16,7 @@ pub const MAX_GROUP_ROWS: usize = 128;
 // Change this when any numerical policy in the packed encoder changes. It is
 // independent of the wire protocol and the version of the desktop app.
 const SPECIALIZED_REVISION: &str = "3";
+const SPECIALIZED_GPU_REVISION: &str = "2";
 pub const RTEN_PARALLEL_ENGINE: &str = "rten_parallel/0.28.0+pack";
 
 /// Local feature class for the vector cache. The host needs to compute this
@@ -63,16 +64,18 @@ pub enum Backend {
     RtenParallel,
     Specialized,
     SpecializedQ8,
+    SpecializedGpu,
     Ort,
     Directml,
 }
 
 impl Backend {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Rten,
         Self::RtenParallel,
         Self::Specialized,
         Self::SpecializedQ8,
+        Self::SpecializedGpu,
         Self::Ort,
         Self::Directml,
     ];
@@ -87,6 +90,7 @@ impl Backend {
             Self::RtenParallel => "rten_parallel",
             Self::Specialized => "specialized",
             Self::SpecializedQ8 => "specialized_q8",
+            Self::SpecializedGpu => "specialized_gpu",
             Self::Ort => "ort",
             Self::Directml => "directml",
         }
@@ -95,6 +99,9 @@ impl Backend {
     pub fn accepts(self, engine: &str) -> bool {
         if self == Self::RtenParallel {
             return engine == RTEN_PARALLEL_ENGINE;
+        }
+        if self.specialized_gpu() {
+            return self.gpu_precision(engine).is_some();
         }
         if self.specialized() {
             return engine
@@ -129,6 +136,8 @@ impl Backend {
     pub fn cache_namespace(self) -> String {
         if self.specialized() {
             format!("{}/{SPECIALIZED_REVISION}+{}", self.name(), cpu_class())
+        } else if self.specialized_gpu() {
+            format!("{}/{SPECIALIZED_GPU_REVISION}", self.name())
         } else if self == Self::RtenParallel {
             format!("{RTEN_PARALLEL_ENGINE}+{}", cpu_class())
         } else {
@@ -141,6 +150,23 @@ impl Backend {
         matches!(self, Self::Specialized | Self::SpecializedQ8)
     }
 
+    pub fn specialized_gpu(self) -> bool {
+        self == Self::SpecializedGpu
+    }
+
+    /// Only a live device can resolve the Vulkan precision. Do not infer it
+    /// from the weight file or the presence of an environment override.
+    pub fn gpu_precision(self, engine: &str) -> Option<&'static str> {
+        if !self.specialized_gpu() {
+            return None;
+        }
+        match engine.strip_prefix(&self.cache_namespace())? {
+            "+fp16+vk-coop" => Some("fp16"),
+            "+fp32+vk-tiled" => Some("fp32"),
+            _ => None,
+        }
+    }
+
     pub fn requantizes(self, model: &str) -> bool {
         self == Self::SpecializedQ8 && matches!(model, "bge-small-zh-v1.5" | "minilm-xnli")
     }
@@ -148,7 +174,9 @@ impl Backend {
     /// Precision of the encoder projections and how their inputs are scaled.
     /// Neither the stored model nor its fingerprint changes at runtime.
     pub fn precision<'a>(self, model: &str, source: &'a str) -> (&'a str, &'static str) {
-        if self.specialized() && (source == "int8" || self.requantizes(model)) {
+        if self.specialized_gpu() {
+            ("auto", "none")
+        } else if self.specialized() && (source == "int8" || self.requantizes(model)) {
             ("int8", "per_token")
         } else if source == "int8" {
             (source, "onnx_dynamic")
@@ -158,7 +186,7 @@ impl Backend {
     }
 
     pub fn grouped(self) -> bool {
-        self == Self::RtenParallel || self.specialized()
+        self == Self::RtenParallel || self.specialized() || self.specialized_gpu()
     }
 
     pub fn needs_acceleration(self) -> bool {
@@ -166,7 +194,7 @@ impl Backend {
     }
 }
 
-/// Wire extension for opt-in CPU engines only. The normal `Batch` and
+/// Wire extension for engines that support grouped inference. The normal `Batch` and
 /// `Reply::Predictions` shapes do not change. Results are flattened in order.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -247,6 +275,14 @@ pub enum Reply {
         engine: String,
         fingerprint: String,
     },
+    /// Sent only when a client explicitly requests a deferred Vulkan load.
+    /// The device is initialized but no model files have been opened yet.
+    GpuReady {
+        protocol: u32,
+        engine: String,
+        fingerprint: String,
+        profile: String,
+    },
     Predictions {
         rows: Vec<Prediction>,
     },
@@ -321,6 +357,45 @@ mod tests {
             assert!(b.accepts(&format!("{}+int8-token+rten-i8", b.cache_namespace())));
         }
         assert!(!Backend::Rten.accepts("rten_parallel/1"));
+        assert!(Backend::SpecializedGpu.grouped());
+        assert!(!Backend::SpecializedGpu.needs_acceleration());
+        assert!(!Backend::SpecializedGpu.specialized());
+        let gns = Backend::SpecializedGpu.cache_namespace();
+        assert!(Backend::SpecializedGpu.accepts_model(
+            &format!("{gns}+fp16+vk-coop"),
+            "bge-small-zh-v1.5",
+            "fp32"
+        ));
+        assert!(Backend::SpecializedGpu.accepts_model(
+            &format!("{gns}+fp32+vk-tiled"),
+            "bge-m3",
+            "int8"
+        ));
+        assert!(!Backend::SpecializedGpu.accepts_model(
+            "specialized_gpu/99+fp16+vk-coop",
+            "bge-small-zh-v1.5",
+            "fp32"
+        ));
+        assert!(!Backend::SpecializedGpu.accepts_model(
+            &format!("{gns}+fp16+unknown"),
+            "bge-small-zh-v1.5",
+            "fp32"
+        ));
+        assert!(!Backend::Directml.accepts(&format!("{gns}+fp16+vk-coop")));
+        assert!(!Backend::Specialized.accepts(&format!("{gns}+fp16+vk-coop")));
+        assert_eq!(
+            Backend::SpecializedGpu.precision("bge-small-zh-v1.5", "fp32"),
+            ("auto", "none")
+        );
+        let gpu = Backend::SpecializedGpu;
+        for (kernel, precision) in [("fp16+vk-coop", "fp16"), ("fp32+vk-tiled", "fp32")] {
+            assert_eq!(
+                gpu.gpu_precision(&format!("{gns}+{kernel}")),
+                Some(precision)
+            );
+        }
+        assert!(!gpu.accepts(&format!("{gns}+fp16+vk-tiled")));
+        assert!(!gpu.accepts(&format!("{gns}+fp32+vk-coop")));
         assert!(Backend::parse("auto").is_none());
     }
 }

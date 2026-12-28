@@ -1,4 +1,5 @@
 use super::{Community, Graph};
+use foldhash::HashMap;
 use serde_json::{Value, json};
 use std::{
     cmp::Reverse,
@@ -20,7 +21,7 @@ fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
     let mut adj = g
         .adj
         .iter()
-        .map(|row| row.iter().copied().collect::<BTreeMap<_, _>>())
+        .map(|row| row.iter().copied().collect::<HashMap<_, _>>())
         .collect::<Vec<_>>();
     let mut degree = adj
         .iter()
@@ -64,8 +65,10 @@ fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
         if queue.len() > 4 * g.edges.len() {
             queue.clear();
             for (a, neighbors) in adj.iter().enumerate() {
-                for (&b, &w) in neighbors.range(a + 1..) {
-                    queue.push(gain(a, b, w, m, &degree))
+                for (&b, &w) in neighbors {
+                    if b > a {
+                        queue.push(gain(a, b, w, m, &degree))
+                    }
                 }
             }
         }

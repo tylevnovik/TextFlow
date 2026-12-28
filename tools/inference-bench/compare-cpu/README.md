@@ -2,6 +2,8 @@
 
 这个开发工具让同一个 `textflow-infer` 可执行文件，用多种 CPU 后端处理同一组请求。模型必须已安装。工具不下载模型、不连接项目，也不把语料或预测写入报告。计时和吞吐量请用[工作进程测速工具](../README.md)。
 
+默认只比较 CPU。要比较 Vulkan，在 Windows x64 上为质量或吞吐量命令显式指定 `--backends rten,specialized_gpu`。设置 `TEXTFLOW_GPU_FORCE_TILED=1` 可验证 FP32 分块回退。查看报告的 `engine` 字段区分 `vk-coop` 和 `vk-tiled`。自动模式在设备不支持协作矩阵时也会使用分块路径。用 `--check-group 6` 检查分组送入同一引擎时的输出一致性。
+
 ## 运行
 
 在仓库根目录执行。将路径替换为已准备的本地文件，输出路径应当尚不存在。

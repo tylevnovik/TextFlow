@@ -23,6 +23,7 @@ fn worker(plan: &Plan, spec: &Model, items: u64, chars: u64, cjk: bool, lanes: u
         Backend::Rten => (200, 120, 12),
         Backend::RtenParallel => (250, 175, 16),
         Backend::Specialized | Backend::SpecializedQ8 => (150, 115, 16),
+        Backend::SpecializedGpu => (210, 40, 24),
         Backend::Ort => (200, 130, 76),
         Backend::Directml => (200, 130, 104),
     };
@@ -67,7 +68,7 @@ fn phase(results: u64, working: u64, model: u64) -> Work {
     )
 }
 
-fn graph(plan: &Plan, units: u64, dim: u64) -> Work {
+fn graph(plan: &Plan, units: u64, dim: u64, threads: u64) -> Work {
     let a = &plan.analysis;
     let graph_k = a.neighbor_k().max(a.duplicate_k()).min(256) as u64;
     let umap = a.projection == Projection::Umap;
@@ -81,10 +82,15 @@ fn graph(plan: &Plan, units: u64, dim: u64) -> Work {
         IndexKind::Hnsw => true,
     };
     let mut working = if k > 0 {
-        sum([
-            edges.saturating_mul(16),
-            units.saturating_mul(if approximate { 512 } else { 24 }),
-        ])
+        if approximate {
+            sum([edges.saturating_mul(16), units.saturating_mul(512)])
+        } else if units <= 16_384 && units > 64 {
+            let pair_count = units.div_ceil(64).div_ceil(2);
+            let workers = threads.clamp(1, 32).min(pair_count).max(1);
+            workers.saturating_mul(sum([edges.saturating_mul(16), units.saturating_mul(40)]))
+        } else {
+            sum([edges.saturating_mul(16), units.saturating_mul(24)])
+        }
     } else {
         0
     };
@@ -140,6 +146,7 @@ fn embedding(
     e: &Embedding,
     spec: &Model,
     lanes: u64,
+    threads: u64,
 ) -> Work {
     let dim = spec.dimensions as u64;
     let text = match e.source {
@@ -227,7 +234,7 @@ fn embedding(
         process,
     );
     // embeddings::run stops the process before graph construction and MMR.
-    let mut analysis = graph(plan, units, dim);
+    let mut analysis = graph(plan, units, dim, threads);
     let keyword_rows = selected.saturating_mul(1088);
     analysis.kept.semantic = sum([analysis.kept.semantic, keyword_rows]);
     analysis.peak.semantic = sum([analysis.peak.semantic, workspace, phrases, keyword_rows]);
@@ -267,7 +274,7 @@ pub(super) fn analyze(input: InputSize, c: Corpus, plan: &Plan, threads: u64) ->
     if let Some(e) = &plan.embedding
         && let Ok(spec) = model(&e.model)
     {
-        work = embedding(input, c, plan, e, spec, lanes);
+        work = embedding(input, c, plan, e, spec, lanes, threads);
     }
     for id in plan.required() {
         let Ok(spec) = model(id) else { continue };

@@ -20,6 +20,21 @@ test("Q8 comparisons include both FP32 models and skip redundant INT8 reruns by 
   expect(() => selectedBackends("minilm-xnli", "rten,rten")).toThrow("duplicate");
 });
 
+test("Vulkan is opt-in and accepts only the two recorded precision and kernel pairs", () => {
+  const id = "bge-small-zh-v1.5";
+  expect(selectedBackends(id).has("specialized_gpu")).toBe(false);
+  expect([...selectedBackends(id, "specialized_gpu")]).toEqual(["rten", "specialized_gpu"]);
+  const plan = corpus([{text: "a"}]);
+  function read(suffix) {
+    const handshake = {...ready, engine: "specialized_gpu/2+" + suffix};
+    return predictions(jsonl([handshake, frame([row([1, 0])])]), "specialized_gpu", ready.fingerprint, plan);
+  }
+  for (const suffix of ["fp16+vk-coop", "fp32+vk-tiled"]) expect(read(suffix).rows.length).toBe(1);
+  for (const suffix of ["fp32+vk-coop", "fp16+vk-tiled", "fp16+other"]) {
+    expect(() => read(suffix)).toThrow("unexpected Vulkan");
+  }
+});
+
 test("grouped vectors retain logical boundaries, little-endian floats and tail order", () => {
   const plan = corpus(["aa", "e", "ccccc", "ddd", "bbbb"].map(text => ({text})));
   const g = grouped(plan, model, 2);

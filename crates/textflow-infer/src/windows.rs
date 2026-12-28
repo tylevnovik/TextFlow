@@ -13,6 +13,7 @@ pub struct Accelerated {
     session: Session,
     model: &'static Model,
     gpu: bool,
+    scratch: Vec<Vec<i64>>,
     // The read-only handles outlive the session.
     _files: RuntimeFiles,
 }
@@ -69,6 +70,8 @@ impl Accelerated {
             .build()?;
         let gpu = options.backend == textflow_neural::Backend::Directml;
         let mut builder = Session::builder(&env)?
+            .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
+            .map_err(ort::Error::<()>::from)?
             .with_intra_threads(options.threads)
             .map_err(ort::Error::<()>::from)?
             .with_inter_threads(1)
@@ -79,7 +82,12 @@ impl Accelerated {
             builder = builder
                 .with_memory_pattern(false)
                 .map_err(ort::Error::<()>::from)?
-                .with_execution_providers([ort::ep::DirectML::default().build().error_on_failure()])
+                .with_execution_providers([ort::ep::DirectML::default()
+                    .with_performance_preference(
+                        ort::ep::directml::PerformancePreference::HighPerformance,
+                    )
+                    .build()
+                    .error_on_failure()])
                 .map_err(ort::Error::<()>::from)
                 .context("无法创建 DirectML 推理设备，请检查驱动或手动选择 CPU")?;
         }
@@ -90,10 +98,12 @@ impl Accelerated {
             session.outputs().iter().any(|o| o.name() == model.output),
             "模型没有注册输出"
         );
+        let scratch = (0..model.inputs.len()).map(|_| Vec::new()).collect();
         Ok(Self {
             session,
             model,
             gpu,
+            scratch,
             _files: files,
         })
     }
@@ -110,14 +120,11 @@ impl Accelerated {
 
     pub(crate) fn forward(&mut self, batch: &Padded) -> Result<Vec<f32>> {
         let mut inputs = Vec::with_capacity(self.model.inputs.len());
-        for name in &self.model.inputs {
-            let values = batch
-                .column(name)?
-                .iter()
-                .copied()
-                .map(i64::from)
-                .collect::<Vec<_>>();
-            let tensor = ort::value::Tensor::from_array((batch.shape, values))?;
+        for (name, buf) in self.model.inputs.iter().zip(&mut self.scratch) {
+            let col = batch.column(name)?;
+            buf.clear();
+            buf.extend(col.iter().copied().map(i64::from));
+            let tensor = ort::value::TensorRef::from_array_view((batch.shape, buf.as_slice()))?;
             inputs.push((name.as_str(), ort::session::SessionInputValue::from(tensor)));
         }
         let outputs = self.session.run(inputs)?;

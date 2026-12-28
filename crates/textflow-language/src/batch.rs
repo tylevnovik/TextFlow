@@ -85,6 +85,23 @@ impl Batches<'_> {
         self.active = None;
         self.engine = None;
     }
+    fn ensure_active(&mut self, spec: &Model) -> Result<()> {
+        if self.active.as_ref() == Some(&spec.id) {
+            return Ok(());
+        }
+        self.stop();
+        let engine = self.runtime.start(spec, self.check).with_context(|| {
+            if self.backend.specialized_gpu() {
+                "无法初始化 Vulkan，请检查显卡驱动，或将推理引擎改为 RTen CPU".to_owned()
+            } else {
+                format!("无法载入「{}」。请到模型中心检查是否已安装", spec.name)
+            }
+        })?;
+        self.active = Some(spec.id.clone());
+        self.engine = Some(engine);
+        Ok(())
+    }
+
     pub fn run(
         &mut self,
         spec: &Model,
@@ -98,13 +115,29 @@ impl Batches<'_> {
         let started = Instant::now();
         let fingerprint = spec.fingerprint();
         let embedding = spec.task == Task::Embedding;
-        let (precision, quantization) = self.backend.precision(&spec.id, &spec.precision);
+        let (mut precision, quantization) = self.backend.precision(&spec.id, &spec.precision);
+        let mut namespace = self.cache_namespace.clone();
+        if self.backend.specialized_gpu() {
+            // Device selection can silently change the arithmetic even with
+            // identical model bytes and backend name. Resolve it before lookup.
+            if self.active.as_ref() != Some(&spec.id) {
+                progress(0., "检查 Vulkan 设备与计算精度");
+            }
+            self.ensure_active(spec)?;
+            let engine = self.engine.as_deref().context("缺少 Vulkan 引擎信息")?;
+            precision = self
+                .backend
+                .gpu_precision(engine)
+                .context("未知的 Vulkan 计算精度")?;
+            let profile = self.runtime.gpu_profile().unwrap_or("external");
+            namespace = format!("{namespace}:{engine}:{profile}");
+        }
         // Grouping is a transport optimization. The original ONNX INT8 graph
         // still sees exactly the same ordered batch as the default backend.
         let batch_cache = quantization == "onnx_dynamic";
         let cache_id = format!(
             "{}:{}:{}",
-            self.cache_namespace,
+            namespace,
             env!("CARGO_PKG_VERSION"),
             fingerprint
         );
@@ -211,13 +244,8 @@ impl Batches<'_> {
                 continue;
             }
             if self.active.as_ref() != Some(&spec.id) {
-                self.stop();
                 progress(start as f32 / todo.len() as f32, "核验并载入本机模型");
-                let engine = self.runtime.start(spec, self.check).with_context(|| {
-                    format!("无法载入「{}」。请到模型中心检查是否已安装", spec.name)
-                })?;
-                self.active = Some(spec.id.clone());
-                self.engine = Some(engine);
+                self.ensure_active(spec)?;
             }
             batches += group.batches.len();
             groups += 1;
@@ -244,7 +272,7 @@ impl Batches<'_> {
         if batches == 0 {
             progress(1., "已复用向量缓存");
         }
-        self.audit.push(json!({
+        let mut audit = json!({
             "model":spec.id, "revision":spec.revision, "model_sha256":fingerprint,
             "engine":if batches == 0 { None } else { self.engine.as_deref() },
             "inputs":items.len(), "repeated":duplicates.len(), "cache_hits":hits,
@@ -254,7 +282,14 @@ impl Batches<'_> {
             "weight_precision":spec.precision, "precision":precision,
             "activation_quantization":quantization,
             "cache_warning":cache_warning, "duration_ms":started.elapsed().as_secs_f64()*1e3
-        }));
+        });
+        if self.backend.specialized_gpu() {
+            audit["gpu_profile"] = json!(self.runtime.gpu_profile());
+            if embedding {
+                audit["cache_engine"] = json!(self.engine);
+            }
+        }
+        self.audit.push(audit);
         for (i, first) in duplicates {
             output[i] = output[first].clone();
         }

@@ -47,25 +47,45 @@ fn pca(
         return Ok((xy, explained));
     }
     let dim = matrix[0].row.len();
-    let mut mean = vec![0.; dim];
-    for (i, row) in matrix.iter().enumerate() {
-        if i % 512 == 0 {
+    let mean_parts: Vec<Vec<f64>> = matrix
+        .par_chunks(1024)
+        .map(|block| -> Result<Vec<f64>> {
             check()?;
-        }
-        for (m, v) in mean.iter_mut().zip(row.iter()) {
+            let mut acc = vec![0.; dim];
+            for row in block {
+                for (m, v) in acc.iter_mut().zip(row.iter()) {
+                    *m += v;
+                }
+            }
+            Ok(acc)
+        })
+        .collect::<Result<_>>()?;
+    let mut mean = vec![0.; dim];
+    for part in mean_parts {
+        for (m, v) in mean.iter_mut().zip(part) {
             *m += v;
         }
     }
     for m in &mut mean {
         *m /= n as f64;
     }
-    let mut variance = vec![0.; dim];
-    for (i, row) in matrix.iter().enumerate() {
-        if i % 512 == 0 {
+    let var_parts: Vec<Vec<f64>> = matrix
+        .par_chunks(1024)
+        .map(|block| -> Result<Vec<f64>> {
             check()?;
-        }
-        for ((v, m), x) in variance.iter_mut().zip(&mean).zip(row.iter()) {
-            *v += (x - m) * (x - m);
+            let mut acc = vec![0.; dim];
+            for row in block {
+                for ((v, m), x) in acc.iter_mut().zip(&mean).zip(row.iter()) {
+                    *v += (x - m) * (x - m);
+                }
+            }
+            Ok(acc)
+        })
+        .collect::<Result<_>>()?;
+    let mut variance = vec![0.; dim];
+    for part in var_parts {
+        for (v, x) in variance.iter_mut().zip(part) {
+            *v += x;
         }
     }
     let total: f64 = variance.iter().sum();
@@ -74,6 +94,8 @@ fn pca(
     }
     let mut previous = Vec::new();
     let mut random = Sequence::new(SEED);
+    let n_blocks = n.div_ceil(1024);
+    let mut scratch_pool: Vec<Vec<f64>> = (0..n_blocks).map(|_| vec![0.; dim]).collect();
     for axis in 0..2.min(dim) {
         let mut vector: Vec<_> = variance
             .iter()
@@ -85,30 +107,72 @@ fn pca(
         for _ in 0..iterations {
             check()?;
             // Fixed row blocks give the same reduction order at 1 and N threads.
-            let buffers: Vec<Vec<f64>> = matrix
+            // Reuse per-block accumulators to eliminate repeated heap allocations.
+            let mean_dot_v: f64 = inner(&mean, &vector);
+            let w_sums: Vec<f64> = matrix
                 .par_chunks(1024)
-                .map(|block| -> Result<Vec<f64>> {
+                .zip(scratch_pool.par_iter_mut())
+                .map(|(block, scratch)| -> Result<f64> {
                     check()?;
-                    let mut scratch = vec![0.; dim];
-                    for row in block {
-                        let weight: f64 = row
-                            .iter()
-                            .zip(&mean)
-                            .zip(&vector)
-                            .map(|((x, m), v)| (x - m) * v)
-                            .sum();
-                        for ((g, x), &m) in scratch.iter_mut().zip(row.iter()).zip(&mean) {
-                            *g += (x - m) * weight;
+                    scratch.fill(0.);
+                    let mut sum_w = 0.0f64;
+                    let (quads, rem) = block.as_chunks::<4>();
+                    for quad in quads {
+                        let [r0, r1, r2, r3] = [quad[0].row, quad[1].row, quad[2].row, quad[3].row];
+                        let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                        for j in 0..dim {
+                            let v = vector[j];
+                            d0 += (r0[j] as f64) * v;
+                            d1 += (r1[j] as f64) * v;
+                            d2 += (r2[j] as f64) * v;
+                            d3 += (r3[j] as f64) * v;
+                        }
+                        let w0 = d0 * quad[0].scale - mean_dot_v;
+                        let w1 = d1 * quad[1].scale - mean_dot_v;
+                        let w2 = d2 * quad[2].scale - mean_dot_v;
+                        let w3 = d3 * quad[3].scale - mean_dot_v;
+                        sum_w = (((sum_w + w0) + w1) + w2) + w3;
+                        let (ws0, ws1, ws2, ws3) = (
+                            w0 * quad[0].scale,
+                            w1 * quad[1].scale,
+                            w2 * quad[2].scale,
+                            w3 * quad[3].scale,
+                        );
+                        for j in 0..dim {
+                            let acc = scratch[j];
+                            scratch[j] = (((acc + (r0[j] as f64) * ws0) + (r1[j] as f64) * ws1)
+                                + (r2[j] as f64) * ws2)
+                                + (r3[j] as f64) * ws3;
                         }
                     }
-                    Ok(scratch)
+                    for row in rem {
+                        let weight = row
+                            .row
+                            .iter()
+                            .zip(&vector)
+                            .map(|(&x, &v)| (x as f64) * v)
+                            .sum::<f64>()
+                            * row.scale
+                            - mean_dot_v;
+                        sum_w += weight;
+                        let ws = weight * row.scale;
+                        for (g, &x) in scratch.iter_mut().zip(row.row) {
+                            *g += (x as f64) * ws;
+                        }
+                    }
+                    Ok(sum_w)
                 })
                 .collect::<Result<_>>()?;
             let mut next = vec![0.; dim];
-            for buffer in buffers {
-                for (a, x) in next.iter_mut().zip(buffer) {
+            let mut total_w = 0.0f64;
+            for (buffer, sw) in scratch_pool.iter().zip(w_sums) {
+                total_w += sw;
+                for (a, &x) in next.iter_mut().zip(buffer) {
                     *a += x;
                 }
+            }
+            for (a, &m) in next.iter_mut().zip(&mean) {
+                *a -= m * total_w;
             }
             if orthonormalize(&mut next, &previous) <= total * 1e-12 {
                 vector.fill(0.);
@@ -130,18 +194,41 @@ fn pca(
                 *v = -*v;
             }
         }
-        for (i, (row, point)) in matrix.iter().zip(&mut xy).enumerate() {
-            if i % 512 == 0 {
+        let mean_dot_v: f64 = inner(&mean, &vector);
+        xy.par_chunks_mut(1024)
+            .zip(matrix.par_chunks(1024))
+            .try_for_each(|(pts, rows)| -> Result<()> {
                 check()?;
-            }
-            point[axis] = row
-                .iter()
-                .zip(&mean)
-                .zip(&vector)
-                .map(|((x, m), v)| (x - m) * v)
-                .sum();
-            explained[axis] += point[axis] * point[axis] / total;
-        }
+                let (p_quads, p_rem) = pts.as_chunks_mut::<4>();
+                let (r_quads, r_rem) = rows.as_chunks::<4>();
+                for (pq, rq) in p_quads.iter_mut().zip(r_quads) {
+                    let [r0, r1, r2, r3] = [rq[0].row, rq[1].row, rq[2].row, rq[3].row];
+                    let (mut d0, mut d1, mut d2, mut d3) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+                    for j in 0..dim {
+                        let v = vector[j];
+                        d0 += (r0[j] as f64) * v;
+                        d1 += (r1[j] as f64) * v;
+                        d2 += (r2[j] as f64) * v;
+                        d3 += (r3[j] as f64) * v;
+                    }
+                    pq[0][axis] = d0 * rq[0].scale - mean_dot_v;
+                    pq[1][axis] = d1 * rq[1].scale - mean_dot_v;
+                    pq[2][axis] = d2 * rq[2].scale - mean_dot_v;
+                    pq[3][axis] = d3 * rq[3].scale - mean_dot_v;
+                }
+                for (point, row) in p_rem.iter_mut().zip(r_rem) {
+                    point[axis] = row
+                        .row
+                        .iter()
+                        .zip(&vector)
+                        .map(|(&x, &v)| (x as f64) * v)
+                        .sum::<f64>()
+                        * row.scale
+                        - mean_dot_v;
+                }
+                Ok(())
+            })?;
+        explained[axis] += xy.iter().map(|p| p[axis] * p[axis]).sum::<f64>() / total;
         previous = vector;
     }
     Ok((xy, explained))
@@ -181,24 +268,24 @@ fn membership(dist: &[f64]) -> Vec<f64> {
 }
 
 fn fuzzy(graph: &Graph, epochs: usize, check: &Check<'_>) -> Result<Vec<Edge>> {
-    let mut outgoing = Vec::with_capacity(graph.len());
-    for (i, row) in graph.iter().enumerate() {
-        if i % 64 == 0 {
+    let outgoing: Vec<Vec<(usize, f64)>> = graph
+        .par_iter()
+        .map(|row| -> Result<Vec<(usize, f64)>> {
             check()?;
-        }
-        let distances: Vec<_> = row
-            .iter()
-            .take(K)
-            .map(|hit| distance(hit.score) as f64)
-            .collect();
-        let mut weights: Vec<_> = row
-            .iter()
-            .zip(membership(&distances))
-            .map(|(hit, w)| (hit.id, w))
-            .collect();
-        weights.sort_unstable_by_key(|&(id, _)| id);
-        outgoing.push(weights);
-    }
+            let distances: Vec<_> = row
+                .iter()
+                .take(K)
+                .map(|hit| distance(hit.score) as f64)
+                .collect();
+            let mut weights: Vec<_> = row
+                .iter()
+                .zip(membership(&distances))
+                .map(|(hit, w)| (hit.id, w))
+                .collect();
+            weights.sort_unstable_by_key(|&(id, _)| id);
+            Ok(weights)
+        })
+        .collect::<Result<_>>()?;
     let mut edges = Vec::new();
     for (i, links) in outgoing.iter().enumerate() {
         if i % 512 == 0 {
@@ -226,6 +313,54 @@ fn fuzzy(graph: &Graph, epochs: usize, check: &Check<'_>) -> Result<Vec<Edge>> {
     Ok(edges)
 }
 
+/// Deterministic IEEE-754 `x^B` (`exp2(B * log2(x))`) avoiding libm `powf`
+/// overhead in the UMAP SGD inner loop (max relative error < 2e-7 on finite positive x).
+#[inline]
+fn fast_pow_b(x: f64) -> f64 {
+    if !(x.is_finite() && x > 0.0) {
+        return x.powf(B);
+    }
+    let bits = x.to_bits();
+    let exp = (((bits >> 52) & 0x7ff) as i32) - 1023;
+    let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    // Reduce m into [sqrt(0.5), sqrt(2)] for symmetric log2 accuracy.
+    let (m, e) = if m > std::f64::consts::SQRT_2 {
+        (m * 0.5, exp + 1)
+    } else {
+        (m, exp)
+    };
+    let z = (m - 1.0) / (m + 1.0);
+    let z2 = z * z;
+    // log2(m) = (2/ln2) * z * (1 + z^2/3 + z^4/5 + z^6/7 + z^8/9)
+    let p = 1.0 / 9.0;
+    let p = p * z2 + 1.0 / 7.0;
+    let p = p * z2 + 1.0 / 5.0;
+    let p = p * z2 + 1.0 / 3.0;
+    let p = p * z2 + 1.0;
+    let log2_x = (e as f64) + (2.0 * std::f64::consts::LOG2_E) * z * p;
+    let y = B * log2_x;
+    if y < -1020.0 {
+        return 0.0;
+    }
+    if y > 1020.0 {
+        return f64::INFINITY;
+    }
+    let yi = y.round();
+    let yf = y - yi; // [-0.5, 0.5]
+    let t = yf * std::f64::consts::LN_2;
+    // degree-7 Taylor for exp(t) on |t| <= 0.347 (err < 5e-9)
+    let mut e_t = 1.0 / 5040.0;
+    e_t = e_t * t + 1.0 / 720.0;
+    e_t = e_t * t + 1.0 / 120.0;
+    e_t = e_t * t + 1.0 / 24.0;
+    e_t = e_t * t + 1.0 / 6.0;
+    e_t = e_t * t + 0.5;
+    e_t = e_t * t + 1.0;
+    e_t = e_t * t + 1.0;
+    let scale = f64::from_bits((((yi as i64) + 1023) as u64) << 52);
+    e_t * scale
+}
+
 fn step(points: &mut [Point], i: usize, j: usize, alpha: f64, attract: bool) {
     let x = points[i][0] - points[j][0];
     let y = points[i][1] - points[j][1];
@@ -233,7 +368,7 @@ fn step(points: &mut [Point], i: usize, j: usize, alpha: f64, attract: bool) {
     if dist == 0. {
         return;
     }
-    let strength = A * dist.powf(B);
+    let strength = A * fast_pow_b(dist);
     let direction = if attract {
         -strength / dist
     } else {
@@ -334,4 +469,21 @@ pub(super) fn embed(
         "neighbors":K.min(n-1),"epochs":epochs,"spread":1.0,"min_dist":0.1,
         "negative_sample_rate":NEGATIVE,"fuzzy_edges":edges.len()}),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_pow_b_matches_libm_within_tolerance() {
+        let mut x = 1e-6f64;
+        while x <= 1e6 {
+            let got = fast_pow_b(x);
+            let want = x.powf(B);
+            let rel = (got - want).abs() / want;
+            assert!(rel < 2e-7, "x={x} got={got} want={want} rel={rel}");
+            x *= 1.13;
+        }
+    }
 }

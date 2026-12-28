@@ -14,12 +14,13 @@ pub(crate) enum Engine {
         pools: Pools,
     },
     #[cfg(all(windows, target_arch = "x86_64"))]
-    Windows(Box<crate::windows::Accelerated>),
+    Windows(Box<crate::windows::Accelerated>, Option<rayon::ThreadPool>),
 }
 
 pub(crate) enum Network {
     Graph(Box<CpuGraph>),
     Specialized(Box<specialized::Encoder>),
+    SpecializedGpu(Box<specialized::gpu::GpuEncoder>),
 }
 
 impl Engine {
@@ -29,9 +30,10 @@ impl Engine {
                 Network::Graph(graph) if graph.parallel => textflow_neural::RTEN_PARALLEL_ENGINE,
                 Network::Graph(_) => "rten/0.28.0",
                 Network::Specialized(worker) => worker.name(),
+                Network::SpecializedGpu(worker) => worker.name(),
             },
             #[cfg(all(windows, target_arch = "x86_64"))]
-            Self::Windows(w) => w.name(),
+            Self::Windows(w, _) => w.name(),
         }
     }
 }
@@ -41,6 +43,7 @@ pub(crate) fn open(
     model: &'static Model,
     weights: Vec<u8>,
     options: &Options,
+    gpu: Option<specialized::gpu::Device>,
 ) -> Result<Engine> {
     let pools = Pools::new(options.threads, options.backend)?;
     let network = match options.backend {
@@ -52,11 +55,22 @@ pub(crate) fn open(
         Backend::Specialized | Backend::SpecializedQ8 => Network::Specialized(Box::new(
             specialized::Encoder::new(model, weights, options.backend, pools.dispatch.as_ref())?,
         )),
+        Backend::SpecializedGpu => {
+            Network::SpecializedGpu(Box::new(specialized::gpu::GpuEncoder::new(
+                model,
+                weights,
+                gpu.ok_or_else(|| anyhow::anyhow!("Vulkan 设备未初始化"))?,
+                pools.dispatch.as_ref(),
+            )?))
+        }
         #[cfg(all(windows, target_arch = "x86_64"))]
         Backend::Ort | Backend::Directml => {
-            return Ok(Engine::Windows(Box::new(crate::windows::Accelerated::new(
-                _store, model, weights, options,
-            )?)));
+            return Ok(Engine::Windows(
+                Box::new(crate::windows::Accelerated::new(
+                    _store, model, weights, options,
+                )?),
+                pools.dispatch,
+            ));
         }
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         Backend::Ort | Backend::Directml => anyhow::bail!("该系统不支持所选加速后端，请选择 RTen"),

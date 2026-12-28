@@ -8,14 +8,15 @@ import { measure, stability } from "./metrics.mjs";
 
 const usage = `bun tools/inference-bench/compare-cpu/main.mjs --worker <exe> --model-dir <directory>
   --model <catalog ID> --corpus <jsonl or json> [--batch 16] [--threads 6] [--order source|length]
-  [--backends rten,rten_parallel,specialized,specialized_q8] [--check-stability] [--check-group 6] [--output <new.json>]`;
-const backends = ["rten", "rten_parallel", "specialized", "specialized_q8"];
+  [--backends rten,rten_parallel,specialized,specialized_q8,specialized_gpu] [--check-stability] [--check-group 6] [--output <new.json>]`;
+const backends = ["rten", "rten_parallel", "specialized", "specialized_q8", "specialized_gpu"];
+const defaultBackends = ["rten", "rten_parallel", "specialized", "specialized_q8"];
 const catalog = load(path.join(root, "crates/textflow-models/src/catalog.json"));
 const quantizable = new Set(["bge-small-zh-v1.5", "minilm-xnli"]);
 
 export function selectedBackends(id, explicit) {
   const selected = explicit?.split(",") ??
-    backends.filter(name => name !== "specialized_q8" || quantizable.has(id));
+    defaultBackends.filter(name => name !== "specialized_q8" || quantizable.has(id));
   check(selected.every(name => backends.includes(name)) && new Set(selected).size === selected.length,
     "unknown or duplicate backend");
   return new Set(["rten", ...selected]);
@@ -38,6 +39,10 @@ export function predictions(bytes, backend, fingerprint, plan) {
     typeof handshake.engine === "string" && handshake.engine.startsWith(backend + "/") &&
     /^[a-z0-9_]+\/[a-z0-9._+-]{1,128}$/i.test(handshake.engine) &&
     handshake.fingerprint === fingerprint, "wrong worker protocol, backend or model");
+  if (backend === "specialized_gpu") {
+    check(/^specialized_gpu\/[1-9]\d*\+(?:fp16\+vk-coop|fp32\+vk-tiled)$/.test(handshake.engine),
+      "unexpected Vulkan precision or kernel");
+  }
   const rows = [];
   const size = plan.batch * (plan.group ?? 1);
   for (let i = 1; i < lines.length; i++) {
@@ -65,6 +70,9 @@ export function predictions(bytes, backend, fingerprint, plan) {
 function run(worker, directory, model, backend, threads, fingerprint, plan) {
   const env = {TEXTFLOW_MODEL_DIR: directory, TOKENIZERS_PARALLELISM: "false",
     RTEN_NUM_THREADS: String(threads), RAYON_NUM_THREADS: String(threads)};
+  if (backend === "specialized_gpu" && process.env.TEXTFLOW_GPU_FORCE_TILED === "1") {
+    env.TEXTFLOW_GPU_FORCE_TILED = "1";
+  }
   if (process.platform === "win32") {
     env.SystemRoot = process.env.SystemRoot;
     env.PATH = path.join(env.SystemRoot, "System32") + ";" + env.SystemRoot;
@@ -75,6 +83,9 @@ function run(worker, directory, model, backend, threads, fingerprint, plan) {
   });
   check(proc.success, backend + " worker failed or timed out");
   const result = predictions(proc.stdout, backend, fingerprint, plan);
+  if (env.TEXTFLOW_GPU_FORCE_TILED === "1") {
+    check(result.engine.endsWith("+fp32+vk-tiled"), "Vulkan worker ignored forced FP32");
+  }
   if (backend === "specialized" || backend === "specialized_q8") {
     const q8 = model.precision === "int8" || (backend === "specialized_q8" && quantizable.has(model.id));
     check(result.engine.split("+").includes(q8 ? "int8-token" : "fp32"), "unexpected CPU precision");
@@ -123,13 +134,13 @@ function main() {
     // experiment. Never substitute its predictions for the shared baseline.
     if (variants.length) result.stability = variants.map(([requests, count]) => {
       const alt = run(worker, directory, model, backend, count, receipt.fingerprint, requests);
-      check(alt.engine === engine, "backend version or CPU kernel changed");
+      check(alt.engine === engine, "backend version or kernel changed");
       return {batch: requests.batch, threads: count, frames_sha256: requests.metadata.frames_sha256,
         ...stability(model, plan, alt.rows, rows)};
     });
     if (frames && backend !== "rten") {
       const alt = run(worker, directory, model, backend, threads, receipt.fingerprint, frames);
-      check(alt.engine === engine, "backend version or CPU kernel changed");
+      check(alt.engine === engine, "backend version or kernel changed");
       // serde_json emits shortest round-trip f32 decimals. JS reads f64,
       // so round those reference decimals back to f32 before comparing bits.
       const base = frames.compact ? rows.map(r => ({...r, values: r.values.map(Math.fround)})) : rows;

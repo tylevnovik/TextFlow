@@ -29,6 +29,26 @@ pub(super) struct Embedding {
 }
 
 impl Embedding {
+    pub(super) fn raw_parts(&self) -> (&[u8], usize, Option<(u8, f32)>) {
+        (&self.data, self.width, self.quant)
+    }
+
+    pub(super) fn decode_all_f32(&self) -> Vec<f32> {
+        let stride = self.width * if self.quant.is_some() { 1 } else { 4 };
+        let rows = self.data.len() / stride;
+        let mut out = vec![0.0f32; rows * self.width];
+        if let Some((zero, scale)) = self.quant {
+            for (dst, &x) in out.iter_mut().zip(&self.data) {
+                *dst = (f32::from(x) - f32::from(zero)) * scale;
+            }
+        } else {
+            for (dst, x) in out.iter_mut().zip(self.data.as_chunks::<4>().0) {
+                *dst = f32::from_le_bytes(*x);
+            }
+        }
+        out
+    }
+
     pub(super) fn row(&self, id: usize, out: &mut [f32]) -> Result<()> {
         let stride = self.width * if self.quant.is_some() { 1 } else { 4 };
         ensure!(

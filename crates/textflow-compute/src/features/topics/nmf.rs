@@ -8,10 +8,67 @@ use super::{
 
 fn gram(matrix: &[f64], k: usize) -> Vec<f64> {
     let mut result = vec![0.; k * k];
-    for row in matrix.chunks_exact(k) {
-        for i in 0..k {
-            for j in i..k {
-                result[i * k + j] += row[i] * row[j]
+    let rows = matrix.len() / k;
+    if rows >= 1024 && k <= 32 && textflow_kernels::runtime::threads() > 1 {
+        use rayon::prelude::*;
+        let block = 512 * k;
+        let parts: Vec<[f64; 1024]> = textflow_kernels::runtime::install(|| {
+            matrix
+                .par_chunks(block)
+                .map(|chunk| {
+                    let mut local = [0.0f64; 1024];
+                    for row in chunk.chunks_exact(k) {
+                        for i in 0..k {
+                            let ri = row[i];
+                            let out = &mut local[i * k + i..i * k + k];
+                            for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
+                                *dst += ri * rj;
+                            }
+                        }
+                    }
+                    local
+                })
+                .collect()
+        });
+        for part in parts {
+            for (dst, &v) in result.iter_mut().zip(&part[..k * k]) {
+                *dst += v;
+            }
+        }
+    } else if rows >= 1024 && textflow_kernels::runtime::threads() > 1 {
+        use rayon::prelude::*;
+        let block = 512 * k;
+        let parts: Vec<Vec<f64>> = textflow_kernels::runtime::install(|| {
+            matrix
+                .par_chunks(block)
+                .map(|chunk| {
+                    let mut local = vec![0.; k * k];
+                    for row in chunk.chunks_exact(k) {
+                        for i in 0..k {
+                            let ri = row[i];
+                            let out = &mut local[i * k + i..i * k + k];
+                            for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
+                                *dst += ri * rj;
+                            }
+                        }
+                    }
+                    local
+                })
+                .collect()
+        });
+        for part in parts {
+            for (dst, v) in result.iter_mut().zip(part) {
+                *dst += v;
+            }
+        }
+    } else {
+        for row in matrix.chunks_exact(k) {
+            for i in 0..k {
+                let ri = row[i];
+                let out = &mut result[i * k + i..i * k + k];
+                for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
+                    *dst += ri * rj;
+                }
             }
         }
     }
@@ -25,28 +82,35 @@ fn gram(matrix: &[f64], k: usize) -> Vec<f64> {
 
 fn update(x: &Csr, k: usize, rhs: &[f64], output: &mut [f64], violations: &mut [f64]) {
     let g = gram(rhs, k);
+    let mut inv_diag = [0.0f64; 32];
+    for a in 0..k {
+        let diag = g[a * k + a];
+        if diag >= 1e-20 {
+            inv_diag[a] = diag.recip();
+        }
+    }
     let work = |i: usize, row: &mut [f64]| -> f64 {
         let mut right = [0.; 32];
         for (col, value) in x.row(i) {
-            for (cell, &weight) in right[..k].iter_mut().zip(&rhs[col * k..(col + 1) * k]) {
+            for (cell, &weight) in right[..k].iter_mut().zip(&rhs[col * k..col * k + k]) {
                 *cell += value * weight;
             }
         }
         let mut residual = 0.;
         for a in 0..k {
-            let diag = g[a * k + a];
-            if diag < 1e-20 {
+            let inv = inv_diag[a];
+            if inv == 0. {
                 row[a] = 0.;
                 continue;
             }
             let gradient = row
                 .iter()
-                .zip(&g[a * k..(a + 1) * k])
+                .zip(&g[a * k..a * k + k])
                 .fold(-right[a], |t, (v, s)| t + v * s);
             if row[a] > 0. || gradient < 0. {
                 residual += gradient.abs();
             }
-            row[a] = (row[a] - gradient / diag).max(0.);
+            row[a] = (row[a] - gradient * inv).max(0.);
         }
         residual
     };
@@ -98,20 +162,32 @@ pub(super) fn fit(
         }
     }
     // Remove scale ambiguity before choosing a document's dominant topic.
+    // Row-major passes avoid strided column accesses.
+    let mut norms = vec![0.; k];
+    for row in h.chunks_exact(k) {
+        for (n, &v) in norms.iter_mut().zip(row) {
+            *n += v * v;
+        }
+    }
+    let mut inv_norms = vec![0.; k];
     for t in 0..k {
-        let norm = h
-            .iter()
-            .skip(t)
-            .step_by(k)
-            .map(|v| v * v)
-            .sum::<f64>()
-            .sqrt();
+        let norm = norms[t].sqrt();
+        norms[t] = norm;
         if norm > 1e-12 {
-            for weight in h.iter_mut().skip(t).step_by(k) {
-                *weight /= norm
+            inv_norms[t] = norm.recip();
+        }
+    }
+    for row in h.chunks_exact_mut(k) {
+        for t in 0..k {
+            if norms[t] > 1e-12 {
+                row[t] *= inv_norms[t];
             }
-            for weight in w.iter_mut().skip(t).step_by(k) {
-                *weight *= norm
+        }
+    }
+    for row in w.chunks_exact_mut(k) {
+        for t in 0..k {
+            if norms[t] > 1e-12 {
+                row[t] *= norms[t];
             }
         }
     }

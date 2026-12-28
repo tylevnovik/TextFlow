@@ -48,7 +48,27 @@ impl Host {
             (model, model.is_some_and(|m| s.bundled_model(&m.id)))
         })?;
         let loaded = selected.is_some();
-        let backend = if loaded && !bundled {
+        let backend = if std::env::var("TEXTFLOW_TEST_VULKAN").as_deref() == Ok("1") {
+            ensure!(loaded, "Vulkan replay requires a local embedding model");
+            capture::resize(self.h, (1280., 800.), cx).await?;
+            self.ready(cx).await?;
+            self.manual_pick(
+                "backend",
+                |id, label| id == Backend::SpecializedGpu.name() && label.contains("Vulkan"),
+                Some("semantic-engine-menu"),
+                cx,
+            )
+            .await?;
+            let tip = self
+                .update(cx, |s, _, _| s.editor.as_ref()?.orb_explain("backend"))?
+                .context("assistant cannot explain the selected engine")?;
+            ensure!(
+                tip.1.contains("FP16") && tip.1.contains("FP32"),
+                "missing GPU guidance"
+            );
+            capture::resize(self.h, (724., 501.), cx).await?;
+            Backend::SpecializedGpu
+        } else if loaded && !bundled {
             self.enter("backend", "specialized", cx)?;
             Backend::Specialized
         } else {
@@ -138,9 +158,21 @@ impl Host {
                         && first["engine"]
                             .as_str()
                             .is_some_and(|engine| backend.accepts_model(engine, &m.id, &m.precision)),
-                    "unexpected CPU inference settings: {}",
+                    "unexpected inference settings: {}",
                     clip(&details.to_string(), 512)
                 );
+                if backend.specialized_gpu() {
+                    let engine = first["engine"].as_str().context("no device kernel recorded")?;
+                    ensure!(
+                        first["precision"].as_str() == backend.gpu_precision(engine)
+                            && first["gpu_profile"].is_string()
+                            && first["cache_engine"] == engine,
+                        "Vulkan audit does not match the actual kernel"
+                    );
+                    if std::env::var("TEXTFLOW_GPU_FORCE_TILED").as_deref() == Ok("1") {
+                        ensure!(first["precision"] == "fp32", "forced FP32 was ignored");
+                    }
+                }
                 for key in [
                     "semantic_embedding",
                     "semantic_clusters",
@@ -246,6 +278,16 @@ impl Host {
                     "missing cached vectors: {}",
                     clip(&ops["semantic_embedding"].to_string(), 512)
                 );
+                if backend.specialized_gpu() {
+                    let batches = &ops["semantic_embedding"]["details"]["batches"];
+                    ensure!(
+                        batches[0]["engine"].is_null()
+                            && batches[0]["cache_engine"] == batches[1]["engine"]
+                            && batches[0]["gpu_profile"] == batches[1]["gpu_profile"]
+                            && batches[1]["inferred"] == 1,
+                        "cached documents or search used the wrong GPU engine"
+                    );
+                }
                 s.notice.clear();
                 s.choose_result("semantic_search".into(), w, cx);
                 Ok(())

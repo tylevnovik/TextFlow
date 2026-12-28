@@ -22,6 +22,7 @@ struct Options {
     model_id: String,
     threads: usize,
     backend: Backend,
+    defer_gpu_weights: bool,
 }
 
 impl Options {
@@ -29,7 +30,12 @@ impl Options {
         let mut id = None;
         let mut threads = None;
         let mut backend = None;
+        let mut defer_gpu_weights = false;
         while let Some(flag) = args.next() {
+            if flag == "--defer-gpu-weights" && !defer_gpu_weights {
+                defer_gpu_weights = true;
+                continue;
+            }
             let value = args.next().context("缺少命令行参数值")?;
             match flag.as_str() {
                 "--model" if id.is_none() => id = Some(value),
@@ -44,7 +50,12 @@ impl Options {
                 _ => bail!("无效或重复的推理参数"),
             }
         }
+        ensure!(
+            !defer_gpu_weights || backend == Some(Backend::SpecializedGpu),
+            "延迟载入仅适用于 Vulkan 后端"
+        );
         Ok(Self {
+            defer_gpu_weights,
             model_id: id.context("未指定模型编号")?,
             threads: threads.unwrap_or(1),
             backend: backend.unwrap_or_default(),
@@ -89,7 +100,7 @@ struct Worker {
 }
 
 impl Worker {
-    fn load(options: &Options) -> Result<Self> {
+    fn load(options: &Options, gpu: Option<specialized::gpu::Device>) -> Result<Self> {
         let model = textflow_models::model(&options.model_id)?;
         ensure!(model.task != Task::Acceleration, "加速包不能作为推理模型");
         let store = ModelStore::new(textflow_models::default_root()?);
@@ -106,6 +117,7 @@ impl Worker {
                 model,
                 files.remove("model.onnx").context("缺少模型权重")?,
                 options,
+                gpu,
             )
         };
         let (encoder, engine) = if options.backend.grouped() && options.threads > 1 {
@@ -171,15 +183,6 @@ fn send(out: &mut impl Write, reply: &Reply, buf: &mut Vec<u8>) -> Result<()> {
 
 fn serve(input: &mut impl BufRead, output: &mut impl Write, mut worker: Worker) -> Result<()> {
     let mut reply_buf = Vec::with_capacity(64 * 1024);
-    send(
-        output,
-        &Reply::Ready {
-            protocol: PROTOCOL,
-            engine: worker.engine.name().into(),
-            fingerprint: worker.model.fingerprint(),
-        },
-        &mut reply_buf,
-    )?;
     let mut raw = Vec::new();
     loop {
         raw.clear();
@@ -213,8 +216,45 @@ fn serve(input: &mut impl BufRead, output: &mut impl Write, mut worker: Worker) 
 
 fn run(output: &mut impl Write) -> Result<()> {
     let options = Options::parse(std::env::args().skip(1))?;
-    let worker = Worker::load(&options)?;
-    serve(&mut io::stdin().lock(), output, worker)
+    let mut input = io::stdin().lock();
+    let gpu = options
+        .backend
+        .specialized_gpu()
+        .then(specialized::gpu::Device::open)
+        .transpose()?;
+    if options.defer_gpu_weights {
+        let device = gpu.as_ref().context("Vulkan 设备未初始化")?;
+        let model = textflow_models::model(&options.model_id)?;
+        ensure!(model.task != Task::Acceleration, "加速包不能作为推理模型");
+        send(
+            output,
+            &Reply::GpuReady {
+                protocol: PROTOCOL,
+                engine: device.engine.clone(),
+                fingerprint: model.fingerprint(),
+                profile: device.profile().into(),
+            },
+            &mut Vec::new(),
+        )?;
+        // Preserve the first request in the buffered reader. EOF means every
+        // vector was cached and we can release the device without reading weights.
+        if input.fill_buf()?.is_empty() {
+            return Ok(());
+        }
+    }
+    let worker = Worker::load(&options, gpu)?;
+    if !options.defer_gpu_weights {
+        send(
+            output,
+            &Reply::Ready {
+                protocol: PROTOCOL,
+                engine: worker.engine.name().into(),
+                fingerprint: worker.model.fingerprint(),
+            },
+            &mut Vec::new(),
+        )?;
+    }
+    serve(&mut input, output, worker)
 }
 
 fn main() -> std::process::ExitCode {
@@ -262,6 +302,17 @@ mod tests {
         let options = parse("--model x --threads 6").unwrap();
         assert_eq!(options.threads, 6);
         assert_eq!(options.backend, Backend::Rten);
+        assert!(!options.defer_gpu_weights);
+        assert!(parse("--model x --defer-gpu-weights").is_err());
+        assert!(
+            parse("--model x --backend specialized_gpu --defer-gpu-weights")
+                .unwrap()
+                .defer_gpu_weights
+        );
+        assert!(
+            parse("--model x --backend specialized_gpu --defer-gpu-weights --defer-gpu-weights")
+                .is_err()
+        );
         assert!(parse("--model x --threads 0").is_err());
         assert!(parse("--model x --threads 9999999").is_err());
         assert!(parse("--model x --model y").is_err());

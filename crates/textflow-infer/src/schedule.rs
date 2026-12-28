@@ -60,11 +60,13 @@ pub(crate) struct Pools {
 
 impl Pools {
     pub fn new(threads: usize, backend: Backend) -> Result<Self> {
-        let specialized = backend.specialized();
+        let specialized = backend.specialized() || backend.specialized_gpu();
         let lanes = if specialized {
             threads
         } else if backend.grouped() {
             threads.min(MAX_GROUP_BATCHES)
+        } else if backend == Backend::Directml || backend == Backend::Ort {
+            threads.min(4)
         } else {
             1
         };
@@ -467,7 +469,7 @@ pub fn predict(
     let dispatch = match engine {
         Engine::Cpu { pools, .. } => pools.dispatch.as_ref(),
         #[cfg(all(windows, target_arch = "x86_64"))]
-        Engine::Windows(_) => None,
+        Engine::Windows(_, dispatch) => dispatch.as_ref(),
     };
     let rows = encoder.tokenize(&items, dispatch)?;
     let mut output = rows.iter().map(decode::metadata).collect::<Vec<_>>();
@@ -478,6 +480,44 @@ pub fn predict(
         rows,
     };
     match engine {
+        Engine::Cpu {
+            network: Network::SpecializedGpu(gpu),
+            ..
+        } => {
+            let valid: Vec<usize> = frame
+                .rows
+                .iter()
+                .enumerate()
+                .filter_map(|(i, r)| (!r.truncated).then_some(i))
+                .collect();
+            let max_tokens = if gpu.width() >= 1024 { 8192 } else { 16384 };
+            let mut waves: Vec<&[usize]> = Vec::new();
+            let mut pos = 0;
+            while pos < valid.len() {
+                let mut end = pos;
+                let mut toks = 0usize;
+                while end < valid.len() {
+                    let n = frame.rows[valid[end]].len();
+                    if end > pos && toks + n > max_tokens {
+                        break;
+                    }
+                    toks += n;
+                    end += 1;
+                }
+                waves.push(&valid[pos..end]);
+                pos = end;
+            }
+            if !waves.is_empty() {
+                let mut preds = gpu
+                    .run_waves(&frame.items, &frame.rows, &waves)?
+                    .into_iter();
+                for slice in waves {
+                    for &idx in slice {
+                        output[idx] = preds.next().expect("wave prediction count");
+                    }
+                }
+            }
+        }
         Engine::Cpu {
             network: Network::Specialized(spec),
             pools,
@@ -498,7 +538,7 @@ pub fn predict(
             }
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
-        Engine::Windows(w) => {
+        Engine::Windows(w, _) => {
             for job in jobs(&frame.rows, &batches, None) {
                 let rows = frame.graph(&job, |batch| w.forward(batch))?;
                 for (dst, row) in output[job.range].iter_mut().zip(rows) {

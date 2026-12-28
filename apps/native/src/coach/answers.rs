@@ -41,6 +41,8 @@ enum Question {
     Frequency,
     Result,
     Models,
+    Inference,
+    InferenceAudit,
     Mapping,
     Import,
     Skipped,
@@ -117,6 +119,13 @@ fn question(text: &str) -> Option<Question> {
             ExportLocation
         } else if has("导出 导不出 导不了") {
             Export
+        } else if has("vulkan gpu 显卡 推理引擎 推理后端 specialized directml rten 专用cpu")
+        {
+            if has("实际 验证 生效 看出 怎么看 在跑 用上 命中") {
+                InferenceAudit
+            } else {
+                Inference
+            }
         } else if has("模型 权重 下载 联网 断网 离线") && !has("主题模型 聚类模型 节点")
         {
             if has("怎么选 选哪个 适合 选择模型 选择本地模型") {
@@ -222,6 +231,14 @@ pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
         Result if s.page != Page::Results && asks_about_row => context(s),
         Result => metric(s, query).unwrap_or_else(|| result(s)),
         Models => models(s),
+        Inference => Answer::new(
+            "选择推理引擎",
+            "在「工作流 → 语义分析」选任务，再选「推理引擎」。默认 RTen 用 CPU。Windows x64 可试 Vulkan GPU，需兼容驱动，免装加速包。DirectML 需加速包。已有流程可双击文本向量节点修改。",
+        ).suggest(s, Task::Semantic),
+        InferenceAudit => Answer::new(
+            "核对本次推理",
+            "在「运行记录 → 计划」查看语义节点。vk-coop 表示 FP16 协作矩阵，vk-tiled 表示 FP32 分块。若全部命中缓存，本次没有重新推理。",
+        ).suggest(s, Task::Plan),
         Mapping => mapping(s),
         Import if s.import.active => preview(s),
         Import => Answer::new(
@@ -1329,6 +1346,9 @@ mod tests {
             ("这个结果怎么看", Result),
             ("篇均频次是什么意思", Result),
             ("需要下载模型吗", Models),
+            ("用 Vulkan GPU 要不要下载加速包？", Inference),
+            ("推理引擎怎么选", Inference),
+            ("怎么知道显卡实际用上了？", InferenceAudit),
             ("怎样离线使用", Models),
             ("如何拼接正文", Mapping),
             ("为什么跳过了几行", Skipped),

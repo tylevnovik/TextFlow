@@ -45,7 +45,7 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 
 新建项目时勾选“加入基础工作流和内置词表”，导入随包的 `example.csv`。进入工作流，选中“语料输入”，点“语义分析 → 主题地图 → 下一步”。保留默认的 BGE Small 中文（FP32）、文档和 RTen，点“添加到工作流”，按 F5 运行。在“分析结果 → 语义地图”查看 18 篇中文摘要的分布。换成中英文混合资料时可以试试 E5 Small 多语言。
 
-同一份向量还可用于检索、查重和提取短语。批量处理可选[并行 RTen 或实验性专用 CPU 引擎](docs/cpu-inference.md)，均随程序提供。Windows x64 可选装 ONNX Runtime CPU 与 DirectML。
+同一份向量还可用于检索、查重和提取短语。批量处理可选[并行 RTen 或实验性专用 CPU 引擎](docs/cpu-inference.md)，均随程序提供。当前源码也支持在 Windows x64 试用 [Vulkan GPU](docs/semantic.md#vulkan-gpu)。默认使用 RTen CPU，只有 ONNX Runtime 和 DirectML 需要另装加速包。
 
 ![同一组教学摘要的语义地图和文献列表](docs/screens/semantic-map.png)
 

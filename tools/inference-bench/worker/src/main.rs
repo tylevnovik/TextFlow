@@ -12,10 +12,10 @@ use textflow_neural::{Backend, MAX_BATCH, MAX_GROUP_BATCHES, MAX_GROUP_ROWS};
 
 const USAGE: &str =
     "textflow-worker-bench --worker <exe> --model-dir <directory> --corpus <UTF-8 file or - for stdin>
- [--model bge-small-zh-v1.5] [--backend rten|rten_parallel|specialized|specialized_q8|ort|directml]
+ [--model bge-small-zh-v1.5] [--backend rten|rten_parallel|specialized|specialized_q8|specialized_gpu|ort|directml]
  [--threads 6] [--batch 16] [--group 1] [--plain] [--repeats 3] [--output <new-file.json>]
  Use one plain text per line, or one JSON object with text and pair for XNLI and reranking.
- Group 1..8 batches (at most 128 rows) with rten_parallel, specialized or specialized_q8.
+ Group 1..8 batches (at most 128 rows) with rten_parallel, specialized, specialized_q8 or specialized_gpu.
  These backends use compact embedding replies by default. Use --plain for JSON number arrays.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]

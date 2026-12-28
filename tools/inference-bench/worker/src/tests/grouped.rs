@@ -138,3 +138,24 @@ fn specialized_requires_matching_revision_cpu_and_precision() -> Result<()> {
     assert_eq!(report["precision"], "fp32");
     Ok(())
 }
+
+#[test]
+fn specialized_gpu_requires_matching_revision_and_kernel() -> Result<()> {
+    let mut opt = options(&["--backend", "specialized_gpu", "--repeats", "1", "--plain"])?;
+    opt.model.dimensions = 2;
+    let namespace = opt.backend.cache_namespace();
+    let run = |name: &str| simulate_with(&opt, b"a", &[ready_with(name), rows(1), rows(1)]);
+    for (ok, precision) in [("+fp16+vk-coop", "fp16"), ("+fp32+vk-tiled", "fp32")] {
+        let (report, _) = run(&format!("{namespace}{ok}"))?;
+        assert_eq!(report["precision"], precision);
+        assert_eq!(report["activation_quantization"], "none");
+    }
+    for bad in [
+        "specialized_gpu/99+fp16+vk-coop".to_owned(),
+        format!("{namespace}+fp16+other"),
+        format!("{namespace}+fp16+"),
+    ] {
+        assert!(run(&bad).is_err());
+    }
+    Ok(())
+}

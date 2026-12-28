@@ -270,7 +270,7 @@ impl Host {
 
     /// Inspect the offered choices, then use the ordinary popup keyboard
     /// controls. Never assign an internal value or infer a port by position.
-    async fn manual_pick(
+    pub(super) async fn manual_pick(
         &self,
         key: &str,
         matches: impl Fn(&str, &str) -> bool,

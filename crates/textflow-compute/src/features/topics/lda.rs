@@ -8,7 +8,11 @@ use super::{
 
 fn digamma(mut x: f64) -> f64 {
     let mut result = 0.;
-    while x < 8. {
+    while x < 7. {
+        result -= (2. * x + 1.) / (x * (x + 1.));
+        x += 2.;
+    }
+    if x < 8. {
         result -= 1. / x;
         x += 1.;
     }
@@ -26,10 +30,25 @@ fn expected_terms(lambda: &[f64], k: usize, beta: &mut [f64]) {
     for v in &mut sum[..k] {
         *v = digamma(*v)
     }
-    for (row, out) in lambda.chunks_exact(k).zip(beta.chunks_mut(k)) {
+    let work = |(row, out): (&[f64], &mut [f64])| {
         for t in 0..k {
             out[t] = (digamma(row[t]) - sum[t]).exp()
         }
+    };
+    if lambda.len() >= 16_384 && textflow_kernels::runtime::threads() > 1 {
+        use rayon::prelude::*;
+        textflow_kernels::runtime::install(|| {
+            lambda
+                .par_chunks_exact(k)
+                .zip(beta.par_chunks_exact_mut(k))
+                .with_min_len(64)
+                .for_each(work);
+        });
+    } else {
+        lambda
+            .chunks_exact(k)
+            .zip(beta.chunks_exact_mut(k))
+            .for_each(work);
     }
 }
 
@@ -87,22 +106,34 @@ pub(super) fn fit(
         control.check()?;
         expected_terms(&lambda, k, &mut beta);
         expectation(x, k, prior, &beta, &mut gamma);
-        for cell in &mut gamma {
-            *cell = digamma(*cell).exp();
+        if gamma.len() >= 16_384 && textflow_kernels::runtime::threads() > 1 {
+            use rayon::prelude::*;
+            textflow_kernels::runtime::install(|| {
+                gamma.par_chunks_mut(256).for_each(|chunk| {
+                    for cell in chunk {
+                        *cell = digamma(*cell).exp();
+                    }
+                });
+            });
+        } else {
+            for cell in &mut gamma {
+                *cell = digamma(*cell).exp();
+            }
         }
         transposed.apply(&mut lambda, k, |word, weights| {
             weights.fill(prior);
-            let b = &beta[word * k..(word + 1) * k];
+            let b = &beta[word * k..word * k + k];
             for (doc, mass) in transposed.row(word) {
-                let scores = &gamma[doc * k..(doc + 1) * k];
+                let scores = &gamma[doc * k..doc * k + k];
                 let den = scores
                     .iter()
                     .zip(b)
                     .map(|(s, v)| s * v)
                     .sum::<f64>()
                     .max(1e-100);
+                let inv = mass / den;
                 for t in 0..k {
-                    weights[t] += mass * scores[t] * b[t] / den;
+                    weights[t] += inv * scores[t] * b[t];
                 }
             }
         })

@@ -69,6 +69,63 @@ fn sources(g: &Graph<'_>, range: Range<usize>, unweighted: bool) -> Centrality {
         if g.control.should_abort_work() {
             break;
         }
+        if unweighted {
+            // Single-pass BFS computes distance, closeness, shortest-path counts,
+            // and reverse traversal order simultaneously (eliminates Dijkstra + heap).
+            order.clear();
+            order.push(source);
+            distance[source] = 0;
+            paths[source] = 1.;
+            let mut idx = 0;
+            let mut sum = 0usize;
+            while idx < order.len() {
+                let u = order[idx];
+                idx += 1;
+                let du = distance[u];
+                let d_next = du + 1;
+                let pu = paths[u];
+                for &(v, _) in &g.adj[u] {
+                    if distance[v] == usize::MAX {
+                        distance[v] = d_next;
+                        sum += d_next;
+                        paths[v] = pu;
+                        order.push(v);
+                    } else if distance[v] == d_next {
+                        paths[v] += pu;
+                        if paths[v] > 1e270 {
+                            for p in &mut paths {
+                                *p *= 1e-100;
+                            }
+                        }
+                    }
+                }
+            }
+            let reached = order.len() - 1;
+            close.push(if sum > 0 {
+                reached as f64 / sum as f64 * reached as f64 / (n - 1) as f64
+            } else {
+                0.
+            });
+            for &u in order.iter().rev() {
+                if u == source {
+                    continue;
+                }
+                between[u] += dep[u];
+                let scale = (1. + dep[u]) / paths[u].max(f64::MIN_POSITIVE);
+                let prev_d = distance[u] - 1;
+                for &(v, _) in &g.adj[u] {
+                    if distance[v] == prev_d {
+                        dep[v] += scale * paths[v];
+                    }
+                }
+            }
+            for &u in &order {
+                distance[u] = usize::MAX;
+                paths[u] = 0.;
+                dep[u] = 0.;
+            }
+            continue;
+        }
         order.clear();
         order.push(source);
         distance[source] = 0;
@@ -109,7 +166,7 @@ fn sources(g: &Graph<'_>, range: Range<usize>, unweighted: bool) -> Centrality {
             }
             order.push(u);
             for &(v, w) in &g.adj[u] {
-                let d = dist.saturating_add(if unweighted { 1 } else { w });
+                let d = dist.saturating_add(w);
                 if d < distance[v] {
                     distance[v] = d;
                     paths[v] = paths[u];
@@ -131,7 +188,7 @@ fn sources(g: &Graph<'_>, range: Range<usize>, unweighted: bool) -> Centrality {
             between[u] += dep[u];
             let scale = (1. + dep[u]) / paths[u].max(f64::MIN_POSITIVE);
             for &(v, w) in &g.adj[u] {
-                if distance[v].saturating_add(if unweighted { 1 } else { w }) == distance[u] {
+                if distance[v].saturating_add(w) == distance[u] {
                     dep[v] += scale * paths[v];
                 }
             }
@@ -155,15 +212,16 @@ pub(super) fn metrics(g: &Graph<'_>, cfg: &crate::AnalysisTuning) -> Vec<Value> 
         .map(|i| i..(i + block).min(n))
         .collect::<Vec<_>>();
     // Fixed boundaries keep the summation order independent of the CPU budget.
+    let effective_unweighted = cfg.unweighted_paths || g.edges.iter().all(|e| e.2 == 1);
     let chunks: Vec<_> = if runtime::threads() > 1 && work.len() > 1 {
         runtime::install(|| {
             work.into_par_iter()
-                .map(|range| sources(g, range, cfg.unweighted_paths))
+                .map(|range| sources(g, range, effective_unweighted))
                 .collect()
         })
     } else {
         work.into_iter()
-            .map(|range| sources(g, range, cfg.unweighted_paths))
+            .map(|range| sources(g, range, effective_unweighted))
             .collect()
     };
     if g.control.should_abort_work() {
@@ -212,5 +270,35 @@ mod tests {
                 .abs()
                 < 3e-6
         );
+    }
+
+    #[test]
+    fn unweighted_single_pass_bfs_matches_weighted_unit_edges() {
+        // Diamond with equal shortest paths + disconnected component + isolated node.
+        let g = Graph::from_edges(&[
+            ("a", "b", 1),
+            ("a", "c", 1),
+            ("b", "d", 1),
+            ("c", "d", 1),
+            ("d", "e", 1),
+            ("e", "f", 1),
+            ("g", "h", 1),
+            ("h", "i", 1),
+            ("g", "i", 1),
+        ]);
+        let mut out_bfs = vec![0.; g.terms.len()];
+        let mut out_dij = vec![0.; g.terms.len()];
+        let r_bfs = sources(&g, 0..g.terms.len(), true);
+        let r_dij = sources(&g, 0..g.terms.len(), false);
+        assert_eq!(r_bfs.close, r_dij.close);
+        for (a, b) in out_bfs.iter_mut().zip(r_bfs.between) {
+            *a += b;
+        }
+        for (a, b) in out_dij.iter_mut().zip(r_dij.between) {
+            *a += b;
+        }
+        for (a, b) in out_bfs.iter().zip(&out_dij) {
+            assert!((a - b).abs() < 1e-12, "bfs={a} dij={b}");
+        }
     }
 }

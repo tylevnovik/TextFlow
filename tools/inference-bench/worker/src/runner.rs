@@ -71,6 +71,11 @@ fn command(options: &Options) -> Result<Command> {
         cmd.env("PATH", env::join_paths([root.join("System32"), root])?)
             .creation_flags(0x0800_0000);
     }
+    if options.backend.specialized_gpu()
+        && env::var("TEXTFLOW_GPU_FORCE_TILED").as_deref() == Ok("1")
+    {
+        cmd.env("TEXTFLOW_GPU_FORCE_TILED", "1");
+    }
     let threads = options.threads.to_string();
     cmd.args([
         "--model",
