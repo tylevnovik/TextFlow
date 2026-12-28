@@ -239,6 +239,19 @@ impl Studio {
             Confirm::Submit(Op::ResolveReviewTask,json!({"review_id":r["review_id"],"resolution":{"decision":if accept{"resolve"}else{"reject"}}})),w,cx)
     }
 
+    pub(crate) fn review_columns(wide: bool) -> grid::Columns {
+        let mut cols = grid::columns(&[
+            ("title", "建议", 39.),
+            ("review_type", "类型", 17.),
+            ("status", "状态", 14.),
+            ("updated_at", "更新时间", 24.),
+        ]);
+        if wide {
+            cols.insert(2, ("description".into(), "修订依据".into(), 22.))
+        }
+        cols
+    }
+
     pub fn reviews(&self, p: Palette, cx: &Context<Self>) -> Div {
         let Some(pr) = self.project() else {
             return div();
@@ -264,6 +277,7 @@ impl Studio {
                     },
                     p,
                 )
+                .guided(self, p)
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.history.open_only = !s.history.open_only;
                     s.rebuild_grid(cx);
@@ -272,6 +286,7 @@ impl Studio {
             )
             .child(
                 mini("show-review", Icon::Info, "完整记录", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.activate_row(w, cx))),
             );
         let mut body = col()
@@ -280,15 +295,7 @@ impl Studio {
             .p(px(if wide { 19. } else { 13. }))
             .gap(px(13.))
             .child(toolbar);
-        let mut cols = grid::columns(&[
-            ("title", "建议", 39.),
-            ("review_type", "类型", 17.),
-            ("status", "状态", 14.),
-            ("updated_at", "更新时间", 24.),
-        ]);
-        if wide {
-            cols.insert(2, ("description".into(), "修订依据".into(), 22.))
-        }
+        let cols = Self::review_columns(wide);
         body = body.child(self.grid_view(cols, p, cx));
         if let Some(r) = self.selected().as_deref() {
             let open = r["status"] == "open";
@@ -314,12 +321,15 @@ impl Studio {
                             .child(gap())
                             .when(open, |d| {
                                 d.child(
-                                    button("reject-review", Icon::X, "不采纳", false, cx).on_click(
-                                        cx.listener(|s, _, w, cx| s.resolve(false, w, cx)),
-                                    ),
+                                    button("reject-review", Icon::X, "不采纳", false, cx)
+                                        .guided(self, p)
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| s.resolve(false, w, cx)),
+                                        ),
                                 )
                                 .child(
                                     button("accept-review", Icon::Check, "应用修改", true, cx)
+                                        .guided(self, p)
                                         .on_click(
                                             cx.listener(|s, _, w, cx| s.resolve(true, w, cx)),
                                         ),

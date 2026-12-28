@@ -2,6 +2,8 @@
 
 目录用于创建节点、解释参数和指导连线。项目保存每个节点实例的配置、位置和端口。图能否执行由实际的 [Plan::compile](../crates/textflow-core/src/native/pipeline/plan.rs) 判定，新增目录行不会自动注册一个算子。
 
+想按分析问题选择参数，请参阅[工作流节点怎么调](workflow-parameters.md)。下文说明开发者需要维护的持久化字段、端口和编译约束。
+
 ## 定义来自哪里
 
 | 来源 | 数量 | 加入时机 |
@@ -16,7 +18,7 @@
 
 ## 定义、实例和参数
 
-[workflow.rs](../crates/textflow-core/src/workflow.rs) 中 `CatalogEntry.kind` 反序列化自目录的 `type`。`Workflow::add` 将它保存为 `Node.node_type`。例如下方节选自 `save_xlsx`，保留其两个参数和主要连接信息，省略部分描述与布局字段。
+[workflow.rs](../crates/textflow-core/src/workflow.rs) 中 `CatalogEntry.kind` 反序列化自目录的 `type`。`Workflow::add` 将它保存为 `Node.node_type`。例如下方节选自 `save_xlsx`，展示其中两个参数和主要连接信息，省略部分描述与布局字段。
 
 ```json
 {
@@ -48,6 +50,7 @@
 
 - `type`、`param_id`、`port_id` 是持久化标识，改显示名时保持这些标识不变。一个图可有同类节点的多个实例。`node_id` 在图内唯一，连线分别保存 `edge_id`、`from_node`、`from_port`、`to_node` 和 `to_port`。
 - 新建节点复制输入输出、标题和 `params[*].default_value`，由调用方提供 `position`。`graph.size` 复制到实例的 `size`，`graph.toolbox_order` 用于工具箱排序。默认 `ui_state` 含 `bypassed` 和 `collapsed`。仅折叠卡片不影响执行。
+- Studio 通过 [`Workflow::add_for_corpus`](../crates/textflow-core/src/workflow.rs) 新建节点，在[项目默认值](../crates/textflow-core/src/workflow/defaults.rs)中读取预先汇总的来源、机构或年份，给筛选、条件路由、分组比较和关键性分析预填真实值。含逗号的来源按单值存入 `values` 数组。显式恢复默认值时再读取当前项目，打开、复制和运行旧图不会重新推断。
 - `runtime.step_id` 与当前 `node_impl_version` 写入实例的 `runtime_meta`。目录的 `executor`、`output_node`、`cacheable` 等是描述性元数据。原生输出节点集合由 `plan::SINKS` 指定，算子调度和复用由 Rust 代码控制。项目提供的执行器字符串不会作为代码运行。
 - `Workflow`、`Node`、`Port` 和 `Edge` 通过扁平扩展字段保留未知元数据。保存时应在原图副本上编辑，避免用新目录重新生成历史节点。流程的 `meta.execution_profile` 控制旧图自动执行保护，迁移或另存副本的处理见[旧项目迁移](migration.md)。
 
@@ -55,7 +58,9 @@
 
 [原生参数表单](../apps/native/src/graph/commands.rs)按目录的 `params` 构建控件，`boolean` 用开关，`enum` 使用 `options[*].label` 显示并写回 `value` 的原始类型，`number` 和 `string` 使用文本输入。`ui.layout` 通过 `config_key` 关联提示和约束。`textarea`、以 `_text` 结尾的键或原值为数组的字段可使用多行输入。
 
-`CatalogEntry::value` 和 `Param::parse` 负责解析值。数字按 JSON 数字读取并检查 `min`、`max`，`step = 1` 时要求整数。数组可接受 JSON 数组或拆分后的词项。对象必须仍是 JSON 对象。默认值为空的可选项允许清空。[项目相关字段](../apps/native/src/graph/commands/fields.rs)另行处理复核任务、词表选择和旧版复合筛选条件。保存时先复制原配置，再更新已知字段。
+`CatalogEntry::value` 和 `Param::parse` 负责解析值。数字按 JSON 数字读取并检查 `min`、`max`，`step = 1` 时要求整数。数组可接受 JSON 数组或拆分后的词项。对象必须仍是 JSON 对象。默认值为空的可选项允许清空。[表单分派](../apps/native/src/graph/commands/fields.rs)与[项目字段](../apps/native/src/graph/commands/project_fields.rs)另行处理语料范围、元数据、词表选择、实体类型及旧版结构化字段。保存时先复制原配置，再更新已知字段。搜索用的文档标题、分表名称和类型显示名不应替换实际编号或代码。
+
+[分析参数绑定](../crates/textflow-compute/src/tuning.rs)由节点类型限定可读字段。给统计、关键词、聚类或网络节点添加参数时，应同时验证默认值、合法范围、实际执行、运行记录与同类节点重复出现时的结果归属。语义选项由[语义编译器](../crates/textflow-core/src/native/pipeline/plan/semantics.rs)单独处理。例如四个任务的图配置都叫 `min_confidence`，同一次分析请求里分别写入任务各自的阈值。旧图缺少新增字段时使用兼容默认值，默认值不额外写进计算请求。
 
 实验的 `node_overrides` 同样按内置目录验证键和值。语义节点使用同一套定义，例如向量粒度 `unit` 可为 `document`、`paragraph` 或 `sentence`。Wasm 参数需要合并继承值，再用已登记的插件清单校验。
 

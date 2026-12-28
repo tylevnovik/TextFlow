@@ -58,10 +58,21 @@ pub struct Split {
     seed: Option<i64>,
 }
 impl Split {
+    pub(super) fn method(&self) -> &'static str {
+        match self.split_strategy.as_str() {
+            "ordered" => "按语料顺序分组",
+            "chronological" => "按年份从早到晚分组",
+            _ => "按比例划分语料",
+        }
+    }
+
     pub(super) fn assign(&self, docs: &[Document]) -> Result<Vec<Value>> {
         ensure!(
-            matches!(self.split_strategy.as_str(), "" | "ratio"),
-            "语料切分仅支持按比例"
+            matches!(
+                self.split_strategy.as_str(),
+                "" | "ratio" | "ordered" | "chronological"
+            ),
+            "切分策略应为随机、按原序或按年份"
         );
         let mut parts = self.splits.clone();
         if parts.is_empty() {
@@ -92,7 +103,15 @@ impl Split {
             total += p.ratio;
         }
         ensure!(total > 0. && total.is_finite(), "切分比例合计须为正数");
-        let order = sampling::shuffle(docs.len(), self.seed.filter(|s| *s != 0).unwrap_or(42));
+        let order = match self.split_strategy.as_str() {
+            "ordered" => (0..docs.len()).collect(),
+            "chronological" => {
+                let mut order = (0..docs.len()).collect::<Vec<_>>();
+                order.sort_by_key(|&i| (docs[i].year.is_none(), docs[i].year));
+                order
+            }
+            _ => sampling::shuffle(docs.len(), self.seed.filter(|s| *s != 0).unwrap_or(42)),
+        };
         let mut offset = 0;
         let mut assignments = Vec::with_capacity(docs.len());
         for (i, p) in parts.iter().enumerate() {

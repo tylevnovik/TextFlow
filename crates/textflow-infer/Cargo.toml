@@ -8,7 +8,13 @@ publish = false
 
 [dependencies]
 anyhow.workspace = true
+rayon = "1"
 rten = "=0.28.0"
+rten-gemm = "=0.28.0"
+rten-onnx = "=0.28.0"
+rten-simd = "=0.28.0"
+rten-tensor = "=0.28.0"
+rten-vecmath = "=0.28.0"
 serde.workspace = true
 serde_json.workspace = true
 textflow-models = { path = "../textflow-models" }

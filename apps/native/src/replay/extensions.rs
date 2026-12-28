@@ -164,6 +164,29 @@ impl Host {
         })??;
         self.enter("keyword_method", "yake", cx)?;
         self.frame("yake-selection", cx).await?;
+        self.click("form-select-keyword_method", 0, cx)?;
+        self.frame("keyword-methods", cx).await?;
+        self.key("end", cx)?;
+        self.key("up", cx)?;
+        self.key("enter", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                .form
+                .fields
+                .iter()
+                .any(|f| f.key == "keyword_method" && f.value == "nc_value")))?,
+            "expected NC-Value from the picker"
+        );
+        self.frame("keyword-choice", cx).await?;
+        capture::resize(self.h, (724., 501.), cx).await?;
+        self.update(cx, |s, _, _| s.editor.as_ref().unwrap().scroll_to(0.))?;
+        self.frame("compact-keyword-choice", cx).await?;
+        self.click("form-select-keyword_method", 0, cx)?;
+        self.frame("compact-keyword-methods", cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        capture::resize(self.h, (1280., 800.), cx).await?;
         self.submit(cx).await?;
         self.key("f5", cx)?;
         self.ready(cx).await?;
@@ -190,9 +213,12 @@ impl Host {
                     .nodes
                     .iter()
                     .any(|n| n.node_type == "keyword_extraction"
-                        && n.config["keyword_method"] == "yake"),
-                "YAKE not saved"
+                        && n.config["keyword_method"] == "nc_value"),
+                "NC-Value not saved"
             );
+            let run = p.latest().context("missing keyword run")?;
+            ensure!(run["execution_plan"]["operations"]["keyword_extraction"]["details"]["keyword_method"] == "nc_value",
+                "saved run does not identify NC-Value");
             s.choose_result("wasm_table".to_owned(), w, cx);
             s.notice.clear();
             Ok(())

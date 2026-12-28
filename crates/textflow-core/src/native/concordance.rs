@@ -1,6 +1,10 @@
 //! Concordance for actual retained tokens. Raw text is displayed separately:
 //! a canonical term can legitimately be absent from the original spelling.
 mod excerpt;
+#[cfg(test)]
+mod keyword_tests;
+mod phrases;
+pub(crate) mod prefixes;
 mod windows;
 use super::store;
 use crate::{
@@ -30,7 +34,7 @@ impl Target {
             "frequency_table" | "selected_feature_terms" | "keyword_cluster_result" => {
                 ("term", None, false)
             }
-            "term_document_table" => ("term", None, true),
+            "term_document_table" | "semantic_keywords" => ("term", None, true),
             "keyword_result" => ("keyword", None, field(row, "scope") == "doc"),
             "cooccurrence_table" => (
                 "term_a",
@@ -88,8 +92,28 @@ pub struct Passage {
     pub original: String,
     pub tokens: Vec<String>,
     pub positions: Vec<usize>,
+    /// Parallel to positions for keyword results. A protected token can
+    /// render like several adjacent tokens, even within one document.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    widths: Vec<u8>,
     #[serde(skip)]
     marks: SourceMarks,
+}
+
+impl Passage {
+    /// Exclusive token end for a hit starting at the given token offset.
+    /// Co-occurrence windows still use the separate Concordance::window.
+    pub fn hit_end(&self, at: usize) -> usize {
+        let width = if self.widths.is_empty() {
+            1
+        } else {
+            self.positions
+                .binary_search(&at)
+                .ok()
+                .map_or(1, |i| usize::from(self.widths[i]))
+        };
+        at.saturating_add(width).min(self.tokens.len())
+    }
 }
 
 pub(crate) fn collect<T, S>(
@@ -118,26 +142,36 @@ where
         basis.window.is_none() || target.second.is_some(),
         "窗口语境需要两个不同的词项"
     );
+    let phrase = phrases::Keyword::for_target(&basis, &target);
     let mut occurrences = 0;
     for (id, row) in tokens {
         let id = id.as_ref();
         if target.document.as_deref().is_some_and(|only| id != only) {
             continue;
         }
-        let mut first = 0;
-        let mut second = 0;
-        let mut positions = vec![];
-        for (offset, term) in row.as_ref().iter().enumerate() {
-            if term == &target.term {
-                first += 1;
-            } else if target.second.as_ref() == Some(term) {
-                second += 1;
-            } else {
+        let (mut positions, widths) = if let Some(query) = &phrase {
+            let source = raw.get(id).and_then(|doc| doc.raw_text.as_deref());
+            query.hits(row.as_ref(), source.filter(|_| !basis.tokens_only))?
+        } else {
+            let mut first = false;
+            let mut second = false;
+            let mut positions = vec![];
+            for (offset, term) in row.as_ref().iter().enumerate() {
+                if term == &target.term {
+                    first = true;
+                } else if target.second.as_ref() == Some(term) {
+                    second = true;
+                } else {
+                    continue;
+                }
+                positions.push(offset);
+            }
+            if !first || (target.second.is_some() && !second) {
                 continue;
             }
-            positions.push(offset);
-        }
-        if first == 0 || (target.second.is_some() && second == 0) {
+            (positions, Vec::new())
+        };
+        if positions.is_empty() {
             continue;
         }
         let mut tokens: Vec<String> = row.into();
@@ -178,6 +212,7 @@ where
             source: doc.source.unwrap_or_default(),
             original: doc.raw_text.context("原文快照没有保存正文")?,
             positions,
+            widths,
             marks: Default::default(),
             tokens,
         });
@@ -191,8 +226,12 @@ where
     basis.verify(occurrences)?;
     // Do the source lookup once on the worker. Moving between hits or
     // drawing a frame only touches the bounded excerpt.
-    let locate =
-        |doc: &mut Passage| doc.marks = SourceMarks::build(&doc.original, &doc.tokens, &target);
+    let locate = |doc: &mut Passage| {
+        doc.marks = match &phrase {
+            Some(query) => SourceMarks::keyword(&doc.original, &doc.positions, query),
+            None => SourceMarks::build(&doc.original, &doc.tokens, &target),
+        }
+    };
     if documents.len() >= 32 && textflow_kernels::runtime::threads() > 1 {
         use rayon::prelude::*;
         textflow_kernels::runtime::install(|| documents.par_iter_mut().for_each(locate))
@@ -240,7 +279,8 @@ pub(crate) fn saved(source: &ProjectSource, p: &Value, target: Target) -> Result
     let originals: Vec<Document> =
         serde_json::from_slice(&fs::read(path).context("找不到原文快照，请检查运行目录")?)
             .context("无法读取原文快照")?;
-    let words: Vec<Words> = windows::archive_table(source, run, &expected)?;
+    let mut words: Vec<Words> = windows::archive_table(source, run, &expected)?;
+    prefixes::apply(&dir, &run["execution_plan"], key, &expected, &mut words)?;
     collect(
         target,
         Some(id.to_owned()),
@@ -286,18 +326,31 @@ impl Concordance {
                 "是否聚焦",
                 "窗口宽度",
                 "结束词序",
-                "窗口词项 JSON",
+                if matches!(
+                    textflow_compute::result_base(&self.result_key),
+                    "keyword_result" | "semantic_keywords"
+                ) {
+                    "命中词项 JSON"
+                } else {
+                    "窗口词项 JSON"
+                },
             ])?;
             for doc in &self.documents {
                 let year = doc.year.map(|v| v.to_string()).unwrap_or_default();
                 for &i in &doc.positions {
                     let pre = doc.tokens[i.saturating_sub(8)..i].join(" ");
-                    let end = (i + self.window.unwrap_or(1)).min(doc.tokens.len());
+                    let end = self
+                        .window
+                        .map_or_else(|| doc.hit_end(i), |n| (i + n).min(doc.tokens.len()));
                     let post = doc.tokens[end..(end + 8).min(doc.tokens.len())].join(" ");
-                    let hit = doc.tokens[i..end].join(" ");
+                    let hit = if self.window.is_none() && end > i + 1 {
+                        self.target.term.clone()
+                    } else {
+                        doc.tokens[i..end].join(" ")
+                    };
                     let width = self.window.map(|n| n.to_string()).unwrap_or_default();
                     let last = end.to_string();
-                    let tokens = if self.window.is_some() {
+                    let tokens = if self.window.is_some() || !doc.widths.is_empty() {
                         serde_json::to_string(&doc.tokens[i..end])?
                     } else {
                         String::new()

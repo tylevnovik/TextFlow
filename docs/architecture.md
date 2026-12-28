@@ -4,7 +4,7 @@
 
 - 项目管理层在暂存目录中[迁移旧项目](migration.md)，核对清单、语料、数据库和文件引用后发布独立副本。
 - [textflow-wasm](../crates/textflow-wasm/src/lib.rs) 隔离表格扩展，Studio 维护本机模块和启用状态，Compute 只加载显式提供的文件。图及复算请求只保存内容标识和参数。见 [Rust SDK 与接口限制](wasm.md)。
-- [YAKE](yake.md) 和[正则兼容层](regex.md) 在 Compute 原生库中执行。普通正则优先走线性匹配路径。关键词算法按节点配置，支持多分支和自动选择。
+- [九种无模型关键词方法](yake.md)和[正则兼容层](regex.md) 在 Compute 原生库中执行。普通正则优先走线性匹配路径。关键词算法按节点配置，支持多分支和自动选择。
 
 ## 三个可用入口
 
@@ -28,10 +28,10 @@ textflow-infer.exe ────────── textflow-models
   RTen CPU / optional ORT + DirectML
 ```
 
-- Studio 直接调用 Rust 库编辑项目、运行工作流、保存批次和导出文件。[Cargo.toml](../Cargo.toml) 将控件库与 D3D11 渲染补丁固定到同一提交。TextFlow Studio v0.3.0 使用 [GPUI Liquid Glass 0.3.2](https://github.com/tylevnovik/gpui-liquid-glass/tree/34838d6f023d0088ae89738b047e981b3a6bd8de)。UI 库的排行条、对话框和原生输入配合工作台的表格、节点画布和可选中图表。
+- Studio 直接调用 Rust 库编辑项目、运行工作流、保存批次和导出文件。[Cargo.toml](../Cargo.toml) 将控件库与 D3D11 渲染补丁固定到同一提交。TextFlow Studio v0.4.0 使用 [GPUI Liquid Glass 0.3.2](https://github.com/tylevnovik/gpui-liquid-glass/tree/34838d6f023d0088ae89738b047e981b3a6bd8de)。UI 库的排行条、对话框和原生输入配合工作台的表格、节点画布和可选中图表。
 - [本机语义分析](semantic.md)从原始文本、过滤词项和文献元数据生成模型输入。缺少缓存时才按模型启动独立的 Rust 推理程序。输入与结果走本机有界消息，协调线程在等待时可以响应取消。安装来源、文件摘要与目录由[模型中心](model-center.md)管理。设计理由见[架构决策](adr/2026-12-26-semantic-runtime.md)。
 - 工作流只通过 Rust 本机执行。历史记录保留原有算法和执行标记。未标注 `rust-v1` 的旧流程运行前需要确认，用户可在工作流设置中另存为原生副本。旧 Python 插件不能执行，需要用内置节点替代或改写为 Wasm 表格插件。
-- 独立工具读取本地表格、文档、请求对象或请求快照，输出文件或 JSON。常规计算可独立于桌面工作区运行。语义任务与 Studio 共用本机模型目录。见[使用方法](compute.md)。
+- 独立工具读取本地表格、文档、请求对象或请求快照，输出文件或 JSON。常规计算可独立于桌面工作区运行。语义任务与 Studio 共用用户模型库，各自从程序旁的 `bundled-models/` 读取内置模型。见[使用方法](compute.md)。
 
 ## 交互和任务
 
@@ -46,7 +46,7 @@ GPUI 拥有视图、焦点、表单和工作流草稿。`engine::Engine` 运行�
 Windows 默认工作区是 `%LOCALAPPDATA%\com.textflow.studio`。macOS 代码使用 `~/Library/Application Support/com.textflow.studio`，尚待实机验证。`TEXTFLOW_WORKSPACE_ROOT` 可显式指定测试工作区。安装目录仅保存程序和静态资源。
 
 ```text
-models/                            默认的可选模型与推理库，可在模型中心更换位置
+models/                            默认的用户模型库，保存导入的副本和选装加速包
 native-model-root.json             用户指定的模型目录
 wasm-plugins/                      本机安装的表格插件及其登记信息
 projects/
@@ -58,17 +58,22 @@ projects/
     metadata/                      导入规格、语料视图等
     cache/                         可重建的逐篇预处理与向量缓存
     runs/<run_id>/                 参数、输入、日志、输出、图表与报告
+      <stream>.keyword-prefixes.gz  按需保存各文档在追加 n-gram 前保留的词项数
     exports/                       用户导出的副本及从历史表重新生成的文件
 ```
 
+同一张词项表可同时服务词频、旧算法和短语排名。仅在保留词序、自动追加组合且有关键词分支排除追加项时，查证才需要按文档记住原始词项的范围。`keyword_prefixes` 记录每个流的快照版本、行数、压缩大小与未压缩内容的 SHA-256。文件按词项表行序存放小端 `u64` 长度，不复制语料。旧记录缺少标记时沿用原词项表。新快照损坏时只阻止依赖它的查证。
+
 工作区写入持有文件锁。项目变更在 SQLite 即时事务内完成，提交时记录待发布的元数据。通过临时文件替换项目清单后清除待发布标记。中断后再次打开时根据 `schema_meta.native_pending_v1` 恢复。文件锁和事务降低多写入者竞争，不提供多用户同步或数据库之外的完整崩溃回滚。外部应用修改 v2 文件前应关闭 Studio。
 
-发行程序从同目录的 `resources/` 加载 `native-catalog.json` 和 `bundled_sample_workspace/`。开发构建可使用仓库根目录下的 `resources/`。`TEXTFLOW_NATIVE_RESOURCES` 可显式指定该资源目录。教学模板采用 `sqlite-delta-v1` 格式。仅当工作区不存在 `projects/` 时，程序才在暂存目录还原并检查教学项目，成功后整体发布。已有工作区不会重新填充示例。
+发行程序从同目录的 `resources/` 加载 `native-catalog.json`、`coach/` 和 `bundled_sample_workspace/`。操作精灵通过正常的预览、映射和导入命令读取练习 CSV，练习进度按项目标识记在本机偏好中。开发构建可使用仓库根目录下的 `resources/`。`TEXTFLOW_NATIVE_RESOURCES` 可显式指定该资源目录。教学模板采用 `sqlite-delta-v1` 格式。仅当工作区不存在 `projects/` 时，程序才在暂存目录还原并检查教学项目，成功后整体发布。已有工作区不会重新填充示例。
+
+模型查找与教学模板恢复独立。`textflow-models` 优先检查用户模型库中对应编号的目录。该目录不存在时，从程序旁的 `bundled-models/<编号>/` 读取 `config.json`、`tokenizer.json` 与 `model.onnx`。程序只读这些内置文件，不向工作区复制或写入安装记录。推理时按固定清单校验载入的字节。`TEXTFLOW_MODEL_DIR` 与界面中的位置选择只改变用户库。
 
 导入项目包时校验成员路径和项目结构，分配新项目标识。操作敏感语料前应检查备份、日志、快照和导出是否包含不应共享的内容。
 
 ## 构建与扩展
 
-- `textflow.config.json` 是版本来源。`bun run build` 在 `dist/native/` 生成 Windows x64 安装程序、Studio 便携包、Compute 压缩包和 `SHA256SUMS`。发行包提供推理程序，模型权重和可选加速库由用户另行安装。
+- `textflow.config.json` 是版本来源。`bun run build` 默认在 `dist/native/` 生成 Windows x64 Studio 便携 ZIP 和 `SHA256SUMS`。安装程序和独立 Compute ZIP 分别按明确请求生成。Studio 自带 Compute。每个包都提供推理程序、校验过的 8 个模型、`bundled-models.json` 和 `model-licenses/`。模型权重不入源码库。可选加速库由用户另行安装。
 - `native_index::catalog` 校验静态目录中的 49 项定义，合入 `semantic_nodes::definitions()` 提供的 14 个语义节点，再由工作区加载已启用的 Wasm 插件。新增内置节点还应实现编译校验、执行逻辑、参数 UI、结果和测试。见[节点目录](node-catalog-schema.md)和[工作流运行时](workflow-runtime.md)。
 - 运行 `bun run test:workflows` 检查工作流。用 `bun run smoke:desktop:real` 验证窗口操作与真实项目读写。安装验证和运行环境见[开发说明](development.md)。

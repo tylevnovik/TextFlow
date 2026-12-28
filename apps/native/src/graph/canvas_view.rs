@@ -91,6 +91,13 @@ impl Studio {
                     cx.notify()
                 }),
             );
+        // Keep the tile and its two port markers in the canvas's existing
+        // absolute coordinate space. A side can represent multiple ports.
+        if self.orb_inspecting() {
+            tile = self.orb_mark(tile, crate::coach::Subject::Node(n.node_id.clone()));
+        } else if t.selected {
+            tile = self.orb_mark(tile, crate::coach::Subject::Reading);
+        }
         if z < 0.115 {
             tile = tile
                 .border_0()
@@ -209,7 +216,13 @@ impl Studio {
                             .border_color(rgb(t.color))
                             .bg(rgb(area(p)))
                             .when(right, |d| d.right(px(-5.2 * z)))
-                            .when(!right, |d| d.left(px(-5.2 * z))),
+                            .when(!right, |d| d.left(px(-5.2 * z)))
+                            .when(self.orb_inspecting(), |d| {
+                                self.orb_mark(
+                                    d,
+                                    crate::coach::Subject::Ports(n.node_id.clone(), right),
+                                )
+                            }),
                     );
                 }
             }
@@ -219,90 +232,165 @@ impl Studio {
 
     fn minimap(
         &self,
-        mini: Camera,
+        nav: navigator::Navigator,
         tiles: Vec<Tile>,
         p: Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        let view = self.graph.camera;
         let bounds = self.graph.mini_bounds.clone();
-        let width = self.graph.width;
-        let height = self.graph.height;
+        let (right, bottom) = self.graph.map_offset();
+        let mini = nav.map;
+        let dragging = matches!(
+            self.graph.drag,
+            Some(Drag::Navigator { .. } | Drag::Panel { .. })
+        );
+        let mut wires = std::collections::BTreeSet::new();
+        let indices = self
+            .graph
+            .draft
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (&n.node_id, i))
+            .collect::<HashMap<_, _>>();
+        for link in &self.graph.draft.edges {
+            if let (Some(&a), Some(&b)) = (indices.get(&link.from_node), indices.get(&link.to_node))
+            {
+                wires.insert((a, b));
+            }
+        }
         div()
             .id("minimap")
             .absolute()
-            .right(px(14.))
-            .bottom(px(14.))
-            .rounded(px(12.))
+            .occlude()
+            .aria_label("工作流导航图，拖动蓝框平移视野，拖动顶端横条移动导航图")
+            .right(px(right))
+            .bottom(px(bottom))
+            .rounded(px(13.))
             .overflow_hidden()
             .border_1()
             .border_color(rgb(line(p)))
-            .bg(p.material(Glass::Frosted, rgb(area(p))))
+            .bg(rgb(area(p)))
             .shadow(p.floating_shadow(false))
             .w(px(MAP_W))
             .h(px(MAP_H))
-            .cursor(CursorStyle::Crosshair)
+            .cursor(if dragging {
+                CursorStyle::ClosedHand
+            } else {
+                CursorStyle::OpenHand
+            })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |s, e: &MouseDownEvent, _, cx| {
-                    let at = e.position - s.graph.mini_bounds.get().origin;
-                    let x = (f32::from(at.x) - mini.x) / mini.z;
-                    let y = (f32::from(at.y) - mini.y) / mini.z;
-                    s.graph.camera.x = s.graph.width / 2. - x * s.graph.camera.z;
-                    s.graph.camera.y = s.graph.center_y() - y * s.graph.camera.z;
+                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    w.focus(&s.focus, cx);
+                    s.graph.grab_map(e, nav);
                     cx.stop_propagation();
                     cx.notify()
                 }),
             )
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if s.graph.drag.is_some() {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        s.graph.follow(e.position);
+                    } else {
+                        s.graph.release(true);
+                    }
+                    cx.notify();
+                }
+                cx.stop_propagation();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, e: &MouseUpEvent, _, cx| {
+                    if s.graph.drag.is_some() {
+                        s.graph.follow(e.position);
+                        s.graph.release(false);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .on_scroll(cx.listener(|s, e: &ScrollEvent, _, cx| {
+                s.graph.scroll_map(
+                    e.delta.pixel_delta(px(36.)),
+                    e.modifiers.shift,
+                    e.modifiers.control || e.modifiers.platform,
+                );
+                cx.stop_propagation();
+                cx.notify()
+            }))
             .child(
                 canvas(
                     |_, _, _| (),
                     move |b, _, w, _| {
                         bounds.set(b);
+                        let dim = if p.dark { 73 } else { 52 };
+                        let (tw, th) =
+                            ((WIDTH * mini.z - 0.75).max(1.5), (HEIGHT * mini.z).max(1.8));
+                        let mut paths = PathBuilder::stroke(px(0.85));
+                        for (src, dst) in wires {
+                            let (a, b1) = (tiles[src], tiles[dst]);
+                            if a.dim || b1.dim {
+                                continue;
+                            }
+                            let start = b.origin + coord(a.x + tw, a.y + th / 2.);
+                            let end = b.origin + coord(b1.x, b1.y + th / 2.);
+                            let mid = (start.x + end.x) * 0.5;
+                            paths.move_to(start);
+                            paths.cubic_bezier_to(end, point(mid, start.y), point(mid, end.y));
+                        }
+                        if let Ok(lines) = paths.build() {
+                            w.paint_path(lines, tint(muted(p), dim));
+                        }
+                        let thumb = rect(b.origin, MAP_W / 2. - 16., 4., 30., 3.);
+                        w.paint_quad(fill(thumb, tint(muted(p), 128)).corner_radii(px(1.5)));
                         for t in tiles {
-                            let r = rect(
-                                b.origin,
-                                t.x,
-                                t.y,
-                                (WIDTH * mini.z - 1.).max(1.),
-                                (HEIGHT * mini.z).max(1.5),
-                            );
+                            let alpha = if t.selected {
+                                255
+                            } else if t.dim {
+                                46
+                            } else {
+                                184
+                            };
+                            let r = rect(b.origin, t.x, t.y, tw, th);
+                            if t.selected {
+                                w.paint_quad(quad(
+                                    r.dilate(px(1.8)),
+                                    px((th / 2. + 1.3).min(4.)),
+                                    rgb(area(p)),
+                                    px(1.),
+                                    rgb(brand(p)),
+                                    BorderStyle::default(),
+                                ));
+                            }
                             w.paint_quad(
-                                fill(
-                                    r,
-                                    tint(
-                                        t.color,
-                                        if t.selected {
-                                            255
-                                        } else if t.dim {
-                                            39
-                                        } else {
-                                            160
-                                        },
-                                    ),
-                                )
-                                .corner_radii(px(1.)),
+                                fill(r, tint(t.color, alpha)).corner_radii(px((th / 2.).min(2.5))),
                             );
                         }
-                        let scale = mini.z / view.z;
-                        let camera = rect(
-                            b.origin,
-                            mini.x - view.x * scale,
-                            mini.y - view.y * scale,
-                            width * scale,
-                            height * scale,
-                        );
+                        let lens = Bounds::new(b.origin + nav.lens.origin, nav.lens.size);
+                        let radius = px(7.)
+                            .min(lens.size.height * 0.38)
+                            .min(lens.size.width * 0.38);
                         w.paint_quad(quad(
-                            camera,
-                            px(2.),
-                            tint(brand(p), 19),
-                            px(1.2),
+                            lens,
+                            radius,
+                            tint(brand(p), if dragging { 44 } else { 24 }),
+                            px(1.5),
                             rgb(brand(p)),
                             BorderStyle::default(),
                         ));
                     },
                 )
                 .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .h(px(navigator::GRIP))
+                    .w_full()
+                    .id("minimap-grip")
+                    .tooltip(|w, cx| Tooltip::new("拖动横条移动小地图 · 双击归位").build(w, cx)),
             )
     }
 
@@ -311,7 +399,7 @@ impl Studio {
         let camera = g.camera;
         let z = camera.z;
         let surface = g.bounds.clone();
-        let map = g.fit(MAP_W, MAP_H, 9.);
+        let nav = g.navigator();
         let tile = |n: &Node, c: Camera| {
             let (x, y) = c.project(Position {
                 x: g.axis.map(n.position.x),
@@ -395,8 +483,18 @@ impl Studio {
             )
             .on_mouse_up_out(
                 MouseButton::Left,
-                cx.listener(|s, _, _, cx| {
-                    s.graph.release(true);
+                cx.listener(|s, e: &MouseUpEvent, _, cx| {
+                    if matches!(
+                        s.graph.drag,
+                        Some(Drag::Navigator { .. } | Drag::Panel { .. })
+                    ) {
+                        if s.graph.bounds.get().contains(&e.position) {
+                            s.graph.follow(e.position);
+                        }
+                        s.graph.release(false);
+                    } else {
+                        s.graph.release(true);
+                    }
                     cx.notify()
                 }),
             )
@@ -512,14 +610,6 @@ impl Studio {
                 p,
             ))
         }
-        if !g.map_hidden {
-            stage = stage.child(self.minimap(
-                map,
-                g.draft.nodes.iter().map(|n| tile(n, map)).collect(),
-                p,
-                cx,
-            ));
-        }
         let stats = format!(
             "{} 个节点  ·  {} 条连接",
             g.draft.nodes.len(),
@@ -576,6 +666,14 @@ impl Studio {
                     p,
                 )),
         );
+        if !g.map_hidden && !g.draft.nodes.is_empty() {
+            stage = stage.child(self.minimap(
+                nav,
+                g.draft.nodes.iter().map(|n| tile(n, nav.map)).collect(),
+                p,
+                cx,
+            ));
+        }
         col().flex_1().h_full().child(stage)
     }
 }

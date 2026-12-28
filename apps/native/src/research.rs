@@ -51,7 +51,7 @@ mod experiments;
 mod plan;
 mod reviews;
 
-fn run_name(run: &Value, i: usize) -> String {
+pub(crate) fn run_name(run: &Value, i: usize) -> String {
     let label = field(run, "variant_label");
     let time = timestamp(field(run, "started_at"));
     if label.is_empty() {
@@ -119,6 +119,15 @@ impl Studio {
         cx.notify()
     }
 
+    pub(crate) fn run_columns(&self, wide: bool) -> grid::Columns {
+        let tab = self.history.tab;
+        if tab == 4 {
+            self.history.artifact.default_columns(self.panel_width)
+        } else {
+            history_columns(tab, wide)
+        }
+    }
+
     pub fn runs(&self, p: Palette, cx: &Context<Self>) -> Div {
         let Some(pr) = self.project() else {
             return div();
@@ -135,17 +144,17 @@ impl Studio {
         let wide = self.panel_width > 822.;
         let tab = self.history.tab;
         let mut tabs = Tabs::new("history-tabs", row().gap(px(3.)));
-        for (i, label) in [
-            (0, "运行"),
-            (1, "节点"),
-            (2, "日志"),
-            (3, "产物"),
-            (5, "计划"),
+        for (i, label, target) in [
+            (0, "运行", "history-tab-0"),
+            (1, "节点", "history-tab-1"),
+            (2, "日志", "history-tab-2"),
+            (3, "产物", "history-tab-3"),
+            (5, "计划", "history-tab-5"),
         ] {
             let active = tab == i || tab == 4 && i == 3;
             tabs.item(
                 active,
-                row()
+                self.coach_frame(target, row(), p)
                     .id(("history-tab", i))
                     .h(px(32.))
                     .px(px(if wide { 16. } else { 11. }))
@@ -172,20 +181,24 @@ impl Studio {
         .style(PickerStyle::End);
         let actions = row()
             .gap(px(8.))
-            .child(pick)
+            .child(self.coach_frame("history-run", row().child(pick), p))
             .child(
                 mini("run-details", Icon::Info, "运行信息与参数快照", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.run_detail(w, cx))),
             )
             .child(
                 mini("history-export", Icon::FileDown, "导出所选运行", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.export_history(w, cx))),
             )
             .when(runs.len() > 1, |d| {
-                d.child(
+                d.child(overview::tutorial::probe(
+                    "compare",
                     button("compare", Icon::GitCompare, "对比", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.compare_form(w, cx))),
-                )
+                ))
             });
         let bar = if wide {
             row().gap(px(8.)).child(tabs).child(gap()).child(actions)
@@ -225,19 +238,17 @@ impl Studio {
             .when(tab == 4 && self.history.more, |d| {
                 d.child(
                     link("full-artifact", "加载全部", p)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.read_artifact(true, w, cx))),
                 )
             })
             .when(tab != 4 || wide, |d| d.child(tiny(hint, p)))
             .child(
                 mini("activate-history", Icon::ArrowUpRight, "打开所选项", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.activate_row(w, cx))),
             );
-        let columns = if tab == 4 {
-            self.history.artifact.default_columns(self.panel_width)
-        } else {
-            history_columns(tab, wide)
-        };
+        let columns = self.run_columns(wide);
         let mut body = col()
             .flex_1()
             .min_h_0()
@@ -278,7 +289,7 @@ impl Studio {
         }
         body.child(tools).child(self.grid_view(columns, p, cx))
     }
-    fn run_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self
             .project()
             .and_then(|pr| pr.run_history.get(self.history.index))
@@ -516,14 +527,18 @@ impl Studio {
         );
     }
     pub fn compare_detail(&mut self, v: Value, w: &mut Window, cx: &mut Context<Self>) {
-        let mut fields = vec![Item::note(
-            "基准 → 对照",
+        let mut fields = Vec::new();
+        if let Some(summary) = self.lesson_comparison(&v) {
+            fields.push(Item::note("这次改动的影响", summary));
+        }
+        let identities = Item::note(
+            "运行编号 · 基准 → 对照",
             format!(
                 "{}\n{}",
                 field(&v, "left_run_id"),
                 field(&v, "right_run_id")
             ),
-        )];
+        );
         let formats = |r: &Value| {
             format!(
                 "{} → {}    ({:+})",
@@ -596,6 +611,7 @@ impl Studio {
         if !diffs.is_empty() {
             fields.push(Item::note("产物记录数", diffs))
         }
+        fields.push(identities);
         self.show(Form::new("运行对比", fields), w, cx)
     }
 }

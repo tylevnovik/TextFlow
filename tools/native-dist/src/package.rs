@@ -4,6 +4,22 @@ use regex::Regex;
 use std::io::{BufWriter, Write};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+pub(super) const KEYWORD_CSV: &str = "keywords-windows-x64.csv";
+const KEYWORD_LINK: &str = "../tools/inference-bench/results/keywords-windows-x64.csv";
+
+// For a new benchmark, use scripts/summarize-keywords.mjs, review the
+// aggregate-only output for paths, document text and other private values,
+// then update this SHA-256 over the UTF-8 file with LF line endings.
+pub(super) fn check_keyword_csv(bytes: &[u8]) -> Result<()> {
+    let mut hash = Sha256::new();
+    hash.update(bytes);
+    ensure!(
+        hex(hash) == "9cf6c5df48e85be14b13ce1c42c339c570e2d1444850406e35f5e848979343ef",
+        "Only the reviewed aggregate benchmark is allowed as {KEYWORD_CSV}"
+    );
+    Ok(())
+}
+
 fn check_binary(path: &Path) -> Result<()> {
     let bytes = fs::read(path)?;
     let pe = PeFile64::parse(&*bytes).map_err(|e| anyhow::anyhow!("Invalid PE image: {e}"))?;
@@ -78,12 +94,18 @@ pub(super) fn unpack(path: &Path, destination: &Path) -> Result<()> {
             "Unexpected archive entry: {}",
             item.name()?
         );
+        // Keep the original non-model allowance. Only reviewed model paths
+        // with their exact catalogued sizes can consume the extra budget.
+        if name.starts_with(textflow_models::BUNDLED_DIR) {
+            bundles::check_entry(&name, item.size())?;
+        } else {
+            total = total
+                .checked_add(item.size())
+                .context("ZIP entry size overflow")?;
+            ensure!(total <= 512 * 1024 * 1024, "Oversized release ZIP");
+        }
         let file = destination.join(name);
         fs::create_dir_all(file.parent().context("Missing ZIP parent")?)?;
-        total = total
-            .checked_add(item.size())
-            .context("ZIP entry size overflow")?;
-        ensure!(total <= 512 * 1024 * 1024, "Oversized release ZIP");
         let bytes = item.size();
         let mut out = fs::File::create_new(&file)?;
         ensure!(
@@ -128,21 +150,33 @@ fn ownership(stage: &Path, path: &Path) -> Result<u64> {
 }
 
 fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
+    let summary = fs::read_to_string(root.join("docs").join(KEYWORD_LINK))
+        .with_context(|| format!("Missing or invalid source for {KEYWORD_CSV}"))?
+        .replace("\r\n", "\n");
+    check_keyword_csv(summary.as_bytes())?;
+    fs::write(app.join(KEYWORD_CSV), summary)?;
     let mut names = BTreeMap::from([
         ("compute.md", "COMPUTE.md"),
+        ("workflow-parameters.md", "WORKFLOW-PARAMETERS.md"),
+        ("cpu-inference.md", "CPU-INFERENCE.md"),
         ("native-engine.md", "ENGINE.md"),
+        ("resources.md", "RESOURCES.md"),
         ("current-status.md", "LIMITS.md"),
         ("model-center.md", "MODELS.md"),
         ("semantic.md", "SEMANTIC.md"),
         ("semantic-algorithms.md", "VECTORS.md"),
         ("semantic-research.md", "RESEARCH.md"),
         ("yake.md", "YAKE.md"),
+        ("keywords-graph.md", "KEYWORDS-GRAPH.md"),
+        ("keywords-terms.md", "KEYWORDS-TERMS.md"),
+        ("benchmark-keywords.md", "KEYWORDS-BENCHMARK.md"),
         ("regex.md", "REGEX.md"),
         ("migration.md", "MIGRATION.md"),
         ("wasm.md", "WASM.md"),
     ]);
     if desktop {
         names.insert("native-start.md", "START.md");
+        names.insert("tutorial-samples.md", "TUTORIAL-SAMPLES.md");
     }
     let link = Regex::new(r"\[([^\]\n]+)\]\(([^)\n#]+)(#[^)\n]*)?\)")?;
     for (source, target) in &names {
@@ -156,6 +190,11 @@ fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
             copy.push_str(&text[start..full.start()]);
             if dest.starts_with("https://") {
                 copy.push_str(full.as_str());
+            } else if *source == "benchmark-keywords.md"
+                && dest == KEYWORD_LINK
+                && m.get(3).is_none()
+            {
+                copy.push_str(&format!("[{}]({KEYWORD_CSV})", &m[1]));
             } else if let Some(file) = names.get(dest) {
                 copy.push_str(&format!(
                     "[{}]({file}{})",
@@ -251,27 +290,64 @@ fn icon(bin: &Path) -> Result<PathBuf> {
         .1)
 }
 
-pub(super) fn publish(
+#[derive(Default)]
+pub(super) struct Options {
+    installer: Option<PathBuf>,
+    standalone_compute: bool,
+}
+
+impl Options {
+    pub(super) fn parse(flags: &[std::ffi::OsString]) -> Result<Self> {
+        let mut options = Self::default();
+        let mut args = flags.iter();
+        while let Some(arg) = args.next() {
+            match arg.to_str() {
+                Some("--installer") if options.installer.is_none() => {
+                    let path = args
+                        .next()
+                        .context("--installer requires a path to makensis")?;
+                    ensure!(
+                        !path.is_empty() && !path.to_string_lossy().starts_with("--"),
+                        "--installer requires a path to makensis"
+                    );
+                    options.installer = Some(path.into());
+                }
+                Some("--standalone-compute") if !options.standalone_compute => {
+                    options.standalone_compute = true;
+                }
+                _ => bail!("Unknown or duplicate package option: {arg:?}"),
+            }
+        }
+        Ok(options)
+    }
+
+    fn artifacts(&self) -> Vec<&'static str> {
+        let mut files = vec![PORTABLE];
+        if self.installer.is_some() {
+            files.push(SETUP);
+        }
+        if self.standalone_compute {
+            files.push(COMPUTE);
+        }
+        files
+    }
+}
+
+fn build_installer(
     root: &Path,
-    out: &Path,
-    work: &Path,
+    studio: &Path,
     bin: &Path,
-    wasm: &Path,
+    output: &Path,
     nsis: &Path,
 ) -> Result<()> {
-    fs::create_dir_all(out)?;
-    refuse_extras(out)?;
-    let [setup, portable, cli] = names();
-    let studio = stage(root, work, bin, wasm, true)?;
-    let compute = stage(root, work, bin, wasm, false)?;
-    let include = work.join("owned-files.nsh");
-    let size = ownership(&studio, &include)?;
-    let setup_path = work.join(&setup);
+    let include = output.join("owned-files.nsh");
+    let size = ownership(studio, &include)?;
+    let setup_path = output.join(SETUP);
     let compiled_icon = icon(bin)?;
     let status = Command::new(nsis)
         .args(["/V2", "/INPUTCHARSET", "UTF8"])
         .arg(format!("/DVERSION={VERSION}"))
-        .arg(format!("/DSTAGE={}", to_utf8(&studio)?))
+        .arg(format!("/DSTAGE={}", to_utf8(studio)?))
         .arg(format!("/DOUTPUT={}", to_utf8(&setup_path)?))
         .arg(format!("/DICONFILE={}", to_utf8(&compiled_icon)?))
         .arg(format!("/DUNINSTALL_LIST={}", to_utf8(&include)?))
@@ -279,24 +355,57 @@ pub(super) fn publish(
         .arg(root.join("scripts/installer-native.nsi"))
         .status()?;
     ensure!(status.success(), "NSIS failed: {status}");
-    archive(&studio, &work.join(&portable))?;
-    archive(&compute, &work.join(&cli))?;
-    // Validate the complete set on the destination volume before any replacement.
-    let expected = hashes(work)?;
+    Ok(())
+}
+
+pub(super) fn publish(
+    root: &Path,
+    out: &Path,
+    work: &Path,
+    bin: &Path,
+    wasm: &Path,
+    options: &Options,
+) -> Result<()> {
+    fs::create_dir_all(out)?;
+    refuse_extras(out)?;
+    let studio = stage(root, work, bin, wasm, true)?;
+    // Keep Studio for release capture. Only stage a second model tree on request.
+    let scratch = tempfile::tempdir_in(work)?;
+    let compute = if options.standalone_compute {
+        fs::copy(work.join("compute.txt"), scratch.path().join("compute.txt"))?;
+        Some(stage(root, scratch.path(), bin, wasm, false)?)
+    } else {
+        None
+    };
+    bundles::stage(work, &studio, compute.as_deref())?;
     let partial = tempfile::Builder::new()
         .prefix(".textflow-staged-")
         .tempdir_in(out)?;
-    for name in names() {
-        fs::copy(work.join(&name), partial.path().join(&name))?;
+    let zips = || -> Result<()> {
+        archive(&studio, &partial.path().join(PORTABLE))?;
+        if let Some(cli) = &compute {
+            archive(cli, &partial.path().join(COMPUTE))?;
+        }
+        Ok(())
+    };
+    if let Some(nsis) = &options.installer {
+        std::thread::scope(|scope| -> Result<()> {
+            let worker = scope.spawn(zips);
+            build_installer(root, &studio, bin, partial.path(), nsis)?;
+            worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("Archive worker failed"))?
+        })?;
+    } else {
+        zips()?;
     }
-    ensure!(
-        hashes(partial.path())? == expected,
-        "Copy verification failed"
-    );
+    // Write directly on the destination volume and publish only a complete set.
+    let artifacts = options.artifacts();
+    let expected = hashes(partial.path(), &artifacts)?;
     fs::write(partial.path().join("SHA256SUMS"), manifest(&expected))?;
-    for name in names().into_iter().chain(["SHA256SUMS".into()]) {
-        fs::rename(partial.path().join(&name), out.join(&name))?;
-        println!("{}", out.join(&name).display());
+    for name in artifacts.into_iter().chain(["SHA256SUMS"]) {
+        fs::rename(partial.path().join(name), out.join(name))?;
+        println!("{}", out.join(name).display());
     }
     Ok(())
 }
@@ -304,6 +413,33 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_packages_require_independent_explicit_flags() -> Result<()> {
+        let parse =
+            |flags: &[&str]| Options::parse(&flags.iter().map(Into::into).collect::<Vec<_>>());
+        assert_eq!(parse(&[])?.artifacts(), [PORTABLE]);
+        let installer = ["--installer", "D:/Program Files/NSIS/makensis.exe"];
+        assert_eq!(parse(&installer)?.artifacts(), [PORTABLE, SETUP]);
+        assert_eq!(
+            parse(&["--standalone-compute"])?.artifacts(),
+            [PORTABLE, COMPUTE]
+        );
+        assert_eq!(
+            parse(&["--standalone-compute", installer[0], installer[1]])?.artifacts(),
+            ARTIFACTS
+        );
+        for flags in [
+            &["makensis.exe"][..],
+            &["--installer"],
+            &["--installer", "--standalone-compute"],
+            &["--standalone-compute", "--standalone-compute"],
+            &["--all"],
+        ] {
+            assert!(parse(flags).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn unicode_archive_and_uninstall_are_limited_to_owned_files() -> Result<()> {
@@ -348,7 +484,48 @@ mod tests {
         for desktop in [false, true] {
             let temp = tempfile::tempdir()?;
             manuals(&root, temp.path(), desktop)?;
-            assert_eq!(file_list(temp.path())?.len(), if desktop { 12 } else { 11 });
+            crate::verify::check_manuals(temp.path(), desktop)?;
+            let cpu = fs::read_to_string(temp.path().join("CPU-INFERENCE.md"))?;
+            let resources = fs::read_to_string(temp.path().join("RESOURCES.md"))?;
+            assert!(resources.contains("TEXTFLOW_MEMORY_RESERVE_MIB"));
+            assert!(
+                fs::read_to_string(temp.path().join("COMPUTE.md"))?.contains("](RESOURCES.md)")
+            );
+            for backend in ["rten_parallel", "specialized", "specialized_q8"] {
+                assert!(cpu.contains(&format!("`{backend}`")));
+            }
+            assert!(
+                fs::read_to_string(temp.path().join("COMPUTE.md"))?.contains("](CPU-INFERENCE.md)")
+            );
+            let compute = fs::read_to_string(temp.path().join("COMPUTE.md"))?;
+            assert!(compute.contains("](WORKFLOW-PARAMETERS.md#词频词对和年份)"));
+            let tutorial = temp.path().join("TUTORIAL-SAMPLES.md");
+            assert_eq!(tutorial.is_file(), desktop);
+            if desktop {
+                let start = fs::read_to_string(temp.path().join("START.md"))?;
+                assert!(start.contains("](TUTORIAL-SAMPLES.md)"));
+                assert!(start.contains("](WORKFLOW-PARAMETERS.md)"));
+                fs::remove_file(&tutorial)?;
+                assert!(crate::verify::check_manuals(temp.path(), desktop).is_err());
+                manuals(&root, temp.path(), desktop)?;
+            }
+            let csv = temp.path().join(KEYWORD_CSV);
+            let text = fs::read_to_string(&csv)?;
+            assert_eq!(text.lines().count(), 193);
+            assert!(!text.contains('\r'));
+            assert!(
+                fs::read_to_string(temp.path().join("KEYWORDS-BENCHMARK.md"))?
+                    .contains(&format!("]({KEYWORD_CSV})"))
+            );
+            fs::write(&csv, text.replacen("Inspec", "Broken", 1))?;
+            assert!(crate::verify::check_manuals(temp.path(), desktop).is_err());
+            fs::write(
+                &csv,
+                format!("{text}private-document,C:\\Users\\example\\notes.txt\n"),
+            )?;
+            assert!(crate::verify::check_manuals(temp.path(), desktop).is_err());
+            fs::remove_file(csv)?;
+            assert!(crate::verify::check_manuals(temp.path(), desktop).is_err());
         }
         Ok(())
     }

@@ -3,7 +3,7 @@
 //! literal data rows are streamed directly to the deflater. If the layout
 //! changes or we find a non-standard cell, discard this unpublished part and
 //! use the regular writer. Never translate a write error or stop into a retry.
-use super::{Part, Sheet, layout, member, save, styles};
+use super::{Part, Sheet, WorkbookOptions, layout, member, save, styles};
 use crate::output::{Cell, MAX_CELL};
 use anyhow::Result;
 use serde_json::Value;
@@ -13,9 +13,14 @@ use std::{
 };
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
-pub(super) fn render(index: usize, table: &Sheet<'_>, range: Range<usize>) -> Result<Option<Part>> {
+pub(super) fn render(
+    index: usize,
+    table: &Sheet<'_>,
+    range: Range<usize>,
+    options: WorkbookOptions,
+) -> Result<Option<Part>> {
     let count = range.len();
-    let mut book = layout(index, table, count)?;
+    let mut book = layout(index, table, count, options)?;
     book.workbook
         .worksheets_mut()
         .last_mut()
@@ -229,7 +234,7 @@ mod tests {
             )?;
             streamed
                 .parts
-                .push(render(index, &table, range)?.expect("streamed sheet"));
+                .push(render(index, &table, range, streamed.options)?.expect("streamed sheet"));
         }
         let (a, b) = (temp.path().join("a.xlsx"), temp.path().join("b.xlsx"));
         reference.finish(&a)?;
@@ -251,6 +256,31 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn compressed_templates_preserve_the_parent_workbook_settings() -> Result<()> {
+        let data = [Observation {
+            id: "001",
+            title: "alpha",
+            year: 2026,
+            score: 1.0,
+        }];
+        let table = sheet(&data)?;
+        let options = WorkbookOptions {
+            freeze: crate::Freeze::Header,
+            autofilter: false,
+        };
+        for part in [
+            render(0, &table, 0..1, options)?.expect("fast template"),
+            super::super::part(0, &table, 0..1, options)?,
+        ] {
+            let mut zip = ZipArchive::new(BufReader::new(part.archive))?;
+            let xml = read_to_string(zip.by_name(member(0))?)?;
+            assert!(xml.contains("ySplit=\"1\"") && !xml.contains("xSplit="));
+            assert!(!xml.contains("<autoFilter "));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn fallback_and_cancellation_are_distinct() -> Result<()> {
         for title in ["_x001A_", "\rX", "A\u{7}B"] {
             let data = [Observation {
@@ -259,7 +289,7 @@ mod tests {
                 year: 1,
                 score: 0.5,
             }];
-            assert!(render(0, &sheet(&data)?, 0..1)?.is_none());
+            assert!(render(0, &sheet(&data)?, 0..1, WorkbookOptions::default())?.is_none());
         }
         let data = [Observation {
             id: "id",
@@ -270,7 +300,10 @@ mod tests {
         let mut table = sheet(&data)?;
         table.set_checkpoint(&|| anyhow::bail!("cancelled"));
         assert_eq!(
-            render(0, &table, 0..1).err().unwrap().to_string(),
+            render(0, &table, 0..1, WorkbookOptions::default())
+                .err()
+                .unwrap()
+                .to_string(),
             "cancelled"
         );
         Ok(())

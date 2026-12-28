@@ -1,7 +1,7 @@
 //! Centered PCA with implicit covariance multiplication. UMAP uses a fuzzy
 //! union of directed neighbourhoods, then sampled cross-entropy gradients.
 use super::{
-    Check, Progress, Projection,
+    Check, Options, Progress, Projection,
     index::Graph,
     matrix::{Sequence, Unit, distance},
 };
@@ -35,7 +35,11 @@ fn orthonormalize(x: &mut [f64], against: &[f64]) -> f64 {
     magnitude
 }
 
-fn pca(matrix: &[Unit<'_>], check: &Check<'_>) -> Result<(Vec<Point>, [f64; 2])> {
+fn pca(
+    matrix: &[Unit<'_>],
+    iterations: usize,
+    check: &Check<'_>,
+) -> Result<(Vec<Point>, [f64; 2])> {
     let n = matrix.len();
     let mut xy = vec![[0.; 2]; n];
     let mut explained = [0.; 2];
@@ -78,7 +82,7 @@ fn pca(matrix: &[Unit<'_>], check: &Check<'_>) -> Result<(Vec<Point>, [f64; 2])>
         if orthonormalize(&mut vector, &previous) < 1e-18 {
             break;
         }
-        for _ in 0..48 {
+        for _ in 0..iterations {
             check()?;
             // Fixed row blocks give the same reduction order at 1 and N threads.
             let buffers: Vec<Vec<f64>> = matrix
@@ -248,12 +252,20 @@ fn step(points: &mut [Point], i: usize, j: usize, alpha: f64, attract: bool) {
 pub(super) fn embed(
     matrix: &[Unit<'_>],
     graph: &Graph,
-    method: Projection,
+    options: &Options,
     budget: &super::budget::Budget,
     check: &Check<'_>,
     progress: &mut Progress<'_>,
 ) -> Result<(Vec<Point>, Value)> {
-    let (mut points, explained) = pca(matrix, check)?;
+    let method = options.projection;
+    // UMAP has a separate PCA initialization. An epoch override applies
+    // only to the selected method, not to this initialization.
+    let iterations = if method == Projection::Pca && options.projection_iterations != 0 {
+        options.projection_iterations
+    } else {
+        48
+    };
+    let (mut points, explained) = pca(matrix, iterations, check)?;
     let n = points.len();
     if method == Projection::Pca || n < 3 || explained[0] == 0. {
         return Ok((
@@ -263,6 +275,7 @@ pub(super) fn embed(
         ));
     }
     let epochs = match n {
+        _ if options.projection_iterations != 0 => options.projection_iterations,
         0..=5000 => 200,
         5001..=30000 => 120,
         _ => 60,

@@ -1,0 +1,514 @@
+//! Search live tasks and parameters. Verify both useful actions and cases
+//! where the coach must wait for confirmation or preserve the user's work.
+use super::*;
+mod choices;
+mod index;
+
+impl Host {
+    pub(super) async fn coach_search(&self, cx: &mut AsyncApp) -> Result<()> {
+        capture::resize(self.h, (1280., 800.), cx).await?;
+        self.open_reference(cx).await?;
+        let catalog = self.update(cx, |s, _, _| s.check_coach_index())??;
+        fs::write(
+            self.output.join("coach-index.json"),
+            serde_json::to_vec_pretty(&catalog)?,
+        )?;
+        let misses = catalog
+            .iter()
+            .filter(|v| v["rank"] != 1)
+            .collect::<Vec<_>>();
+        ensure!(misses.is_empty(), "F2 missed exact entries: {misses:?}");
+        self.cancel_search_tasks(cx).await?;
+        self.search_settings(cx).await?;
+        self.start_protected_example(cx).await?;
+        self.search_dependent_parameter(cx).await?;
+        self.guard_example_graph(cx).await?;
+        self.search_number(cx).await?;
+        self.search_choices(cx).await
+    }
+
+    async fn search_choice(&self, text: &str, scope: usize, cx: &mut AsyncApp) -> Result<()> {
+        self.key("f2", cx)?;
+        self.ready(cx).await?;
+        if !self.update(cx, |s, _, _| s.find.is_some())? {
+            self.frame("search-missing-index", cx).await?;
+            let state = self.update(cx, |s, w, _| {
+                (
+                    s.page,
+                    s.graph.draft.nodes.len(),
+                    s.coach.visible(),
+                    s.focus.is_focused(w),
+                    s.confirm.active(),
+                    s.editor.as_ref().map(|e| e.form.title.clone()),
+                )
+            })?;
+            anyhow::bail!(
+                "F2 did not open for {text}; page, nodes, guide, main focus, confirm, editor = {state:?}"
+            );
+        }
+        if scope != 0 {
+            if let Err(err) =
+                capture::checked_click(self.h, "coach-search-scope", scope, (24., 16.), cx)
+            {
+                self.frame("search-missing-scope", cx).await?;
+                return Err(err).with_context(|| format!("choosing scope {scope} for {text}"));
+            }
+            self.ready(cx).await?;
+        }
+        self.update(cx, |s, w, cx| -> Result<()> {
+            let f = s.find.as_ref().context("missing F2 task index")?;
+            f.input
+                .update(cx, |v, cx| v.set_value(text.to_owned(), w, cx));
+            Ok(())
+        })??;
+        self.ready(cx).await?;
+        if matches!(text, "请问如何添加切词节点？" | "tokenize ngram_max") {
+            self.frame(&format!("search-scope-{scope}"), cx).await?;
+        }
+        self.key("enter", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.find.is_none()
+                && s.coach.visible()
+                && !s.confirm.active()
+                && s.editor.is_none())?,
+            "choosing {text} should open guidance before taking action"
+        );
+        Ok(())
+    }
+
+    async fn search_click(&self, cx: &mut AsyncApp) -> Result<()> {
+        capture::checked_click(self.h, "coach-do", 0, (24., 16.), cx)?;
+        self.ready(cx).await
+    }
+
+    pub(super) async fn do_task(&self, text: &'static str, cx: &mut AsyncApp) -> Result<()> {
+        self.search_choice(text, 0, cx).await?;
+        self.search_click(cx)
+            .await
+            .with_context(|| format!("running {text}"))
+    }
+
+    async fn reject_task(&self, text: &'static str, name: &str, cx: &mut AsyncApp) -> Result<()> {
+        let (id, docs, sources) = self.update(cx, |s, _, _| {
+            (
+                s.pid().to_owned(),
+                s.ws.corpus.as_slice().to_vec(),
+                s.project().map(|p| p.source_files.clone()),
+            )
+        })?;
+        self.do_task(text, cx).await?;
+        self.frame(&format!("search-cancel-{name}"), cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.confirm.active()
+                && s.busy.is_none()
+                && s.pid() == id
+                && s.ws.corpus.as_slice() == docs.as_slice())?,
+            "{text} did not stop at the confirmation"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.confirm.active()
+                && s.busy.is_none()
+                && s.pid() == id
+                && s.ws.corpus.as_slice() == docs.as_slice()
+                && s.project().map(|p| &p.source_files) == sources.as_ref())?,
+            "cancelling {text} changed the corpus or sources"
+        );
+        Ok(())
+    }
+
+    async fn cancel_search_tasks(&self, cx: &mut AsyncApp) -> Result<()> {
+        capture::checked_click(self.h, "destinations", 3, (24., 16.), cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.page == Page::Corpus
+                && s.teaching_project()
+                && s.selected().is_some())?,
+            "a teaching document must be selected"
+        );
+        self.reject_task("确认是否删除选中文档", "document", cx)
+            .await?;
+        let file = self.output.join("暂不追加.csv");
+        fs::write(
+            &file,
+            include_bytes!("../../../../fixtures/native-smoke.csv"),
+        )?;
+        let position = point(px(650.), px(445.));
+        capture::file_drop(
+            self.h,
+            FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(vec![file.clone()].into()),
+            },
+            cx,
+        )?;
+        capture::file_drop(self.h, FileDropEvent::Pending { position }, cx)?;
+        capture::file_drop(self.h, FileDropEvent::Submit { position }, cx)?;
+        self.ready(cx).await?;
+        let request = self.update(cx, |s, _, _| s.import.confirmation())??;
+        self.reject_task("确认导入预览中的文件", "append", cx)
+            .await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.active
+                && s.import.paths == [file.clone()]
+                && s.import.confirmation().is_ok_and(|v| v == request))?,
+            "declining to mix data should preserve the preview"
+        );
+        self.do_task("取消导入预览", cx).await?;
+        self.frame("search-confirm-discard", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.active
+                && s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title == "放弃当前预览？"))?,
+            "the coach discarded the preview without asking"
+        );
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.import.active
+                && s.import.paths.is_empty()
+                && s.page == Page::Corpus
+                && s.teaching_project())?,
+            "cancelling the preview should discard only the import draft"
+        );
+        self.reject_task("确认是否删除当前项目", "project", cx)
+            .await
+    }
+
+    async fn search_settings(&self, cx: &mut AsyncApp) -> Result<()> {
+        capture::resize(self.h, (724., 501.), cx).await?;
+        let before = self.update(cx, |s, _, _| (s.prefs.mode, s.prefs.threads))?;
+        self.do_task("查看键盘快捷键", cx).await?;
+        for (text, target) in [
+            ("请问如何更改界面主题？", "themes"),
+            ("设置本机计算线程数", "thread-limit"),
+            ("查看键盘快捷键", "shortcuts"),
+        ] {
+            // Start at the opposite end of the actual settings viewport.
+            self.update(cx, |s, w, _| {
+                if target == "shortcuts" {
+                    s.scroll.set_offset(point(px(0.), px(0.)));
+                } else {
+                    s.scroll.scroll_to_bottom();
+                }
+                w.refresh();
+            })?;
+            self.ready(cx).await?;
+            let old = self.update(cx, |s, _, _| s.scroll.offset().y)?;
+            self.search_choice(text, 0, cx).await?;
+            capture::checked_click(self.h, "coach-locate", 0, (24., 16.), cx)?;
+            self.ready(cx).await?;
+            self.frame(&format!("compact-search-setting-{target}"), cx)
+                .await?;
+            let marker = self.visible_target(&format!("coach-setting-{target}"), 0, cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| {
+                    let viewport = s.scroll.bounds();
+                    s.page == Page::Settings
+                        && s.coach_target() == Some(target)
+                        && s.scroll.offset().y != old
+                        && marker.top() >= viewport.top() - px(1.)
+                        && marker.bottom() <= viewport.bottom() + px(1.)
+                        && (s.prefs.mode, s.prefs.threads) == before
+                        && s.editor.is_none()
+                })?,
+                "locating {text} did not scroll the real control into view"
+            );
+        }
+        capture::resize(self.h, (1280., 800.), cx).await?;
+        self.frame("search-shortcuts-wide", cx).await?;
+        self.visible_target("coach-setting-shortcuts", 0, cx)?;
+        Ok(())
+    }
+
+    async fn resume_example(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
+        self.search_choice("继续当前练习", 0, cx).await?;
+        self.coach_step(step, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.coach.active_course() == Some(0))?,
+            "the task finder did not resume the original lesson"
+        );
+        Ok(())
+    }
+
+    async fn start_protected_example(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.do_task("从空白开始练习", cx).await?;
+        capture::checked_click(self.h, "coach-start", 0, (24., 16.), cx)?;
+        self.coach_step(1, cx).await?;
+        for next in 2..=4 {
+            self.search_click(cx).await?;
+            self.coach_step(next, cx).await?;
+        }
+        let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
+        ensure!(
+            self.update(cx, |s, _, _| s.coach_imported(0)
+                && s.graph.draft.nodes.is_empty()
+                && s.coach_paths()
+                    .iter()
+                    .any(|(track, hint)| *track == crate::coach::Track::Personal
+                        && hint == "需要空白工作流"))?,
+            "the imported teaching data was offered as personal input"
+        );
+        self.search_choice("分析我自己的资料", 4, cx).await?;
+        self.frame("search-protect-example", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.coach.lesson()
+                && s.coach.step_number() == 4)?,
+            "an example with an empty workflow was reassigned to the personal path"
+        );
+        self.search_click(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.pid() == project
+                && s.coach_imported(0)
+                && s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title == "新建项目"))?,
+            "the personal path should offer a separate blank project"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.resume_example(4, cx).await?;
+        for next in [5, 6] {
+            self.search_click(cx).await?;
+            self.coach_step(next, cx).await?;
+        }
+        Ok(())
+    }
+
+    async fn search_dependent_parameter(&self, cx: &mut AsyncApp) -> Result<()> {
+        let empty = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        self.search_choice("请问如何添加切词节点？", 2, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == empty && !s.graph.dirty)?,
+            "choosing a search result modified the workflow"
+        );
+        self.search_click(cx).await?;
+        let initial = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            initial.nodes.len() == 1
+                && initial.nodes[0].node_type == "tokenize"
+                && initial.nodes[0].config["enable_ngrams"] == false,
+            "the Chinese request did not add a default tokenizer"
+        );
+        capture::resize(self.h, (724., 501.), cx).await?;
+        self.search_choice("tokenize ngram_max", 3, cx).await?;
+        capture::checked_click(self.h, "coach-locate", 0, (24., 16.), cx)?;
+        self.ready(cx).await?;
+        self.frame("compact-search-conditional-option", cx).await?;
+        let enclosing = self.visible_target("form-coach-enable_ngrams", 0, cx)?;
+        let checkbox = self.visible_target("form-switch-enable_ngrams", 0, cx)?;
+        ensure!(
+            enclosing.contains(&checkbox.center())
+                && self.update(cx, |s, _, _| s.graph.draft == initial
+                    && s.editor.as_ref().is_some_and(|e| !e
+                        .visible_keys()
+                        .contains(&"ngram_max")
+                        && e.form
+                            .fields
+                            .iter()
+                            .any(|i| i.key == "enable_ngrams" && i.value == "false")))?,
+            "locating a hidden parameter must first point to its disabled dependency"
+        );
+        capture::checked_click(self.h, "form-switch-enable_ngrams", 0, (12., 12.), cx)?;
+        self.ready(cx).await?;
+        self.frame("compact-search-conditional-field", cx).await?;
+        let field = self.visible_target("form-coach-ngram_max", 0, cx)?;
+        ensure!(
+            field.contains(&self.visible_target("form-input-ngram_max", 0, cx)?.center())
+                && self.update(cx, |s, w, cx| s
+                    .editor
+                    .as_ref()
+                    .and_then(|e| e.line_input("ngram_max"))
+                    .is_some_and(|input| input.focus_handle(cx).is_focused(w)
+                        && input.read(cx).value().as_str() == "2"))?,
+            "enabling n-grams did not focus the requested field"
+        );
+        capture::checked_click(self.h, "form-add-ngram_max", 0, (10., 10.), cx)?;
+        self.submit(cx).await?;
+        let changed = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            changed.nodes.len() == 1
+                && changed.nodes[0].node_id == initial.nodes[0].node_id
+                && changed.nodes[0].config["enable_ngrams"] == true
+                && changed.nodes[0].config["ngram_max"] == 3,
+            "the editor changed a different node or did not apply the stepper"
+        );
+        self.do_task("撤销上一步流程编辑", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == initial)?,
+            "F2 undo lost the node"
+        );
+        self.do_task("重做流程编辑", cx).await?;
+        self.frame("compact-search-redo", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == changed)?,
+            "F2 redo lost the edit"
+        );
+        self.key("ctrl-z", cx)?;
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == empty && !s.graph.dirty)?,
+            "the task finder did not leave ordinary undo history"
+        );
+        Ok(())
+    }
+
+    async fn refuse_graph_change(&self, label: &str, cx: &mut AsyncApp) -> Result<()> {
+        let (before, saved, dirty) = self.update(cx, |s, _, _| {
+            (
+                s.graph.draft.clone(),
+                s.ws.workflow().cloned(),
+                s.graph.dirty,
+            )
+        })?;
+        self.resume_example(6, cx).await?;
+        self.search_click(cx).await?;
+        self.frame(&format!("search-protected-{label}"), cx).await?;
+        self.coach_step(6, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.coach_imported(0)
+                && s.coach.active_course() == Some(0)
+                && s.graph.draft == before
+                && s.ws.workflow() == saved.as_ref()
+                && s.graph.dirty == dirty
+                && s.editor.is_none()
+                && s.project().is_some_and(|p| p.run_history.is_empty()))?,
+            "the lesson edited or ran the {label} workflow"
+        );
+        Ok(())
+    }
+
+    async fn guard_example_graph(&self, cx: &mut AsyncApp) -> Result<()> {
+        capture::resize(self.h, (1280., 800.), cx).await?;
+        // This term appears only in the description of baseline_years.
+        self.do_task("紧邻", cx).await?;
+        self.frame("search-description-match", cx).await?;
+        self.visible_target("form-coach-baseline_years", 0, cx)?;
+        ensure!(
+            self.update(cx, |s, w, cx| s.graph.draft.nodes.len() == 1
+                && s.graph.draft.nodes[0].node_type == "technology_indicators"
+                && s.editor
+                    .as_ref()
+                    .and_then(|e| e.line_input("baseline_years"))
+                    .is_some_and(|input| input.focus_handle(cx).is_focused(w)
+                        && input.read(cx).value().as_str() == "5"))?,
+            "a description search did not add and focus the technology indicator parameter"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.refuse_graph_change("unrelated-node", cx).await?;
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        for count in 0..2 {
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft.nodes.len() == count
+                    && s.editor.is_none())?,
+                "expected {count} inputs before adding the next one"
+            );
+            self.search_choice("添加语料输入", 2, cx).await?;
+            self.search_click(cx).await?;
+        }
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft.nodes.len() == 2
+                && s.graph
+                    .draft
+                    .nodes
+                    .iter()
+                    .all(|n| n.node_type == "corpus_input"))?,
+            "expected two independent corpus inputs"
+        );
+        self.refuse_graph_change("duplicate-node", cx).await?;
+        self.key("ctrl-z", cx)?;
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        let original = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            original.nodes.is_empty(),
+            "undo did not restore the original workflow"
+        );
+        self.do_task("设置或复制工作流", cx).await?;
+        capture::checked_click(self.h, "form-switch-clone", 0, (12., 12.), cx)?;
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft.workflow_id
+                != original.workflow_id
+                && !s.graph.dirty
+                && s.project()
+                    .is_some_and(|p| p.workflow_definitions.len() == 2
+                        && p.workflow_definitions.contains(&original)))?,
+            "the workflow copy did not preserve its source"
+        );
+        self.refuse_graph_change("workflow-copy", cx).await
+    }
+
+    // Work on the empty copy left by the safeguard check. Adding a node is
+    // undoable immediately. Its proposed parameter must await a separate Apply.
+    async fn search_number(&self, cx: &mut AsyncApp) -> Result<()> {
+        const QUERY: &str = "请把最小词频设置为 3";
+        const FIELD: &str = "min_term_frequency";
+        let saved = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(saved.nodes.is_empty(), "expected an empty workflow copy");
+        let mut original = None;
+        for (button, expected, frame) in [
+            ("coach-do", "3", "search-number-add"),
+            ("coach-locate", "1", "search-number-locate"),
+            ("coach-do", "3", "search-number-apply"),
+        ] {
+            self.search_choice(QUERY, 0, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft
+                    == *original.as_ref().unwrap_or(&saved))?,
+                "choosing the numerical request changed the graph"
+            );
+            capture::checked_click(self.h, button, 0, (24., 16.), cx)?;
+            self.frame(frame, cx).await?;
+            let marker = self.visible_target("form-coach-min_term_frequency", 0, cx)?;
+            let input = self.visible_target("form-input-min_term_frequency", 0, cx)?;
+            ensure!(
+                marker.contains(&input.center())
+                    && self.update(cx, |s, w, cx| {
+                        let graph = &s.graph.draft;
+                        graph.nodes.len() == 1
+                            && graph.nodes[0].node_type == "filter_terms"
+                            && graph.nodes[0].config[FIELD] == 1
+                            && s.ws.workflow() == Some(&saved)
+                            && s.editor.as_ref().is_some_and(|editor| {
+                                editor.error.is_none()
+                                    && editor.line_input(FIELD).is_some_and(|field| {
+                                        field.focus_handle(cx).is_focused(w)
+                                            && field.read(cx).value().as_str() == expected
+                                    })
+                            })
+                    })?,
+                "{button} did not focus the expected value {expected} for {QUERY}"
+            );
+            if original.is_some() && button == "coach-do" {
+                self.submit(cx).await?;
+                break;
+            }
+            if original.is_none() {
+                original = Some(self.update(cx, |s, _, _| s.graph.draft.clone())?);
+            }
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.is_none()
+                    && Some(&s.graph.draft) == original.as_ref())?,
+                "cancelling the proposed value changed the draft"
+            );
+        }
+        let mut applied = original.context("no new filter node")?;
+        applied.nodes[0].config[FIELD] = json!(3);
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_none()
+                && s.graph.dirty
+                && s.graph.draft == applied
+                && s.ws.workflow() == Some(&saved))?,
+            "applying {QUERY} did not change just the requested draft parameter"
+        );
+        Ok(())
+    }
+}

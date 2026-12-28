@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod frames;
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::Value;
@@ -9,7 +10,7 @@ use std::{
     path::PathBuf,
 };
 use textflow_compute::wasm;
-use textflow_compute::{Query, RunControl, analyze, exchange, semantic};
+use textflow_compute::{Query, RunControl, analyze_cancellable, exchange, resources, semantic};
 type Plugins = BTreeMap<String, Arc<wasm::Plugin>>;
 fn bind(query: &mut Query, plugins: &Plugins) -> Result<()> {
     query.options.bind_models()?;
@@ -27,12 +28,17 @@ const USAGE:&str="TextFlow Compute  ·  原生 Rust 文本统计
   --reports 在 CSV、JSON 之外生成 Excel 工作簿、离线 HTML 报告和 PNG 图表
   --plugin <插件.wasm> 允许本次计算或 --stdio 使用指定的表格插件，可多次指定
   --plugin-info <插件.wasm> 读取节点说明、参数与 SHA-256
-  --models 列出模型、版本、大小和安装状态
+  --models 列出模型、版本、大小、状态、是否内置和实际路径
   --model-install <ID> 显式下载，--model-import <ID> <目录> 离线导入
-  --model-verify <ID> 核验本机内容，--model-remove <ID> 移除该模型
+  --model-verify <ID> 核验本机内容，--model-remove <ID> 移除用户安装的副本
   --embed <模型ID> 按文档计算向量，可加 --search <检索文本>
-  --vector-cache <目录> 复用该目录的逐篇向量，默认不写缓存
+  --backend <引擎> 与 --embed 同用，默认 rten，可选 rten_parallel、specialized、specialized_q8、ort、directml
+  specialized_q8 把 BGE Small 和 MiniLM 的 FP32 编码器临时量化为 INT8，可能改变结果
+  --vector-cache <目录> 按模型、引擎和输入复用向量，默认不写缓存
   --threads <1..32> 设置 CPU 工作线程的上限（含 --stdio），优先于 TEXTFLOW_THREADS
+  --resources 输出当前系统与本进程的 CPU、内存和可用预算
+  --estimate 读取输入后仅预估内存，输出运行建议，不推理或写入结果
+  --memory-reserve-mib <正整数> 设置本次系统可用内存预留量，优先于 TEXTFLOW_MEMORY_RESERVE_MIB
   textflow-compute --stdio
   textflow-compute --version
 直接启动时读取一份 UTF-8 JSON 请求并把结果写入标准输出。--stdio 每行接受 {\"id\":1,\"query\":{...}}。\n可用 bind_rules 加载一套词表，带 rules_sha256 查询，最后用 clear_rules 释放。";
@@ -84,7 +90,11 @@ enum Response {
     },
 }
 
-fn dispatch(frame: Frame, rules: &mut Option<textflow_compute::RuleSession>) -> Result<Response> {
+fn dispatch(
+    frame: Frame,
+    rules: &mut Option<textflow_compute::RuleSession>,
+    control: &RunControl,
+) -> Result<Response> {
     let id = frame.id;
     match (
         frame.query,
@@ -94,12 +104,13 @@ fn dispatch(frame: Frame, rules: &mut Option<textflow_compute::RuleSession>) -> 
     ) {
         (Some(query), None, None, None) => Ok(Response::Analysis {
             id,
-            result: Box::new(analyze(query)?),
+            result: Box::new(analyze_cancellable(query, control, |_, _| {})?),
         }),
         (None, Some(entries), None, None) => {
             let count = entries.len();
             let session = textflow_compute::RuleSession::new(entries)?;
             let digest = session.dictionary_hash().to_owned();
+            control.check_memory_now()?;
             *rules = Some(session);
             Ok(Response::Bound {
                 id,
@@ -119,44 +130,36 @@ fn dispatch(frame: Frame, rules: &mut Option<textflow_compute::RuleSession>) -> 
             );
             Ok(Response::Analysis {
                 id,
-                result: Box::new(active.analyze(query)?),
+                result: Box::new(active.analyze_cancellable(query, control, |_, _| {})?),
             })
         }
         _ => anyhow::bail!("每行只支持一个 query、bind_rules 或 clear_rules 操作"),
     }
 }
 
-fn serve(mut input: impl BufRead, mut out: impl Write, plugins: &Plugins) -> Result<()> {
+fn serve(
+    mut input: impl BufRead,
+    mut out: impl Write,
+    plugins: &Plugins,
+    control: &RunControl,
+) -> Result<()> {
     let mut rules = None;
-    loop {
-        let mut line = Vec::new();
-        if input.read_until(b'\n', &mut line)? == 0 {
-            break;
-        }
-        let response = match serde_json::from_slice::<Frame>(&line) {
+    while let Some(request) = frames::read(&mut input, control)? {
+        let response = match request {
             Ok(mut frame) => {
-                drop(line);
                 let id = frame.id.clone();
                 frame
                     .query
                     .as_mut()
                     .map(|query| bind(query, plugins))
                     .transpose()
-                    .and_then(|_| dispatch(frame, &mut rules))
+                    .and_then(|_| dispatch(frame, &mut rules, control))
                     .unwrap_or_else(|e| Response::Error {
                         id,
                         error: format!("{e:#}"),
                     })
             }
-            Err(error) => {
-                let id = serde_json::from_slice::<Identifier>(&line)
-                    .map(|r| r.id)
-                    .unwrap_or_default();
-                Response::Error {
-                    id,
-                    error: error.to_string(),
-                }
-            }
+            Err(error) => error,
         };
         serde_json::to_writer(&mut out, &response)?;
         out.write_all(b"\n")?;
@@ -176,13 +179,19 @@ fn model_command(flag: &str, mut args: impl Iterator<Item = std::ffi::OsString>)
     let result = if flag == "--models" {
         ensure!(args.next().is_none(), "--models 不接收额外参数");
         let inventory = store.inventory()?;
-        let entries=catalog().iter().map(|m|serde_json::json!({
-            "id":m.id,"name":m.name,"task":m.task,"languages":m.languages,
-            "model_sha256":m.fingerprint(),"revision":m.revision,"precision":m.precision,
-            "license":m.license,"source":m.url(),"dimensions":m.dimensions,"max_tokens":m.max_tokens,
-            "bytes":m.bytes(),"download_bytes":m.download_bytes(),"files":m.downloads(),
-            "state":inventory.iter().find(|s|s.id==m.id).map(|s|s.state)
-        })).collect::<Vec<_>>();
+        let entries = catalog()
+            .iter()
+            .map(|m| {
+                let status = inventory.iter().find(|s| s.id == m.id).context("缺少模型状态")?;
+                Ok(serde_json::json!({
+                    "id":m.id,"name":m.name,"task":m.task,"languages":m.languages,
+                    "model_sha256":m.fingerprint(),"revision":m.revision,"precision":m.precision,
+                    "license":m.license,"source":m.url(),"dimensions":m.dimensions,"max_tokens":m.max_tokens,
+                    "bytes":m.bytes(),"download_bytes":m.download_bytes(),"files":m.downloads(),
+                    "state":status.state,"bundled":status.bundled,"path":status.path
+                }))
+            })
+            .collect::<Result<Vec<_>>>()?;
         serde_json::json!({"directory":store.root(),"models":entries})
     } else {
         let id = args
@@ -225,10 +234,14 @@ fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let (mut source, mut output, mut dir) = (None, None, None);
     let mut worker = false;
+    let mut status = false;
+    let mut estimate = false;
+    let mut memory_reserve = None;
     let mut all = false;
     let mut reports = false;
     let mut plugins = Plugins::new();
     let (mut embed, mut search, mut vector_cache) = (None, None, None);
+    let mut backend = None;
     while let Some(arg) = args.next() {
         match arg.to_str().unwrap_or("") {
             "--help" | "-h" => {
@@ -265,6 +278,16 @@ fn run() -> Result<()> {
                 textflow_kernels::runtime::set_cli_threads(n).map_err(anyhow::Error::msg)?;
             }
             "--stdio" => worker = true,
+            "--resources" => status = true,
+            "--estimate" => estimate = true,
+            "--memory-reserve-mib" => {
+                ensure!(
+                    memory_reserve.is_none(),
+                    "--memory-reserve-mib 不可重复指定"
+                );
+                let value = args.next().context("--memory-reserve-mib 后请填写正整数")?;
+                memory_reserve = Some(resources::parse_mib(&value.to_string_lossy())?);
+            }
             "--all" => all = true,
             "--reports" => reports = true,
             "--embed" => {
@@ -273,6 +296,14 @@ fn run() -> Result<()> {
                         .and_then(|v| v.into_string().ok())
                         .context("--embed 需要模型 ID")?,
                 )
+            }
+            "--backend" => {
+                ensure!(backend.is_none(), "--backend 不可重复指定");
+                backend = Some(
+                    args.next()
+                        .and_then(|v| semantic::Backend::parse(v.to_str()?))
+                        .context("请指定有效的推理引擎，使用 --help 查看")?,
+                );
             }
             "--search" => {
                 search = Some(
@@ -291,28 +322,95 @@ fn run() -> Result<()> {
     }
     let stdout = io::stdout();
     let mut stream = BufWriter::with_capacity(128 << 10, stdout.lock());
-    if worker {
+    let mut control = RunControl::default().with_memory_reserve_mib(memory_reserve);
+    if worker || status {
         ensure!(
-            source.is_none()
+            !(status && worker)
+                && (!status || plugins.is_empty())
+                && !estimate
+                && source.is_none()
                 && output.is_none()
                 && dir.is_none()
                 && !all
                 && !reports
                 && embed.is_none()
+                && backend.is_none()
                 && search.is_none()
                 && vector_cache.is_none(),
-            "--stdio 只能与 --threads 或 --plugin 同用"
+            "--stdio 或 --resources 不能与输入、预估或导出选项一起使用"
         );
-        return serve(io::stdin().lock(), stream, &plugins);
+        if status {
+            let mut sampler = resources::Sampler::default();
+            sampler.sample();
+            // sysinfo on macOS first discovers the process, then establishes
+            // the task-time baseline. Only the third frame has a CPU delta.
+            #[cfg(target_os = "macos")]
+            {
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                sampler.sample();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let sample = sampler.sample();
+            let budget = resources::Budget::from_sample(sample.memory, memory_reserve)?;
+            serde_json::to_writer(
+                &mut stream,
+                &serde_json::json!({"sample":sample,"budget":budget}),
+            )?;
+            stream.write_all(b"\n")?;
+            return stream.flush().map_err(Into::into);
+        }
+        return serve(io::stdin().lock(), stream, &plugins, &control);
     }
+    ensure!(
+        !estimate || (output.is_none() && dir.is_none() && !reports && vector_cache.is_none()),
+        "--estimate 仅打印预估，请移除输出、导出及缓存选项"
+    );
     ensure!(
         output.is_none() || dir.is_none(),
         "--output 和 --export 不可同时使用"
     );
     ensure!(!reports || dir.is_some(), "--reports 需要 --export 目录");
+    ensure!(
+        backend.is_none() || embed.is_some(),
+        "--backend 需要 --embed，JSON 请求请设置语义方案中的 backend 字段"
+    );
+    let selected = control.memory_budget()?;
+    // Permit a dry run to explain a blocked target, without making small
+    // custom reserves more restrictive than the real run.
+    let budget = if estimate {
+        preview_budget(selected)
+    } else {
+        selected
+    };
+    if let Some(path) = &source
+        && let Ok(meta) = path.metadata()
+    {
+        let len = meta.len();
+        resources::check_read(budget, len, "输入文件")?;
+        // CLI readers materialize the complete typed request, in contrast
+        // with Studio's incremental import into SQLite.
+        let cost = match path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "xlsx" => {
+                let expanded = textflow_files::xlsx_expanded_bytes(std::fs::File::open(path)?)?;
+                len.max(expanded).saturating_mul(4)
+            }
+            // The inflater is metered on its decoded output, across all members.
+            "gz" => len,
+            "json" | "xls" => len.saturating_mul(6),
+            "csv" | "tsv" | "jsonl" => len.saturating_mul(4),
+            _ => len.saturating_mul(2),
+        };
+        resources::check_read(budget, cost, "解析输入文件")?;
+    }
     let mut query = match source {
-        Some(file) => exchange::load(&file)?,
-        None => exchange::read_request(io::stdin().lock())?,
+        Some(file) => exchange::load_with_budget(&file, budget)?,
+        None => exchange::read_request_with_budget(io::stdin().lock(), budget)?,
     };
     if all {
         query.options.enable_all();
@@ -327,6 +425,7 @@ fn run() -> Result<()> {
             "请求中已指定语义节点，请直接编辑原请求"
         );
         let mut plan = semantic::Plan {
+            backend: backend.unwrap_or_default(),
             embedding: Some(semantic::Embedding {
                 model: id,
                 ..Default::default()
@@ -340,33 +439,46 @@ fn run() -> Result<()> {
         query.options.semantic = Some(Box::new(plan));
     }
     bind(&mut query, &plugins)?;
-    let report = if let Some(dir) = vector_cache {
+    if estimate {
+        textflow_compute::validate_query(&query)?;
+        let decision = control.admission(&query)?;
+        let mut json = serde_json::to_value(&decision)?;
+        json["summary"] = decision.summary().into();
+        json["advice"] = decision.advice().into();
+        serde_json::to_writer(&mut stream, &json)?;
+        stream.write_all(b"\n")?;
+        return stream.flush().map_err(Into::into);
+    }
+    if let Some(dir) = vector_cache {
         ensure!(query.options.uses_models(), "--vector-cache 仅用于语义分析");
-        let control =
-            RunControl::default().with_vector_cache(dir.join("textflow-vectors-v1.sqlite"));
-        textflow_compute::analyze_cancellable(query, &control, |_, _| {})?
-    } else {
-        analyze(query)?
-    };
+        control = control.with_vector_cache(dir.join("textflow-vectors-v1.sqlite"));
+    }
+    let report = analyze_cancellable(query, &control, |_, _| {})?;
     if let Some(dir) = dir {
-        if reports {
-            exchange::export_with(&report, &dir, textflow_files::Formats::all())?;
+        let formats = if reports {
+            textflow_files::Formats::all()
         } else {
-            exchange::export(&report, &dir)?;
-        }
+            textflow_files::Formats::csv()
+        };
+        exchange::export_cancellable(&report, &dir, formats, &control)?;
         serde_json::to_writer(&mut stream, &exchange::summarize(&report))?;
     } else if let Some(path) = output {
-        textflow_files::publish_file(&path, |out| {
-            serde_json::to_writer(out, &report)?;
-            Ok(())
-        })?;
-        return Ok(());
+        return exchange::export_json_cancellable(&report, &path, &control);
     } else {
         serde_json::to_writer(&mut stream, &report)?;
     }
     stream.write_all(b"\n")?;
     stream.flush()?;
     Ok(())
+}
+
+fn preview_budget(requested: resources::Budget) -> resources::Budget {
+    let auto = resources::Budget::system(requested.memory);
+    if requested.reserve_bytes > auto.reserve_bytes {
+        auto
+    } else {
+        requested
+    }
 }
 
 fn main() {
@@ -380,6 +492,18 @@ fn main() {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn preview_read_respects_a_lower_custom_reserve_and_can_explain_a_block() {
+        use resources::{Budget, MIB, Memory};
+        let m = Some(Memory {
+            total_bytes: 32 << 30,
+            available_bytes: 3 << 30,
+        });
+        let custom = |n| Budget::from_sample(m, Some(n)).unwrap();
+        let small = preview_budget(custom(1024));
+        assert_eq!(small.usable_bytes, Some(2048 * MIB));
+        assert_eq!(preview_budget(custom(12288)).reserve_bytes, 4096 * MIB);
+    }
     #[test]
     fn explicit_rules_are_isolated_replaced_and_cleared() {
         let mut rules = vec![json!({"source":"the","kind":"stopwords","id":"stop"})];
@@ -416,7 +540,13 @@ mod tests {
             input.push(b'\n');
         }
         let mut out = vec![];
-        serve(input.as_slice(), &mut out, &Plugins::new()).unwrap();
+        serve(
+            input.as_slice(),
+            &mut out,
+            &Plugins::new(),
+            &RunControl::default(),
+        )
+        .unwrap();
         let mut all = serde_json::Deserializer::from_slice(&out).into_iter::<Value>();
         assert!(all.next().unwrap().unwrap()["error"].is_string());
         let r = all.collect::<Result<Vec<_>, _>>().unwrap();
@@ -453,7 +583,13 @@ mod tests {
     fn invalid_frame_does_not_kill_worker() {
         let input = "oops\n{\"id\":\"bad\",\"query\":{}}\n{\"id\":2,\"query\":{\"documents\":[{\"doc_id\":\"a\",\"raw_text\":\"river river\"}]}}\n";
         let mut out = Vec::new();
-        serve(input.as_bytes(), &mut out, &Plugins::new()).unwrap();
+        serve(
+            input.as_bytes(),
+            &mut out,
+            &Plugins::new(),
+            &RunControl::default(),
+        )
+        .unwrap();
         let frames = String::from_utf8(out)
             .unwrap()
             .lines()

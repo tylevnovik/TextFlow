@@ -6,20 +6,89 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    sync::{
+        Mutex,
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+    },
     time::{Duration, Instant},
 };
 use textflow_models::Model;
-use textflow_neural::{Batch, FRAME_BYTES, Input, MAX_BATCH, PROTOCOL, Prediction, Reply};
+use textflow_neural::{
+    Batch, BatchGroup, FRAME_BYTES, Input, MAX_BATCH, MAX_GROUP_BATCHES, PROTOCOL, Prediction,
+    Reply, VectorRequest,
+};
 
 pub trait Runtime {
+    /// Resolve the engine identity before opening a cache, including for a
+    /// fully cached request. External runtimes never share the local worker's
+    /// keys by default. Version this namespace when changing their arithmetic.
+    fn cache_namespace(&self, requested: crate::Backend) -> Result<String> {
+        Ok(format!(
+            "external:{}:{}",
+            std::any::type_name::<Self>(),
+            requested.cache_namespace()
+        ))
+    }
     fn start(&mut self, model: &Model, check: &Check<'_>) -> Result<String>;
     fn predict(&mut self, items: &[Input], check: &Check<'_>) -> Result<Vec<Prediction>>;
+    /// Never concatenate inputs before inference. Dynamic quantization can
+    /// change even if just one neighbouring document changes.
+    fn group_size(&self) -> usize {
+        1
+    }
+    fn predict_group(&mut self, group: BatchGroup, check: &Check<'_>) -> Result<Vec<Prediction>> {
+        ensure!(group.valid(), "无效的推理批次组");
+        let mut output = Vec::new();
+        for batch in group.batches {
+            check()?;
+            let rows = self.predict(&batch.items, check)?;
+            ensure!(rows.len() == batch.items.len(), "推理结果条数不符");
+            output.extend(rows);
+        }
+        Ok(output)
+    }
     fn finish(&mut self);
+}
+
+static WORKER_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Snapshot of our dedicated local inference children, including startup.
+/// A process may exit after registration. Check its parent before counting it.
+pub fn active_worker_pids() -> Vec<u32> {
+    let mut pids = WORKER_PIDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    pids.sort_unstable();
+    pids.dedup();
+    pids
+}
+
+struct Registration(u32);
+
+impl Registration {
+    fn new(pid: u32) -> Self {
+        WORKER_PIDS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(pid);
+        Self(pid)
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut pids = WORKER_PIDS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = pids.iter().position(|pid| *pid == self.0) {
+            pids.swap_remove(i);
+        }
+    }
 }
 
 struct Worker {
     child: Child,
+    _registration: Registration,
+    compact: bool,
     input: SyncSender<Vec<u8>>,
     output: Receiver<Result<Reply>>,
 }
@@ -94,7 +163,9 @@ impl Worker {
         let (input, requests) = mpsc::sync_channel::<Vec<u8>>(1);
         let (tx, output) = mpsc::sync_channel(1);
         let worker = Self {
+            _registration: Registration::new(child.id()),
             child,
+            compact: backend.grouped() && model.task == textflow_models::Task::Embedding,
             input,
             output,
         };
@@ -167,8 +238,36 @@ impl Local {
     pub fn set_root(&mut self, root: &std::path::Path) {
         self.root = Some(root.to_owned());
     }
+
+    fn request(
+        &mut self,
+        mut buf: Vec<u8>,
+        expected: usize,
+        check: &Check<'_>,
+    ) -> Result<Vec<Prediction>> {
+        check()?;
+        ensure!(buf.len() <= FRAME_BYTES, "输入批次过大，请减少分段长度");
+        let worker = self.worker.as_mut().context("尚未加载模型")?;
+        buf.push(b'\n');
+        worker
+            .input
+            .try_send(buf)
+            .map_err(|_| anyhow::anyhow!("推理程序未就绪或已停止"))?;
+        let reply = worker.receive(check).inspect_err(|_| self.finish())?;
+        let rows = reply.into_predictions().map_err(anyhow::Error::msg)?;
+        ensure!(rows.len() == expected, "推理结果条数不符");
+        Ok(rows)
+    }
 }
 impl Runtime for Local {
+    fn cache_namespace(&self, requested: crate::Backend) -> Result<String> {
+        ensure!(
+            self.backend == requested,
+            "推理进程配置与分析计划的引擎不一致"
+        );
+        Ok(self.backend.cache_namespace())
+    }
+
     fn start(&mut self, model: &Model, check: &Check<'_>) -> Result<String> {
         self.finish();
         check()?;
@@ -184,7 +283,9 @@ impl Runtime for Local {
         ensure!(
             protocol == PROTOCOL
                 && fingerprint == model.fingerprint()
-                && self.backend.accepts(&engine),
+                && self
+                    .backend
+                    .accepts_model(&engine, &model.id, &model.precision),
             "推理程序、后端或模型清单版本不匹配，请检查安装目录"
         );
         self.worker = Some(worker);
@@ -193,26 +294,68 @@ impl Runtime for Local {
     fn predict(&mut self, items: &[Input], check: &Check<'_>) -> Result<Vec<Prediction>> {
         check()?;
         ensure!((1..=MAX_BATCH).contains(&items.len()), "无效的推理批次大小");
-        let worker = self.worker.as_mut().context("尚未加载模型")?;
-        let mut buf = serde_json::to_vec(&Batch {
+        let buf = serde_json::to_vec(&Batch {
             items: items.to_vec(),
         })?;
-        ensure!(buf.len() <= FRAME_BYTES, "输入批次过大，请减少分段长度");
-        buf.push(b'\n');
-        worker
-            .input
-            .try_send(buf)
-            .map_err(|_| anyhow::anyhow!("推理程序未就绪或已停止"))?;
-        let reply = worker.receive(check).inspect_err(|_| self.finish())?;
-        let Reply::Predictions { rows } = reply else {
-            bail!("推理程序回复类型错误")
+        self.request(buf, items.len(), check)
+    }
+    fn group_size(&self) -> usize {
+        if self.backend.grouped() {
+            self.threads.min(MAX_GROUP_BATCHES)
+        } else {
+            1
+        }
+    }
+    fn predict_group(&mut self, group: BatchGroup, check: &Check<'_>) -> Result<Vec<Prediction>> {
+        check()?;
+        ensure!(
+            group.valid() && group.batches.len() <= self.group_size(),
+            "无效的推理批次组"
+        );
+        let compact = self.worker.as_ref().is_some_and(|worker| worker.compact);
+        if !compact && let [batch] = group.batches.as_slice() {
+            return self.request(serde_json::to_vec(batch)?, batch.items.len(), check);
+        }
+        let expected = group.batches.iter().map(|b| b.items.len()).sum();
+        let (buf, group) = if compact {
+            let request = VectorRequest { vectors: group };
+            (serde_json::to_vec(&request)?, request.vectors)
+        } else {
+            (serde_json::to_vec(&group)?, group)
         };
-        ensure!(rows.len() == items.len(), "推理结果条数不符");
-        Ok(rows)
+        if buf.len() > FRAME_BYTES {
+            // Escaped strings may expand more than the raw UTF-8 estimate.
+            // Split only on an existing boundary, preserving every cache key.
+            let mut output = Vec::with_capacity(expected);
+            for batch in group.batches {
+                output.extend(self.request(
+                    serde_json::to_vec(&batch)?,
+                    batch.items.len(),
+                    check,
+                )?);
+            }
+            return Ok(output);
+        }
+        self.request(buf, expected, check)
     }
     fn finish(&mut self) {
         self.worker.take();
     }
+}
+
+#[test]
+fn registrations_are_released_independently_even_on_pid_reuse() {
+    let pid = u32::MAX;
+    let first = Registration::new(pid);
+    let second = Registration::new(pid);
+    assert_eq!(
+        active_worker_pids().iter().filter(|&&p| p == pid).count(),
+        1
+    );
+    drop(first);
+    assert!(active_worker_pids().contains(&pid));
+    drop(second);
+    assert!(!active_worker_pids().contains(&pid));
 }
 
 #[test]
@@ -225,14 +368,6 @@ fn broken_replies_have_distinct_errors() {
     ] {
         let err = read_reply(&mut input.as_bytes(), &mut buffer).unwrap_err();
         assert!(err.to_string().contains(reason), "{err:?}");
-    }
-}
-
-impl crate::Backend {
-    fn accepts(self, engine: &str) -> bool {
-        engine
-            .split_once('/')
-            .is_some_and(|(name, version)| name == self.name() && !version.trim().is_empty())
     }
 }
 

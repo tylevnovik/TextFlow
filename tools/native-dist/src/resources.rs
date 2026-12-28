@@ -105,6 +105,52 @@ pub(super) fn check_restored(source: &Path, projects: &Path) -> Result<Value> {
     Ok(observed)
 }
 
+// Only reviewed synthetic input may accompany Studio. These are intentionally
+// separate from the restored projects, so a new learner can practice importing.
+fn coach_files(root: &Path) -> Result<BTreeSet<PathBuf>> {
+    let dir = root.join("coach");
+    ensure!(dir.symlink_metadata()?.is_dir(), "Invalid practice folder");
+    let approved = [
+        (
+            "transport.csv",
+            2870,
+            "0130af2deda87f584e6d14c10974b8021c84317413ead6ad4c3ab4bc7db4c013",
+        ),
+        (
+            "patents.csv",
+            2768,
+            "023201a47f5ea5e6767942ab6c5615192bfb67ee3e9c10beff6b1ca19cd7ab86",
+        ),
+        (
+            "institutions.csv",
+            2870,
+            "d3cd0e2e7d328cb3e875a381f3a7329e25a4fcd91e8ebf0857a681b04b947dd8",
+        ),
+    ];
+    let files = file_list(&dir)?;
+    ensure!(
+        files == BTreeSet::from(approved.map(|(name, _, _)| PathBuf::from(name))),
+        "Unexpected or missing practice CSV"
+    );
+    for (name, size, expected) in approved {
+        let path = dir.join(name);
+        ensure!(
+            path.metadata()?.len() == size && digest(&path)? == expected,
+            "Unreviewed practice CSV: {name}"
+        );
+        let source = fs::read_to_string(path)?;
+        let mut lines = source.lines();
+        ensure!(
+            lines.next() == Some("编号,标题,摘要,年份,机构") && lines.count() == 18,
+            "Expected 18 practice documents in {name}"
+        );
+    }
+    Ok(files
+        .into_iter()
+        .map(|f| Path::new("coach").join(f))
+        .collect())
+}
+
 pub(super) fn validate(root: &Path) -> Result<BTreeSet<PathBuf>> {
     let catalog = read_json(&root.join("native-catalog.json"))?;
     let template = root.join("bundled_sample_workspace");
@@ -241,6 +287,7 @@ pub(super) fn validate(root: &Path) -> Result<BTreeSet<PathBuf>> {
         actual.symmetric_difference(&files).collect::<Vec<_>>()
     );
     let mut approved = BTreeSet::from([PathBuf::from("native-catalog.json")]);
+    approved.extend(coach_files(root)?);
     approved.extend(
         files
             .into_iter()
@@ -272,8 +319,29 @@ mod tests {
     fn checked_in_teaching_resources_are_complete() -> Result<()> {
         let root = crate::workspace::current_root()?.join("resources");
         let approved = validate(&root)?;
-        assert_eq!(approved.len(), 20);
+        assert_eq!(approved.len(), 23);
         assert!(!approved.contains(Path::new("teaching-checksums.json")));
+        Ok(())
+    }
+
+    #[test]
+    fn practice_materials_reject_extra_and_modified_sources() -> Result<()> {
+        let root = crate::workspace::current_root()?.join("resources");
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("coach");
+        fs::create_dir(&dir)?;
+        for rel in coach_files(&root)? {
+            fs::copy(root.join(&rel), tmp.path().join(rel))?;
+        }
+        assert_eq!(coach_files(tmp.path())?.len(), 3);
+        let private = dir.join("other.csv");
+        fs::write(&private, "unexpected")?;
+        assert!(coach_files(tmp.path()).is_err());
+        fs::remove_file(private)?;
+        let path = dir.join("transport.csv");
+        let text = fs::read_to_string(&path)?.replace("T01", "X01");
+        fs::write(path, text)?;
+        assert!(coach_files(tmp.path()).is_err());
         Ok(())
     }
 }

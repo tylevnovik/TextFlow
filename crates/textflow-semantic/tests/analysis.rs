@@ -74,6 +74,21 @@ fn accepts_sane_defaults_rejects_invalid_values_and_bad_inputs() {
     let defaults: Options = serde_json::from_str("{}").unwrap();
     assert_eq!(defaults, Options::default());
     assert!(!defaults.enabled());
+    let serialized = serde_json::to_value(&defaults).unwrap();
+    for key in [
+        "neighbor_limit",
+        "duplicate_limit",
+        "search_limit",
+        "search_min_similarity",
+        "topic_terms",
+        "cluster_iterations",
+        "projection_iterations",
+    ] {
+        assert!(
+            serialized.get(key).is_none(),
+            "default {key} would change old request digests"
+        );
+    }
     for bad in [
         r#"{"neighbors":true,"top_k":0}"#,
         r#"{"min_similarity":1.1}"#,
@@ -82,6 +97,15 @@ fn accepts_sane_defaults_rejects_invalid_values_and_bad_inputs() {
         r#"{"keyword_k":65}"#,
         r#"{"min_topic_size":1}"#,
         r#"{"candidate_limit":257}"#,
+        r#"{"neighbor_limit":257}"#,
+        r#"{"duplicate_limit":257}"#,
+        r#"{"search_limit":257}"#,
+        r#"{"search_min_similarity":-1.1}"#,
+        r#"{"search_min_similarity":1.1}"#,
+        r#"{"topic_terms":65}"#,
+        r#"{"cluster_iterations":0}"#,
+        r#"{"cluster_iterations":513}"#,
+        r#"{"projection_iterations":1001}"#,
     ] {
         assert!(
             serde_json::from_str::<Options>(bad)
@@ -158,6 +182,89 @@ fn exact_graph_preserves_reciprocal_ranks_and_union_limit() {
     assert_eq!(near[1]["target_rank"], 1);
     assert_eq!(out.tables["semantic_duplicates"], [near[0].clone()]);
     assert_eq!(out.details["neighbors"]["method"], "exact");
+}
+
+#[test]
+fn independent_neighbor_limits_keep_one_way_edges_in_the_narrower_table() {
+    let docs = [
+        doc("A", &[1., 0.], &[]),
+        doc("B", &[1., 0.1], &[]),
+        doc("C", &[1., 0.4], &[]),
+    ];
+    for (neighbor_limit, duplicate_limit, narrow, wide) in [
+        (1, 0, "semantic_neighbors", "semantic_duplicates"),
+        (9, 1, "semantic_duplicates", "semantic_neighbors"),
+    ] {
+        let opts = Options {
+            top_k: 2,
+            neighbor_limit,
+            duplicate_limit,
+            min_similarity: -1.,
+            duplicate_threshold: -1.,
+            ..all()
+        };
+        assert_eq!(opts.neighbor_k().max(opts.duplicate_k()), 2);
+        let out = run(&docs, &opts);
+        assert_eq!(out.tables[narrow].len(), 2);
+        assert_eq!(out.tables[wide].len(), 3);
+        for table in [narrow, wide] {
+            let pair = out.tables[table]
+                .iter()
+                .find(|row| row["source_doc_id"] == "B" && row["target_doc_id"] == "C")
+                .unwrap();
+            assert_eq!(pair["target_rank"], 1);
+            if table == narrow {
+                assert!(pair["source_rank"].is_null());
+            } else {
+                assert_eq!(pair["source_rank"], 2);
+            }
+        }
+    }
+}
+
+#[test]
+fn hybrid_search_filters_by_cosine_before_taking_the_limit() -> Result<()> {
+    let terms = words("专利");
+    let docs = [
+        doc("A", &[1., 0.], &[]),
+        doc("B", &[0., 1.], &terms),
+        doc("C", &[1., 0.1], &[]),
+    ];
+    let search = |search_limit, search_min_similarity| {
+        let opts = Options {
+            search: true,
+            hybrid: true,
+            top_k: 2,
+            search_limit,
+            search_min_similarity,
+            ..Default::default()
+        };
+        analyze(
+            &docs,
+            &opts,
+            Some(Query {
+                text: "专利",
+                vector: &[1., 0.],
+                tokens: &terms,
+            }),
+            &BTreeMap::new(),
+            &|| Ok(()),
+            &mut |_, _| {},
+        )
+    };
+    let all = search(7, -1.)?;
+    assert_eq!(all.details["search"]["top_k"], 2);
+    assert_eq!(all.tables["semantic_search"].len(), 2);
+    assert_eq!(all.tables["semantic_search"][0]["doc_id"], "B");
+    let capped = search(1, 1.)?;
+    assert_eq!(capped.details["search"]["top_k"], 1);
+    let rows = &capped.tables["semantic_search"];
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["doc_id"], "A");
+    assert_eq!(rows[0]["rank"], 1);
+    assert_eq!(rows[0]["similarity"], 1.);
+    assert!(rows[0]["score"].as_f64().unwrap() < 1.);
+    Ok(())
 }
 
 #[test]
@@ -291,6 +398,26 @@ fn density_separates_two_groups_leaves_noise_and_scores_class_tfidf() {
     assert_eq!(words[0]["tf"], 6);
     assert!((words[0]["score"].as_f64().unwrap() - 6. / 9. * 2.5f64.ln()).abs() < 1e-12);
     assert_eq!(output.details["topics"]["unassigned"], 1);
+    let mut options = Options {
+        cluster_iterations: 1,
+        projection_iterations: 7,
+        keyword_k: 2,
+        topic_terms: 1,
+        ..all()
+    };
+    let limited = run(&docs, &options);
+    assert_eq!(limited.details["clusters"]["iterations"], 1);
+    assert_eq!(limited.details["projection"]["epochs"], 7);
+    assert_eq!(limited.details["topics"]["terms_per_topic"], 1);
+    assert_eq!(limited.tables["semantic_topic_terms"].len(), 2);
+    for (row, original) in limited.tables["semantic_topics"].iter().zip(topics) {
+        assert_eq!(row["topic_id"], original["topic_id"]);
+    }
+    options.topic_terms = 0;
+    options.projection = Projection::Pca;
+    let inherited = run(&docs, &options);
+    assert_eq!(inherited.details["topics"]["terms_per_topic"], 2);
+    assert_eq!(inherited.tables["semantic_topic_terms"], *words);
     for (i, row) in output.tables["semantic_projection"].iter().enumerate() {
         assert_eq!(row["topic_id"], topics[i]["topic_id"]);
         assert_eq!(

@@ -42,15 +42,27 @@ impl Comparison {
                     .filter(|s| !s.is_empty()),
             );
         }
-        if !active.is_empty() {
+        // Only an empty selection means all groups. Filtering or renaming
+        // groups must never broaden an explicit selection to the full corpus.
+        if active.is_empty() {
+            active.extend(index.keys().copied());
+        } else {
             active.insert(self.baseline_group.trim());
             active.retain(|field| index.contains_key(*field));
         }
-        if active.is_empty() {
-            active.extend(index.keys().copied());
-        }
         active
     }
+}
+
+pub(super) fn validate(o: &Options) -> Result<()> {
+    for cfg in [&o.group_compare, &o.keyness].into_iter().flatten() {
+        ensure!(cfg.min_frequency != Some(0), "分组最低词频必须为正数");
+        ensure!(
+            !cfg.focused || o.focus.is_some(),
+            "聚焦分组比较缺少候选词输入"
+        );
+    }
+    Ok(())
 }
 
 fn six(v: f64) -> f64 {
@@ -204,22 +216,13 @@ fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Vec<Value> {
 /// preprocessing pool. Cached token rows never retain prior group labels.
 pub(crate) struct Labels(BTreeMap<(String, bool), Vec<String>>);
 impl Labels {
-    pub(crate) fn read(documents: &[Document], o: &Options) -> Result<Self> {
+    pub(crate) fn read(documents: &[Document], o: &Options) -> Self {
         let mut fields = BTreeMap::new();
-        for (o, cfg) in std::iter::once(o)
+        for cfg in std::iter::once(o)
             .chain(o.analysis_passes.iter().map(|p| &p.options))
-            .flat_map(|o| {
-                [&o.group_compare, &o.keyness]
-                    .into_iter()
-                    .flatten()
-                    .map(move |cfg| (o, cfg))
-            })
+            .flat_map(|o| [&o.group_compare, &o.keyness])
+            .flatten()
         {
-            ensure!(cfg.min_frequency != Some(0), "分组最低词频必须为正数");
-            ensure!(
-                !cfg.focused || o.focus.is_some(),
-                "聚焦分组比较缺少候选词输入"
-            );
             fields
                 .entry((cfg.field().to_string(), cfg.focused))
                 .or_insert_with(|| {
@@ -233,7 +236,7 @@ impl Labels {
                         .collect()
                 });
         }
-        Ok(Self(fields))
+        Self(fields)
     }
     pub(crate) fn run(
         &self,
@@ -295,8 +298,73 @@ impl Labels {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Query, analyze};
+    use crate::{Options, Query, analyze, validate_options};
     use serde_json::json;
+
+    #[test]
+    fn only_unspecified_comparison_groups_expand_to_all_groups() {
+        let mut q = json!({"stage":"filtered","documents":[
+            {"doc_id":"1","filtered_tokens":["term"],"institution":"A"},
+            {"doc_id":"2","filtered_tokens":["term"],"institution":"B"},
+            {"doc_id":"3","filtered_tokens":[],"institution":"C"}
+        ],"options":{}});
+        for (config, expected) in [
+            (json!({}), vec!["A", "B"]),
+            (json!({"baseline_group":"A"}), vec!["A", "B"]),
+            (
+                json!({"baseline_group":"A","comparison_groups_text":" ， "}),
+                vec!["A", "B"],
+            ),
+            (
+                json!({"baseline_group":"A","comparison_groups":["A"]}),
+                vec!["A"],
+            ),
+            (
+                json!({"baseline_group":"A","comparison_groups_text":"C,D"}),
+                vec!["A"],
+            ),
+            (
+                json!({"baseline_group":"C","comparison_groups":[" B ","D"]}),
+                vec!["B"],
+            ),
+            (
+                json!({"baseline_group":"C","comparison_groups_text":"D"}),
+                vec![],
+            ),
+            (json!({"comparison_groups":["C","D"]}), vec![]),
+        ] {
+            q["options"]["group_compare"] = config;
+            let report = analyze(serde_json::from_value(q.clone()).unwrap()).unwrap();
+            let rows = &report.tables.extra["group_compare_table"];
+            let actual = rows
+                .iter()
+                .map(|row| row["group_value"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected, "{}", q["options"]);
+            assert_eq!(
+                report.operations["group_compare"].output_count,
+                expected.len()
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_group_parameters_fail_before_corpus_loading() {
+        for kind in ["group_compare", "keyness"] {
+            for (cfg, valid) in [
+                (json!({}), true),
+                (json!({"min_frequency":1}), true),
+                (json!({"min_frequency":0}), false),
+                (json!({"focused":true}), false),
+            ] {
+                let mut wire = json!({});
+                wire[kind] = cfg;
+                let options: Options = serde_json::from_value(wire.clone()).unwrap();
+                assert_eq!(validate_options(&options).is_ok(), valid, "{wire}");
+            }
+        }
+    }
+
     #[test]
     fn shared_vocabulary_uses_document_counts_custom_metadata_and_zero_cells() {
         let mut q = json!({"stage":"filtered","documents":[

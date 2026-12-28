@@ -91,12 +91,47 @@ impl Tables {
         let len = rows.transfer(src, base)?;
         let key = result_key(base, binding.ordinal);
         let title = exchange::table_label(base);
-        let label = if binding.label.trim().is_empty() || binding.label == title {
-            format!("{title} · {}", binding.ordinal)
-        } else {
-            format!("{title} · {} {}", binding.ordinal, binding.label)
-        };
+        let label =
+            if exchange::is_default_branch_label(base, &binding.label, binding.ordinal as u64) {
+                format!("{title} · {}", binding.ordinal)
+            } else {
+                format!("{title} · {} {}", binding.ordinal, binding.label)
+            };
         self.instances.insert(key, Instance { label, base, rows });
         Ok(len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_keyword_exports_print_the_generated_ordinal_once() -> Result<()> {
+        for (base, label, expected) in [
+            ("keyword_result", "关键词提取", "关键词 · 2"),
+            ("keyword_result", "关键词提取 · 2", "关键词 · 2"),
+            ("keyword_result", "材料 · 2", "关键词 · 2 材料 · 2"),
+            ("semantic_keywords", "语义关键词 · 2", "语义关键词 · 2"),
+            ("semantic_keywords", "同义筛选", "语义关键词 · 2 同义筛选"),
+            (
+                "semantic_keywords",
+                "语义关键词 · 8",
+                "语义关键词 · 2 语义关键词 · 8",
+            ),
+        ] {
+            let mut source = Tables::default();
+            source.extra.insert("semantic_keywords", vec![]);
+            let mut output = Tables::default();
+            let binding = AnalysisBinding {
+                node_id: "second".into(),
+                operator: operator(base).unwrap().into(),
+                ordinal: 2,
+                label: label.into(),
+            };
+            output.publish(&mut source, base, &binding)?;
+            assert_eq!(output.instances[&result_key(base, 2)].label, expected);
+        }
+        Ok(())
     }
 }

@@ -5,10 +5,14 @@ use std::path::Path;
 struct Fake {
     current: Option<Task>,
     max_chars: Option<usize>,
+    group_size: usize,
     inferences: usize,
     active: bool,
 }
 impl Runtime for Fake {
+    fn group_size(&self) -> usize {
+        self.group_size.max(1)
+    }
     fn start(&mut self, spec: &Model, _: &Check<'_>) -> Result<String> {
         self.current = Some(spec.task);
         self.active = true;
@@ -76,7 +80,7 @@ impl Runtime for Fake {
         self.active = false;
     }
 }
-fn doc(id: &'static str, text: &'static str) -> Document<'static> {
+fn doc<'a>(id: &'a str, text: &'a str) -> Document<'a> {
     Document {
         id,
         title: id,
@@ -108,6 +112,34 @@ fn plan() -> Plan {
         ..Default::default()
     }
 }
+#[test]
+fn runtime_and_plan_must_agree_before_opening_a_cache() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("untouched.db");
+    let mut runtime = Local::new(2, Backend::Rten);
+    let mut p = plan();
+    p.backend = Backend::SpecializedQ8;
+    let result = analyze(
+        &p,
+        &[doc("x", "文本向量")],
+        &mut runtime,
+        Context {
+            cache: Some(&path),
+            refresh: None,
+            tokenize: &|s| vec![s.into()],
+            check: &|| Ok(()),
+            progress: &mut |_, _| {},
+        },
+    );
+    assert!(result.is_err_and(|e| e.to_string().contains("引擎不一致")));
+    assert!(!path.exists());
+    assert_ne!(
+        Fake::default().cache_namespace(Backend::Rten)?,
+        runtime.cache_namespace(Backend::Rten)?
+    );
+    Ok(())
+}
+
 #[test]
 fn fp32_reuse_is_per_input_and_preserves_order() -> Result<()> {
     let dir = tempfile::tempdir()?;
@@ -143,6 +175,112 @@ fn quantized_cache_requires_the_whole_batch() -> Result<()> {
     assert_eq!(f.inferences, 4);
     Ok(())
 }
+
+#[test]
+fn parallel_rten_groups_keep_threads_busy_under_the_row_limit() -> Result<()> {
+    let rows: Vec<_> = (0..256).map(|i| format!("测试文本{i:03}")).collect();
+    let docs: Vec<_> = rows.iter().map(|s| doc(s, s)).collect();
+    let mut p = plan();
+    let mut f = Fake {
+        group_size: 6,
+        ..Default::default()
+    };
+    for (backend, batch_size, groups) in [
+        (Backend::Rten, 32, 8),
+        (Backend::RtenParallel, 32, 3),
+        (Backend::Specialized, 32, 2),
+        (Backend::RtenParallel, 16, 3),
+        (Backend::RtenParallel, 64, 2),
+    ] {
+        p.backend = backend;
+        p.batch_size = batch_size;
+        let out = test_run(&p, &docs, &mut f, None)?;
+        let batch = &out.details["batches"][0];
+        assert_eq!(batch["batches"], docs.len() / batch_size);
+        assert_eq!(batch["groups"], groups, "{backend:?}, batch {batch_size}");
+    }
+    Ok(())
+}
+
+#[test]
+fn grouped_inference_restores_duplicate_rows_and_keeps_cache_policies_separate() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("group.db");
+    let mut f = Fake {
+        group_size: 3,
+        ..Default::default()
+    };
+    let mut p = plan();
+    p.embedding.as_mut().unwrap().model = "bge-small-zh-v1.5-int8".into();
+    p.batch_size = 2;
+    let mut docs = [
+        doc("1", "长文本有水"),
+        doc("2", "甲"),
+        doc("3", "长文本有水"),
+        doc("4", "二字"),
+        doc("5", "短"),
+        doc("6", "水资源"),
+    ];
+    let base = test_run(&p, &docs, &mut f, Some(&path))?;
+    p.backend = Backend::RtenParallel;
+    let fast = test_run(&p, &docs, &mut f, Some(&path))?;
+    assert_eq!(base.tables, fast.tables);
+    let batch = &fast.details["batches"][0];
+    assert_eq!(batch["repeated"], 1);
+    assert_eq!(batch["batches"], 3);
+    assert_eq!(batch["groups"], 1);
+    assert_eq!(batch["cache_hits"], 0);
+    assert_eq!(batch["cache_policy"], "batch");
+    docs[1] = doc("2", "乙");
+    let repeat = test_run(&p, &docs, &mut f, Some(&path))?;
+    assert_eq!(repeat.details["batches"][0]["cache_hits"], 3);
+    assert_eq!(f.inferences, 12);
+    p.backend = Backend::Specialized;
+    let token = test_run(&p, &docs, &mut f, Some(&path))?;
+    assert_eq!(token.tables, repeat.tables);
+    assert_eq!(token.details["batches"][0]["cache_policy"], "item");
+    assert_eq!(token.details["batches"][0]["precision"], "int8");
+    assert_eq!(
+        token.details["batches"][0]["activation_quantization"],
+        "per_token"
+    );
+    assert_eq!(f.inferences, 17);
+    p.batch_size = 3;
+    docs[1] = doc("2", "丙");
+    let hit = test_run(&p, &docs, &mut f, Some(&path))?;
+    assert_eq!(hit.details["batches"][0]["cache_hits"], 4);
+    assert_eq!(f.inferences, 18);
+    Ok(())
+}
+
+#[test]
+fn explicit_bge_requantization_cannot_reuse_fp32_vectors() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("fp32.db");
+    let mut f = Fake::default();
+    let mut p = plan();
+    let docs = [doc("x", "文本向量")];
+    for b in [Backend::Rten, Backend::Specialized, Backend::SpecializedQ8] {
+        p.backend = b;
+        let result = test_run(&p, &docs, &mut f, Some(&path))?;
+        let batch = &result.details["batches"][0];
+        assert_eq!(batch["weight_precision"], "fp32");
+        assert_eq!(
+            batch["precision"],
+            if b == Backend::SpecializedQ8 {
+                "int8"
+            } else {
+                "fp32"
+            }
+        );
+        assert_eq!(batch["cache_hits"], 0);
+        let again = test_run(&p, &docs, &mut f, Some(&path))?;
+        assert_eq!(again.details["batches"][0]["cache_hits"], 1);
+        assert_eq!(again.details["batches"][0]["groups"], 0);
+    }
+    assert_eq!(f.inferences, 3);
+    Ok(())
+}
 #[test]
 fn classification_uses_task_heads_and_offsets() -> Result<()> {
     let docs = [doc("a", "🙂张三提到环境"), doc("b", "")];
@@ -163,6 +301,116 @@ fn classification_uses_task_heads_and_offsets() -> Result<()> {
     Ok(())
 }
 #[test]
+fn confidence_checks_preserve_scores_and_filter_entity_mentions() -> Result<()> {
+    let docs = [doc("a", "🙂张三提到环境")];
+    let mut p = Plan {
+        ner: true,
+        sentiment: true,
+        labels: vec!["机械".into(), "环境".into()],
+        stance: "谈论环境问题".into(),
+        ..Default::default()
+    };
+    let run = |p: &Plan| test_run(p, &docs, &mut Fake::default(), None);
+    let original = run(&p)?;
+    p.entity_types = vec!["PER".into()];
+    p.ner_min_confidence = 0.9;
+    p.sentiment_min_confidence = 1.;
+    p.zero_shot_min_confidence = 1.;
+    p.stance_min_confidence = 1.;
+    let marked = run(&p)?;
+    assert_eq!(
+        marked.tables["semantic_ner"],
+        original.tables["semantic_ner"]
+    );
+    assert_eq!(marked.details["semantic_ner"]["low_confidence"], 0);
+    for (op, label, score) in [
+        ("semantic_sentiment", "sentiment", "positive_score"),
+        ("semantic_zero_shot", "label", "label_scores"),
+        ("semantic_stance", "stance", "entailment"),
+    ] {
+        let row = &marked.tables[op][0];
+        assert_eq!(row[label], "待确认");
+        assert_eq!(row[score], original.tables[op][0][score]);
+        assert_eq!(marked.details[op]["low_confidence"], 1);
+    }
+    p.ner_min_confidence = 0.91;
+    p.stance_min_confidence = 0.5;
+    let filtered = run(&p)?;
+    assert!(filtered.tables["semantic_ner"].is_empty());
+    assert_eq!(filtered.details["semantic_ner"]["low_confidence"], 1);
+    assert_eq!(filtered.tables["semantic_stance"][0]["stance"], "支持");
+    assert_eq!(filtered.tables["semantic_zero_shot"][0]["label"], "待确认");
+    p.entity_types = vec!["LOC".into()];
+    let filtered = run(&p)?;
+    assert!(filtered.tables["semantic_ner"].is_empty());
+    assert_eq!(filtered.details["semantic_ner"]["excluded_types"], 1);
+    assert_eq!(filtered.details["semantic_ner"]["low_confidence"], 0);
+    Ok(())
+}
+
+#[test]
+fn output_filters_validate_before_loading_any_model_and_omit_defaults() -> Result<()> {
+    let original = serde_json::to_value(plan())?;
+    for key in [
+        "rerank_limit",
+        "entity_types",
+        "ner_min_confidence",
+        "sentiment_min_confidence",
+        "stance_min_confidence",
+        "zero_shot_min_confidence",
+    ] {
+        assert!(original.get(key).is_none(), "unexpected default {key}");
+    }
+    for invalid in [
+        json!({"ner":true,"entity_types":["OTHER"]}),
+        json!({"ner":true,"entity_types":["PER","PER"]}),
+        json!({"sentiment":true,"entity_types":["ORG"]}),
+        json!({"sentiment":true,"sentiment_min_confidence":1.01}),
+        json!({"ner":true,"ner_min_confidence":-0.1}),
+        json!({"ner":true,"stance_min_confidence":0.1}),
+        json!({"labels":["待确认","环境"],"zero_shot_min_confidence":0.5}),
+        json!({"embedding":{},"rerank_limit":1}),
+        json!({"embedding":{},"rerank":true,"query":"a","analysis":{"search":true},"rerank_limit":257}),
+    ] {
+        assert!(
+            serde_json::from_value::<Plan>(invalid.clone())?
+                .validate()
+                .is_err(),
+            "{invalid}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn rerank_limit_applies_after_scoring_and_allows_empty_search_results() -> Result<()> {
+    let mut p = plan();
+    p.analysis.search = true;
+    p.analysis.search_limit = 2;
+    p.analysis.search_min_similarity = 1.;
+    p.query = "流域".into();
+    p.rerank = true;
+    p.rerank_limit = 1;
+    let docs = [doc("a", "山脉"), doc("b", "河流"), doc("c", "高原")];
+    let out = test_run(&p, &docs, &mut Fake::default(), None)?;
+    assert_eq!(out.tables["semantic_search"].len(), 2);
+    assert_eq!(out.tables["semantic_rerank"].len(), 1);
+    assert_eq!(out.tables["semantic_rerank"][0]["doc_id"], "b");
+    assert_eq!(out.tables["semantic_rerank"][0]["first_rank"], 2);
+    assert_eq!(out.tables["semantic_rerank"][0]["rank"], 1);
+    assert_eq!(
+        out.details["analysis"]["rerank"],
+        json!({"limit":1,"candidates":2,"retained":1})
+    );
+    p.query = "水".into();
+    let out = test_run(&p, &docs, &mut Fake::default(), None)?;
+    assert!(out.tables["semantic_search"].is_empty());
+    assert!(out.tables["semantic_rerank"].is_empty());
+    assert_eq!(out.details["analysis"]["rerank"]["retained"], 0);
+    Ok(())
+}
+
+#[test]
 fn sentence_search_and_reranking_propagate_original_ids() -> Result<()> {
     let mut p = plan();
     p.embedding.as_mut().unwrap().unit = Unit::Sentence;
@@ -179,6 +427,513 @@ fn sentence_search_and_reranking_propagate_original_ids() -> Result<()> {
     assert_eq!(out.tables["semantic_search"][0]["unit_id"], "id#2");
     assert_eq!(out.tables["semantic_rerank"][0]["unit_id"], "id#1");
     assert_eq!(out.tables["semantic_rerank"][0]["doc_id"], "id");
+    Ok(())
+}
+
+#[test]
+fn segmentation_checks_each_unit_before_tokenizing_and_recovers_after_stop() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let mut p = plan();
+    let mut runtime = Fake::default();
+    for (unit, fragment) in [(Unit::Sentence, "水!"), (Unit::Paragraph, "水\n")] {
+        p.embedding.as_mut().unwrap().unit = unit;
+        let text = fragment.repeat(20_000);
+        let docs = [doc("id", &text)];
+        for (limit, expected) in [(Some(0), 0), (Some(4096), 1), (None, 128)] {
+            let tokenized = AtomicUsize::new(0);
+            let result = semantic::with_host_budget(limit, || {
+                analyze(
+                    &p,
+                    &docs,
+                    &mut runtime,
+                    Context {
+                        cache: None,
+                        refresh: None,
+                        tokenize: &|s| {
+                            tokenized.fetch_add(1, Relaxed);
+                            vec![s.to_owned()]
+                        },
+                        check: &|| {
+                            if limit.is_none() && tokenized.load(Relaxed) != 0 {
+                                anyhow::bail!("cancelled while splitting")
+                            }
+                            Ok(())
+                        },
+                        progress: &mut |_, _| {},
+                    },
+                )
+            });
+            let reason = if limit.is_some() {
+                "文档向量"
+            } else {
+                "cancelled while splitting"
+            };
+            assert!(result.is_err_and(|e| e.to_string().contains(reason)));
+            assert_eq!(tokenized.load(Relaxed), expected);
+            assert!(!runtime.active);
+            assert_eq!(runtime.inferences, 0);
+        }
+    }
+    let docs = [doc("empty", " \n"), doc("id", " 水 \r\n\n 空气 ")];
+    let out = test_run(&p, &docs, &mut runtime, None)?;
+    let rows = &out.tables["semantic_embedding"];
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["unit_id"], "id#1");
+    assert_eq!(rows[1]["unit_id"], "id#2");
+    assert_eq!(rows[1]["start_byte"], " 水 \r\n\n ".len());
+    assert_eq!(out.details["embedding"]["skipped_empty"], 1);
+    let expected = semantic::Budget::new()?;
+    for row in rows {
+        expected.row("文本向量结果", row)?;
+    }
+    let audit = &out.details["embedding_budget"];
+    let vector_bytes = 2 * 512 * size_of::<f32>();
+    assert_eq!(audit["document_vector_bytes"], vector_bytes);
+    assert_eq!(
+        audit["estimate_bytes"],
+        expected.audit()["estimate_bytes"].as_u64().unwrap() + vector_bytes as u64
+    );
+    Ok(())
+}
+
+#[test]
+fn embedding_budget_counts_each_distinct_keyword_vector_once() -> Result<()> {
+    let mut p = plan();
+    let tokens = ["rare", "earth"].map(str::to_owned);
+    let records = ["first", "second"].map(|id| Document {
+        tokens: &tokens,
+        ..doc(id, "rare earth")
+    });
+    let mut runtime = Fake::default();
+    let base = test_run(&p, &records, &mut runtime, None)?;
+    let vector_bytes =
+        base.details["embedding"]["dimensions"].as_u64().unwrap() * size_of::<f32>() as u64;
+    let initial = &base.details["embedding_budget"];
+    assert_eq!(initial["document_vector_bytes"], 2 * vector_bytes);
+    assert_eq!(initial["candidate_vector_bytes"], 0);
+    let initial_bytes = initial["estimate_bytes"].as_u64().unwrap();
+
+    p.analysis.keywords = true;
+    for method in [
+        semantic::KeywordMethod::KeyBert,
+        semantic::KeywordMethod::EmbedRank,
+    ] {
+        p.analysis.keyword_method = method;
+        let out = test_run(&p, &records, &mut runtime, None)?;
+        let keywords = &out.details["analysis"]["keywords"];
+        let unique = keywords["unique_candidates"].as_u64().unwrap();
+        assert!(unique > 0);
+        assert_eq!(keywords["comparisons"], 2 * unique);
+        let budget = &out.details["embedding_budget"];
+        assert_eq!(budget["candidate_vector_bytes"], unique * vector_bytes);
+        let total = budget["estimate_bytes"].as_u64().unwrap();
+        let expected = initial_bytes + unique * vector_bytes;
+        match method {
+            semantic::KeywordMethod::KeyBert => assert_eq!(total, expected),
+            // Content vectors and role masks are also charged.
+            semantic::KeywordMethod::EmbedRank => assert!(total > expected),
+        }
+        assert_eq!(
+            out.tables["semantic_embedding"],
+            base.tables["semantic_embedding"]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn embedrank_reuses_vectors_across_mmr_changes_but_observes_content_order() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("keyword-vectors.db");
+    let mut p = plan();
+    p.analysis.keywords = true;
+    p.analysis.keyword_method = semantic::KeywordMethod::EmbedRank;
+    p.analysis.mmr = true;
+    p.analysis.search = true;
+    p.query = "水".into();
+    let tokens = ["the", "rare", "earth", "and", "水"].map(str::to_owned);
+    let records = [Document {
+        tokens: &tokens,
+        ..doc("id", "raw document")
+    }];
+    let mut runtime = Fake::default();
+    let cold = test_run(&p, &records, &mut runtime, Some(&path))?;
+    // Document, content reference, three distinct phrases and one query.
+    assert_eq!(runtime.inferences, 6);
+    let row = &cold.tables["semantic_keywords"][0];
+    assert_eq!(row["term"], "水");
+    assert_eq!(row["score"], 1.);
+    assert_eq!(row["mmr_score"], 0.7);
+    assert_eq!(cold.tables["semantic_search"][0]["similarity"], 0.);
+    assert_eq!(
+        cold.details["analysis"]["keywords"]["content_embedding"]["encoded_units"],
+        1
+    );
+    p.analysis.mmr_lambda = 0.25;
+    let warm = test_run(&p, &records, &mut runtime, Some(&path))?;
+    assert_eq!(runtime.inferences, 6);
+    assert_eq!(
+        warm.details["embedding_budget"],
+        cold.details["embedding_budget"]
+    );
+    assert_eq!(warm.tables["semantic_keywords"][0]["mmr_score"], 0.25);
+    assert_eq!(
+        warm.tables["semantic_embedding"],
+        cold.tables["semantic_embedding"]
+    );
+    assert_eq!(
+        warm.tables["semantic_search"],
+        cold.tables["semantic_search"]
+    );
+    let reordered = ["水", "and", "the", "rare", "earth"].map(str::to_owned);
+    let changed = [Document {
+        tokens: &reordered,
+        ..records[0]
+    }];
+    p.analysis.mmr = false;
+    let out = test_run(&p, &changed, &mut runtime, Some(&path))?;
+    assert_eq!(runtime.inferences, 7, "only the reference text changed");
+    assert!(
+        out.tables["semantic_keywords"][0]
+            .get("mmr_score")
+            .is_none()
+    );
+    assert_eq!(
+        out.tables["semantic_embedding"],
+        cold.tables["semantic_embedding"]
+    );
+    Ok(())
+}
+
+#[test]
+fn content_references_reuse_exact_units_split_overflow_and_skip_empty_units() -> Result<()> {
+    let mut p = plan();
+    p.analysis.keywords = true;
+    p.analysis.keyword_method = semantic::KeywordMethod::EmbedRank;
+    let terms = ["水", "质"].map(str::to_owned);
+    let long = ["生态", "的", "治理", "和", "城市", "与", "工业"].map(str::to_owned);
+    let empty = ["the", "and", "的"].map(str::to_owned);
+    let records = [
+        Document {
+            tokens: &terms,
+            ..doc("same", "水质")
+        },
+        Document {
+            tokens: &long,
+            ..doc("long", "测试")
+        },
+        Document {
+            tokens: &empty,
+            ..doc("empty", "无")
+        },
+    ];
+    let mut runtime = Fake {
+        max_chars: Some(4),
+        ..Default::default()
+    };
+    let out = test_run(&p, &records, &mut runtime, None)?;
+    let audit = &out.details["analysis"]["keywords"];
+    assert_eq!(audit["empty_documents"], 1);
+    assert_eq!(audit["content_embedding"]["encoded_units"], 1);
+    assert_eq!(audit["content_embedding"]["reused_units"], 1);
+    assert_eq!(audit["content_embedding"]["windows"], 2);
+    assert!(
+        out.tables["semantic_keywords"]
+            .iter()
+            .all(|r| r["doc_id"] != "empty")
+    );
+    Ok(())
+}
+
+#[test]
+fn embedrank_recovers_filtered_gaps_without_changing_the_reference_or_keybert() -> Result<()> {
+    let mut p = plan();
+    p.analysis.keywords = true;
+    p.analysis.keyword_k = 64;
+    p.analysis.candidate_limit = 256;
+    let tokens = "本文 研究 城市交通 轨道交通 换乘 网络 城市 通勤 时间 公共交通 线路 密度 相关 客流 数据 用于 优化 站点 布局"
+        .split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let record = Document {
+        tokens: &tokens,
+        ..doc(
+            "A01",
+            "本文研究城市交通与轨道交通的换乘网络。城市通勤时间与公共交通线路密度相关，客流数据可用于优化站点布局。",
+        )
+    };
+    let legacy = test_run(&p, &[record], &mut Fake::default(), None)?;
+    assert!(
+        legacy.tables["semantic_keywords"]
+            .iter()
+            .any(|row| row["term"] == "网络城市")
+    );
+    p.analysis.keyword_method = semantic::KeywordMethod::EmbedRank;
+    p.analysis.mmr = true;
+    p.analysis.mmr_lambda = 0.65;
+    let result = test_run(&p, &[record], &mut Fake::default(), None)?;
+    let rows = &result.tables["semantic_keywords"];
+    assert!(rows.iter().any(|row| row["term"] == "换乘网络"));
+    assert!(rows.iter().any(|row| row["term"] == "城市通勤时间"));
+    assert!(
+        rows.iter()
+            .all(|row| record.text.contains(row["term"].as_str().unwrap()))
+    );
+    assert_eq!(
+        legacy.tables["semantic_embedding"],
+        result.tables["semantic_embedding"]
+    );
+    let bounds = &result.details["analysis"]["keywords"]["content_embedding"]["boundaries"];
+    assert_eq!(bounds["aligned_units"], 1);
+    assert_eq!(bounds["gap_count"], 6);
+    Ok(())
+}
+
+#[test]
+fn protected_words_partial_matches_and_token_only_fallback_are_audited() -> Result<()> {
+    let mut p = plan();
+    p.embedding.as_mut().unwrap().source = TextSource::TitleBody;
+    p.analysis.keywords = true;
+    p.analysis.keyword_k = 64;
+    p.analysis.candidate_limit = 256;
+    p.analysis.keyword_method = semantic::KeywordMethod::EmbedRank;
+    let tokens = [
+        "wind",
+        "power",
+        "solar energy",
+        "grid",
+        "electricity",
+        "supply",
+        "chain",
+    ]
+    .map(str::to_string);
+    let record = Document {
+        tokens: &tokens,
+        title: "wind power solar energy grid electricity supply chain",
+        ..doc("en", "WIND power and solar energy, grid power supply chain")
+    };
+    let run = |p: &Plan, ordered| {
+        analyze_with_token_order(
+            p,
+            &[record],
+            &mut Fake::default(),
+            Context {
+                cache: None,
+                refresh: None,
+                tokenize: &|_| unreachable!(),
+                check: &|| Ok(()),
+                progress: &mut |_, _| {},
+            },
+            KeywordTagger {
+                name: "test",
+                role: &semantic::keyword_role,
+            },
+            ordered,
+            &|_| tokens.len(),
+        )
+    };
+    let output = run(&p, true)?;
+    let terms = &output.tables["semantic_keywords"];
+    assert_eq!(terms.len(), 9);
+    for phrase in [
+        "wind power",
+        "solar energy",
+        "grid",
+        "electricity",
+        "supply chain",
+    ] {
+        assert!(
+            terms.iter().any(|r| r["term"] == phrase),
+            "missing {phrase}"
+        );
+    }
+    let detail = &output.details["analysis"]["keywords"]["content_embedding"]["boundaries"];
+    assert_eq!(detail["partial_units"], 1);
+    assert_eq!(detail["unmatched_tokens"], 1);
+    assert_eq!(detail["gap_count"], 4);
+    let unordered = run(&p, false)?;
+    p.embedding.as_mut().unwrap().source = TextSource::Terms;
+    let terms_only = run(&p, true)?;
+    assert_eq!(
+        terms_only.tables["semantic_keywords"],
+        unordered.tables["semantic_keywords"]
+    );
+    for result in [&terms_only, &unordered] {
+        let detail = &result.details["analysis"]["keywords"]["content_embedding"]["boundaries"];
+        assert_eq!(detail["token_only_units"], 1);
+        assert_eq!(detail["method"], "token_sequence");
+        assert!(
+            result.tables["semantic_keywords"]
+                .iter()
+                .any(|r| r["term"] == "power solar energy")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn embedrank_ignores_only_appended_features_and_preserves_shared_vectors() -> Result<()> {
+    let mut p = plan();
+    p.analysis.keywords = true;
+    p.analysis.keyword_method = semantic::KeywordMethod::EmbedRank;
+    p.analysis.keyword_k = 32;
+    p.analysis.candidate_limit = 32;
+    let tokens = [
+        "wind_power",
+        "solar",
+        "energy",
+        "wind_power_solar",
+        "solar_energy",
+    ]
+    .map(str::to_owned);
+    let row = Document {
+        tokens: &tokens,
+        ..doc("en", "wind power. solar energy")
+    };
+    let run = |plan: &Plan, end| {
+        analyze_with_token_order(
+            plan,
+            &[row],
+            &mut Fake::default(),
+            Context {
+                cache: None,
+                refresh: None,
+                tokenize: &|_| unreachable!(),
+                check: &|| Ok(()),
+                progress: &mut |_, _| {},
+            },
+            KeywordTagger {
+                name: "test",
+                role: &semantic::keyword_role,
+            },
+            true,
+            &|i| {
+                assert_eq!(i, 0);
+                end
+            },
+        )
+    };
+    let view = run(&p, 3)?;
+    let full = run(&p, tokens.len())?;
+    let terms = &view.tables["semantic_keywords"];
+    assert!(terms.iter().any(|r| r["term"] == "wind_power"));
+    assert!(terms.iter().any(|r| r["term"] == "solar energy"));
+    assert!(
+        !terms
+            .iter()
+            .any(|r| r["term"] == "wind_power_solar" || r["term"] == "solar_energy")
+    );
+    assert_eq!(
+        view.tables["semantic_embedding"],
+        full.tables["semantic_embedding"]
+    );
+    let boundaries = &view.details["analysis"]["keywords"]["content_embedding"]["boundaries"];
+    assert_eq!(boundaries["excluded_appended_ngrams"], 2);
+    assert_eq!(boundaries["unmatched_tokens"], 0);
+    assert_eq!(boundaries["gap_count"], 1);
+    assert!(run(&p, 0)?.tables["semantic_keywords"].is_empty());
+    assert!(run(&p, tokens.len() + 1).is_err());
+    p.embedding.as_mut().unwrap().source = TextSource::Terms;
+    let from_terms = run(&p, 3)?;
+    assert_eq!(
+        from_terms.tables["semantic_embedding"],
+        run(&p, tokens.len())?.tables["semantic_embedding"]
+    );
+    assert!(
+        !from_terms.tables["semantic_keywords"]
+            .iter()
+            .any(|r| r["term"] == "wind_power_solar")
+    );
+    Ok(())
+}
+
+#[test]
+fn long_embedrank_references_weight_the_tail_and_keep_original_boundaries() -> Result<()> {
+    let mut p = plan();
+    p.embedding.as_mut().unwrap().window_chars = 32;
+    p.analysis.keywords = true;
+    p.analysis.keyword_method = semantic::KeywordMethod::EmbedRank;
+    p.analysis.mmr = true;
+    // The raw document spans seven windows. After removing 的, two full
+    // windows map to the first axis and one half-window to the second.
+    let mut tokens = vec!["的".to_owned(); 64];
+    for (word, count) in [("市", 64), ("水", 16)] {
+        for _ in 0..count {
+            tokens.extend([word.to_owned(), "的".to_owned()]);
+        }
+    }
+    let text = tokens.concat();
+    let record = Document {
+        tokens: &tokens,
+        text: &text,
+        ..doc("city", "")
+    };
+    let out = test_run(&p, &[record], &mut Fake::default(), None)?;
+    assert_eq!(out.tables["semantic_embedding"][0]["windows"], 7);
+    let audit = &out.details["analysis"]["keywords"];
+    assert_eq!(audit["content_embedding"]["windows"], 3);
+    assert_eq!(audit["retained_tokens"], 80);
+    assert_eq!(audit["filtered_tokens"], 144);
+    let rows = &out.tables["semantic_keywords"];
+    assert_eq!(rows.len(), 2, "no phrase may cross a filtered word");
+    for (row, term, count) in [(&rows[0], "市", 64), (&rows[1], "水", 16)] {
+        assert_eq!(row["term"], term);
+        assert_eq!(row["tf"], count);
+        let expected = f64::from(count) / 64.0_f64.hypot(16.);
+        assert!((row["score"].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    Ok(())
+}
+
+#[test]
+fn keyword_units_and_tags_do_not_modify_other_semantic_rows() -> Result<()> {
+    let mut p = plan();
+    p.embedding.as_mut().unwrap().unit = Unit::Sentence;
+    p.analysis.keywords = true;
+    p.analysis.keyword_method = semantic::KeywordMethod::EmbedRank;
+    p.analysis.mmr = true;
+    let out = analyze_with_tagger(
+        &p,
+        &[doc("id", "城市的水。绿色交通。")],
+        &mut Fake::default(),
+        Context {
+            tokenize: &|s| {
+                if s.starts_with("城市") {
+                    vec!["城市".into(), "的".into(), "水".into()]
+                } else {
+                    vec!["绿色".into(), "交通".into()]
+                }
+            },
+            cache: None,
+            refresh: None,
+            check: &|| Ok(()),
+            progress: &mut |_, _| {},
+        },
+        KeywordTagger {
+            name: "fixture",
+            role: &|word| {
+                if word == "绿色" {
+                    semantic::KeywordRole::Modifier
+                } else {
+                    semantic::keyword_role(word)
+                }
+            },
+        },
+    )?;
+    let rows = &out.tables["semantic_keywords"];
+    assert_eq!(rows.len(), 4);
+    assert!(
+        rows.iter()
+            .all(|row| row["doc_id"] == "id" && row["term"] != "绿色")
+    );
+    assert_eq!(rows[0]["unit_id"], "id#1");
+    assert_eq!(rows[0]["term"], "水");
+    assert_eq!(rows[2]["unit_id"], "id#2");
+    assert_eq!(rows[2]["term"], "绿色交通");
+    assert_eq!(rows[2]["rank"], 1);
+    assert_eq!(
+        out.details["analysis"]["keywords"]["content_embedding"]["tagger"],
+        "fixture"
+    );
     Ok(())
 }
 

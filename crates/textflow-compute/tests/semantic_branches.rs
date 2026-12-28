@@ -12,6 +12,13 @@ use textflow_compute::{
 struct Fixture;
 
 impl Runtime for Fixture {
+    // Deliberately seed the local RTen entries in this private test database.
+    // External runtimes otherwise have a separate cache namespace.
+    fn cache_namespace(&self, requested: semantic::Backend) -> Result<String> {
+        assert_eq!(requested, semantic::Backend::Rten);
+        Ok(requested.cache_namespace())
+    }
+
     fn start(&mut self, model: &Model, _: &semantic::Check<'_>) -> Result<String> {
         assert_eq!(model.dimensions, 512);
         Ok("fixture".into())

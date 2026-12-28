@@ -354,6 +354,7 @@ impl Session {
                 let result =
                     crate::quick::QuickResult::run(source, payload, &self.workflows.control, emit)?;
                 let preview = result.preview()?;
+                self.workflows.control.check_memory_now()?;
                 self.quick = Some(result);
                 return Ok(preview);
             }

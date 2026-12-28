@@ -18,7 +18,7 @@ pub enum Delimiter {
     Pipe,
 }
 impl Delimiter {
-    fn byte(self) -> u8 {
+    pub(crate) fn byte(self) -> u8 {
         match self {
             Self::Comma | Self::Auto => b',',
             Self::Tab => b'\t',

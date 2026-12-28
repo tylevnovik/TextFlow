@@ -10,7 +10,7 @@ exclude = ["deprecated"]
 resolver = "3"
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 publish = false
 
@@ -31,3 +31,6 @@ debug = 0
 [profile.release]
 strip = "debuginfo"
 opt-level = 2
+
+[profile.release.package.textflow-infer]
+opt-level = 3

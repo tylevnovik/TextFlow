@@ -31,11 +31,12 @@ fn cli_requires_an_explicit_edition_and_destination() {
 }
 
 #[test]
-fn optional_downloads_include_each_source_and_license() {
+fn inference_assets_include_each_source_and_license() {
     let root = crate::workspace::current_root().unwrap();
     let mut lines = Vec::new();
-    resources::optional_downloads(&root, &mut lines).unwrap();
+    resources::inference_assets(&root, &mut lines).unwrap();
     let report = lines.join("\n");
+    assert!(report.contains("bundled-models.json") && report.contains("model-licenses/"));
     let dir = root.join("crates/textflow-models/src");
     let load =
         |path: &str| serde_json::from_slice::<Value>(&fs::read(dir.join(path)).unwrap()).unwrap();

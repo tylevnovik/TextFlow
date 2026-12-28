@@ -88,6 +88,21 @@ pub enum LanguageMode {
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum TokenizerBackend {
+    #[default]
+    Default,
+    JiebaExact,
+    Character,
+}
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NormalizationOrder {
+    #[default]
+    NumbersFirst,
+    DatesFirst,
+}
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum ConflictResolution {
     #[default]
     Priority,
@@ -103,6 +118,28 @@ pub enum KeywordMethod {
     Tfidf,
     Yake,
     Auto,
+    #[serde(rename = "textrank", alias = "text_rank")]
+    TextRank,
+    #[serde(rename = "positionrank", alias = "position_rank")]
+    PositionRank,
+    #[serde(rename = "topicrank", alias = "topic_rank")]
+    TopicRank,
+    #[serde(rename = "multipartiterank", alias = "multipartite_rank")]
+    MultipartiteRank,
+    Rake,
+    #[serde(alias = "cvalue")]
+    CValue,
+    #[serde(alias = "ncvalue")]
+    NcValue,
+}
+
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SimilarityMethod {
+    #[default]
+    Cosine,
+    Jaccard,
+    Dice,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -111,6 +148,9 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 fn unchanged_order(v: &bool) -> bool {
     *v
 }
+fn one(value: &usize) -> bool {
+    *value == 1
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
@@ -118,6 +158,8 @@ pub struct Options {
     pub strip_urls: bool,
     pub strip_email: bool,
     pub strip_phone: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub strip_control_chars: bool,
     pub lowercase_english: bool,
     pub full_half_width_normalize: bool,
     pub remove_emoji: bool,
@@ -127,11 +169,17 @@ pub struct Options {
     pub convert_traditional_to_simplified: bool,
     pub normalize_numbers: bool,
     pub normalize_time_expr: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub normalization_order: NormalizationOrder,
     pub apply_regex_rules: bool,
     pub first_match: bool,
     // Omit new defaults to preserve the canonical digest of older requests.
     #[serde(skip_serializing_if = "is_default")]
     pub language_mode: LanguageMode,
+    #[serde(skip_serializing_if = "is_default")]
+    pub tokenizer_backend: TokenizerBackend,
+    #[serde(skip_serializing_if = "is_default")]
+    pub preserve_english_case: bool,
     #[serde(skip_serializing_if = "unchanged_order")]
     pub keep_original_order: bool,
     #[serde(skip_serializing_if = "is_default")]
@@ -154,9 +202,15 @@ pub struct Options {
     pub apply_stopwords: bool,
     pub apply_exclusion_terms: bool,
     pub min_token_length: usize,
+    #[serde(skip_serializing_if = "is_default")]
+    pub max_token_length: usize,
     pub min_term_frequency: usize,
+    #[serde(skip_serializing_if = "one")]
+    pub min_document_frequency: usize,
     pub filter_numeric_tokens: bool,
     pub keep_single_char_important_terms: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub tuning: crate::AnalysisTuning,
     pub cooccurrence_window: usize,
     pub min_cooccurrence: usize,
     pub frequency: bool,
@@ -164,6 +218,8 @@ pub struct Options {
     pub term_year: bool,
     pub cooccurrence: bool,
     pub similarity: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub similarity_method: SimilarityMethod,
     pub min_similarity: f64,
     pub similarity_top_k: usize,
     pub feature_terms: bool,
@@ -231,6 +287,7 @@ impl Default for Options {
             strip_urls: true,
             strip_email: false,
             strip_phone: false,
+            strip_control_chars: false,
             lowercase_english: true,
             full_half_width_normalize: true,
             remove_emoji: false,
@@ -240,9 +297,12 @@ impl Default for Options {
             convert_traditional_to_simplified: false,
             normalize_numbers: false,
             normalize_time_expr: false,
+            normalization_order: NormalizationOrder::NumbersFirst,
             apply_regex_rules: true,
             first_match: false,
             language_mode: LanguageMode::Mixed,
+            tokenizer_backend: TokenizerBackend::Default,
+            preserve_english_case: false,
             keep_original_order: true,
             conflict_resolution: ConflictResolution::Priority,
             filter_by_pos: false,
@@ -262,9 +322,12 @@ impl Default for Options {
             apply_stopwords: true,
             apply_exclusion_terms: true,
             min_token_length: 2,
+            max_token_length: 0,
             min_term_frequency: 1,
+            min_document_frequency: 1,
             filter_numeric_tokens: false,
             keep_single_char_important_terms: true,
+            tuning: Default::default(),
             cooccurrence_window: 5,
             min_cooccurrence: 2,
             frequency: true,
@@ -272,6 +335,7 @@ impl Default for Options {
             term_year: true,
             cooccurrence: true,
             similarity: false,
+            similarity_method: SimilarityMethod::default(),
             min_similarity: 0.2,
             similarity_top_k: 200,
             feature_terms: false,
@@ -357,6 +421,9 @@ impl Serialize for Query {
 
 #[derive(Debug, Serialize)]
 pub struct Report {
+    /// Host-only admission record, excluded from the canonical query.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resources: Option<crate::resources::Decision>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<crate::RouteSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -381,8 +448,28 @@ pub struct Report {
     pub stage_previews: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub operations: std::collections::BTreeMap<String, StageRun>,
+    /// Original token counts in each retained stream's row order. Only present
+    /// when a keyword operation actually excluded appended n-grams. Keep this
+    /// next to the audit, outside the user-facing token table and its exports.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub keyword_prefixes: std::collections::BTreeMap<String, Vec<usize>>,
     pub duration_ms: f64,
     pub tables: Tables,
+}
+
+/// Pass the owning operation's details, resolving shared semantic runs first.
+/// A sibling using the same token stream may still consume the whole table.
+pub fn excludes_appended_ngrams(details: &serde_json::Value) -> bool {
+    [
+        &details["boundaries"],
+        &details["analysis"]["keywords"]["content_embedding"]["boundaries"],
+    ]
+    .into_iter()
+    .any(|bounds| {
+        bounds["excluded_appended_ngrams"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    })
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -570,6 +657,12 @@ pub struct InstitutionTopic {
     pub year: Option<i64>,
 }
 impl Options {
+    /// All text paths read from the same immutable rule snapshot. Individual
+    /// tokenizers still decide independently whether to apply these rules.
+    pub fn uses_regex_rules(&self) -> bool {
+        self.apply_regex_rules || self.text_routes.iter().any(|r| r.options.apply_regex_rules)
+    }
+
     pub fn enable_all(&mut self) {
         self.frequency = true;
         self.term_document = true;

@@ -2,50 +2,79 @@
 //! exact related-document search. Terms borrow the prepared token strings.
 mod groups;
 mod keywords;
+mod rankers;
+pub(crate) use rankers::align_keywords;
 mod spherical;
 pub(crate) mod topics;
 mod yake;
-use crate::{Clusters, FeatureTerm, KeywordMethod, Options, Similarity, Tables, prepare::Prepared};
+use crate::{
+    Clusters, FeatureTerm, KeywordMethod, Options, Similarity, SimilarityMethod, Tables,
+    prepare::Prepared, tuning::FeatureRanking,
+};
 use anyhow::Result;
 use indexmap::IndexMap;
 use std::sync::Arc;
+use textflow_kernels::similarity::{Metric, Search};
 
 /// Exported method notes must include secondary passes and text routes.
 pub(crate) fn merge_methods(to: &mut Vec<&'static str>, from: &[&'static str]) {
-    for method in ["tfidf", "tfidf_keywords", "yake_keywords"] {
-        if from.contains(&method) && !to.contains(&method) {
+    for &method in from {
+        if (method == "tfidf" || method.ends_with("_keywords") || method.starts_with("sparse_"))
+            && !to.contains(&method)
+        {
             to.push(method);
         }
     }
 }
 
 impl Options {
-    pub(crate) fn uses_vectors(&self) -> bool {
-        self.needs_matrix(false)
+    pub(crate) fn uses_rankers(&self) -> bool {
+        self.keep_original_order
+            && std::iter::once(self)
+                .chain(self.analysis_passes.iter().map(|pass| &pass.options))
+                .any(|o| {
+                    (o.keywords || o.institution_keywords)
+                        && !matches!(
+                            o.keyword_method,
+                            KeywordMethod::Tfidf | KeywordMethod::Yake | KeywordMethod::Auto
+                        )
+                })
     }
-    pub(crate) fn needs_matrix(&self, yake: bool) -> bool {
+    pub(crate) fn uses_vectors(&self) -> bool {
+        self.keywords || self.institution_keywords || self.needs_matrix(None)
+    }
+    pub(crate) fn needs_matrix(&self, keywords: Option<KeywordMethod>) -> bool {
         self.similarity
             || self.feature_terms
-            || (!yake && (self.keywords || self.institution_keywords))
+            || keywords == Some(KeywordMethod::Tfidf)
             || self.uses_clustering()
             || self.topic_model.is_some()
     }
-    pub(crate) fn uses_yake(&self, docs: &[Prepared]) -> bool {
+    pub(super) fn similarity_feature_limit(&self) -> Option<usize> {
+        self.branches
+            .as_ref()
+            .map_or(self.feature_term_count, |b| b.similarity_feature_count)
+    }
+    pub(crate) fn resolved_keywords(&self, docs: &[Prepared]) -> Option<KeywordMethod> {
         if !self.keywords && !self.institution_keywords {
-            return false;
+            return None;
         }
-        match self.keyword_method {
-            KeywordMethod::Tfidf => false,
-            KeywordMethod::Yake => true,
+        Some(match self.keyword_method {
             KeywordMethod::Auto => {
                 let small = docs.len() < 2000
                     && docs.iter().map(|d| d.tokens.len()).sum::<usize>() < 150_000;
-                small
+                if small
                     || !docs
                         .iter()
                         .any(|d| d.tokens.iter().any(|s| !s.trim().is_empty()))
+                {
+                    KeywordMethod::Yake
+                } else {
+                    KeywordMethod::Tfidf
+                }
             }
-        }
+            method => method,
+        })
     }
 
     pub(crate) fn uses_clustering(&self) -> bool {
@@ -137,10 +166,24 @@ impl<'a> Matrix<'a> {
                 .and_then(|b| b.similarity_feature_count)
                 .is_some_and(|k| k < n)
     }
-    fn ranking(&mut self, index: bool) -> Ranking {
+    fn order(&self, mode: FeatureRanking) -> Ranking {
         let mut scores = vec![0.; self.terms.len()];
+        // There is exactly one nonzero per document/column in this CSR.
+        let mut df = (mode == FeatureRanking::Mean).then(|| vec![0usize; scores.len()]);
         for (&index, &value) in self.indices.iter().zip(&self.values) {
-            scores[index] += value;
+            scores[index] += if mode == FeatureRanking::Coverage {
+                1.
+            } else {
+                value
+            };
+            if let Some(counts) = df.as_mut() {
+                counts[index] += 1;
+            }
+        }
+        if let Some(df) = df {
+            for (score, n) in scores.iter_mut().zip(df) {
+                *score /= n.max(1) as f64;
+            }
         }
         let mut ranked: Vec<_> = (0..self.terms.len()).collect();
         ranked.sort_unstable_by(|&i, &j| {
@@ -149,13 +192,18 @@ impl<'a> Matrix<'a> {
                 .then_with(|| self.terms[i].cmp(self.terms[j]))
         });
 
+        Ranking { scores, ranked }
+    }
+
+    fn ranking(&mut self, index: bool, mode: FeatureRanking) -> Ranking {
+        let order = self.order(mode);
         if index {
             self.ranks.resize(self.terms.len(), 0);
-            for (i, &col) in ranked.iter().enumerate() {
+            for (i, &col) in order.ranked.iter().enumerate() {
                 self.ranks[col] = i;
             }
         }
-        Ranking { scores, ranked }
+        order
     }
     fn publish_features(&self, ranking: &Ranking, options: &Options, tables: &mut Tables) {
         let Ranking { scores, ranked } = ranking;
@@ -174,15 +222,21 @@ impl<'a> Matrix<'a> {
                 .collect();
         }
     }
-    fn rank(&mut self, options: &Options, tables: &mut Tables) {
+    fn rank(&mut self, options: &Options) -> Option<Ranking> {
         if !self.needs_ranking(options) {
-            return;
+            return None;
         }
-        let ordered = self.ranking(options.branches.is_some());
-        self.publish_features(&ordered, options, tables);
+        // Workflow similarity has an independent TF-IDF cap. The original CLI
+        // mask applies to all vector analyses by design.
+        let mode = if options.branches.is_some() {
+            FeatureRanking::Tfidf
+        } else {
+            options.tuning.feature_ranking
+        };
+        let ordered = self.ranking(options.branches.is_some(), mode);
         let cap = options.feature_term_count.unwrap_or(self.terms.len());
         if options.branches.is_none() && cap < self.terms.len() {
-            let ranked = ordered.ranked;
+            let ranked = &ordered.ranked;
             // Keep full-space weights for keyword ranking. Cosines are computed
             // in the selected subspace, so normalize the projected rows again.
             let mut keep = vec![false; self.terms.len()];
@@ -195,14 +249,17 @@ impl<'a> Matrix<'a> {
                 }
             }
         }
+        Some(ordered)
     }
 
     fn related(&self, docs: &[Prepared], options: &Options) -> Result<Vec<Similarity>> {
+        let (method, metric) = match options.similarity_method {
+            SimilarityMethod::Cosine => ("cosine", Metric::Cosine),
+            SimilarityMethod::Jaccard => ("jaccard", Metric::Jaccard),
+            SimilarityMethod::Dice => ("dice", Metric::Dice),
+        };
         let mut subset;
-        let cap = options
-            .branches
-            .as_ref()
-            .map_or(options.feature_term_count, |b| b.similarity_feature_count);
+        let cap = options.similarity_feature_limit();
         let values = if let Some(n) = cap.filter(|n| *n < self.terms.len()) {
             subset = self.values.clone();
             if options.branches.is_some() {
@@ -212,22 +269,27 @@ impl<'a> Matrix<'a> {
                     }
                 }
             }
-            for range in self.offsets.windows(2) {
-                normalize(&mut subset[range[0]..range[1]]);
+            if metric == Metric::Cosine {
+                for range in self.offsets.windows(2) {
+                    normalize(&mut subset[range[0]..range[1]]);
+                }
             }
             &subset
         } else {
             &self.values
         };
         let ids = docs.iter().map(|d| d.id.to_string()).collect::<Vec<_>>();
-        let pairs = textflow_kernels::similarity::top_pairs_until(
+        let pairs = textflow_kernels::similarity::top_pairs_by(
             &ids,
             &self.offsets,
             &self.indices,
             values,
-            options.min_similarity,
-            options.similarity_top_k,
-            || self.control.is_stopping(),
+            Search {
+                metric,
+                minimum: options.min_similarity,
+                limit: options.similarity_top_k,
+            },
+            || self.control.should_abort_work(),
         );
         self.control.check()?;
         let pairs = pairs.map_err(anyhow::Error::msg)?;
@@ -245,7 +307,7 @@ impl<'a> Matrix<'a> {
                     institution_a: a.institution.clone(),
                     institution_b: b.institution.clone(),
                     similarity: score,
-                    similarity_method: "cosine",
+                    similarity_method: method,
                 }
             })
             .collect())
@@ -302,7 +364,7 @@ impl<'a> Shared<'a> {
     ) -> Result<Option<Self>> {
         let readers = std::iter::once(root)
             .chain(root.analysis_passes.iter().map(|p| &p.options))
-            .filter(|o| o.needs_matrix(o.uses_yake(docs)))
+            .filter(|o| o.needs_matrix(o.resolved_keywords(docs)))
             .collect::<Vec<_>>();
         if readers.len() < 2
             || readers
@@ -318,7 +380,7 @@ impl<'a> Shared<'a> {
         let rank = readers
             .iter()
             .any(|o| matrix.needs_ranking(o))
-            .then(|| matrix.ranking(true));
+            .then(|| matrix.ranking(true, FeatureRanking::Tfidf));
         Ok(Some(Self { matrix, rank }))
     }
 }
@@ -332,38 +394,61 @@ pub(crate) fn project(
     progress: &mut impl FnMut(f32, &'static str),
 ) -> Result<()> {
     let (docs, shared, control) = context;
-    let use_yake = options.uses_yake(docs);
-    if use_yake {
-        progress(0.57, "按文档提取 YAKE 关键词");
-        let run = yake::extract(docs, options, tables, control)?;
+    let keywords = options.resolved_keywords(docs);
+    if let Some(method) = keywords.filter(|&m| m != KeywordMethod::Tfidf) {
+        progress(0.57, "按文档提取关键词与术语");
+        let run = if method == KeywordMethod::Yake {
+            yake::extract(docs, options, tables, control)?
+        } else {
+            rankers::extract(docs, options, tables, control)?
+        };
         operations.insert("keyword_extraction".into(), run);
-        if !options.needs_matrix(true) {
+        if !options.needs_matrix(keywords) {
             return Ok(());
         }
     }
     let mut local;
-    let matrix = if let Some(shared) = shared {
-        if let Some(ranking) = &shared.rank {
-            shared.matrix.publish_features(ranking, options, tables);
-        }
-        &shared.matrix
+    let base;
+    let (matrix, default_order) = if let Some(shared) = shared {
+        (&shared.matrix, shared.rank.as_ref())
     } else {
         local = Matrix::from_docs(docs, control);
         control.check()?;
-        local.rank(options, tables);
-        &local
+        base = local.rank(options);
+        (&local, base.as_ref())
     };
+    // A custom feature order is local to this pass. Never mutate the
+    // shared inverse ranks used by sibling similarity projections.
+    let custom = ((options.branches.is_some() || shared.is_some())
+        && options.tuning.feature_ranking != FeatureRanking::Tfidf
+        && (options.feature_terms
+            || (options.keyword_clusters && options.feature_term_count.is_some())))
+    .then(|| matrix.order(options.tuning.feature_ranking));
+    if let Some(ranking) = custom.as_ref().or(default_order) {
+        matrix.publish_features(ranking, options, tables);
+    }
+    let mask = custom.as_ref().and_then(|order| {
+        let n = options
+            .feature_term_count
+            .filter(|&n| options.keyword_clusters && n < matrix.terms.len())?;
+        let mut selected = vec![false; matrix.terms.len()];
+        for &col in &order.ranked[..n] {
+            selected[col] = true;
+        }
+        Some(selected)
+    });
+    drop(custom);
     if matrix.terms.is_empty() && !options.uses_clustering() && options.topic_model.is_none() {
         return Ok(());
     }
     projections(
-        matrix,
+        (matrix, mask.as_deref()),
         docs,
         options,
         tables,
         clusters,
         progress,
-        !use_yake && (options.keywords || options.institution_keywords),
+        keywords == Some(KeywordMethod::Tfidf),
     )?;
     control.check()?;
     if options.topic_model.is_some() || options.institution_topic_k.is_some() {
@@ -375,7 +460,7 @@ pub(crate) fn project(
 }
 
 fn projections(
-    matrix: &Matrix<'_>,
+    (matrix, selected): (&Matrix<'_>, Option<&[bool]>),
     docs: &[Prepared],
     options: &Options,
     tables: &mut Tables,
@@ -385,14 +470,19 @@ fn projections(
 ) -> Result<()> {
     let need_docs = options.document_clusters
         || (options.institution_topics && options.institution_topic_k.is_none());
+    // No vocabulary means no comparison. In a nonempty vocabulary keep
+    // zero rows: the kernel admits their zero-score pairs at threshold zero.
+    let need_similarity = options.similarity && !matrix.terms.is_empty();
     // All four readers share one immutable matrix. Isolate only the output
     // vectors and preserve accumulation order within each branch.
     let readers = tfidf_keywords as usize
-        + options.similarity as usize
+        + need_similarity as usize
         + (need_docs) as usize
         + options.keyword_clusters as usize;
     if readers > 1
-        && (16384..=2_000_000).contains(&matrix.indices.len())
+        && matrix
+            .control
+            .parallel_branches(matrix.indices.len(), 2_000_000)
         && textflow_kernels::runtime::threads() > 1
     {
         progress(0.63, "并行计算特征、相似关系和聚类");
@@ -402,7 +492,7 @@ fn projections(
                 || {
                     rayon::join(
                         || {
-                            if options.similarity && !matrix.terms.is_empty() {
+                            if need_similarity {
                                 matrix.related(docs, options)
                             } else {
                                 Ok(vec![])
@@ -412,7 +502,7 @@ fn projections(
                             let mut out = Tables::default();
                             let info = options
                                 .keyword_clusters
-                                .then(|| matrix.group_terms(options, &mut out));
+                                .then(|| matrix.group_terms(options, selected, &mut out));
                             (info, out.keyword_cluster_result)
                         },
                     )
@@ -443,7 +533,7 @@ fn projections(
     if tfidf_keywords {
         matrix.keywords(docs, options, tables);
     }
-    if options.similarity && !matrix.terms.is_empty() {
+    if need_similarity {
         progress(0.61, "检索相似文档");
         matrix.control.check()?;
         tables.similarity_table = matrix.related(docs, options)?;
@@ -456,7 +546,7 @@ fn projections(
     if options.keyword_clusters {
         progress(0.72, "按文档分布对特征词聚类");
         matrix.control.check()?;
-        clusters.terms = Some(matrix.group_terms(options, tables));
+        clusters.terms = Some(matrix.group_terms(options, selected, tables));
     }
     Ok(())
 }

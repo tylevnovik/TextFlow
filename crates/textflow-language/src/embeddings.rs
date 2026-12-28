@@ -1,6 +1,6 @@
 use crate::{
-    Batches, Document, Embedding, Input, Plan, Progress, TextSource, Tokenize, Unit, segments,
-    semantic,
+    Batches, Document, Embedding, Input, Lexicon, Plan, Progress, TextSource, Tokenize, Unit,
+    segments, semantic,
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -10,7 +10,7 @@ use std::{
     ops::Range,
 };
 use textflow_models::model;
-use textflow_semantic::{Output, research};
+use textflow_semantic::{KeywordContent, KeywordMethod, KeywordVectors, Output, research};
 
 struct Entry<'a> {
     parent: usize,
@@ -40,31 +40,50 @@ fn entries<'a>(
     e: &Embedding,
     rows: &[Document<'a>],
     tokenize: &Tokenize<'_>,
-    session: &Batches<'_>,
+    check: &crate::Check<'_>,
+    budget: &semantic::Budget,
+    temporary: &mut semantic::Reservation<'_>,
+    vector_bytes: usize,
 ) -> Result<(Vec<Entry<'a>>, usize)> {
     let mut entries = Vec::new();
     let mut skipped = 0;
     for (parent, doc) in rows.iter().enumerate() {
-        (session.check)()?;
+        check()?;
         let source = raw(doc, e.source);
-        let parts = segments::units(&source, e.unit);
-        if parts.is_empty() {
-            skipped += 1;
-        }
-        for (index, range) in parts.into_iter().enumerate() {
+        let mut index = 0usize;
+        segments::units(&source, e.unit, check, |range| {
+            if index != 0 && index.is_multiple_of(128) {
+                check()?;
+            }
+            // The actual number of units can far exceed the corpus forecast.
+            // Admit each vector exactly once, before allocating unit storage.
+            budget.charge("文档向量", vector_bytes)?;
+            index += 1;
+            let suffix = if e.unit == Unit::Document {
+                0
+            } else {
+                2 + index.ilog10() as usize
+            };
+            temporary.grow(
+                "向量化文本单元",
+                size_of::<Entry>() + range.len() + doc.id.len() + suffix,
+            )?;
             let text = source[range.clone()].to_owned();
             let (id, tokens) = if e.unit == Unit::Document {
                 (doc.id.to_owned(), Cow::Borrowed(doc.tokens))
             } else {
-                (
-                    format!("{}#{}", doc.id, index + 1),
-                    Cow::Owned(tokenize(&text)),
-                )
+                let tokens = tokenize(&text);
+                let bytes = tokens.iter().fold(
+                    tokens.capacity().saturating_mul(size_of::<String>()),
+                    |n, s| n.saturating_add(s.capacity()),
+                );
+                temporary.grow("分段词项", bytes)?;
+                (format!("{}#{index}", doc.id), Cow::Owned(tokens))
             };
             entries.push(Entry {
                 parent,
                 id,
-                index: index + 1,
+                index,
                 range,
                 text,
                 tokens,
@@ -72,7 +91,9 @@ fn entries<'a>(
                 pieces: 0,
                 weight: 0.,
             });
-        }
+            Ok(())
+        })?;
+        skipped += usize::from(index == 0);
     }
     ensure!(
         !entries.is_empty(),
@@ -85,6 +106,7 @@ fn encode(
     entries: &mut [Entry<'_>],
     e: &Embedding,
     session: &mut Batches<'_>,
+    budget: &semantic::Budget,
     progress: &mut Progress<'_>,
 ) -> Result<()> {
     let spec = model(&e.model)?;
@@ -92,67 +114,52 @@ fn encode(
         .window_chars
         .min(spec.max_tokens.saturating_sub(12))
         .max(1);
-    let mut pieces = Vec::new();
-    for (index, entry) in entries.iter().enumerate() {
-        pieces.extend(
-            segments::windows(&entry.text, length)
-                .into_iter()
-                .map(|r| (index, r)),
-        );
-    }
-    // Split overflow windows again using the actual tokenizer signal. A script
-    // or unknown character may produce more pieces than its character count.
-    let mut depth = 0;
-    while !pieces.is_empty() {
-        let mut overflow = Vec::new();
-        // Bound unaggregated prediction memory independently of corpus size.
-        for (chunk, part) in pieces.chunks(2048).enumerate() {
-            let xs = part
-                .iter()
-                .map(|(i, r)| Input {
-                    text: entries[*i].text[r.clone()].to_owned(),
-                    ..Default::default()
-                })
-                .collect::<Vec<_>>();
-            let start = chunk * 2048;
-            let preds = session.run(spec, &xs, &mut |p, s| {
-                if depth == 0 {
-                    progress(
-                        (start as f32 + p * part.len() as f32) / pieces.len() as f32,
-                        s,
-                    )
-                }
-            })?;
-            for (((i, r), x), p) in part.iter().zip(&xs).zip(preds) {
-                let entry = &mut entries[*i];
-                if p.truncated {
-                    let size = x.text.chars().count() / 2;
-                    ensure!(
-                        size > 0 && depth < 16,
-                        "文本分段超过模型长度，请检查分词器配置"
-                    );
-                    overflow.extend(
-                        segments::windows(&x.text, size)
-                            .into_iter()
-                            .map(|q| (*i, r.start + q.start..r.start + q.end)),
-                    );
-                    continue;
-                }
-                let weight = p.tokens.saturating_sub(2).max(1) as f32;
-                if entry.vector.is_empty() {
-                    entry.vector.resize(spec.dimensions, 0.);
-                }
-                for (dst, value) in entry.vector.iter_mut().zip(&p.values) {
-                    *dst += *value * weight;
-                }
-                entry.weight += weight;
-                entry.pieces += 1;
+    let mut windows = segments::WindowBatches::new(length, 2048, budget)?;
+    let mut part = Vec::new();
+    while windows.next(
+        entries.len(),
+        |i| &entries[i].text,
+        session.check,
+        &mut part,
+    )? {
+        let xs = part
+            .iter()
+            .map(|(i, r)| Input {
+                text: entries[*i].text[r.clone()].to_owned(),
+                ..Default::default()
+            })
+            .collect::<Vec<_>>();
+        let preds = session.run(spec, &xs, &mut |p, s| {
+            if let Some(f) = windows.progress(p) {
+                progress(f, s)
             }
+        })?;
+        for (((i, r), x), p) in part.iter().zip(&xs).zip(preds) {
+            let entry = &mut entries[*i];
+            if p.truncated {
+                let size = x.text.chars().count() / 2;
+                ensure!(
+                    size > 0 && windows.depth < 16,
+                    "文本分段超过模型长度，请检查分词器配置"
+                );
+                windows.retry(*i, r.start, &x.text, size)?;
+                continue;
+            }
+            let weight = p.tokens.saturating_sub(2).max(1) as f32;
+            if entry.vector.is_empty() {
+                entry.vector.resize(spec.dimensions, 0.);
+            }
+            for (dst, value) in entry.vector.iter_mut().zip(&p.values) {
+                *dst += *value * weight;
+            }
+            entry.weight += weight;
+            entry.pieces += 1;
         }
-        pieces = overflow;
-        depth += 1;
     }
-    for entry in entries {
+    for (i, entry) in entries.iter_mut().enumerate() {
+        if i.is_multiple_of(128) {
+            (session.check)()?;
+        }
         let norm = entry.vector.iter().map(|v| v * v).sum::<f32>().sqrt();
         ensure!(
             norm > 0. && norm.is_finite(),
@@ -166,26 +173,152 @@ fn encode(
     Ok(())
 }
 
+/// Denoise each unit separately for EmbedRank and run the same windowing,
+/// model and pooling as normal documents. Search, topic and cluster results
+/// always use the original vectors, even within a shared semantic pass.
+fn encode_content(
+    entries: &[Entry<'_>],
+    records: &[Document<'_>],
+    e: &Embedding,
+    lexicon: &Lexicon<'_>,
+    session: &mut Batches<'_>,
+    budget: &semantic::Budget,
+    progress: &mut Progress<'_>,
+) -> Result<(Vec<KeywordContent>, Value)> {
+    let mut content = Vec::with_capacity(entries.len());
+    let mut pending = Vec::new();
+    let mut reused = 0;
+    let tagger = &lexicon.tagger;
+    let mut aligned = 0;
+    let mut partial = 0;
+    let mut unmatched = 0;
+    let mut gaps = 0;
+    let mut excluded_grams = 0;
+    let use_source = e.source != TextSource::Terms && (e.unit != Unit::Document || lexicon.ordered);
+    let mut temporary = budget.reserve("内容词文本", 0)?;
+    for (index, entry) in entries.iter().enumerate() {
+        (session.check)()?;
+        budget.charge(
+            "内容词标记",
+            entry
+                .tokens
+                .len()
+                .saturating_mul(size_of::<semantic::KeywordRole>() + usize::from(use_source))
+                .saturating_add(size_of::<KeywordContent>()),
+        )?;
+        // The same unit feeds embedding export, search, clustering and keyword
+        // extraction. Only the latter must ignore generated trailing features.
+        let tokens = if e.unit == Unit::Document {
+            let end = (lexicon.keyword_len)(entry.parent);
+            entry
+                .tokens
+                .get(..end)
+                .context("关键词原始词项数量超出文档长度")?
+        } else {
+            &entry.tokens[..]
+        };
+        excluded_grams += entry.tokens.len() - tokens.len();
+        let gap_before = if use_source && !tokens.is_empty() {
+            // Document tokens originate in the body, even if the embedding
+            // includes a prepended title. Smaller units were re-tokenized.
+            let source = if e.unit == Unit::Document {
+                records[entry.parent].text
+            } else {
+                &entry.text
+            };
+            let mapping = semantic::token_boundaries(source, tokens, session.check)?;
+            aligned += usize::from(mapping.aligned);
+            partial += usize::from(!mapping.aligned && mapping.matched_tokens > 0);
+            unmatched += tokens.len() - mapping.matched_tokens;
+            gaps += mapping.gap_before.iter().filter(|&&gap| gap).count();
+            mapping.gap_before
+        } else {
+            Vec::new()
+        };
+        let (mut doc, text) =
+            KeywordContent::prepare_with_gaps(tokens, gap_before, tagger.role, session.check)?;
+        // The role mask is indexed by the unchanged, shared token stream.
+        doc.roles
+            .resize(entry.tokens.len(), semantic::KeywordRole::Boundary);
+        if !doc.gap_before.is_empty() {
+            doc.gap_before.resize(entry.tokens.len(), true);
+        }
+        if !text.is_empty() {
+            budget.charge("内容词向量", size_of_val(entry.vector.as_slice()))?;
+            if text == entry.text {
+                doc.vector.clone_from(&entry.vector);
+                reused += 1;
+            } else {
+                temporary.grow(
+                    "内容词文本",
+                    text.capacity() + size_of::<Entry>() + entry.id.len(),
+                )?;
+                pending.push(Entry {
+                    parent: index,
+                    id: entry.id.clone(),
+                    index: entry.index,
+                    range: 0..text.len(),
+                    text,
+                    tokens: Cow::Borrowed(&[]),
+                    vector: vec![],
+                    pieces: 0,
+                    weight: 0.,
+                });
+            }
+        }
+        content.push(doc);
+    }
+    encode(&mut pending, e, session, budget, &mut |v, _| {
+        progress(v, "计算 EmbedRank 内容词向量")
+    })?;
+    let audit = json!({
+        "tagger":tagger.name,"encoded_units":pending.len(),"reused_units":reused,
+        "reporting_context":"zh_self_reference_v1",
+        "windows":pending.iter().map(|e| e.pieces).sum::<usize>(),
+        "window_pooling":"token_weighted_mean_l2",
+        "boundaries":{
+            "method": if use_source { "nfkc_lowercase_source_gaps" } else { "token_sequence" },
+            "aligned_units":aligned, "partial_units":partial,
+            "token_only_units":entries.len()-aligned-partial,
+            "unmatched_tokens":unmatched, "gap_count":gaps,
+            "excluded_appended_ngrams": excluded_grams
+        }
+    });
+    for item in pending {
+        content[item.parent].vector = item.vector;
+    }
+    Ok((content, audit))
+}
+
 pub(super) fn run(
     plan: &Plan,
     e: &Embedding,
     records: &[Document<'_>],
-    tokenize: &Tokenize<'_>,
+    lexicon: Lexicon<'_>,
     session: &mut Batches<'_>,
     output: &mut Output,
     progress: &mut Progress<'_>,
 ) -> Result<()> {
+    let tokenize = lexicon.tokenize;
     let spec = model(&e.model)?;
     let budget = semantic::Budget::new()?;
-    let (mut entries, skipped) = entries(e, records, tokenize, session)?;
-    budget.charge(
-        "文档向量",
-        entries
-            .len()
-            .saturating_mul(spec.dimensions * size_of::<f32>()),
+    let vector_bytes = spec.dimensions * size_of::<f32>();
+    let mut temporary = budget.reserve("向量化文本单元", 0)?;
+    let (mut entries, skipped) = entries(
+        e,
+        records,
+        tokenize,
+        session.check,
+        &budget,
+        &mut temporary,
+        vector_bytes,
     )?;
-    encode(&mut entries, e, session, &mut |f, t| progress(f * 0.42, t))?;
-    let mut rows = Vec::with_capacity(entries.len());
+    let document_bytes = entries.len().saturating_mul(vector_bytes);
+    let mut candidate_bytes = 0;
+    encode(&mut entries, e, session, &budget, &mut |f, t| {
+        progress(f * 0.42, t)
+    })?;
+    let mut rows = Vec::new();
     for (i, entry) in entries.iter().enumerate() {
         if i % 64 == 0 {
             (session.check)()?;
@@ -201,7 +334,6 @@ pub(super) fn run(
         budget.push("文本向量结果", &mut rows, row)?;
     }
     output.tables.insert("semantic_embedding".to_owned(), rows);
-    output.details["embedding_budget"] = budget.audit();
     output.details["embedding"] = json!({"model":e.model,"unit":e.unit,"source":e.source,"units":entries.len(),
         "windows":entries.iter().map(|v|v.pieces).sum::<usize>(),"skipped_empty":skipped,"pooling":spec.pooling,
         "window_pooling":"token_weighted_mean_l2","dimensions":spec.dimensions,"export_vectors":e.export_vectors});
@@ -221,14 +353,26 @@ pub(super) fn run(
         .collect();
     if plan.analysis.enabled() {
         let mut phrases = BTreeMap::new();
+        let mut content = vec![];
+        let mut content_audit = Value::Null;
         if plan.analysis.keywords {
-            let terms = semantic::candidates(&docs, plan.analysis.candidate_limit, session.check)?;
-            budget.charge(
-                "候选短语向量",
-                terms
-                    .len()
-                    .saturating_mul(spec.dimensions * size_of::<f32>()),
-            )?;
+            let start = if plan.analysis.keyword_method == KeywordMethod::EmbedRank {
+                (content, content_audit) = encode_content(
+                    &entries,
+                    records,
+                    e,
+                    &lexicon,
+                    session,
+                    &budget,
+                    &mut |v, t| progress(0.43 + 0.08 * v, t),
+                )?;
+                0.51
+            } else {
+                0.43
+            };
+            let terms = semantic::candidates_for(&docs, &plan.analysis, &content, session.check)?;
+            candidate_bytes = terms.len().saturating_mul(vector_bytes);
+            budget.charge("候选短语向量", candidate_bytes)?;
             let total = terms.len().max(1) as f32;
             for (i, part) in terms.chunks(2048).enumerate() {
                 let inputs = part
@@ -240,7 +384,8 @@ pub(super) fn run(
                     .collect::<Vec<_>>();
                 let preds = session.run(spec, &inputs, &mut |v, _| {
                     progress(
-                        0.43 + 0.13 * ((i * 2048) as f32 + v * part.len() as f32) / total,
+                        start
+                            + (0.56 - start) * ((i * 2048) as f32 + v * part.len() as f32) / total,
                         "计算候选短语向量",
                     )
                 })?;
@@ -276,23 +421,37 @@ pub(super) fn run(
             None
         };
         session.stop();
-        let mut analysis = semantic::analyze(
+        let mut analysis = semantic::analyze_with_keywords(
             &docs,
             &plan.analysis,
             query,
-            &phrases,
+            KeywordVectors {
+                phrases: &phrases,
+                content: &content,
+            },
             session.check,
             &mut |v, s| progress(0.56 + 0.23 * v, s),
         )?;
+        if !content_audit.is_null() {
+            analysis.details["keywords"]["content_embedding"] = content_audit;
+        }
         if plan.rerank {
-            let ranked = rerank(
+            let mut ranked = rerank(
                 &entries,
                 &positions,
                 &plan.query,
                 &analysis.tables["semantic_search"],
                 session,
+                &budget,
                 &mut |v, s| progress(0.79 + 0.08 * v, s),
             )?;
+            if plan.rerank_limit > 0 {
+                let candidates = ranked.len();
+                ranked.truncate(plan.rerank_limit);
+                analysis.details["rerank"] = json!({
+                    "limit":plan.rerank_limit,"candidates":candidates,"retained":ranked.len()
+                });
+            }
             analysis.tables.insert("semantic_rerank".into(), ranked);
             session.stop();
         }
@@ -351,6 +510,13 @@ pub(super) fn run(
         output.tables.append(&mut report.tables);
         output.details["research"] = report.details;
     }
+    // Both keyword methods retain one vector per distinct candidate, even
+    // on a cache hit. Take the snapshot after all embedding charges.
+    drop(temporary);
+    let mut audit = budget.audit();
+    audit["document_vector_bytes"] = json!(document_bytes);
+    audit["candidate_vector_bytes"] = json!(candidate_bytes);
+    output.details["embedding_budget"] = audit;
     Ok(())
 }
 
@@ -360,6 +526,7 @@ fn rerank(
     query: &str,
     rows: &[Value],
     session: &mut Batches<'_>,
+    budget: &semantic::Budget,
     progress: &mut Progress<'_>,
 ) -> Result<Vec<Value>> {
     let model = model("mmarco-reranker")?;
@@ -368,60 +535,49 @@ fn rerank(
         .max_tokens
         .saturating_sub(query.chars().count() + 12)
         .clamp(32, 320);
-    let mut ranges = Vec::new();
-    for (index, row) in rows.iter().enumerate() {
+    let mut selected = Vec::new();
+    for row in rows {
         let id = row["doc_id"].as_str().context("检索结果缺少文档编号")?;
-        let pos = *positions.get(id).context("找不到重排候选的正文")?;
-        ranges.extend(
-            segments::windows(&entries[pos].text, length)
-                .into_iter()
-                .map(|r| (index, pos, r)),
-        );
+        selected.push(*positions.get(id).context("找不到重排候选的正文")?);
     }
     let mut out = rows.to_vec();
     let mut best = vec![f32::NEG_INFINITY; out.len()];
     let mut winning = vec![0..0; out.len()];
-    let mut retry = false;
-    while !ranges.is_empty() {
-        let mut overflow = Vec::new();
-        for (j, chunk) in ranges.chunks(1024).enumerate() {
-            let pairs = chunk
-                .iter()
-                .map(|(_, pos, range)| Input {
-                    text: query.to_owned(),
-                    pair: Some(entries[*pos].text[range.clone()].to_owned()),
-                    query: false,
-                })
-                .collect::<Vec<_>>();
-            let scores = session.run(model, &pairs, &mut |f, msg| {
-                if !retry {
-                    progress(
-                        ((j * 1024) as f32 + f * chunk.len() as f32) / ranges.len() as f32,
-                        msg,
-                    )
-                }
-            })?;
-            for ((index, pos, range), p) in chunk.iter().zip(scores) {
-                if p.truncated {
-                    let part = &entries[*pos].text[range.clone()];
-                    let half = part.chars().count() / 2;
-                    ensure!(half > 0, "重排输入超过模型限制，请缩短查询");
-                    overflow.extend(
-                        segments::windows(part, half)
-                            .into_iter()
-                            .map(|r| (*index, *pos, range.start + r.start..range.start + r.end)),
-                    );
-                } else if p.values[0] > best[*index] {
-                    best[*index] = p.values[0];
-                    winning[*index] = range.clone();
-                }
+    let mut windows = segments::WindowBatches::new(length, 1024, budget)?;
+    let mut chunk = Vec::new();
+    while windows.next(
+        rows.len(),
+        |i| &entries[selected[i]].text,
+        session.check,
+        &mut chunk,
+    )? {
+        let pairs = chunk
+            .iter()
+            .map(|(index, range)| Input {
+                text: query.to_owned(),
+                pair: Some(entries[selected[*index]].text[range.clone()].to_owned()),
+                query: false,
+            })
+            .collect::<Vec<_>>();
+        let scores = session.run(model, &pairs, &mut |f, msg| {
+            if let Some(p) = windows.progress(f) {
+                progress(p, msg)
+            }
+        })?;
+        for ((index, range), p) in chunk.iter().zip(scores) {
+            if p.truncated {
+                let part = &entries[selected[*index]].text[range.clone()];
+                let half = part.chars().count() / 2;
+                ensure!(half > 0, "重排输入超过模型限制，请缩短查询");
+                windows.retry(*index, range.start, part, half)?;
+            } else if p.values[0] > best[*index] {
+                best[*index] = p.values[0];
+                winning[*index] = range.clone();
             }
         }
-        ranges = overflow;
-        retry = true;
     }
-    for ((row, score), range) in out.iter_mut().zip(best).zip(winning) {
-        let entry = &entries[positions[row["doc_id"].as_str().context("缺少重排文档编号")?]];
+    for (((row, score), range), pos) in out.iter_mut().zip(best).zip(winning).zip(selected) {
+        let entry = &entries[pos];
         ensure!(score.is_finite(), "文档「{}」没有可评分的文本", entry.id);
         row["match_start_byte"] = json!(entry.range.start + range.start);
         row["match_end_byte"] = json!(entry.range.start + range.end);

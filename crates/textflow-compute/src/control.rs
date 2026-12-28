@@ -4,8 +4,8 @@ mod join;
 mod predicate;
 use crate::{StageRun, Tables};
 use anyhow::{Result, ensure};
+use predicate::field;
 pub use predicate::{Condition, Operator};
-use predicate::{Predicate, field};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Instant};
@@ -35,25 +35,40 @@ impl Default for Metric {
 impl Metric {
     fn observed(&self, rows: &[Value]) -> Value {
         let key = self.metric_name.trim();
-        let target = if key.is_empty() {
-            None
-        } else {
-            rows.iter()
-                .find(|r| field(r, &self.metric_name_field) == key)
-                .or_else(|| rows.iter().find(|r| r.get(key).is_some()))
-        };
-        let Some(row) = target
-            .or_else(|| rows.iter().find(|r| r["row_type"] == "overall"))
-            .or_else(|| rows.first())
-        else {
-            return Value::Null;
-        };
-        let v = field(row, self.metric_field.trim());
-        if v.is_null() && !key.is_empty() {
-            field(row, key).clone()
-        } else {
-            v.clone()
+        let value_field = self.metric_field.trim();
+        if !key.is_empty() {
+            // Long tables identify the row by name. In a wide table the
+            // requested name *is* the column, even if "value" also exists.
+            if let Some(row) = rows
+                .iter()
+                .find(|r| field(r, self.metric_name_field.trim()) == key)
+            {
+                let value = field(row, value_field);
+                return if value.is_null() {
+                    field(row, key).clone()
+                } else {
+                    value.clone()
+                };
+            }
+            let mut first = None;
+            for row in rows {
+                let value = field(row, key);
+                if row.get(key).is_some() || !value.is_null() {
+                    if row["row_type"] == "overall" {
+                        return value.clone();
+                    }
+                    first.get_or_insert(value);
+                }
+            }
+            if let Some(value) = first {
+                return value.clone();
+            }
         }
+        // Legacy workflows may supply a value field alone.
+        rows.iter()
+            .find(|r| r["row_type"] == "overall")
+            .or_else(|| rows.first())
+            .map_or(Value::Null, |row| field(row, value_field).clone())
     }
 }
 
@@ -147,8 +162,7 @@ impl TableStep {
                 } else {
                     metrics
                 };
-                let test = Predicate::new(&cfg.operator, std::slice::from_ref(&cfg.threshold));
-                let pass = !observed.is_null() && test.matches(&observed);
+                let pass = cfg.operator.accepts_metric(&observed, &cfg.threshold);
                 let n = rows.len();
                 let summary = json!({"metric":if cfg.metric_name.is_empty(){&cfg.metric_field}else{&cfg.metric_name},
                     "metric_field":cfg.metric_field,"operator":cfg.operator,"threshold":cfg.threshold,
@@ -209,6 +223,92 @@ impl TableStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn gate(rows: Vec<Value>, config: Value, observed: Value, pass: bool) -> Result<()> {
+        let step: TableStep = serde_json::from_value(json!({
+            "inputs":{"metric_table_in":"metrics","payload_in":"records"},
+            "action":{"step":"result_gate","config":config}
+        }))?;
+        let mut table = Tables::default();
+        table.extra.insert("metrics", rows);
+        table.extra.insert(
+            "records",
+            vec![json!({"doc_id":"one"}), json!({"doc_id":"two"})],
+        );
+        let mut ops = BTreeMap::new();
+        step.run(&mut table, &mut ops, true)?;
+        let summary = &table.extra["result_gate_summary"][0];
+        assert_eq!(summary["observed_value"], observed, "{config}");
+        assert_eq!(summary["passed"], pass, "{config}");
+        assert_eq!(ops["result_gate"].details, *summary);
+        for (port, filled) in [("passed_table", pass), ("blocked_table", !pass)] {
+            if filled {
+                assert_eq!(table.extra[port], table.extra["records"]);
+            } else {
+                assert!(table.extra[port].is_empty());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gate_prioritizes_named_long_rows_then_wide_overall_then_legacy_value_fields() -> Result<()> {
+        let wide = json!({"row_type":"overall","score":0.1,"value":0.9});
+        let cluster = json!({"row_type":"cluster","score":0.95,"value":0.8});
+        let long = json!({"metric":"score","value":0.7,"score":0.3});
+        let cfg = json!({"metric_name":"score"});
+        gate(vec![wide.clone(), long], cfg.clone(), json!(0.7), true)?;
+        gate(vec![cluster, wide.clone()], cfg.clone(), json!(0.1), false)?;
+        gate(
+            vec![json!({"score":null,"value":0.9})],
+            cfg,
+            Value::Null,
+            false,
+        )?;
+        gate(
+            vec![json!({"value":0.2}), wide],
+            json!({"metric_name":""}),
+            json!(0.9),
+            true,
+        )?;
+        gate(vec![json!({"value":0.3})], json!({}), json!(0.3), false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn numeric_gate_equality_compares_measurements_without_rewriting_text_ids() -> Result<()> {
+        for (value, threshold, equal, different) in [
+            (json!(0.0), json!(0), true, false),
+            (json!(2), json!(2.0), true, false),
+            (json!(" 0.500 "), json!(0.5), true, false),
+            (json!(1.01), json!(1), false, true),
+            (
+                json!(9_007_199_254_740_993u64),
+                json!(9_007_199_254_740_992u64),
+                false,
+                true,
+            ),
+            (json!("001"), json!("1"), false, true),
+            (json!("missing"), json!(0), false, false),
+            (Value::Null, json!(0), false, false),
+        ] {
+            for (operator, expected) in [("eq", equal), ("neq", different)] {
+                gate(
+                    vec![json!({"metric":"test","value":value})],
+                    json!({"metric_name":"test","operator":operator,"threshold":threshold}),
+                    value.clone(),
+                    expected,
+                )?;
+            }
+        }
+        let condition: Condition =
+            serde_json::from_value(json!({"field":"id","operator":"eq","values":[1]}))?;
+        let predicate = condition.compile()?;
+        assert!(!predicate.matches(&json!("001")));
+        assert!(predicate.matches(&json!("1")));
+        Ok(())
+    }
+
     #[test]
     fn empty_payload_never_replaced_by_metric_rows_and_snapshot_is_stable() -> Result<()> {
         let mut table = Tables::default();

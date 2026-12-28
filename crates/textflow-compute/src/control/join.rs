@@ -41,7 +41,12 @@ fn cmp(a: &Value, b: &Value) -> Ordering {
         _ => a.to_string().cmp(&b.to_string()),
     }
 }
-fn columns(table: &[Value]) -> BTreeSet<&str> {
+fn columns<'a>(table: &'a [Value], keys: &[&'a str]) -> BTreeSet<&'a str> {
+    // A rowless input carries no schema. The join keys are known from the
+    // configuration and must still be emitted for unmatched right rows.
+    if table.is_empty() {
+        return keys.iter().copied().collect();
+    }
     table
         .iter()
         .filter_map(Value::as_object)
@@ -72,10 +77,16 @@ impl Join {
             !keys.is_empty() && unique.len() == keys.len(),
             "连接键不能为空或重复"
         );
-        if left.is_empty() || right.is_empty() {
+        let empty = match self.join_type {
+            JoinKind::Inner => left.is_empty() || right.is_empty(),
+            JoinKind::Left => left.is_empty(),
+            JoinKind::Right => right.is_empty(),
+            JoinKind::Outer => left.is_empty() && right.is_empty(),
+        };
+        if empty {
             return Ok(vec![]);
         }
-        let (lc, rc) = (columns(left), columns(right));
+        let (lc, rc) = (columns(left, &keys), columns(right, &keys));
         for name in &keys {
             ensure!(
                 lc.contains(name) && rc.contains(name),
@@ -161,6 +172,56 @@ impl Join {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_empty_input_preserves_the_requested_side_and_composite_keys() -> Result<()> {
+        let rows = [
+            json!({"term":"b","year":2024,"count":3}),
+            json!({"term":"a","year":2025,"count":4}),
+            json!({"term":"a","year":2024,"count":1}),
+            json!({"term":"a","year":2024,"count":2}),
+        ];
+        let sorted = [&rows[2], &rows[3], &rows[1], &rows[0]];
+        for kind in [
+            JoinKind::Inner,
+            JoinKind::Left,
+            JoinKind::Right,
+            JoinKind::Outer,
+        ] {
+            let cfg = Join {
+                join_type: kind,
+                join_keys: vec!["term".into(), "year".into()],
+                ..Default::default()
+            };
+            assert!(cfg.apply(&[], &[])?.is_empty());
+            let left = cfg.apply(&rows, &[])?;
+            let right = cfg.apply(&[], &rows)?;
+            match kind {
+                JoinKind::Left => assert_eq!(left, rows),
+                JoinKind::Right => assert_eq!(right, rows),
+                JoinKind::Outer => {
+                    assert_eq!(left.iter().collect::<Vec<_>>(), sorted);
+                    assert_eq!(right, left);
+                }
+                JoinKind::Inner => {}
+            }
+            if matches!(kind, JoinKind::Inner | JoinKind::Right) {
+                assert!(left.is_empty());
+            }
+            if matches!(kind, JoinKind::Inner | JoinKind::Left) {
+                assert!(right.is_empty());
+            }
+        }
+        let invalid = Join {
+            join_type: JoinKind::Outer,
+            join_keys_text: "missing".into(),
+            ..Default::default()
+        };
+        assert!(invalid.apply(&rows, &[]).is_err());
+        assert!(invalid.apply(&[], &rows).is_err());
+        Ok(())
+    }
+
     #[test]
     fn duplicate_nested_pairs_outer_fill_and_invalid_keys() -> Result<()> {
         let left = [

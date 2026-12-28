@@ -15,10 +15,20 @@ impl Reader {
         self.current().positions[self.occurrence]
     }
     fn end(&self, at: usize) -> usize {
-        (at + self.data.window.unwrap_or(1)).min(self.current().tokens.len())
+        self.data.window.map_or_else(
+            || self.current().hit_end(at),
+            |width| (at + width).min(self.current().tokens.len()),
+        )
+    }
+    fn word(&self, at: usize) -> &str {
+        if self.data.window.is_none() && self.end(at) > at + 1 {
+            &self.data.target.term
+        } else {
+            &self.current().tokens[at]
+        }
     }
     fn index_label(&self, at: usize) -> String {
-        if self.data.window.is_some() {
+        if self.data.window.is_some() || self.end(at) > at + 1 {
             format!("{}–{}", count(at + 1), count(self.end(at)))
         } else {
             count(at + 1)
@@ -68,10 +78,11 @@ impl Reader {
     fn context(&self, radius: usize) -> (&[String], &str, &[String]) {
         let i = self.offset();
         let words = &self.current().tokens;
+        let end = self.end(i);
         (
             &words[i.saturating_sub(radius)..i],
-            &words[i],
-            &words[i + 1..(i + radius + 1).min(words.len())],
+            self.word(i),
+            &words[end..(end + radius).min(words.len())],
         )
     }
     fn citation(&self) -> String {
@@ -95,7 +106,7 @@ impl Reader {
             d.title,
             d.id,
             self.data.run_id.as_deref().unwrap_or("快速统计"),
-            self.offset() + 1,
+            self.index_label(self.offset()),
             left.join(" "),
             word,
             right.join(" ")
@@ -121,16 +132,21 @@ fn wrap_words(words: &[String], n: usize) -> String {
 
 impl Studio {
     pub fn evidence_target(&self) -> Option<Target> {
+        let target = Target::for_row(&self.analysis.key, self.selected()?.as_ref())?;
         if self.analysis.quick.is_none()
             && !self.project()?.latest().is_some_and(|r| {
+                let route = r["execution_plan"]["analysis_outputs"][&self.analysis.key]["route"]
+                    .as_u64()
+                    .unwrap_or(1);
+                let key = textflow_core::result_key("filtered_documents", route as usize);
                 rows(&r["artifacts"])
                     .iter()
-                    .any(|a| a["result_key"] == "filtered_documents" && a["kind"] == "table")
+                    .any(|a| a["result_key"] == key && a["kind"] == "table")
             })
         {
             return None;
         }
-        Target::for_row(&self.analysis.key, self.selected()?.as_ref())
+        Some(target)
     }
     pub fn open_evidence(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let left = self
@@ -182,8 +198,13 @@ impl Studio {
             return;
         }
         if data.documents.is_empty() {
-            self.notice
-                .attention("逐篇分词表中没有保留该词项，请检查聚焦、合并或过滤规则");
+            self.notice.attention(match result_base(&data.result_key) {
+                "semantic_keywords" => "正文分词中未找到连续短语。请核对标题、句段分词或替换规则。",
+                "keyword_result" => {
+                    "未在保留词项中找到连续短语。请检查过滤规则或 YAKE 的标题和关键词字段。"
+                }
+                _ => "逐篇分词表中没有保留该词项，请检查聚焦、合并或过滤规则",
+            });
             cx.notify();
             return;
         }
@@ -217,7 +238,7 @@ impl Studio {
             )
         }
     }
-    fn evidence_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn evidence_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(reader) = &self.analysis.evidence {
             let doc = reader.current();
             self.show(
@@ -381,12 +402,15 @@ impl Studio {
             .children((first..end).map(|i| {
                 let at = doc.positions[i];
                 let before = wrap_words(&doc.tokens[at.saturating_sub(3)..at], 14);
-                let after = wrap_words(&doc.tokens[at + 1..(at + 4).min(doc.tokens.len())], 14);
-                let color = if doc.tokens[at] == reader.data.target.term {
-                    brand(p)
-                } else {
-                    teal(p)
-                };
+                let stop = reader.end(at);
+                let after = wrap_words(&doc.tokens[stop..(stop + 3).min(doc.tokens.len())], 14);
+                let word = reader.word(at);
+                let color =
+                    if reader.data.target.second.is_none() || word == reader.data.target.term {
+                        brand(p)
+                    } else {
+                        teal(p)
+                    };
                 let selected = i == reader.occurrence;
                 if reader.data.window.is_some() {
                     return tap(("window-line", i))
@@ -424,10 +448,18 @@ impl Studio {
                     .rounded(px(7.))
                     .gap(px(9.))
                     .px(px(8.))
-                    .aria_label(format!("词序 {}，{}", at + 1, clip(&doc.tokens[at], 55)))
+                    .aria_label(format!(
+                        "词序 {}，{}",
+                        reader.index_label(at),
+                        clip(word, 55)
+                    ))
                     .bg(tint(color, if selected { 23 } else { 0 }))
                     .hover(move |s| s.bg(tint(color, 28)))
-                    .child(tiny(count(at + 1), p).w(px(41.)).flex_shrink_0())
+                    .child(
+                        tiny(reader.index_label(at), p)
+                            .w(px(if stop > at + 1 { 76. } else { 41. }))
+                            .flex_shrink_0(),
+                    )
                     .child(
                         text(before, 12.5, muted(p))
                             .flex_1()
@@ -436,7 +468,7 @@ impl Studio {
                             .truncate(),
                     )
                     .child(
-                        bold(clip(&doc.tokens[at], 25), 13., color)
+                        bold(clip(word, 25), 13., color)
                             .truncate()
                             .text_center()
                             .w(px(94.))
@@ -515,6 +547,10 @@ impl Studio {
             )
         } else if data.target.second.is_some() {
             "旧记录没有保存窗口输入。这里列出同篇文档的两词命中，不能逐窗复核。".to_owned()
+        } else if result_base(&data.result_key) == "semantic_keywords" {
+            "按所属文档的过滤词项查找短语。命中数覆盖整篇文档，可能超过当前句段的词频。".to_owned()
+        } else if result_base(&data.result_key) == "keyword_result" {
+            "在过滤词项中查找关键词。跨多个词项时显示首尾词序，词序从 1 开始。".to_owned()
         } else {
             "按过滤后的完整词项匹配。词序从 1 开始，原文保留导入时的写法。".to_owned()
         };
@@ -566,11 +602,11 @@ impl Studio {
             .flex_shrink_0()
             .gap(px(7.))
             .child(
-                mini("evidence-doc-up", Icon::ArrowUp, "上一篇文档", p).on_click(cx.listener(
-                    |s, _, w, cx| {
+                mini("evidence-doc-up", Icon::ArrowUp, "上一篇文档", p)
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         s.evidence_key("up", false, w, cx);
-                    },
-                )),
+                    })),
             )
             .child(tiny(
                 format!(
@@ -581,21 +617,21 @@ impl Studio {
                 p,
             ))
             .child(
-                mini("evidence-doc-down", Icon::ArrowDown, "下一篇文档", p).on_click(cx.listener(
-                    |s, _, w, cx| {
+                mini("evidence-doc-down", Icon::ArrowDown, "下一篇文档", p)
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         s.evidence_key("down", false, w, cx);
-                    },
-                )),
+                    })),
             );
         let controls = row()
             .gap(px(6.))
             .flex_shrink_0()
             .child(
-                mini("occurrence-before", Icon::ArrowLeft, "上一处命中  ←", p).on_click(
-                    cx.listener(|s, _, w, cx| {
+                mini("occurrence-before", Icon::ArrowLeft, "上一处命中  ←", p)
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         s.evidence_key("left", false, w, cx);
-                    }),
-                ),
+                    })),
             )
             .child(bold(
                 format!(
@@ -607,11 +643,11 @@ impl Studio {
                 brand(p),
             ))
             .child(
-                mini("occurrence-after", Icon::ArrowRight, "下一处命中  →", p).on_click(
-                    cx.listener(|s, _, w, cx| {
+                mini("occurrence-after", Icon::ArrowRight, "下一处命中  →", p)
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         s.evidence_key("right", false, w, cx);
-                    }),
-                ),
+                    })),
             );
         let guide = row()
             .gap(px(6.))
@@ -631,10 +667,11 @@ impl Studio {
         let text_panel=col().gap(px(gap_size)).pb(px(12.))
             .child(col().gap(px(5.))
                 .child(row().gap(px(7.)).child(heading(clip(&doc.title,160),p).min_w_0().flex_1())
-                    .child(link("evidence-full","查看全文",p).on_click(cx.listener(|s,_,w,cx|s.evidence_detail(w,cx)))))
+                    .child(link("evidence-full","查看全文",p).guided(self,p).on_click(cx.listener(|s,_,w,cx|s.evidence_detail(w,cx)))))
                 .child(tiny(format!("{}   ·   {}{}",clip(&doc.id,60),doc.year.map_or("年份未知".to_owned(),|y|format!("{y} 年")),source),p)))
             .child(col().bg(tint(brand(p),if p.dark{26}else{13})).rounded(px(13.))
                 .gap(px(5.)).px(px(15.)).pt(px(9.)).pb(px(16.)).child(guide)
+                .map(|d| self.orb_mark(d.relative(),crate::coach::Subject::Reading))
                 .child(div().w_full().text_color(rgb(ink(p))).text_size(px(15.)).line_height(px(28.))
                    .child(if data.window.is_some(){reader.window_line(reader.offset(),p,55)}else{StyledText::new(near).with_highlights([(start..end,style(p,brand(p)))])})))
             .child(col().gap(px(9.)).px(px(3.))

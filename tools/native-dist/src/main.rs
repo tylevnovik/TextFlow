@@ -10,6 +10,7 @@ use std::{
     process::Command,
 };
 
+mod bundles;
 mod package;
 mod resources;
 mod verify;
@@ -35,14 +36,14 @@ fn main() -> Result<()> {
                 files.len()
             );
         }
-        Some("package") if args.len() == 5 => {
+        Some("package") if args.len() >= 4 => {
             package::publish(
                 root,
                 &out,
                 Path::new(&args[1]),
                 Path::new(&args[2]),
                 Path::new(&args[3]),
-                Path::new(&args[4]),
+                &package::Options::parse(&args[4..])?,
             )?;
         }
         Some("verify") if args.len() <= 3 => {
@@ -55,7 +56,7 @@ fn main() -> Result<()> {
             println!("{encoded}");
         }
         _ => bail!(
-            "Usage: textflow-dist resources | package STAGE BINARIES PLUGIN MAKENSIS | verify [DIRECTORY [REPORT.json]]"
+            "Usage: textflow-dist resources | package STAGE BINARIES PLUGIN [--installer MAKENSIS] [--standalone-compute] | verify [DIRECTORY [REPORT.json]]"
         ),
     }
     Ok(())
@@ -120,24 +121,33 @@ fn to_utf8(p: &Path) -> Result<&str> {
     p.to_str().context("A distribution filename is not UTF-8")
 }
 
-fn names() -> [String; 3] {
-    [
-        format!("TextFlow-Studio-{VERSION}-windows-x64-setup.exe"),
-        format!("TextFlow-Studio-{VERSION}-windows-x64-portable.zip"),
-        format!("TextFlow-Compute-{VERSION}-windows-x64.zip"),
-    ]
-}
+const PORTABLE: &str = concat!(
+    "TextFlow-Studio-",
+    env!("CARGO_PKG_VERSION"),
+    "-windows-x64-portable.zip"
+);
+const SETUP: &str = concat!(
+    "TextFlow-Studio-",
+    env!("CARGO_PKG_VERSION"),
+    "-windows-x64-setup.exe"
+);
+const COMPUTE: &str = concat!(
+    "TextFlow-Compute-",
+    env!("CARGO_PKG_VERSION"),
+    "-windows-x64.zip"
+);
+const ARTIFACTS: [&str; 3] = [PORTABLE, SETUP, COMPUTE];
 
-fn hashes(dir: &Path) -> Result<BTreeMap<String, String>> {
+fn hashes(dir: &Path, names: &[&str]) -> Result<BTreeMap<String, String>> {
     let mut files = BTreeMap::new();
-    for name in names() {
-        let path = dir.join(&name);
+    for &name in names {
+        let path = dir.join(name);
         let stat = path.symlink_metadata()?;
         ensure!(
             stat.is_file() && stat.len() > 0,
             "Invalid release file: {name}"
         );
-        files.insert(name, digest(&path)?);
+        files.insert(name.to_owned(), digest(&path)?);
     }
     Ok(files)
 }
@@ -160,7 +170,7 @@ fn refuse_extras(dir: &Path) -> Result<()> {
             || name.to_ascii_lowercase().ends_with(".exe")
         {
             ensure!(
-                names().iter().any(|n| n == &name),
+                ARTIFACTS.contains(&name.as_ref()),
                 "Unexpected release artifact {name}. Move older builds out of {} first.",
                 dir.display()
             );
@@ -198,11 +208,11 @@ mod tests {
     #[test]
     fn rejects_previous_or_unlisted_packages() -> Result<()> {
         let tmp = tempfile::tempdir()?;
-        for name in names() {
+        for name in ARTIFACTS {
             fs::write(tmp.path().join(name), b"test")?;
         }
         refuse_extras(tmp.path())?;
-        let list = manifest(&hashes(tmp.path())?);
+        let list = manifest(&hashes(tmp.path(), &ARTIFACTS)?);
         assert_eq!(list.lines().count(), 3);
         fs::write(tmp.path().join("obsolete.ZIP"), b"old")?;
         assert!(refuse_extras(tmp.path()).is_err());

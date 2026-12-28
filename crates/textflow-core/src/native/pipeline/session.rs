@@ -55,18 +55,19 @@ impl Rules {
         db: &Connection,
         plan: &Plan,
         incremental: bool,
+        control: &textflow_compute::RunControl,
     ) -> Result<(Arc<[Rule]>, bool)> {
         // BEGIN IMMEDIATE already excludes commits from other writers until
         // both the selected rules and the new results have been recorded.
         let revision: i64 = db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
         let selection = store::digest(&json!([
-            plan.options.apply_regex_rules,
+            plan.options.uses_regex_rules(),
             plan.ordered()
                 .filter(|n| RESOURCES.contains(&n.node_type.as_str()))
                 .map(|n| (&n.node_type, &n.config))
                 .collect::<Vec<_>>()
         ]))?;
-        self.load(revision, selection, incremental, || plan.rules(db))
+        self.load(revision, selection, incremental, || plan.rules(db, control))
     }
 
     fn load(
@@ -89,11 +90,7 @@ impl Rules {
         let bytes = std::mem::size_of_val(rules.as_ref())
             + rules
                 .iter()
-                .map(|r| {
-                    r.id.capacity()
-                        + r.source.capacity()
-                        + r.target.as_ref().map_or(0, String::capacity)
-                })
+                .map(|r| crate::materialize::rule_heap(r) as usize)
                 .sum::<usize>();
         if !rules.is_empty() && bytes <= LIMIT {
             self.entry = Some(Entry {
@@ -130,11 +127,21 @@ impl Session {
         })
     }
 
-    pub(super) fn mutate<T>(
+    fn mutate<T>(
         &mut self,
         root: &Path,
         key: &str,
         edit: impl FnOnce(Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.mutate_checked(root, key, edit, || Ok(()))
+    }
+
+    pub(super) fn mutate_checked<T>(
+        &mut self,
+        root: &Path,
+        key: &str,
+        edit: impl FnOnce(Transaction<'_>) -> Result<T>,
+        before_commit: impl FnOnce() -> Result<()>,
     ) -> Result<T> {
         let path = store::child(root, "project.db")?;
         let file = Handle::from_path(&path)?;
@@ -154,17 +161,23 @@ impl Session {
             });
         }
         let active = self.active.as_mut().unwrap();
-        let reply = store::mutate_on(&mut active.db, root, key, |tx, m| {
-            edit(Transaction {
-                db: tx,
-                m,
-                rule_cache: &mut active.rules,
-                plugin_cache: &mut active.plugins,
-                exports_cache: &mut self.exports,
-                archive: &mut self.archive,
-                saved: &mut active.saved,
-            })
-        });
+        let reply = store::mutate_on(
+            &mut active.db,
+            root,
+            key,
+            |tx, m| {
+                edit(Transaction {
+                    db: tx,
+                    m,
+                    rule_cache: &mut active.rules,
+                    plugin_cache: &mut active.plugins,
+                    exports_cache: &mut self.exports,
+                    archive: &mut self.archive,
+                    saved: &mut active.saved,
+                })
+            },
+            before_commit,
+        );
         if reply.is_err() || (active.rules.entry.is_none() && active.saved.is_none()) {
             self.active = None;
         }

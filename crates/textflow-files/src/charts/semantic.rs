@@ -93,6 +93,7 @@ fn signed(
     title: &str,
     subtitle: &str,
     metric: &str,
+    top_n: usize,
 ) -> Result<Option<String>> {
     let mut best: Vec<(String, f64)> = Vec::new();
     for i in 0..sheet.count {
@@ -101,9 +102,9 @@ fn signed(
             continue;
         };
         let at = best.partition_point(|v| v.1 >= value);
-        if at < 10 {
+        if at < top_n {
             best.insert(at, (score_name(key, &row), value));
-            best.truncate(10);
+            best.truncate(top_n);
         }
     }
     if best.is_empty() {
@@ -155,6 +156,7 @@ fn counts(
     title: &str,
     unit: &str,
     field: &str,
+    top_n: usize,
 ) -> Result<Option<String>> {
     let mut totals = BTreeMap::<String, u64>::new();
     for i in 0..sheet.count {
@@ -182,51 +184,93 @@ fn counts(
     }
     let mut ranks: Vec<_> = totals.into_iter().collect();
     ranks.sort_by_key(|r| std::cmp::Reverse(r.1));
-    Ok(Some(ranking(title, unit, &ranks, PALETTE[1])))
+    Ok(Some(ranking(title, unit, &ranks, PALETTE[1], top_n)))
 }
 
-pub(super) fn render(sheet: &Sheet<'_>, key: &str) -> Result<Option<Chart>> {
-    let count = |title, unit, f| counts(sheet, key, title, unit, f);
-    let score = |title, unit, f| signed(sheet, key, title, unit, f);
+pub(super) fn render(sheet: &Sheet<'_>, key: &str, top_n: usize) -> Result<Option<Chart>> {
+    let count = |title: &str, unit: &str, f: &str| counts(sheet, key, title, unit, f, top_n);
+    let score = |title: &str, unit: &str, f: &str| signed(sheet, key, title, unit, f, top_n);
     let svg = match key {
         "semantic_projection" => geometry::scatter(sheet)?,
         "semantic_neighbors" | "semantic_duplicates" => geometry::network(sheet, key)?,
-        "semantic_embedding" => count("模型词元量", "各文档全部推理窗口合计 · 前 10 项", "doc_id")?,
-        "semantic_keywords" => count("语义关键词", "按匹配单元数排序 · 前 10 项", "term")?,
-        "semantic_clusters" => count("语义聚类分布", "按组内单元数排序 · 前 10 项", "cluster_id")?,
-        "semantic_topics" => count("密度主题分布", "按主题单元数排序 · 前 10 项", "topic_id")?,
+        "semantic_embedding" => count(
+            "模型词元量",
+            &format!("各文档全部推理窗口合计 · 前 {top_n} 项"),
+            "doc_id",
+        )?,
+        "semantic_keywords" => count(
+            "语义关键词",
+            &format!("按匹配单元数排序 · 前 {top_n} 项"),
+            "term",
+        )?,
+        "semantic_clusters" => count(
+            "语义聚类分布",
+            &format!("按组内单元数排序 · 前 {top_n} 项"),
+            "cluster_id",
+        )?,
+        "semantic_topics" => count(
+            "密度主题分布",
+            &format!("按主题单元数排序 · 前 {top_n} 项"),
+            "topic_id",
+        )?,
         "semantic_sentiment" => count("情感分布", "各类别文档数", "sentiment")?,
         "semantic_stance" => count("立场分布", "各类别文档数", "stance")?,
-        "semantic_zero_shot" => count("零样本分类", "各标签文档数 · 前 10 项", "label")?,
-        "semantic_ner" => count("实体识别", "各类实体出现次数 · 前 10 项", "entity_type")?,
-        "semantic_search" => score("语义检索", "检索得分 · 前 10 项", "score")?,
-        "semantic_rerank" => score("相关性重排", "重排模型原分 · 前 10 项", "rerank_logit")?,
-        "semantic_topic_terms" => score("主题代表词", "类别词权重 · 前 10 项", "score")?,
-        "research_novelty" => score("历年新颖度", "相对前序文献的余弦距离 · 前 10 项", "novelty")?,
+        "semantic_zero_shot" => count(
+            "零样本分类",
+            &format!("各标签文档数 · 前 {top_n} 项"),
+            "label",
+        )?,
+        "semantic_ner" => count(
+            "实体识别",
+            &format!("各类实体出现次数 · 前 {top_n} 项"),
+            "entity_type",
+        )?,
+        "semantic_search" => score("语义检索", &format!("检索得分 · 前 {top_n} 项"), "score")?,
+        "semantic_rerank" => score(
+            "相关性重排",
+            &format!("重排模型原分 · 前 {top_n} 项"),
+            "rerank_logit",
+        )?,
+        "semantic_topic_terms" => score(
+            "主题代表词",
+            &format!("类别词权重 · 前 {top_n} 项"),
+            "score",
+        )?,
+        "research_novelty" => score(
+            "历年新颖度",
+            &format!("相对前序文献的余弦距离 · 前 {top_n} 项"),
+            "novelty",
+        )?,
         "research_transfer" => score(
             "论文与专利关联",
-            "按相似度排序的待复核线索 · 前 10 项",
+            &format!("按相似度排序的待复核线索 · 前 {top_n} 项"),
             "similarity",
         )?,
-        "research_routes" => score("技术演化路径", "前序专利相似度 · 前 10 项", "similarity")?,
+        "research_routes" => score(
+            "技术演化路径",
+            &format!("前序专利相似度 · 前 {top_n} 项"),
+            "similarity",
+        )?,
         "research_convergence" => score(
             "技术融合线索",
-            "两组前例中的较低相似度 · 前 10 项",
+            &format!("两组前例中的较低相似度 · 前 {top_n} 项"),
             "bridge_similarity",
         )?,
         "research_disciplines" => score(
             "学科语义距离",
-            "表内学科对的余弦距离 · 前 10 项",
+            &format!("表内学科对的余弦距离 · 前 {top_n} 项"),
             "distance",
         )?,
-        "research_institutions" => {
-            score("机构方向相似度", "机构重心余弦 · 前 10 项", "similarity")?
-        }
+        "research_institutions" => score(
+            "机构方向相似度",
+            &format!("机构重心余弦 · 前 {top_n} 项"),
+            "similarity",
+        )?,
         "research_emerging" => score("新兴主题", "相对前三年合并占比的增长 · 百分点", "change_pp")?,
         "research_gaps" => score("覆盖缺口线索", "论文与专利占比之差 · 百分点", "gap_pp")?,
         "research_drift" => score(
             "年度语义漂移",
-            "相邻观测年份的重心余弦距离 · 前 10 项",
+            &format!("相邻观测年份的重心余弦距离 · 前 {top_n} 项"),
             "drift",
         )?,
         _ => None,

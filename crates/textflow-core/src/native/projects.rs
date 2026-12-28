@@ -14,6 +14,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod empty;
+
 pub(super) fn slug(name: &str) -> String {
     let mut s = String::new();
     for c in name.trim().to_lowercase().chars().take(65) {
@@ -204,6 +206,14 @@ pub(super) fn summary(dir: &Path, m: &Value) -> Value {
 pub(super) fn create(cfg: &Config, projects: &Path, p: &Value) -> Result<Value> {
     let name = field(p, "name").trim();
     ensure!(!name.is_empty(), "请填写项目名称");
+    let empty = match p.get("empty") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().context("空白项目选项应为布尔值")?,
+    };
+    ensure!(
+        !empty || p["template_id"].is_null(),
+        "空白项目不能同时应用项目模板"
+    );
     let dest = destination(projects, name)?;
     let source = crate::native_index::template(cfg).join("blank");
     let mut m = file(&source.join("project.json")).context("请重新生成空白项目模板")?;
@@ -214,6 +224,9 @@ pub(super) fn create(cfg: &Config, projects: &Path, p: &Value) -> Result<Value> 
     );
     identity(&mut m, &dest, name)?;
     m["description"] = field(p, "description").trim().into();
+    if empty {
+        empty::prepare(&mut m)?;
+    }
     let stamp = m["created_at"].clone();
     for wf in m["workflow_definitions"]
         .as_array_mut()
@@ -230,11 +243,14 @@ pub(super) fn create(cfg: &Config, projects: &Path, p: &Value) -> Result<Value> 
     };
     textflow_files::publish(&dest, |dir| {
         layout(dir)?;
-        let mut input = GzDecoder::new(File::open(source.join("project.db.gz"))?);
-        let mut output = File::create_new(dir.join("project.db"))?;
-        io::copy(&mut input, &mut output)?;
-        output.sync_all()?;
-        drop(output);
+        if empty {
+            empty::database(dir, &mut m)?;
+        } else {
+            let mut input = GzDecoder::new(File::open(source.join("project.db.gz"))?);
+            let mut output = File::create_new(dir.join("project.db"))?;
+            io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+        }
         let db = store::connect(dir, false)?;
         ensure!(
             db.query_row("SELECT COUNT(*) FROM corpus_documents", [], |r| r

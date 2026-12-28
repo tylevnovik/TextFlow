@@ -82,6 +82,25 @@ impl Detached {
 }
 
 impl Saved {
+    pub fn forecast(&self, cold: &crate::resources::Decision) -> crate::resources::Forecast {
+        // Pinned Arc payloads are already in the host working set. SQLite
+        // may keep the largest returned blob while it is copied into Vec.
+        let (detached, largest) = self
+            .detached
+            .iter()
+            .fold((0u64, 0u64), |(total, max), row| {
+                (
+                    total.saturating_add(row.bytes as u64),
+                    max.max(row.bytes as u64),
+                )
+            });
+        crate::resources::Forecast::reissue(
+            cold,
+            detached.saturating_add(METADATA_LIMIT as u64),
+            largest,
+            self.product.exports.len(),
+        )
+    }
     pub fn matches(&self, tag: &Identity, last: Option<&str>) -> bool {
         self.tag == *tag && last == Some(self.previous.as_str())
     }
@@ -129,7 +148,7 @@ impl Saved {
         }
         // Repeated runs only change the delivery paths, with an id of the same length.
         if source.is_none() {
-            let mut metadata = Budget(2 << 20);
+            let mut metadata = Budget(METADATA_LIMIT);
             for t in &product.tables {
                 serde_json::to_writer(&mut metadata, &t.preview).ok()?;
             }
@@ -150,6 +169,8 @@ impl Saved {
         }))
     }
 }
+
+const METADATA_LIMIT: usize = 2 << 20;
 
 fn clear_work(report: &mut Report) {
     report.reuse = Some(Reuse {

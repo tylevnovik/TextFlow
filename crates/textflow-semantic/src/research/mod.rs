@@ -188,7 +188,12 @@ pub fn analyze(
         records.iter().map(|r| r.group.filter(|&g| g > 0)).collect()
     } else {
         progress(0.04, "为科研指标划分语义组");
-        let partition = cluster::fit(&matrix, options.cluster_k, check)?;
+        let partition = cluster::fit(
+            &matrix,
+            options.cluster_k,
+            cluster::DEFAULT_ITERATIONS,
+            check,
+        )?;
         group_audit = partition.audit();
         partition
             .labels()

@@ -18,3 +18,5 @@ out-wiki/
 *.tfproj/exports/
 samples/projects/*/runs/
 /sample_seed_sources/
+bundled-models/
+*.onnx

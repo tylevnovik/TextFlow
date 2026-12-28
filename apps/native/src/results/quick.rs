@@ -26,8 +26,14 @@ fn options(v: &Value) -> Result<Value> {
     out["keywords"] = keywords.into();
     out["feature_terms"] = keywords.into();
     out["institution_keywords"] = keywords.into();
+    if keywords && let Some(method) = v["keyword_method"].as_str().filter(|&s| s != "engine") {
+        out["keyword_method"] = method.into();
+    }
     out["similarity"] = (v["similarity"] == true).into();
     if v["similarity"] == true {
+        if let Some(method) = v["similarity_method"].as_str() {
+            out["similarity_method"] = method.into();
+        }
         let threshold = field(v, "min_similarity")
             .trim()
             .parse::<f64>()
@@ -72,16 +78,20 @@ impl Studio {
             cx.notify();
             return;
         }
-        let fields = vec![
+        let mut fields = vec![
             Item::flag("dictionary", "应用项目中已启用的词表", true),
             Item::flag("regex", "同时应用正则替换规则", true),
             Item::flag("numbers", "排除纯数字", false),
-            Item::flag("keywords", "提取 TF-IDF 特征词、关键词和机构共现", true),
-            Item::flag(
-                "similarity",
-                "查找最相似的 200 对文档",
-                ids.len() <= 5000 && ids.len() > 1,
-            ),
+            Item::flag("keywords", "提取特征词、关键词和机构共现", true),
+        ];
+        fields.extend(self.method_picker("keyword_extraction", "keyword_method"));
+        fields.push(Item::flag(
+            "similarity",
+            "查找最相似的 200 对文档",
+            ids.len() <= 5000 && ids.len() > 1,
+        ));
+        fields.extend(self.method_picker("similarity_analysis", "similarity_method"));
+        fields.extend([
             Item::flag(
                 "clusters",
                 "聚类文档与特征词，统计机构主题",
@@ -95,9 +105,15 @@ impl Studio {
                 .hint("文档较多时，查找相似文档可能需要较长时间。"),
             Item::line("cluster_k", "聚类数（1 至 32）", "4")
                 .hint("采用球面 K 均值。剔除空文档并合并重复方向后，实际组数可能较少。"),
-        ];
+        ]);
         let n = count(ids.len());
+        let input = self
+            .ws
+            .corpus
+            .input_size(self.grid.items.visible.iter().copied());
+        let snapshot = self.ws.clone();
         self.show(Form::new(format!("快速统计 · {n} 篇"),fields)
+            .forecast(move |v|snapshot.quick_forecast(input,v["dictionary"]==true,&options(v)?))
             .detail("对筛选后的文档在本机分词，计算词频、文档、年份与共现。分词结果可能与工作流不同。可单独导出，不写入运行记录。")
             .commit("开始统计",move|s,v,w,cx|{
                 s.send(Op::QuickAnalyze,json!({"doc_ids":ids,"include_dictionary":v["dictionary"],"options":options(&v)?}),w,cx);
@@ -146,7 +162,7 @@ impl Studio {
             )
         }
     }
-    fn quick_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn quick_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(meta) = &self.analysis.quick else {
             return;
         };
@@ -187,16 +203,20 @@ impl Studio {
                     "{}\n{}",
                     if o["keywords"] == true {
                         format!(
-                            "TF-IDF 全量特征，每篇前 {} 个关键词，项目取前 {} 个",
-                            o["top_k_per_doc"], o["top_k_project"]
+                            "{}，每篇前 {} 个关键词，项目取前 {} 个",
+                            meta["keyword_label"].as_str().unwrap_or("TF-IDF"),
+                            o["top_k_per_doc"],
+                            o["top_k_project"]
                         )
                     } else {
                         "未提取关键词".to_owned()
                     },
                     if o["similarity"] == true {
                         format!(
-                            "余弦相似度至少 {}，最多 {} 对文档",
-                            o["min_similarity"], o["similarity_top_k"]
+                            "{}，阈值 {}，最多 {} 对文档",
+                            meta["similarity_label"].as_str().unwrap_or("余弦相似度"),
+                            o["min_similarity"],
+                            o["similarity_top_k"]
                         )
                     } else {
                         "未检索相似文档".to_owned()
@@ -263,6 +283,7 @@ impl Studio {
             })
             .child(
                 link("quick-details", "统计详情", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.quick_details(w, cx))),
             )
     }
@@ -286,6 +307,16 @@ mod tests {
         let o = options(&v).unwrap();
         assert_eq!(o["min_similarity"], 0.33);
         assert_eq!(o["institution_keywords"], true);
+        v["keyword_method"] = json!("positionrank");
+        v["similarity_method"] = json!("dice");
+        let configured = options(&v).unwrap();
+        assert_eq!(configured["keyword_method"], "positionrank");
+        assert_eq!(configured["similarity_method"], "dice");
+        v["keywords"] = false.into();
+        v["similarity"] = false.into();
+        let disabled = options(&v).unwrap();
+        assert!(disabled.get("keyword_method").is_none());
+        assert!(disabled.get("similarity_method").is_none());
         v["cooccurrence_window"] = json!("129");
         assert!(options(&v).is_err());
         v["cooccurrence_window"] = json!("5");

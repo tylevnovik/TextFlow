@@ -69,7 +69,11 @@ fn field_names(records: &[Value]) -> Vec<String> {
 // new schemas by distinguishing names so existing analytic tables stay put.
 fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
     let has = |key: &str| keys.iter().any(|k| k == key);
-    if has("source_unit_id") {
+    if has("scope") && has("doc_id") && has("keyword") && has("rank") {
+        // A learner needs to distinguish document hits from aggregate keywords
+        // before opening a concordance, even in the three-column layout.
+        &["keyword", "doc_id", "scope", "rank", "score"]
+    } else if has("source_unit_id") {
         &[
             "source_unit_id",
             "target_unit_id",
@@ -199,6 +203,18 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
             "similarity",
             "representative",
             "size",
+            "title",
+        ]
+    } else if has("term") && has("mmr_score") && has("max_similarity") {
+        &[
+            "term",
+            "score",
+            "mmr_score",
+            "rank",
+            "doc_id",
+            "max_similarity",
+            "tf",
+            "unit_id",
             "title",
         ]
     } else if has("term")
@@ -411,6 +427,17 @@ fn capacity(width: f32) -> usize {
     ((width - 98.) / 117.).clamp(3., 9.) as usize
 }
 
+fn heading<'a>(keys: &[String], key: &'a str) -> &'a str {
+    if keys.iter().any(|k| k == "mmr_score") && keys.iter().any(|k| k == "max_similarity") {
+        match key {
+            "term" => return "关键词",
+            "score" => return "相关性",
+            _ => {}
+        }
+    }
+    column_name(key)
+}
+
 fn visible(keys: &[String], width: f32, selected: &[String]) -> grid::Columns {
     keys.iter()
         .filter(|k| selected.is_empty() || selected.contains(k))
@@ -428,7 +455,7 @@ fn visible(keys: &[String], width: f32, selected: &[String]) -> grid::Columns {
                 | "first_rank" | "x" | "y" => 0.78,
                 _ => 1.06,
             };
-            let name = column_name(&key).to_owned();
+            let name = heading(keys, &key).to_owned();
             (key, name, weight)
         })
         .collect()
@@ -441,7 +468,7 @@ impl Studio {
             None => Cow::Owned(field_names(self.data())),
         }
     }
-    pub(super) fn result_columns(&self) -> grid::Columns {
+    pub(crate) fn result_columns(&self) -> grid::Columns {
         if self.analysis.comparison.is_some() {
             return self.count_columns();
         }
@@ -487,7 +514,13 @@ impl Studio {
         let cap = capacity(self.panel_width);
         let fields = keys
             .iter()
-            .map(|k| Item::flag(k, column_name(k), chosen.iter().any(|(key, _, _)| key == k)))
+            .map(|k| {
+                Item::flag(
+                    k,
+                    heading(&keys, k),
+                    chosen.iter().any(|(key, _, _)| key == k),
+                )
+            })
             .collect();
         self.show(
             Form::new("显示列", fields)
@@ -516,6 +549,21 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn narrow_keywords_keep_the_document_and_scope_visible() {
+        let keys = super::field_names(&[
+            json!({"keyword":"雨水花园","scope":"doc","doc_id":"R01","score":0.23,"rank":7}),
+            json!({"keyword":"雨水花园","scope":"corpus","score":0.41,"rank":2}),
+        ]);
+        let columns = visible(&keys, 512., &[]);
+        assert_eq!(
+            columns.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+            ["keyword", "doc_id", "scope"]
+        );
+        assert_eq!(columns[1].1, "文档编号");
+        assert_eq!(visible(&keys, 637., &[])[3].0, "rank");
+    }
+
+    #[test]
     fn compact_semantic_columns_show_evidence_before_raw_vectors() {
         let rows =
             [json!({"vector":"[]","doc_id":"P","unit_id":"P#2","dimensions":512,"snippet":"段落"})];
@@ -532,6 +580,23 @@ mod tests {
         assert_eq!(super::semantic_name("bridge_similarity"), "较低相似度");
         assert_eq!(super::semantic_name("plugin_field"), "plugin_field");
     }
+    #[test]
+    fn compact_mmr_columns_keep_both_scores_and_honor_a_manual_subset() {
+        let rows = [
+            json!({"term":"城市交通","score":0.8,"mmr_score":0.3,"max_similarity":0.4,
+            "rank":2,"tf":4,"doc_id":"A","unit_id":"A#1","title":"项目"}),
+        ];
+        let keys = super::field_names(&rows);
+        let columns = visible(&keys, 482., &[]);
+        assert_eq!(columns[0].0, "term");
+        assert_eq!(columns[1].1, "相关性");
+        assert_eq!(columns[2].0, "mmr_score");
+        assert_eq!(
+            visible(&keys, 482., &["max_similarity".into()])[0].1,
+            "最大相似度"
+        );
+    }
+
     #[test]
     fn late_columns_survive_background_indexing_and_subset() {
         let mut rows = vec![json!({"term":"a","tf":1,"doc_id":"d","rank":1,"extra":true}); 5120];

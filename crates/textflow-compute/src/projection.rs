@@ -96,16 +96,16 @@ impl Execution<'_> {
         let parallel_branches = parallelism > 1
             && options.uses_vectors()
             && raw_counts
-            && (16_384..=2_000_000).contains(&token_count);
+            && control.parallel_branches(token_count, 2_000_000);
         let mut statistics = None;
         if options.uses_vectors() {
-            let uses_yake = options.uses_yake(docs);
-            let uses_tfidf = options.needs_matrix(uses_yake);
+            let keywords = options.resolved_keywords(docs);
+            let uses_tfidf = options.needs_matrix(keywords);
             if parallel_branches {
                 progress(
                     0.56,
-                    if uses_yake {
-                        "并行统计词项与提取 YAKE 关键词"
+                    if keywords.is_some() {
+                        "并行统计词项与提取关键词"
                     } else {
                         "并行统计词项与 TF-IDF 特征"
                     },
@@ -139,8 +139,8 @@ impl Execution<'_> {
             } else {
                 progress(
                     0.56,
-                    if uses_yake {
-                        "提取 YAKE 关键词"
+                    if keywords.is_some() {
+                        "提取关键词与术语"
                     } else {
                         "计算 TF-IDF 特征与文档关联"
                     },
@@ -167,24 +167,80 @@ impl Execution<'_> {
                 })
             }
             if options.institution_topic_k.is_some() {
-                batches.push("institution_nmf")
+                batches.push(match options.tuning.institution_topic_algorithm {
+                    crate::Algorithm::Lda => "institution_lda",
+                    crate::Algorithm::Nmf => "institution_nmf",
+                })
             }
-            if options.keywords || options.institution_keywords {
-                batches.push(if uses_yake {
-                    "yake_keywords"
-                } else {
-                    "tfidf_keywords"
-                });
-                if !uses_yake && options.keyword_method == KeywordMethod::Auto {
-                    operations.insert("keyword_extraction".into(),StageRun{
-                        method:"自动 · 平滑 TF-IDF",duration_ms:vectors_ms,
-                        input_count:docs.len(),output_count:tables.keyword_result.len(),samples:vec![],
-                        details:serde_json::json!({"requested_keyword_method":"auto","keyword_method":"tfidf","timing_scope":"vectors"}),
+            // These projections share the measured vector phase. Other
+            // keyword methods record their own elapsed time during extraction.
+            let vector_run = |method, output_count, details| StageRun {
+                method,
+                duration_ms: vectors_ms,
+                input_count: docs.len(),
+                output_count,
+                samples: vec![],
+                details,
+            };
+            if let Some(method) = keywords {
+                batches.push(method.batch());
+                if method == KeywordMethod::Tfidf {
+                    let name = if options.keyword_method == KeywordMethod::Auto {
+                        "自动 · 平滑 TF-IDF"
+                    } else {
+                        "平滑 TF-IDF"
+                    };
+                    let details = serde_json::json!({
+                        "requested_keyword_method": options.keyword_method,
+                        "keyword_method": method,
+                        "source_fields": ["filtered_tokens"],
+                        "timing_scope": "vectors",
+                        "top_k_per_doc": options.top_k_per_doc,
+                        "top_k_project": options.top_k_project,
+                        "project_scoring": options.tuning.project_scoring.audit_name(),
+                        "project_min_docs": options.tuning.project_min_docs,
+                        "keyword_min_chars": options.tuning.keyword_min_chars
                     });
+                    operations.insert(
+                        "keyword_extraction".into(),
+                        vector_run(name, tables.keyword_result.len(), details),
+                    );
+                }
+                if options.institution_keywords
+                    && let Some(run) = operations.get_mut("keyword_extraction")
+                {
+                    run.details["institution_keyword_by_year"] =
+                        options.tuning.institution_keyword_by_year.into();
+                    run.details["institution_keyword_min_count"] =
+                        options.tuning.institution_keyword_min_count.into();
                 }
             }
             if options.similarity {
-                batches.push("sparse_cosine_top_k");
+                let (batch, method) = match options.similarity_method {
+                    SimilarityMethod::Cosine => {
+                        ("sparse_cosine_top_k", "稀疏余弦相似度 · 全局 Top K")
+                    }
+                    SimilarityMethod::Jaccard => (
+                        "sparse_jaccard_top_k",
+                        "Jaccard 词项集合相似度 · 全局 Top K",
+                    ),
+                    SimilarityMethod::Dice => (
+                        "sparse_dice_top_k",
+                        "Sørensen–Dice 词项集合相似度 · 全局 Top K",
+                    ),
+                };
+                batches.push(batch);
+                let details = serde_json::json!({
+                    "timing_scope": "vectors",
+                    "similarity_method": options.similarity_method,
+                    "minimum": options.min_similarity,
+                    "limit": options.similarity_top_k,
+                    "feature_limit": options.similarity_feature_limit()
+                });
+                operations.insert(
+                    "similarity_analysis".into(),
+                    vector_run(method, tables.similarity_table.len(), details),
+                );
             }
             if clusters.documents.is_some() {
                 batches.push("spherical_document_clusters");
@@ -200,6 +256,7 @@ impl Execution<'_> {
                 &mut tables,
                 &mut operations,
                 options.preview_stages,
+                &options.tuning,
                 control,
             );
             control.check()?;
@@ -257,7 +314,59 @@ impl Execution<'_> {
             }
             batches.push("focus_terms");
         }
-        if let Some((freq, by_doc, years, pairs)) = statistics {
+        if let Some((mut freq, mut by_doc, mut years, mut pairs)) = statistics {
+            use crate::tuning::{FrequencySort, PairScore};
+            use std::collections::HashMap;
+            let cfg = &options.tuning;
+            if cfg.frequency_min_tf > 1 || cfg.frequency_min_df > 1 {
+                freq.retain(|(_, tf, df, ..)| {
+                    *tf >= cfg.frequency_min_tf && *df >= cfg.frequency_min_df
+                });
+            }
+            // The shared kernel orders both sets by descending frequency, so
+            // a streaming cutoff preserves its deterministic tie breakers.
+            if cfg.document_min_count > 1 || cfg.document_term_limit > 0 {
+                let mut kept = vec![
+                    0usize;
+                    if cfg.document_term_limit > 0 {
+                        docs.len()
+                    } else {
+                        0
+                    }
+                ];
+                by_doc.retain(|&(_, i, n)| {
+                    if n < cfg.document_min_count {
+                        return false;
+                    }
+                    if kept.is_empty() {
+                        return true;
+                    }
+                    kept[i] += 1;
+                    kept[i] <= cfg.document_term_limit
+                });
+            }
+            if cfg.annual_min_tf > 1 || cfg.annual_min_df > 1 || cfg.annual_term_limit > 0 {
+                let mut kept = HashMap::<i64, usize>::new();
+                years.retain(|&(_, year, tf, df, _)| {
+                    if tf < cfg.annual_min_tf || df < cfg.annual_min_df {
+                        return false;
+                    }
+                    if cfg.annual_term_limit == 0 {
+                        return true;
+                    }
+                    let seen = kept.entry(year).or_default();
+                    *seen += 1;
+                    *seen <= cfg.annual_term_limit
+                });
+            }
+            if cfg.pair_limit > 0 {
+                pairs.truncate(cfg.pair_limit);
+            }
+            let total = if cfg.cooccurrence_score == PairScore::Share {
+                pairs.iter().map(|(_, _, n)| *n as f64).sum::<f64>().max(1.)
+            } else {
+                1.
+            };
             batches.push("token_statistics");
             tables.frequency_table = freq
                 .into_iter()
@@ -272,6 +381,16 @@ impl Execution<'_> {
                     avg_per_doc: tf as f64 / df as f64,
                 })
                 .collect();
+            if cfg.frequency_sort != FrequencySort::Total {
+                tables.frequency_table.sort_unstable_by(|a, b| {
+                    match cfg.frequency_sort {
+                        FrequencySort::Coverage => b.df.cmp(&a.df),
+                        _ => b.avg_per_doc.total_cmp(&a.avg_per_doc),
+                    }
+                    .then_with(|| b.tf.cmp(&a.tf))
+                    .then_with(|| a.term.cmp(&b.term))
+                });
+            }
             tables.term_document_table = by_doc
                 .into_iter()
                 .map(|(term, i, term_count_in_doc)| {
@@ -302,21 +421,27 @@ impl Execution<'_> {
                     term_a,
                     term_b,
                     cooccurrence_count: n,
-                    score: (((n as f64 + 1.).ln() * 10_000.).round_ties_even()) / 10_000.,
+                    score: match cfg.cooccurrence_score {
+                        PairScore::LogCount => {
+                            (((n as f64 + 1.).ln() * 10_000.).round_ties_even()) / 10_000.
+                        }
+                        PairScore::Count => n as f64,
+                        PairScore::Share => n as f64 / total,
+                    },
                 })
                 .collect();
         }
         if let Some(network) = &options.network {
             progress(0.88, "分析网络与社群");
             control.check()?;
-            network.run(&mut tables, &mut operations, control);
+            network.run(&mut tables, &mut operations, control, &options.tuning);
             control.check()?;
             batches.push("network");
         }
         if let Some(tech) = &options.technology {
             progress(0.92, "计算技术指标与分类依据");
             control.check()?;
-            tech.run(&mut tables, &mut operations)?;
+            tech.run(&mut tables, &mut operations, &options.tuning)?;
             batches.push("technology");
         }
 

@@ -303,6 +303,14 @@ impl Studio {
             cx,
         )
     }
+    pub(crate) fn experiment_columns() -> grid::Columns {
+        grid::columns(&[
+            ("name", "实验名称", 42.),
+            ("variant_matrix", "实验方案", 16.),
+            ("updated_at", "更新时间", 26.),
+        ])
+    }
+
     pub fn experiments(&self, p: Palette, cx: &Context<Self>) -> Div {
         let Some(pr) = self.project() else {
             return div();
@@ -318,13 +326,16 @@ impl Studio {
             .flex_shrink_0()
             .child(self.search_row(p))
             .child(
-                mini("edit-experiment", Icon::Pencil, "编辑实验", p).on_click(
-                    cx.listener(|s, _, w, cx| s.edit_experiment(s.grid.items.selected, w, cx)),
-                ),
+                mini("edit-experiment", Icon::Pencil, "编辑实验", p)
+                    .guided(self, p)
+                    .on_click(
+                        cx.listener(|s, _, w, cx| s.edit_experiment(s.grid.items.selected, w, cx)),
+                    ),
             )
             .child(
-                button("experiment-runs", Icon::FileClock, "运行记录", false, cx).on_click(
-                    cx.listener(|s, _, w, cx| {
+                button("experiment-runs", Icon::FileClock, "运行记录", false, cx)
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         let i = s.selected().as_deref().and_then(|e| {
                             s.project()?
                                 .run_history
@@ -336,20 +347,16 @@ impl Studio {
                         }
                         s.history.tab = 0;
                         s.go(Page::History, w, cx)
-                    }),
-                ),
+                    })),
             )
             .when(self.selected().as_deref().is_some(), |d| {
                 d.child(
                     button("run-experiment", Icon::Play, "运行实验", true, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.execute_experiment(w, cx))),
                 )
             });
-        let cols = grid::columns(&[
-            ("name", "实验名称", 42.),
-            ("variant_matrix", "实验方案", 16.),
-            ("updated_at", "更新时间", 26.),
-        ]);
+        let cols = Self::experiment_columns();
         let mut body = col()
             .flex_1()
             .min_h_0()

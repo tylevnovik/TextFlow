@@ -16,6 +16,7 @@ struct Allocation {
     // Type -> actual source in the original project graph.
     required: HashMap<String, usize>,
     emit: Vec<usize>,
+    backend: Option<crate::semantic::Backend>,
 }
 
 fn compatible(current: &HashMap<String, usize>, needs: &HashMap<String, usize>) -> bool {
@@ -51,10 +52,23 @@ impl Plan {
                         needs.extend(ancestors.clone());
                     }
                 }
+                // Include dependencies so a consumer of a second embedding
+                // cannot pull that embedding into a pass using another engine.
+                let mut backend = None;
+                for &idx in needs.values() {
+                    if let Some(b) = super::semantics::requested_backend(&self.graph.nodes[idx])? {
+                        ensure!(
+                            backend.is_none_or(|other| other == b),
+                            "分析输入指定了不同的推理引擎"
+                        );
+                        backend = Some(b);
+                    }
+                }
                 let at = passes
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| compatible(&p.required, &needs))
+                    .filter(|(_, p)| p.backend.zip(backend).is_none_or(|(a, b)| a == b))
                     .max_by_key(|(at, p)| {
                         (
                             needs.keys().filter(|k| p.required.contains_key(*k)).count(),
@@ -67,6 +81,7 @@ impl Plan {
                         passes.len() - 1
                     });
                 passes[at].required.extend(needs.clone());
+                passes[at].backend = passes[at].backend.or(backend);
                 passes[at].emit.push(i);
                 dependencies.insert(i, needs);
             }

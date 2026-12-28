@@ -142,6 +142,7 @@ fn persist(workspace: &Path, directory: Option<&Path>) -> Result<ModelStore> {
         );
     }
     let store = ModelStore::new(directory.map_or_else(|| workspace.join("models"), Path::to_owned));
+    store.check_user_location()?;
     store.inventory()?;
     fs::create_dir_all(workspace)?;
     let settings = workspace.join(SETTINGS);

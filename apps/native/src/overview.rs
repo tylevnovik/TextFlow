@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod tutorial;
 
 impl Studio {
     pub fn overview(&self, p: Palette, cx: &Context<Self>) -> Div {
@@ -135,9 +136,15 @@ impl Studio {
             .child(
                 div().absolute().right(px(15.)).top(px(14.)).child(
                     tool("project-brief", Icon::ArrowUpRight, "项目详情", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.project_info(w, cx))),
                 ),
             );
+        let cover = if let Some(lesson) = tutorial::project(project) {
+            self.tutorial_cover(lesson, p, cx)
+        } else {
+            cover
+        };
         let metrics = row()
             .w_full()
             .h(px(
@@ -154,6 +161,12 @@ impl Studio {
                         })
                         .child(
                             tap(("metric", i))
+                                .map(|d| {
+                                    self.orb_mark(
+                                        d.relative(),
+                                        crate::coach::Subject::Metric(dest, n),
+                                    )
+                                })
                                 .flex_1()
                                 .gap(px(if narrow { 7. } else { 12. }))
                                 .p(px(8.))
@@ -219,6 +232,12 @@ impl Studio {
                     ),
                 )
                 .child(self.rank_list(&rank_data, rank_dest, p, cx))
+                .map(|d| {
+                    self.orb_mark(
+                        d.relative(),
+                        crate::coach::Subject::Ranking(rank_dest, rank_label),
+                    )
+                })
         };
         let mut body = col()
             .px(px(gutter))
@@ -336,6 +355,12 @@ impl Studio {
                         1
                     };
                     tap(("year", i))
+                        .when(self.orb_inspecting(), |d| {
+                            self.orb_mark(
+                                d.relative(),
+                                crate::coach::Subject::Year(year.clone(), *v),
+                            )
+                        })
                         .aria_label(tip.clone())
                         .flex_1()
                         .h_full()

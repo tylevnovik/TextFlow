@@ -5,7 +5,7 @@ mod partitions;
 mod sampling;
 
 use crate::{Document, StageRun, Tables};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -131,7 +131,7 @@ fn normalize(documents: &mut [Document], cfg: &Metadata, tables: &mut Tables) ->
                 1
             };
             let parts = old
-                .split(|c| c == ';' || separators.contains(c))
+                .split(|c| separators.contains(c))
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .take(n);
@@ -170,8 +170,11 @@ fn normalize(documents: &mut [Document], cfg: &Metadata, tables: &mut Tables) ->
 
 fn dedup(documents: &mut Vec<Document>, cfg: &Dedup) -> Result<()> {
     ensure!(
-        matches!(cfg.strategy.as_str(), "" | "keep_first"),
-        "去重策略须为保留首条"
+        matches!(
+            cfg.strategy.as_str(),
+            "" | "keep_first" | "keep_last" | "longest_text"
+        ),
+        "去重策略应为保留首条、保留末条或保留最长正文"
     );
     let src = if cfg.dedupe_keys_text.trim().is_empty() {
         "title,year"
@@ -187,16 +190,47 @@ fn dedup(documents: &mut Vec<Document>, cfg: &Dedup) -> Result<()> {
         },
         |v| v.iter().map(String::as_str).collect(),
     );
-    if !fields.is_empty() {
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let key = |d: &Document| fields.iter().map(|k| lookup(d, k)).collect::<Vec<_>>();
+    if cfg.strategy == "longest_text" {
+        // Count Unicode characters, not UTF-8 bytes. A tie keeps the first
+        // document. Always emit the winners in their original corpus order.
+        let mut winners = HashMap::new();
+        for (index, d) in documents.iter().enumerate() {
+            let length = d.raw_text.as_deref().map_or(0, |text| text.chars().count());
+            let current = winners.entry(key(d)).or_insert((index, length));
+            if length > current.1 {
+                *current = (index, length);
+            }
+        }
+        let mut keep = vec![false; documents.len()];
+        for (index, _) in winners.into_values() {
+            keep[index] = true;
+        }
+        let mut keep = keep.into_iter();
+        documents.retain(|_| keep.next().unwrap_or(false));
+    } else {
+        let last = cfg.strategy == "keep_last";
+        if last {
+            documents.reverse();
+        }
         let mut seen = HashSet::new();
-        documents.retain(|d| seen.insert(fields.iter().map(|k| lookup(d, k)).collect::<Vec<_>>()));
+        documents.retain(|d| seen.insert(key(d)));
+        if last {
+            documents.reverse();
+        }
     }
     Ok(())
 }
 
 fn sample(documents: &mut Vec<Document>, cfg: &Sample) -> Result<()> {
     ensure!(
-        matches!(cfg.sample_mode.as_str(), "" | "random"),
+        matches!(
+            cfg.sample_mode.as_str(),
+            "" | "random" | "first" | "last" | "systematic"
+        ),
         "抽样模式无效"
     );
     let n = documents.len();
@@ -206,16 +240,32 @@ fn sample(documents: &mut Vec<Document>, cfg: &Sample) -> Result<()> {
     } else {
         cfg.sample_size.filter(|&n| n > 0).unwrap_or(n)
     };
-    if count < n {
-        let mut selection = sampling::choose(n, count, cfg.seed.filter(|s| *s != 0).unwrap_or(42))
-            .into_iter()
-            .peekable();
-        let mut index = 0;
-        documents.retain(|_| {
-            let keep = selection.next_if_eq(&index).is_some();
-            index += 1;
-            keep
-        });
+    if count >= n {
+        return Ok(());
+    }
+    match cfg.sample_mode.as_str() {
+        "first" => documents.truncate(count),
+        "last" => {
+            documents.drain(..n - count);
+        }
+        mode => {
+            let selection = if mode == "systematic" {
+                // Pick the centre of each equal-length interval. This also
+                // handles a zero count: the iterator never evaluates its body.
+                (0..count)
+                    .map(|i| ((2 * i as u128 + 1) * n as u128 / (2 * count as u128)) as usize)
+                    .collect()
+            } else {
+                sampling::choose(n, count, cfg.seed.filter(|s| *s != 0).unwrap_or(42))
+            };
+            let mut selection = selection.into_iter().peekable();
+            let mut index = 0;
+            documents.retain(|_| {
+                let keep = selection.next_if_eq(&index).is_some();
+                index += 1;
+                keep
+            });
+        }
     }
     Ok(())
 }
@@ -243,15 +293,38 @@ fn filter(documents: &mut Vec<Document>, cfg: &Filter) -> Result<()> {
         );
         let op = cond.operator.as_str();
         ensure!(
-            matches!(op, "" | "in" | "not_in" | "contains" | "eq"),
+            matches!(
+                op,
+                "" | "in" | "not_in" | "contains" | "eq" | "neq" | "gt" | "gte" | "lt" | "lte"
+            ),
             "元数据筛选条件无效"
         );
+        let number = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        if matches!(op, "gt" | "gte" | "lt" | "lte") {
+            let target = values
+                .first()
+                .and_then(|s| number(s))
+                .context("元数据数值比较需要有效的数字")?;
+            documents.retain(|d| {
+                let Some(value) = number(&text(&lookup(d, cond.field.trim()))) else {
+                    return false;
+                };
+                match op {
+                    "gt" => value > target,
+                    "gte" => value >= target,
+                    "lt" => value < target,
+                    _ => value <= target,
+                }
+            });
+            continue;
+        }
         let set = values.iter().collect::<HashSet<_>>();
         documents.retain(|d| {
             let value = text(&lookup(d, cond.field.trim()));
             match op {
                 "contains" => values.iter().any(|v| value.contains(v)),
                 "eq" => values.first().is_some_and(|s| s == &value),
+                "neq" => values.first().is_some_and(|s| s != &value),
                 "not_in" => !set.contains(&value),
                 _ => set.contains(&value),
             }
@@ -276,11 +349,26 @@ pub(crate) fn apply(
             }
             CorpusStep::DeduplicateDocuments(cfg) => {
                 dedup(documents, cfg)?;
-                ("deduplicate_documents", "多字段精确去重 · 保留首条")
+                (
+                    "deduplicate_documents",
+                    match cfg.strategy.as_str() {
+                        "keep_last" => "多字段精确去重 · 保留末条",
+                        "longest_text" => "多字段精确去重 · 保留最长正文",
+                        _ => "多字段精确去重 · 保留首条",
+                    },
+                )
             }
             CorpusStep::SampleCorpus(cfg) => {
                 sample(documents, cfg)?;
-                ("sample_corpus", "带种子的不放回抽样 · 保持原序")
+                (
+                    "sample_corpus",
+                    match cfg.sample_mode.as_str() {
+                        "first" => "按原序取前部样本",
+                        "last" => "按原序取尾部样本",
+                        "systematic" => "等距抽样 · 每段取中间一篇",
+                        _ => "带种子的不放回抽样 · 保持原序",
+                    },
+                )
             }
             CorpusStep::FilterByMetadata(cfg) => {
                 filter(documents, cfg)?;
@@ -301,6 +389,32 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_institution_delimiters_replace_the_default_set() {
+        for (delimiters, first, expected) in [
+            ("", true, "A"),
+            (";；|", true, "A"),
+            ("|", true, "A;B"),
+            ("|", false, "A;B; C；D"),
+            ("；", true, "A;B|C"),
+        ] {
+            let mut docs = [Document {
+                institution: Some("A;B|C；D".into()),
+                ..Document::default()
+            }];
+            let cfg = Metadata {
+                split_delimiters: delimiters.into(),
+                keep_first_institution: Some(first),
+                ..Metadata::default()
+            };
+            let mut tables = Tables::default();
+            normalize(&mut docs, &cfg, &mut tables).unwrap();
+            assert_eq!(docs[0].institution.as_deref(), Some(expected));
+            assert_eq!(tables.extra["metadata_audit_table"][0]["new"], expected);
+        }
+    }
+
     #[test]
     fn metadata_changes_and_selection_follow_saved_sequence() {
         let steps:Vec<CorpusStep>=serde_json::from_value(json!([

@@ -1,7 +1,7 @@
 mod keywords;
 mod matrix;
 mod semantic;
-use crate::{Sheet, value_text};
+use crate::{ChartOptions, Sheet, value_text};
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
 use std::{
@@ -62,8 +62,8 @@ fn frame(title: &str, subtitle: &str, body: &str) -> String {
     )
 }
 
-fn ranking(title: &str, unit: &str, items: &[(String, u64)], color: &str) -> String {
-    bars(title, unit, items, color, false)
+fn ranking(title: &str, unit: &str, items: &[(String, u64)], color: &str, top_n: usize) -> String {
+    bars(title, unit, &items[..items.len().min(top_n)], color, false)
 }
 
 fn bars(title: &str, unit: &str, items: &[(String, u64)], color: &str, scores: bool) -> String {
@@ -76,18 +76,17 @@ fn bars(title: &str, unit: &str, items: &[(String, u64)], color: &str, scores: b
     };
     let label_width = items
         .iter()
-        .take(10)
         .map(|(name, _)| name.chars().map(advance).sum::<usize>())
         .max()
         .unwrap_or(0)
         .clamp(183, 455);
     let x = 120 + label_width;
     let track = if scores { 1020 - x } else { 1041 - x };
-    let count = items.len().clamp(1, 10);
+    let count = items.len().max(1);
     let step = (520 / count).min(108);
     let height = (step / 2).min(42);
     let top = -(height as i32) / 2;
-    for (i, (name, n)) in items.iter().take(10).enumerate() {
+    for (i, (name, n)) in items.iter().enumerate() {
         let y = 394 + step * i - step * (count - 1) / 2;
         let mut label = name.clone();
         if name.chars().map(advance).sum::<usize>() > label_width {
@@ -197,6 +196,14 @@ pub(crate) fn build(
     sheets: &[Sheet<'_>],
     cache: Option<&crate::ExportCache>,
 ) -> Result<Vec<Chart>> {
+    configured(sheets, cache, ChartOptions::default())
+}
+
+pub(crate) fn configured(
+    sheets: &[Sheet<'_>],
+    cache: Option<&crate::ExportCache>,
+    options: ChartOptions,
+) -> Result<Vec<Chart>> {
     let mut out = Vec::new();
     for s in sheets.iter().filter(|s| s.count > 0) {
         let (base, index) = s
@@ -205,7 +212,7 @@ pub(crate) fn build(
             .filter(|(_, n)| !n.starts_with(['0', '+']) && n.parse::<usize>().is_ok_and(|i| i > 1))
             .map_or((s.key, None), |(base, n)| (base, Some(n)));
         let start = out.len();
-        render_sheet(s, base, &mut out, cache)?;
+        render_sheet(s, base, &mut out, cache, options)?;
         if let Some(index) = index {
             let caption = escape(&clip(s.label, 44));
             for chart in &mut out[start..] {
@@ -226,14 +233,16 @@ fn render_sheet(
     base: &str,
     out: &mut Vec<Chart>,
     cache: Option<&crate::ExportCache>,
+    options: ChartOptions,
 ) -> Result<()> {
+    let top_n = options.top_n;
     if base.starts_with("semantic_") || base.starts_with("research_") {
-        out.extend(semantic::render(s, base)?);
+        out.extend(semantic::render(s, base, top_n)?);
         return Ok(());
     }
     let (key, title, unit, field, metric, color) = match base {
         "keyword_result" => {
-            keywords::projects(s, out, cache)?;
+            keywords::projects(s, out, cache, options)?;
             return Ok(());
         }
         "institution_topic_cooccurrence" => {
@@ -271,7 +280,7 @@ fn render_sheet(
             ranks.sort_by_key(|r| std::cmp::Reverse(r.1));
             out.push(Chart {
                 key: id.into(),
-                svg: ranking(name, caption, &ranks, PALETTE[2]),
+                svg: ranking(name, caption, &ranks, PALETTE[2], top_n),
             });
             return Ok(());
         }
@@ -303,14 +312,14 @@ fn render_sheet(
         }
         _ => return Ok(()),
     };
-    let mut records = Vec::with_capacity(11);
+    let mut records = Vec::with_capacity(top_n + 1);
     for i in s.chart_rows.clone() {
         let row = s.row(i)?;
         let Some(n) = row[metric].as_u64() else {
             continue;
         };
         let pos = records.partition_point(|(_, v)| *v >= n);
-        if pos < 10 {
+        if pos < top_n {
             let mut name = value_text(&row[field]);
             if base == "cooccurrence_table" {
                 name = format!(
@@ -320,13 +329,13 @@ fn render_sheet(
                 );
             }
             records.insert(pos, (name, n));
-            records.truncate(10);
+            records.truncate(top_n);
         }
     }
     if !records.is_empty() {
         out.push(Chart {
             key: key.into(),
-            svg: ranking(title, unit, &records, PALETTE[color]),
+            svg: ranking(title, unit, &records, PALETTE[color], top_n),
         });
     }
     Ok(())
@@ -352,11 +361,26 @@ fn svg_options() -> usvg::Options<'static> {
     }
 }
 
-pub(crate) fn png(chart: &Chart, path: &Path, dpi: u32) -> Result<()> {
-    let tree = usvg::Tree::from_str(&chart.svg, &svg_options())?;
+fn dimensions(dpi: u32) -> (f32, u32, u32) {
     let scale = dpi as f32 * 1.5 / 320.;
     let width = (1200. * scale).ceil() as u32;
     let height = (740. * scale).ceil() as u32;
+    (scale, width, height)
+}
+
+/// The RGBA raster and an allowance for encoder and rendering scratch.
+/// The vector tree and shared fonts depend on the actual chart.
+pub fn png_workspace(dpi: u32) -> u64 {
+    let (_, width, height) = dimensions(dpi);
+    u64::from(width)
+        .saturating_mul(u64::from(height))
+        .saturating_mul(8)
+        .saturating_add(1 << 20)
+}
+
+pub(crate) fn png(chart: &Chart, path: &Path, dpi: u32) -> Result<()> {
+    let tree = usvg::Tree::from_str(&chart.svg, &svg_options())?;
+    let (scale, width, height) = dimensions(dpi);
     let mut pixels = tiny_skia::Pixmap::new(width, height).context("无法分配图表像素")?;
     pixels.fill(tiny_skia::Color::WHITE);
     resvg::render(

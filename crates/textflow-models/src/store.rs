@@ -12,9 +12,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{Model, ModelFile, catalog, download, model};
 
+mod sources;
 #[cfg(test)]
 mod tests;
 
+/// Sibling of the running executable, independent of workspace preferences.
+pub const BUNDLED_DIR: &str = "bundled-models";
 const RECEIPT: &str = "textflow-model.json";
 const BUFFER_SIZE: usize = 128 * 1024;
 
@@ -32,6 +35,9 @@ pub struct Status {
     pub state: State,
     pub bytes: u64,
     pub path: PathBuf,
+    /// True only when the active copy is supplied by this application.
+    #[serde(default)]
+    pub bundled: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -44,12 +50,28 @@ pub struct Progress {
 #[derive(Clone, Debug)]
 pub struct ModelStore {
     root: PathBuf,
+    bundled: Option<PathBuf>,
 }
 
 impl ModelStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|parent| parent.join(BUNDLED_DIR)));
+        Self {
+            root: root.into(),
+            bundled,
+        }
     }
+    /// Inspect or provision an explicit directory without using any fallback
+    /// from the build or verification tool's own installation.
+    pub fn user_only(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            bundled: None,
+        }
+    }
+    /// The user-managed location. Individual models may resolve elsewhere.
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -60,17 +82,15 @@ impl ModelStore {
         fs2::available_space(parent).ok()
     }
     pub fn path(&self, id: &str) -> Result<PathBuf> {
-        Ok(self.root.join(&model(id)?.id))
+        Ok(self.sources()?.resolve(model(id)?).path)
     }
 
     /// Cheap status for UI startup. Recheck content with verify before inference.
     pub fn inventory(&self) -> Result<Vec<Status>> {
-        if let Some(meta) = entry(&self.root)? {
-            check_directory(&meta)?;
-        }
+        let sources = self.sources()?;
         Ok(catalog()
             .iter()
-            .map(|m| status(&self.root.join(&m.id), m))
+            .map(|m| sources.resolve(m).status(m))
             .collect())
     }
 
@@ -110,8 +130,25 @@ impl ModelStore {
     /// Use these exact bytes to initialize an inference session. Checking a path
     /// and then opening it separately would permit a concurrent replacement.
     pub fn load_verified(&self, id: &str) -> Result<HashMap<String, Vec<u8>>> {
+        self.load_verified_matching(id, |_| true)
+    }
+
+    /// Verify user receipts and hash each selected file from either source
+    /// before handing its exact bytes to a loader. A predicate only selects
+    /// from the trusted catalog.
+    pub fn load_verified_matching(
+        &self,
+        id: &str,
+        include: fn(&str) -> bool,
+    ) -> Result<HashMap<String, Vec<u8>>> {
         let mut files = HashMap::new();
-        self.read_model(model(id)?, &mut |_| {}, &|| false, Some(&mut files))?;
+        self.read_model(
+            model(id)?,
+            &mut |_| {},
+            &|| false,
+            Some(&mut files),
+            include,
+        )?;
         Ok(files)
     }
 
@@ -121,6 +158,7 @@ impl ModelStore {
     }
 
     fn lock(&self) -> Result<File> {
+        self.check_user_location()?;
         fs::create_dir_all(&self.root).context("无法建立模型目录")?;
         check_directory(&fs::symlink_metadata(&self.root)?)?;
         let path = self.root.join(".textflow-models.lock");
@@ -258,7 +296,7 @@ impl ModelStore {
         emit: &mut dyn FnMut(Progress),
         cancel: &dyn Fn() -> bool,
     ) -> Result<PathBuf> {
-        self.read_model(m, emit, cancel, None)
+        self.read_model(m, emit, cancel, None, |_| true)
     }
 
     fn read_model(
@@ -267,11 +305,12 @@ impl ModelStore {
         emit: &mut dyn FnMut(Progress),
         cancel: &dyn Fn() -> bool,
         mut keep: Option<&mut HashMap<String, Vec<u8>>>,
+        include: fn(&str) -> bool,
     ) -> Result<PathBuf> {
         check_cancel(cancel)?;
         let path = self.installed(m)?;
         let mut done = 0;
-        for file in &m.files {
+        for file in m.files.iter().filter(|f| include(&f.name)) {
             check_cancel(cancel)?;
             emit(Progress {
                 file: file.name.clone(),
@@ -309,19 +348,16 @@ impl ModelStore {
     }
 
     pub(crate) fn installed(&self, m: &Model) -> Result<PathBuf> {
-        let path = self.root.join(&m.id);
-        if entry(&self.root)?.is_none() {
-            bail!("尚未安装 {}，请在模型中心下载或离线导入。", m.name)
-        }
-        check_directory(&fs::symlink_metadata(&self.root)?)?;
-        if entry(&path)?.is_none() {
-            bail!("尚未安装 {}，请在模型中心下载或离线导入。", m.name)
-        }
-        owned(&path, m)?;
-        Ok(path)
+        let source = self.sources()?.resolve(m);
+        source.check(m)?;
+        Ok(source.path)
     }
 
     fn remove_model(&self, m: &Model) -> Result<()> {
+        ensure!(
+            !self.sources()?.resolve(m).bundled,
+            "内置模型为只读，不能从模型库移除。"
+        );
         let _lock = self.lock()?;
         let dir = self.root.join(&m.id);
         if entry(&dir)?.is_none() {
@@ -527,36 +563,6 @@ fn owned(dir: &Path, m: &Model) -> Result<Receipt> {
         }
     }
     Ok(r)
-}
-
-fn status(path: &Path, m: &Model) -> Status {
-    let mut s = Status {
-        id: m.id.clone(),
-        state: State::Corrupt,
-        bytes: 0,
-        path: path.to_owned(),
-    };
-    if matches!(entry(path), Ok(None)) {
-        s.state = State::Missing;
-        return s;
-    }
-    let Ok(receipt) = owned(path, m) else {
-        return s;
-    };
-    let mut valid = true;
-    for (file, time) in m.files.iter().zip(receipt.modified) {
-        match entry(&path.join(&file.name)) {
-            Ok(Some(meta)) => {
-                s.bytes += meta.len();
-                valid &= meta.len() == file.size && stamp(&meta) == time;
-            }
-            _ => valid = false,
-        }
-    }
-    if valid {
-        s.state = State::Ready;
-    }
-    s
 }
 
 fn remove_known(dir: &Path, m: &Model) -> Result<()> {

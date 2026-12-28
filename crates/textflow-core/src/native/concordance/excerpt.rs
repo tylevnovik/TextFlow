@@ -2,6 +2,7 @@
 //! authoritative when the raw spelling, segmentation or occurrence count differs.
 use super::{Passage, Target};
 use std::{borrow::Cow, ops::Range};
+use textflow_compute::semantic::semantic::compact_script;
 
 #[derive(Debug, Default)]
 pub(super) struct SourceMarks([Word; 2]);
@@ -68,6 +69,23 @@ fn separated(text: &str, needle: &str, limit: usize) -> Vec<Range<usize>> {
 }
 
 impl SourceMarks {
+    pub fn keyword(original: &str, positions: &[usize], query: &super::phrases::Keyword) -> Self {
+        let needle = query.query();
+        let matches = keyword_ranges(original, needle, positions.len() + 1);
+        let approximate = matches.len() != positions.len()
+            || matches
+                .iter()
+                .any(|span| !original[span.clone()].eq_ignore_ascii_case(needle));
+        Self([
+            Word {
+                tokens: positions.to_vec(),
+                matches,
+                approximate,
+            },
+            Word::default(),
+        ])
+    }
+
     pub fn build(original: &str, tokens: &[String], target: &Target) -> Self {
         let mut out = Self::default();
         let lower = if original.bytes().any(|c| c.is_ascii_uppercase()) {
@@ -107,6 +125,79 @@ impl SourceMarks {
         }
         out
     }
+}
+
+// Keep original UTF-8 byte offsets through case folding and whitespace
+// normalization. Newlines and punctuation must not disappear here.
+fn spelling(text: &str, underscores: bool, mut emit: impl FnMut(char, Range<usize>)) {
+    let mut previous = None;
+    let mut blank = None;
+    for (at, ch) in text.char_indices() {
+        let horizontal =
+            ch.is_whitespace() && !matches!(ch, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}');
+        if horizontal || (underscores && ch == '_') {
+            blank.get_or_insert(at);
+            continue;
+        }
+        // A rendered "AI 芯片" can be written "AI芯片" in the source.
+        // Ignore these horizontal spaces on both sides of a Han/kana
+        // boundary, while keeping Latin word divisions and line breaks.
+        if let Some(start) = blank.take()
+            && let Some(last) = previous
+            && !(compact_script(last) && ch.is_alphanumeric()
+                || compact_script(ch) && last.is_alphanumeric())
+        {
+            emit(' ', start..at);
+        }
+        for lower in ch.to_lowercase() {
+            emit(lower, at..at + ch.len_utf8());
+        }
+        previous = Some(ch);
+    }
+}
+
+fn keyword_ranges(original: &str, query: &str, limit: usize) -> Vec<Range<usize>> {
+    let aliases = query.contains([' ', '_']);
+    let mut needle = String::new();
+    spelling(query, aliases, |ch, _| needle.push(ch));
+    if needle.is_empty() {
+        return vec![];
+    }
+    let mut text = String::with_capacity(original.len());
+    spelling(original, aliases, |ch, _| text.push(ch));
+    let word = |c: char| (c.is_alphanumeric() || c == '_') && !compact_script(c);
+    let left = needle.starts_with(word);
+    let right = needle.ends_with(word);
+    let mut hits = text
+        .match_indices(&needle)
+        .map(|(start, found)| start..start + found.len())
+        .peekable();
+    let mut spans = Vec::new();
+    if hits.peek().is_some() {
+        // Replay once rather than allocating an offset per source byte.
+        let (mut offset, mut begin) = (0, 0);
+        spelling(original, aliases, |ch, raw| {
+            if spans.len() < limit
+                && let Some(hit) = hits.peek()
+            {
+                if offset == hit.start {
+                    begin = raw.start;
+                }
+                offset += ch.len_utf8();
+                if offset == hit.end {
+                    // Guard the original edges. An internal underscore can
+                    // spell a space, but "pre_solar_energy" is a larger word.
+                    if !(left && original[..begin].ends_with(word))
+                        && !(right && original[raw.end..].starts_with(word))
+                    {
+                        spans.push(begin..raw.end);
+                    }
+                    hits.next();
+                }
+            }
+        });
+    }
+    spans
 }
 impl Word {
     fn locate(&self, window: &Range<usize>) -> Option<Range<usize>> {
@@ -207,6 +298,7 @@ mod tests {
             source: String::new(),
             original: text.into(),
             positions: (0..tokens.len()).collect(),
+            widths: Vec::new(),
             marks: SourceMarks::build(text, &tokens, &target),
             tokens,
         }

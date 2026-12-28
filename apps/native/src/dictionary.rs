@@ -46,6 +46,9 @@ impl DictionaryState {
 impl Studio {
     pub fn load_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.dict.table.is_empty() {
+            // A blank project has categories, but no table request whose
+            // completion would otherwise redraw the newly selected category.
+            cx.notify();
             return;
         }
         let key = textflow_core::result_key("audit_table", self.dict.audit_route);
@@ -155,7 +158,7 @@ impl Studio {
             cx,
         )
     }
-    fn edit_target(&self) -> Option<&model::Sheet> {
+    pub(crate) fn edit_target(&self) -> Option<&model::Sheet> {
         let tables = &self
             .project()?
             .dictionary_set
@@ -234,7 +237,7 @@ impl Studio {
             cx,
         )
     }
-    fn batch_terms(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn batch_terms(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.edit_target() else {
             self.new_sheet(w, cx);
             return;
@@ -266,7 +269,7 @@ impl Studio {
             cx,
         )
     }
-    fn import_dictionary(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn import_dictionary(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.choose_files(
             false,
             "导入 JSON 词表",
@@ -282,11 +285,45 @@ impl Studio {
             cx,
         )
     }
-    fn remove_entry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn remove_entry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(entry) = self.selected().as_deref() {
             self.ask(Question::new("删除项目词条？",format!("删除「{}」，下一次运行不再应用这一条记录。",clip(field(entry,"source"),60)),"删除").destructive(),
                 Confirm::Submit(Op::EditTable,json!({"kind":self.dict.kind,"table_id":self.dict.table,"operation":"remove","entry_id":entry["id"]})),w,cx)
         }
+    }
+
+    fn dictionary_category(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let picker = Picker::new(
+            "category",
+            "类型",
+            model::DICTIONARIES
+                .iter()
+                .map(|k| Choice::new(dictionary_label(k), self.dict.kind == *k, k.to_string()))
+                .collect(),
+            cx.listener(|s, k: &String, w, cx| {
+                s.switch_dictionary(k.clone(), String::new(), w, cx)
+            }),
+        );
+        // In a narrow window all eight categories share this one trigger.
+        // Keep sheet, entry and toolbar actions off the category picker.
+        let control = row().flex_shrink_0().child(picker);
+        match self.coach_target() {
+            Some(kind) if model::DICTIONARIES.contains(&kind) => self.coach_frame(kind, control, p),
+            _ => control,
+        }
+    }
+
+    pub(crate) fn dictionary_columns(&self) -> grid::Columns {
+        let mut cols = grid::columns(&[
+            ("source", "词条", 30.),
+            ("target", "目标词", 22.),
+            ("enabled", "状态", 14.),
+            ("notes", "备注", 18.),
+        ]);
+        if !matches!(self.dict.kind.as_str(), "custom_lexicon" | "phrase_lexicon") {
+            cols.insert(3, ("last_hits".into(), "上次命中".into(), 16.));
+        }
+        cols
     }
 
     pub fn dictionaries(&self, p: Palette, cx: &Context<Self>) -> Div {
@@ -295,11 +332,60 @@ impl Studio {
         };
         let wide = self.panel_width >= 880.;
         let kinds = &pr.dictionary_set.collections;
+        let layout = self.dictionary_layout(p, cx, wide, pr);
+        // A migrated dictionary may omit the previously selected category.
+        // Keep the same compact picker available even before a sheet exists.
+        let empty_body = || {
+            col().flex_1().when(!wide && !kinds.is_empty(), |d| {
+                d.child(row().child(self.dictionary_category(p, cx)))
+            })
+        };
         let Some(collection) = kinds.get(&self.dict.kind) else {
-            return blank(Icon::BookOpen, "未配置词表", "可新建或导入项目词表。", p);
+            return layout.child(empty_body().child(blank(
+                Icon::BookOpen,
+                "未配置词表",
+                "请选择其他词表分类。",
+                p,
+            )));
         };
         let Some(sheet) = collection.tables.iter().find(|t| self.dict.table == t.id) else {
-            return col();
+            let kind = dictionary_label(&self.dict.kind);
+            let hint = match self.dict.kind.as_str() {
+                "phrase_lexicon" => "把需要完整保留的短语写入词表，分词时按一个词处理。",
+                "stopwords" => {
+                    "把无需统计的词写入停用词表。要让分词保留完整词组，请选「短语保护」。"
+                }
+                _ => "新建项目词表后即可添加词条，也可以直接导入同类型的 JSON 词表。",
+            };
+            return layout.child(
+                empty_body().child(
+                    blank(
+                        Icon::BookOpenText,
+                        &format!("「{kind}」还没有词表"),
+                        hint,
+                        p,
+                    )
+                    .child(
+                        row()
+                            .gap(px(9.))
+                            .child(
+                                button("empty-create-sheet", Icon::Plus, "新建词表", true, cx)
+                                    .on_click(cx.listener(|s, _, w, cx| s.new_sheet(w, cx))),
+                            )
+                            .child(
+                                button(
+                                    "empty-import-sheet",
+                                    Icon::FileUp,
+                                    "导入 JSON 词表",
+                                    false,
+                                    cx,
+                                )
+                                .guided(self, p)
+                                .on_click(cx.listener(|s, _, w, cx| s.import_dictionary(w, cx))),
+                            ),
+                    ),
+                ),
+            );
         };
         let choices = collection
             .tables
@@ -334,39 +420,28 @@ impl Studio {
         let top = row()
             .gap(px(8.))
             .flex_shrink_0()
-            .when(!wide, |d| {
-                d.child(Picker::new(
-                    "category",
-                    "类型",
-                    model::DICTIONARIES
-                        .iter()
-                        .map(|k| {
-                            Choice::new(dictionary_label(k), self.dict.kind == *k, k.to_string())
-                        })
-                        .collect(),
-                    cx.listener(|s, k: &String, w, cx| {
-                        s.switch_dictionary(k.clone(), String::new(), w, cx)
-                    }),
-                ))
-            })
-            .child(selector)
+            .when(!wide, |d| d.child(self.dictionary_category(p, cx)))
+            .child(self.coach_frame("dict-sheet", row().child(selector), p))
             .child(gap())
-            .child(toggle);
+            .child(self.coach_frame("dict-enable", row().child(toggle), p));
         let actions = row()
             .gap(px(6.))
             .flex_shrink_0()
             .child(self.search_row(p))
             .child(
                 link("batch-entry", "批量添加", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.batch_terms(w, cx))),
             )
             .child(
                 mini("import-sheet", Icon::FileUp, "导入 JSON 词表", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.import_dictionary(w, cx))),
             )
             .child(
-                mini("export-sheet", Icon::FileDown, "导出当前词表", p).on_click(cx.listener(
-                    |s, _, w, cx| {
+                mini("export-sheet", Icon::FileDown, "导出当前词表", p)
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         s.save_as(
                             &format!("{}.json", s.dict.kind),
                             Op::ExportDictionarySheet,
@@ -374,8 +449,7 @@ impl Studio {
                             w,
                             cx,
                         )
-                    },
-                )),
+                    })),
             );
         let mut content = col()
             .flex_1()
@@ -396,8 +470,9 @@ impl Studio {
                     .child(tiny(collection.description.clone(), p))
                     .child(gap())
                     .child(
-                        mini("dict-desc", Icon::Info, "查看词表说明与来源", p).on_click(
-                            cx.listener(|s, _, w, cx| {
+                        mini("dict-desc", Icon::Info, "查看词表说明与来源", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 let d = &s.dict.loaded;
                                 s.show(
                                     Form::new(
@@ -413,8 +488,7 @@ impl Studio {
                                     w,
                                     cx,
                                 )
-                            }),
-                        ),
+                            })),
                     ),
             )
             .child(actions);
@@ -439,22 +513,28 @@ impl Studio {
                     .flex_shrink_0()
                     .gap(px(12.))
                     .child(
-                        Picker::new(
+                        self.coach_frame(
                             "audit-route",
-                            "命中来源",
-                            choices,
-                            cx.listener(|s, v: &String, w, cx| {
-                                if let Ok(route) = v.parse::<usize>()
-                                    && route != s.dict.audit_route
-                                    && s.busy.is_none()
-                                {
-                                    s.dict.audit_route = route;
-                                    s.dict.loaded = Default::default();
-                                    s.load_sheet(w, cx);
-                                }
-                            }),
-                        )
-                        .probe("audit-route"),
+                            row().child(
+                                Picker::new(
+                                    "audit-route",
+                                    "命中来源",
+                                    choices,
+                                    cx.listener(|s, v: &String, w, cx| {
+                                        if let Ok(route) = v.parse::<usize>()
+                                            && route != s.dict.audit_route
+                                            && s.busy.is_none()
+                                        {
+                                            s.dict.audit_route = route;
+                                            s.dict.loaded = Default::default();
+                                            s.load_sheet(w, cx);
+                                        }
+                                    }),
+                                )
+                                .probe("audit-route"),
+                            ),
+                            p,
+                        ),
                     )
                     .child(tiny("按上一次运行的路径查看规则命中", p)),
             );
@@ -489,11 +569,11 @@ impl Studio {
                                 #[cfg(feature = "capture")]
                                 gpui_liquid_glass::capture::record("dict-populated", &_bounds, _cx)
                             })
-                            .child(link("dict-populated", label, p).on_click(cx.listener(
-                                move |s, _, w, cx| {
+                            .child(link("dict-populated", label, p).guided(self, p).on_click(
+                                cx.listener(move |s, _, w, cx| {
                                     s.switch_dictionary(s.dict.kind.clone(), target.clone(), w, cx)
-                                },
-                            ))),
+                                }),
+                            )),
                     ),
                 );
             } else {
@@ -505,15 +585,7 @@ impl Studio {
                 ));
             }
         } else {
-            let mut cols = grid::columns(&[
-                ("source", "词条", 30.),
-                ("target", "目标词", 22.),
-                ("enabled", "状态", 14.),
-                ("notes", "备注", 18.),
-            ]);
-            if !matches!(self.dict.kind.as_str(), "custom_lexicon" | "phrase_lexicon") {
-                cols.insert(3, ("last_hits".into(), "上次命中".into(), 16.));
-            }
+            let cols = self.dictionary_columns();
             content = content.child(self.grid_view(cols, p, cx));
         }
         content = content.child(
@@ -531,25 +603,35 @@ impl Studio {
                 .child(gap())
                 .when(self.selected().as_deref().is_some(), |d| {
                     d.child(
-                        mini("entry-details", Icon::Eye, "词条详情", p).on_click(cx.listener(
-                            |s, _, w, cx| {
+                        mini("entry-details", Icon::Eye, "词条详情", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 if let Some(v) = s.selected().as_deref().cloned() {
                                     s.details("词条详情", &v, w, cx)
                                 }
-                            },
-                        )),
+                            })),
                     )
                     .when(sheet.editable && !sheet.built_in, |d| {
-                        d.child(mini("edit-entry", Icon::Pencil, "编辑词条", p).on_click(
-                            cx.listener(|s, _, w, cx| s.edit_entry(s.grid.items.selected, w, cx)),
-                        ))
+                        d.child(
+                            mini("edit-entry", Icon::Pencil, "编辑词条", p)
+                                .guided(self, p)
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    s.edit_entry(s.grid.items.selected, w, cx)
+                                })),
+                        )
                         .child(
                             mini("delete-entry", Icon::Trash, "删除词条", p)
+                                .guided(self, p)
                                 .on_click(cx.listener(|s, _, w, cx| s.remove_entry(w, cx))),
                         )
                     })
                 }),
         );
+        layout.child(content)
+    }
+
+    fn dictionary_layout(&self, p: Palette, cx: &Context<Self>, wide: bool, pr: &Project) -> Div {
+        let kinds = &pr.dictionary_set.collections;
         let mut layout = row()
             .flex_1()
             .items_stretch()
@@ -571,6 +653,7 @@ impl Studio {
                         .justify_between()
                         .when(active, |d| d.bg(tint(brand(p), 25)))
                         .when(!active, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
+                        .guided(self, p)
                         .child(text(
                             dictionary_label(k),
                             13.,
@@ -596,7 +679,7 @@ impl Studio {
                 )
                 .child(div().w(px(1.)).bg(rgb(line(p))));
         }
-        layout.child(content)
+        layout
     }
 }
 

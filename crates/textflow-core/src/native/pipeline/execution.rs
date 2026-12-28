@@ -11,13 +11,14 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
-use textflow_compute::{Report, RowCache, Snapshot, exchange};
+use textflow_compute::{AnalysisEvent, Report, RowCache, Snapshot, exchange};
 use textflow_kernels::runtime;
 
 pub(super) struct Job<'a> {
     pub root: &'a Path,
     pub key: &'a str,
     pub incremental: bool,
+    pub forecast: &'a crate::resources::Decision,
     pub target: Delivery<'a>,
 }
 pub(super) struct Completed {
@@ -41,25 +42,55 @@ impl Job<'_> {
         let plan = self.target.plan;
         let control = self.target.control;
         if let Some(saved) = prior {
-            notify(
-                emit,
-                0.22,
-                "输入和工作流未变，核验上次计算并生成新文件",
-                plan,
-            );
-            control.check()?;
-            let start = Instant::now();
-            if let Some((product, source)) = saved.reissue(db, &self.target)? {
-                notify(emit, 0.72, "已复用相同输入的结果，准备独立存档", plan);
+            let gate = saved
+                .forecast(self.forecast)
+                .decide(control.memory_budget()?);
+            if gate.mode != crate::resources::Mode::Blocked {
+                emit(Progress::admission(0.20, &gate));
+                notify(
+                    emit,
+                    0.22,
+                    "输入和工作流未变，核验上次计算并生成新文件",
+                    plan,
+                );
                 control.check()?;
-                return Ok(Completed {
-                    reused_tables: product.tables.len(),
-                    product,
-                    source: Some(source),
-                    cache: None,
-                    package_ms: start.elapsed().as_secs_f64() * 1000.,
-                });
+                let start = Instant::now();
+                if let Some((mut product, source)) = gate.run(|| saved.reissue(db, &self.target))? {
+                    product.report.parallelism = gate.estimate.threads;
+                    product.report.resources = Some(gate);
+                    notify(emit, 0.72, "已复用相同输入的结果，准备独立存档", plan);
+                    control.check()?;
+                    return Ok(Completed {
+                        reused_tables: product.tables.len(),
+                        product,
+                        source: Some(source),
+                        cache: None,
+                        package_ms: start.elapsed().as_secs_f64() * 1000.,
+                    });
+                }
             }
+        }
+        // Recheck after writing the request or probing an evicted cache.
+        // Do not let a cheap cache check authorize a cold computation.
+        let cold = crate::resources::Forecast::loaded(
+            self.forecast.estimate.input,
+            &plan.options,
+            control.memory_budget()?,
+        );
+        if cold.mode == crate::resources::Mode::Blocked {
+            emit(Progress::admission(0.22, &cold));
+            cold.ensure_allowed()?;
+        }
+        if cold.mode == crate::resources::Mode::Normal
+            && !cold.tight()
+            && cold.estimate.threads > 1
+            && (plan.has("save_png") || plan.has("save_html_report"))
+        {
+            runtime::install(|| {
+                rayon::spawn(|| {
+                    let _ = std::panic::catch_unwind(textflow_files::warm_fonts);
+                })
+            });
         }
         let mut cache = cache::Cache::open(
             self.root,
@@ -71,10 +102,15 @@ impl Job<'_> {
         if let Some(store) = &mut cache {
             store.programs = std::mem::take(programs);
         }
-        let report = request.analyze_cancellable(
+        let report = request.analyze_monitored(
             cache.as_mut().map(|s| s as &mut dyn RowCache),
             control,
-            |step, message| notify(emit, 0.22 + 0.49 * step, message, plan),
+            |event| match event {
+                AnalysisEvent::Admission(gate) => emit(Progress::admission(0.22, gate)),
+                AnalysisEvent::Progress(step, message) => {
+                    notify(emit, 0.22 + 0.49 * step, message, plan)
+                }
+            },
         )?;
         if let Some(store) = &mut cache {
             *programs = std::mem::take(&mut store.programs);
@@ -82,7 +118,8 @@ impl Job<'_> {
         notify(emit, 0.72, "打包统计结果，生成图表和报告", plan);
         control.check()?;
         let start = Instant::now();
-        let product = self.package(report, archive)?;
+        let gate = report.resources.clone().unwrap_or(cold);
+        let product = gate.run(|| self.package(report, archive))?;
         Ok(Completed {
             product,
             cache,
@@ -99,9 +136,22 @@ impl Job<'_> {
         for table in &mut files.sheets {
             table.set_checkpoint(&check);
         }
+        let workers = runtime::threads();
+        let parallel = workers > 1
+            && report
+                .resources
+                .as_ref()
+                .is_none_or(|g| !g.estimate.sequential_branches)
+            && outputs::can_overlap(
+                target.plan,
+                &files,
+                report.token_count,
+                workers,
+                target.control.memory_budget()?.usable_bytes,
+            );
         let mut pack = || archive.pack(self.key, self.incremental, &files.sheets);
-        let write = || outputs::write(target.plan, target.dir, target.run, &files, target.cache);
-        let (packed, written) = if runtime::threads() > 1 && report.token_count < 2_000_000 {
+        let write = || outputs::write(target, &files, parallel);
+        let (packed, written) = if parallel {
             runtime::install(|| rayon::join(pack, write))
         } else {
             let packed = pack();

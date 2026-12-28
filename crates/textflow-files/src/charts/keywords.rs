@@ -103,6 +103,7 @@ pub(super) fn projects(
     sheet: &Sheet<'_>,
     out: &mut Vec<Chart>,
     cache: Option<&crate::ExportCache>,
+    options: crate::ChartOptions,
 ) -> Result<()> {
     let mut terms = vec![];
     let mut coverage = BTreeMap::<String, u64>::new();
@@ -120,12 +121,11 @@ pub(super) fn projects(
         }
     }
     terms.sort_by(|a, b| b.1.total_cmp(&a.1));
-    terms.truncate(52);
     if !terms.is_empty() {
         // The project-level score is distinct from the document count.
         let ranks = terms
             .iter()
-            .take(10)
+            .take(options.top_n)
             .map(|(s, v)| (s.clone(), (v * 1e6).round() as u64))
             .collect::<Vec<_>>();
         out.push(Chart {
@@ -137,9 +137,16 @@ pub(super) fn projects(
         list.sort_by_key(|x| Reverse(x.1));
         out.push(Chart {
             key: "project_keywords".into(),
-            svg: ranking("关键词覆盖", "按文档数降序 · 篇", &list, PALETTE[1]),
+            svg: ranking(
+                "关键词覆盖",
+                "按文档数降序 · 篇",
+                &list,
+                PALETTE[1],
+                options.top_n,
+            ),
         });
     }
+    terms.truncate(options.wordcloud_limit);
     let layout = match cache {
         Some(cache) => cache.layout(&terms, || cloud(&terms))?,
         None => cloud(&terms)?,

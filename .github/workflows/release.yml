@@ -36,14 +36,11 @@ jobs:
           if ($LASTEXITCODE) { throw "Rust toolchain setup failed." }
           bun run config:check
 
-      - name: Check the release tag and install NSIS
+      - name: Check the release tag
         shell: pwsh
         run: |
           $version = (Get-Content textflow.config.json -Raw | ConvertFrom-Json).product.version
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag and product versions do not match." }
-          if (-not (Test-Path -LiteralPath "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
-            choco install nsis --yes --no-progress
-          }
 
       - name: Test release tools
         run: bun run test:tools
@@ -51,7 +48,7 @@ jobs:
       - name: Run Rust workspace tests
         run: bun run test:desktop
 
-      - name: Build native desktop, Compute and installer
+      - name: Build portable Studio
         run: bun run build
 
       - name: Exercise release resources and the shipped WebAssembly plugin
@@ -61,7 +58,7 @@ jobs:
           if ($stage.Count -ne 1) { throw "Expected one fresh release tree." }
           & ./scripts/test-native-workflows.ps1 -ApplicationRoot (Join-Path $stage[0].FullName 'studio') -ReleaseTests
 
-      - name: Verify both archives and the installer
+      - name: Verify portable Studio and its bundled engine
         run: bun run test:package
 
       - name: Create draft for manual review
@@ -70,8 +67,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content textflow.config.json -Raw | ConvertFrom-Json).product.version
-          $names = @("TextFlow-Studio-$version-windows-x64-setup.exe",
-            "TextFlow-Studio-$version-windows-x64-portable.zip",
-            "TextFlow-Compute-$version-windows-x64.zip", "SHA256SUMS")
+          $names = @("TextFlow-Studio-$version-windows-x64-portable.zip", "SHA256SUMS")
           $artifacts = @($names | ForEach-Object { (Get-Item -LiteralPath "dist/native/$_" -ErrorAction Stop).FullName })
           gh release create $env:GITHUB_REF_NAME --draft --verify-tag --title "TextFlow Studio $env:GITHUB_REF_NAME" --generate-notes @artifacts

@@ -4,16 +4,60 @@ use workflow::{Lineage, Node, Position};
 
 mod arrange;
 mod canvas_view;
+pub(crate) mod coach;
 mod commands;
 mod labels;
+mod navigator;
+mod orb;
 mod semantic;
+
+/// Project bindings are inspectable metadata. An older workflow may carry
+/// a different value, in which case keep the original editor available.
+pub(crate) struct Binding {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub hint: &'static str,
+}
+pub(crate) fn project_binding(kind: &str, key: &str) -> Option<Binding> {
+    Some(match (kind, key) {
+        ("corpus_input", "resource_mode") => Binding {
+            id: "project_corpus",
+            title: "当前项目的语料库",
+            hint: "在「参数设置」中调整「处理范围」，可以只分析选中的文档。",
+        },
+        ("dictionary_input", "resource_mode") => Binding {
+            id: "project_dictionary",
+            title: "当前项目的词表",
+            hint: "在「词表中心」编辑词条。在「参数设置」中开关各类规则。",
+        },
+        ("dictionary_input", "resource_id") => Binding {
+            id: "project:dictionary_set",
+            title: "project:dictionary_set",
+            hint: "这个标识指向当前项目的全部词表。用「选择词表分表」节点指定分表。",
+        },
+        _ => return None,
+    })
+}
+
+impl Studio {
+    /// Use the catalog's options and live help in both the graph and Quick
+    /// Statistics. This keeps display labels independent of wire values.
+    pub(super) fn method_picker(&self, kind: &str, key: &str) -> Option<Item> {
+        let def = self.ws.definition(kind)?;
+        Some(commands::schema_field(
+            def.parameter(key)?,
+            &Value::Null,
+            def,
+        ))
+    }
+}
 
 const WIDTH: f32 = 168.;
 const HEIGHT: f32 = 75.;
 const SX: f32 = 0.51;
 const SY: f32 = 0.38;
 const MAP_W: f32 = 164.;
-const MAP_H: f32 = 89.;
+const MAP_H: f32 = 98.;
 
 #[derive(Default, Clone, Copy, Debug)]
 struct Camera {
@@ -76,6 +120,16 @@ impl Axis {
     }
 }
 enum Drag {
+    Navigator {
+        start: Point<Pixels>,
+        old: Camera,
+        anchor: Camera,
+        scale: f32,
+    },
+    Panel {
+        start: Point<Pixels>,
+        old: (f32, f32),
+    },
     Canvas {
         start: Point<Pixels>,
         old: Camera,
@@ -100,26 +154,37 @@ pub struct Graph {
     width: f32,
     height: f32,
     drag: Option<Drag>,
-    undo: Vec<Workflow>,
-    redo: Vec<Workflow>,
+    pub(crate) undo: Vec<Workflow>,
+    pub(crate) redo: Vec<Workflow>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     mini_bounds: Rc<Cell<Bounds<Pixels>>>,
-    map_hidden: bool,
-    tree_hidden: bool,
+    pub(crate) map_hidden: bool,
+    map_offset: (f32, f32),
+    pub(crate) tree_hidden: bool,
     tree: ScrollHandle,
     pending_camera: bool,
     traced_from: Option<(Camera, String)>,
     pub incremental: bool,
     checking: Option<Task<()>>,
 }
-fn category(p: Palette, kind: &str) -> (Icon, u32, &'static str) {
+pub(crate) fn category_title(kind: &str) -> &'static str {
     match kind {
-        "input" => (Icon::Database, teal(p), "输入"),
-        "process" => (Icon::SlidersHorizontal, brand(p), "处理"),
-        "analysis" => (Icon::ChartNoAxesCombined, p.card[3], "分析"),
-        "output" => (Icon::FileDown, p.amber, "输出"),
-        _ => (Icon::Box, muted(p), "辅助"),
+        "input" => "输入",
+        "process" => "处理",
+        "analysis" => "分析",
+        "output" => "输出",
+        _ => "辅助",
     }
+}
+fn category(p: Palette, kind: &str) -> (Icon, u32, &'static str) {
+    let (icon, color) = match kind {
+        "input" => (Icon::Database, teal(p)),
+        "process" => (Icon::SlidersHorizontal, brand(p)),
+        "analysis" => (Icon::ChartNoAxesCombined, p.card[3]),
+        "output" => (Icon::FileDown, p.amber),
+        _ => (Icon::Box, muted(p)),
+    };
+    (icon, color, category_title(kind))
 }
 impl Graph {
     pub fn load(&mut self, workflow: Option<&Workflow>, reset: bool) {
@@ -259,13 +324,11 @@ impl Graph {
             z,
         }
     }
-    fn reveal_selected(&self) {
-        if let Some(i) = self
-            .draft
-            .nodes
-            .iter()
-            .position(|n| n.node_id == self.selected)
-        {
+    pub(crate) fn reveal_selected(&self) {
+        self.reveal_node(&self.selected);
+    }
+    pub(crate) fn reveal_node(&self, id: &str) {
+        if let Some(i) = self.draft.nodes.iter().position(|n| n.node_id == id) {
             self.tree.scroll_to_item(i);
         }
     }
@@ -321,7 +384,10 @@ impl Graph {
     fn zoom(&mut self, factor: f32) {
         self.camera.zoom(factor, self.width / 2., self.center_y());
     }
-    fn start_edit(&mut self) {
+    pub(crate) fn reset_zoom(&mut self) {
+        self.zoom(1. / self.camera.z);
+    }
+    pub(crate) fn start_edit(&mut self) {
         if self.undo.len() >= 32 {
             self.undo.remove(0);
         }
@@ -379,6 +445,21 @@ impl Graph {
     }
     fn follow(&mut self, at: Point<Pixels>) {
         match &self.drag {
+            Some(Drag::Navigator {
+                start,
+                anchor,
+                scale,
+                ..
+            }) => {
+                let d = at - *start;
+                self.camera.x = anchor.x - f32::from(d.x) * scale;
+                self.camera.y = anchor.y - f32::from(d.y) * scale;
+            }
+            Some(Drag::Panel { start, old }) => {
+                let d = at - *start;
+                self.map_offset = (old.0 - f32::from(d.x), old.1 - f32::from(d.y));
+                self.map_offset = self.map_offset();
+            }
             Some(Drag::Canvas { start, old }) => {
                 let d = at - *start;
                 self.camera.x = old.x + f32::from(d.x);
@@ -407,7 +488,10 @@ impl Graph {
     }
     fn release(&mut self, cancel: bool) {
         match self.drag.take() {
-            Some(Drag::Canvas { old, .. }) if cancel => self.camera = old,
+            Some(Drag::Canvas { old, .. } | Drag::Navigator { old, .. }) if cancel => {
+                self.camera = old
+            }
+            Some(Drag::Panel { old, .. }) if cancel => self.map_offset = old,
             Some(Drag::Node { original, id, .. }) => {
                 if let Some(n) = self.draft.node_mut(&id) {
                     let pos = std::mem::replace(&mut n.position, original);
@@ -522,6 +606,7 @@ impl Studio {
             "切换节点列表",
             p,
         )
+        .guided(self, p)
         .on_click(cx.listener(|s, _, _, cx| {
             s.graph.tree_hidden = !s.graph.tree_hidden;
             if !s.graph.tree_hidden {
@@ -538,23 +623,35 @@ impl Studio {
                 .child(collapse)
                 .child(
                     mini("semantic-quick", Icon::Network, "添加语义分析", p)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.semantic_picker(w, cx))),
                 );
         }
+        // The docked coach reduces the canvas height even on a wide screen.
+        // Recover space between tool rows, keeping every button full-sized.
+        let short = g.height < 390.;
+        let side = px(9.);
         let mut body = col()
             .h_full()
             .w(px(g.tree_width()))
             .flex_shrink_0()
-            .py(px(10.))
-            .px(px(9.))
-            .gap(px(8.));
+            .py(px(if short { 5. } else { 10. }))
+            .px(side)
+            .gap(px(if short { 3. } else { 8. }));
         let mut list = col()
             .id("object-tree")
             .size_full()
             .gap(px(2.))
-            .pb(px(6.))
+            .pb(px(if short { 2. } else { 6. }))
+            // Extend into the sidebar padding and reserve the GPUI track.
+            // The thumb must never cover a node number or completion mark.
+            .pr(Scrollbar::width())
             .overflow_y_scroll()
             .track_scroll(&g.tree);
+        let highlighted_kind = self.coach_node_kind();
+        let inspecting = self.orb_inspecting();
+        let visible_rows = (inspecting && g.tree.bounds_for_item(0).is_some())
+            .then(|| g.tree.top_item()..=g.tree.bottom_item());
         for (index, n) in g.draft.nodes.iter().enumerate() {
             let id = n.node_id.clone();
             let on = g.selected == id;
@@ -563,6 +660,9 @@ impl Studio {
             let tip = format!("{}  ·  {}", n.label, n.node_type);
             list = list.child(
                 tap(format!("tree-{id}"))
+                    .when(highlighted_kind == Some(n.node_type.as_str()), |d| {
+                        d.shadow(gpui_liquid_glass::components::focus_ring(teal(p)))
+                    })
                     .h(px(31.))
                     .flex_shrink_0()
                     .w_full()
@@ -591,10 +691,17 @@ impl Studio {
                         "completed" => d.child(icon(Icon::Check, 13., teal(p))),
                         "failed" => d.child(dot(p.minus)),
                         _ if g.camera.z >= labels::INDEX_ZOOM => {
-                            d.child(text(format!("{:02}", index + 1), 10., p.faint))
+                            d.child(text(format!("{:02}", index + 1), 10., p.faint).flex_shrink_0())
                         }
                         _ => d,
                     })
+                    .when(
+                        inspecting
+                            && visible_rows
+                                .as_ref()
+                                .is_none_or(|rows| rows.contains(&index)),
+                        |d| self.orb_mark(d.relative(), crate::coach::Subject::Node(id.clone())),
+                    )
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
                         s.graph.center(&id);
@@ -609,10 +716,12 @@ impl Studio {
         let selected = g.draft.node(&g.selected);
         let tools = row()
             .justify_between()
-            .child(
+            .child(overview::tutorial::probe(
+                "add-node",
                 mini("add-node", Icon::Plus, "添加节点", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.add_node(w, cx))),
-            )
+            ))
             .when(g.draft.can_branch(&g.selected), |bar| {
                 bar.child(
                     row()
@@ -632,44 +741,52 @@ impl Studio {
                                 },
                                 p,
                             )
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.branch_node(w, cx))),
                         ),
                 )
             })
-            .child(
+            .child(overview::tutorial::probe(
+                "connect",
                 mini("connect", Icon::Link2, "从选中节点连线", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.link_node(w, cx))),
-            )
+            ))
             .child(
                 mini("unlink", Icon::Unlink, "查看和断开连接", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.unlink_node(w, cx))),
             )
             .child(
                 mini("drop-node", Icon::Trash, "删除选中节点", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.remove_node(w, cx))),
             );
         body = body
             .child(
                 row()
                     .pl(px(4.))
-                    .child(bold("流程节点", 14., ink(p)))
-                    .child(gap())
-                    .child(bold(
-                        if !g.draft.native_profile() {
-                            "旧版流程"
-                        } else if g.incremental {
-                            "增量运行"
-                        } else {
-                            "完整复算"
-                        },
-                        12.,
-                        if g.draft.native_profile() {
-                            teal(p)
-                        } else {
-                            p.amber
-                        },
-                    ))
-                    .child(gap())
+                    .gap(px(5.))
+                    .justify_between()
+                    .child(bold("流程节点", 14., ink(p)).truncate())
+                    .child(
+                        bold(
+                            if !g.draft.native_profile() {
+                                "旧版流程"
+                            } else if g.incremental {
+                                "增量运行"
+                            } else {
+                                "完整复算"
+                            },
+                            12.,
+                            if g.draft.native_profile() {
+                                teal(p)
+                            } else {
+                                p.amber
+                            },
+                        )
+                        .flex_shrink_0(),
+                    )
                     .child(collapse),
             )
             .child(
@@ -677,10 +794,12 @@ impl Studio {
                     .justify_between()
                     .child(
                         mini("flow-settings", Icon::Settings2, "工作流与运行方式", p)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.workflow_settings(w, cx))),
                     )
                     .child(
                         mini("undo", Icon::Undo2, "撤销编辑", p)
+                            .guided(self, p)
                             .opacity(if g.undo.is_empty() { 0.37 } else { 1. })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if s.busy.is_none() {
@@ -691,6 +810,7 @@ impl Studio {
                     )
                     .child(
                         mini("redo", Icon::Redo2, "重做", p)
+                            .guided(self, p)
                             .opacity(if g.redo.is_empty() { 0.37 } else { 1. })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if s.busy.is_none() {
@@ -706,17 +826,18 @@ impl Studio {
                             "检查原生工作流  Ctrl + K",
                             p,
                         )
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.check_graph(true, w, cx);
                         })),
                     )
                     .child(
-                        mini("show-map", Icon::Map, "切换小地图", p).on_click(cx.listener(
-                            |s, _, _, cx| {
+                        mini("show-map", Icon::Map, "切换小地图", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, _, cx| {
                                 s.graph.map_hidden = !s.graph.map_hidden;
                                 cx.notify()
-                            },
-                        )),
+                            })),
                     ),
             )
             .child(hairline(p))
@@ -731,6 +852,7 @@ impl Studio {
                     })
                     .child(
                         button("semantic-quick", Icon::Network, "语义分析", false, cx)
+                            .guided(self, p)
                             .min_w_0()
                             .flex_1()
                             .justify_center()
@@ -742,12 +864,18 @@ impl Studio {
                     ),
             )
             .child(
-                div().relative().min_h_0().flex_1().child(list).child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(Scrollbar::vertical(&g.tree)),
-                ),
+                div()
+                    .relative()
+                    .min_h_0()
+                    .flex_1()
+                    .mr(-side)
+                    .child(list)
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .child(Scrollbar::vertical(&g.tree)),
+                    ),
             )
             .child(hairline(p))
             .child(tools);
@@ -758,8 +886,15 @@ impl Studio {
                         .gap(px(5.))
                         .child(
                             button("edit-node", Icon::Pencil, "参数", false, cx)
+                                .guided(self, p)
                                 .flex_1()
                                 .justify_center()
+                                .when(inspecting, |d| {
+                                    self.orb_mark(
+                                        d.relative(),
+                                        crate::coach::Subject::NodeParams(n.node_id.clone()),
+                                    )
+                                })
                                 .on_click(cx.listener(|s, _, w, cx| s.edit_node(w, cx))),
                         )
                         .child(
@@ -780,6 +915,7 @@ impl Studio {
                                         },
                                         p,
                                     )
+                                    .guided(self, p)
                                     .when(trace.is_some(), |d| d.bg(tint(brand(p), 36)))
                                     .on_click(cx.listener(
                                         |s, _, w, cx| {
@@ -792,43 +928,56 @@ impl Studio {
                         )
                         .child(
                             mini("node-output", Icon::Eye, "节点产物与审计", p)
+                                .guided(self, p)
                                 .on_click(cx.listener(|s, _, w, cx| s.graph_preview(w, cx))),
                         ),
                 )
-                .child(tiny(
-                    format!(
-                        "{} · {} 入 / {} 出",
-                        n.label,
-                        n.inputs.len(),
-                        n.outputs.len()
-                    ),
-                    p,
-                ));
+                .child(
+                    row()
+                        .gap(px(4.))
+                        .child(tiny(n.label.clone(), p))
+                        .child(
+                            tiny(
+                                format!("· {} 入 / {} 出", n.inputs.len(), n.outputs.len()),
+                                p,
+                            )
+                            .flex_shrink_0(),
+                        )
+                        .when(inspecting, |d| {
+                            self.orb_mark(
+                                d.relative(),
+                                crate::coach::Subject::Node(n.node_id.clone()),
+                            )
+                        }),
+                );
         }
         body.child(
             row()
                 .justify_between()
                 .child(
-                    mini("smaller", Icon::ZoomOut, "缩小", p).on_click(cx.listener(
-                        |s, _, _, cx| {
+                    mini("smaller", Icon::ZoomOut, "缩小", p)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, _, cx| {
                             s.graph.zoom(0.82);
                             cx.notify()
-                        },
-                    )),
+                        })),
                 )
                 .child(
-                    link("100", format!("{:.0}%", g.camera.z * 100.), p).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.graph.zoom(1. / s.graph.camera.z);
+                    link("100", format!("{:.0}%", g.camera.z * 100.), p)
+                        .guided(self, p)
+                        .when(g.tree_compact, |d| d.px(px(1.)))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.graph.reset_zoom();
                             cx.notify()
-                        },
-                    )),
+                        })),
                 )
                 .child(
-                    mini("larger", Icon::ZoomIn, "放大", p).on_click(cx.listener(|s, _, _, cx| {
-                        s.graph.zoom(1.22);
-                        cx.notify()
-                    })),
+                    mini("larger", Icon::ZoomIn, "放大", p)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.graph.zoom(1.22);
+                            cx.notify()
+                        })),
                 )
                 .child(
                     row()
@@ -839,6 +988,7 @@ impl Studio {
                         })
                         .child(
                             mini("auto-arrange", Icon::LayoutGrid, "按依赖整理节点  ·  L", p)
+                                .guided(self, p)
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     w.focus(&s.focus, cx);
                                     s.arrange_nodes(cx)
@@ -846,13 +996,13 @@ impl Studio {
                         ),
                 )
                 .child(
-                    mini("fit", Icon::Maximize, "显示整张图  ·  Home", p).on_click(cx.listener(
-                        |s, _, _, cx| {
+                    mini("fit", Icon::Maximize, "显示整张图  ·  Home", p)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, _, cx| {
                             let g = &mut s.graph;
                             g.camera = g.fit_workflow();
                             cx.notify()
-                        },
-                    )),
+                        })),
                 ),
         )
     }

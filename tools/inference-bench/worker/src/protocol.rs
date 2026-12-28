@@ -1,4 +1,4 @@
-use super::{Options, corpus::Corpus};
+use super::{Options, Task, corpus::Corpus};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
@@ -25,7 +25,7 @@ fn read(input: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<Reply> {
     Ok(message)
 }
 
-pub(super) fn validate(row: &Prediction, options: &Options) -> Result<f64> {
+pub(super) fn validate(row: &Prediction, options: &Options, text: Option<&str>) -> Result<f64> {
     ensure!(
         !row.truncated,
         "Input exceeded the token or attention budget"
@@ -34,10 +34,34 @@ pub(super) fn validate(row: &Prediction, options: &Options) -> Result<f64> {
         (1..=options.model.max_tokens).contains(&row.tokens),
         "Invalid token count"
     );
+    if options.model.task == Task::Ner {
+        let text = text.context("Missing NER input")?;
+        ensure!(
+            row.values.is_empty()
+                && row.entities.len() <= row.tokens
+                && row.entities.iter().all(|e| {
+                    e.start < e.end
+                        && text.get(e.start..e.end).is_some()
+                        && (0.0..=1.0).contains(&e.score)
+                        && options
+                            .model
+                            .labels
+                            .iter()
+                            .any(|tag| tag.strip_prefix("B-") == Some(e.label.as_str()))
+                }),
+            "Invalid NER output, span, label or confidence"
+        );
+        return Ok(0.);
+    }
     ensure!(
-        row.entities.is_empty() && row.values.len() == options.model.dimensions,
-        "Wrong embedding shape"
+        row.entities.is_empty()
+            && row.values.len() == options.model.dimensions
+            && row.values.iter().all(|v| v.is_finite()),
+        "Wrong output shape or non-finite values"
     );
+    if options.model.task != Task::Embedding {
+        return Ok(0.);
+    }
     let length = row
         .values
         .iter()
@@ -86,12 +110,15 @@ pub(super) fn run(
         "Expected worker protocol 2, received {protocol}"
     );
     ensure!(
-        engine
-            .split_once('/')
-            .is_some_and(|(name, version)| name == options.backend && !version.is_empty()),
+        options
+            .backend
+            .accepts_model(&engine, &options.model.id, &options.model.precision),
         "Requested {}, got {engine}",
-        options.backend
+        options.backend.name()
     );
+    let (precision, activation_quantization) = options
+        .backend
+        .precision(&options.model.id, &options.model.precision);
     ensure!(
         fingerprint.len() == 64 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid model fingerprint"
@@ -107,20 +134,31 @@ pub(super) fn run(
         for frame in &corpus.frames {
             output.write_all(&frame.bytes)?;
             output.flush()?;
-            let Reply::Predictions { rows } = read(&mut input, &mut buffer)? else {
-                bail!("Expected predictions")
+            let reply = read(&mut input, &mut buffer)?;
+            let expected_format = match &reply {
+                Reply::Vectors { dimensions, .. } => {
+                    options.compact() && *dimensions == options.model.dimensions
+                }
+                Reply::Predictions { .. } => !options.compact(),
+                _ => false,
             };
+            ensure!(expected_format, "Unexpected reply format or dimensions");
+            let rows = reply.into_predictions().map_err(anyhow::Error::msg)?;
             ensure!(
                 rows.len() == frame.count,
                 "Expected {} rows, got {}",
                 frame.count,
                 rows.len()
             );
-            for row in rows {
+            for (index, row) in rows.into_iter().enumerate() {
                 texts += 1;
                 norm_error = norm_error.max(
-                    validate(&row, options)
-                        .with_context(|| format!("Pass {pass}, document {texts}"))?,
+                    validate(
+                        &row,
+                        options,
+                        frame.ner_texts.get(index).map(String::as_str),
+                    )
+                    .with_context(|| format!("Pass {pass}, document {texts}"))?,
                 );
                 tokens += row.tokens as u64;
             }
@@ -142,14 +180,19 @@ pub(super) fn run(
     let median = median(&seconds);
     ensure!(median > 0., "Measurement below clock resolution");
     let tokens = expected_tokens.context("Missing token count")?;
+    let l2_error = (options.model.task == Task::Embedding).then_some(norm_error);
     Ok(json!({
-        "protocol":protocol,"model":options.model.id,"precision":options.model.precision,
+        "protocol":protocol,"model":options.model.id,"task":options.model.task,
+        "precision":precision,"source_precision":options.model.precision,
+        "activation_quantization":activation_quantization,
+        "reply_format":if options.compact() { "f32_le_base64" } else { "json" },
         "fingerprint":fingerprint,"backend":options.backend,"engine":engine,
         "corpus_sha256":corpus.sha256,"texts":corpus.texts,"skipped_blank_lines":corpus.skipped,
         "tokens":tokens,"threads":options.threads,"batch":options.batch,"repeats":options.repeats,
-        "batches_per_pass":corpus.frames.len(),"last_batch":corpus.frames.last().unwrap().count,
+        "group":options.group,"frames_per_pass":corpus.frames.len(),
+        "batches_per_pass":corpus.batches,"last_batch":corpus.last_batch,
         "startup_ms":startup.as_secs_f64()*1000.,"warmup_seconds":warmup,"passes_seconds":seconds,
         "median_seconds":median,"texts_per_second":corpus.texts as f64/median,"tokens_per_second":tokens as f64/median,
-        "dimensions":options.model.dimensions,"max_abs_l2_error":norm_error,"truncated":0
+        "dimensions":options.model.dimensions,"max_abs_l2_error":l2_error,"truncated":0
     }))
 }

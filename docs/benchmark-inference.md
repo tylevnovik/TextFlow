@@ -1,5 +1,7 @@
 # 本地神经网络推理实测
 
+本文保留 v0.3.0 及其发布前的测试条件和结果。新增的并行 RTen、专用 CPU、逐词元量化和质量差异见[本地 CPU 推理引擎](cpu-inference.md)。
+
 2026-12-26，在一台 Windows 11 Pro x64（26200）电脑上测试。CPU 为 Ryzen 7 7800X3D，8 核 16 线程，内存 96 GB，GPU 为 Radeon RX 7900 XTX，Rust 1.101.0。这组数字只适用于本次机器、模型、输入和批次。电源策略、驱动、后台任务、批次中的最长文本都会影响结果。
 
 **默认使用 [RTen](https://github.com/robertknight/rten) 运行 Rust CPU 推理。** 在批量为 16 的中文 FP32 测试中，它在四个 CPU 引擎中吞吐最高，且可直接运行全部八个内置模型。用户只需下载所选模型。可选的 Windows x64 加速包提供 ONNX Runtime（ORT）CPU 和 [DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)。本机较长的段落优先考虑 DirectML，量化短句优先考虑 ORT CPU。一次只查少量短句时，先考虑模型加载成本。使用方法见[模型中心](model-center.md)和[语义分析](semantic.md)。
@@ -157,30 +159,36 @@
 
 ## 复现
 
-[独立计时工具](../tools/inference-bench/README.md)直接启动原生推理程序。先从模型中心安装对应的模型，准备 UTF-8 文本文件，每行一份不超过模型上限的文本。定长和长短混排语料请分开记录。在相同的输入、线程、批量与工作进程版本下比较后端。安装选装加速包后可将 `rten` 换成 `ort` 或 `directml`。
+[独立计时工具](../tools/inference-bench/README.md)直接启动原生推理程序。该开发工具会额外核对用户库中的安装记录。先指定单独的测试用户库，使用模型中心或 Compute 的 `--model-import` 离线导入待测模型。若用完整包，可直接从程序旁的 `bundled-models/<模型编号>/` 导入。日常运行 Studio 或 Compute 无需此步骤。准备 UTF-8 文本文件，每行一份不超过模型上限的文本。定长和长短混排语料请分开记录。在相同的输入、线程、批量与工作进程版本下比较后端。安装选装加速包后可将 `rten` 换成 `ort` 或 `directml`。
 
 ```powershell
 $bin = 'D:\TextFlow\Compute'
 $env:TEXTFLOW_MODEL_DIR = 'D:\TextFlow\models'
 $bench = 'D:\TextFlowBench'
 $manifest = 'tools/inference-bench/worker/Cargo.toml'
+& "$bin\textflow-compute.exe" --model-import bge-small-zh-v1.5 "$bin\bundled-models\bge-small-zh-v1.5"
 cargo run --release --locked --manifest-path $manifest -- `
   --worker "$bin\textflow-infer.exe" --model-dir $env:TEXTFLOW_MODEL_DIR `
   --corpus "$bench\documents.txt" --model bge-small-zh-v1.5 `
   --backend rten --threads 6 --batch 16 --repeats 3
 ```
 
-[端到端验收](../scripts/verify-semantic-release.mjs)需要八个本地模型和实际的论文、专利语料。请提供 Compute 查询格式的 `query.json`，包含至少 32 条编号唯一的文档、标题、年份、中英文正文、机构、来源与研究领域，至少五条含中文。报告路径必须尚不存在。普通测试不会联网获取这些数据。
+[端到端验收](../scripts/verify-semantic-release.mjs)需要八个本地模型和实际的论文、专利语料。使用完整 Compute 包时，`TEXTFLOW_MODEL_DIR` 可指定新建的空用户库。请提供 Compute 查询格式的 `query.json`，包含至少 32 条编号唯一的文档、标题、年份、中英文正文、机构、来源与研究领域，至少五条含中文。报告路径必须尚不存在。普通测试不会联网获取这些数据。
 
 ```powershell
 $scratch = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("tf-eval-" + [guid]::NewGuid()))
 bun scripts/verify-semantic-release.mjs --exe "$bin\textflow-compute.exe" `
   --model-dir $env:TEXTFLOW_MODEL_DIR --corpus "$bench\real\query.json" `
   --scratch $scratch.FullName --threads 6 --report "$scratch\release.json"
+```
+
+下面的 Cargo 测试使用新编译的推理程序。请先将 `TEXTFLOW_MODEL_DIR` 指向已安装全部八个模型的测试用户库。可以像上文一样，从完整包逐个离线导入。
+
+```powershell
 $env:TEXTFLOW_INFER_TEST_BACKEND = 'rten'
 cargo test --locked -p textflow-infer --release --test verified_models -- --ignored
 ```
 
-有加速包时为验收脚本添加 `--accelerated`，并按需单独设置 `TEXTFLOW_INFER_TEST_BACKEND`。最后一条 Cargo 测试会编译当前源代码，对八个模型逐一比对官方分词器生成的词元数，包括检索前缀、成对文本、特殊标记、截断与右填充。另检查中英 NLI 类别顺序、文本对重排、组合字符、重复实体、表情偏移和拒绝超长或缺失终止符的请求。
+有加速包时为验收脚本添加 `--accelerated`，并按需单独设置 `TEXTFLOW_INFER_TEST_BACKEND`。Cargo 测试对八个模型逐一比对官方分词器生成的词元数，包括检索前缀、成对文本、特殊标记、截断与右填充。另检查中英 NLI 类别顺序、文本对重排、组合字符、重复实体、表情偏移和拒绝超长或缺失终止符的请求。
 
 OpenAlex 引用次数随时间改变。复跑同一语料要保留原始响应、来源说明和 `query.json`。首轮输入 SHA-256 为 `36e8000807d9d370246d756e684f598099c1cb0e32060d588942b0e1e6341bc3`。新工具对任意语料报告吞吐量和校验信息。历史标注集上的 AUC、XNLI 准确率以及不同引擎的权重对齐数据保留在原始记录中。

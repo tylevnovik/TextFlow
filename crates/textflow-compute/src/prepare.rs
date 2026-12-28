@@ -1,7 +1,10 @@
 mod filter;
 mod program;
 mod substitutions;
-use crate::{Audit, ConflictResolution, Document, Kind, LanguageMode, Options, Rule, Stage};
+use crate::{
+    Audit, ConflictResolution, Document, Kind, LanguageMode, NormalizationOrder, Options, Rule,
+    Stage, TokenizerBackend,
+};
 use anyhow::{Context, Result, ensure};
 use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use jieba_rs::Jieba;
@@ -52,6 +55,11 @@ pub(crate) struct Prepared {
     pub title: Arc<str>,
     pub keyword_field: Option<Arc<str>>,
     pub tokens: Vec<String>,
+    /// In an ordered raw stream the tokenizer appends generated n-grams
+    /// after the original tokens. Keep the split through mapping/filtering.
+    pub(crate) keyword_end: Option<usize>,
+    /// Derived after filtering, shared across keyword passes, never cached.
+    pub keyword_gaps: Vec<bool>,
     pub phrases: Vec<String>,
     pub audit: Vec<Audit>,
     pub preview: Option<Box<serde_json::Value>>,
@@ -121,6 +129,14 @@ fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 fn clean(mut s: String, options: &Options) -> String {
+    if options.strip_control_chars {
+        // Keep whitespace boundaries and emoji joiners. Remove invisible
+        // marks that otherwise split words copied from PDFs or spreadsheets.
+        s.retain(|c| {
+            (c.is_whitespace() || !c.is_control())
+                && !matches!(c, '\u{200b}' | '\u{2060}' | '\u{feff}')
+        });
+    }
     for (enabled, re, replacement) in [
         (options.strip_html, &*HTML, " "),
         (options.strip_urls, &*URLS, " "),
@@ -203,7 +219,7 @@ impl<'a> Program<'a> {
             }
             text = converted;
         }
-        for (enabled, re, kind, from, to) in [
+        let mut normalizers = [
             (
                 o.normalize_numbers,
                 &*NUMBERS,
@@ -218,7 +234,11 @@ impl<'a> Program<'a> {
                 "time_expression",
                 "TIME_TOKEN",
             ),
-        ] {
+        ];
+        if o.normalization_order == NormalizationOrder::DatesFirst {
+            normalizers.reverse();
+        }
+        for (enabled, re, kind, from, to) in normalizers {
             if enabled {
                 let n = re.find_iter(&text).count();
                 if n > 0 {
@@ -317,8 +337,16 @@ impl<'a> Program<'a> {
                 // language filter, including a mixed-script user identifier.
                 if !part.is_ascii() {
                     if o.language_mode != LanguageMode::En {
-                        let jieba = self.compiled.jieba.as_ref().context("中文分词器尚未就绪")?;
-                        parts.extend(jieba.cut(part, true).into_iter().map(|t| t.word.to_owned()));
+                        if o.tokenizer_backend == TokenizerBackend::Character {
+                            parts.extend(part.chars().map(|c| c.to_string()));
+                        } else {
+                            let jieba =
+                                self.compiled.jieba.as_ref().context("中文分词器尚未就绪")?;
+                            let hmm = o.tokenizer_backend == TokenizerBackend::Default;
+                            parts.extend(
+                                jieba.cut(part, hmm).into_iter().map(|t| t.word.to_owned()),
+                            );
+                        }
                     }
                     continue;
                 }
@@ -338,11 +366,20 @@ impl<'a> Program<'a> {
                 if o.split_slash_terms {
                     word = word.replace('/', " ")
                 }
-                parts.extend(word.split_whitespace().map(str::to_lowercase));
+                if o.preserve_english_case {
+                    parts.extend(word.split_whitespace().map(str::to_owned));
+                } else {
+                    parts.extend(word.split_whitespace().map(str::to_lowercase));
+                }
             }
         }
         parts.retain(|t| t.chars().count() >= o.min_token_length_before_filter);
         if o.enable_ngrams {
+            // Keep existing n-grams in the statistical tables. A phrase
+            // extractor can reconstruct spans from the ordered prefix.
+            if o.keep_original_order {
+                doc.keyword_end = Some(parts.len());
+            }
             let mut extra = Vec::new();
             let mut seen = parts.iter().cloned().collect::<HashSet<_>>();
             for n in o.ngram_min..=o.ngram_max {
@@ -371,6 +408,8 @@ impl<'a> Program<'a> {
                 .and_then(|map| map.get(key))
                 .map(|&index| &self.rules[index])
         };
+        let original_end = doc.keyword_end.unwrap_or_default();
+        let mut kept = 0;
         for (pos, token) in tokens.into_iter().enumerate() {
             let key = lower(&token);
             if o.apply_exclusion_terms
@@ -407,12 +446,16 @@ impl<'a> Program<'a> {
                 }
                 continue;
             }
+            // Track the position, not the spelling. A dictionary can map
+            // a real token and a generated n-gram to the same string.
+            kept += usize::from(pos < original_end);
             doc.tokens.push(if let Some(t) = mapped {
                 t.clone()
             } else {
                 token
             });
         }
+        doc.keyword_end = doc.keyword_end.map(|_| kept);
     }
 
     pub fn prepare(&self, (index, row): (usize, Document)) -> Result<Prepared> {
@@ -424,6 +467,8 @@ impl<'a> Program<'a> {
             title: row.title.unwrap_or_default().into(),
             keyword_field: row.metadata["keyword_field"].as_str().map(Arc::from),
             tokens: Vec::new(),
+            keyword_end: None,
+            keyword_gaps: Vec::new(),
             phrases: Vec::new(),
             audit: Vec::new(),
             preview: None,
@@ -453,6 +498,12 @@ impl<'a> Program<'a> {
 }
 
 impl Prepared {
+    /// The contiguous input to phrase rankers. Caller-provided tokens and
+    /// dictionary compounds remain intact, including literal underscores.
+    pub(crate) fn keyword_tokens(&self) -> &[String] {
+        &self.tokens[..self.keyword_end.unwrap_or(self.tokens.len())]
+    }
+
     fn builtin(&mut self, kind: &'static str, from: &str, to: &str, n: usize) {
         self.audit.push(Audit {
             doc_id: self.id.clone(),

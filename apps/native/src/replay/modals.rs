@@ -56,7 +56,9 @@ impl Host {
                 if check_tip || (screenshots && !state.starts_with("after-")) {
                     let image = w.render_to_image()?;
                     image.save(self.output.join(format!("{name}.png")))?;
-                    if check_tip {
+                    // The light compact tooltip can flip to the left at the
+                    // right window edge. Retain both frames for visual review.
+                    if check_tip && name.starts_with("wide-") {
                         // These are dark, wide frames. White tooltip text
                         // stands out against both the mask and header.
                         let mouse = w.mouse_position();
@@ -179,6 +181,131 @@ impl Host {
                 })?;
                 sample("after-busy", cx)?;
                 if page == Page::Overview {
+                    if compact {
+                        self.key("ctrl-shift-m", cx)?;
+                    } else {
+                        self.click("resource-open", 0, cx)?;
+                    }
+                    for _ in 0..200 {
+                        if self.update(cx, |s, _, _| s.monitor.sampled())? {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                    }
+                    ensure!(
+                        self.update(cx, |s, _, _| s.monitor.sampled() && !s.accepts_files())?,
+                        "Missing live resource readings or workflow projection"
+                    );
+                    sample("resources", cx)?;
+                    self.key("enter", cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.monitor.sampled())?,
+                        "Pressing Enter outside the input must not apply a reserve"
+                    );
+                    self.modal_drop(cx)?;
+                    self.update(cx, |s, w, cx| {
+                        let panel = s.monitor.panel.as_ref().unwrap();
+                        panel.input.update(cx, |i, cx| i.set_value("0", w, cx));
+                    })?;
+                    self.click("resource-controls", 6, cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.prefs.reserve_mib.is_none())?,
+                        "Bad reserve persisted"
+                    );
+                    sample("reserve-error", cx)?;
+                    self.update(cx, |s, w, cx| {
+                        let panel = s.monitor.panel.as_ref().unwrap();
+                        panel.input.update(cx, |i, cx| i.set_value("1.5", w, cx));
+                    })?;
+                    self.click("resource-controls", 6, cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.prefs.reserve_mib == Some(1536))?
+                            && preferences::load().reserve_mib == Some(1536),
+                        "Custom reserve was not persisted"
+                    );
+                    sample("reserve-custom", cx)?;
+                    // An existing file cannot serve as a workspace directory.
+                    // Simulate a failed preference write only for this action.
+                    self.update(cx, |s, w, cx| {
+                        let directory = s.workspace_dir.clone();
+                        s.workspace_dir = directory.join("native-preferences.json");
+                        s.reserve_change(true, w, cx);
+                        s.workspace_dir = directory;
+                    })?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.prefs.reserve_mib.is_none()
+                            && s.monitor.panel.as_ref().is_some_and(|panel| panel
+                                .error
+                                .as_deref()
+                                .is_some_and(|e| e.contains("仅在当前会话生效"))))?
+                            && preferences::load().reserve_mib == Some(1536),
+                        "A failed write must be visible in the monitor and leave saved settings intact"
+                    );
+                    // Exercise a real zero-headroom decision without taking
+                    // RAM away from other applications or running a workflow.
+                    self.update(cx, |s, w, cx| {
+                        let total = s.live_budget().unwrap().memory.unwrap().total_bytes;
+                        let reserve = (total / textflow_core::resources::MIB - 1) as f64 / 1024.;
+                        let panel = s.monitor.panel.as_ref().unwrap();
+                        panel
+                            .input
+                            .update(cx, |i, cx| i.set_value(reserve.to_string(), w, cx));
+                    })?;
+                    self.click("resource-controls", 6, cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s
+                            .live_budget()
+                            .is_ok_and(|b| b.usable_bytes == Some(0))
+                            && s.monitor.panel.as_ref().is_some_and(|p| p.error.is_none()))?,
+                        "Expected no available analysis memory after large reserve"
+                    );
+                    self.key("escape", cx)?;
+                    self.key("f5", cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.monitor.panel.is_some() && s.busy.is_none())?,
+                        "F5 under the reserve should lead to the resource monitor without running"
+                    );
+                    for _ in 0..200 {
+                        if self.update(cx, |s, _, _| s.monitor.sampled())? {
+                            break;
+                        }
+                        cx.background_executor()
+                            .timer(Duration::from_millis(40))
+                            .await;
+                    }
+                    ensure!(
+                        self.update(cx, |s, _, _| s.monitor.sampled())?,
+                        "Missing low memory forecast"
+                    );
+                    sample("reserve-blocked", cx)?;
+                    self.click("resource-controls", 3, cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.prefs.reserve_mib.is_none())?
+                            && preferences::load().reserve_mib.is_none(),
+                        "Auto reserve was not restored"
+                    );
+                    self.update(cx, |s, _, cx| {
+                        s.monitor
+                            .panel
+                            .as_mut()
+                            .unwrap()
+                            .scroll
+                            .set_offset(point(px(0.), px(-600.)));
+                        cx.notify();
+                    })?;
+                    sample("resources-plan", cx)?;
+                    self.key("escape", cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.monitor.panel.is_none()
+                            && s.accepts_files()
+                            && s.import.paths.is_empty())?,
+                        "Monitor failed to restore overview or accepted a background drop"
+                    );
+                    sample("after-resources", cx)?;
+                }
+                if page == Page::Overview {
                     self.click("page-bar", 3, cx)?;
                 } else {
                     self.key("ctrl-p", cx)?;
@@ -188,7 +315,7 @@ impl Host {
                     "Finder did not block drops"
                 );
                 sample("find", cx)?;
-                if page == Page::Overview && !compact {
+                if page == Page::Overview {
                     self.wait_for_tip(cx).await;
                     sample("hover", cx)?;
                     cx.update(|cx| {
@@ -272,8 +399,32 @@ impl Host {
             self.update(cx, |s, _, _| s.import.active && s.import.paths.len() == 1)?,
             "Drop did not open a preview after closing"
         );
+        let before = self.update(cx, |s, _, _| (s.pid().to_owned(), s.ws.corpus.len()))?;
+        self.click("confirm-import", 0, cx)?;
+        self.frame("compact-tutorial-import-warning", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.teaching_project()
+                && s.confirm.active()
+                && s.import.active
+                && s.busy.is_none())?,
+            "Import into the teaching corpus was not held for confirmation"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.confirm.active()
+                && s.import.confirmation().is_ok()
+                && s.pid() == before.0
+                && s.ws.corpus.len() == before.1)?,
+            "Declining a teaching import changed the corpus or lost the preview"
+        );
+        self.click("back-corpus", 0, cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.page == Page::Corpus && !s.import.active)?,
+            "Could not cancel the teaching project preview"
+        );
         self.update(cx, |s, w, cx| {
-            s.import.discard();
             appearance::set_material(Surface::Glass, w, cx);
             s.go(Page::Overview, w, cx);
         })?;

@@ -5,6 +5,67 @@ use anyhow::{Context as _, Result};
 use textflow_models::{State, Task as ModelTask};
 use workflow::{Preset, SemanticTemplate};
 
+// Reuse the node catalog for labels, defaults, choices and validation.
+// The read preset combines two nodes that both have a min_confidence field.
+fn tuning_fields(preset: Preset) -> &'static [(&'static str, &'static str)] {
+    match preset {
+        Preset::Map => &[
+            ("semantic_clusters", "cluster_k"),
+            ("semantic_clusters", "cluster_iterations"),
+            ("semantic_topics", "min_topic_size"),
+            ("semantic_topics", "topic_terms"),
+            ("semantic_projection", "projection"),
+            ("semantic_projection", "projection_iterations"),
+        ],
+        Preset::Search => &[
+            ("semantic_embedding", "top_k"),
+            ("semantic_search", "search_min_similarity"),
+            ("semantic_search", "search_limit"),
+            ("semantic_rerank", "rerank_limit"),
+        ],
+        Preset::Compare => &[
+            ("semantic_embedding", "top_k"),
+            ("semantic_neighbors", "min_similarity"),
+            ("semantic_neighbors", "neighbor_limit"),
+            ("semantic_duplicates", "duplicate_threshold"),
+            ("semantic_duplicates", "duplicate_limit"),
+        ],
+        Preset::Read => &[
+            ("semantic_sentiment", "min_confidence"),
+            ("semantic_ner", "min_confidence"),
+            ("semantic_ner", "entity_types"),
+        ],
+        Preset::Classify => &[("semantic_zero_shot", "min_confidence")],
+        Preset::Stance => &[("semantic_stance", "min_confidence")],
+        _ => &[],
+    }
+}
+
+fn tuning_key(kind: &str, key: &str) -> String {
+    if key == "min_confidence" {
+        format!("{}_{key}", kind.trim_start_matches("semantic_"))
+    } else {
+        key.to_owned()
+    }
+}
+
+fn template_field_active(fields: &[Item], key: &str, existing: &[String]) -> bool {
+    let get = |name: &str| {
+        fields
+            .iter()
+            .find(|item| item.key == name)
+            .map(|item| item.value.as_str())
+    };
+    match key {
+        "model" | "backend" | "unit" | "top_k" => {
+            !existing.iter().any(|id| Some(id.as_str()) == get("source"))
+        }
+        "rerank_limit" => get("rerank") == Some("true"),
+        "mmr_lambda" => get("mmr") == Some("true"),
+        _ => true,
+    }
+}
+
 fn presets() -> Vec<forms::Card> {
     vec![
         ("map", "主题地图", "语义聚类、主题词和二维分布", Icon::Map),
@@ -23,7 +84,7 @@ fn presets() -> Vec<forms::Card> {
         (
             "phrases",
             "关键词",
-            "找出代表文章含义的词组",
+            "KeyBERT、EmbedRank 与去冗余",
             Icon::TextSearch,
         ),
         (
@@ -56,7 +117,12 @@ fn presets() -> Vec<forms::Card> {
             "按文档、段落或句子计算",
             Icon::Database,
         ),
-        ("models", "模型中心", "下载、离线导入和检查模型", Icon::Box),
+        (
+            "models",
+            "模型中心",
+            "查看内置模型、校验和离线导入",
+            Icon::Box,
+        ),
     ]
 }
 
@@ -83,17 +149,22 @@ impl Studio {
             cx,
         )
     }
+    fn semantic_model_label(&self, m: &textflow_models::Model) -> String {
+        let state = match self.model_state(&m.id) {
+            State::Ready if self.bundled_model(&m.id) => "内置",
+            State::Ready => "已就绪",
+            State::Corrupt if self.bundled_model(&m.id) => "内置异常",
+            State::Corrupt => "需修复",
+            State::Missing => {
+                return format!("{} · 未安装 · {:.0} MB", m.name, m.bytes() as f64 / 1e6);
+            }
+        };
+        format!("{} · {state}", m.name)
+    }
     pub fn semantic_model_list(&self, ids: &[String]) -> String {
         ids.iter()
             .filter_map(|id| textflow_models::model(id).ok())
-            .map(|m| {
-                let state = match self.model_state(&m.id) {
-                    State::Ready => "已就绪",
-                    State::Corrupt => "需修复",
-                    State::Missing => "未安装",
-                };
-                format!("{}  ·  {state}", m.name)
-            })
+            .map(|m| self.semantic_model_label(m))
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -112,7 +183,12 @@ impl Studio {
             .find(|n| n.node_id == self.graph.selected)
             .or_else(|| nodes.first())
             .context("请先给工作流添加语料输入节点。")?;
-        let existing = nodes.iter().any(|n| n.node_type == "semantic_embedding");
+        let reusable = nodes
+            .iter()
+            .filter(|n| n.node_type == "semantic_embedding")
+            .map(|n| n.node_id.clone())
+            .collect::<Vec<_>>();
+        let existing = !reusable.is_empty();
         let mut items = vec![
             Item::pick(
                 "source",
@@ -159,14 +235,7 @@ impl Studio {
                 .context("请检查模型目录")?;
             let choices = catalog
                 .into_iter()
-                .map(|m| {
-                    let state = match self.model_state(&m.id) {
-                        State::Ready => "已就绪".to_owned(),
-                        State::Corrupt => "需修复".into(),
-                        State::Missing => format!("{:.0} MB", m.bytes() as f64 / 1e6),
-                    };
-                    (m.id.clone(), format!("{} · {state}", m.name))
-                })
+                .map(|m| (m.id.clone(), self.semantic_model_label(m)))
                 .collect();
             items.push(
                 Item::pick(
@@ -179,7 +248,7 @@ impl Studio {
                     &default.id,
                     choices,
                 )
-                .hint("中文可选 BGE Small，多语种可选 E5。模型需在模型中心单独安装。"),
+                .hint("中文可选 BGE Small，多语种可选 E5。标有「内置」或「已就绪」的模型可直接离线使用。"),
             );
             if preset != Preset::Research {
                 items.push(Item::pick(
@@ -193,21 +262,36 @@ impl Studio {
                     ],
                 ))
             }
-            items.push(
-                Item::pick(
-                    "backend",
-                    "推理引擎",
-                    "rten",
-                    vec![
-                        ("rten".into(), "RTen · Rust CPU".into()),
-                        ("ort".into(), "ONNX Runtime · CPU".into()),
-                        ("directml".into(), "DirectML · Windows GPU".into()),
-                    ],
-                )
-                .hint("RTen 随程序提供。其他引擎需要另装加速包。"),
-            );
         }
+        let engines = textflow_core::semantic::backend_choices(preset != Preset::Read)
+            .into_iter()
+            .map(|(value, label)| (value.to_owned(), label.to_owned()))
+            .collect();
+        items.push(
+            Item::pick(
+                "backend",
+                if existing {
+                    "新建时的引擎"
+                } else {
+                    "推理引擎"
+                },
+                "rten",
+                engines,
+            )
+            .hint(textflow_core::semantic::BACKEND_HELP),
+        );
         match preset {
+            Preset::Phrases => {
+                let def = self
+                    .ws
+                    .definition("semantic_keywords")
+                    .context("缺少语义关键词节点")?;
+                items.extend(
+                    def.params
+                        .iter()
+                        .map(|p| commands::schema_field(p, &Value::Null, def)),
+                );
+            }
             Preset::Search => {
                 items.push(
                     Item::line("query", "想找什么内容", "")
@@ -244,14 +328,42 @@ impl Studio {
                 ));
             }
             Preset::Research => {
-                items.push(Item::line("kind_field", "论文或专利的类型字段", "source").required());
                 items.push(
-                    Item::line("discipline_field", "学科或分类字段", "discipline")
-                        .required()
-                        .hint("按文档分析。缺少机构、年份或文献类型会影响相应的指标。"),
+                    commands::project_fields::corpus_field(
+                        &self.ws,
+                        "kind_field",
+                        "论文或专利的类型字段",
+                        "source",
+                    )
+                    .required(),
+                );
+                items.push(
+                    commands::project_fields::corpus_field(
+                        &self.ws,
+                        "discipline_field",
+                        "学科或分类字段",
+                        "discipline",
+                    )
+                    .required()
+                    .hint("按文档分析。缺少机构、年份或文献类型会影响相应的指标。"),
                 );
             }
             _ => {}
+        }
+        for &(kind, key) in tuning_fields(preset) {
+            if key == "entity_types" {
+                items.push(commands::project_fields::entity_types(&Value::Null));
+                continue;
+            }
+            let def = self.ws.definition(kind).context("缺少语义节点定义")?;
+            let param = def.parameter(key).context("缺少语义节点参数")?;
+            let mut item = commands::schema_field(param, &Value::Null, def);
+            item.key = tuning_key(kind, key);
+            if key == "top_k" && existing {
+                item.label = "新建向量时的候选上限".into();
+                item.hint = "复用已有向量时按原节点的上限计算。".into();
+            }
+            items.push(item);
         }
         items.push(Item::flag(
             "csv",
@@ -264,12 +376,45 @@ impl Studio {
         );
         self.show(
             Form::new(format!("{title} · 设置"), items)
+                .show_fields_when(move |fields, key| template_field_active(fields, key, &reusable))
                 .detail(if draft.native_profile() {
                     "将自动连接节点。添加后可以修改参数，再保存并运行。"
                 } else {
                     "旧流程添加语义节点后会按新版算法计算。建议先在工作流设置中另存为原生副本。"
                 })
-                .commit("添加到工作流", move |s, v, w, cx| {
+                .commit("添加到工作流", move |s, mut v, w, cx| {
+                    if preset == Preset::Phrases {
+                        let def =
+                            s.ws.definition("semantic_keywords")
+                                .context("缺少语义关键词节点")?;
+                        for param in &def.params {
+                            let key = &param.param_id;
+                            if v.get(key).is_some() {
+                                v[key] = def.value(key, &string(&v[key]), &param.default_value)?;
+                            }
+                        }
+                    }
+                    let reused = s
+                        .graph
+                        .draft
+                        .node(field(&v, "source"))
+                        .is_some_and(|n| n.node_type == "semantic_embedding");
+                    for &(kind, key) in tuning_fields(preset) {
+                        let id = tuning_key(kind, key);
+                        if (kind == "semantic_rerank" && v["rerank"] != true)
+                            || (kind == "semantic_embedding" && reused)
+                        {
+                            v.as_object_mut().context("请检查语义参数")?.remove(&id);
+                            continue;
+                        }
+                        let def = s.ws.definition(kind).context("缺少语义节点定义")?;
+                        let param = def.parameter(key).context("缺少语义节点参数")?;
+                        v[&id] = if key == "entity_types" {
+                            json!(commands::project_fields::parse_entity_types(&v[&id])?)
+                        } else {
+                            def.value(key, &string(&v[&id]), &param.default_value)?
+                        };
+                    }
                     let template = SemanticTemplate {
                         preset,
                         ..serde_json::from_value(v.clone())?
@@ -299,7 +444,7 @@ impl Studio {
                                 "运行前需要安装模型",
                                 vec![Item::note("待准备", s.semantic_model_list(&missing))],
                             )
-                            .detail("节点已添加到草稿。可以稍后安装，打开模型中心不会自动下载。")
+                            .detail("节点已添加到草稿。请在模型中心按提示恢复或安装，打开页面不会自动下载。")
                             .commit(
                                 "打开模型中心",
                                 |s, _, w, cx| {

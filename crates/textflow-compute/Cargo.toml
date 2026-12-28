@@ -23,6 +23,7 @@ sha2 = "0.11"
 flate2 = "1"
 textflow-wasm = { path = "../textflow-wasm" }
 textflow-language = { path = "../textflow-language" }
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 
 [dev-dependencies]
 csv = "1"

@@ -148,6 +148,38 @@ fn compare(root: &Path, left: &Value, right: &Value) -> Value {
        "cluster_count_diff":clusters,"artifact_diffs":changes,
        "summary":format!("产物行数变化 {total:+}，文档数变化 {:+}。",docs["delta"].as_i64().unwrap_or(0))})
 }
+// Optional check on small archived tables. A short preview never proves
+// absence. Keep the ordinary comparison available if an archive is missing.
+fn exact_count(rows: &Value, expected: u64, column: &str, value: &str) -> Option<i64> {
+    let data = rows.as_array()?;
+    if data.len() as u64 != expected || data.iter().any(|row| !row[column].is_string()) {
+        return None;
+    }
+    Some(data.iter().filter(|row| row[column] == value).count() as i64)
+}
+fn matching_rows(src: &ProjectSource, run: &Value, query: &Value) -> Option<i64> {
+    let key = query["table"].as_str()?;
+    let column = query["column"].as_str()?;
+    let text = query["value"].as_str()?;
+    let mut tables = rows(&run["artifacts"])
+        .iter()
+        .filter(|a| a["result_key"] == key && a["kind"] == "table" && a["run_id"] == run["run_id"]);
+    let a = tables.next()?;
+    let n = a["row_count"].as_u64()?;
+    if n > 4096 || tables.next().is_some() || column.is_empty() {
+        return None;
+    }
+    let id = a["artifact_id"].as_str()?;
+    let metadata = src.artifact(id, Some(0)).ok()?;
+    if metadata["run_id"] != run["run_id"]
+        || metadata["node_id"] != a["node_id"]
+        || metadata["row_count"] != n
+        || metadata["kind"] != "table"
+    {
+        return None;
+    }
+    exact_count(&src.artifact(id, None).ok()?, n, column, text)
+}
 pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
     let m = file(&src.root().join("project.json"))?;
     let find = |key: &str| {
@@ -156,11 +188,17 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
             .find(|v| v["run_id"] == p[key])
             .context("找不到指定的运行记录")
     };
-    Ok(compare(
-        src.root(),
-        find("left_run_id")?,
-        find("right_run_id")?,
-    ))
+    let (left, right) = (find("left_run_id")?, find("right_run_id")?);
+    let mut result = compare(src.root(), left, right);
+    if let Some(query) = p.get("match_rows")
+        && let (Some(a), Some(b)) = (
+            matching_rows(src, left, query),
+            matching_rows(src, right, query),
+        )
+    {
+        result["matched_rows"] = metric(a, b);
+    }
+    Ok(result)
 }
 pub fn list(src: &ProjectSource, p: &Value) -> Result<Value> {
     let mut artifacts = crate::repository::artifacts(&src.db()?)?;
@@ -174,6 +212,14 @@ pub fn list(src: &ProjectSource, p: &Value) -> Result<Value> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exact_matching_distinguishes_zero_from_a_missing_column_or_partial_archive() {
+        let sample = serde_json::json!([{"term":"甲"},{"term":"乙"},{"term":"甲"}]);
+        assert_eq!(super::exact_count(&sample, 3, "term", "甲"), Some(2));
+        assert_eq!(super::exact_count(&sample, 3, "term", "丙"), Some(0));
+        assert_eq!(super::exact_count(&sample, 4, "term", "丙"), None);
+        assert_eq!(super::exact_count(&sample, 3, "other", "丙"), None);
+    }
     use super::*;
     #[test]
     fn legacy_csv_keeps_order_and_missing_is_unknown() {

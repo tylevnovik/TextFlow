@@ -294,6 +294,16 @@ impl Report {
         for base in ["audit_table", "filtered_documents"] {
             self.tables.publish(&mut branch.tables, base, &stream)?;
         }
+        if path.outputs.iter().any(|out| {
+            matches!(
+                out.binding.operator.as_str(),
+                "keyword_extraction" | "semantic_keywords"
+            )
+        }) && let Some(lengths) = branch.keyword_prefixes.remove("filtered_documents")
+        {
+            self.keyword_prefixes
+                .insert(result_key("filtered_documents", route), lengths);
+        }
         // Global node IDs are allowed to differ from pass-local IDs. The
         // table source and its audit must resolve through the same ordinal.
         let local_keys = path

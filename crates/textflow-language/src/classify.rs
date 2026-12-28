@@ -43,16 +43,23 @@ pub(super) fn run(
             "semantic_sentiment",
             "chinese-sentiment-bert",
             Action::Sentiment,
+            plan.sentiment_min_confidence,
         ));
     }
     if plan.ner {
-        tasks.push(("semantic_ner", "chinese-ner", Action::Ner));
+        tasks.push((
+            "semantic_ner",
+            "chinese-ner",
+            Action::Ner,
+            plan.ner_min_confidence,
+        ));
     }
     if !plan.labels.is_empty() {
         tasks.push((
             "semantic_zero_shot",
             "minilm-xnli",
             Action::Labels(&plan.labels),
+            plan.zero_shot_min_confidence,
         ));
     }
     if !plan.stance.is_empty() {
@@ -60,6 +67,7 @@ pub(super) fn run(
             "semantic_stance",
             "minilm-xnli",
             Action::Stance(&plan.stance),
+            plan.stance_min_confidence,
         ));
     }
     let n = tasks.len().max(1) as f32;
@@ -69,9 +77,11 @@ pub(super) fn run(
         skipped < records.len(),
         "情感、实体与分类分析需要原始正文，请检查 raw_text 字段"
     );
-    for (i, (key, id, action)) in tasks.into_iter().enumerate() {
+    for (i, (key, id, action, min_confidence)) in tasks.into_iter().enumerate() {
         let spec = model(id)?;
         let mut table = Vec::new();
+        let mut low_confidence = 0usize;
+        let mut excluded_types = 0usize;
         let hypotheses = match action {
             Action::Stance(claim) => vec![claim.trim().to_owned()],
             Action::Labels(labels) => labels
@@ -108,87 +118,79 @@ pub(super) fn run(
             ];
             let mut weights = vec![0.; block.len()];
             let mut windows = vec![0_usize; block.len()];
-            for (doc, record) in block.iter().enumerate() {
-                ranges.extend(
-                    segments::windows(record.text, length)
-                        .into_iter()
-                        .map(|range| (doc, range)),
-                );
-            }
             // Keep all hypotheses for a window together. If the tokenizer
             // expands one pair beyond its limit, retry the entire label group
             // on the same smaller ranges before averaging evidence.
-            let chunk = 1024 / width;
-            let mut retry = false;
-            while !ranges.is_empty() {
-                let mut overflow = Vec::new();
-                for (j, part) in ranges.chunks(chunk).enumerate() {
-                    let mut inputs = Vec::with_capacity(part.len() * width);
-                    for (doc, range) in part {
-                        let text = &block[*doc].text[range.clone()];
-                        for k in 0..width {
-                            inputs.push(Input {
-                                text: text.to_owned(),
-                                pair: hypotheses.get(k).cloned(),
-                                query: false,
-                            });
-                        }
+            let mut batches = segments::WindowBatches::new(length, 1024 / width, &budget)?;
+            while batches.next(block.len(), |i| block[i].text, session.check, &mut ranges)? {
+                let mut inputs = Vec::with_capacity(ranges.len() * width);
+                for (doc, range) in &ranges {
+                    let text = &block[*doc].text[range.clone()];
+                    for k in 0..width {
+                        inputs.push(Input {
+                            text: text.to_owned(),
+                            pair: hypotheses.get(k).cloned(),
+                            query: false,
+                        });
                     }
-                    let preds = session.run(spec, &inputs, &mut |f, msg| {
-                        if !retry {
-                            let done = (j * chunk) as f32 + part.len() as f32 * f;
-                            let p = (offset as f32 * 64.
-                                + block.len() as f32 * done / ranges.len() as f32)
-                                / records.len() as f32;
-                            progress((i as f32 + p) / n, msg)
-                        }
-                    })?;
-                    for ((doc, range), group) in part.iter().zip(preds.chunks_exact(width)) {
-                        let doc = *doc;
-                        let record = block[doc];
-                        let text = &record.text[range.clone()];
-                        let chars = text.chars().count();
-                        if group.iter().any(|v| v.truncated) {
-                            ensure!(
-                                chars > 1,
-                                "文档「{}」中的分类标签或目标观点超出 {} 模型限制，请缩短输入。",
-                                record.id,
-                                spec.name
-                            );
-                            overflow.extend(
-                                segments::windows(text, chars / 2)
-                                    .into_iter()
-                                    .map(|r| (doc, range.start + r.start..range.start + r.end)),
-                            );
-                            continue;
-                        }
-                        windows[doc] += 1;
-                        segments += 1;
-                        if matches!(action, Action::Ner) {
-                            for entity in &group[0].entities {
-                                budget.push("命名实体",&mut spans[doc],json!({"doc_id":record.id,"title":record.title,
+                }
+                let preds = session.run(spec, &inputs, &mut |f, msg| {
+                    if let Some(done) = batches.progress(f) {
+                        let p = (offset as f32 * 64. + block.len() as f32 * done)
+                            / records.len() as f32;
+                        progress((i as f32 + p) / n, msg)
+                    }
+                })?;
+                for ((doc, range), group) in ranges.iter().zip(preds.chunks_exact(width)) {
+                    let doc = *doc;
+                    let record = block[doc];
+                    let text = &record.text[range.clone()];
+                    let chars = text.chars().count();
+                    if group.iter().any(|v| v.truncated) {
+                        ensure!(
+                            chars > 1,
+                            "文档「{}」中的分类标签或目标观点超出 {} 模型限制，请缩短输入。",
+                            record.id,
+                            spec.name
+                        );
+                        batches.retry(doc, range.start, text, chars / 2)?;
+                        continue;
+                    }
+                    windows[doc] += 1;
+                    segments += 1;
+                    if matches!(action, Action::Ner) {
+                        for entity in &group[0].entities {
+                            if !plan.entity_types.is_empty()
+                                && !plan.entity_types.contains(&entity.label)
+                            {
+                                excluded_types += 1;
+                                continue;
+                            }
+                            if entity.score < min_confidence {
+                                low_confidence += 1;
+                                continue;
+                            }
+                            budget.push("命名实体",&mut spans[doc],json!({"doc_id":record.id,"title":record.title,
                                     "entity":&text[entity.start..entity.end],"entity_type":entity.label,
                                     "score":entity.score,"start_byte":range.start+entity.start,"end_byte":range.start+entity.end}))?;
-                            }
-                            continue;
                         }
-                        let weight = chars as f32;
-                        weights[doc] += weight;
-                        if matches!(action, Action::Labels(_)) {
-                            let score = label(spec, "entailment")?;
-                            for (dst, p) in sums[doc].iter_mut().zip(group) {
-                                *dst += p.values[score] * weight;
-                            }
-                        } else {
-                            for (dst, v) in sums[doc].iter_mut().zip(softmax(&group[0].values)) {
-                                *dst += v * weight;
-                            }
+                        continue;
+                    }
+                    let weight = chars as f32;
+                    weights[doc] += weight;
+                    if matches!(action, Action::Labels(_)) {
+                        let score = label(spec, "entailment")?;
+                        for (dst, p) in sums[doc].iter_mut().zip(group) {
+                            *dst += p.values[score] * weight;
+                        }
+                    } else {
+                        for (dst, v) in sums[doc].iter_mut().zip(softmax(&group[0].values)) {
+                            *dst += v * weight;
                         }
                     }
                 }
-                ranges = overflow;
-                retry = true;
             }
+            drop(batches);
             for (doc, record) in block.iter().enumerate() {
                 if matches!(action, Action::Ner) {
                     spans[doc].sort_by_key(|v| v["start_byte"].as_u64());
@@ -204,13 +206,28 @@ pub(super) fn run(
                     .collect::<Vec<_>>();
                 let mut row =
                     json!({"doc_id":record.id,"title":record.title,"windows":windows[doc]});
+                // Compare the final document score, never an individual
+                // window. Keep all original scores for later review.
+                let mut decision = |label: &str, score: f32| {
+                    if score < min_confidence {
+                        low_confidence += 1;
+                        json!("待确认")
+                    } else {
+                        json!(label)
+                    }
+                };
                 match action {
                     Action::Ner => continue,
                     Action::Sentiment => {
                         let pos = scores[label(spec, "positive")?];
-                        row["sentiment"] = json!(if pos >= 0.5 { "正向" } else { "负向" });
+                        let neg = scores[label(spec, "negative")?];
+                        row["sentiment"] = if pos >= 0.5 {
+                            decision("正向", pos)
+                        } else {
+                            decision("负向", neg)
+                        };
                         row["positive_score"] = json!(pos);
-                        row["negative_score"] = json!(scores[label(spec, "negative")?]);
+                        row["negative_score"] = json!(neg);
                     }
                     Action::Stance(claim) => {
                         let values = [
@@ -219,7 +236,8 @@ pub(super) fn run(
                             scores[label(spec, "contradiction")?],
                         ];
                         row["claim"] = json!(claim);
-                        row["stance"] = json!(["支持", "未表明", "反对"][best(&values)]);
+                        let top = best(&values);
+                        row["stance"] = decision(["支持", "未表明", "反对"][top], values[top]);
                         row["entailment"] = json!(values[0]);
                         row["neutral"] = json!(values[1]);
                         row["contradiction"] = json!(values[2]);
@@ -227,7 +245,7 @@ pub(super) fn run(
                     Action::Labels(labels) => {
                         let values = softmax(&scores);
                         let top = best(&values);
-                        row["label"] = json!(labels[top]);
+                        row["label"] = decision(&labels[top], values[top]);
                         row["score"] = json!(values[top]);
                         let reasons = labels
                             .iter()
@@ -242,6 +260,14 @@ pub(super) fn run(
         }
         out.details[key] = json!({"model":id,"empty_documents":skipped,"windows":segments,"hypotheses":hypotheses,
             "aggregation":match action{Action::Ner=>"byte_spans",Action::Labels(_)=>"softmax_mean_entailment_logits",_=>"character_weighted_softmax"}});
+        if min_confidence > 0. {
+            out.details[key]["min_confidence"] = json!(min_confidence);
+            out.details[key]["low_confidence"] = json!(low_confidence);
+        }
+        if matches!(action, Action::Ner) && !plan.entity_types.is_empty() {
+            out.details[key]["entity_types"] = json!(plan.entity_types);
+            out.details[key]["excluded_types"] = json!(excluded_types);
+        }
         out.tables.insert(key.to_owned(), table);
     }
     out.details["classification_budget"] = budget.audit();

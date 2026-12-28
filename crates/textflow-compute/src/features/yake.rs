@@ -2,7 +2,9 @@
 //! There is no corpus fit. Score each input independently, then publish in
 //! input order so parallelism cannot perturb ties or project score rounding.
 use super::{candidate, decimal, keywords::Publication};
-use crate::{KeywordMethod, Options, RunControl, StageRun, Tables, prepare::Prepared};
+use crate::{
+    AnalysisTuning, KeywordMethod, Options, RunControl, StageRun, Tables, prepare::Prepared,
+};
 use anyhow::Result;
 use indexmap::IndexMap;
 use rayon::prelude::*;
@@ -142,7 +144,7 @@ impl DocumentModel {
         (form, term)
     }
 
-    fn parse(text: &str, control: &RunControl) -> Result<Self> {
+    fn parse(text: &str, max_words: usize, control: &RunControl) -> Result<Self> {
         let mut model = Self::default();
         let (mut latin, mut han) = (0, 0);
         for c in text.chars() {
@@ -197,7 +199,10 @@ impl DocumentModel {
             // Up to three contiguous terms; a stopword can bridge two
             // content words, but is never a valid phrase boundary.
             if !model.words[term].excluded {
-                for (start, key) in [(c, [c, GAP, GAP]), (b, [b, c, GAP]), (a, [a, b, c])] {
+                for (start, key) in [(c, [c, GAP, GAP]), (b, [b, c, GAP]), (a, [a, b, c])]
+                    .into_iter()
+                    .take(max_words)
+                {
                     if start != GAP && !model.words[model.forms[start]].excluded {
                         *model.candidates.entry(key).or_default() += 1;
                     }
@@ -251,7 +256,12 @@ impl DocumentModel {
         product / ((1. + sum) * count as f64)
     }
 
-    fn ranked(mut self, limit: usize, control: &RunControl) -> Result<Ranked> {
+    fn ranked(
+        mut self,
+        limit: usize,
+        cfg: &AnalysisTuning,
+        control: &RunControl,
+    ) -> Result<Ranked> {
         if self.candidates.is_empty() {
             return Ok(Vec::new());
         }
@@ -268,25 +278,24 @@ impl DocumentModel {
         let mut ranked = Vec::new();
         let mut candidates = scores.as_mut_slice();
         let mut seen = HashSet::new();
+        let mut batch = limit.saturating_mul(3).max(32);
         while !candidates.is_empty() {
             control.check()?;
             let cmp = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
-            let count = limit.saturating_mul(3).max(32).min(candidates.len());
+            // Most words can fall below a custom length threshold. Expand
+            // the sorted prefix instead of repeatedly partitioning by k.
+            let count = batch.min(candidates.len());
+            batch = batch.saturating_mul(2);
             if count < candidates.len() {
                 candidates.select_nth_unstable_by(count, cmp);
             }
             let (best, rest) = candidates.split_at_mut(count);
             best.sort_unstable_by(cmp);
-            for &(cost, index) in best.iter() {
-                let (&key, _) = self.candidates.get_index(index).unwrap();
-                // Track all accepted lengths for the same boundaries and
-                // vocabulary without comparing every phrase to the top-k.
-                let (signature, len) = self.signature(key);
-                let mask = accepted.entry(signature).or_default();
-                if *mask & (0b111 << (len - 1)) != 0 {
-                    continue;
+            for (offset, &(cost, index)) in best.iter().enumerate() {
+                if offset.is_multiple_of(4096) {
+                    control.check()?;
                 }
-                *mask |= 1 << len;
+                let (&key, _) = self.candidates.get_index(index).unwrap();
                 let mut phrase = String::new();
                 for id in key.into_iter().take_while(|&id| id != GAP) {
                     if !phrase.is_empty() {
@@ -294,7 +303,23 @@ impl DocumentModel {
                     }
                     phrase.push_str(self.forms.get_index(id).unwrap().0);
                 }
-                if let Some(normalized) = candidate(&phrase)
+                let normalized = candidate(&phrase);
+                if cfg.keyword_min_chars > 1
+                    && normalized
+                        .as_ref()
+                        .is_none_or(|word| !cfg.keep_keyword(word))
+                {
+                    continue;
+                }
+                // Track only eligible signatures. A short phrase cannot
+                // suppress a longer candidate sharing its vocabulary.
+                let (signature, len) = self.signature(key);
+                let mask = accepted.entry(signature).or_default();
+                if *mask & (0b111 << (len - 1)) != 0 {
+                    continue;
+                }
+                *mask |= 1 << len;
+                if let Some(normalized) = normalized
                     && seen.insert(normalized.clone())
                 {
                     ranked.push((normalized, decimal(1. / (1. + cost), 1_000_000.)));
@@ -342,20 +367,31 @@ struct Selection {
     rows: Ranked,
     fallback: bool,
 }
-fn rank_document(doc: &Prepared, limit: usize, control: &RunControl) -> Result<Selection> {
+fn rank_document(
+    doc: &Prepared,
+    limit: usize,
+    cfg: &AnalysisTuning,
+    control: &RunControl,
+) -> Result<Selection> {
     control.check()?;
-    let mut text = String::from(doc.title.as_ref());
+    let mut text = if cfg.yake_include_title {
+        String::from(doc.title.as_ref())
+    } else {
+        String::new()
+    };
     for token in &doc.tokens {
         text.push(' ');
         text.push_str(token);
     }
-    if let Some(field) = &doc.keyword_field {
+    if cfg.yake_include_keywords
+        && let Some(field) = &doc.keyword_field
+    {
         text.push(' ');
         text.push_str(field);
     }
-    let model = DocumentModel::parse(&text, control)?;
+    let model = DocumentModel::parse(&text, cfg.yake_max_words, control)?;
     drop(text);
-    let rows = model.ranked(limit, control)?;
+    let rows = model.ranked(limit, cfg, control)?;
     if !rows.is_empty() {
         return Ok(Selection {
             rows,
@@ -370,14 +406,28 @@ fn rank_document(doc: &Prepared, limit: usize, control: &RunControl) -> Result<S
     }
     counts.sort_by(|_, a, _, b| b.cmp(a));
     let mut seen = HashSet::new();
+    // Preserve the original frequency fallback's raw prefix when no new
+    // candidate limits were requested, including punctuation-only entries.
+    let scan = if cfg.keyword_min_chars == 1 && cfg.yake_max_words == 3 {
+        limit
+    } else {
+        counts.len()
+    };
     let rows = counts
         .into_iter()
-        .take(limit)
+        .take(scan)
         .filter_map(|(term, count)| {
             let keyword = candidate(term)?;
+            if !cfg.keep_keyword(&keyword)
+                || (cfg.yake_max_words < 3
+                    && keyword.split_whitespace().count() > cfg.yake_max_words)
+            {
+                return None;
+            }
             seen.insert(keyword.clone())
                 .then_some((keyword, count as f64))
         })
+        .take(limit)
         .collect::<Ranked>();
     Ok(Selection {
         fallback: !rows.is_empty(),
@@ -396,7 +446,8 @@ pub(super) fn extract(
     let mut publication = Publication::default();
     let mut fallback = 0;
     let mut empty = 0;
-    let rank = |doc: &Prepared| rank_document(doc, options.top_k_per_doc, control);
+    let cfg = &options.tuning;
+    let rank = |doc: &Prepared| rank_document(doc, options.top_k_per_doc, cfg, control);
     // Limit scratch results to a small number of documents per worker.
     for chunk in docs.chunks((workers * 16).clamp(16, 256)) {
         let rows: Vec<Selection> = if chunk.len() >= 4 && workers > 1 {
@@ -419,13 +470,87 @@ pub(super) fn extract(
     } else {
         "YAKE"
     };
+    let mut sources = vec![];
+    if cfg.yake_include_title {
+        sources.push("title");
+    }
+    sources.push("filtered_tokens");
+    if cfg.yake_include_keywords {
+        sources.push("keyword_field");
+    }
     let mut run = StageRun::elapsed(clock, name, docs.len(), tables.keyword_result.len());
     run.details = serde_json::json!({
         "requested_keyword_method":options.keyword_method,
-        "keyword_method":"yake","max_ngram":3,"context_window":1,
+        "top_k_per_doc":options.top_k_per_doc, "top_k_project":options.top_k_project,
+        "project_scoring":cfg.project_scoring.audit_name(),
+        "project_min_docs":cfg.project_min_docs, "keyword_min_chars":cfg.keyword_min_chars,
+        "keyword_method":"yake","max_ngram":cfg.yake_max_words,"context_window":1,
+        "yake_include_title":cfg.yake_include_title, "yake_include_keywords":cfg.yake_include_keywords, "yake_max_words":cfg.yake_max_words,
         "deduplicate":"boundary_chars_and_vocabulary","fallback_documents":fallback,"empty_documents":empty,
-        "source_fields":["title","filtered_tokens","keyword_field"],
+        "source_fields":sources,
         "score":"1 / (1 + YAKE cost)","fallback_score":"token_frequency"
     });
     Ok(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{analyze, exchange};
+    use anyhow::Result;
+    use serde_json::json;
+
+    #[test]
+    fn selected_sources_and_ngram_limit_reach_both_candidates_and_report() -> Result<()> {
+        for (title, keywords, max) in [(false, false, 1), (true, false, 2), (false, true, 3)] {
+            let input = json!({
+                "stage":"filtered",
+                "documents":[{"doc_id":"x","title":"Sentinel","metadata":{"keyword_field":"Secretword"},
+                    "filtered_tokens":["battery","solar","reactor"]}],
+                "options":{"keywords":true,"keyword_method":"yake","top_k_per_doc":30,
+                    "tuning":{"yake_include_title":title,"yake_include_keywords":keywords,"yake_max_words":max}}
+            });
+            let report = analyze(serde_json::from_value(input)?)?;
+            let rows = &report.tables.keyword_result;
+            assert_eq!(
+                rows.iter().any(|row| row.keyword.contains("sentinel")),
+                title
+            );
+            assert_eq!(
+                rows.iter().any(|row| row.keyword.contains("secretword")),
+                keywords
+            );
+            assert_eq!(
+                rows.iter()
+                    .map(|row| row.keyword.split_whitespace().count())
+                    .max(),
+                Some(max)
+            );
+            let details = &report.operations["keyword_extraction"].details;
+            assert_eq!(details["max_ngram"], max);
+            let fields = details["source_fields"].as_array().unwrap();
+            assert_eq!(fields.contains(&json!("title")), title);
+            assert_eq!(fields.contains(&json!("keyword_field")), keywords);
+            let notes = exchange::analysis_report(&report, "结果")?.notes.join(" ");
+            assert_eq!(notes.contains("标题"), title);
+            assert_eq!(notes.contains("关键词字段"), keywords);
+            assert!(notes.contains(&format!("最多含 {max} 个词")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn short_token_fallback_fills_top_k_from_eligible_terms() -> Result<()> {
+        let report = analyze(serde_json::from_value(json!({
+            "stage":"filtered",
+            "documents":[{"doc_id":"x","filtered_tokens":["甲","甲","乙","稀土"]}],
+            "options":{"keywords":true,"keyword_method":"yake","top_k_per_doc":1,
+                "tuning":{"keyword_min_chars":2}}
+        }))?)?;
+        assert_eq!(
+            report.operations["keyword_extraction"].details["fallback_documents"],
+            1
+        );
+        assert_eq!(&*report.tables.keyword_result[0].keyword, "稀土");
+        Ok(())
+    }
 }

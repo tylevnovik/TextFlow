@@ -155,7 +155,7 @@ impl Import {
     }
 }
 impl Studio {
-    pub(super) fn source_options_form(
+    pub(crate) fn source_options_form(
         &mut self,
         index: usize,
         w: &mut Window,
@@ -250,13 +250,15 @@ mod tests {
         let mut draft = Import {
             active: true,
             paths: vec!["a.csv".into(), "b.txt".into()],
-            preview: json!({"samples":[
+            preview: json!({"memory":{"import_bytes":10000},"samples":[
                 {"path":"a.csv","requested":{"encoding":"auto"},"reader":{"path":"a.csv","sha256":"sha256:a","options":{"encoding":"utf-8","header_row":1}}},
                 {"path":"b.txt","requested":{"encoding":"big5"},"reader":{"path":"b.txt","sha256":"sha256:b","options":{"encoding":"big5"}}}
             ]}),
             ..Default::default()
         };
         let payload = draft.confirmation()?;
+        assert!(payload.get("memory").is_none());
+        assert_eq!(payload["readers"][0], draft.preview["samples"][0]["reader"]);
         assert_eq!(payload["readers"][0]["options"]["encoding"], "utf-8");
         draft.revise_reader(0, &json!({"header_row":"2","delimiter":"semicolon"}))?;
         assert_eq!(draft.readers[0]["options"]["header_row"], 2);

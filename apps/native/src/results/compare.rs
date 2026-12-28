@@ -31,7 +31,7 @@ fn metric(base: &str) -> Option<&'static str> {
 }
 
 impl Studio {
-    fn comparable_keys(&self) -> Vec<&str> {
+    pub(crate) fn comparable_keys(&self) -> Vec<&str> {
         let mut keys = Vec::new();
         let key = self.analysis.key.as_str();
         let base = result_base(key);
@@ -74,7 +74,13 @@ impl Studio {
         let (left, right) = (left.to_owned(), right.to_owned());
         self.load_pair(left, right, w, cx);
     }
-    fn load_pair(&mut self, left: String, right: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn load_pair(
+        &mut self,
+        left: String,
+        right: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(run) = self.project().and_then(Project::latest) {
             let data = json!({"left":left,"right":right,"run_id":run["run_id"]});
             self.analysis.loading = None;
@@ -150,7 +156,7 @@ impl Studio {
             self.send(Op::ExportCounts, p, w, cx);
         }
     }
-    fn set_changes(&mut self, scope: Changes, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn set_changes(&mut self, scope: Changes, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(view) = self.analysis.comparison.as_mut() {
             view.scope = scope;
             self.rebuild_grid(cx);
@@ -245,10 +251,11 @@ impl Studio {
             .when(wide, |d| {
                 d.child(heading(format!("{metric}对照"), p)).child(gap())
             })
-            .child(source(true))
+            .child(self.coach_frame("table-left", row().child(source(true)), p))
             .child(
-                mini("swap-counts", Icon::ArrowRightLeft, "交换左右两张表", p).on_click(
-                    cx.listener(|s, _, w, cx| {
+                mini("swap-counts", Icon::ArrowRightLeft, "交换左右两张表", p)
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| {
                         if let Some(view) = &s.analysis.comparison {
                             s.load_pair(
                                 field(&view.meta, "right").to_owned(),
@@ -257,21 +264,26 @@ impl Studio {
                                 cx,
                             )
                         }
-                    }),
-                ),
+                    })),
             )
-            .child(source(false));
+            .child(self.coach_frame("table-left", row().child(source(false)), p));
         let options = row()
             .gap(px(10.))
             .flex_shrink_0()
             .child(
-                Picker::new(
+                self.coach_frame(
                     "count-scope",
-                    "查看",
-                    filters,
-                    cx.listener(|s, v: &Changes, w, cx| s.set_changes(*v, w, cx)),
-                )
-                .probe("count-scope"),
+                    row().child(
+                        Picker::new(
+                            "count-scope",
+                            "查看",
+                            filters,
+                            cx.listener(|s, v: &Changes, w, cx| s.set_changes(*v, w, cx)),
+                        )
+                        .probe("count-scope"),
+                    ),
+                    p,
+                ),
             )
             .child(self.search_row(p))
             .when(self.evidence_target().is_some(), |d| {
@@ -293,9 +305,9 @@ impl Studio {
                                 .child(tiny(if key == "left_count" { "左" } else { "右" }, p))
                                 .w(px(40.))
                         };
-                        d = d.child(button.on_click(cx.listener(move |s, _, w, cx| {
-                            s.count_context(key == "left_count", w, cx)
-                        })))
+                        d = d.child(button.guided(self, p).on_click(cx.listener(
+                            move |s, _, w, cx| s.count_context(key == "left_count", w, cx),
+                        )))
                     }
                 }
                 d

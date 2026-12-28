@@ -1,5 +1,6 @@
 mod selection;
 use super::plan::Plan;
+use crate::materialize::{backing, document_heap};
 use crate::model::field;
 use anyhow::{Result, ensure};
 use rusqlite::Connection;
@@ -75,6 +76,8 @@ impl Scope {
     ) -> Result<(Self, Query)> {
         let mut sample = Vec::with_capacity(5);
         let mut documents = Vec::new();
+        let budget = control.memory_budget()?;
+        let mut input_bytes = 0u64;
         let raw = plan.has("tokenize");
         let o = &plan.options;
         let expanded = !o.text_routes.is_empty()
@@ -101,7 +104,11 @@ impl Scope {
                     "institution":row["institution"],"raw_text":field(&row,"raw_text").chars().take(350).collect::<String>()}));
             }
             seq.serialize_element(&row)?;
-            documents.push(document(row,expanded,raw));
+            let doc = document(row,expanded,raw);
+            input_bytes = input_bytes.saturating_add(document_heap(&doc));
+            let bytes = input_bytes.saturating_add(backing::<Document>(documents.len(),documents.capacity(),false));
+            crate::resources::check_read(budget,bytes,"载入工作流语料")?;
+            documents.push(doc);
             Ok(())
         })?;
         seq.end()?;

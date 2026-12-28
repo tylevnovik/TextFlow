@@ -52,16 +52,20 @@ pub enum Projection {
 }
 impl Focus {
     pub(crate) fn validate(&self, o: &Options) -> Result<()> {
-        let field = match self.from {
+        let (source, field, label) = match self.from {
             Candidates::Keywords => {
                 ensure!(o.keywords, "聚焦词项需要关键词表");
-                "keyword"
+                ("keywords", "keyword", "关键词表")
             }
             Candidates::FeatureTerms => {
                 ensure!(o.feature_terms, "聚焦词项需要特征词表");
-                "term"
+                ("feature_terms", "term", "特征词表")
             }
         };
+        ensure!(
+            matches!(self.term_source.as_str(), "" | "auto") || self.term_source == source,
+            "聚焦词项的来源和输入表不匹配，请选择「自动识别」或「{label}」，或更改上游连线"
+        );
         ensure!(
             self.term_field == "auto" || self.term_field.is_empty() || self.term_field == field,
             "聚焦词项的字段和输入表不匹配，请选择 {field}"

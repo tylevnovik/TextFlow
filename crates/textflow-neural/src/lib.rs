@@ -3,11 +3,198 @@
 
 use serde::{Deserialize, Serialize};
 
+mod vectors;
+
 pub const PROTOCOL: u32 = 2;
 pub const MAX_BATCH: usize = 64;
 pub const FRAME_BYTES: usize = 16 << 20;
+/// Only engines that explicitly support grouped requests can receive these
+/// frames. A batch *inside* the group retains the protocol 2 numerical contract.
+pub const MAX_GROUP_BATCHES: usize = 8;
+pub const MAX_GROUP_ROWS: usize = 128;
+
+// Change this when any numerical policy in the packed encoder changes. It is
+// independent of the wire protocol and the version of the desktop app.
+const SPECIALIZED_REVISION: &str = "3";
+pub const RTEN_PARALLEL_ENGINE: &str = "rten_parallel/0.28.0+pack";
+
+/// Local feature class for the vector cache. The host needs to compute this
+/// before launching a worker, including on machines with no installed models.
+fn cpu_class() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if is_x86_feature_detected!("avx512f")
+            && is_x86_feature_detected!("avx512bw")
+            && is_x86_feature_detected!("avx512vl")
+            && is_x86_feature_detected!("avx512vnni")
+            && is_x86_feature_detected!("avx512bf16")
+        {
+            return "x64-vnni-bf16";
+        }
+        if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni") {
+            return "x64-vnni";
+        }
+        if is_x86_feature_detected!("avx512f") {
+            return "x64-avx512";
+        }
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            return "x64-avx2-fma";
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("i8mm") {
+            return "arm64-i8mm";
+        }
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            return "arm64-dotprod";
+        }
+    }
+    std::env::consts::ARCH
+}
+
+/// Shared by Studio, Compute, the worker and the independent benchmark.
+/// Choosing an engine is persistent. Runtime CPU features are not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    #[default]
+    Rten,
+    RtenParallel,
+    Specialized,
+    SpecializedQ8,
+    Ort,
+    Directml,
+}
+
+impl Backend {
+    pub const ALL: [Self; 6] = [
+        Self::Rten,
+        Self::RtenParallel,
+        Self::Specialized,
+        Self::SpecializedQ8,
+        Self::Ort,
+        Self::Directml,
+    ];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|b| b.name() == value)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Rten => "rten",
+            Self::RtenParallel => "rten_parallel",
+            Self::Specialized => "specialized",
+            Self::SpecializedQ8 => "specialized_q8",
+            Self::Ort => "ort",
+            Self::Directml => "directml",
+        }
+    }
+
+    pub fn accepts(self, engine: &str) -> bool {
+        if self == Self::RtenParallel {
+            return engine == RTEN_PARALLEL_ENGINE;
+        }
+        if self.specialized() {
+            return engine
+                .strip_prefix(&self.cache_namespace())
+                .and_then(|rest| rest.strip_prefix('+'))
+                .is_some_and(|kernel| !kernel.trim().is_empty());
+        }
+        engine
+            .split_once('/')
+            .is_some_and(|(name, version)| name == self.name() && !version.trim().is_empty())
+    }
+
+    /// Require the worker to confirm the numerical policy used for the cache
+    /// and audit trail. A matching backend name alone cannot establish it.
+    pub fn accepts_model(self, engine: &str, model: &str, source: &str) -> bool {
+        if !self.specialized() {
+            return self.accepts(engine);
+        }
+        let Some(suffix) = engine.strip_prefix(&self.cache_namespace()) else {
+            return false;
+        };
+        match self.precision(model, source).0 {
+            "int8" => matches!(
+                suffix,
+                "+int8-token+avx512vnni" | "+int8-token+rten-i8" | "+int8-token+rten-i8-split"
+            ),
+            "fp32" => matches!(suffix, "+fp32+avx512f" | "+fp32+rten-f32"),
+            _ => false,
+        }
+    }
+
+    pub fn cache_namespace(self) -> String {
+        if self.specialized() {
+            format!("{}/{SPECIALIZED_REVISION}+{}", self.name(), cpu_class())
+        } else if self == Self::RtenParallel {
+            format!("{RTEN_PARALLEL_ENGINE}+{}", cpu_class())
+        } else {
+            // Preserve vector cache keys for the original engines.
+            self.name().to_owned()
+        }
+    }
+
+    pub fn specialized(self) -> bool {
+        matches!(self, Self::Specialized | Self::SpecializedQ8)
+    }
+
+    pub fn requantizes(self, model: &str) -> bool {
+        self == Self::SpecializedQ8 && matches!(model, "bge-small-zh-v1.5" | "minilm-xnli")
+    }
+
+    /// Precision of the encoder projections and how their inputs are scaled.
+    /// Neither the stored model nor its fingerprint changes at runtime.
+    pub fn precision<'a>(self, model: &str, source: &'a str) -> (&'a str, &'static str) {
+        if self.specialized() && (source == "int8" || self.requantizes(model)) {
+            ("int8", "per_token")
+        } else if source == "int8" {
+            (source, "onnx_dynamic")
+        } else {
+            (source, "none")
+        }
+    }
+
+    pub fn grouped(self) -> bool {
+        self == Self::RtenParallel || self.specialized()
+    }
+
+    pub fn needs_acceleration(self) -> bool {
+        matches!(self, Self::Ort | Self::Directml)
+    }
+}
+
+/// Wire extension for opt-in CPU engines only. The normal `Batch` and
+/// `Reply::Predictions` shapes do not change. Results are flattened in order.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchGroup {
+    pub batches: Vec<Batch>,
+}
+
+/// Opt in to a compact embedding reply for one or more independent batches.
+/// Other tasks and existing protocol 2 clients continue using plain JSON.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VectorRequest {
+    pub vectors: BatchGroup,
+}
+
+impl BatchGroup {
+    pub fn valid(&self) -> bool {
+        (1..=MAX_GROUP_BATCHES).contains(&self.batches.len())
+            && self
+                .batches
+                .iter()
+                .all(|b| (1..=MAX_BATCH).contains(&b.items.len()))
+            && self.batches.iter().map(|b| b.items.len()).sum::<usize>() <= MAX_GROUP_ROWS
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Batch {
     pub items: Vec<Input>,
 }
@@ -44,8 +231,16 @@ pub struct Entity {
     pub score: f32,
 }
 
+/// One entry per original input. Truncated rows occupy no vector bytes.
 #[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
+#[serde(deny_unknown_fields)]
+pub struct VectorMetadata {
+    pub tokens: usize,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Reply {
     Ready {
         protocol: u32,
@@ -55,7 +250,77 @@ pub enum Reply {
     Predictions {
         rows: Vec<Prediction>,
     },
+    Vectors {
+        dimensions: usize,
+        rows: Vec<VectorMetadata>,
+        /// Standard padded base64 of concatenated little-endian f32 vectors.
+        values: String,
+    },
     Error {
         message: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouped_frames_are_bounded_without_merging_quantization_batches() {
+        let valid = |counts: &[usize]| {
+            BatchGroup {
+                batches: counts
+                    .iter()
+                    .map(|&n| Batch {
+                        items: vec![Input::default(); n],
+                    })
+                    .collect(),
+            }
+            .valid()
+        };
+        assert!(valid(&[16; 8]) && valid(&[64, 64]));
+        for counts in [&[][..], &[16, 0], &[65], &[64, 64, 1], &[1; 9]] {
+            assert!(!valid(counts));
+        }
+    }
+
+    #[test]
+    fn stale_or_mislabelled_model_workers_cannot_populate_the_cache() {
+        let backend = Backend::SpecializedQ8;
+        let namespace = backend.cache_namespace();
+        let accept = |s: &str| backend.accepts_model(s, "minilm-xnli", "fp32");
+        assert!(accept(&format!("{namespace}+int8-token+rten-i8")));
+        assert!(!accept(&format!(
+            "specialized_q8/2+{}+int8-token+rten-i8",
+            cpu_class()
+        )));
+        assert!(!accept(&format!("{namespace}+fp32+rten-f32")));
+        assert!(!accept(&format!("{namespace}+fp32+avx512f")));
+        assert!(!accept(&format!("{namespace}+int8-token+rten-f32")));
+        assert!(!accept(&format!("{namespace}+int8-token+rten-i8+extra")));
+        assert!(Backend::Specialized.accepts_model(
+            &format!("{}+fp32+avx512f", Backend::Specialized.cache_namespace()),
+            "bge-small-zh-v1.5",
+            "fp32"
+        ));
+        assert!(!Backend::RtenParallel.accepts("rten_parallel/0.28.0"));
+    }
+
+    #[test]
+    fn cpu_engines_have_distinct_wire_names_and_no_runtime_pack() {
+        for b in Backend::ALL {
+            assert_eq!(Backend::parse(b.name()), Some(b));
+            assert!(!(b.grouped() && b.needs_acceleration()));
+        }
+        assert!(Backend::SpecializedQ8.requantizes("bge-small-zh-v1.5"));
+        assert!(Backend::SpecializedQ8.requantizes("minilm-xnli"));
+        assert!(!Backend::SpecializedQ8.requantizes("bge-small-zh-v1.5-int8"));
+        assert!(!Backend::Specialized.accepts("specialized_q8/1"));
+        assert!(!Backend::Specialized.accepts("specialized/0+obsolete"));
+        for b in [Backend::Specialized, Backend::SpecializedQ8] {
+            assert!(b.accepts(&format!("{}+int8-token+rten-i8", b.cache_namespace())));
+        }
+        assert!(!Backend::Rten.accepts("rten_parallel/1"));
+        assert!(Backend::parse("auto").is_none());
+    }
 }

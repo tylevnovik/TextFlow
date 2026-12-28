@@ -29,6 +29,7 @@ fn stem(path: &Path) -> Result<&str> {
 }
 
 mod ingest;
+mod memory;
 mod readers;
 pub(super) use readers::inspect;
 
@@ -118,13 +119,35 @@ pub fn import(
     control: &textflow_compute::RunControl,
 ) -> Result<Value> {
     control.start();
+    let control = control.clone().guard_memory();
+    import_with_budget(root, p, emit, &control, control.memory_budget()?)
+}
+
+fn import_with_budget(
+    root: &Path,
+    p: &Value,
+    emit: &mut dyn FnMut(Progress),
+    control: &textflow_compute::RunControl,
+    budget: crate::resources::Budget,
+) -> Result<Value> {
+    memory::start(budget)?;
     emit(Progress {
         progress: 0.,
         message: "正在核对已有文档…".into(),
         detail: None,
     });
     let sources = readers::requests(p)?;
-    let dir = store::directory(&store::directory(root, "corpus")?, "imported")?;
+    let mut planned = memory::Import::default();
+    let mut lengths = Vec::with_capacity(sources.len());
+    for request in &sources {
+        control.check()?;
+        let source = memory::Source::probe(&request.path)
+            .with_context(|| format!("无法读取 {}", request.path.display()))?;
+        planned.source(source, request.count.unwrap_or_default() as u64);
+        planned.check(budget)?;
+        lengths.push(source.len);
+    }
+    let mut actual = planned.without_rows();
     let key = field(p, "project_id");
     let mut copies = Copies::default();
     let result = store::mutate(root, key, |db, m| {
@@ -135,16 +158,32 @@ pub fn import(
         let mut ids = HashSet::new();
         let mut hashes = HashSet::new();
         {
-            let mut q = db.prepare("SELECT doc_id,raw_hash FROM corpus_documents")?;
+            // SQLite can measure UTF-8 columns without copying the corpus
+            // into Rust. Reuse the scan needed for deduplication.
+            let mut q = db.prepare(
+                "SELECT doc_id, raw_hash,
+                coalesce(octet_length(title),0) + coalesce(octet_length(raw_text),0)
+                + coalesce(octet_length(source),0) + coalesce(octet_length(author),0)
+                + coalesce(octet_length(institution),0) + coalesce(octet_length(country_or_region),0)
+                + coalesce(octet_length(category_or_tag),0) + coalesce(octet_length(keyword_field),0)
+                + coalesce(octet_length(extra_metadata_json),0) + 2 * octet_length(doc_id)
+                FROM corpus_documents"
+            )?;
             let mut existing = q.query([])?;
             while let Some(saved) = existing.next()? {
                 control.check()?;
-                ids.insert(saved.get::<_, String>(0)?);
+                let id = saved.get::<_, String>(0)?;
+                let payload = u64::try_from(saved.get::<_, i64>(2)?)?;
+                planned.row(&id, payload);
+                planned.check(budget)?;
+                actual.row(&id, payload);
+                ids.insert(id);
                 if let Some(h) = saved.get::<_, Option<String>>(1)? {
                     hashes.insert(h);
                 }
             }
         }
+        let dir = store::directory(&store::directory(root, "corpus")?, "imported")?;
         let mut order = next(db)?;
         let mut stmt = insertion(db)?;
         let mut records = vec![];
@@ -164,7 +203,8 @@ pub fn import(
             copies.0.push(target.clone());
             let digest = readers::transfer(input, &mut output, control)?;
             ensure!(
-                request.sha256.as_ref().is_none_or(|sha| *sha == digest),
+                output.metadata()?.len() == lengths[i]
+                    && request.sha256.as_ref().is_none_or(|sha| *sha == digest),
                 "「{name}」在预览后已改变，请重新预览后再导入"
             );
             output.sync_all()?;
@@ -215,6 +255,8 @@ pub fn import(
                     doc["extra_metadata"]["_source_relative_path"] = relative.clone().into();
                     doc["extra_metadata"]["_source_file_name"] = stored.into();
                     doc["extra_metadata"]["_source_row_index"] = n.into();
+                    actual.document(&doc);
+                    actual.check(budget)?;
                     insert(&mut stmt, &doc, order)?;
                     order += 1;
                     valid += 1;
@@ -230,6 +272,9 @@ pub fn import(
             records.push(json!({"id":store::id("source"),"name":stored,"source_type":path.extension().unwrap_or_default().to_string_lossy().to_lowercase(),
                 "relative_path":relative,"imported_at":store::now()?,"row_count":valid,"reader":options,"sha256":digest}));
         }
+        let document_count = ids.len();
+        drop((ids, hashes));
+        actual.reload(control.memory_budget()?)?;
         control.publish()?;
         emit(Progress {
             progress: 0.995,
@@ -241,7 +286,7 @@ pub fn import(
             .context("项目缺少来源文件列表")?
             .extend(records.iter().cloned());
         Ok(
-            json!({"project_id":key,"imported_documents":imported,"source_files":records,"document_count":ids.len(),
+            json!({"project_id":key,"imported_documents":imported,"source_files":records,"document_count":document_count,
                   "skipped_rows":issues.count,"validation_issues":issues.examples}),
         )
     });

@@ -1,4 +1,5 @@
 use super::*;
+use gpui_liquid_glass::Form as GlassForm;
 
 impl Studio {
     pub fn inspect_example(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -98,43 +99,40 @@ impl Studio {
     }
 
     pub fn plugin_card(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let mut card = paper(p)
-            .p(px(20.))
-            .gap(px(11.))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .child(heading("表格插件", p))
-                    .child(badge("Wasm", teal(p)))
-                    .child(gap())
-                    .child(
-                        button("install-wasm", Icon::Plus, "安装插件", false, cx)
-                            .on_click(cx.listener(|s, _, w, cx| s.pick_plugin(w, cx))),
-                    ),
-            )
-            .child(
-                text(
-                    "在工作流的“分析”中添加插件，连接输入表与导出节点。使用本机计算。",
-                    13.,
-                    muted(p),
-                )
-                .line_height(px(20.)),
-            );
-        if !self
+        let form = GlassForm::new(p);
+        let install = button("install-wasm", Icon::Plus, "安装插件", false, cx)
+            .on_click(cx.listener(|s, _, w, cx| s.pick_plugin(w, cx)));
+        let example = self
             .ws
             .wasm_plugins
             .iter()
-            .any(|e| e["manifest"]["id"] == "studio.term-share")
-        {
+            .position(|e| e["manifest"]["id"] == "studio.term-share");
+        let mut card = form
+            .card()
+            .child(
+                form.actions()
+                    .gap(px(8.))
+                    .child(form.section("表格插件"))
+                    .child(badge("Wasm", teal(p)))
+                    .child(gap())
+                    .child(self.setting_control("install-wasm", install, p)),
+            )
+            .child(form.hint("在工作流的“分析”中添加插件，连接输入表与导出节点。使用本机计算。"));
+        if self.ws.wasm_plugins.is_empty() {
+            card = card.child(self.setting_control(
+                "plugin-info",
+                form.hint("尚未安装插件。安装后可在这里查看版本、参数和校验值。"),
+                p,
+            ));
+        }
+        if example.is_none() {
+            let inspect = link("inspect-example", "查看随包示例", p)
+                .on_click(cx.listener(|s, _, w, cx| s.inspect_example(w, cx)));
             card = card.child(
-                row()
-                    .flex_wrap()
+                form.actions()
                     .gap(px(8.))
                     .child(tiny("用词频表算出每个词的占比。", p))
-                    .child(
-                        link("inspect-example", "查看随包示例", p)
-                            .on_click(cx.listener(|s, _, w, cx| s.inspect_example(w, cx))),
-                    ),
+                    .child(self.setting_control("inspect-example", inspect, p)),
             );
         }
         for (i, entry) in self.ws.wasm_plugins.iter().enumerate() {
@@ -142,6 +140,16 @@ impl Studio {
             let hash = field(entry, "sha256").to_owned();
             let enabled = entry["enabled"] == true;
             let detail = entry.clone();
+            let details = link(("wasm-details", i), "详情", p)
+                .on_click(cx.listener(move |s, _, w, cx| s.plugin_info(detail.clone(), w, cx)));
+            // An installed example has its own details instead of an install link.
+            let details = if example == Some(i) && self.coach_target() == Some("inspect-example") {
+                self.setting_control("inspect-example", details, p)
+            } else if i == 0 {
+                self.setting_control("plugin-info", details, p)
+            } else {
+                col().flex_shrink_0().child(details)
+            };
             card = card.child(hairline(p)).child(
                 row()
                     .id(("wasm-row", i))
@@ -157,9 +165,7 @@ impl Studio {
                                 p,
                             )),
                     )
-                    .child(link(("wasm-details", i), "详情", p).on_click(
-                        cx.listener(move |s, _, w, cx| s.plugin_info(detail.clone(), w, cx)),
-                    ))
+                    .child(details)
                     .child(Switch::new(
                         "wasm-enable",
                         "启用",

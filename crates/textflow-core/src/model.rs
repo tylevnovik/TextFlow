@@ -32,6 +32,9 @@ pub struct Workspace {
 #[serde(from = "Vec<Value>")]
 pub struct Corpus {
     rows: Vec<Value>,
+    // Build once on the workspace worker. A form edit or monitor refresh
+    // must never scan all the text on the GPUI thread.
+    sizes: Vec<(u64, bool)>,
     years: Vec<(String, usize)>,
     ranking: Vec<(String, usize)>,
     missing: Vec<(&'static str, usize)>,
@@ -45,6 +48,22 @@ impl std::ops::Deref for Corpus {
     }
 }
 impl Corpus {
+    pub fn input_size(
+        &self,
+        indices: impl IntoIterator<Item = usize>,
+    ) -> crate::resources::InputSize {
+        let mut input = crate::resources::InputSize::default();
+        for (bytes, cjk) in indices
+            .into_iter()
+            .filter_map(|i| self.sizes.get(i).copied())
+        {
+            input.documents = input.documents.saturating_add(1);
+            input.text_bytes = input.text_bytes.saturating_add(bytes);
+            input.max_text_bytes = input.max_text_bytes.max(bytes);
+            input.cjk |= cjk;
+        }
+        input
+    }
     pub fn as_slice(&self) -> &[Value] {
         &self.rows
     }
@@ -90,14 +109,17 @@ impl From<Vec<Value>> for Corpus {
                 ("institution", 0),
                 ("source", 0),
             ];
+            let mut sizes = Vec::with_capacity(rows.len());
             for row in &rows {
+                let text = field(row, "raw_text");
+                sizes.push((text.len() as u64, crate::resources::has_cjk(text)));
                 for (key, n) in &mut missing[1..] {
                     *n += usize::from(table::missing(row, key));
                 }
             }
-            (years, missing)
+            (years, missing, sizes)
         };
-        let ((years, missing), (dimension, ranking)) =
+        let ((years, missing, sizes), (dimension, ranking)) =
             if rows.len() >= 16_384 && runtime::threads() > 1 {
                 runtime::install(|| rayon::join(coverage, sources))
             } else {
@@ -105,6 +127,7 @@ impl From<Vec<Value>> for Corpus {
             };
         Self {
             rows,
+            sizes,
             years,
             ranking,
             missing,
@@ -318,6 +341,20 @@ pub struct Progress {
     pub progress: f32,
     pub message: String,
     pub detail: Option<Value>,
+}
+
+impl Progress {
+    pub(crate) fn admission(progress: f32, decision: &crate::resources::Decision) -> Self {
+        Self {
+            progress,
+            message: format!(
+                "{} · 预计 {}",
+                decision.label(),
+                crate::resources::bytes(decision.estimated_bytes)
+            ),
+            detail: Some(json!({"resources":decision})),
+        }
+    }
 }
 
 pub fn string(value: &Value) -> String {

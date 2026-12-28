@@ -48,7 +48,7 @@ impl Studio {
                             self.semantic_model_list(&missing),
                         )],
                     )
-                    .detail("草稿已保留。进入模型中心选择下载或离线导入。")
+                    .detail("草稿已保留。请在模型中心查看状态，按提示恢复或安装。")
                     .commit("打开模型中心", |s, _, w, cx| {
                         s.open_models(w, cx);
                         Ok(())
@@ -105,7 +105,8 @@ impl Studio {
                 let (plan, input, current) = cx
                     .background_spawn(async move {
                         let input = plan.preview_input(&current.corpus);
-                        (plan, input, current)
+                        let forecast = plan.forecast(&current);
+                        (plan, (input, forecast), current)
                     })
                     .await;
                 let _ = this.update_in(cx, move |s, w, cx| {
@@ -122,7 +123,8 @@ impl Studio {
             }));
         } else {
             let input = plan.preview_input(&self.ws.corpus);
-            self.show_check(plan, input, w, cx);
+            let forecast = plan.forecast(&self.ws);
+            self.show_check(plan, (input, forecast), w, cx);
         }
         true
     }
@@ -130,7 +132,10 @@ impl Studio {
     fn show_check(
         &mut self,
         plan: textflow_core::Inspection,
-        input: textflow_core::InputPreview,
+        (input, forecast): (
+            textflow_core::InputPreview,
+            textflow_core::resources::Forecast,
+        ),
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -177,6 +182,27 @@ impl Studio {
             &format!("输入语料  ·  {}", input.label),
             coverage,
         )];
+        let mut blocked = false;
+        if input.matched > 0 {
+            match self.live_budget() {
+                Ok(budget) => {
+                    let plan = forecast.decide(budget);
+                    blocked = plan.mode == textflow_core::resources::Mode::Blocked;
+                    items.push(Item::note(
+                        &format!("内存预估 · {}", plan.label()),
+                        format!(
+                            "{}\n{}\n按输入范围和启用词表估算冷启动。关闭此窗口后按 Ctrl + Shift + M 查看实时资源。",
+                            plan.summary(),
+                            plan.advice()
+                        ),
+                    ));
+                }
+                Err(e) => {
+                    blocked = true;
+                    items.push(Item::note("预留设置需要调整", format!("{e:#}")));
+                }
+            }
+        }
         if !plan.models.is_empty() {
             items.push(Item::note(
                 "本地模型与加速包",
@@ -254,6 +280,8 @@ impl Studio {
         ));
         let title = if input.matched == 0 {
             "流程结构有效，缺少输入语料"
+        } else if blocked {
+            "流程结构有效，需检查内存预留"
         } else {
             "原生工作流检查通过"
         };

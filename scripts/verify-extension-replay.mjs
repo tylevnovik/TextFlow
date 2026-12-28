@@ -15,21 +15,24 @@ const usage = "bun scripts/verify-extension-replay.mjs <replay> [--dist <release
 export function checkArchives(dist) {
   const {product: {version}} = load(path.join(root, "textflow.config.json"));
   const studio = `TextFlow-Studio-${version}-windows-x64`;
-  const archive = `TextFlow-Compute-${version}-windows-x64.zip`;
-  const expected = [archive, studio + "-setup.exe", studio + "-portable.zip"];
-  const actual = fs.readdirSync(dist, {withFileTypes: true}).filter(d => d.isFile() && /\.(zip|exe)$/i.test(d.name));
-  check(sameSet(actual.map(d => d.name), expected), "release must contain exactly Compute ZIP, Studio setup and portable ZIP");
+  const compute = `TextFlow-Compute-${version}-windows-x64.zip`;
+  const portable = studio + "-portable.zip";
+  const allowed = [portable, studio + "-setup.exe", compute];
+  const actual = fs.readdirSync(dist, {withFileTypes: true}).filter(d => !d.isDirectory() && /\.(zip|exe)$/i.test(d.name));
+  check(actual.every(d => d.isFile() && allowed.includes(d.name)), "unexpected release artifact");
   const lines = utf8(fs.readFileSync(path.join(dist, "SHA256SUMS"))).replace(/\r?\n$/, "").split(/\r?\n/);
   const files = new Map();
   for (const line of lines) {
     const match = /^([a-f0-9]{64})  (.+)$/.exec(line);
-    check(match && expected.includes(match[2]) && !files.has(match[2]), "invalid or duplicate SHA256SUMS entry");
+    check(match && allowed.includes(match[2]) && !files.has(match[2]), "invalid or duplicate SHA256SUMS entry");
     files.set(match[2], match[1]);
   }
-  check(sameSet(expected, files.keys()), "missing SHA256SUMS entries");
+  check(files.has(portable), "missing portable Studio checksum");
   for (const [name, hash] of files) {
+    check(actual.some(d => d.name === name), "missing release artifact: " + name);
     check(fileDigest(path.join(dist, name)) === hash, "SHA-256 mismatch: " + name);
   }
+  const archive = files.has(compute) ? compute : portable;
   return {archive, sha256: files.get(archive)};
 }
 
@@ -76,7 +79,15 @@ export function readFixture(replay, home) {
   const directory = projectFile(project, "runs", history.run_id);
   const request = projectFile(directory, "request.json.gz");
   const {options} = parseJSON(gunzipSync(fs.readFileSync(request)));
-  check(options.keyword_method === "yake", "expected YAKE keywords");
+  // v0.3.0 replays saved YAKE. The new replay opens the actual long picker,
+  // chooses NC-Value by keyboard, and checks its audit after reloading.
+  const keywordMethod = fs.existsSync(path.join(frames, "keyword-choice.png")) ? "nc_value" : "yake";
+  check(options.keyword_method === keywordMethod, "wrong keyword method in saved request");
+  if (keywordMethod === "nc_value") {
+    const details = history.execution_plan.operations?.keyword_extraction?.details;
+    check(details?.keyword_method === keywordMethod && details.project_scoring === "corpus",
+      "wrong NC-Value audit in saved execution plan");
+  }
   const moduleId = options.table_steps[0].action.config.sha256;
   const records = csvRows(fs.readFileSync(projectFile(directory, "outputs", "wasm_table.csv")));
   const rows = records.map(row => {
@@ -84,17 +95,17 @@ export function readFixture(replay, home) {
     return {term: row.term, tf: Number(row.tf), share_percent: Number(row.share_percent)};
   });
   check(isDeepStrictEqual(rows, tables.wasm_table), "plugin CSV differs from saved plugin table");
-  return {request, inputId: history.execution_plan.input_sha256, moduleId, tables};
+  return {request, inputId: history.execution_plan.input_sha256, moduleId, tables, keywordMethod};
 }
 
 export function verify(replay, distributions, scratch) {
   return withScratch(scratch, "tf-replay-", home => {
-    const {request, inputId, moduleId, tables} = readFixture(replay, home);
+    const {request, inputId, moduleId, tables, keywordMethod} = readFixture(replay, home);
     const hash = digest(canonical(tables)), checks = [];
     for (const dist of distributions) {
       const {archive, sha256} = checkArchives(dist);
       const bytes = fs.readFileSync(path.join(dist, archive));
-      check(digest(bytes) === sha256, "Compute archive changed during verification");
+      check(digest(bytes) === sha256, "release archive changed during verification");
       const folder = fs.mkdtempSync(path.join(home, "compute-"));
       readZip(bytes, (name, data) => {
         // No archive-provided path is used for extraction outside this allowlist.
@@ -121,7 +132,7 @@ export function verify(replay, distributions, scratch) {
       }
     }
     return {
-      documents: 3, preserves_manifest: true, uses_saved_dictionary: true, enabled_only: true, keyword_method: "yake",
+      documents: 3, preserves_manifest: true, uses_saved_dictionary: true, enabled_only: true, keyword_method: keywordMethod,
       keyword_rows: tables.keyword_result.length, module_sha256: moduleId, plugin_csv_rows: tables.wasm_table.length,
       tables: Object.keys(tables).sort(), checks
     };

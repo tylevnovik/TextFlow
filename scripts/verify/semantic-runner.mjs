@@ -67,8 +67,8 @@ export class Release {
       const verified = parseJSON(this.call(["--model-verify", model]));
       check(verified.status.state === "ready" && verified.status.bytes === item.bytes &&
         verified.model_sha256 === item.model_sha256, "model verification failed: " + model);
-      const {bytes, precision, revision, model_sha256} = item;
-      checked[model] = {bytes, precision, revision, model_sha256};
+      const {bytes, precision, revision, model_sha256, bundled} = item;
+      checked[model] = {bytes, precision, revision, model_sha256, bundled};
     }
     check(checked["minilm-xnli"].precision === "fp32", "need the FP32 NLI model");
     this.call(["--model-verify", "not-a-textflow-model"], {fail: true});
@@ -78,16 +78,27 @@ export class Release {
     fs.mkdirSync(store);
     const listing = parseJSON(this.call(["--models"], {store}));
     check(sameFile(listing.directory, store) && !sameFile(store, this.args.modelDir), "offline isolation failed");
-    const key = "chinese-ner", source = path.join(this.args.modelDir, key);
-    this.call(["--model-verify", key], {store, fail: true});
-    this.call(["--input", this.args.corpus, "--embed", BGE], {store, fail: true});
+    const key = "chinese-ner", source = this.catalog.get(key).path ?? path.join(this.args.modelDir, key);
+    const bundled = listing.models.find(item => item.id === key)?.bundled === true;
+    const checkFallback = () => {
+      const output = this.call(["--model-verify", key], {store, fail: !bundled});
+      if (bundled) {
+        const {status} = parseJSON(output);
+        check(status.bundled && status.state === "ready" &&
+          sameFile(status.path, path.join(path.dirname(this.args.exe), "bundled-models", key)), "lost packaged model");
+      }
+    };
+    checkFallback();
+    this.call(["--embed", BGE], {store, fail: !listing.models.find(item => item.id === BGE)?.bundled,
+      input: canonical({documents: [{doc_id: "demo", raw_text: "地铁通勤"}]})});
     check(!fs.existsSync(path.join(store, BGE)), "opening a request installed a model");
     this.call(["--model-import", key, source], {store});
     const test = parseJSON(this.call(["--model-verify", key], {store}));
-    check(test.status.state === "ready" && sameFile(test.status.path, path.join(store, key)) &&
+    check(test.status.state === "ready" && !test.status.bundled && sameFile(test.status.path, path.join(store, key)) &&
       !sameFile(test.status.path, source) && !fs.lstatSync(path.join(store, key)).isSymbolicLink(), "unsafe model import");
     this.call(["--model-remove", key], {store});
-    this.call(["--model-verify", key], {store, fail: true});
+    check(!fs.existsSync(path.join(store, key)), "user model was not removed");
+    checkFallback();
     this.call(["--model-verify", key]);
     return checked;
   }

@@ -182,7 +182,52 @@ pub(super) fn details(trace: &Value, n: &Value) -> Option<String> {
     )];
     let data = &op["details"];
     if let Some(info) = semantic::detail(ops, data) {
+        if let Some(source) = trace["result_reuse_source"].as_str() {
+            lines.push(format!(
+                "本次直接复用运行 {source} 的结果，以下推理统计与耗时来自原运行记录。"
+            ));
+        }
         lines.push(info);
+    }
+    if data["keyword_method"].is_string() {
+        if let (Some(k), Some(total)) = (
+            data["top_k_per_doc"].as_u64(),
+            data["top_k_project"].as_u64(),
+        ) {
+            let project = if data["project_scoring"] == "corpus" {
+                "全项目按完整语料重新计算"
+            } else {
+                "全项目汇总单篇入选词，按覆盖篇数加权"
+            };
+            lines.push(format!("每篇最多 {k} 项。{project}，最多 {total} 项。"));
+        }
+        if let Some(count) = data["fallback_documents"].as_u64() {
+            lines.push(format!(
+                "YAKE 另使用标题和导入关键词。{count} 篇因缺少候选按词频排序。"
+            ));
+        }
+        if let Some(checked) = data["boundaries"]["source_checked_documents"].as_u64() {
+            let b = &data["boundaries"];
+            lines.push(format!(
+                "核对原文间隔 {checked} 篇，断开 {} 处。另有 {} 篇仅依据词项判断。",
+                b["gap_count"], b["token_only_documents"]
+            ));
+        }
+    }
+    if let (Some(metric), Some(min), Some(k)) = (
+        data["similarity_method"].as_str(),
+        data["minimum"].as_f64(),
+        data["limit"].as_u64(),
+    ) {
+        let measure = match metric {
+            "jaccard" => "Jaccard 比较词集交集与并集",
+            "dice" => "Dice 比较两倍交集与两篇的去重词数之和",
+            "cosine" => "余弦比较 TF-IDF 向量方向",
+            _ => metric,
+        };
+        lines.push(format!(
+            "{measure}。保留相似度至少为 {min} 的前 {k} 对文档。"
+        ));
     }
     if let Some(algo) = data["algorithm"].as_str() {
         let state = if data["converged"] == true {
@@ -301,6 +346,15 @@ impl Studio {
                             )),
                     ),
             );
+        if let Some(entry) = trace.get("resources")
+            && let Ok(gate) =
+                serde_json::from_value::<textflow_core::resources::Decision>(entry.clone())
+        {
+            headline = headline.child(
+                text(format!("运行前内存检查 · {}", gate.summary()), 13., ink(p))
+                    .line_height(px(20.)),
+            );
+        }
         if let Some(profile) = profile {
             headline = headline.child(profile.chart(p, cx));
         }
@@ -511,6 +565,54 @@ impl Studio {
 mod tests {
     use super::{algorithm, name, reuse, summary};
     use serde_json::json;
+
+    #[test]
+    fn keyword_and_metric_details_use_the_bound_node_instead_of_another_branch() {
+        let trace = json!({"operations":{
+            "keyword_extraction":{"details":{"keyword_method":"yake","fallback_documents":3}},
+            "@other":{"details":{"keyword_method":"c_value","top_k_per_doc":4,"top_k_project":17,
+                "project_scoring":"corpus","boundaries":{"source_checked_documents":8,"gap_count":15,"token_only_documents":2}}},
+            "similarity_analysis":{"details":{"similarity_method":"dice","minimum":0.35,"limit":9}}
+        }});
+        let note = super::details(
+            &trace,
+            &json!({"node_id":"other","node_type":"keyword_extraction"}),
+        )
+        .unwrap();
+        assert!(
+            note.contains("完整语料")
+                && note.contains("断开 15 处")
+                && note.contains("17 项")
+                && !note.contains("YAKE")
+        );
+        let note = super::details(
+            &trace,
+            &json!({"node_id":"s","node_type":"similarity_analysis"}),
+        )
+        .unwrap();
+        assert!(note.contains("Dice") && note.contains("0.35") && note.contains("9 对"));
+    }
+
+    #[test]
+    fn reused_keyword_details_attribute_shared_inference_to_the_source_run() {
+        let node = json!({"node_id":"kw","node_type":"semantic_keywords"});
+        let mut trace = json!({"operations":{
+            "@kw":{"input_count":2,"output_count":8,"details":{
+                "semantic_operator":"semantic_keywords","shared_with":"@emb"}},
+            "@emb":{"details":{"backend":"rten","batch_size":8,"duration_ms":48.5,
+                "batches":[{"model":"bge","inferred":10}],
+                "analysis":{"keywords":{"method":"embedrank","mmr":true,"mmr_lambda":0.7}}}}
+        }});
+        let direct = super::details(&trace, &node).unwrap();
+        assert!(!direct.contains("原运行记录"));
+        trace["result_reuse_source"] = json!("run-7");
+        let reused = super::details(&trace, &node).unwrap();
+        assert!(reused.contains("复用运行 run-7 的结果"));
+        assert!(reused.contains("EmbedRank") && reused.contains("λ = 0.7"));
+        let (_, original) = reused.split_once("来自原运行记录。").unwrap();
+        assert!(original.contains("48.5 ms") && original.contains("推理 10 条"));
+    }
+
     #[test]
     fn reports_actual_execution_not_candidates() {
         assert_eq!(

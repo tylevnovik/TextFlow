@@ -98,6 +98,31 @@ fn sharing_requires_the_same_program_and_immutable_allocation() {
 }
 
 #[test]
+fn a_warm_program_can_share_filters_but_never_dictionary_switches() {
+    let mut rules = sample().to_vec();
+    rules.push(serde_json::from_value(json!({"kind":"custom_lexicon","source":"x"})).unwrap());
+    let rules: Arc<[Rule]> = rules.into();
+    let mut cache = Session::default();
+    for (custom, standard, important, hit) in [
+        (true, true, true, false),
+        (true, true, false, true),
+        (false, true, false, false),
+        (false, true, true, true),
+        (false, false, true, false),
+        (false, false, true, true),
+    ] {
+        check(
+            &mut cache,
+            &rules,
+            "Venus x",
+            json!({"use_custom_lexicon":custom,"apply_standard_terms":standard,
+                   "keep_single_char_important_terms":important,"include_tokens":true}),
+            hit,
+        );
+    }
+}
+
+#[test]
 fn long_candidates_are_verified_against_the_entire_phrase() {
     let start = "long".repeat(60);
     let q: Query = serde_json::from_value(json!({

@@ -7,17 +7,27 @@ import { gzipSync } from "node:zlib";
 import { digest, fileDigest, load, root, withScratch } from "../verify/acceptance.mjs";
 import { checkArchives, readFixture } from "../verify-extension-replay.mjs";
 
-test("the checksum manifest covers exactly three native release files", () => {
+test("portable Studio supplies Compute unless the manifest selects the standalone archive", () => {
   withScratch(os.tmpdir(), "tf-dist-", dist => {
     const version = load(path.join(root, "textflow.config.json")).product.version;
     const studio = `TextFlow-Studio-${version}-windows-x64`;
     const compute = `TextFlow-Compute-${version}-windows-x64.zip`;
-    const names = [compute, studio + "-setup.exe", studio + "-portable.zip"];
+    const portable = studio + "-portable.zip";
+    const names = [compute, studio + "-setup.exe", portable];
     const manifest = path.join(dist, "SHA256SUMS");
-    for (const name of names) fs.writeFileSync(path.join(dist, name), name);
     const lines = names.map(name => digest(name) + "  " + name + "\r\n");
     const write = text => fs.writeFileSync(manifest, text);
     const check = () => checkArchives(dist);
+    fs.writeFileSync(path.join(dist, portable), portable);
+    write(lines[2]);
+    expect(check()).toEqual({archive: portable, sha256: digest(portable)});
+    write(lines.join(""));
+    expect(check).toThrow("missing");
+    for (const name of names.slice(0, 2)) fs.writeFileSync(path.join(dist, name), name);
+    write(lines[0] + lines[2]);
+    expect(check()).toEqual({archive: compute, sha256: digest(compute)});
+    write(lines[1] + lines[2]);
+    expect(check()).toEqual({archive: portable, sha256: digest(portable)});
     write(lines.join(""));
     expect(check()).toEqual({archive: compute, sha256: digest(compute)});
     write(lines.slice(0, 2).join(""));
@@ -27,8 +37,10 @@ test("the checksum manifest covers exactly three native release files", () => {
     write(lines.join(""));
     fs.writeFileSync(path.join(dist, compute), "changed");
     expect(check).toThrow("SHA-256");
+    write(lines[2]);
+    expect(check()).toEqual({archive: portable, sha256: digest(portable)});
     fs.writeFileSync(path.join(dist, "other.zip"), "unverified");
-    expect(check).toThrow("exactly");
+    expect(check).toThrow("unexpected");
   });
 });
 
@@ -77,6 +89,7 @@ test("read-only replay snapshots check the source, native dictionary and plugin 
     expect(Object.keys(result.tables).sort()).toEqual(["frequency_table", "keyword_result", "wasm_table"]);
     expect(result.moduleId).toBe("plugin");
     expect(result.inputId).toBe("input");
+    expect(result.keywordMethod).toBe("yake");
     put(project + "runs/r/outputs/wasm_table.csv", "term,tf,share_percent\n甲,2,30\n");
     expect(read).toThrow("plugin CSV");
     put(project + "source.json", {id: "changed"});
@@ -84,5 +97,25 @@ test("read-only replay snapshots check the source, native dictionary and plugin 
     put(project + "migration.json", {source_id: "old", documents: 3, original_manifest: "../../../frames/archive.tfproj/project.json"});
     expect(read).toThrow("outside replay project");
     expect(fileDigest(file)).toBe(before);
+  });
+});
+
+test("long picker replay requires matching NC-Value request and corpus audit", () => {
+  withScratch(os.tmpdir(), "tf-fixture-", replay => {
+    const {put, project} = fixture(replay);
+    const read = () => withScratch(replay, "snapshot-", home => readFixture(replay, home));
+    put("frames/keyword-choice.png", "marker");
+    expect(read).toThrow("keyword method");
+    put(project + "runs/r/request.json.gz", {
+      options: {keyword_method:"nc_value", table_steps:[{action:{config:{sha256:"plugin"}}}]}
+    });
+    expect(read).toThrow("NC-Value audit");
+    const plan = {input_sha256:"input", operations:{keyword_extraction:{
+      details:{keyword_method:"nc_value", project_scoring:"corpus"}
+    }}};
+    put(project + "project.json", {
+      settings:{dictionary_baseline:"project"}, run_history:[{run_id:"r", execution_plan:plan}]
+    });
+    expect(read().keywordMethod).toBe("nc_value");
   });
 });

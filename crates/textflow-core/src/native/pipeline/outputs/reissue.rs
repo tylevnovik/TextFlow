@@ -42,6 +42,21 @@ pub(in crate::native::pipeline) fn reissue(
     let restore = |sink: &mut Export| -> Result<bool> {
         let start = Instant::now();
         ensure!(sink.cacheable(), "无法恢复完整的导出文件");
+        // The ticket holds only the HTML body. Restore the current run's
+        // notes and timing with this specific node's title, even if another
+        // report shares the same table selection and cached body.
+        let custom = target
+            .plan
+            .graph
+            .node(&sink.node)
+            .and_then(options::report_title)
+            .map(|title| Report {
+                title,
+                summary: meta.summary.clone(),
+                notes: meta.notes.clone(),
+                sheets: vec![],
+            });
+        let header = custom.as_ref().unwrap_or(&meta);
         for (name, ticket) in sink.files.iter_mut().zip(&sink.tickets) {
             target.control.check()?;
             // These paths were created in this process, never loaded from
@@ -55,7 +70,7 @@ pub(in crate::native::pipeline) fn reissue(
             );
             let dest = stage.path().join(path);
             fs::create_dir_all(dest.parent().context("无效的输出路径")?)?;
-            if !ticket.restore(target.cache, &dest, &meta)? {
+            if !ticket.restore(target.cache, &dest, header)? {
                 return Ok(false);
             }
             *name = format!("runs/{}/{relative}", target.run);

@@ -1,0 +1,483 @@
+//! Sentence-local scaled dot product attention. Uses zero-allocation AVX-512
+//! BF16 FlashAttention (INT8/Q8) or AVX-512 FP32 multi-query kernels when
+//! available, with portable RTen fallback for other architectures.
+use super::Profile;
+use anyhow::Result;
+use rayon::prelude::*;
+use rten_gemm::{GemmExecutor as Gemm, GemmInputA as A, GemmInputB as B, GemmOptions};
+use rten_simd::SimdOp;
+use rten_tensor::Matrix;
+use rten_vecmath::Softmax;
+
+#[cfg(target_arch = "x86_64")]
+pub(super) use super::attention_avx512::AttnScratch;
+
+#[cfg(not(target_arch = "x86_64"))]
+#[derive(Default)]
+pub(super) struct AttnScratch;
+
+const TILE: usize = 128;
+const DIRECT_LIMIT: usize = 16;
+
+#[cfg(target_arch = "x86_64")]
+thread_local! {
+    static HEAD_SCRATCH: std::cell::RefCell<AttnScratch> =
+        std::cell::RefCell::new(AttnScratch::default());
+}
+
+pub(super) struct Attention {
+    gemm: Gemm,
+    width: usize,
+    heads: usize,
+    head: usize,
+    input_scale: Option<f32>,
+    score_scale: f32,
+    use_bf16: bool,
+}
+
+impl Attention {
+    pub(super) fn new(p: Profile) -> Self {
+        let head = p.width / p.heads;
+        let scale = (head as f32).sqrt().recip();
+        #[cfg(target_arch = "x86_64")]
+        let use_bf16 = p.quantize && head != 36 && super::simd_avx512::avx512_bf16_supported();
+        #[cfg(not(target_arch = "x86_64"))]
+        let use_bf16 = false;
+        Self {
+            gemm: Gemm::new(),
+            width: p.width,
+            heads: p.heads,
+            head,
+            input_scale: p.scale_qk.then(|| scale.sqrt()),
+            score_scale: if p.scale_qk { 1. } else { scale },
+            use_bf16,
+        }
+    }
+
+    #[cfg(test)]
+    fn run(
+        &self,
+        spans: &[(usize, usize)],
+        proj: &[f32],
+        cls: Option<&[f32]>,
+        out_len: usize,
+    ) -> Result<Vec<f32>> {
+        let mut out = vec![f32::NAN; out_len];
+        let mut sc = AttnScratch::default();
+        self.run_into(spans, proj, cls, &mut out, &mut sc, false)?;
+        Ok(out)
+    }
+
+    pub(super) fn run_into(
+        &self,
+        spans: &[(usize, usize)],
+        proj: &[f32],
+        cls: Option<&[f32]>,
+        mut remaining: &mut [f32],
+        scratch: &mut AttnScratch,
+        parallel: bool,
+    ) -> Result<()> {
+        let d = self.width;
+        let stride = if cls.is_some() { 2 * d } else { 3 * d };
+        let jobs: Vec<_> = spans
+            .iter()
+            .enumerate()
+            .map(|(i, &(start, n))| {
+                let q = cls.map(|q| &q[i * d..][..d]);
+                let len = if q.is_some() { d } else { n * d };
+                let (dst, rest) = std::mem::take(&mut remaining).split_at_mut(len);
+                remaining = rest;
+                let src = &proj[start * stride..][..n * stride];
+                (src, q, dst, n)
+            })
+            .collect();
+        debug_assert!(remaining.is_empty());
+
+        let threads = if parallel {
+            rayon::current_num_threads()
+        } else {
+            1
+        };
+        #[cfg(target_arch = "x86_64")]
+        if threads > 1
+            && jobs.len() < threads
+            && matches!(self.head, 32 | 36 | 64)
+            && super::simd_avx512::avx512_base_supported()
+        {
+            super::attention_avx512::run_heads_parallel(
+                jobs,
+                d,
+                self.heads,
+                self.head,
+                self.use_bf16,
+                self.input_scale,
+                self.score_scale,
+                &HEAD_SCRATCH,
+            );
+            return Ok(());
+        }
+
+        if threads > 1 && jobs.len() > 1 {
+            #[cfg(target_arch = "x86_64")]
+            {
+                return jobs.into_par_iter().try_for_each(|(src, q, dst, n)| {
+                    HEAD_SCRATCH.with(|cell| {
+                        let mut sc = cell.borrow_mut();
+                        self.sentence(src, q, dst, n, &mut sc)
+                    })
+                });
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                return jobs.into_par_iter().try_for_each(|(src, q, dst, n)| {
+                    let mut sc = AttnScratch;
+                    self.sentence(src, q, dst, n, &mut sc)
+                });
+            }
+        }
+
+        for (src, q, dst, n) in jobs {
+            self.sentence(src, q, dst, n, scratch)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    fn run_head_avx512(
+        &self,
+        src: &[f32],
+        cls: Option<&[f32]>,
+        dst: &mut [f32],
+        n: usize,
+        head_offset: usize,
+        scratch: &mut AttnScratch,
+    ) {
+        super::attention_avx512::run_head(
+            self.head,
+            self.use_bf16,
+            n,
+            self.width,
+            src.len() / n,
+            head_offset,
+            self.input_scale,
+            self.score_scale,
+            src,
+            cls,
+            dst,
+            scratch,
+        );
+    }
+
+    fn sentence(
+        &self,
+        src: &[f32],
+        cls: Option<&[f32]>,
+        dst: &mut [f32],
+        n: usize,
+        scratch: &mut AttnScratch,
+    ) -> Result<()> {
+        #[cfg(target_arch = "x86_64")]
+        if matches!(self.head, 32 | 36 | 64) && super::simd_avx512::avx512_base_supported() {
+            for hi in 0..self.heads {
+                self.run_head_avx512(src, cls, dst, n, hi * self.head, scratch);
+            }
+            return Ok(());
+        }
+
+        if (cls.is_some() || n <= DIRECT_LIMIT) && matches!(self.head, 32 | 36 | 64) {
+            Direct {
+                attn: self,
+                src,
+                cls,
+                dst,
+                n,
+            }
+            .dispatch();
+            return Ok(());
+        }
+        let d = self.width;
+        let h = self.head;
+        let stride = src.len() / n;
+        let queries = dst.len() / d;
+        let tile = TILE.min(queries);
+        let mut k = vec![0.; n * h];
+        let mut v = vec![0.; n * h];
+        let mut q = vec![0.; tile * h];
+        let mut scores = vec![0.; tile * n];
+        let mut values = vec![0.; tile * h];
+        for start in (0..d).step_by(h) {
+            for (row, kv) in src.chunks_exact(stride).enumerate() {
+                k[row * h..][..h].copy_from_slice(&kv[start..][..h]);
+                v[row * h..][..h].copy_from_slice(&kv[d + start..][..h]);
+            }
+            if let Some(scale) = self.input_scale {
+                k.iter_mut().for_each(|x| *x *= scale);
+            }
+            let keys = Matrix::from_data([n, h], k.as_slice());
+            let vals = Matrix::from_data([n, h], v.as_slice());
+            for offset in (0..queries).step_by(tile) {
+                let count = tile.min(queries - offset);
+                let q = &mut q[..count * h];
+                if let Some(cls) = cls {
+                    q.copy_from_slice(&cls[start..][..h]);
+                } else {
+                    for (row, out) in q.chunks_exact_mut(h).enumerate() {
+                        let pos = (offset + row) * stride + 2 * d + start;
+                        out.copy_from_slice(&src[pos..][..h]);
+                    }
+                }
+                if let Some(scale) = self.input_scale {
+                    q.iter_mut().for_each(|x| *x *= scale);
+                }
+                let scores = &mut scores[..count * n];
+                self.gemm.gemm(
+                    scores,
+                    A::Unpacked(Matrix::from_data([count, h], &*q)),
+                    B::Unpacked(keys.transposed()),
+                    GemmOptions {
+                        alpha: self.score_scale,
+                        ..Default::default()
+                    },
+                )?;
+                for row in scores.chunks_exact_mut(n) {
+                    Softmax::new_mut(row).dispatch();
+                }
+                let values = &mut values[..count * h];
+                self.gemm.gemm(
+                    values,
+                    A::Unpacked(Matrix::from_data([count, n], &*scores)),
+                    B::Unpacked(vals.view()),
+                    Default::default(),
+                )?;
+                for (row, data) in values.chunks_exact(h).enumerate() {
+                    dst[(offset + row) * d + start..][..h].copy_from_slice(data);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+struct Direct<'a> {
+    attn: &'a Attention,
+    src: &'a [f32],
+    cls: Option<&'a [f32]>,
+    dst: &'a mut [f32],
+    n: usize,
+}
+
+impl SimdOp for Direct<'_> {
+    type Output = ();
+
+    #[inline(always)]
+    fn eval<I: rten_simd::Isa>(self, isa: I) {
+        match self.attn.head {
+            32 => self.compute::<32, _>(isa),
+            36 => self.compute::<36, _>(isa),
+            64 => self.compute::<64, _>(isa),
+            _ => unreachable!(),
+        }
+    }
+}
+
+impl Direct<'_> {
+    #[inline(always)]
+    fn compute<const H: usize, I: rten_simd::Isa>(self, isa: I) {
+        use rten_simd::ops::{BitOps, NumOps};
+        let Self {
+            attn,
+            src,
+            dst,
+            cls,
+            n,
+        } = self;
+        let f = isa.f32();
+        let lanes = f.len();
+        debug_assert!(matches!(lanes, 4 | 8 | 16));
+        let d = attn.width;
+        let stride = src.len() / n;
+        const MAX_VECTORS: usize = 64 / 4;
+        let mut scores = vec![0.; n];
+        let scale = f.splat(attn.input_scale.unwrap_or(1.));
+        let load = |xs: &[f32]| {
+            if xs.len() >= lanes {
+                f.load(xs)
+            } else {
+                f.load_pad(xs).0
+            }
+        };
+        for head in (0..d).step_by(H) {
+            for (row, out) in dst.chunks_exact_mut(d).enumerate() {
+                let q = cls.unwrap_or_else(|| &src[row * stride + 2 * d..][..d]);
+                let q = &q[head..][..H];
+                let mut qv = [f.zero(); MAX_VECTORS];
+                for (j, i) in (0..H).step_by(lanes).enumerate() {
+                    qv[j] = f.mul(load(&q[i..]), scale);
+                }
+                for (s, kv) in scores.iter_mut().zip(src.chunks_exact(stride)) {
+                    let k = &kv[head..][..H];
+                    let mut dot = f.zero();
+                    for (j, i) in (0..H).step_by(lanes).enumerate() {
+                        let key = f.mul(load(&k[i..]), scale);
+                        dot = f.mul_add(qv[j], key, dot);
+                    }
+                    *s = f.sum(dot) * attn.score_scale;
+                }
+                Softmax::new_mut(&mut scores).eval(isa);
+
+                let mut acc = [f.zero(); MAX_VECTORS];
+                for (&s, kv) in scores.iter().zip(src.chunks_exact(stride)) {
+                    let weight = f.splat(s);
+                    for (j, i) in (0..H).step_by(lanes).enumerate() {
+                        let i = i.min(H - lanes);
+                        let v = f.load(&kv[d + head + i..]);
+                        acc[j] = f.mul_add(weight, v, acc[j]);
+                    }
+                }
+                for (j, i) in (0..H).step_by(lanes).enumerate() {
+                    f.store(acc[j], &mut out[head + i.min(H - lanes)..]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_attention(
+        n: usize,
+        d: usize,
+        h: usize,
+        scale_qk: bool,
+        src: &[f32],
+        cls: Option<&[f32]>,
+    ) -> Vec<f32> {
+        let stride = if cls.is_some() { 2 * d } else { 3 * d };
+        let queries = if cls.is_some() { 1 } else { n };
+        let scale = (h as f32).sqrt().recip();
+        let in_scale = if scale_qk { scale.sqrt() } else { 1.0 };
+        let score_scale = if scale_qk { 1.0 } else { scale };
+        let mut out = vec![0.0f32; queries * d];
+        for r in 0..queries {
+            for j in 0..d {
+                let hoff = (j / h) * h;
+                let mut exps = Vec::with_capacity(n);
+                let mut mx = f32::NEG_INFINITY;
+                for t in 0..n {
+                    let mut dot = 0.0f32;
+                    for c in 0..h {
+                        let qv = cls
+                            .map_or_else(|| src[r * stride + 2 * d + hoff + c], |q| q[hoff + c])
+                            * in_scale;
+                        let kv = src[t * stride + hoff + c] * in_scale;
+                        dot += qv * kv;
+                    }
+                    let s = dot * score_scale;
+                    mx = mx.max(s);
+                    exps.push(s);
+                }
+                let sum: f32 = exps.iter().map(|s| (s - mx).exp()).sum();
+                let mut acc = 0.0f32;
+                for t in 0..n {
+                    acc += ((exps[t] - mx).exp() / sum) * src[t * stride + d + hoff + (j - hoff)];
+                }
+                out[r * d + j] = acc;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mixed_lengths_heads_and_cls_match_an_independent_reference() {
+        for (h, scale_qk) in [(32, true), (36, false), (64, false)] {
+            let d = h * 2;
+            let attn = Attention::new(Profile {
+                width: d,
+                heads: 2,
+                depth: 1,
+                roberta: false,
+                scale_qk,
+                cls: false,
+                quantize: false,
+            });
+            let n = DIRECT_LIMIT + TILE + 2;
+            let spans = [(0, DIRECT_LIMIT), (DIRECT_LIMIT, TILE + 1), (n - 1, 1)];
+            let data: Vec<_> = (0..n * 3 * d)
+                .map(|i| ((i * 19 % 113) as f32 - 56.) / 70.)
+                .collect();
+            let kv: Vec<_> = data
+                .chunks_exact(3 * d)
+                .flat_map(|x| x[..2 * d].iter().copied())
+                .collect();
+            let q: Vec<_> = spans
+                .iter()
+                .flat_map(|&(s, _)| data[s * 3 * d + 2 * d..][..d].iter().copied())
+                .collect();
+            let all = attn.run(&spans, &data, None, n * d).unwrap();
+            let cls = attn.run(&spans, &kv, Some(&q), spans.len() * d).unwrap();
+            for (i, &(s, len)) in spans.iter().enumerate() {
+                let inputs = &data[s * 3 * d..][..len * 3 * d];
+                let keys_values = &kv[s * 2 * d..][..len * 2 * d];
+                let query = &q[i * d..][..d];
+                let sentence = attn.run(&[(0, len)], inputs, None, len * d).unwrap();
+                let first = attn.run(&[(0, len)], keys_values, Some(query), d).unwrap();
+                assert_eq!(sentence, all[s * d..][..len * d]);
+                assert_eq!(first, cls[i * d..][..d]);
+                let ref_all = reference_attention(len, d, h, scale_qk, inputs, None);
+                let ref_cls = reference_attention(len, d, h, scale_qk, keys_values, Some(query));
+                for j in 0..d {
+                    assert!((first[j] - ref_cls[j]).abs() < 2e-6);
+                }
+                for r in [0, len - 1] {
+                    for j in 0..d {
+                        assert!((sentence[r * d + j] - ref_all[r * d + j]).abs() < 2e-6);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn bf16_and_fp32_avx512_attention_match_reference() {
+        for (h, scale_qk) in [
+            (32, false),
+            (32, true),
+            (36, false),
+            (64, false),
+            (64, true),
+        ] {
+            let d = h * 2;
+            for &n in &[1usize, 3, 16, 33, 128] {
+                let data: Vec<f32> = (0..n * 3 * d)
+                    .map(|i| ((i * 23 % 127) as f32 - 63.) / 80.)
+                    .collect();
+                let ref_out = reference_attention(n, d, h, scale_qk, &data, None);
+                for quantize in [false, true] {
+                    let attn = Attention::new(Profile {
+                        width: d,
+                        heads: 2,
+                        depth: 1,
+                        roberta: false,
+                        scale_qk,
+                        cls: false,
+                        quantize,
+                    });
+                    let actual = attn.run(&[(0, n)], &data, None, n * d).unwrap();
+                    let tol = if quantize { 1e-2 } else { 3e-6 };
+                    let max_err = actual
+                        .iter()
+                        .zip(&ref_out)
+                        .map(|(a, b)| (a - b).abs())
+                        .fold(0.0f32, f32::max);
+                    assert!(
+                        max_err < tol,
+                        "h={h} scale_qk={scale_qk} n={n} q={quantize} max_err={max_err}"
+                    );
+                }
+            }
+        }
+    }
+}

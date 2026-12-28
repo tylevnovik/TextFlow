@@ -2,7 +2,7 @@
 //! weights. Use the same sparse TF-IDF input as the saved workflow. Work over
 //! documents in the E-step and columns in the M-step, never an N×V matrix.
 use super::{
-    Fit,
+    Fit, Training,
     sparse::{Csr, initial},
 };
 
@@ -68,16 +68,21 @@ fn expectation(x: &Csr, k: usize, prior: f64, beta: &[f64], gamma: &mut [f64]) {
     })
 }
 
-pub(super) fn fit(x: &Csr, k: usize, control: &crate::RunControl) -> anyhow::Result<Fit> {
+pub(super) fn fit(
+    x: &Csr,
+    k: usize,
+    training: Training,
+    control: &crate::RunControl,
+) -> anyhow::Result<Fit> {
     let prior = 1. / k as f64;
-    let mut lambda = initial(x.width * k);
+    let mut lambda = initial(x.width * k, training.seed);
     for v in &mut lambda {
         *v = 0.8 + *v * 0.4;
     }
     let mut beta = vec![0.; x.width * k];
     let mut gamma = vec![0.; x.len() * k];
     let transposed = x.transpose();
-    let iterations = 20;
+    let iterations = training.iterations;
     for _ in 0..iterations {
         control.check()?;
         expected_terms(&lambda, k, &mut beta);
@@ -135,7 +140,8 @@ mod tests {
             cols: vec![0, 1],
             values: vec![1., 1.],
         };
-        let f = fit(&x, 2, &Default::default()).unwrap();
+        let training = Training::new(crate::Algorithm::Lda, &Default::default());
+        let f = fit(&x, 2, training, &Default::default()).unwrap();
         assert!(
             f.w[..4]
                 .chunks(2)

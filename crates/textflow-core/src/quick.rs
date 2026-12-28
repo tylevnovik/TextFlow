@@ -1,6 +1,7 @@
 //! Read one consistent SQLite snapshot on the worker. Retain typed output here
 //! until the project changes, sending only small previews to the UI.
 use crate::{
+    materialize::{backing, document_heap, rule_heap},
     model::{Progress, field, rows},
     repository::ProjectSource,
 };
@@ -11,22 +12,84 @@ use std::{
     fs,
     time::{SystemTime, UNIX_EPOCH},
 };
-use textflow_compute::{Document, Query, RESULT_KEYS, Report, Rule, Stage, exchange};
+use textflow_compute::{
+    AnalysisEvent, Document, KeywordMethod, Options, Query, RESULT_KEYS, Report, Rule, Stage,
+    exchange,
+};
 
-fn documents(tx: &Transaction<'_>, selection: &Value) -> Result<Vec<Document>> {
+impl crate::model::Workspace {
+    pub(crate) fn rule_count(
+        &self,
+        selection: &std::collections::HashSet<String>,
+        regex: bool,
+    ) -> u64 {
+        let Some(project) = self.current_project.as_ref() else {
+            return 0;
+        };
+        project
+            .dictionary_set
+            .collections
+            .iter()
+            .filter(|(kind, _)| regex || kind.as_str() != "regex_rules")
+            .flat_map(|(kind, c)| {
+                c.tables.iter().filter(move |t| {
+                    t.enabled
+                        && (selection.is_empty()
+                            || selection.contains(&kind.to_lowercase())
+                            || selection.contains(&t.id.to_lowercase()))
+                })
+            })
+            .fold(0u64, |a, t| a.saturating_add(t.entry_count as u64))
+    }
+    pub fn quick_forecast(
+        &self,
+        mut input: crate::resources::InputSize,
+        dictionary: bool,
+        options: &Value,
+    ) -> Result<crate::resources::Forecast> {
+        let options: Options = serde_json::from_value(options.clone())?;
+        if dictionary {
+            input.rules = self.rule_count(&Default::default(), options.uses_regex_rules());
+        }
+        Ok(crate::resources::Forecast::new(
+            input,
+            &options,
+            crate::thread_limit(),
+        ))
+    }
+}
+
+fn documents(
+    tx: &Transaction<'_>,
+    selection: &Value,
+    options: &Options,
+    control: Option<&textflow_compute::RunControl>,
+) -> Result<Vec<Document>> {
     let ids = rows(selection);
     ensure!(
         !ids.is_empty() && ids.iter().all(Value::is_string),
         "请先选择要统计的文档"
     );
     // json_each avoids SQLite's parameter limit and preserves the user's current sort.
+    let with_keywords = (options.keywords || options.institution_keywords)
+        && matches!(
+            options.keyword_method,
+            KeywordMethod::Yake | KeywordMethod::Auto
+        );
     let mut stmt = tx.prepare(
-        "SELECT d.doc_id,d.title,d.year,d.source,d.raw_text,d.institution
+        "SELECT d.doc_id,d.title,d.year,d.source,d.raw_text,d.institution,CASE WHEN ?2 THEN d.keyword_field END
         FROM json_each(?1) selection JOIN corpus_documents d ON d.doc_id=selection.value
         ORDER BY selection.key",
     )?;
-    let docs = stmt
-        .query_map([selection.to_string()], |r| {
+    let budget = control
+        .map(|c| c.memory_budget())
+        .transpose()?
+        .unwrap_or_default();
+    let mut input_bytes = 0u64;
+    let mut docs = Vec::new();
+    for row in stmt.query_map(
+        rusqlite::params![selection.to_string(), with_keywords],
+        |r| {
             Ok(Document {
                 doc_id: r.get(0)?,
                 title: r.get(1)?,
@@ -34,16 +97,35 @@ fn documents(tx: &Transaction<'_>, selection: &Value) -> Result<Vec<Document>> {
                 source: r.get(3)?,
                 raw_text: r.get(4)?,
                 institution: r.get(5)?,
+                metadata: r
+                    .get::<_, Option<String>>(6)?
+                    .map_or(Value::Null, |value| json!({"keyword_field":value})),
                 ..Default::default()
             })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+        },
+    )? {
+        let doc = row?;
+        if let Some(c) = control
+            && docs.len().is_multiple_of(256)
+        {
+            c.check()?;
+        }
+        input_bytes = input_bytes.saturating_add(document_heap(&doc));
+        let bytes =
+            input_bytes.saturating_add(backing::<Document>(docs.len(), docs.capacity(), false));
+        crate::resources::check_read(budget, bytes, "载入所选语料")?;
+        docs.push(doc);
+    }
     ensure!(docs.len() == ids.len(), "语料已更改，请刷新后再统计");
     Ok(docs)
 }
 
-pub(crate) fn rules(tx: &Connection, regex: bool) -> Result<Vec<Rule>> {
-    selected_rules(tx, regex, &std::collections::HashSet::new())
+fn rules(
+    tx: &Connection,
+    regex: bool,
+    control: &textflow_compute::RunControl,
+) -> Result<Vec<Rule>> {
+    selected_rules(tx, regex, &std::collections::HashSet::new(), control)
 }
 
 /// Drive lookups from the small table catalog, then stream enabled rows
@@ -53,7 +135,10 @@ pub(crate) fn selected_rules(
     tx: &Connection,
     regex: bool,
     selection: &std::collections::HashSet<String>,
+    control: &textflow_compute::RunControl,
 ) -> Result<Vec<Rule>> {
+    let budget = control.memory_budget()?;
+    let mut payload = 0u64;
     let mut meta=tx.prepare("SELECT t.kind,t.table_id FROM dictionary_collections c JOIN dictionary_tables t USING(kind)
         WHERE t.enabled=1 AND (?1 OR t.kind!='regex_rules')
         ORDER BY c.collection_order,t.table_order,t.table_id")?;
@@ -76,6 +161,7 @@ pub(crate) fn selected_rules(
         }
         let kind = serde_json::from_value(Value::String(group.into()))?;
         let base = values.len();
+        let base_bytes = payload;
         let mut previous = None;
         for (stmt, retry) in [(&mut query, false), (&mut sorted, true)] {
             let mut items = stmt.query([table, group])?;
@@ -87,12 +173,16 @@ pub(crate) fn selected_rules(
                     let order = item.get::<_, i64>(3)?;
                     if previous == Some(order) {
                         values.truncate(base);
+                        payload = base_bytes;
                         break;
                     }
                     previous = Some(order);
                 }
+                if values.len().is_multiple_of(256) {
+                    control.check()?;
+                }
                 let target = item.get_ref(2)?.as_str()?;
-                values.push(Rule {
+                let rule = Rule {
                     kind,
                     id: item.get::<_, Option<String>>(0)?.unwrap_or_default(),
                     source: item.get(1)?,
@@ -102,7 +192,12 @@ pub(crate) fn selected_rules(
                         serde_json::from_str(target).context("词条目标不是文本")?
                     },
                     enabled: true,
-                });
+                };
+                payload = payload.saturating_add(rule_heap(&rule));
+                let bytes =
+                    payload.saturating_add(backing::<Rule>(values.len(), values.capacity(), true));
+                crate::resources::check_read(budget, bytes, "载入启用词表")?;
+                values.push(rule);
             }
         }
     }
@@ -126,6 +221,7 @@ fn source_stamp(docs: &[Document]) -> [u8; 32] {
             d.title.as_deref(),
             d.source.as_deref(),
             d.raw_text.as_deref(),
+            d.metadata["keyword_field"].as_str(),
         ] {
             let len = s.map_or(u64::MAX, |s| s.len() as u64);
             hash.update(len.to_le_bytes());
@@ -155,14 +251,15 @@ impl QuickResult {
             detail: None,
         };
         control.start();
+        let control = &control.clone().guard_memory();
         emit(progress(0.01, "读取所选文档和启用的词表"));
         control.check()?;
         let (documents, rules) = {
             let mut db = src.db()?;
             let tx = db.transaction()?;
-            let docs = documents(&tx, &input["doc_ids"])?;
+            let docs = documents(&tx, &input["doc_ids"], &options, Some(control))?;
             let rules = if input["include_dictionary"] == true {
-                rules(&tx, options.apply_regex_rules)?
+                rules(&tx, options.uses_regex_rules(), control)?
             } else {
                 Vec::new()
             };
@@ -175,8 +272,9 @@ impl QuickResult {
             rules: rules.into(),
             options,
         };
-        let report = textflow_compute::analyze_cancellable(query, control, |step, message| {
-            emit(progress(0.12 + step * 0.92, message))
+        let report = textflow_compute::analyze_monitored(query, control, |event| match event {
+            AnalysisEvent::Admission(gate) => emit(Progress::admission(0.10, gate)),
+            AnalysisEvent::Progress(step, message) => emit(progress(0.12 + step * 0.88, message)),
         })?;
         control.publish()?;
         Ok(Self {
@@ -197,7 +295,7 @@ impl QuickResult {
         let table = &self.report.tables.filtered_documents;
         let selection = json!(table.iter().map(|d| &d.doc_id).collect::<Vec<_>>());
         let mut db = src.db()?;
-        let original = documents(&db.transaction()?, &selection)?;
+        let original = documents(&db.transaction()?, &selection, &self.report.options, None)?;
         ensure!(
             source_stamp(&original) == self.originals,
             "所选原文或顺序已变化，请重新快速统计"
@@ -207,14 +305,20 @@ impl QuickResult {
             None,
             original,
             crate::concordance::Basis::quick(&self.report, p),
-            table
-                .iter()
-                .map(|d| (d.doc_id.as_ref(), d.filtered_tokens.as_slice())),
+            crate::concordance::prefixes::quick(&self.report, field(p, "result_key"))?,
         )
     }
 
     pub fn preview(&self) -> Result<Value> {
         let mut meta = exchange::summarize(&self.report);
+        for (op, label) in [
+            ("keyword_extraction", "keyword_label"),
+            ("similarity_analysis", "similarity_label"),
+        ] {
+            if let Some(run) = self.report.operations.get(op) {
+                meta[label] = json!(run.method);
+            }
+        }
         meta["result_counts"] = json!({});
         meta["results"] = json!({});
         for key in RESULT_KEYS {
@@ -266,6 +370,7 @@ impl QuickResult {
     ) -> Result<Value> {
         self.check(p)?;
         ensure!(src.matches(&self.project_id), "当前项目已经切换");
+        let control = &control.clone().guard_memory();
         control.start();
         emit(Progress {
             progress: 0.05,
@@ -313,6 +418,8 @@ mod tests {
         let db = Connection::open(root.join("project.db")).unwrap();
         db.execute_batch("CREATE TABLE corpus_documents(doc_id TEXT PRIMARY KEY,title TEXT,year INTEGER,source TEXT,raw_text TEXT,institution TEXT);
             INSERT INTO corpus_documents VALUES ('A','A',2020,NULL,'the red river','甲'), ('B','B',NULL,NULL,'the red road','乙'), ('C','C',2021,NULL,'the lake',NULL);
+            ALTER TABLE corpus_documents ADD COLUMN keyword_field TEXT;
+            UPDATE corpus_documents SET keyword_field='hydrology' WHERE doc_id='A';
             CREATE TABLE dictionary_collections(kind TEXT,collection_order INTEGER);
             CREATE TABLE dictionary_tables(table_id TEXT, kind TEXT,enabled INTEGER,table_order INTEGER);
             CREATE TABLE dictionary_entries(kind TEXT,table_id TEXT,entry_id TEXT,source TEXT,target_json TEXT,enabled INTEGER,entry_order INTEGER,entry_pk TEXT);
@@ -327,10 +434,46 @@ mod tests {
         .unwrap()
         .unwrap();
         let mut payload = json!({"project_id":"p","doc_ids":["B","A"],"options":{"include_tokens":true,"similarity":true,"institution_keywords":true},"include_dictionary":true});
-        let result = QuickResult::run(&src, &payload, &Default::default(), |_| {}).unwrap();
+        let mut admissions = vec![];
+        let result = QuickResult::run(&src, &payload, &Default::default(), |p| {
+            if let Some(v) = p.detail.and_then(|d| d.get("resources").cloned()) {
+                admissions.push(v);
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            admissions,
+            vec![json!(result.report.resources.as_ref().unwrap())]
+        );
         let preview = result.preview().unwrap();
         assert_eq!(preview["document_count"], 2);
         assert_eq!(preview["enabled_rules"], 1);
+        let mut custom = payload.clone();
+        custom["options"]["keyword_method"] = json!("yake");
+        custom["options"]["keywords"] = json!(true);
+        custom["options"]["similarity_method"] = json!("dice");
+        let methods = QuickResult::run(&src, &custom, &Default::default(), |_| {})
+            .unwrap()
+            .preview()
+            .unwrap();
+        assert_eq!(methods["keyword_label"], "YAKE");
+        assert!(
+            methods["similarity_label"]
+                .as_str()
+                .unwrap()
+                .contains("Dice")
+        );
+        assert_eq!(
+            methods["results"]["similarity_table"][0]["similarity_method"],
+            "dice"
+        );
+        assert!(
+            methods["results"]["keyword_result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| field(row, "keyword").contains("hydrology"))
+        );
         assert_eq!(preview["token_count"], 4);
         assert_eq!(preview["results"]["filtered_documents"][0]["doc_id"], "B");
         assert_eq!(preview["result_counts"]["audit_table"], 2);
@@ -375,6 +518,12 @@ mod tests {
             .unwrap_err();
         assert!(stopped.is::<textflow_compute::Stopped>());
         assert!(!root.join("exports").exists());
+        let invalid = textflow_compute::RunControl::watched().with_memory_reserve_mib(Some(0));
+        let error = result
+            .export(&src, &payload, &invalid, &mut |_| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("预留"));
+        assert!(!root.join("exports").exists());
         let control = textflow_compute::RunControl::watched();
         let files = result
             .export(&src, &payload, &control, &mut |_| {})
@@ -409,10 +558,27 @@ mod index_tests {
             ('e','e','tie2','null',2,'two','stopwords',1),
             ('d','d','tie1','null',2,'two','stopwords',1),
             ('f','f','after','null',2,'three','stopwords',1);")?;
-        let ordered = rules(&db, false)?;
+        let ordered = rules(&db, false, &Default::default())?;
         assert_eq!(
             ordered.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
             ["a", "b", "c", "d", "e", "f"]
+        );
+        let blocked =
+            textflow_compute::RunControl::default().with_memory_reserve_mib(Some(1 << 32));
+        if blocked.memory_budget()?.memory.is_some() {
+            let err = rules(&db, false, &blocked).unwrap_err();
+            assert!(
+                err.to_string().contains("载入启用词表的内存预算不足"),
+                "{err}"
+            );
+        }
+        let stopped = textflow_compute::RunControl::watched();
+        stopped.start();
+        assert!(stopped.request_stop());
+        assert!(
+            rules(&db, false, &stopped)
+                .unwrap_err()
+                .is::<textflow_compute::Stopped>()
         );
         Ok(())
     }

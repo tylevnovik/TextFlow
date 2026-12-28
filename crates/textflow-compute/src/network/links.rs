@@ -1,4 +1,4 @@
-//! Jaccard on nonedges. Only two-hop candidates can have positive scores.
+//! Neighborhood similarity on nonedges. Only two-hop candidates can have positive scores.
 //! Each contiguous range keeps a bounded heap. Zero scores are filled in
 //! lexicographic order only when the positive candidates don't fill top K.
 use super::Graph;
@@ -23,12 +23,12 @@ fn offer(top: &mut Top, k: usize, candidate: Pair) {
     }
 }
 
-fn search(g: &Graph<'_>, range: Range<usize>, k: usize) -> Top {
+fn search(g: &Graph<'_>, range: Range<usize>, k: usize, cfg: &crate::AnalysisTuning) -> Top {
     let mut top = Top::new();
     let mut counts = vec![0usize; g.terms.len()];
     let mut touched = Vec::new();
     for i in range {
-        if g.control.is_stopping() {
+        if g.control.should_abort_work() {
             return Top::new();
         }
         for &(v, _) in &g.adj[i] {
@@ -47,8 +47,16 @@ fn search(g: &Graph<'_>, range: Range<usize>, k: usize) -> Top {
         }
         for j in touched.drain(..) {
             let n = std::mem::take(&mut counts[j]);
-            let union = g.adj[i].len() + g.adj[j].len() - n;
-            let score = (n as f64 / union as f64 * 1e6).round_ties_even() as u32;
+            if n < cfg.link_min_common {
+                continue;
+            }
+            let (a, b) = (g.adj[i].len(), g.adj[j].len());
+            let value = match cfg.link_metric {
+                crate::tuning::LinkMetric::Jaccard => n as f64 / (a + b - n) as f64,
+                crate::tuning::LinkMetric::Dice => 2. * n as f64 / (a + b) as f64,
+                crate::tuning::LinkMetric::Overlap => n as f64 / a.min(b) as f64,
+            };
+            let score = (value * 1e6).round_ties_even() as u32;
             offer(&mut top, k, (Reverse(score), i, j));
         }
         for &(v, _) in &g.adj[i] {
@@ -57,7 +65,7 @@ fn search(g: &Graph<'_>, range: Range<usize>, k: usize) -> Top {
     }
     top
 }
-pub(super) fn predict(g: &Graph<'_>, k: usize) -> Vec<Value> {
+pub(super) fn predict(g: &Graph<'_>, k: usize, cfg: &crate::AnalysisTuning) -> Vec<Value> {
     let n = g.terms.len();
     if k == 0 || n < 2 {
         return vec![];
@@ -68,7 +76,7 @@ pub(super) fn predict(g: &Graph<'_>, k: usize) -> Vec<Value> {
             (0..n)
                 .into_par_iter()
                 .step_by(step)
-                .map(|i| search(g, i..(i + step).min(n), k))
+                .map(|i| search(g, i..(i + step).min(n), k, cfg))
                 .reduce(Top::new, |mut a, b| {
                     for v in b {
                         offer(&mut a, k, v)
@@ -77,15 +85,15 @@ pub(super) fn predict(g: &Graph<'_>, k: usize) -> Vec<Value> {
                 })
         })
     } else {
-        search(g, 0..n, k)
+        search(g, 0..n, k, cfg)
     };
-    if g.control.is_stopping() {
+    if g.control.should_abort_work() {
         return vec![];
     }
-    if top.len() < k {
+    if cfg.link_min_common == 0 && top.len() < k {
         let seen = top.iter().map(|&(_, i, j)| (i, j)).collect::<HashSet<_>>();
         'pairs: for (i, edges) in g.adj.iter().enumerate() {
-            if g.control.is_stopping() {
+            if g.control.should_abort_work() {
                 return vec![];
             }
             for j in (i + 1)..n {
@@ -132,7 +140,7 @@ mod tests {
                 }
             }
             expected.sort_unstable();
-            let got = predict(&g, 180);
+            let got = predict(&g, 180, &Default::default());
             assert_eq!(got.len(), 180.min(expected.len()));
             for ((Reverse(s), i, j), v) in expected.into_iter().zip(got) {
                 assert_eq!(
@@ -145,12 +153,12 @@ mod tests {
     #[test]
     fn missing_links_ties_and_zeroes() {
         let g = Graph::from_edges(&[("a", "b", 4), ("b", "c", 3), ("d", "e", 2), ("b", "f", 1)]);
-        let out = predict(&g, 5);
+        let out = predict(&g, 5, &Default::default());
         assert_eq!(out[0], json!({"term_a":"a","term_b":"c","score":1.}));
         assert_eq!(out[1], json!({"term_a":"a","term_b":"f","score":1.}));
         assert_eq!(out[2], json!({"term_a":"c","term_b":"f","score":1.}));
         assert_eq!(out[3], json!({"term_a":"a","term_b":"d","score":0.}));
-        assert_eq!(predict(&g, 2), out[..2]);
-        assert_eq!(predict(&g, 1000).len(), 11);
+        assert_eq!(predict(&g, 2, &Default::default()), out[..2]);
+        assert_eq!(predict(&g, 1000, &Default::default()).len(), 11);
     }
 }

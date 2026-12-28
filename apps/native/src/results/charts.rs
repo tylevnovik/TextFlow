@@ -23,7 +23,7 @@ struct Connection {
     index: usize,
 }
 
-fn pair_key(k: &str) -> bool {
+pub(crate) fn pair_key(k: &str) -> bool {
     matches!(result_base(k), "semantic_neighbors" | "semantic_duplicates")
 }
 
@@ -300,6 +300,17 @@ fn fields(k: &str) -> Option<(&'static str, &'static str, &'static str)> {
     })
 }
 
+fn rank_heading(key: &str, fallback: &'static str, trace: Option<&Value>) -> SharedString {
+    let Some(method) = trace.and_then(|run| keyword_method(run, key)) else {
+        return fallback.into();
+    };
+    match result_base(key) {
+        "keyword_result" => format!("{method} · 覆盖文档数").into(),
+        "semantic_keywords" => format!("{method} · 覆盖单元数").into(),
+        _ => fallback.into(),
+    }
+}
+
 fn fraction(v: f64, lo: f64, hi: f64) -> f32 {
     if hi > lo {
         ((v - lo) / (hi - lo)) as f32
@@ -318,6 +329,93 @@ impl Analysis {
     }
 }
 impl Plot {
+    // Keep the physical table index even when the chart reorders, filters
+    // or groups records. Small charts keep all points. Large scatters use
+    // the same sample as the renderer, plus the currently selected point.
+    fn choices<'a>(
+        &'a self,
+        key: &str,
+        selected: usize,
+        flip: bool,
+        cell: impl Fn(usize, &str) -> &'a Value + 'a,
+    ) -> Box<dyn Iterator<Item = (usize, String)> + 'a> {
+        let key = result_base(key);
+        if pair_key(key) {
+            let [u, d, _] = endpoints(flip);
+            let center = first_text(&[cell(selected, u), cell(selected, d)]);
+            let Some(nodes) = self.similar.get(center) else {
+                return Box::new(std::iter::empty());
+            };
+            let extra = cell(selected, "similarity")
+                .as_f64()
+                .filter(|_| !nodes.best.iter().any(|hit| hit.index == selected))
+                .map(|score| Neighbor {
+                    score,
+                    index: selected,
+                    center_target: flip,
+                });
+            return Box::new(nodes.best.iter().copied().chain(extra).map(move |hit| {
+                let [unit, doc, title] = endpoints(!hit.center_target);
+                let i = hit.index;
+                let id = first_text(&[cell(i, unit), cell(i, doc)]);
+                let name = edge_caption(id, first_text(&[cell(i, title)]));
+                (i, format!("{name} · {:.3}", hit.score))
+            }));
+        }
+        if key == "term_year_table" {
+            let term = first_text(&[cell(selected, "term")]);
+            return Box::new(
+                self.years
+                    .get(term)
+                    .into_iter()
+                    .flatten()
+                    .map(|(year, n, i)| (*i, format!("{year} 年 · {n}"))),
+            );
+        }
+        if key == "cooccurrence_table" {
+            let term = first_text(&[cell(selected, if flip { "term_b" } else { "term_a" })]);
+            return Box::new(
+                self.neighbors
+                    .get(term)
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, n, i)| (*i, format!("{name} · {n}"))),
+            );
+        }
+        if matches!(key, "semantic_projection" | "clustering_result") {
+            let semantic = key == "semantic_projection";
+            let step = self.scatter_step();
+            return Box::new(
+                self.points
+                    .iter()
+                    .enumerate()
+                    .filter(move |(at, point)| at.is_multiple_of(step) || point.3 == selected)
+                    .map(move |(_, &(_, _, group, i))| {
+                        let group = group_name(group, semantic, self.topic_colors);
+                        let title =
+                            first_text(&[cell(i, "title"), cell(i, "unit_id"), cell(i, "doc_id")]);
+                        (i, format!("{} · {group} · {}", i + 1, clip(title, 30)))
+                    }),
+            );
+        }
+        if score_fields(key).is_some() {
+            return Box::new(
+                self.scores
+                    .iter()
+                    .map(|(name, n, i)| (*i, format!("{name} · {n:.4}"))),
+            );
+        }
+        Box::new(
+            self.ranks
+                .iter()
+                .map(|(name, n, i)| (*i, format!("{name} · {n}"))),
+        )
+    }
+
+    fn scatter_step(&self) -> usize {
+        self.points.len().div_ceil(1400).max(1)
+    }
+
     pub fn from_packed(key: &str, indices: &[usize], table: &table::Packed) -> Self {
         let key = result_base(key);
         if let Some((label, measure, title)) = fields(key)
@@ -588,8 +686,27 @@ fn group_color(g: usize, p: Palette) -> u32 {
     colors[g % colors.len()]
 }
 impl Studio {
+    pub(crate) fn chart_choices(&self) -> Box<dyn Iterator<Item = (usize, String)> + '_> {
+        let Some(selected) = self.grid.items.selected else {
+            return Box::new(std::iter::empty());
+        };
+        self.analysis
+            .plot
+            .choices(&self.analysis.key, selected, self.analysis.flip, |i, k| {
+                self.cell(i, k)
+            })
+    }
+
+    pub(crate) fn select_chart_item(&mut self, i: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if pair_key(&self.analysis.key) || result_base(&self.analysis.key) == "cooccurrence_table" {
+            self.analysis.flip = x_flip(self, i);
+        }
+        self.select_point(i, w, cx);
+    }
+
     fn select_point(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(at) = self.grid.items.position(index) {
+            self.analysis.compact_chart = false;
             self.grid.items.select_at(at);
             self.grid.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
             w.focus(&self.focus, cx);
@@ -688,12 +805,12 @@ impl Studio {
                             ))
                         })
                         .child(gap())
-                        .child(link("flip-pair", "切换中心", p).on_click(cx.listener(
-                            |s, _, _, cx| {
+                        .child(link("flip-pair", "切换中心", p).guided(self, p).on_click(
+                            cx.listener(|s, _, _, cx| {
                                 s.analysis.flip = !s.analysis.flip;
                                 cx.notify();
-                            },
-                        ))),
+                            }),
+                        )),
                 )
                 .child(self.network(&caption, &links, p, cx));
         }
@@ -822,6 +939,8 @@ impl Studio {
             };
             let method = match field(r, "similarity_method") {
                 "cosine" => "余弦相似度",
+                "jaccard" => "Jaccard 交并比",
+                "dice" => "Sørensen–Dice 系数",
                 "" => "相似度",
                 m => m,
             };
@@ -910,12 +1029,12 @@ impl Studio {
                         .child(heading("共现网络", p))
                         .child(tiny(format!("最强的 {} 条关系", slice.len()), p))
                         .child(gap())
-                        .child(link("flip-pair", "切换中心词", p).on_click(cx.listener(
-                            |s, _, _, cx| {
+                        .child(link("flip-pair", "切换中心词", p).guided(self, p).on_click(
+                            cx.listener(|s, _, _, cx| {
                                 s.analysis.flip = !s.analysis.flip;
                                 cx.notify()
-                            },
-                        ))),
+                            }),
+                        )),
                 )
                 .child(self.network(term, &links, p, cx));
         }
@@ -1023,6 +1142,9 @@ impl Studio {
             "topic_summary_table" => {
                 format!("{} 篇   ·   {}", r["document_count"], field(r, "top_terms"))
             }
+            "semantic_keywords" if r["mmr_score"].is_number() => {
+                format!("第 {} 位  ·  MMR {}", r["rank"], display(&r["mmr_score"]))
+            }
             "keyword_result" | "semantic_keywords" => {
                 format!("得分 {}   ·   第 {} 位", display(&r["score"]), r["rank"])
             }
@@ -1056,11 +1178,24 @@ impl Studio {
                 .ordinal()
                 .map_or_else(String::new, |i| format!("当前行  ·  {}", count(i))),
         };
+        // The full key identifies the publishing branch, even though both
+        // archived and packed plots aggregate by the base table schema.
+        let trace = self.analysis.quick.as_ref().or_else(|| {
+            self.project()
+                .and_then(Project::latest)
+                .map(|run| &run["execution_plan"])
+        });
+        let title = rank_heading(&self.analysis.key, plot.title, trace);
+        let hint = if self.panel_width < 620. {
+            "点击定位"
+        } else {
+            "点击图条定位对应记录"
+        };
         wrap = wrap.child(
             row()
-                .child(heading(plot.title, p))
+                .child(heading(title, p).min_w_0())
                 .child(gap())
-                .child(tiny("点击图条定位对应记录", p)),
+                .child(tiny(hint, p).flex_shrink_0()),
         );
         wrap.child(
             row()
@@ -1107,7 +1242,7 @@ impl Studio {
                 group_color(g, p)
             }
         };
-        let step = points.len().div_ceil(1400).max(1);
+        let step = plot.scatter_step();
         let mut stage = div().relative().flex_1().m(px(9.));
         for f in [0., 0.25, 0.5, 0.75, 1.] {
             stage = stage
@@ -1308,10 +1443,7 @@ impl Studio {
                     .child(gap())
                     .child(bold(node.quantity.clone(), 13., teal(p)).flex_shrink_0())
                     .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        s.analysis.flip = x_flip(s, i);
-                        s.select_point(i, w, cx)
-                    }))
+                    .on_click(cx.listener(move |s, _, w, cx| s.select_chart_item(i, w, cx)))
             }))
     }
 }
@@ -1332,6 +1464,63 @@ fn x_flip(s: &Studio, i: usize) -> bool {
 mod tests {
     use super::Plot;
     use serde_json::json;
+
+    fn chart_title(key: &str, trace: &serde_json::Value) -> String {
+        let (_, _, fallback) = super::fields(key).unwrap();
+        super::rank_heading(key, fallback, Some(trace)).to_string()
+    }
+
+    #[test]
+    fn keyword_rank_headings_resolve_shared_owners_and_individual_branches() {
+        let trace = json!({
+            "analysis_outputs":{
+                "keyword_result__2":{"node_id":"terms"},
+                "semantic_keywords__3":{"node_id":"phrases"}
+            },
+            "operations":{
+                "keyword_extraction":{"details":{"keyword_method":"yake"}},
+                "@terms":{"details":{"keyword_method":"nc_value"}},
+                "semantic_keywords":{"details":{"shared_with":"semantic_embedding"}},
+                "semantic_embedding":{"details":{"analysis":{"keywords":{"method":"document_phrase_cosine"}}}},
+                "@phrases":{"details":{"semantic_operator":"semantic_keywords","shared_with":"@embed"}},
+                "@embed":{"details":{"analysis":{"keywords":{"method":"embedrank","mmr":true}}}}
+            }
+        });
+        assert_eq!(chart_title("keyword_result", &trace), "YAKE · 覆盖文档数");
+        assert_eq!(
+            chart_title("keyword_result__2", &trace),
+            "NC-Value · 覆盖文档数"
+        );
+        assert_eq!(
+            chart_title("semantic_keywords", &trace),
+            "KeyBERT · 覆盖单元数"
+        );
+        assert_eq!(
+            chart_title("semantic_keywords__3", &trace),
+            "EmbedRank + MMR · 覆盖单元数"
+        );
+    }
+
+    #[test]
+    fn incomplete_audits_preserve_generic_titles_and_quick_uses_actual_method() {
+        let trace = json!({
+            "options":{"keyword_method":"rake"},
+            "operations":{
+                "keyword_extraction":{"details":{"requested_keyword_method":"auto"}},
+                "semantic_keywords":{"details":{"shared_with":"missing"}}
+            }
+        });
+        assert_eq!(chart_title("keyword_result", &trace), "关键词覆盖文档数");
+        assert_eq!(
+            chart_title("semantic_keywords", &trace),
+            "语义关键词覆盖单元数"
+        );
+        let quick =
+            json!({"keyword_label":"自动 · 平滑 TF-IDF","options":{"keyword_method":"auto"}});
+        assert_eq!(chart_title("keyword_result", &quick), "TF-IDF · 覆盖文档数");
+        assert_eq!(chart_title("frequency_table", &quick), "高频词");
+        assert_eq!(chart_title("keyword_result__2", &quick), "关键词覆盖文档数");
+    }
     #[test]
     fn semantic_scatter_can_use_topics_or_no_groups_and_preserves_physical_rows() {
         let rows = [
@@ -1472,6 +1661,61 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn chart_choices_keep_each_visible_row_in_tiny_filtered_examples() {
+        let records = (0..6).map(|i| json!({
+            "doc_id":format!("文档{i}"), "title":format!("案例{i}"), "token_estimate": i+1,
+            "cluster_id":1,"x":i,"y":0,"score":i as f64 / 10.,
+            "term":"中心词","year":2020+i,"tf_in_year":i+1,
+            "term_a":"中心词","term_b":format!("邻居{i}"),"cooccurrence_count":i+1,
+            "source_doc_id":"中心文档","target_doc_id":format!("文档{i}"),"similarity":i as f64 / 10.
+        })).collect::<Vec<_>>();
+        for key in [
+            "semantic_embedding",
+            "semantic_search",
+            "clustering_result",
+            "semantic_projection",
+            "term_year_table",
+            "cooccurrence_table",
+            "semantic_neighbors",
+            "semantic_duplicates",
+        ] {
+            for ids in [&[3][..], &[4, 1, 3][..]] {
+                let plot = Plot::prepare(key, &records, ids);
+                let mut expected = ids.to_vec();
+                expected.sort_unstable();
+                let mut actual = plot
+                    .choices(key, 3, false, |i, k| &records[i][k])
+                    .map(|(i, _)| i)
+                    .collect::<Vec<_>>();
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "{key}");
+                if key == "cooccurrence_table" || super::pair_key(key) {
+                    assert_eq!(
+                        plot.choices(key, 3, true, |i, k| &records[i][k])
+                            .map(|(i, _)| i)
+                            .collect::<Vec<_>>(),
+                        [3],
+                        "{key}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn chart_choices_preserve_focus_outside_a_large_scatter_sample() {
+        let mut plot = Plot::default();
+        plot.points.extend((0..2800).map(|i| (0., 0., 1, i)));
+        let empty = serde_json::Value::Null;
+        let indices = plot
+            .choices("clustering_result", 3, false, |_, _| &empty)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        assert_eq!(indices.len(), 1401);
+        assert_eq!(&indices[..4], &[0, 2, 3, 4]);
+    }
+
     #[test]
     fn use_visible_rows_and_both_directions() {
         let rows = [

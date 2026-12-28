@@ -89,9 +89,15 @@ impl Studio {
             self.analysis.evidence.is_some(),
             self.analysis.comparison.is_some(),
         );
+        let node = self.editor.as_ref().and_then(|e| e.form.node_kind());
         let landing = chapters()
             .iter()
-            .position(|ch| ch.title == title)
+            .position(|ch| match node {
+                Some(kind) => {
+                    ch.book == manual::Book::Parameters && ch.title == manual::parameter_topic(kind)
+                }
+                None => ch.title == title,
+            })
             .unwrap_or(0);
         let previous = w.focused(cx);
         let input = cx.new(|cx| InputState::new(w, cx).placeholder("搜索用法、快捷键或参数"));
@@ -131,13 +137,42 @@ impl Studio {
         if self.confirm.active() {
             return;
         }
+        if self.orb_key(e, w, cx) {
+            return;
+        }
         if self.find.is_some() {
             return self.finder_key(e, w, cx);
+        }
+        if self.guide.is_none() && self.chooser_active() {
+            return self.choices_key(e, w, cx);
         }
         let k = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         let ctrl = m.control || m.platform;
-        if k == "f1" && !ctrl && !m.alt {
+        let monitor_key = ctrl && m.shift && k.eq_ignore_ascii_case("m") && !m.alt;
+        if let Some(panel) = &self.monitor.panel {
+            if k == "escape" || monitor_key {
+                if !e.is_held {
+                    self.close_monitor(w, cx);
+                }
+            } else if k == "enter" && !e.is_held && panel.input.focus_handle(cx).is_focused(w) {
+                self.reserve_change(false, w, cx);
+            } else {
+                return;
+            }
+        } else if k == "f2" && !ctrl && !m.alt && self.guide.is_none() {
+            if !e.is_held {
+                if self.editor.is_some() {
+                    self.find_fields(w, cx)
+                } else {
+                    self.coach_index(w, cx)
+                }
+            }
+        } else if monitor_key && self.editor.is_none() && self.guide.is_none() {
+            if !e.is_held {
+                self.open_monitor(w, cx);
+            }
+        } else if k == "f1" && !ctrl && !m.alt {
             if !e.is_held {
                 if self.guide.is_some() {
                     self.close_guide(w, cx)

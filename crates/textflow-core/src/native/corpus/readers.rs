@@ -1,6 +1,6 @@
 //! Per-file read choices and an integrity check between preview and import.
 //! Paths in this request come from the picker, never from a saved template.
-use super::{Mapping, Progress, basename, json, paths, stem};
+use super::{Mapping, Progress, basename, json, memory, paths, stem};
 use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use serde::Deserialize;
@@ -84,11 +84,14 @@ pub(super) fn transfer(
 fn sample(
     reader: &mut FileReader,
     path: &Path,
+    source: &Result<memory::Source>,
     template: &Value,
     control: &RunControl,
 ) -> Result<Value> {
+    let size = source.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
     let input = File::open(path)?;
     let before = input.metadata()?;
+    ensure!(before.len() == size.len, "预览时文件发生变化，请重新读取");
     let digest = transfer(input, io::sink(), control)?;
     let t = reader.read(path, 3)?;
     let after = fs::metadata(path)?;
@@ -100,25 +103,49 @@ fn sample(
     let mut examples = vec![];
     for row in &t.rows {
         let r = map.map(row, stem(path)?);
-        examples.push(json!({"source":t.record(row),"mapped":r.doc,"text_sources":r.sources,"missing":r.missing}));
+        let mut example = json!({"text_sources":r.sources,"missing":r.missing});
+        example["source"] = t.record(row);
+        example["mapped"] = r.doc;
+        examples.push(example);
     }
-    Ok(
-        json!({"count":t.count,"fields":t.fields,"examples":examples,
-        "reader":{"path":path,"options":reader.options,"sha256":digest,"count":t.count}}),
-    )
+    let mut sample = json!({"count":t.count,"fields":t.fields,
+        "reader":{"path":path,"options":reader.options,"sha256":digest,"count":t.count}});
+    sample["examples"] = Value::Array(examples);
+    Ok(sample)
 }
 
-fn preview(item: &Request, p: &Value, control: &RunControl) -> Result<Value> {
+struct Input<'a> {
+    request: &'a Request,
+    source: Result<memory::Source>,
+}
+impl Input<'_> {
+    fn estimate(&self) -> memory::Source {
+        self.source.as_ref().copied().unwrap_or_default()
+    }
+}
+
+fn preview(input: &Input<'_>, p: &Value, control: &RunControl) -> Result<Value> {
+    let item = input.request;
     let path = &item.path;
     let mut reader = FileReader::new(item.options.clone());
     let token = control.clone();
     reader.set_checkpoint(move || token.check());
-    let mut data = match sample(&mut reader, path, &p["import_template"], control) {
+    let mut data = match sample(
+        &mut reader,
+        path,
+        &input.source,
+        &p["import_template"],
+        control,
+    ) {
         Ok(data) => data,
-        Err(e) if p["interactive"] == true && !control.is_stopping() => json!({
-            "error":format!("{e:#}").replace(path.to_string_lossy().as_ref(),basename(path)?),"fields":[],"examples":[],"count":0,
-            "reader":{"path":path,"options":reader.options}
-        }),
+        Err(e) if p["interactive"] == true => {
+            // A cancellation or the shared memory watch stops the entire
+            // selection. Only file errors are correctable in the picker.
+            control.check()?;
+            let error = format!("{e:#}").replace(path.to_string_lossy().as_ref(), basename(path)?);
+            json!({"error":error,"fields":[],"examples":[],"count":0,
+                "reader":{"path":path,"options":reader.options}})
+        }
         Err(e) => return Err(e).with_context(|| format!("预览 {} 失败", path.display())),
     };
     data["path"] = json!(path);
@@ -127,48 +154,47 @@ fn preview(item: &Request, p: &Value, control: &RunControl) -> Result<Value> {
     Ok(data)
 }
 
-/// Limit concurrent reads to compact, uncompressed sources. A small XLSX
-/// archive may describe a very large sheet and is deliberately kept serial.
-fn lightweight(r: &Request) -> bool {
-    r.path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|ext| {
-            matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "csv" | "tsv" | "txt" | "jsonl"
-            )
-        })
-        && fs::metadata(&r.path).is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024)
-}
 pub(crate) fn inspect(
     p: &Value,
     emit: &mut dyn FnMut(Progress),
     control: &RunControl,
 ) -> Result<Value> {
     control.start();
+    let control = control.clone().guard_memory();
+    inspect_with_budget(p, emit, &control, control.memory_budget()?)
+}
+
+fn inspect_with_budget(
+    p: &Value,
+    emit: &mut dyn FnMut(Progress),
+    control: &RunControl,
+    budget: crate::resources::Budget,
+) -> Result<Value> {
+    memory::start(budget)?;
     let readers = requests(p)?;
+    let mut files = Vec::with_capacity(readers.len());
+    for request in &readers {
+        control.check()?;
+        let source = memory::Source::probe(&request.path);
+        if let Ok(file) = &source {
+            file.check_preview(budget)?;
+        }
+        files.push(Input { request, source });
+    }
+    let mut forecast = memory::Preview::default();
     let mut samples = Vec::with_capacity(readers.len());
     let width = if readers.len() > 1 {
-        runtime::threads().min(4)
+        runtime::threads()
     } else {
         1
     };
     while samples.len() < readers.len() {
         control.check()?;
         let offset = samples.len();
-        let rest = &readers[offset..];
-        let len = if width == 1 {
-            1
-        } else {
-            rest.iter()
-                .take(width)
-                .take_while(|r| lightweight(r))
-                .count()
-                .max(1)
-        };
+        let rest = &files[offset..];
+        let len = forecast.batch(budget, rest.iter().take(width).map(Input::estimate))?;
         let batch = &rest[..len];
-        let name = basename(&batch[0].path)?;
+        let name = basename(&batch[0].request.path)?;
         emit(Progress {
             progress: offset as f32 / readers.len() as f32,
             message: if len == 1 {
@@ -183,22 +209,25 @@ pub(crate) fn inspect(
             },
             detail: None,
         });
-        if len == 1 {
-            samples.push(preview(&batch[0], p, control)?);
+        control.check()?;
+        let ordered = if len == 1 {
+            vec![preview(&batch[0], p, control)]
         } else {
-            let ordered = runtime::install(|| {
+            runtime::install(|| {
                 batch
                     .par_iter()
                     .map(|r| preview(r, p, control))
                     .collect::<Vec<_>>()
-            });
-            for sample in ordered {
-                samples.push(sample?);
-            }
+            })
+        };
+        for (input, sample) in batch.iter().zip(ordered) {
+            let sample = sample?;
+            forecast.keep(budget, input.estimate(), &sample)?;
+            samples.push(sample);
         }
     }
     // Move the previews into the reply. The first lines can contain long text.
-    let mut result = json!({});
+    let mut result = json!({"memory":forecast.report(budget)});
     control.publish()?;
     result["samples"] = Value::Array(samples);
     Ok(result)
@@ -207,6 +236,29 @@ pub(crate) fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn budget_rejection_precedes_parsing_and_is_not_an_interactive_file_error() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let small = dir.path().join("first.txt");
+        fs::write(&small, "will not be read")?;
+        let path = dir.path().join("invalid.json");
+        File::create(&path)?.set_len(1024 * 1024)?;
+        let request = json!({"file_paths":[small,path],"interactive":true});
+        let budget = crate::resources::Budget {
+            usable_bytes: Some(1024 * 1024),
+            ..Default::default()
+        };
+        let error = inspect_with_budget(
+            &request,
+            &mut |_| panic!("preview should not have started"),
+            &RunControl::default(),
+            budget,
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("内存预算不足"), "{error:#}");
+        Ok(())
+    }
+
     #[test]
     fn mixed_files_retain_selection_order_and_non_decreasing_progress() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -275,6 +327,11 @@ mod tests {
         assert!(bad["samples"][1]["reader"]["sha256"].is_string());
         p["readers"] = json!([{"path":a,"options":{"header_row":2}},{"path":b}]);
         let ok = inspect(&p, &mut |_| {}, &RunControl::default())?;
+        assert!(ok["memory"]["import_bytes"].as_u64().unwrap() > 0);
+        assert!(ok["memory"]["summary"].is_string());
+        p["readers"] = json!([ok["samples"][0]["reader"], ok["samples"][1]["reader"]]);
+        p["previewed"] = true.into();
+        requests(&p)?;
         assert_eq!(ok["samples"][0]["count"], 2);
         assert_eq!(
             ok["samples"][0]["reader"]["options"]["delimiter"],

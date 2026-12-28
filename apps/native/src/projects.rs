@@ -1,5 +1,8 @@
 use super::*;
+use overview::tutorial;
 use shell::Confirm;
+
+mod guide;
 
 impl Studio {
     pub fn choose_files(
@@ -98,6 +101,19 @@ impl Studio {
     }
     pub fn new_project(&mut self, template: &str, w: &mut Window, cx: &mut Context<Self>) {
         let id = template.to_string();
+        let mut fields = vec![
+            Item::line("name", "项目名称", "").required(),
+            Item::line("description", "研究目标与备注", "").multi(82.),
+        ];
+        let detail = if id.is_empty() {
+            fields.push(
+                Item::flag("starter", "加入基础工作流和内置词表", false)
+                    .hint("默认从空白画布开始。需要预设时再勾选，不会带入示例文档。"),
+            );
+            "新项目没有语料、词表、节点或运行记录。可随时按 F2 打开操作精灵。"
+        } else {
+            "从模板复制导入配置、词表和工作流。文档与运行记录保持为空。"
+        };
         self.show(
             Form::new(
                 if id.is_empty() {
@@ -105,15 +121,17 @@ impl Studio {
                 } else {
                     "从模板创建"
                 },
-                vec![
-                    Item::line("name", "项目名称", "").required(),
-                    Item::line("description", "研究目标与备注", "").multi(108.),
-                ],
+                fields,
             )
-            .detail("每个项目独立保存原始语料、词表、工作流与运行记录。")
+            .detail(detail)
             .commit("创建项目", move |s, mut data, w, cx| {
                 data["name"] = json!(field(&data, "name").trim());
                 if id.is_empty() {
+                    let starter = data["starter"] == true;
+                    if let Some(fields) = data.as_object_mut() {
+                        fields.remove("starter");
+                    }
+                    data["empty"] = json!(!starter);
                     s.send(Op::CreateProject, data, w, cx)
                 } else {
                     data["template_id"] = json!(id);
@@ -202,7 +220,34 @@ impl Studio {
             cx,
         )
     }
-    fn save_template(&mut self, id: String, name: String, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn duplicate_project(
+        &mut self,
+        id: String,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show(
+            Form::new(
+                "复制项目",
+                vec![Item::line("name", "副本名称", format!("{name} 副本")).required()],
+            )
+            .commit("创建副本", move |s, mut v, w, cx| {
+                v["project_id"] = json!(id);
+                s.send(Op::DuplicateProject, v, w, cx);
+                Ok(())
+            }),
+            w,
+            cx,
+        )
+    }
+    pub(crate) fn save_template(
+        &mut self,
+        id: String,
+        name: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.show(
             Form::new(
                 "保存为项目模板",
@@ -224,26 +269,38 @@ impl Studio {
     pub fn projects(&self, p: Palette, cx: &Context<Self>) -> Div {
         let q = self.query.trim().to_lowercase();
         let summaries = &self.ws.recent_projects;
+        let target = self.coach_target();
+        let guided_open = target.and_then(|id| guide::open_index(summaries, self.pid(), &q, id));
         let mut body = col().p(px(22.)).gap(px(12.)).child(
             row()
                 .gap(px(10.))
                 .child(
-                    div()
-                        .flex_1()
-                        .max_w(px(350.))
-                        .child(search_field(p, &self.search)),
+                    self.coach_frame(
+                        "project-search",
+                        div()
+                            .flex_1()
+                            .max_w(px(350.))
+                            .child(search_field(p, &self.search)),
+                        p,
+                    ),
                 )
                 .child(gap())
                 .child(
+                    button("practice", Icon::GraduationCap, "从空白练习", false, cx)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, w, cx| s.coach_home(w, cx))),
+                )
+                .child(
                     link("migrate-project", "迁移旧项目", p)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.pick_migration(w, cx))),
                 )
                 .child(
-                    button("choose-template", Icon::BookCopy, "从模板创建", false, cx).on_click(
-                        cx.listener(|s, _, w, cx| {
+                    button("choose-template", Icon::BookCopy, "从模板创建", false, cx)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, w, cx| {
                             s.send(Op::ListProjectTemplates, json!({}), w, cx)
-                        }),
-                    ),
+                        })),
                 ),
         );
         if !self.ws.index_warnings.is_empty() {
@@ -253,19 +310,24 @@ impl Studio {
                     .gap(px(8.))
                     .child(icon(Icon::TriangleAlert, 16., p.amber))
                     .child(text(format!("有 {n} 条项目读取提示"), 13., ink(p)))
-                    .child(link("index-details", "查看原因", p).on_click(cx.listener(
-                        |s, _, w, cx| {
-                            s.details("工作区读取提示", &json!(s.ws.index_warnings), w, cx);
-                        },
-                    ))),
+                    .child(
+                        link("index-details", "查看原因", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.details("工作区读取提示", &json!(s.ws.index_warnings), w, cx);
+                            })),
+                    ),
             );
         }
         let mut total = 0;
-        for (i, pr) in summaries.iter().enumerate().filter(|(_, pr)| {
-            q.is_empty()
-                || pr.name.to_lowercase().contains(&q)
-                || pr.description.to_lowercase().contains(&q)
-        }) {
+        let mut references = col().gap(px(10.)).pt(px(6.));
+        let mut ref_count = 0usize;
+        let group_references = guide::grouped(summaries, &q);
+        for (i, pr) in summaries
+            .iter()
+            .enumerate()
+            .filter(|(_, pr)| guide::matches(pr, &q))
+        {
             total += 1;
             let active = self.pid() == pr.id;
             let id = pr.id.clone();
@@ -278,35 +340,100 @@ impl Studio {
             let del_name = pr.name.clone();
             let template = pr.name.clone();
             let time = timestamp(&pr.updated_at);
+            let lesson = tutorial::summary(pr);
+            let lesson_progress = self
+                .prefs
+                .lessons
+                .get(&pr.id)
+                .and_then(coach::CourseHistory::caption);
             let description = pr
                 .description
                 .split("处理流程：")
                 .next()
                 .unwrap_or_default()
                 .trim_start_matches("目标：");
-            body=body.child(paper(p).p(px(17.)).gap(px(9.)).flex_shrink_0()
+            let open = link(
+                ("open-project", i),
+                if lesson.is_some() {
+                    "查看参考"
+                } else {
+                    "进入"
+                },
+                p,
+            )
+            .child(icon(Icon::ArrowRight, 14., brand(p)))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if active {
+                    s.go(Page::Overview, w, cx)
+                } else {
+                    s.send(Op::OpenProject, json!({"project_id":id}), w, cx)
+                }
+            }));
+            let open = if let Some(lesson) = lesson {
+                tutorial::probe(format!("tutorial-open-{}", lesson.number), open)
+            } else {
+                tutorial::probe(format!("open-project-{}", pr.id), open)
+            };
+            let open = if let Some(id) = target.filter(|_| guided_open == Some(i)) {
+                self.coach_frame(id, open, p)
+            } else {
+                open
+            };
+            let action = |button| self.guide_project_action(button, target.filter(|_| active), p);
+            let card=paper(p).p(px(17.)).gap(px(9.)).flex_shrink_0()
                 .when(active,|d|d.border_color(tint(brand(p),115)).bg(tint(brand(p),7)))
                 .child(row().gap(px(13.)).child(tag_icon(Icon::Folder,if active{brand(p)}else{teal(p)},42.))
-                    .child(col().flex_1().gap(px(4.)).child(row().gap(px(9.)).child(heading(pr.name.clone(),p))
+                    .child(col().flex_1().min_w_0().gap(px(4.)).child(row().gap(px(9.)).child(heading(pr.name.clone(),p).min_w_0())
                         .when(active,|d|d.child(badge("当前",brand(p)))))
-                        .child(tiny(if description.is_empty(){pr.path.to_string_lossy().into_owned()}else{description.to_owned()},p)))
-                    .child(link(("open-project",i),"进入",p).child(icon(Icon::ArrowRight,14.,brand(p)))
-                        .on_click(cx.listener(move|s,_,w,cx|if active{s.go(Page::Overview,w,cx)}else{s.send(Op::OpenProject,json!({"project_id":id}),w,cx)}))))
+                        .child(if let Some(caption)=lesson_progress {
+                            tiny(caption,p).text_color(rgb(teal(p)))
+                        }else if let Some(lesson)=lesson {
+                            text(format!("教学模拟 · {}",lesson.question),13.,teal(p)).line_height(px(19.))
+                        } else {
+                            tiny(if description.is_empty(){pr.path.to_string_lossy().into_owned()}else{description.to_owned()},p)
+                        }))
+                    .child(open))
                 .child(row().gap(px(6.)).pl(px(2.)).child(tiny(format!("{} 篇文档   ·   {} 次运行   ·   {}",count(pr.document_count),pr.run_count,time),p))
                     .child(gap())
-                    .child(mini(("open-path",i),Icon::FolderOpen,"打开项目目录",p).on_click(cx.listener(move|_,_,_,cx|cx.open_with_system(&folder))))
-                    .child(mini(("copy-project",i),Icon::Copy,"复制项目",p).on_click(cx.listener(move|s,_,w,cx|{
-                        let id=copy.clone();
-                        s.show(Form::new("复制项目",vec![Item::line("name","副本名称",format!("{name} 副本")).required()])
-                            .commit("创建副本",move|s,mut v,w,cx|{v["project_id"]=json!(id);s.send(Op::DuplicateProject,v,w,cx);Ok(())}),w,cx)
-                    })))
-                    .child(mini(("project-template",i),Icon::BookCopy,"保存为模板",p)
-                        .on_click(cx.listener(move|s,_,w,cx|s.save_template(save_id.clone(),template.clone(),w,cx))))
-                    .child(mini(("backup",i),Icon::FileArchive,"导出项目包",p)
-                        .on_click(cx.listener(move|s,_,w,cx|s.save_as(&format!("{backup}.tfproj"),Op::ExportProjectBackup,json!({"project_id":backup}),w,cx))))
-                    .child(mini(("remove",i),Icon::Trash,"删除项目",p)
+                    .child(action(mini(("open-path",i),Icon::FolderOpen,"打开项目目录",p).on_click(cx.listener(move|_,_,_,cx|cx.open_with_system(&folder)))))
+                    .child(action(mini(("copy-project",i),Icon::Copy,"复制项目",p)
+                        .on_click(cx.listener(move|s,_,w,cx|s.duplicate_project(copy.clone(),&name,w,cx)))))
+                    .child(action(mini(("project-template",i),Icon::BookCopy,"保存为模板",p)
+                        .on_click(cx.listener(move|s,_,w,cx|s.save_template(save_id.clone(),template.clone(),w,cx)))))
+                    .child(action(mini(("backup",i),Icon::FileArchive,"导出项目包",p)
+                        .on_click(cx.listener(move|s,_,w,cx|s.save_as(&format!("{backup}.tfproj"),Op::ExportProjectBackup,json!({"project_id":backup}),w,cx)))))
+                    .child(action(mini(("remove",i),Icon::Trash,"删除项目",p)
                         .on_click(cx.listener(move|s,_,w,cx|s.ask(Question::new("删除本地项目？",format!("永久删除「{del_name}」及其中的语料、流程、运行记录与导出文件。"),"删除项目").destructive(),
                             Confirm::Submit(Op::DeleteProject,json!({"project_id":del_id})),w,cx))))));
+            if lesson.is_some() && group_references {
+                ref_count += 1;
+                references = references.child(card);
+            } else {
+                body = body.child(card);
+            }
+        }
+        if ref_count > 0 {
+            let open = self.reference_projects_open();
+            let disclosure = gpui_liquid_glass::Disclosure::new(
+                "reference-projects",
+                if open {
+                    "参考项目"
+                } else {
+                    "查看参考项目"
+                },
+                open,
+                references,
+                cx.listener(|s, expanded: &bool, _, cx| {
+                    s.coach.references_expanded = Some(*expanded);
+                    cx.notify()
+                }),
+            )
+            .detail(format!("{} 个完整流程", ref_count));
+            body = body.child(self.coach_frame(
+                "reference-projects",
+                col().flex_shrink_0().child(disclosure),
+                p,
+            ));
         }
         if total == 0 {
             body = body.child(blank(

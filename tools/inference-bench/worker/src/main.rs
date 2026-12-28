@@ -6,19 +6,35 @@ mod protocol;
 mod runner;
 
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{env, ffi::OsString, fs, io::Write, path::PathBuf};
-use textflow_neural::MAX_BATCH;
+use textflow_neural::{Backend, MAX_BATCH, MAX_GROUP_BATCHES, MAX_GROUP_ROWS};
 
 const USAGE: &str =
-    "textflow-worker-bench --worker <exe> --model-dir <directory> --corpus <UTF-8.txt>
- [--model bge-small-zh-v1.5] [--backend rten|ort|directml] [--threads 6]
- [--batch 16] [--repeats 3] [--output <new-file.json>]";
+    "textflow-worker-bench --worker <exe> --model-dir <directory> --corpus <UTF-8 file or - for stdin>
+ [--model bge-small-zh-v1.5] [--backend rten|rten_parallel|specialized|specialized_q8|ort|directml]
+ [--threads 6] [--batch 16] [--group 1] [--plain] [--repeats 3] [--output <new-file.json>]
+ Use one plain text per line, or one JSON object with text and pair for XNLI and reranking.
+ Group 1..8 batches (at most 128 rows) with rten_parallel, specialized or specialized_q8.
+ These backends use compact embedding replies by default. Use --plain for JSON number arrays.";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Task {
+    Embedding,
+    Ner,
+    Sentiment,
+    ZeroShot,
+    Rerank,
+    #[serde(other)]
+    Unsupported,
+}
 
 #[derive(Deserialize, Debug)]
 struct Model {
     id: String,
-    task: String,
+    task: Task,
+    labels: Vec<String>,
     precision: String,
     dimensions: usize,
     max_tokens: usize,
@@ -30,19 +46,31 @@ struct Options {
     corpus: PathBuf,
     output: Option<PathBuf>,
     model: Model,
-    backend: String,
+    backend: Backend,
     threads: usize,
     batch: usize,
+    group: usize,
+    plain: bool,
     repeats: usize,
 }
 
 impl Options {
+    fn compact(&self) -> bool {
+        !self.plain && self.backend.grouped() && self.model.task == Task::Embedding
+    }
+
     fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
         let mut flags = std::collections::BTreeMap::new();
+        let mut plain = false;
         while let Some(flag) = args.next() {
             let key = flag
                 .into_string()
                 .map_err(|_| anyhow::anyhow!("Invalid flag"))?;
+            if key == "--plain" {
+                ensure!(!plain, "Duplicate flag --plain");
+                plain = true;
+                continue;
+            }
             let value = args
                 .next()
                 .with_context(|| format!("Missing value for {key}"))?;
@@ -74,10 +102,8 @@ impl Options {
         };
         let id = option("--model", "bge-small-zh-v1.5")?;
         let backend = option("--backend", "rten")?;
-        ensure!(
-            matches!(backend.as_str(), "rten" | "ort" | "directml"),
-            "Invalid backend {backend}"
-        );
+        let backend =
+            Backend::parse(&backend).with_context(|| format!("Invalid backend {backend}"))?;
         let mut number = |name: &str, default: &str, max: usize| -> Result<usize> {
             let n = option(name, default)?
                 .parse()
@@ -87,6 +113,16 @@ impl Options {
         };
         let threads = number("--threads", "6", 256)?;
         let batch = number("--batch", "16", MAX_BATCH)?;
+        let group = number("--group", "1", MAX_GROUP_BATCHES)?;
+        ensure!(
+            group == 1 || backend.grouped(),
+            "{} does not support --group > 1",
+            backend.name()
+        );
+        ensure!(
+            batch * group <= MAX_GROUP_ROWS,
+            "--batch times --group must not exceed {MAX_GROUP_ROWS}"
+        );
         let repeats = number("--repeats", "3", 1000)?;
         if let Some(key) = flags.keys().next() {
             bail!("Unknown flag {key}")
@@ -96,10 +132,8 @@ impl Options {
         ))?;
         let model = catalog
             .into_iter()
-            .find(|m| m.id == id && m.task == "embedding")
-            .with_context(|| {
-                format!("Expected an embedding model from the TextFlow catalog, got {id}")
-            })?;
+            .find(|m| m.id == id && m.task != Task::Unsupported)
+            .with_context(|| format!("Unknown or unsupported TextFlow model {id}"))?;
         Ok(Self {
             worker,
             model_dir,
@@ -109,6 +143,8 @@ impl Options {
             backend,
             threads,
             batch,
+            group,
+            plain,
             repeats,
         })
     }
@@ -128,7 +164,7 @@ fn main() -> Result<()> {
             path.display()
         );
     }
-    let corpus = corpus::load(&options.corpus, options.batch)?;
+    let corpus = corpus::load(&options)?;
     let report = runner::measure(&options, &corpus)?;
     let json = serde_json::to_string_pretty(&report)? + "\n";
     if let Some(path) = &options.output {

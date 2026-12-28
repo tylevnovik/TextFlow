@@ -70,6 +70,31 @@ fn examples(env: &Sandbox<'_>) -> Result<Value> {
             && top["score"] == 0.952922,
         "YAKE example mismatch: {details} {top}"
     );
+    let graph = env.query(
+        &[],
+        manuals::example(env.dir, "KEYWORDS-GRAPH.md", "", "json")?.as_bytes(),
+    )?;
+    let ranked = &graph["tables"]["keyword_result"];
+    ensure!(
+        graph["operations"]["keyword_extraction"]["details"]["keyword_method"] == "topicrank"
+            && ranked[0]["keyword"] == "machine learning"
+            && ranked[0]["score"] == 0.5
+            && ranked[1]["keyword"] == "battery storage"
+            && ranked[2]["scope"] == "project",
+        "TopicRank example mismatch: {ranked}"
+    );
+    let terms = env.query(
+        &[],
+        manuals::example(env.dir, "KEYWORDS-TERMS.md", "", "json")?.as_bytes(),
+    )?;
+    let project = &terms["tables"]["keyword_result"][3];
+    ensure!(
+        terms["operations"]["keyword_extraction"]["details"]["keyword_method"] == "nc_value"
+            && project["scope"] == "project"
+            && project["keyword"] == "solar energy storage"
+            && project["score"] == 1.267970,
+        "NC-Value example mismatch: {project}"
+    );
     let mut rules: Value =
         serde_json::from_str(&manuals::example(env.dir, "REGEX.md", "", "json")?)?;
     for (first, marker) in [(true, "id"), (false, "code")] {
@@ -102,37 +127,9 @@ fn examples(env: &Sandbox<'_>) -> Result<Value> {
             "Regex example mismatch for first_match={first}: {text} {hits:?}"
         );
     }
-    Ok(json!({"yake_top":top,"regex_first_match":true,"regex_chained":true}))
-}
-
-fn model_catalog(env: &Sandbox<'_>) -> Result<usize> {
-    let catalog = env.query(&["--models"], &[])?;
-    let models = catalog["models"]
-        .as_array()
-        .context("Missing model catalog")?;
-    ensure!(
-        models.len() == 9 && models.iter().all(|m| m["state"] == "missing"),
-        "Expected eight models and acceleration, all uninstalled"
-    );
-    ensure!(
-        Path::new(
-            catalog["directory"]
-                .as_str()
-                .context("Missing model directory")?
-        ) == env.models(),
-        "Unexpected model directory"
-    );
-    let trial = env.execute(
-        env.compute(&["--input", "example.csv", "--embed", "bge-small-zh-v1.5"])?,
-        &[],
-    )?;
-    let error = String::from_utf8_lossy(&trial.stderr);
-    ensure!(
-        !trial.status.success() && error.contains("尚未安装"),
-        "Missing-model error mismatch: {error}"
-    );
-    manuals::no_models(&env.models())?;
-    Ok(models.len())
+    Ok(
+        json!({"yake_top":top,"topicrank_top":ranked[0],"nc_value_top":project,"regex_first_match":true,"regex_chained":true}),
+    )
 }
 
 fn reports(dir: &Path) -> Result<()> {
@@ -169,15 +166,87 @@ fn reports(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn worker(env: &Sandbox<'_>) -> Result<()> {
+fn check_pair(result: &Value, method: &str, expected: Option<f64>) -> Result<()> {
+    let batch = format!("sparse_{method}_top_k");
+    let rows = result["tables"]["similarity_table"]
+        .as_array()
+        .context("Missing similarity table")?;
+    ensure!(
+        result["batches"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == &batch))
+            && match (expected, rows.as_slice()) {
+                (Some(score), [row]) =>
+                    row["doc_id_a"] == "A"
+                        && row["doc_id_b"] == "B"
+                        && row["similarity_method"] == method
+                        && row["similarity"] == score,
+                (None, []) => true,
+                _ => false,
+            },
+        "COMPUTE.md {method} example mismatch: {rows:?}"
+    );
+    Ok(())
+}
+
+fn worker(env: &Sandbox<'_>) -> Result<Value> {
     let frame = json!({"id":8,"query":{"stage":"filtered","documents":[{"doc_id":"a","filtered_tokens":["city","river","city"]}]}});
-    let [failure, ok] = env.frames(&format!("oops\n{frame}\n"))?;
+    // Run the packaged manual and its two variants in the existing worker.
+    let query: Value = serde_json::from_str(&manuals::example(
+        env.dir,
+        "COMPUTE.md",
+        "### 同时提取关键词和比较文档",
+        "json",
+    )?)?;
+    let jaccard = json!({"id":9, "query":query});
+    let mut dice = json!({"id":10, "query":query});
+    dice["query"]["options"]["similarity_method"] = "dice".into();
+    let mut strict = json!({"id":11, "query":query});
+    // The unrounded 2/3 falls below its six-decimal display value.
+    strict["query"]["options"]["min_similarity"] = 0.666667.into();
+    let coverage: Value = serde_json::from_str(&manuals::example(
+        env.dir,
+        "COMPUTE.md",
+        "### 让词频表只列出多篇文档里出现的词",
+        "json",
+    )?)?;
+    let coverage = json!({"id":12,"query":coverage});
+    let [failure, ok, jaccard, dice, strict, coverage] = env.frames(&format!(
+        "oops\n{frame}\n{jaccard}\n{dice}\n{strict}\n{coverage}\n"
+    ))?;
+    let tables = &coverage["result"]["tables"];
+    ensure!(coverage["id"]==12
+        && tables["frequency_table"].as_array().is_some_and(|rows| matches!(rows.as_slice(),[r] if r["term"]=="wind" && r["tf"]==2 && r["df"]==2 && r["ratio"]==0.4))
+        && tables["term_document_table"].as_array().is_some_and(|rows|rows.iter().any(|r|r["doc_id"]=="A" && r["term"]=="solar" && r["term_count_in_doc"]==2)),
+        "COMPUTE.md frequency filter must leave other projections unchanged: {coverage}");
     ensure!(
         failure.get("error").is_some()
             && ok["id"] == 8
             && ok["result"]["tables"]["frequency_table"][0]["tf"] == 2,
         "Worker recovery failed"
     );
+    let terms = &jaccard["result"]["tables"]["keyword_result"];
+    let details = &jaccard["result"]["operations"]["keyword_extraction"]["details"];
+    ensure!(
+        jaccard["id"] == 9
+            && dice["id"] == 10
+            && strict["id"] == 11
+            && details["keyword_method"] == "c_value"
+            && details["boundaries"]["gap_count"] == 1
+            && terms[0]["doc_id"] == "A"
+            && terms[0]["keyword"] == "solar energy"
+            && terms[1]["doc_id"] == "B"
+            && terms[1]["keyword"] == "solar energy storage"
+            && terms[2]["scope"] == "project"
+            && terms[2]["keyword"] == "solar energy storage"
+            && terms[2]["score"] == 1.584963
+            && dice["result"]["tables"]["keyword_result"] == *terms
+            && strict["result"]["tables"]["keyword_result"] == *terms,
+        "COMPUTE.md combined C-Value example mismatch: {terms}"
+    );
+    check_pair(&jaccard["result"], "jaccard", Some(0.666667))?;
+    check_pair(&dice["result"], "dice", Some(0.8))?;
+    check_pair(&strict["result"], "jaccard", None)?;
     let example = manuals::example(env.dir, "COMPUTE.md", "## 多次查询共用词表", "jsonl")?;
     let frames = example
         .lines()
@@ -196,7 +265,12 @@ fn worker(env: &Sandbox<'_>) -> Result<()> {
             && after["result"]["token_count"] == 5,
         "Dictionary session example failed"
     );
-    Ok(())
+    Ok(json!({
+        "c_value_top": terms[2],
+        "jaccard": jaccard["result"]["tables"]["similarity_table"][0]["similarity"],
+        "dice": dice["result"]["tables"]["similarity_table"][0]["similarity"],
+        "threshold_before_rounding": true
+    }))
 }
 
 fn exported_tables(env: &Sandbox<'_>) -> Result<Value> {
@@ -244,11 +318,10 @@ fn exported_tables(env: &Sandbox<'_>) -> Result<Value> {
     Ok(sizes)
 }
 
-pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
-    manuals::check(env, false, false)?;
-    let count = model_catalog(env)?;
+pub(super) fn check(env: &Sandbox<'_>, inference: Value) -> Result<Value> {
+    models::without_bundles(env)?;
     let plugin = plugin(env)?;
-    let native_examples = examples(env)?;
+    let mut native_examples = examples(env)?;
     let sizes = exported_tables(env)?;
     let raw = env.query(&["--input", "example.csv"], &[])?;
     ensure!(
@@ -272,11 +345,11 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
         &[],
     )?;
     reports(&env.dir.join("complete"))?;
-    worker(env)?;
+    native_examples["terms_and_pairs"] = worker(env)?;
     Ok(json!({
         "documents":raw["document_count"],"tokens":raw["token_count"],"engine":raw["engine"],
         "example_json":sizes,"worker_recovery":true,"worker_dictionary":true,
-        "plugin":plugin,"native_examples":native_examples,"optional_assets":count,"no_bundled_models":true
+        "plugin":plugin,"native_examples":native_examples,"optional_assets":1,"offline_inference":inference
     }))
 }
 
@@ -284,6 +357,25 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn similarity_check_requires_correct_method_pair_and_unrounded_threshold() -> Result<()> {
+        let mut result = json!({
+            "batches": ["sparse_jaccard_top_k"],
+            "tables": {"similarity_table": [{
+                "doc_id_a":"A", "doc_id_b":"B", "similarity_method":"jaccard", "similarity":0.666667
+            }]}
+        });
+        check_pair(&result, "jaccard", Some(0.666667))?;
+        assert!(check_pair(&result, "jaccard", None).is_err());
+        assert!(check_pair(&result, "jaccard", Some(0.8)).is_err());
+        result["tables"]["similarity_table"][0]["doc_id_b"] = "C".into();
+        assert!(check_pair(&result, "jaccard", Some(0.666667)).is_err());
+        result["tables"]["similarity_table"] = json!([]);
+        check_pair(&result, "jaccard", None)?;
+        assert!(check_pair(&result, "dice", None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn exported_reports_require_workbook_charts_and_static_html() -> Result<()> {

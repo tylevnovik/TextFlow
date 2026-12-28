@@ -6,6 +6,7 @@ pub use cancellation::{RunControl, Stopped};
 mod contrast;
 mod control;
 mod language;
+pub mod resources;
 pub use textflow_language as semantic;
 pub use textflow_wasm as wasm;
 mod plugins;
@@ -29,7 +30,9 @@ pub use session::RuleSession;
 mod snapshot;
 pub use snapshot::{Snapshot, SnapshotCache};
 mod model;
+pub mod tuning;
 pub use incremental::{Reuse, RowCache};
+pub use tuning::AnalysisTuning;
 mod technology;
 pub use technology::{Technology, Thresholds};
 mod network;
@@ -61,12 +64,19 @@ pub fn validate_options(o: &Options) -> Result<()> {
     if let Some(plan) = &o.semantic {
         plan.validate()?;
     }
+    o.tuning.validate()?;
+    contrast::validate(o)?;
     routes::validate(o)?;
     passes::validate(o)?;
     ensure!(
         o.min_token_length > 0 && o.min_term_frequency > 0,
         "最小词长和最小词频必须为正数"
     );
+    ensure!(
+        o.max_token_length == 0 || o.max_token_length >= o.min_token_length,
+        "最大词长应不小于最小词长，填 0 表示不限"
+    );
+    ensure!(o.min_document_frequency > 0, "最少出现文档数必须为正数");
     ensure!(
         !o.enable_ngrams
             || (2..=5).contains(&o.ngram_min) && (o.ngram_min..=5).contains(&o.ngram_max),
@@ -140,6 +150,10 @@ pub fn validate_options(o: &Options) -> Result<()> {
     );
     Ok(())
 }
+/// Validate a request without executing any analysis or loading model weights.
+pub fn validate_query(input: &Query) -> Result<()> {
+    validate(input).map(|_| ())
+}
 fn validate(input: &Query) -> Result<bool> {
     validate_options(&input.options)?;
     let mut ids = HashSet::new();
@@ -196,19 +210,68 @@ pub fn analyze_cancellable(
 ) -> Result<Report> {
     run_query(query, None, Cache::None, control, progress)
 }
+
+/// The admission event precedes computation, even for a blocked request.
+/// On success it carries the decision recorded in the returned report.
+pub enum AnalysisEvent<'a> {
+    Admission(&'a resources::Decision),
+    Progress(f32, &'static str),
+}
+
+pub fn analyze_monitored(
+    query: Query,
+    control: &RunControl,
+    observe: impl FnMut(AnalysisEvent<'_>),
+) -> Result<Report> {
+    run_monitored(query, None, Cache::None, control, observe)
+}
+
 fn run_query(
+    query: Query,
+    recorded: Option<snapshot::Digests>,
+    cache: Cache<'_>,
+    control: &RunControl,
+    mut progress: impl FnMut(f32, &'static str),
+) -> Result<Report> {
+    run_monitored(query, recorded, cache, control, |e| {
+        if let AnalysisEvent::Progress(p, message) = e {
+            progress(p, message);
+        }
+    })
+}
+
+fn run_monitored(
     query: Query,
     recorded: Option<snapshot::Digests>,
     mut cache: Cache<'_>,
     control: &RunControl,
-    mut progress: impl FnMut(f32, &'static str),
+    mut observe: impl FnMut(AnalysisEvent<'_>),
 ) -> Result<Report> {
-    // This call crosses crate boundaries for every UI, CLI and test callback.
-    // Erase its type once so projection kernels are compiled just once.
-    if !query.options.text_routes.is_empty() {
-        return routes::run(query, recorded, &mut cache, control, &mut progress);
+    control.check()?;
+    let decision = control.admission(&query)?;
+    observe(AnalysisEvent::Admission(&decision));
+    let mut progress = |p, msg| observe(AnalysisEvent::Progress(p, msg));
+    let control = control.scheduled(&decision);
+    if decision.mode == resources::Mode::Staggered {
+        progress(0.01, "保留工作线程，依次执行独立分析分支");
+    } else if matches!(
+        decision.mode,
+        resources::Mode::Serial | resources::Mode::Reduced
+    ) {
+        progress(0.01, "正在按系统预留量调整工作线程");
     }
-    run_impl(query, recorded, &mut cache, None, control, &mut progress)
+    // One decision covers all routes, even if they share preparation.
+    let mut report = decision.run(|| {
+        if !query.options.text_routes.is_empty() {
+            routes::run(query, recorded, &mut cache, &control, &mut progress)
+        } else {
+            run_impl(query, recorded, &mut cache, None, &control, &mut progress)
+        }
+    })?;
+    control.check()?;
+    control.check_memory_now()?;
+    report.resources = Some(decision);
+    Ok(report)
 }
 fn run_impl(
     query: Query,
@@ -266,8 +329,8 @@ fn run_impl(
         );
         batches.push("corpus_selection");
     }
-    let labels = contrast::Labels::read(&documents, &options)?;
-    let sources = language::Sources::read(&documents, &options);
+    let labels = contrast::Labels::read(&documents, &options);
+    let mut sources = language::Sources::read(&documents, &options);
     let document_count = documents.len();
     let mut parallelism = if stage != Stage::Filtered && document_count >= 16 {
         runtime::threads()
@@ -365,11 +428,25 @@ fn run_impl(
         batches.push("filter");
     }
     drop(rules);
+    if options.uses_rankers() {
+        features::align_keywords(&mut docs, &sources, control)?;
+        if !options.uses_models() {
+            // Lexical projections only need the compact gap flags.
+            sources = language::Sources::default();
+        }
+    }
     let preparation_ms = prepare_start.elapsed().as_secs_f64() * 1000.;
     let mut stage_previews = Vec::new();
     let token_count = docs.iter().map(|row| row.tokens.len()).sum::<usize>();
     if options.uses_models()
         || token_count >= 16_384
+        || (document_count >= 4
+            && std::iter::once(&options)
+                .chain(options.analysis_passes.iter().map(|p| &p.options))
+                .any(|o| {
+                    o.resolved_keywords(&docs)
+                        .is_some_and(|m| m != KeywordMethod::Tfidf)
+                }))
         || ((options.similarity || !options.analysis_passes.is_empty()) && document_count >= 512)
     {
         parallelism = runtime::threads();
@@ -394,6 +471,22 @@ fn run_impl(
     operations.extend(ops);
     analysis.extra.append(&mut tables.extra);
     tables = analysis;
+    let mut keyword_prefixes = std::collections::BTreeMap::new();
+    if options.include_tokens
+        && options.enable_ngrams
+        && options.keep_original_order
+        && stage == Stage::Raw
+        && operations.iter().any(|(key, op)| {
+            // The main extractor can run solely to feed institution counts.
+            (key != "keyword_extraction" || options.keywords)
+                && excludes_appended_ngrams(&op.details)
+        })
+    {
+        keyword_prefixes.insert(
+            "filtered_documents".to_owned(),
+            docs.iter().map(|row| row.keyword_tokens().len()).collect(),
+        );
+    }
     for row in &mut docs {
         if let Some(mut preview) = row.preview.take() {
             preview["filtered_tokens"] =
@@ -424,6 +517,7 @@ fn run_impl(
     progress(0.94, "整理统计表与审计记录");
     control.check()?;
     Ok(Report {
+        resources: None,
         routes: Vec::new(),
         reuse,
         engine: "textflow-compute",
@@ -443,6 +537,7 @@ fn run_impl(
         preparation_ms,
         stage_previews,
         operations,
+        keyword_prefixes,
         duration_ms: started.elapsed().as_secs_f64() * 1000.,
         tables,
     })

@@ -1,12 +1,18 @@
 //! Shared publication for TF-IDF and per-document keyword scores.
 use super::{Matrix, candidate, decimal};
-use crate::{InstitutionKeyword, Keyword, Options, Tables, prepare::Prepared};
+use crate::{
+    InstitutionKeyword, Keyword, Options, Tables, prepare::Prepared, tuning::ProjectScoring,
+};
 use indexmap::IndexMap;
 use std::{collections::HashSet, sync::Arc};
 
 impl Matrix<'_> {
     pub(super) fn keywords(&self, docs: &[Prepared], options: &Options, tables: &mut Tables) {
-        let names = self.terms.iter().map(|t| candidate(t)).collect::<Vec<_>>();
+        let names = self
+            .terms
+            .iter()
+            .map(|t| candidate(t).filter(|word| options.tuning.keep_keyword(word)))
+            .collect::<Vec<_>>();
         let mut output = Publication::default();
         let mut ranked = Vec::new();
         let mut seen = HashSet::new();
@@ -50,8 +56,17 @@ type RelationKey = (Arc<str>, Arc<str>, Option<i64>);
 pub(super) struct Publication {
     totals: IndexMap<Arc<str>, KeywordTotal>,
     relations: IndexMap<RelationKey, usize>,
+    corpus_ranked: bool,
 }
 impl Publication {
+    /// C-Value and NC-Value fit the complete corpus before applying the
+    /// project cutoff. A term outside every document top-k can still win.
+    pub(super) fn for_corpus(corpus_ranked: bool) -> Self {
+        Self {
+            corpus_ranked,
+            ..Self::default()
+        }
+    }
     pub(super) fn push(
         &mut self,
         doc: &Prepared,
@@ -69,17 +84,27 @@ impl Publication {
                 score,
                 rank,
             });
-            let total = self.totals.entry(term.clone()).or_default();
-            total.score += score;
-            total.best = total.best.max(score);
-            total.documents += 1;
+            if !self.corpus_ranked {
+                let total = self.totals.entry(term.clone()).or_default();
+                total.score += score;
+                total.best = total.best.max(score);
+                total.documents += 1;
+            }
         }
         if options.institution_keywords
             && let Some(name) = doc.institution.as_ref().filter(|s| !s.trim().is_empty())
         {
             *self
                 .relations
-                .entry((name.clone(), term.clone(), doc.year))
+                .entry((
+                    name.clone(),
+                    term.clone(),
+                    if options.tuning.institution_keyword_by_year {
+                        doc.year
+                    } else {
+                        None
+                    },
+                ))
                 .or_insert(0usize) += 1;
         }
     }
@@ -87,10 +112,18 @@ impl Publication {
         let Self {
             mut totals,
             relations,
+            ..
         } = self;
+        let cfg = &options.tuning;
+        totals.retain(|_, total| total.documents >= cfg.project_min_docs);
         for total in totals.values_mut() {
-            total.score =
-                (total.score / total.documents as f64) * (1. + (total.documents as f64).ln_1p());
+            let documents = total.documents as f64;
+            total.score = match cfg.project_scoring {
+                ProjectScoring::Coverage => (total.score / documents) * (1. + documents.ln_1p()),
+                ProjectScoring::Mean => total.score / documents,
+                ProjectScoring::Maximum => total.best,
+                ProjectScoring::Documents => documents,
+            };
         }
         totals.sort_by(|ka, a, kb, b| {
             b.score
@@ -120,6 +153,7 @@ impl Publication {
         );
         tables.institution_keyword_cooccurrence = relations
             .into_iter()
+            .filter(|(_, count)| *count >= cfg.institution_keyword_min_count)
             .map(|((institution, keyword, year), count)| InstitutionKeyword {
                 institution,
                 keyword,
@@ -131,9 +165,120 @@ impl Publication {
     }
 }
 
+impl ProjectScoring {
+    pub(crate) fn audit_name(self) -> &'static str {
+        match self {
+            Self::Coverage => "document_mean_times_log_coverage",
+            Self::Mean => "mean",
+            Self::Maximum => "maximum",
+            Self::Documents => "documents",
+        }
+    }
+}
+
 #[derive(Default)]
 struct KeywordTotal {
     score: f64,
     documents: usize,
     best: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{analyze, exchange};
+    use anyhow::Result;
+    use serde_json::json;
+
+    #[test]
+    fn project_scores_use_document_hits_and_institution_years_are_independent() -> Result<()> {
+        let input = json!({
+            "stage":"filtered",
+            "documents":[
+                {"doc_id":"a","year":2024,"institution":"实验室","filtered_tokens":["reactor","reactor","alpha"]},
+                {"doc_id":"b","year":2025,"institution":"实验室","filtered_tokens":["reactor","battery","battery","battery"]}
+            ],
+            "options":{"keywords":true,"institution_keywords":true,"top_k_project":1,
+                "tuning":{"project_min_docs":2,"institution_keyword_by_year":false,"institution_keyword_min_count":2}}
+        });
+        for scoring in ["coverage", "mean", "maximum", "documents"] {
+            let mut query = input.clone();
+            query["options"]["tuning"]["project_scoring"] = json!(scoring);
+            let report = analyze(serde_json::from_value(query)?)?;
+            let rows = &report.tables.keyword_result;
+            assert_eq!(rows.len(), 5);
+            let mut scores = rows
+                .iter()
+                .filter(|row| row.scope == "doc" && &*row.keyword == "reactor")
+                .map(|row| row.score);
+            let (a, b) = (scores.next().unwrap(), scores.next().unwrap());
+            assert_ne!(a, b);
+            let expected = match scoring {
+                "coverage" => (a + b) / 2. * (1. + 2f64.ln_1p()),
+                "mean" => (a + b) / 2.,
+                "maximum" => a.max(b),
+                _ => 2.,
+            };
+            assert_eq!(rows[4].scope, "project");
+            assert_eq!(&*rows[4].keyword, "reactor");
+            assert_eq!(rows[4].score, decimal(expected, 1_000_000.));
+            let relations = &report.tables.institution_keyword_cooccurrence;
+            assert_eq!(relations.len(), 1);
+            assert_eq!(&*relations[0].keyword, "reactor");
+            assert_eq!(relations[0].cooccurrence_count, 2);
+            assert_eq!(relations[0].year, None);
+            let audit = &report.operations["keyword_extraction"].details;
+            assert_eq!(audit["institution_keyword_by_year"], false);
+            assert_eq!(audit["project_min_docs"], 2);
+            assert_eq!(
+                audit["project_scoring"],
+                report.options.tuning.project_scoring.audit_name()
+            );
+        }
+        let mut by_year = input;
+        by_year["options"]["tuning"]["institution_keyword_by_year"] = json!(true);
+        let report = analyze(serde_json::from_value(by_year)?)?;
+        assert!(report.tables.institution_keyword_cooccurrence.is_empty());
+        let note = exchange::analysis_report(&report, "结果")?.notes.join(" ");
+        assert!(note.contains("机构关键词分年统计") && note.contains("至少关联 2 篇文档"));
+        Ok(())
+    }
+
+    #[test]
+    fn minimum_length_precedes_document_and_project_cutoffs_for_all_rankers() -> Result<()> {
+        for method in [
+            "tfidf",
+            "yake",
+            "rake",
+            "textrank",
+            "positionrank",
+            "topicrank",
+            "multipartiterank",
+            "c_value",
+            "nc_value",
+        ] {
+            let mut input = json!({
+                "stage":"filtered",
+                "documents":[{"doc_id":"x","filtered_tokens":["稀土","。","稀土","。","稀土","。","晶体管结构"]}],
+                "options":{"keywords":true,"keyword_method":method,"top_k_per_doc":1,"top_k_project":1,
+                    "tuning":{"keyword_min_chars":4}}
+            });
+            let report = analyze(serde_json::from_value(input.clone())?)?;
+            let rows = &report.tables.keyword_result;
+            assert_eq!(rows.len(), 2, "{method}");
+            assert!(
+                rows.iter()
+                    .all(|row| &*row.keyword == "晶体管结构" && row.rank == 1),
+                "{method}"
+            );
+            assert_eq!(
+                report.operations["keyword_extraction"].details["keyword_min_chars"],
+                4
+            );
+            input["options"]["tuning"]["keyword_min_chars"] = json!(8);
+            let report = analyze(serde_json::from_value(input)?)?;
+            assert!(report.tables.keyword_result.is_empty(), "{method}");
+        }
+        Ok(())
+    }
 }

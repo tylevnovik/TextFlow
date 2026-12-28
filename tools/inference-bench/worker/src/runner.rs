@@ -76,7 +76,7 @@ fn command(options: &Options) -> Result<Command> {
         "--model",
         &options.model.id,
         "--backend",
-        &options.backend,
+        options.backend.name(),
         "--threads",
         &threads,
     ])

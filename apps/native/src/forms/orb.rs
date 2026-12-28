@@ -1,0 +1,592 @@
+//! Describe the rendered field, without revealing it through F2 or reading a draft.
+use super::*;
+
+impl Editor {
+    pub(crate) fn orb_explain(&self, key: &str) -> Option<(String, String)> {
+        self.form
+            .orb_description(key, self.chooser.as_ref().map(Chooser::orb_query))
+    }
+
+    pub(crate) fn orb_focused_field(&self, w: &Window, cx: &App) -> Option<String> {
+        // A chooser replaces the form. Never look through it to an old input.
+        if let Some(chooser) = &self.chooser {
+            let (i, _) = chooser.orb_query();
+            return (chooser.orb_focused(w, cx) && self.form.visible(i))
+                .then(|| self.form.orb_key(i));
+        }
+        self.controls.iter().enumerate().find_map(|(i, control)| {
+            let focused = match control {
+                Control::Line(input) => input.focus_handle(cx).is_focused(w),
+                Control::Multi(input, _) => input.focus_handle(cx).is_focused(w),
+                Control::Table(table) => table.orb_focused(w, cx),
+                Control::Other => false,
+            };
+            (focused && self.form.visible(i)).then(|| self.form.orb_key(i))
+        })
+    }
+}
+
+impl Form {
+    // Notes have no key. Keep their hit targets local to this form and leave
+    // the original field keys (including those used by F2) untouched.
+    fn orb_key(&self, i: usize) -> String {
+        let key = &self.fields[i].key;
+        if key.is_empty() || key.starts_with('@') || self.fields[..i].iter().any(|f| f.key == *key)
+        {
+            format!("@{i}")
+        } else {
+            key.clone()
+        }
+    }
+
+    pub(super) fn orb_mark_field(&self, i: usize, row: Div, studio: &Studio) -> Div {
+        if studio.orb_inspecting() {
+            studio.orb_mark(
+                row.relative(),
+                crate::coach::Subject::Field(self.orb_key(i)),
+            )
+        } else {
+            row
+        }
+    }
+
+    fn orb_description(
+        &self,
+        key: &str,
+        chooser: Option<(usize, bool)>,
+    ) -> Option<(String, String)> {
+        let i = if let Some(index) = key.strip_prefix('@') {
+            index.parse::<usize>().ok()?
+        } else {
+            self.fields.iter().position(|f| f.key == key)?
+        };
+        let item = self.fields.get(i)?;
+        if self.orb_key(i) != key || !self.visible(i) || chooser.is_some_and(|(at, _)| at != i) {
+            return None;
+        }
+        let mut title = item.label.clone();
+        if let Some(slot) = item.key.strip_prefix("required-")
+            && let Some(source) = i.checked_sub(1).map(|n| &self.fields[n])
+            && source.key.strip_prefix("source-") == Some(slot)
+        {
+            title = format!("{} · {title}", source.label);
+        }
+        if title.trim().is_empty() {
+            title = format!("第 {} 项", i + 1);
+        }
+        let mut context = vec![self.title.as_str()];
+        if let Some(tab) = self.node_tab(i) {
+            context.push(tab);
+            if let Some(section) = (0..=i)
+                .rev()
+                .filter(|&n| self.visible(n))
+                .find_map(|n| self.section(n))
+            {
+                context.push(section);
+            }
+        }
+        if item.required {
+            context.push("必填");
+        }
+        let mut lines = vec![context.join(" · ")];
+        let hint = item.current_hint().trim();
+        if !item.hint.trim().is_empty() && item.hint.trim() != hint {
+            lines.push(item.hint.trim().to_owned());
+        }
+        if !hint.is_empty() {
+            lines.push(hint.to_owned());
+        }
+        if let Some(purpose) = self.orb_purpose(item) {
+            lines.push(purpose.to_owned());
+        }
+        if let Some((_, multi)) = chooser {
+            title.push_str(" · 搜索候选值");
+            lines.push(
+                if multi {
+                    "输入关键词筛选候选值。用方向键移动，按 Enter 勾选，按 Ctrl + Enter 确认选择。"
+                } else {
+                    "输入关键词筛选候选值。用方向键移动，按 Enter 选中一项，按 Esc 返回。"
+                }
+                .to_owned(),
+            );
+        } else if lines.len() == 1 {
+            lines.push(item.orb_instruction().to_owned());
+        }
+        Some((title, lines.join("\n")))
+    }
+
+    // A key such as "delimiter" or "name" has different meanings on different
+    // forms. Match the owning form, never a draft, file path or option value.
+    fn orb_purpose(&self, item: &Item) -> Option<&'static str> {
+        let key = item.key.as_str();
+        if self.node.is_some() {
+            // Node titles are user-defined. Preserve their own parameter hints.
+            return (key == "_label").then_some(
+                "这个名称显示在画布上。若有两条分析路径，可以分别命名为「保留短语」和「普通分词」，方便对照结果。",
+            );
+        }
+        let title = self.title.as_str();
+        let label = item.label.as_str();
+        if matches!(item.kind, Kind::Info) {
+            return note_purpose(title, label);
+        }
+        Some(match (title, key) {
+            ("新建项目" | "从模板创建" | "项目设置", "name") => {
+                "项目列表用它区分不同研究。建议写清材料和时间范围，例如「校园问卷 2025 秋季」。以后可以在「项目设置」里改名。"
+            }
+            ("新建项目" | "从模板创建" | "项目设置", "description") => {
+                "可留空。建议记下语料来源和想回答的问题，例如「比较两届学生对实习安排的意见」。保存后可在项目详情中查看。"
+            }
+            ("新建项目", "starter") => {
+                "想导入自己的资料后直接试跑，可勾选以带入基础流程和词表。想自己添加节点和规则，就保持关闭。"
+            }
+            ("复制项目", "name") => {
+                "为副本起一个能与原项目区分的名称，例如「校园问卷 · 另一套清洗规则」，方便保留两种方案。"
+            }
+            ("保存为项目模板", "name") => {
+                "下次从模板创建项目时会用这个名字查找。可写明适用的材料和处理方法，例如「问卷短答 · 清洗与词频」。"
+            }
+            ("保存为项目模板", "description") => {
+                "建议写清所需列名、采用的词表和流程用途，方便下次判断能否复用。"
+            }
+            ("使用项目模板", "template") => {
+                "新项目会沿用模板的导入配置、词表和工作流。文档与运行记录保持为空，需要另行导入语料。"
+            }
+
+            ("读取设置", "worksheet") => {
+                "默认读取第一张工作表。如果第一页是说明或汇总，请改选每行一篇文档的明细表，再点「重新预览」。"
+            }
+            ("读取设置", "delimiter") => {
+                "它决定每行如何拆成列。若标题和正文挤在一列，先检查文件用逗号还是制表符分列，改选后点「重新预览」。"
+            }
+            ("读取设置", "header_row") => {
+                "找到写着「标题」「摘要」等列名的那一行。若前几行是说明文字，在这里指定真正的表头行。"
+            }
+            ("字段映射与正文", "body") => {
+                "这些列会按填写顺序组成每篇文档的正文，供后续分词。点「更新预览」核对拼接结果，确认导入后才写入项目。"
+            }
+            ("字段映射与正文", "delimiter") => {
+                "它决定两段正文之间插入什么。例如用换行隔开标题和摘要，方便在预览中核对两段内容。"
+            }
+            ("字段映射与正文", "skip_empty") => {
+                "拼接多列时略过没有内容的字段。例如标题、摘要、关键词中只有摘要为空，勾选后标题与关键词之间只留一个分隔符。"
+            }
+            ("字段映射与正文", k) if k.starts_with("source-") => match label {
+                "年份" => {
+                    "选出记录年份的列，例如「发表年份」，后续可按年统计词项。没有对应列时可选「不映射」。"
+                }
+                "标题" => {
+                    "选择文章标题所在的列，方便从结果找到原文。若还要让标题参与分词，请把它加入「正文列与拼接顺序」。"
+                }
+                "机构" => {
+                    "选择作者单位或所属机构所在的列，供机构与关键词、主题分析使用。预览时检查单位名称是否完整。"
+                }
+                "原始正文" => {
+                    "选择存放文章内容的原始列。若还要合并标题或摘要，请在「正文列与拼接顺序」里按行填写。"
+                }
+                "编号" | "文档编号" => {
+                    "选择能对应到原始记录的编号列，方便从导入的文档追溯来源。留意预览中前导零是否完整。"
+                }
+                _ => {
+                    "选择文件里对应的原始列。没有相应信息可选「不映射」。改选列名会清除这项的原模板别名。"
+                }
+            },
+            ("字段映射与正文", k) if k.starts_with("required-") => {
+                "勾选后，导入时必须提供这项信息。若有些材料缺少这项信息，建议先保留为可选，再更新预览核对。"
+            }
+            ("载入导入配置", "index") => {
+                "通用模板可跨项目使用，项目规格属于当前项目。点「加载并预览」后，先核对列名和正文是否匹配这批文件。"
+            }
+            ("保存项目导入规格", "name") => {
+                "给当前项目的字段映射、正文拼接和去重规则取名，方便下次导入同一来源的文件时复用。"
+            }
+            ("保存为通用导入模板", "name") => {
+                "给这套字段映射与正文拼接方式取名，其他项目也能载入。可用「来源 + 列结构」区分模板。"
+            }
+            ("新建文档" | "编辑文档", "title") => {
+                "用简短的标题标识这篇材料，方便在语料库中查找，或从结果回看原文。"
+            }
+            ("新建文档" | "编辑文档", "raw_text") => {
+                "在这里粘贴一篇文档中要分析的文字。保存后重新运行工作流，结果才会反映正文的变化。"
+            }
+            ("新建文档" | "编辑文档", "year") => {
+                "按年份统计词项时会用到它。填写年份数字，例如 2025，范围为 1 至 9999。年份未知可留空。"
+            }
+            ("新建文档" | "编辑文档", "institution") => {
+                "填写材料对应的单位，供机构与关键词、主题分析使用。建议同一单位统一写法，方便汇总。"
+            }
+            ("新建词表", "kind") => {
+                "先确定要怎样处理词项。例如，过滤常见虚词可选「停用词」，想让多字词保持完整可选「短语保护」。"
+            }
+            ("新建词表", "name") => {
+                "可按来源或用途命名，例如「调查问卷常见套话」，方便区分同类词表和单独停用。"
+            }
+            ("添加词条" | "编辑词条", "source") if label == "正则表达式" => {
+                "填写要匹配的文本模式。例如 [0-9]+ 匹配一串数字。请先用少量样本检查匹配范围。"
+            }
+            ("添加词条" | "编辑词条", "source") => {
+                "填写原文中实际出现的词或短语。词表类型决定处理方式，例如把「机器学习」加入短语保护表可让它保留为一个词。"
+            }
+            ("添加词条" | "编辑词条", "target") if label.starts_with("替换为") => {
+                "填写匹配成功后要换成的文字。留空会删除匹配到的内容。"
+            }
+            ("添加词条" | "编辑词条", "target") => {
+                "填写希望保留的统一写法。例如将「AI」归并到「人工智能」时，这里填「人工智能」。"
+            }
+            ("添加词条" | "编辑词条", "notes") => {
+                "可记下这条规则的理由、出处或需要留意的例外，便于以后复核。"
+            }
+            ("添加词条" | "编辑词条", "enabled") => {
+                "关闭即可保留词条、暂停使用这条规则。需要恢复时，请同时检查所属词表是否启用。"
+            }
+
+            ("添加节点", "kind") => {
+                "选择工作流中的一个处理步骤。添加后在画布上连接上下游，按 Ctrl + K 检查流程。"
+            }
+            ("添加节点", "label") => {
+                "可留空。若同一种节点有多个，给每个起个易辨认的名字，例如「去重前词频」「去重后词频」。"
+            }
+            ("设置工作流输入", "range") => {
+                "点「应用到草稿」后按 Ctrl + K，核对工作流会读入多少篇文档。"
+            }
+            ("工作流设置", "active") => {
+                "切换前先保存当前工作流的改动。若要复制另一条流程，先切换到它，再打开设置另存。"
+            }
+            ("工作流设置", "title") => {
+                "用它区分同一项目中的多条流程。勾选另存时，这里填写的是新副本的名称。"
+            }
+            ("对比两次运行", "left_run_id") => {
+                "选一次运行作参照，例如修改词表之前的结果。变化量按「对照值减去基准值」计算。"
+            }
+            ("对比两次运行", "right_run_id") => {
+                "选择与基准不同的运行，例如修改词表之后的结果。变化量为正表示这次的数值更大。"
+            }
+            ("语义分析", "preset") => {
+                "先按问题选任务，例如想找相似文章可选「查重与近邻」。下一步确认输入与模型，标有「内置」的模型可离线使用。"
+            }
+            ("导出本次运行" | "导出所选运行", k) => return export_purpose(k),
+            (t, k) if t.starts_with("快速统计 · ") => return quick_purpose(k),
+            _ => return None,
+        })
+    }
+}
+
+fn export_purpose(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "xlsx" => {
+            "想在 Excel 中查看完整数据，可选工作簿。可同时选择多种格式，文件会保存到项目的 exports 目录。"
+        }
+        "csv" => {
+            "每张数据表单独保存，适合用其他工具继续分析。若要查看 HTML 报告省略的行，也可同时导出 CSV。"
+        }
+        "png" => {
+            "需要把图表插入报告或幻灯片时选这一项。图表取决于本次运行可用的数据，保留数值还需选 CSV 或 Excel。"
+        }
+        "html" => "用浏览器打开报告，快速查看图表和摘要。",
+        "include_audit" => {
+            "想追查某个词为什么被替换、某列如何修改时勾选。分享文件前请核对这些明细。"
+        }
+        "from_snapshot" => {
+            "关闭时优先复制本次已有的输出，缺少 Excel 时自动生成。重新生成使用这次运行保存的结果，无需重跑。"
+        }
+        _ => return None,
+    })
+}
+
+fn quick_purpose(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "dictionary" => {
+            "把项目中启用的词表用于当前列表的临时统计。可分别开启和关闭试算，观察规则对词频的影响。"
+        }
+        "regex" => {
+            "正则替换需要同时勾选「应用项目中已启用的词表」。想对照替换效果，可关闭此项再统计一次。"
+        }
+        "numbers" => "过滤完全由数字组成的词项。如果年份、数量本身就是研究对象，可保留它们。",
+        "keywords" => {
+            "在词频之外提取特征词、关键词并统计机构与关键词的关系。只想先看词频时可关闭。"
+        }
+        "similarity" => {
+            "用来找内容相近的文档对，最多列出 200 对。可配合最低相似度筛选需要复核的结果。"
+        }
+        "clusters" => "把相近的文档和词项分组，并统计机构主题。可在下方设置希望分成几组。",
+        "min_token_length" => {
+            "填正整数。填 2 会过滤单字词。若关心「药」「税」这样的单字，可试填 1。"
+        }
+        "min_term_frequency" => "填正整数。想先保留只出现一次的词可填 1，若低频词过多再提高门槛。",
+        "cooccurrence_window" => {
+            "窗口决定相距多远的词可以计为共现。小窗口偏向紧邻搭配，调大可以观察更远的关联。"
+        }
+        "min_cooccurrence" => {
+            "填正整数。填 2 时只出现过一次的词对会被过滤。短语料结果太少时可试填 1。"
+        }
+        "min_similarity" => {
+            "开启相似文档查找后生效。数值越大，保留的文档对越相似，结果过少时可调低。"
+        }
+        "cluster_k" => "开启聚类后生效。先试较少的组，查看每组的代表词，再决定是否细分。",
+        _ => return None,
+    })
+}
+
+// Read-only rows have no field key. Their labels, unlike their contents,
+// identify the particular check or snapshot the user points at.
+fn note_purpose(title: &str, label: &str) -> Option<&'static str> {
+    Some(match (title, label) {
+        ("字段映射与正文", "识别到的原始列") => {
+            "这是从预览文件里读出的列名。填正文列时可照着写，若列名被挤在一起，请先检查「读取设置」里的列分隔符。"
+        }
+        ("运行信息", "运行编号") => {
+            "用于区分每一次执行。要复核结果，建议同时记录运行编号、工作流版本和词表版本。"
+        }
+        ("运行信息", "执行范围") => {
+            "核对这次运行处理的范围。若两次统计差异很大，先确认输入的文档范围是否相同。"
+        }
+        ("运行信息", "工作流版本") => {
+            "用来核对两次执行时的工作流配置。版本不同时，可检查参数快照确定哪些设置发生了变化。"
+        }
+        ("运行信息", "词表版本" | "词表内容校验值 · SHA-256") => {
+            "对照两次运行采用的词表，排查词频变化是否与规则调整有关。"
+        }
+        ("运行信息", "独立复算文件") => {
+            "供 TextFlow Compute 复算，包含该次运行的语料和启用的规则。分享前请检查原文与词表内容。"
+        }
+        ("运行信息", "参数快照") => {
+            "记录这次运行使用的参数。点「定位参数文件」查看当时的设置，方便与当前草稿对照。"
+        }
+        ("运行信息", "分阶段耗时") => {
+            "查看各个处理阶段花了多久，定位耗时较长的步骤。比较两次耗时前也要核对文档数量。"
+        }
+        (
+            "原生工作流检查通过" | "流程结构有效，缺少输入语料" | "流程结构有效，需检查内存预留",
+            row,
+        ) => return check_purpose(row),
+        (t, "文件夹") if t.starts_with("导出完成 · ") => {
+            "这是本次导出的保存位置。可点「打开文件夹」查看实际生成的文件。"
+        }
+        (t, "本次运行未生成") if t.starts_with("导出完成 · ") => {
+            "核对这次运行是否有可用的数据和输出节点。若缺少格式，可尝试从已保存的数据表重新生成。"
+        }
+        _ => return None,
+    })
+}
+
+fn check_purpose(label: &str) -> Option<&'static str> {
+    Some(match label {
+        s if s.starts_with("输入语料") => {
+            "比较输入节点选中的篇数与预期是否一致。后面的筛选或抽样还可能改变篇数。若为零，请检查语料和输入范围。"
+        }
+        s if s.starts_with("内存预估") => {
+            "这里按输入范围和启用的词表估算冷启动所需内存。关闭窗口后按 Ctrl + Shift + M，可核对实时资源。"
+        }
+        "本地模型与加速包" => {
+            "检查这条流程会用到哪些本地模型。标有「内置」或「已就绪」的模型可以离线使用，异常时到模型中心校验。"
+        }
+        "文件输出" => {
+            "核对哪些输出节点会生成文件。没有启用文件输出时，结果仍保存在项目中，可稍后从运行记录导出。"
+        }
+        "已关闭" => "这些节点不参与本次执行。若缺少预期结果，请检查对应节点及其上游是否启用。",
+        "依赖顺序" => {
+            "按上游输入和下游输出列出处理顺序。可从前往后检查分析节点是否接到了预期的数据。"
+        }
+        _ => return None,
+    })
+}
+
+impl Item {
+    fn orb_instruction(&self) -> &'static str {
+        match &self.kind {
+            Kind::Info => "此项只读。点击右侧的复制按钮可复制完整内容。",
+            Kind::Flag => "勾选可启用此选项，再点一次可取消。",
+            Kind::Line => "在输入框中填写单行文字。",
+            Kind::Multi(_) => "这里可以填写多行文字，按 Enter 换行。",
+            Kind::Number(_) => "直接填写数值，或用旁边的加减按钮逐步调整。",
+            Kind::Table(_) => "按列填写每一行。可以添加或移除行，内容较多时可翻页编辑。",
+            Kind::Combo(_) => "可直接填写，也可以打开候选列表，搜索并选择一项。",
+            Kind::Checklist(..) => "打开候选列表，搜索并选择需要的项目。",
+            Kind::Cards(_) => "点击卡片选择一种方案。每张卡片下方都列出了对应说明。",
+            Kind::Pick(_) => "点击下拉菜单，从可用选项中选择一项。",
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Form, Item};
+
+    #[test]
+    fn project_guidance_explains_the_choice_without_echoing_drafts() {
+        let form = Form::new(
+            "新建项目",
+            vec![
+                Item::line("name", "项目名称", "私密项目").required(),
+                Item::line("description", "研究目标与备注", "私密计划").multi(82.),
+                Item::flag("starter", "加入基础工作流和内置词表", false)
+                    .hint("默认从空白画布开始。"),
+            ],
+        );
+        for (key, example) in [
+            ("name", "校园问卷"),
+            ("description", "语料来源"),
+            ("starter", "基础流程和词表"),
+        ] {
+            let (_, body) = form.orb_description(key, None).unwrap();
+            assert!(body.contains(example));
+            assert!(!body.contains("私密"));
+        }
+        let (_, starter) = form.orb_description("starter", None).unwrap();
+        assert!(starter.contains("默认从空白画布开始"));
+        let dictionary = Form::new("新建词表", vec![Item::line("name", "词表名称", "")]);
+        let (_, name) = dictionary.orb_description("name", None).unwrap();
+        assert!(name.contains("词表") && !name.contains("项目列表"));
+    }
+
+    #[test]
+    fn reading_and_mapping_explain_different_delimiters_and_keep_lesson_hints() {
+        let reader = Form::new(
+            "读取设置",
+            vec![Item::pick("delimiter", "列分隔符", "", vec![])],
+        );
+        let mapping = Form::new(
+            "字段映射与正文",
+            vec![
+                Item::line("delimiter", "字段分隔符", "私密字符").hint("本课用换行。"),
+                Item::pick("source-2", "年份", "私密列", vec![]).hint("本课选「年份」列。"),
+                Item::flag("required-2", "此列必填", false),
+            ],
+        );
+        let (_, split) = reader.orb_description("delimiter", None).unwrap();
+        let (_, join) = mapping.orb_description("delimiter", None).unwrap();
+        assert!(split.contains("拆成列") && !split.contains("正文之间"));
+        assert!(join.contains("正文之间") && join.contains("本课用换行"));
+        let (_, source) = mapping.orb_description("source-2", None).unwrap();
+        assert!(source.contains("本课选「年份」列") && source.contains("不映射"));
+        assert!(!source.contains("私密") && !join.contains("私密"));
+        let (label, hint) = mapping.orb_description("required-2", None).unwrap();
+        assert_eq!(label, "年份 · 此列必填");
+        assert!(hint.contains("必须提供"));
+    }
+
+    #[test]
+    fn run_and_export_help_uses_the_owning_form_and_visible_metadata() {
+        let run = Form::new("运行信息", vec![Item::note("参数快照", "私密路径")]);
+        let (_, info) = run.orb_description(&run.orb_key(0), None).unwrap();
+        assert!(info.contains("定位参数文件") && !info.contains("私密"));
+        let fields = vec![Item::flag("csv", "独立数据表", true)];
+        for title in ["导出本次运行", "导出所选运行"] {
+            let form = Form::new(title, fields.clone());
+            let (_, csv) = form.orb_description("csv", None).unwrap();
+            assert!(csv.contains("每张数据表单独保存"));
+        }
+        // A custom node can have exactly the same display title and field key.
+        let node = Form::new(
+            "导出本次运行",
+            vec![
+                Item::line("_label", "节点名称", ""),
+                Item::flag("_enabled", "执行此节点", true),
+                Item::flag("csv", "导出", true),
+            ],
+        )
+        .node("example", false, 3, vec![]);
+        let (_, csv) = node.orb_description("csv", None).unwrap();
+        assert!(!csv.contains("每张数据表单独保存"));
+    }
+
+    #[test]
+    fn descriptions_use_full_guidance_and_never_copy_drafts_or_options() {
+        let hint =
+            "第一行填写标题列名，第二行填写摘要列名。\n选好列以后，先用预览核对正文的拼接顺序。";
+        let mut form = Form::new(
+            "字段映射与正文",
+            vec![
+                Item::line("body", "正文列", "未提交的私密文字")
+                    .multi(98.)
+                    .required()
+                    .hint(hint),
+                Item::pick("method", "方式", "a", vec![("a".into(), "保密列名".into())])
+                    .hint("选择匹配方式。")
+                    .choice_hint(|v| {
+                        if v == "a" {
+                            "按列匹配。"
+                        } else {
+                            "按行匹配。"
+                        }
+                    }),
+                Item::note("第一条", "保密正文"),
+                Item::note("第二条", "保密附件"),
+            ],
+        )
+        .detail("保密预览");
+        let (title, body) = form.orb_description("body", None).unwrap();
+        assert_eq!(title, "正文列");
+        assert!(body.contains("必填") && body.contains(hint));
+        assert!(!body.contains("私密") && !body.contains("保密"));
+        let (_, first) = form.orb_description("method", None).unwrap();
+        assert!(first.contains("选择匹配方式") && first.contains("按列匹配"));
+        assert!(!first.contains("保密"));
+        form.fields[1].value = "b".into();
+        assert!(
+            form.orb_description("method", None)
+                .unwrap()
+                .1
+                .contains("按行匹配")
+        );
+        for i in 2..=3 {
+            let (title, body) = form.orb_description(&form.orb_key(i), None).unwrap();
+            assert_eq!(title, form.fields[i].label);
+            assert!(!body.contains("保密"));
+        }
+        assert!(form.orb_description("", None).is_none());
+        assert!(form.orb_description("@99", None).is_none());
+    }
+
+    #[test]
+    fn candidate_search_cannot_explain_the_underlying_form() {
+        let form = Form::new(
+            "过滤",
+            vec![
+                Item::checklist("values", "候选词", vec!["私密词".into()], vec![]),
+                Item::line("other", "备注", "私密备注"),
+            ],
+        );
+        assert!(form.orb_description("other", Some((0, true))).is_none());
+        for multi in [true, false] {
+            let (title, body) = form.orb_description("values", Some((0, multi))).unwrap();
+            assert!(title.contains("候选词") && title.contains("搜索"));
+            assert_eq!(body.contains("Ctrl + Enter"), multi);
+            assert!(!body.contains("私密"));
+        }
+    }
+
+    #[test]
+    fn inspection_respects_visibility_and_does_not_change_the_f2_destination() {
+        let mut form = Form::new(
+            "分词",
+            vec![
+                Item::line("_label", "节点名称", "未提交"),
+                Item::flag("_enabled", "执行此节点", true),
+                Item::flag("enable_ngrams", "生成 n-gram", false),
+                Item::line("ngram_min", "最少词数", "2"),
+            ],
+        )
+        .node("tokenize", false, 4, vec![]);
+        assert!(form.orb_description("_label", None).is_none());
+        assert!(form.orb_description("ngram_min", None).is_none());
+        assert!(
+            form.orb_description("enable_ngrams", None)
+                .unwrap()
+                .1
+                .contains("参数设置")
+        );
+        let target = form.coach_target(3).unwrap();
+        assert_eq!(target.index, 2);
+        assert_eq!(form.fields[2].value, "false");
+        form.coach_target(0).unwrap();
+        assert!(form.orb_description("enable_ngrams", None).is_none());
+        assert!(
+            form.orb_description("_label", None)
+                .unwrap()
+                .1
+                .contains("节点与连线")
+        );
+        assert_eq!(form.fields[0].value, "未提交");
+    }
+}

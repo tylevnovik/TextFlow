@@ -28,19 +28,41 @@ bun run dev
 | `bun run test:tools` | 第三方清单、独立推理计时、语义与插件验收工具、Wiki 转换 |
 | `cargo test --locked --manifest-path plugins/rust/Cargo.toml` | 插件 SDK 和示例 |
 | `cargo test --locked -p gpui-liquid-glass --lib` | 组件库与长菜单回归 |
-| `cargo run --locked -p textflow-dist -- resources` | 从公共模板与分项目增量恢复，校验教学内容 |
+| `cargo run --locked -p textflow-dist -- resources` | 校验三份精灵练习 CSV，从公共模板与分项目增量恢复三个参考项目并核对内容 |
 | `bun run test:workflows` | 项目、迁移、三条教学流程、节点连接、增量、Wasm、重放和语义任务 |
 | `bun run smoke:desktop:real` | 需要图形桌面，执行窗口操作、工作流及项目读写对照 |
 
-图形回放使用带 `capture` 特性的专用程序和临时目录。查看末尾输出的 `frames` 目录、`verified.txt` 以及桌面和紧凑窗口的截图。正式发行程序不启用回放。需要缩小范围时用 `./scripts/smoke-native.ps1` 加下列开关之一。
+图形回放使用带 `capture` 特性的专用程序和临时目录。查看末尾输出的 `frames` 目录、`verified.txt` 以及桌面和紧凑窗口的截图。正式发行程序不启用回放。需要缩小范围时用 `./scripts/smoke-native.ps1` 加下列开关之一。操作精灵的九组场景应分别运行。以下八组可直接从源码运行。`-CoachLabsOnly` 另需完整 Studio 包中的 `bundled-models` 和 `term-share.wasm`，按[Windows 分发](#windows-分发)中的命令传入 `-ApplicationRoot`。每次根据命令输出找到对应的 `frames` 目录，核对报告和截图。
+
+```powershell
+./scripts/smoke-native.ps1 -CoachOnly
+./scripts/smoke-native.ps1 -CoachManualOnly
+./scripts/smoke-native.ps1 -CoachManualExtraOnly
+./scripts/smoke-native.ps1 -CoachToolsOnly
+./scripts/smoke-native.ps1 -OrbOnly
+./scripts/smoke-native.ps1 -CoachPathsOnly
+./scripts/smoke-native.ps1 -CoachSearchOnly
+./scripts/smoke-native.ps1 -CoachIndexOnly
+```
 
 | 开关 | 场景 |
 | --- | --- |
+| `-OrbOnly` | 在真实窗口用悬浮球提问、查找、定位和代开设置。检查点选说明与连续点击不会操作底层控件，表单草稿和焦点保留，表格、页面和工作流说明对应实际所指元素。查看 `orb-` 和 `compact-orb-` 截图，覆盖浅色、深色、玻璃和纯色 |
+| `-NodesOnly` | 打开已存模板与目录中的每个节点，验证原样应用、分页表单、有效参数、默认值、项目候选和小地图。查 `node-editors.csv` 及两种尺寸的 `controls-`、`compact-`、`map-` 截图。回放逐项检查表单焦点和目标可见性，定位结果写入 `node-coach.csv`。当前默认目录预期为直接 230、依赖 16、组合 8、只读 3，合计 257 项，不应出现“未找到” |
+| `-CoachOnly` | 操作精灵的三课各 19 步，覆盖手动打开练习 CSV、定位表单、代做、对比和导出。按 F2 搜“每文档关键词数”和“新建项目”，核对新建项目为空且练习仍在。检查 `coach-steps.csv` 和两种尺寸的 `coach-`、`compact-coach-` 截图 |
+| `-CoachToolsOnly` | 拖动悬浮球，展开和收起提示，检查主页面是否保持原位。播放、暂停、手动接管导入，切换项目后继续练习。检查表单内 F2 找字段时未提交的值是否保留。查看 `coach-playback.csv` 中的步骤、耗时、篇数和节点数，检查 `coach-floating-drag`、`compact-coach-paused`、`compact-coach-field-`、`coach-resumed` 等截图 |
+| `-CoachPathsOnly` | 将 `fixtures/native-smoke.csv` 复制为“自选语料.csv”模拟拖入。走个人资料 14 步，核对首行词频及语境、取消导出和只导出 CSV。再做历史产物、快速统计和项目停用词三个工坊。查 `coach-paths.json` 中四条进度和 `paths-`、`paths-compact-` 截图。这组回放仅覆盖八个工坊中的三项 |
+| `-CoachLabsOnly` | 用完整 Studio 包另测五个工坊。核对原文与待复核建议、保存的语料视图、资源与插件权限、BGE Small 中文 FP32 文件校验和语义流程预检、两组对照实验。检查 `coach-labs.json` 和 `paths-review-`、`paths-compact-view-`、`paths-plugin-permissions`、`paths-semantic-preflight`、`paths-experiment-comparison` 截图。此处取消安装示例插件，语义流程只做预检并撤销草稿 |
+| `-CoachManualOnly` | 从空白练习开始，通过常规界面完成交通课的 18 步，全程不用「带我去」和「帮我做」。每次点下一步前确认动作已被识别，再核对没有重复执行。检查 `coach-manual.csv` 和 `manual-` 截图 |
+| `-CoachManualExtraOnly` | 分别从空白项目手动跑通电池专利、机构研究。核对共现窗口、每文档关键词数、从机构汇总表回查逐篇关键词等操作。检查 `coach-manual-extra.csv` 和 `manual-patents-`、`manual-institutions-` 截图 |
+| `-CoachIndexOnly` | 独立运行，在宽窗口对全部 215 项操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将 63 种节点各添加到草稿一次并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
+| `-CoachSearchOnly` | 可独立运行。检查 `coach-index.json`，按操作或课程全名、“添加＋节点名”、“节点名 字段名”搜索时，目标都应排第一（`rank` 为 1）。参数另验“节点 ID 字段 ID”。回放取消删除和追加导入、保护练习草稿、中文提问、设置及依赖字段定位、撤销重做。核对数字、开关和下拉选项的定位、预填、取消及应用。查看 `verified.txt`、`search-` 和 `compact-search-` 截图 |
+| `-TutorialOnly` | 进入三个参考项目，核对首篇原文、教程给出的数字和目标表。在小窗口用键盘分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
 | `-PickersOnly` | 逐帧检查语料库长菜单、取消、重开、鼠标、减少动画和键盘操作。175% 缩放下对照 `positions.csv` 和 `opening-040.png`。小窗口选择末项时，用 `last-positions.csv` 检查文字跟随展开边缘的轨迹 |
 | `-ModalsOnly` | 在项目概览和语料库检查弹窗开关、叠加指南、后台忙碌、延时提示和文件拖放。宽屏深色玻璃与紧凑浅色窗口的 `modal-layout.csv` 记录布局和相对弹窗打开前的最大边缘位移（物理像素）。`wide-home-hover.png` 应没有背景按钮提示，`wide-home-foreground-tip.png` 应显示查找框内的关闭提示 |
 | `-RoutesOnly` | 按[图解案例](native-tour.md)构造对照路径，保存 `routes.json.gz` |
-| `-ExtensionsOnly` | 迁移与复核、安装随包示例、配置 YAKE 和 Wasm、保存和执行 |
-| `-ModelsOnly`、`-SemanticOnly` | 模型中心或语义向导 |
+| `-ExtensionsOnly` | 迁移与复核、安装随包示例、从 YAKE 长菜单键盘选择 NC-Value、保存、执行并检查术语和 Wasm 结果 |
+| `-ModelsOnly`、`-SemanticOnly` | 模型中心或语义向导。提供测试模型后检查 EmbedRank、MMR、词序和原文查证 |
 
 全量回放也运行弹窗检查。概览和语料库的拖放区带有透明边框。打开弹窗或执行任务时，保留拖放区，只禁用拖放命中。这样可以维持页面尺寸、滚动位置和子控件状态。回放的 `left`、`top`、`width`、`height` 使用逻辑像素，概览记录首张卡片，语料库记录范围选择器。`drift_px` 还会比较其余概览区块的四条边。
 
@@ -62,22 +84,33 @@ bun run test:workflows
 bun run smoke:desktop:real
 ```
 
-完整的八模型验收和多后端计时需要自备本地模型和测试语料，参阅[推理评测](benchmark-inference.md#复现)。性能对照见[计算引擎基准](benchmark.md)。
+若要复核语义节点里的阈值、候选数和聚类迭代，按[在本机复核语义参数](workflow-parameters.md#在本机复核语义参数)运行 `bun scripts/verify-node-semantic.mjs`。它使用已经下载并校验的模型，对照独立复算的余弦与排序，并检查重复运行的结果。
+
+对随包程序做八模型验收时，可将 `--model-dir` 指向新建的空目录，核对报告里的 `bundled` 字段。独立计时程序和源码推理测试仍需单独准备用户模型库，参阅[推理评测](benchmark-inference.md#复现)。性能对照见[计算引擎基准](benchmark.md)。[中英文关键词评测](benchmark-keywords.md)说明如何准备两个固定测试集、复算 F1 和去重指标、比较 1 与 6 线程的结果表和冷暖缓存。评测语料留在仓库外。两种分发包仅附带评测汇总 `tools/inference-bench/results/keywords-windows-x64.csv`。更新时先复核列名、测试集指纹、统计值和隐私字段，再按 LF 换行计算 SHA-256，更新 `tools/native-dist/src/package.rs` 的允许值并跑打包验收。
 
 ## Windows 分发
+
+默认只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包自带 Compute、推理程序和 8 个本地模型，无需安装 NSIS。模型、分词器及配置合计约 1.54 GB。构建机默认按固定修订从模型仓库获取并校验，用户首次使用无需联网。若已准备好本地文件，可在打包前设置 `$env:TEXTFLOW_BUNDLE_SOURCE = 'D:\TextFlowModels'`。指定绝对路径，下面按模型编号分目录存放三个文件，可直接使用已安装的模型库或完整发行包的 `bundled-models`。显式指定时缺失或校验失败会终止构建，绝不回退到联网下载。构建机要为应用目录、压缩包、临时副本和验证解压预留空间。
 
 ```powershell
 bun run build
 bun run test:package
 ```
 
-自定义 NSIS 路径时先运行 `bun run config:check`，再运行 `./scripts/build-desktop-release.ps1 -MakeNSIS 'D:\tools\NSIS\makensis.exe'`。只编译 Compute 和推理程序可用 `bun run build:compute`。
+仅在明确要求时添加对应开关，两项互相独立。每次构建后仍执行 `bun run test:package`。
 
-构建脚本编译静态 MSVC 运行库版本、示例插件和第三方清单。Rust 工具 `textflow-dist` 检查程序导入表、教学资源、归属清单和压缩包内容。`dist/native` 的发布文件只有 Studio 安装程序、Studio 便携包、独立 Compute 包和 `SHA256SUMS`。不同版本的安装文件和压缩包请分目录保存。模型与选装加速库不会打包。
+| 额外产物 | 构建命令 |
+| --- | --- |
+| Windows 安装程序 | `bun run build -Installer` |
+| 独立 Compute 压缩包 | `bun run build -StandaloneCompute` |
+
+明确需要两项时可同时传入两个开关。自定义 NSIS 路径可用 `bun run build -Installer -MakeNSIS 'D:\tools\NSIS\makensis.exe'`。只编译 Compute 和推理程序可用 `bun run build:compute`。
+
+构建脚本编译静态 MSVC 运行库版本、示例插件和第三方清单。Rust 工具 `textflow-dist` 检查程序导入表、教学资源和压缩包内容。只分发本次 `dist/native/SHA256SUMS` 列出的文件和清单本身。目录中同版本的旧可选包会保留，未选中时不进入清单。不同版本的安装文件和压缩包请分目录保存。打包只选取 `tools/native-dist/src/bundles.rs` 核准的清单文件，生成 `bundled-models.json` 和 `model-licenses/`，跳过用户安装记录、加速库和其他文件。更新模型时需复核来源、摘要、再分发条件与声明。权重不进入 Git。
 
 多个检出目录可以共用 `CARGO_TARGET_DIR`。请在要构建的检出目录里运行打包和校验命令。工具在启动时查找当前工作区，清单与发行文件均以这份源码为准。
 
-`bun run test:package` 校验三件发行物，解压两个包，运行 Compute、Wasm 和 Studio 自检，并在临时子目录用 NSIS 测试模式验证安装、升级边界与卸载保护。需要 JSON 报告时使用 `cargo run --locked -p textflow-dist -- verify dist/native <新报告路径>`。
+`bun run test:package` 按清单校验本次发行物，默认运行便携版内的 Compute、Wasm 和 Studio 自检。逐件检查模型文件和来源，在空用户库运行中文 FP32 检索和 INT8 样例。清单含独立 Compute 包时从该包运行命令行测试。清单含安装程序时还会用 NSIS 测试模式在临时目录验证安装、损坏检出、重装修复和卸载保护。需要 JSON 报告时使用 `cargo run --locked --release -p textflow-dist -- verify dist/native <新报告路径>`。
 
 构建完成后，复制日志末尾 `Staged application` 指向的目录，对实际资源再做一次交互验收。
 
@@ -87,18 +120,29 @@ $app = 'D:\build\target\native-stage-xxxxxxxxxx\studio'
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -PickersOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -ModalsOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -NodesOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachManualOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachManualExtraOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachToolsOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -OrbOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachPathsOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachLabsOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachSearchOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -CoachIndexOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -TutorialOnly
 ```
 
 ## 版本与发布
 
-合入 `main` 会运行 [Windows CI](../.github/workflows/ci.yml)。安装程序和压缩包由[发行工作流](../.github/workflows/release.yml)生成，推送 `main` 本身不会替换已发布的安装包。
+合入 `main` 会运行 [Windows CI](../.github/workflows/ci.yml)。[标签发行工作流](../.github/workflows/release.yml)只构建并附加 Studio 便携 ZIP 和 `SHA256SUMS`，推送 `main` 本身不会替换已发布的文件。
 
 1. 为新版本选择未使用的版本号。历史标签 `v0.2.0` 对应 2026 年 5 月发布的旧版，保留该标签和文件供历史项目核对。
 2. 修改 `textflow.config.json`，执行 `bun run config:sync`。核对工作区及相关工具的 Cargo 锁文件，运行 `bun run config:check`，更新[变更记录](../CHANGELOG.md)和用户文档。
-3. 完成上面的测试和打包验证后，在准备发布的提交上使用与产品版本一致的 `v<版本号>` 标签。推送标签会触发构建并创建 GitHub Release 草稿。核对三件发行物、`SHA256SUMS` 和版本说明后再发布。
+3. 完成上面的测试和打包验证后，在准备发布的提交上使用与产品版本一致的 `v<版本号>` 标签。推送标签会触发构建并创建 GitHub Release 草稿。核对便携 ZIP、`SHA256SUMS` 和版本说明后再发布。
 
 ## 文档和 Wiki
 
-维护[文档索引](README.md)及各主题的 Markdown 源文件。桌面 F1 帮助会在编译时嵌入用户手册，打包工具也会整理离线副本。变更用户手册后需要重新构建并执行 `bun run test:package`。
+维护[文档索引](README.md)及各主题的 Markdown 源文件。桌面 F1 帮助会在编译时嵌入用户手册，打包工具也会整理离线副本。`WORKFLOW-PARAMETERS.md` 随两种程序分发，Studio 另附 `TUTORIAL-SAMPLES.md`。验收时会检查相互链接，并直接从 `COMPUTE.md` 读取词频示例，核对按文档数筛选不会删掉另一张表的词项。变更用户手册后需要重新构建并执行 `bun run test:package`。
 
 `bun run wiki` 在本地生成 `out-wiki`。用 `bun test ./scripts/tests/wiki.test.mjs` 检查链接、页面冲突和手工编辑保护。推送文档到 `main` 后，[同步工作流](../.github/workflows/wiki-sync.yml)会更新 [GitHub Wiki](https://github.com/tylevnovik/TextFlow/wiki)。它只清理能确认由工具生成且未经人工编辑的旧页。同步遇到同名手写页面时会停止，请先对照源文件和 Wiki 历史保留需要的修改。

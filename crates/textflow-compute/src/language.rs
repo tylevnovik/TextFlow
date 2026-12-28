@@ -1,5 +1,6 @@
 //! Join the original corpus (after corpus selection) with the current token
 //! stream. Model inference is a projection, never part of token preparation.
+use crate::semantic::semantic::{KeywordRole, keyword_role};
 use crate::{
     Document, Options, RunControl, StageRun, Tables, analysis_outputs, corpus, prepare::Prepared,
     semantic,
@@ -7,7 +8,8 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use std::{
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap},
     sync::{LazyLock, mpsc},
     time::Instant,
 };
@@ -52,20 +54,25 @@ impl Options {
 pub(super) struct Sources {
     text: Vec<String>,
     fields: BTreeMap<String, Vec<String>>,
+    ordered: bool,
 }
 impl Sources {
     pub(super) fn read(docs: &[Document], options: &Options) -> Self {
-        let mut data = Self::default();
-        for plan in std::iter::once(options)
+        let mut data = Self {
+            ordered: options.keep_original_order,
+            ..Default::default()
+        };
+        let mut plans = std::iter::once(options)
             .chain(options.analysis_passes.iter().map(|p| &p.options))
             .filter_map(|o| o.semantic.as_deref())
-        {
-            if data.text.is_empty() {
-                data.text = docs
-                    .iter()
-                    .map(|row| row.raw_text.clone().unwrap_or_default())
-                    .collect();
-            }
+            .peekable();
+        if plans.peek().is_some() || options.uses_rankers() {
+            data.text = docs
+                .iter()
+                .map(|row| row.raw_text.clone().unwrap_or_default())
+                .collect();
+        }
+        for plan in plans {
             if let Some(r) = &plan.research {
                 for field in [&r.kind_field, &r.discipline_field] {
                     data.fields.entry(field.clone()).or_insert_with(|| {
@@ -88,6 +95,15 @@ impl Sources {
             }
         }
         data
+    }
+
+    /// The text path owns the ordering policy, including for secondary
+    /// analysis passes. A sorted stream cannot recover source adjacency.
+    pub(super) fn raw_text(&self, i: usize) -> Option<&str> {
+        self.text
+            .get(i)
+            .map(String::as_str)
+            .filter(|text| self.ordered && !text.is_empty())
     }
 
     pub(super) fn project(
@@ -133,18 +149,26 @@ impl Sources {
             if let Some(root) = control.model_root() {
                 local.set_root(root);
             }
-            semantic::analyze(
-                plan,
-                &rows,
-                &mut local,
-                semantic::Context {
-                    tokenize: &tokens,
-                    check: &|| control.check(),
-                    cache: control.vector_cache(),
-                    refresh: control.refresh_vectors(),
-                    progress: report,
-                },
-            )
+            semantic::semantic::with_host_budget(control.memory_budget()?.usable_bytes, || {
+                semantic::analyze_with_token_order(
+                    plan,
+                    &rows,
+                    &mut local,
+                    semantic::Context {
+                        tokenize: &tokens,
+                        check: &|| control.check(),
+                        cache: control.vector_cache(),
+                        refresh: control.refresh_vectors(),
+                        progress: report,
+                    },
+                    semantic::KeywordTagger {
+                        name: "jieba_zh_lexical_en",
+                        role: &keyword_tagger(),
+                    },
+                    self.ordered,
+                    &|i| docs[i].keyword_tokens().len(),
+                )
+            })
         };
         // Progress may borrow the caller's SQLite transaction. Never move the
         // callback, and never park one of our own workers waiting on this pool.
@@ -156,21 +180,22 @@ impl Sources {
                 let (send, recv) = mpsc::channel();
                 let job = std::thread::Builder::new()
                     .name("textflow-semantic".to_owned())
-                    .spawn_scoped(scope, move || {
-                        let work = move || {
-                            infer(&mut |p, msg| {
-                                let _ = send.send((p, msg));
-                            })
-                        };
-                        if threads == 1 {
-                            rayon::ThreadPoolBuilder::new()
-                                .num_threads(1)
-                                .build()?
-                                .install(work)
-                        } else {
-                            runtime::install(work)
-                        }
-                    })?;
+                    .spawn_scoped(
+                        scope,
+                        runtime::bind_pool(move || {
+                            let work = move || {
+                                infer(&mut |p, msg| {
+                                    let _ = send.send((p, msg));
+                                })
+                            };
+                            if threads == 1 {
+                                runtime::with_threads(1, || runtime::install(work))
+                                    .map_err(anyhow::Error::msg)?
+                            } else {
+                                runtime::install(work)
+                            }
+                        }),
+                    )?;
                 for (p, msg) in recv {
                     relay(p, msg);
                 }
@@ -214,8 +239,43 @@ impl Sources {
         Ok(())
     }
 }
+static SEGMENTER: LazyLock<jieba_rs::Jieba> = LazyLock::new(jieba_rs::Jieba::new);
+
+fn keyword_tagger() -> impl Fn(&str) -> KeywordRole {
+    // Bound the cache of this run's dictionary lookups. Unknown terms,
+    // including user-preserved compounds, must never be split by the tagger.
+    let cache = RefCell::new(HashMap::<String, KeywordRole>::new());
+    move |token| {
+        if token.is_ascii() {
+            return keyword_role(token);
+        }
+        if let Some(&role) = cache.borrow().get(token) {
+            return role;
+        }
+        let mut role = keyword_role(token);
+        if role != KeywordRole::Boundary
+            && token.chars().any(semantic::semantic::compact_script)
+            && SEGMENTER.has_word(token)
+            && let [tag] = SEGMENTER.tag(token, false).as_slice()
+        {
+            role = match tag.tag {
+                "vn" | "an" | "i" | "j" | "l" | "eng" | "x" => KeywordRole::Head,
+                t if t.starts_with('n') => KeywordRole::Head,
+                "a" | "ag" | "b" | "z" => KeywordRole::Modifier,
+                _ => KeywordRole::Boundary,
+            };
+        }
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= 8192 {
+            // Let frequent terms from a later domain enter the bounded cache.
+            cache.clear();
+        }
+        cache.insert(token.to_owned(), role);
+        role
+    }
+}
+
 fn tokens(s: &str) -> Vec<String> {
-    static SEGMENTER: LazyLock<jieba_rs::Jieba> = LazyLock::new(jieba_rs::Jieba::new);
     let lower = s.to_lowercase();
     if lower.chars().any(|c| ('一'..='鿿').contains(&c)) {
         SEGMENTER
@@ -230,5 +290,52 @@ fn tokens(s: &str) -> Vec<String> {
             .filter(|w| !w.is_empty())
             .map(str::to_owned)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secondary_keyword_pass_obeys_the_preparation_order() {
+        let docs = [Document {
+            raw_text: Some("wind and power".into()),
+            ..Default::default()
+        }];
+        let mut options = Options::default();
+        assert!(Sources::read(&docs, &options).raw_text(0).is_none());
+        options.analysis_passes.push(crate::AnalysisPass {
+            options: Options {
+                keywords: true,
+                keyword_method: crate::KeywordMethod::Rake,
+                ..Default::default()
+            },
+            bindings: vec![],
+        });
+        assert_eq!(
+            Sources::read(&docs, &options).raw_text(0),
+            Some("wind and power")
+        );
+        options.keep_original_order = false;
+        options.semantic = Some(Box::default());
+        let sources = Sources::read(&docs, &options);
+        assert!(sources.raw_text(0).is_none());
+        assert_eq!(sources.text[0], "wind and power");
+    }
+
+    #[test]
+    fn keyword_tagger_handles_mixed_tokens_and_preserves_compounds() {
+        let tag = keyword_tagger();
+        for _ in 0..2 {
+            assert_eq!(tag("城市"), KeywordRole::Head);
+            assert_eq!(tag("分析"), KeywordRole::Head);
+            assert_eq!(tag("清洁"), KeywordRole::Modifier);
+            assert_eq!(tag("推动"), KeywordRole::Boundary);
+            assert_eq!(tag("以及"), KeywordRole::Boundary);
+            assert_eq!(tag("水资源与城市交通"), KeywordRole::Head);
+            assert_eq!(tag("proposes"), KeywordRole::Boundary);
+            assert_eq!(tag("rare"), KeywordRole::Modifier);
+        }
     }
 }

@@ -2,6 +2,8 @@
 //! tokenize input, compile dictionaries, or create output files during inspection.
 use super::plan::{Plan, SINKS};
 use crate::workflow::{Node, Workflow};
+use crate::{model::Workspace, resources::Forecast};
+use std::collections::HashSet;
 
 #[derive(Debug)]
 pub struct Inspection {
@@ -15,8 +17,33 @@ pub struct Inspection {
     pub skipped: Vec<String>,
     selection: super::input::Selection,
     has_later_steps: bool,
+    tokenize: bool,
+    options: textflow_compute::Options,
+    dictionary: Option<(HashSet<String>, u64)>,
 }
 impl Inspection {
+    /// The same compiled branch options and input predicate as the worker.
+    /// Table headers only have total entry counts. Execution checks enabled
+    /// rows from the transaction again before doing any analysis.
+    pub fn forecast(&self, ws: &Workspace) -> Forecast {
+        let mut input = ws.corpus.input_size(
+            ws.corpus
+                .iter()
+                .enumerate()
+                .filter(|(_, row)| self.selection.matches(row))
+                .map(|(i, _)| i),
+        );
+        if !self.tokenize {
+            input.stage = textflow_compute::Stage::Filtered;
+            input.tokens = Some(0);
+        }
+        if let Some((tables, extra)) = &self.dictionary {
+            input.rules = ws
+                .rule_count(tables, self.options.uses_regex_rules())
+                .saturating_add(*extra);
+        }
+        Forecast::new(input, &self.options, crate::thread_limit())
+    }
     /// Count initial inputs only. Later corpus stages may change membership.
     pub fn preview_input(&self, docs: &[serde_json::Value]) -> super::InputPreview {
         self.selection.preview(docs, self.has_later_steps)
@@ -84,7 +111,21 @@ pub fn inspect_workflow(workflow: &Workflow) -> Result<Inspection, Issue> {
             }
         }
     }
+    let dictionary = if plan.has("dictionary_input") {
+        let (selected, extra) = plan.rule_selection().map_err(|error| Issue {
+            node_id: plan
+                .ordered()
+                .find(|n| n.node_type == "overlay_dictionary_rules")
+                .map(|n| n.node_id.clone()),
+            message: format!("{error:#}"),
+        })?;
+        Some((selected, extra.len() as u64))
+    } else {
+        None
+    };
     Ok(Inspection {
+        dictionary,
+        tokenize: plan.has("tokenize"),
         models: plan
             .options
             .required_models()
@@ -101,5 +142,6 @@ pub fn inspect_workflow(workflow: &Workflow) -> Result<Inspection, Issue> {
         selection: plan.selection,
         has_later_steps: plan.options.corpus_graph.is_some()
             || !plan.options.corpus_stages.is_empty(),
+        options: plan.options,
     })
 }

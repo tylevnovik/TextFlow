@@ -9,6 +9,22 @@ use std::{
 
 pub type Pair = (usize, usize, f64);
 
+/// Set metrics use the positive support of each row, after feature selection.
+/// Two empty rows provide no evidence of similarity and score zero.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Metric {
+    Cosine,
+    Jaccard,
+    Dice,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Search {
+    pub metric: Metric,
+    pub minimum: f64,
+    pub limit: usize,
+}
+
 /// The heap's root is the worst retained result. Lexical ranks separate sorting
 /// of document identifiers from their order in the original corpus.
 #[derive(Clone, Copy, Debug, PartialOrd, Ord, Eq, PartialEq)]
@@ -52,6 +68,35 @@ pub fn top_pairs_until(
     limit: usize,
     stop: impl Fn() -> bool + Sync,
 ) -> Result<Vec<Pair>, &'static str> {
+    top_pairs_by(
+        doc_ids,
+        offsets,
+        terms,
+        weights,
+        Search {
+            metric: Metric::Cosine,
+            minimum,
+            limit,
+        },
+        stop,
+    )
+}
+
+/// All metrics share the compact posting lists, worker budget, stop checks
+/// and global heap. Apply the metric *before* thresholding or truncating.
+pub fn top_pairs_by(
+    doc_ids: &[String],
+    offsets: &[usize],
+    terms: &[usize],
+    weights: &[f64],
+    search: Search,
+    stop: impl Fn() -> bool + Sync,
+) -> Result<Vec<Pair>, &'static str> {
+    let Search {
+        metric,
+        minimum,
+        limit,
+    } = search;
     let size = doc_ids.len();
     if offsets.len() != size + 1
         || offsets[0] != 0
@@ -78,7 +123,7 @@ pub fn top_pairs_until(
     for (pos, i) in order.iter().enumerate() {
         rank[*i] = pos;
     }
-    let postings = PostingIndex::build(offsets, terms, weights)?;
+    let postings = PostingIndex::build(offsets, terms, weights, metric)?;
     let possible = size.saturating_mul(size.saturating_sub(1)) / 2;
     let work = if minimum <= 0. {
         possible
@@ -113,7 +158,11 @@ pub fn top_pairs_until(
                     continue;
                 }
                 for &(right, other) in postings.after(start + index) {
-                    let v = weight * other;
+                    let v = if metric == Metric::Cosine {
+                        weight * other
+                    } else {
+                        1.
+                    };
                     if v == 0. {
                         continue;
                     }
@@ -123,7 +172,28 @@ pub fn top_pairs_until(
                     scores[right] += v;
                 }
             }
-            let mut offer = |right: usize, score: f64| {
+            let mut offer = |right: usize, accumulated: f64| {
+                let score = if metric == Metric::Cosine && minimum == 1. {
+                    // A dot product of two identical normalized rows can be
+                    // just below one. Never use the display precision to admit
+                    // near matches, even if the dot product rounded up to one.
+                    let a = offsets[left]..offsets[left + 1];
+                    let b = offsets[right]..offsets[right + 1];
+                    let error = (8. + 2. * a.len().min(b.len()) as f64) * f64::EPSILON;
+                    if (accumulated - 1.).abs() > error || !same_direction(terms, weights, a, b) {
+                        return;
+                    }
+                    1.
+                } else if metric == Metric::Cosine || accumulated == 0. {
+                    accumulated
+                } else {
+                    let total = (postings.lengths[left] + postings.lengths[right]) as f64;
+                    if metric == Metric::Jaccard {
+                        accumulated / (total - accumulated)
+                    } else {
+                        2. * accumulated / total
+                    }
+                };
                 if score >= minimum {
                     let item = Candidate(Reverse(millionths(score)), rank[left], rank[right]);
                     retain(&mut best, item, limit);
@@ -174,6 +244,40 @@ pub fn top_pairs_until(
         .collect())
 }
 
+/// Check support and ratios, ignoring masked features and the small rounding
+/// error of separate L2 normalizations. Compute emits ordered columns, but the
+/// public CSR API also accepts unsorted rows.
+fn same_direction(
+    terms: &[usize],
+    weights: &[f64],
+    a: std::ops::Range<usize>,
+    b: std::ops::Range<usize>,
+) -> bool {
+    let entries = |range: std::ops::Range<usize>| {
+        range
+            .filter(|&i| weights[i] > 0.)
+            .map(|i| (terms[i], weights[i]))
+    };
+    let mut first = None;
+    let mut matches = |(i, x): (usize, f64), (j, y): (usize, f64)| {
+        let (u, v) = *first.get_or_insert((x, y));
+        let (p, q) = (x * v, y * u);
+        i == j && (p - q).abs() <= 8. * f64::EPSILON * p.max(q)
+    };
+    if terms[a.clone()].is_sorted() && terms[b.clone()].is_sorted() {
+        let mut right = entries(b);
+        return entries(a).all(|left| right.next().is_some_and(|r| matches(left, r)))
+            && right.next().is_none();
+    }
+    let sorted = |range| {
+        let mut row: Vec<_> = entries(range).collect();
+        row.sort_unstable_by_key(|&(i, _)| i);
+        row
+    };
+    let (left, right) = (sorted(a), sorted(b));
+    left.len() == right.len() && left.into_iter().zip(right).all(|(l, r)| matches(l, r))
+}
+
 #[inline]
 fn retain(best: &mut BinaryHeap<Candidate>, item: Candidate, limit: usize) {
     if best.len() < limit {
@@ -191,9 +295,15 @@ struct PostingIndex {
     postings: Vec<(usize, f64)>,
     tails: Vec<(usize, usize)>,
     products: usize,
+    lengths: Vec<usize>,
 }
 impl PostingIndex {
-    fn build(offsets: &[usize], terms: &[usize], weights: &[f64]) -> Result<Self, &'static str> {
+    fn build(
+        offsets: &[usize],
+        terms: &[usize],
+        weights: &[f64],
+        metric: Metric,
+    ) -> Result<Self, &'static str> {
         let compact;
         let columns =
             if terms.iter().copied().max().unwrap_or(0) > terms.len().saturating_mul(2).max(4096) {
@@ -227,7 +337,13 @@ impl PostingIndex {
         let mut postings = vec![(0usize, 0f64); starts[n]];
         let mut write = starts[..n].to_vec();
         let mut tails = vec![(0usize, 0usize); terms.len()];
+        let mut lengths = if metric == Metric::Cosine {
+            Vec::new()
+        } else {
+            Vec::with_capacity(offsets.len() - 1)
+        };
         for (left, bounds) in offsets.windows(2).enumerate() {
+            let mut count = 0;
             for offset in bounds[0]..bounds[1] {
                 if weights[offset] == 0. {
                     continue;
@@ -238,14 +354,19 @@ impl PostingIndex {
                     return Err("duplicate term in row");
                 }
                 postings[pos] = (left, weights[offset]);
+                count += 1;
                 write[column] += 1;
                 tails[offset] = (pos + 1, starts[column + 1]);
+            }
+            if metric != Metric::Cosine {
+                lengths.push(count);
             }
         }
         Ok(Self {
             postings,
             tails,
             products,
+            lengths,
         })
     }
     #[inline]
@@ -258,6 +379,46 @@ impl PostingIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn identical_normalized_vectors_match_at_one_even_with_masks_and_unsorted_terms() {
+        let ids = ["a", "b", "c"].map(String::from);
+        let x = 1.0 / 2f64.sqrt();
+        let pairs = top_pairs(
+            &ids,
+            &[0, 2, 5, 8],
+            &[0, 1, 1, 2, 0, 0, 1, 2],
+            &[x, x, x, 0., x, x, x, 1e-12],
+            1.,
+            10,
+        )
+        .unwrap();
+        assert_eq!(pairs, [(0, 1, 1.)]);
+    }
+    #[test]
+    fn sets_ignore_weights_and_masked_terms_and_threshold_the_actual_metric() {
+        let ids = ["a", "b", "c", "d"].map(String::from);
+        let calc = |metric, minimum| {
+            top_pairs_by(
+                &ids,
+                &[0, 3, 5, 5, 6],
+                &[0, 1, 8, 1, 2, 1],
+                &[0.8, 0.6, 0., 0.1, 0.9, 0.],
+                Search {
+                    metric,
+                    minimum,
+                    limit: 10,
+                },
+                || false,
+            )
+            .unwrap()
+        };
+        assert_eq!(calc(Metric::Jaccard, 0.3), [(0, 1, 0.333333)]);
+        assert!(calc(Metric::Jaccard, 0.33333334).is_empty());
+        assert_eq!(calc(Metric::Dice, 0.5), [(0, 1, 0.5)]);
+        let pairs = calc(Metric::Dice, 0.);
+        assert_eq!(pairs.len(), 6);
+        assert_eq!(pairs.last(), Some(&(2, 3, 0.)));
+    }
     #[test]
     fn limits_are_global_zeros_and_ties_use_doc_ids() {
         let ids = ["z", "b", "a", "c"].map(String::from);
@@ -317,6 +478,36 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+    #[test]
+    fn parallel_set_search_merges_ties_and_discards_cancelled_results() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // All rows share one sparse column, enough work to enable stripes.
+        // Only rows with the same second column have identical support.
+        let n = 640;
+        let ids = (0..n).map(|i| format!("d{:04}", n - i)).collect::<Vec<_>>();
+        let offsets = (0..=n).map(|i| 2 * i).collect::<Vec<_>>();
+        let terms = (0..n).flat_map(|i| [usize::MAX, i % 4]).collect::<Vec<_>>();
+        let weights = vec![0.25; 2 * n];
+        for metric in [Metric::Jaccard, Metric::Dice] {
+            let search = Search {
+                metric,
+                minimum: 0.01,
+                limit: 3,
+            };
+            let pairs = top_pairs_by(&ids, &offsets, &terms, &weights, search, || false).unwrap();
+            assert_eq!(
+                pairs,
+                [(n - 5, n - 1, 1.), (n - 6, n - 2, 1.), (n - 7, n - 3, 1.),]
+            );
+            let polls = AtomicUsize::new(0);
+            let stopped = top_pairs_by(&ids, &offsets, &terms, &weights, search, || {
+                polls.fetch_add(1, Ordering::Relaxed) >= 9
+            });
+            assert_eq!(stopped, Err("similarity search stopped"));
+            assert!(polls.load(Ordering::Relaxed) < n);
+        }
     }
     #[test]
     fn unsorted_sparse_columns_match_dense_oracle() {

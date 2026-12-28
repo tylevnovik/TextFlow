@@ -1,6 +1,6 @@
 # TextFlow Compute
 
-`textflow-compute.exe` 可在 Windows x64 独立运行，与 Studio 共用 Rust 分析库。中文分词和繁简转换词典编入程序。常规分析无需联网。语义任务使用同目录的 `textflow-infer.exe` 和本机模型，建议完整解压。Compute 仅处理显式传入的语料与词表，默认与 Studio 共用本机模型目录设置。输出文件和目录必须使用新名称。
+`textflow-compute.exe` 可在 Windows x64 独立运行，与 Studio 共用 Rust 分析库。中文分词和繁简转换词典编入程序。完整解压当前离线包，保留同目录的 `textflow-infer.exe` 和 `bundled-models`，即可离线运行统计和语义分析。Compute 仅处理显式传入的语料与词表，默认与 Studio 共用用户模型库设置。输出文件和目录必须使用新名称。
 
 ## 先试两篇文档
 
@@ -22,31 +22,44 @@
 | `--export <新目录>` | 输出完整报告 JSON 和非空表格的 CSV，向标准输出写摘要 |
 | `--reports` | 与 `--export` 同用，增加工作簿、离线 HTML 和可绘制的 PNG。HTML 每表展示前 12 条 |
 | `--all` | 开启四类计数、文档相似度、特征词、关键词、机构共现、文档与关键词聚类、机构主题、审计和逐篇词项。主题模型和网络等需要在请求中单独配置 |
-| `--threads N` | 1 到 32 的整数，受可用硬件线程数限制。命令行优先于环境变量 `TEXTFLOW_THREADS`。默认最多 6 个，小任务按需串行 |
+| `--threads N` | 1 到 32 的整数，受可用硬件线程数限制。命令行优先于环境变量 `TEXTFLOW_THREADS`。默认最多 16 个，小任务按需串行 |
+| `--resources` | 单独运行，读取全机与当前进程的 CPU、内存及本次可用空间 |
+| `--estimate` | 读取请求并校验输入，只输出预计峰值、运行建议和分项。可与 `--all`、`--embed`、`--threads` 同用，不启动推理或写入结果 |
+| `--memory-reserve-mib N` | 给系统保留 N MiB 可用内存。正整数，优先于 `TEXTFLOW_MEMORY_RESERVE_MIB`。与 `--stdio` 同用时对每个请求检查 |
 | `--stdio` | 常驻，逐行读写 JSON，可搭配 `--threads` 与显式 `--plugin`。语义参数写入每条请求 |
 | `--help`、`--version` | 查看帮助、版本 |
 
+运行前可以用 `.\textflow-compute.exe --input example.csv --estimate` 快速检查。`mode` 为 `blocked` 时可查看 `summary`、`advice` 和 `estimate.parts`。正式运行会重新检查，结果的 `resources` 字段记录当时的决定。[资源监控与内存预估](resources.md)给出预留公式、线程调整和复算示例。
+
 ## 用本机模型检索
 
-在解压目录中运行。`--models` 只显示目录、已安装状态和大小。下一条命令会从固定来源下载约 24.5 MB。如果已在 Studio 模型中心安装，直接执行校验。
+在解压目录中运行。完整离线包已经包含下列示例指定的 BGE Small 中文 · INT8。默认新建的 Studio 向量节点使用同系列的 FP32 版，两者都能直接用。
 
 ```powershell
 .\textflow-compute.exe --models
-.\textflow-compute.exe --model-install bge-small-zh-v1.5-int8
 .\textflow-compute.exe --model-verify bge-small-zh-v1.5-int8
+```
+
+第一条列出本机状态。全新用户库中，完整包有 8 个模型的 `state` 为 `ready`、`bundled` 为 `true`，`path` 指向各自的内置目录。可选的 `ort-directml-x64` 加速包可以保持 `missing`。第二条核对实际文件的 SHA-256。旧版或直接编译的程序若缺少模型，可执行 `.\textflow-compute.exe --model-import bge-small-zh-v1.5-int8 "D:\离线模型\bge-small-zh-v1.5-int8"`，将目录替换成实际位置。
+
+校验通过后，连续运行两次同一份请求，观察哪些向量可以复用。
+
+```powershell
 .\textflow-compute.exe --input example-semantic.json --threads 6 --vector-cache .\vectors --reports --export study-1
 .\textflow-compute.exe --input example-semantic.json --threads 6 --vector-cache .\vectors --export study-2
 ```
 
-随包的 `example-semantic.json` 含 12 篇合成资料。请核对 `study-1\semantic_search.csv` 前列是否有 A2、A1 两篇换乘研究。`semantic_duplicates.csv` 中 C3 与 C4 正文相同。打开 `report.html` 和 `tables.xlsx` 查看主题、地图与研究指标。第二次计算复用向量，可在两份 `report.json` 中对比 `operations.semantic_embedding.details.batches` 的 `cache_hits`、`repeated` 与 `inferred`。`truncated` 记录超出模型或安全长度后交给上层拆分的条数。计数单位包括文档片段、查询和候选词。
+随包的 `example-semantic.json` 含 12 篇合成资料。在 `study-1\semantic_search.csv` 中核对前两名 A2《公交接驳线路规划》和 A1《地铁换乘与通勤时间》。在 `study-1\semantic_duplicates.csv` 中核对 C3 与 C4，正文相同，相似度为 1。打开 `report.html` 和 `tables.xlsx` 查看主题、地图与研究指标。第二次计算复用向量，可在两份 `report.json` 中对比 `operations.semantic_embedding.details.batches` 的 `cache_hits`、`repeated` 与 `inferred`。`truncated` 记录超出模型或安全长度后交给上层拆分的条数。计数单位包括文档片段、查询和候选词。
 
 对于没有配置语义任务的输入，可在命令行直接指定模型与查询，或只用 `--embed` 导出向量。
 
 ```powershell
 .\textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5-int8 --search "城市交通" --export matches
+.\textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5 --backend specialized --threads 6 --export cpu-vectors
 ```
 
-- `--all` 不会选择或下载模型。模型管理命令单独执行。离线环境使用 `--model-import <ID> <文件夹>`，`--model-remove <ID>` 移除共享目录中的该项。指定其他位置时，把 `TEXTFLOW_MODEL_DIR` 设为绝对路径。安装来源和加速包见[模型中心](model-center.md)。
+- `--backend` 配合 `--embed` 使用。默认 `rten`，也可选 `rten_parallel`、`specialized`、`specialized_q8`、`ort` 或 `directml`。已有请求直接设置 `options.semantic.backend`。专用 CPU 采用不同的计算和量化方式，建议在同一批材料上[比较速度与结果](cpu-inference.md)。
+- `--all` 不会选择或下载模型。模型管理命令单独执行。`--model-import <ID> <文件夹>` 离线导入，`--model-install <ID>` 联网下载，均写入用户库。用户库中的同名副本优先，`--model-remove <ID>` 只移除该副本，移除后恢复使用同名内置模型。`TEXTFLOW_MODEL_DIR` 只指定用户库的绝对路径。安装来源和加速包见[模型中心](model-center.md)。
 - `--vector-cache <目录>` 仅与一次性语义查询同用，首次运行会建立 `textflow-vectors-v1.sqlite`。目录请按数据权限隔离。默认每个缓存数据库最多 1,024 MiB，可用 `TEXTFLOW_VECTOR_CACHE_MIB` 更改上限或设为 0 停用。省略 `--vector-cache` 后不使用该磁盘缓存。常驻 `--stdio` 可在 `query.options.semantic` 中声明模型，无需将整个模型数据放入请求。
 - 复算已保存的请求时保留 `model_versions`。它固定文件内容和处理约定。新建配置时可省略，程序在编译时绑定。已有 `options.semantic` 的请求请直接修改副本，不能再叠加 `--embed`。
 
@@ -68,10 +81,11 @@
 | --- | --- |
 | `embedding` | `source` 选择 `original`、`title_body` 或 `terms`。`unit` 选择 `document`、`paragraph` 或 `sentence`。过滤后的词项按文档处理。窗口 32 至 2,048 字符。直接请求默认导出完整向量，设置 `export_vectors: false` 只保留编号与摘要信息 |
 | `analysis` | `neighbors`、`duplicates`、`search`、`hybrid`、`clusters`、`topics`、`keywords` 分别控制近邻、去重、检索、词项融合、聚类、主题和关键词。`projection` 可选 `none`、`pca` 或 `umap`，`index` 可选 `auto`、`exact` 或 `hnsw`。详见[方法与复核](semantic-algorithms.md) |
+| `analysis.keyword_method` | 设 `analysis.keywords=true` 后可选 `keybert`（默认）或 `embedrank`。每个单元保留 `keyword_k` 个结果，默认 5，候选上限 `candidate_limit` 默认 16。`mmr` 默认关闭，启用后 `mmr_lambda` 在 0 至 1 间控制相关性权重，默认 0.7。参照[语义关键词算例](semantic-algorithms.md#语义关键词) |
 | `query`、`rerank` | 开启 `search` 时提供 1 至 384 字的查询，`rerank: true` 还需要本地重排模型 |
 | `research` | 指定 `kind_field`、`discipline_field` 和 `options`。需要文档向量。参照[研究趋势与关联](semantic-research.md)准备元数据 |
 | `sentiment`、`ner`、`labels`、`stance` | 前两项分别为情感和实体开关。`labels` 为 2 到 32 个互不重复的类别，各不超过 60 字。`stance` 为不超过 160 字的陈述。以上任务可独立于 `embedding` 使用 |
-| `backend`、`batch_size` | 默认 `rten`，可选 `ort`、`directml`。每批上限为 1 至 64 条，默认 16 条，实际批量还受输入长度影响 |
+| `backend`、`batch_size` | 默认 `rten`，可选 `rten_parallel`、`specialized`、`specialized_q8`、`ort`、`directml`。每批上限为 1 至 64 条，默认 16 条，实际批量还受输入长度影响 |
 
 ## 从 Studio 复算
 
@@ -114,20 +128,65 @@
 | `convert_traditional_to_simplified` | false | 使用 [zhhz](https://docs.rs/zhhz/0.8.2/zhhz/) 内置的 OpenCC T2s 词组和字符数据 |
 | `min_token_length`、`min_term_frequency` | 2、1 | 过滤时的最小词长和全库词频 |
 | `filter_numeric_tokens`、`filter_by_pos` | false | 分别排除纯数字，或按 jieba-rs 中文词性排除介词、连词、助词、语气词、代词、叹词和拟声词。词性过滤对单个词判断，不作句法分析 |
-| `enable_ngrams` | false | 追加不重复的连续组合，`ngram_min` 和 `ngram_max` 均为 2 至 5 |
+| `enable_ngrams` | false | 按分词后相邻位置追加不重复的组合，`ngram_min` 和 `ngram_max` 均为 2 至 5。从 `raw` 开始并保留词序时，[七种新算法](yake.md)和文档级 EmbedRank 会跳过追加项。其他分支保留，可能包含跨标点组合 |
 | `keep_original_order` | true | 关闭时在组合词生成后按词项排序，会影响窗口共现 |
 | `frequency`、`term_document`、`term_year`、`cooccurrence` | true | 词频、词项文档、词项年份、共现四种计数。可独立关闭 |
 | `cooccurrence_window`、`min_cooccurrence` | 5、2 | 向后滑窗大小为 1 至 128，词对保留次数为正整数 |
-| `similarity`、`min_similarity`、`similarity_top_k` | false、0.2、200 | 全局文档对的稀疏余弦相似度阈值和保留数量 |
+| `similarity`、`min_similarity`、`similarity_top_k` | false、0.2、200 | 按未取整分数过滤相似文档对，再保留全局前 K 对 |
+| `similarity_method` | `cosine` | 稀疏 TF-IDF 余弦，或用 `jaccard`、`dice` 按去重词集计算 |
 | `feature_terms`、`feature_term_count` | false、null | 选择特征词，null 表示不限数量 |
 | `keywords`、`top_k_per_doc`、`top_k_project` | false、10、100 | 提取每篇及项目级关键词 |
-| `keyword_method` | `tfidf` | 也可设为 `yake` 或 `auto`，见[算法和自动阈值](yake.md) |
+| `keyword_method` | `tfidf` | 还可选 `yake`、`rake`、`textrank`、`positionrank`、`topicrank`、`multipartiterank`、`c_value`、`nc_value` 或 `auto`。见[选算法和自动阈值](yake.md) |
 | `table_steps` | 空 | 可将结果表交给显式加载的 [Wasm 插件](wasm.md)。`--plugin-info` 读取清单，`--plugin` 选择模块 |
 | `document_clusters`、`keyword_clusters`、`cluster_k` | false、false、4 | 球面 K 均值，1 至 32 组。零向量和重复方向可能减少实际组数 |
 | `institution_keywords`、`institution_topics` | false | 按机构统计关键词及主题 |
 | `audit`、`include_tokens` | true、false | 生成规则命中记录、逐篇分词与短语命中 |
 
 共现统计在每个起点取一个向后窗口，包括文末的短窗口。同一窗口内每对词只算一次，同频词对按首次遇到的顺序保留。CSV 带 UTF-8 BOM，对可能触发电子表格公式的文本加单引号。原值以 JSON 为准。年度表、网络与机构分析依赖相应输入，缺少数据时可能为空。
+
+### 让词频表只列出多篇文档里出现的词
+
+把下面的请求保存为 `frequency.json`，运行 `.\textflow-compute.exe --input frequency.json --output result.json`。
+
+```json
+{
+  "stage": "filtered",
+  "documents": [
+    {"doc_id":"A","filtered_tokens":["solar","solar","wind"]},
+    {"doc_id":"B","filtered_tokens":["wind","storage"]}
+  ],
+  "options": {
+    "frequency": true,
+    "tuning": {"frequency_min_df":2,"frequency_sort":"coverage"}
+  }
+}
+```
+
+`solar` 和 `wind` 都出现 2 次，只有 `wind` 跨了两篇。因此 `tables.frequency_table` 只保留 `wind`，`tf=2`、`df=2`，占全部 5 个词次的 40%。`solar` 仍在 `tables.term_document_table` 中，文档 A 的计数是 2。
+
+`options.tuning` 用于调整单项分析。`frequency_min_df` 是词频表的最低文档数，`frequency_min_tf` 是最低总词频，均默认为 1。`frequency_sort` 可按总词频（`total`）、覆盖文档数（`coverage`）或平均频次（`average`）排序。若要在所有下游分析前过滤词项，从原文或分词结果开始，在过滤步骤设置 `min_document_frequency` 或 `min_term_frequency`。详见[节点参数与结果](workflow-parameters.md#词频词对和年份)和[可用字段定义](../crates/textflow-compute/src/tuning.rs)。
+
+### 同时提取关键词和比较文档
+
+下面的请求可保存为 `terms-and-pairs.json`。运行 `.\textflow-compute.exe --input terms-and-pairs.json --export terms-and-pairs --reports`。前两篇有共同的 `solar` 和 `energy`，其中第一篇的 `solar` 虽然重复，计算词集时只算一个。
+
+```json
+{
+  "stage": "filtered",
+  "documents": [
+    {"doc_id":"A", "raw_text":"Solar energy. Solar.", "filtered_tokens":["solar","energy","solar"]},
+    {"doc_id":"B", "raw_text":"Solar energy storage.", "filtered_tokens":["solar","energy","storage"]}
+  ],
+  "options": {
+    "keywords":true, "keyword_method":"c_value",
+    "similarity":true, "similarity_method":"jaccard", "min_similarity":0.6
+  }
+}
+```
+
+- `keyword_result.csv` 给出单篇及全库术语。可替换为[图排序](keywords-graph.md)或[其他术语方法](keywords-terms.md)。保留 `raw_text` 和原词序可帮助新增的短语算法识别已删掉的句号。
+- `similarity_table.csv` 的 Jaccard 为交集除以并集，即 `2 / 3 = 0.666667`。改用 Dice 得 `2 × 2 / (2 + 3) = 0.8`。两者在取整前的排序一致，可按 `Dice = 2 × Jaccard / (1 + Jaccard)` 换算阈值。TF-IDF 余弦还考虑词频、跨篇稀有度与向量方向。
+- 三种方法共用稀疏词项空间，词项内部按空白拆分，启用特征筛选时只看保留维度。只要语料中有词项，与空集比较得 0，包括两个空集。整个语料没有词项时返回空表。每对文档只算一次，先按阈值筛选，再按六位小数和文档编号确定名次。它们与本机模型的语义余弦分别出表。
 
 ### 增加主题模型和词项网络
 

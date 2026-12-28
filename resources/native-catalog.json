@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "product_version": "0.3.0",
+  "product_version": "0.4.0",
   "builtin_samples_revision": 8,
   "node_definitions": [
     {
@@ -269,6 +269,13 @@
           "kind": "number",
           "default_value": 5000,
           "description": ""
+        },
+        {
+          "param_id": "binary_edges",
+          "label": "使用无权网络",
+          "kind": "boolean",
+          "default_value": false,
+          "description": "先按出现次数筛选边，再把每条保留边的权重设为 1。"
         }
       ],
       "runtime": {
@@ -298,13 +305,20 @@
             "widget": "number",
             "config_key": "min_edge_weight",
             "label": "最小边权重",
-            "step": 1
+            "step": 1,
+            "min": 1
           },
           {
             "widget": "number",
             "config_key": "max_edges",
             "label": "最大边数",
-            "step": 1
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "switch",
+            "config_key": "binary_edges",
+            "label": "使用无权网络"
           }
         ]
       }
@@ -358,6 +372,13 @@
           "description": ""
         },
         {
+          "param_id": "strip_control_chars",
+          "label": "去控制符与零宽空格",
+          "kind": "boolean",
+          "default_value": false,
+          "description": "清除不可见控制符、零宽空格和字节顺序标记，保留换行和制表符。"
+        },
+        {
           "param_id": "normalize_whitespace",
           "label": "统一空白",
           "kind": "boolean",
@@ -369,7 +390,7 @@
           "label": "统一标点",
           "kind": "boolean",
           "default_value": true,
-          "description": ""
+          "description": "把句号、逗号和冒号等标点替换为空格。需保留时间里的冒号或小数点时可关闭。"
         },
         {
           "param_id": "full_half_width_normalize",
@@ -383,7 +404,7 @@
           "label": "英文小写",
           "kind": "boolean",
           "default_value": true,
-          "description": ""
+          "description": "在分词和正则处理前转为小写。如需保留英文大小写或拆分驼峰词，请关闭此项。"
         },
         {
           "param_id": "remove_emoji",
@@ -444,6 +465,11 @@
           },
           {
             "widget": "switch",
+            "config_key": "strip_control_chars",
+            "label": "去控制符与零宽空格"
+          },
+          {
+            "widget": "switch",
             "config_key": "normalize_whitespace",
             "label": "统一空白"
           },
@@ -495,7 +521,39 @@
           "result_bundle_key": "cluster_evaluation_table"
         }
       ],
-      "params": [],
+      "params": [
+        {
+          "param_id": "evaluation_distance",
+          "label": "二维距离",
+          "kind": "enum",
+          "default_value": "euclidean",
+          "description": "按图中二维坐标评估轮廓系数和 Davies–Bouldin 指数。",
+          "options": [
+            {
+              "value": "euclidean",
+              "label": "欧氏距离 · 直线"
+            },
+            {
+              "value": "manhattan",
+              "label": "曼哈顿距离 · 横纵差之和"
+            }
+          ]
+        },
+        {
+          "param_id": "silhouette_samples",
+          "label": "轮廓系数抽样篇数",
+          "kind": "number",
+          "default_value": 0,
+          "description": "0 表示全量。正数按输入顺序等距抽样，每个样本仍与全体文档比较。"
+        },
+        {
+          "param_id": "cluster_breakdown",
+          "label": "输出各组明细",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "关闭后只保留总体评估。"
+        }
+      ],
       "runtime": {
         "step_id": "analysis",
         "executor": "analysis.cluster_evaluation",
@@ -518,7 +576,25 @@
       },
       "ui": {
         "schema_version": "1.0",
-        "layout": []
+        "layout": [
+          {
+            "widget": "select",
+            "config_key": "evaluation_distance",
+            "label": "二维距离"
+          },
+          {
+            "widget": "number",
+            "config_key": "silhouette_samples",
+            "label": "轮廓系数抽样篇数",
+            "min": 0,
+            "step": 1
+          },
+          {
+            "widget": "switch",
+            "config_key": "cluster_breakdown",
+            "label": "输出各组明细"
+          }
+        ]
       }
     },
     {
@@ -563,6 +639,13 @@
               "label": "标签传播"
             }
           ]
+        },
+        {
+          "param_id": "community_min_size",
+          "label": "最小社区规模",
+          "kind": "number",
+          "default_value": 1,
+          "description": "只显示含有足够词项的社区，社区编号保持不变。"
         }
       ],
       "runtime": {
@@ -592,6 +675,13 @@
             "widget": "select",
             "config_key": "community_method",
             "label": "社区方法"
+          },
+          {
+            "widget": "number",
+            "config_key": "community_min_size",
+            "label": "最小社区规模",
+            "min": 1,
+            "step": 1
           }
         ]
       }
@@ -719,7 +809,7 @@
           "param_id": "values_text",
           "label": "条件值",
           "kind": "string",
-          "default_value": "OpenAI",
+          "default_value": "",
           "description": ""
         }
       ],
@@ -802,6 +892,34 @@
           "kind": "number",
           "default_value": 2,
           "description": ""
+        },
+        {
+          "param_id": "cooccurrence_score",
+          "label": "关系分值",
+          "kind": "enum",
+          "default_value": "log_count",
+          "description": "分值列用于比较关联强弱。网络构建仍按共现次数计算。",
+          "options": [
+            {
+              "value": "log_count",
+              "label": "对数压缩 · ln(1 + 次数)"
+            },
+            {
+              "value": "count",
+              "label": "原始共现次数"
+            },
+            {
+              "value": "share",
+              "label": "保留词对中的占比"
+            }
+          ]
+        },
+        {
+          "param_id": "pair_limit",
+          "label": "最多保留词对",
+          "kind": "number",
+          "default_value": 0,
+          "description": "截取共现次数最高的词对，0 表示不限。仅保留的词对进入下游网络。"
         }
       ],
       "runtime": {
@@ -831,12 +949,27 @@
             "widget": "number",
             "config_key": "cooccurrence_window",
             "label": "共现窗口",
-            "step": 1
+            "step": 1,
+            "min": 1,
+            "max": 128
           },
           {
             "widget": "number",
             "config_key": "min_cooccurrence",
             "label": "最小共现次数",
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "cooccurrence_score",
+            "label": "关系分值"
+          },
+          {
+            "widget": "number",
+            "config_key": "pair_limit",
+            "label": "最多保留词对",
+            "min": 0,
             "step": 1
           }
         ]
@@ -930,6 +1063,18 @@
           {
             "widget": "slot",
             "component_id": "corpus_scope_selector"
+          },
+          {
+            "widget": "number",
+            "config_key": "year_from",
+            "label": "起始年份",
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "year_to",
+            "label": "结束年份",
+            "step": 1
           }
         ]
       }
@@ -966,11 +1111,19 @@
           "label": "保留策略",
           "kind": "enum",
           "default_value": "keep_first",
-          "description": "",
+          "description": "按去重字段分组，正文长度按字符计算。长度相同保留首条，结果维持原来的排列顺序。",
           "options": [
             {
               "value": "keep_first",
               "label": "保留首条"
+            },
+            {
+              "value": "keep_last",
+              "label": "保留末条"
+            },
+            {
+              "value": "longest_text",
+              "label": "保留最长正文"
             }
           ]
         }
@@ -1161,6 +1314,41 @@
           "kind": "number",
           "default_value": 4,
           "description": ""
+        },
+        {
+          "param_id": "document_weight",
+          "label": "文档向量权重",
+          "kind": "enum",
+          "default_value": "tfidf",
+          "description": "二元权重降低篇内重复用词的影响。",
+          "options": [
+            {
+              "value": "tfidf",
+              "label": "TF-IDF 词项权重"
+            },
+            {
+              "value": "binary",
+              "label": "二元 · 只计是否出现"
+            },
+            {
+              "value": "sqrt",
+              "label": "平方根 · 减弱高权重词"
+            }
+          ]
+        },
+        {
+          "param_id": "document_iterations",
+          "label": "最大迭代轮数",
+          "kind": "number",
+          "default_value": 30,
+          "description": "球面 K 均值。分组稳定后提前结束。"
+        },
+        {
+          "param_id": "document_label_terms",
+          "label": "每组标签词数",
+          "kind": "number",
+          "default_value": 3,
+          "description": "用最接近各组中心的词命名分组。"
         }
       ],
       "runtime": {
@@ -1190,7 +1378,30 @@
             "widget": "number",
             "config_key": "document_cluster_k",
             "label": "文档聚类数",
-            "step": 1
+            "step": 1,
+            "min": 1,
+            "max": 32
+          },
+          {
+            "widget": "select",
+            "config_key": "document_weight",
+            "label": "文档向量权重"
+          },
+          {
+            "widget": "number",
+            "config_key": "document_iterations",
+            "label": "最大迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 500
+          },
+          {
+            "widget": "number",
+            "config_key": "document_label_terms",
+            "label": "每组标签词数",
+            "min": 1,
+            "step": 1,
+            "max": 12
           }
         ]
       }
@@ -1219,25 +1430,28 @@
         {
           "param_id": "feature_term_count",
           "label": "特征词规模",
-          "kind": "enum",
+          "kind": "string",
           "default_value": "1000",
-          "description": "",
+          "description": "可选常用规模，也可输入任意正整数。全部保留时使用 all。"
+        },
+        {
+          "param_id": "feature_ranking",
+          "label": "特征词排序",
+          "kind": "enum",
+          "default_value": "tfidf",
+          "description": "篇均只统计包含该词的文档。排序决定入选词及其下游关键词聚类。",
           "options": [
             {
-              "value": "100",
-              "label": "Top 100"
+              "value": "tfidf",
+              "label": "累计 TF-IDF"
             },
             {
-              "value": "500",
-              "label": "Top 500"
+              "value": "coverage",
+              "label": "覆盖文档数"
             },
             {
-              "value": "1000",
-              "label": "Top 1000"
-            },
-            {
-              "value": "all",
-              "label": "全部"
+              "value": "mean",
+              "label": "篇均 TF-IDF"
             }
           ]
         }
@@ -1266,9 +1480,14 @@
         "schema_version": "1.0",
         "layout": [
           {
-            "widget": "select",
+            "widget": "text",
             "config_key": "feature_term_count",
             "label": "特征词规模"
+          },
+          {
+            "widget": "select",
+            "config_key": "feature_ranking",
+            "label": "特征词排序"
           }
         ]
       }
@@ -1298,22 +1517,22 @@
           "label": "筛选字段",
           "kind": "string",
           "default_value": "institution",
-          "description": ""
+          "description": "可填 year、institution、source、category_or_tag 等元数据字段名。"
         },
         {
           "param_id": "operator",
           "label": "运算符",
           "kind": "enum",
           "default_value": "in",
-          "description": "",
+          "description": "数值比较只使用第一个筛选值，空值和无法转换为数字的字段不会命中。",
           "options": [
             {
               "value": "in",
-              "label": "包含"
+              "label": "属于"
             },
             {
               "value": "not_in",
-              "label": "排除"
+              "label": "不属于"
             },
             {
               "value": "contains",
@@ -1322,6 +1541,26 @@
             {
               "value": "eq",
               "label": "等于"
+            },
+            {
+              "value": "neq",
+              "label": "不等于"
+            },
+            {
+              "value": "gt",
+              "label": "大于"
+            },
+            {
+              "value": "gte",
+              "label": "大于等于"
+            },
+            {
+              "value": "lt",
+              "label": "小于"
+            },
+            {
+              "value": "lte",
+              "label": "小于等于"
             }
           ]
         },
@@ -1329,7 +1568,7 @@
           "param_id": "values_text",
           "label": "筛选值",
           "kind": "string",
-          "default_value": "OpenAI",
+          "default_value": "",
           "description": ""
         }
       ],
@@ -1388,7 +1627,14 @@
           "label": "最小词频",
           "kind": "number",
           "default_value": 1,
-          "description": ""
+          "description": "词项在本条路径全部文档中的总出现次数。"
+        },
+        {
+          "param_id": "min_document_frequency",
+          "label": "最少出现文档数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "同一个词在单篇里重复出现只计一篇。可用来排除仅在个别文档频繁出现的词。"
         },
         {
           "param_id": "min_token_length",
@@ -1396,6 +1642,13 @@
           "kind": "number",
           "default_value": 2,
           "description": ""
+        },
+        {
+          "param_id": "max_token_length",
+          "label": "最大词长",
+          "kind": "number",
+          "default_value": 0,
+          "description": "按字符数计算。填 0 表示不限，其他值应不小于最小词长。"
         },
         {
           "param_id": "filter_numeric_tokens",
@@ -1416,7 +1669,7 @@
           "label": "保留关键单字词",
           "kind": "boolean",
           "default_value": true,
-          "description": ""
+          "description": "保留自定义词表标记的单字，使其免于最小词长和词性过滤。词频和文档数限制仍然生效。"
         }
       ],
       "runtime": {
@@ -1445,13 +1698,29 @@
             "widget": "number",
             "config_key": "min_term_frequency",
             "label": "最小词频",
-            "step": 1
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "min_document_frequency",
+            "label": "最少出现文档数",
+            "step": 1,
+            "min": 1
           },
           {
             "widget": "number",
             "config_key": "min_token_length",
             "label": "最小词长",
-            "step": 1
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "max_token_length",
+            "label": "最大词长",
+            "step": 1,
+            "min": 0
           },
           {
             "widget": "switch",
@@ -1508,7 +1777,7 @@
           "label": "词项来源",
           "kind": "enum",
           "default_value": "auto",
-          "description": "",
+          "description": "自动识别会按输入连线选择关键词表或特征词表。显式指定时须与连线一致。",
           "options": [
             {
               "value": "auto",
@@ -1527,16 +1796,30 @@
         {
           "param_id": "term_field",
           "label": "词项字段",
-          "kind": "string",
+          "kind": "enum",
           "default_value": "auto",
-          "description": ""
+          "description": "",
+          "options": [
+            {
+              "value": "auto",
+              "label": "自动识别"
+            },
+            {
+              "value": "keyword",
+              "label": "关键词列 · keyword"
+            },
+            {
+              "value": "term",
+              "label": "特征词列 · term"
+            }
+          ]
         },
         {
           "param_id": "max_terms",
           "label": "最大词项数",
           "kind": "number",
           "default_value": 80,
-          "description": ""
+          "description": "按上游表顺序选取不重复的候选词，填 0 表示不限。"
         },
         {
           "param_id": "selected_only",
@@ -1598,7 +1881,7 @@
             "label": "词项来源"
           },
           {
-            "widget": "text",
+            "widget": "select",
             "config_key": "term_field",
             "label": "词项字段"
           },
@@ -1606,7 +1889,8 @@
             "widget": "number",
             "config_key": "max_terms",
             "label": "最大词项数",
-            "step": 1
+            "step": 1,
+            "min": 0
           },
           {
             "widget": "switch",
@@ -1656,6 +1940,41 @@
           "kind": "number",
           "default_value": 200,
           "description": ""
+        },
+        {
+          "param_id": "frequency_min_tf",
+          "label": "最低总词频",
+          "kind": "number",
+          "default_value": 1,
+          "description": "只保留出现次数达到门槛的词，不影响其他分析。"
+        },
+        {
+          "param_id": "frequency_min_df",
+          "label": "最少覆盖文档数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "同一篇内出现多次只算一篇。两项门槛同时满足才保留。"
+        },
+        {
+          "param_id": "frequency_sort",
+          "label": "排序依据",
+          "kind": "enum",
+          "default_value": "total",
+          "description": "篇均次数按含有该词的文档计算。",
+          "options": [
+            {
+              "value": "total",
+              "label": "总词频优先"
+            },
+            {
+              "value": "coverage",
+              "label": "覆盖文档数优先"
+            },
+            {
+              "value": "average",
+              "label": "篇均次数优先"
+            }
+          ]
         }
       ],
       "runtime": {
@@ -1685,7 +2004,27 @@
             "widget": "number",
             "config_key": "top_n",
             "label": "Top N",
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "frequency_min_tf",
+            "label": "最低总词频",
+            "min": 1,
             "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "frequency_min_df",
+            "label": "最少覆盖文档数",
+            "min": 1,
+            "step": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "frequency_sort",
+            "label": "排序依据"
           }
         ]
       }
@@ -1715,7 +2054,29 @@
           "result_bundle_key": "graph_metric_table"
         }
       ],
-      "params": [],
+      "params": [
+        {
+          "param_id": "pagerank_damping",
+          "label": "PageRank 阻尼系数",
+          "kind": "number",
+          "default_value": 0.85,
+          "description": "取值越大，链接关系对排序的影响越强。"
+        },
+        {
+          "param_id": "pagerank_iterations",
+          "label": "PageRank 最大迭代轮数",
+          "kind": "number",
+          "default_value": 200,
+          "description": "达到收敛条件时提前结束。"
+        },
+        {
+          "param_id": "unweighted_paths",
+          "label": "介数只计算边数",
+          "kind": "boolean",
+          "default_value": false,
+          "description": "开启后每条边距离为 1。关闭时沿用边权作为路径长度。接近中心性始终按边数计算。"
+        }
+      ],
       "runtime": {
         "step_id": "analysis",
         "executor": "analysis.graph_metrics",
@@ -1738,7 +2099,29 @@
       },
       "ui": {
         "schema_version": "1.0",
-        "layout": []
+        "layout": [
+          {
+            "widget": "number",
+            "config_key": "pagerank_damping",
+            "label": "PageRank 阻尼系数",
+            "min": 0,
+            "step": 0.01,
+            "max": 0.99
+          },
+          {
+            "widget": "number",
+            "config_key": "pagerank_iterations",
+            "label": "PageRank 最大迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 2000
+          },
+          {
+            "widget": "switch",
+            "config_key": "unweighted_paths",
+            "label": "介数只计算边数"
+          }
+        ]
       }
     },
     {
@@ -1820,14 +2203,14 @@
           "param_id": "baseline_group",
           "label": "基准分组",
           "kind": "string",
-          "default_value": "OpenAI",
+          "default_value": "",
           "description": ""
         },
         {
           "param_id": "comparison_groups_text",
           "label": "对比分组",
           "kind": "string",
-          "default_value": "Anthropic,Google",
+          "default_value": "",
           "description": ""
         },
         {
@@ -1880,7 +2263,8 @@
             "widget": "number",
             "config_key": "min_frequency",
             "label": "最小词频",
-            "step": 1
+            "step": 1,
+            "min": 1
           }
         ]
       }
@@ -1905,7 +2289,22 @@
           "result_bundle_key": "institution_keyword_cooccurrence"
         }
       ],
-      "params": [],
+      "params": [
+        {
+          "param_id": "institution_keyword_by_year",
+          "label": "按年份分别统计",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "关闭后跨年合并同一机构的相同关键词。"
+        },
+        {
+          "param_id": "institution_keyword_min_count",
+          "label": "最少关联篇数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "按入选该关键词的文档数筛选，重复出现不重复计数。"
+        }
+      ],
       "runtime": {
         "step_id": "analysis",
         "executor": "analysis.institution_keyword",
@@ -1928,7 +2327,20 @@
       },
       "ui": {
         "schema_version": "1.0",
-        "layout": []
+        "layout": [
+          {
+            "widget": "switch",
+            "config_key": "institution_keyword_by_year",
+            "label": "按年份分别统计"
+          },
+          {
+            "widget": "number",
+            "config_key": "institution_keyword_min_count",
+            "label": "最少关联篇数",
+            "min": 1,
+            "step": 1
+          }
+        ]
       }
     },
     {
@@ -1961,6 +2373,37 @@
           "kind": "number",
           "default_value": 4,
           "description": ""
+        },
+        {
+          "param_id": "institution_topic_algorithm",
+          "label": "建模方法",
+          "kind": "enum",
+          "default_value": "nmf",
+          "description": "在关键词聚类传入的词汇范围内拟合主题。",
+          "options": [
+            {
+              "value": "nmf",
+              "label": "NMF · 非负矩阵分解"
+            },
+            {
+              "value": "lda",
+              "label": "LDA · 潜在狄利克雷分配"
+            }
+          ]
+        },
+        {
+          "param_id": "institution_topic_by_year",
+          "label": "按年份分别统计",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "关闭后同一机构的相同主题跨年合并。"
+        },
+        {
+          "param_id": "institution_topic_min_count",
+          "label": "最少关联篇数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "过滤文档数量不足的机构与主题组合。"
         }
       ],
       "runtime": {
@@ -1990,6 +2433,25 @@
             "widget": "number",
             "config_key": "topic_model_k",
             "label": "主题数量",
+            "step": 1,
+            "min": 1,
+            "max": 32
+          },
+          {
+            "widget": "select",
+            "config_key": "institution_topic_algorithm",
+            "label": "建模方法"
+          },
+          {
+            "widget": "switch",
+            "config_key": "institution_topic_by_year",
+            "label": "按年份分别统计"
+          },
+          {
+            "widget": "number",
+            "config_key": "institution_topic_min_count",
+            "label": "最少关联篇数",
+            "min": 1,
             "step": 1
           }
         ]
@@ -2130,14 +2592,14 @@
           "param_id": "baseline_group",
           "label": "基准分组",
           "kind": "string",
-          "default_value": "OpenAI",
+          "default_value": "",
           "description": ""
         },
         {
           "param_id": "comparison_group",
           "label": "目标分组",
           "kind": "string",
-          "default_value": "Anthropic",
+          "default_value": "",
           "description": ""
         },
         {
@@ -2190,7 +2652,8 @@
             "widget": "number",
             "config_key": "min_frequency",
             "label": "最小词频",
-            "step": 1
+            "step": 1,
+            "min": 1
           }
         ]
       }
@@ -2224,11 +2687,39 @@
           "description": ""
         },
         {
-          "param_id": "topic_model_k",
-          "label": "主题数量",
+          "param_id": "keyword_weight",
+          "label": "词项向量权重",
+          "kind": "enum",
+          "default_value": "tfidf",
+          "description": "比较词在不同文档中的分布。",
+          "options": [
+            {
+              "value": "tfidf",
+              "label": "TF-IDF 词项权重"
+            },
+            {
+              "value": "binary",
+              "label": "二元 · 只计出现在哪些文档"
+            },
+            {
+              "value": "sqrt",
+              "label": "平方根 · 减弱高权重词"
+            }
+          ]
+        },
+        {
+          "param_id": "keyword_iterations",
+          "label": "最大迭代轮数",
           "kind": "number",
-          "default_value": 4,
-          "description": ""
+          "default_value": 30,
+          "description": "分组稳定后提前结束。"
+        },
+        {
+          "param_id": "keyword_label_terms",
+          "label": "每组标签词数",
+          "kind": "number",
+          "default_value": 3,
+          "description": "按到分组中心的距离选取标签。"
         }
       ],
       "runtime": {
@@ -2258,13 +2749,30 @@
             "widget": "number",
             "config_key": "keyword_cluster_k",
             "label": "关键词聚类数",
-            "step": 1
+            "step": 1,
+            "min": 1,
+            "max": 32
+          },
+          {
+            "widget": "select",
+            "config_key": "keyword_weight",
+            "label": "词项向量权重"
           },
           {
             "widget": "number",
-            "config_key": "topic_model_k",
-            "label": "主题数量",
-            "step": 1
+            "config_key": "keyword_iterations",
+            "label": "最大迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 500
+          },
+          {
+            "widget": "number",
+            "config_key": "keyword_label_terms",
+            "label": "每组标签词数",
+            "min": 1,
+            "step": 1,
+            "max": 12
           }
         ]
       }
@@ -2273,7 +2781,7 @@
       "type": "keyword_extraction",
       "title": "关键词提取",
       "category": "analysis",
-      "description": "提取逐篇和项目关键词。自动模式在 2,000 篇或 15 万词起优先选 TF-IDF，其他情况用 YAKE。",
+      "description": "提取单篇与全项目的关键词、短语或领域术语。图排序和短语算法建议保留原始词序。无需下载模型。",
       "inputs": [
         {
           "port_id": "token_corpus_in",
@@ -2303,7 +2811,7 @@
           "options": [
             {
               "value": "engine",
-              "label": "沿用引擎默认（Rust 用 TF-IDF）"
+              "label": "引擎默认 · TF-IDF"
             },
             {
               "value": "tfidf",
@@ -2312,6 +2820,34 @@
             {
               "value": "yake",
               "label": "YAKE · 单篇关键词"
+            },
+            {
+              "value": "rake",
+              "label": "RAKE · 快速短语"
+            },
+            {
+              "value": "textrank",
+              "label": "TextRank · 词语共现"
+            },
+            {
+              "value": "positionrank",
+              "label": "PositionRank · 位置加权"
+            },
+            {
+              "value": "topicrank",
+              "label": "TopicRank · 主题代表词"
+            },
+            {
+              "value": "multipartiterank",
+              "label": "MultipartiteRank · 跨主题排序"
+            },
+            {
+              "value": "c_value",
+              "label": "C-Value · 嵌套术语"
+            },
+            {
+              "value": "nc_value",
+              "label": "NC-Value · 上下文术语"
             },
             {
               "value": "auto",
@@ -2332,6 +2868,101 @@
           "kind": "number",
           "default_value": 100,
           "description": ""
+        },
+        {
+          "param_id": "keyword_min_chars",
+          "label": "候选词最短字符数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "不计空格。筛选后再截取每篇的前几名。"
+        },
+        {
+          "param_id": "project_scoring",
+          "label": "跨文档汇总",
+          "kind": "enum",
+          "default_value": "coverage",
+          "description": "用各篇入选词汇总项目关键词。按文档数排序可突出反复出现的词。",
+          "options": [
+            {
+              "value": "coverage",
+              "label": "均分 × 对数覆盖权重"
+            },
+            {
+              "value": "mean",
+              "label": "平均得分"
+            },
+            {
+              "value": "maximum",
+              "label": "最高得分"
+            },
+            {
+              "value": "documents",
+              "label": "入选文档数"
+            }
+          ]
+        },
+        {
+          "param_id": "project_min_docs",
+          "label": "项目词最少覆盖篇数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "只影响项目汇总，不删单篇提取结果。"
+        },
+        {
+          "param_id": "yake_include_title",
+          "label": "使用文档标题",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "标题会参与 YAKE 候选生成和排序。"
+        },
+        {
+          "param_id": "yake_include_keywords",
+          "label": "使用导入的关键词字段",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "做人工标注效果评估时请关闭，避免把参考答案作为输入。"
+        },
+        {
+          "param_id": "yake_max_words",
+          "label": "YAKE 短语最多词数",
+          "kind": "number",
+          "default_value": 3,
+          "description": "1 只取单词，2 或 3 可以包含短语。"
+        },
+        {
+          "param_id": "rank_window",
+          "label": "词图窗口大小",
+          "kind": "number",
+          "default_value": 0,
+          "description": "0 使用算法默认窗口，也可设置 2 至 64。主题图默认比较全文。"
+        },
+        {
+          "param_id": "rank_damping",
+          "label": "图排序阻尼系数",
+          "kind": "number",
+          "default_value": 0.85,
+          "description": "越高越依赖相邻词或主题传来的权重。"
+        },
+        {
+          "param_id": "rank_iterations",
+          "label": "图排序最多迭代轮数",
+          "kind": "number",
+          "default_value": 100,
+          "description": "达到收敛条件时提前结束。"
+        },
+        {
+          "param_id": "term_support",
+          "label": "短语内部最少重复次数",
+          "kind": "number",
+          "default_value": 2,
+          "description": "没有明显分隔符时，短语内部相邻词至少共同出现几次。设为 1 会放宽筛选。"
+        },
+        {
+          "param_id": "nc_context_weight",
+          "label": "NC-Value 上下文权重",
+          "kind": "number",
+          "default_value": 0.2,
+          "description": "0 只使用 C-Value，1 只使用邻近词证据。"
         }
       ],
       "runtime": {
@@ -2366,13 +2997,93 @@
             "widget": "number",
             "config_key": "top_k_per_doc",
             "label": "每文档关键词数",
-            "step": 1
+            "step": 1,
+            "min": 1
           },
           {
             "widget": "number",
             "config_key": "top_k_project",
             "label": "项目关键词数",
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "keyword_min_chars",
+            "label": "候选词最短字符数",
+            "min": 1,
+            "step": 1,
+            "max": 256
+          },
+          {
+            "widget": "select",
+            "config_key": "project_scoring",
+            "label": "跨文档汇总"
+          },
+          {
+            "widget": "number",
+            "config_key": "project_min_docs",
+            "label": "项目词最少覆盖篇数",
+            "min": 1,
             "step": 1
+          },
+          {
+            "widget": "switch",
+            "config_key": "yake_include_title",
+            "label": "使用文档标题"
+          },
+          {
+            "widget": "switch",
+            "config_key": "yake_include_keywords",
+            "label": "使用导入的关键词字段"
+          },
+          {
+            "widget": "number",
+            "config_key": "yake_max_words",
+            "label": "YAKE 短语最多词数",
+            "min": 1,
+            "step": 1,
+            "max": 3
+          },
+          {
+            "widget": "number",
+            "config_key": "rank_window",
+            "label": "词图窗口大小",
+            "min": 0,
+            "step": 1,
+            "max": 64
+          },
+          {
+            "widget": "number",
+            "config_key": "rank_damping",
+            "label": "图排序阻尼系数",
+            "min": 0,
+            "step": 0.01,
+            "max": 0.99
+          },
+          {
+            "widget": "number",
+            "config_key": "rank_iterations",
+            "label": "图排序最多迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 1000
+          },
+          {
+            "widget": "number",
+            "config_key": "term_support",
+            "label": "短语内部最少重复次数",
+            "min": 1,
+            "step": 1,
+            "max": 100
+          },
+          {
+            "widget": "number",
+            "config_key": "nc_context_weight",
+            "label": "NC-Value 上下文权重",
+            "min": 0,
+            "step": 0.01,
+            "max": 1
           }
         ]
       }
@@ -2409,6 +3120,34 @@
           "kind": "number",
           "default_value": 200,
           "description": ""
+        },
+        {
+          "param_id": "link_metric",
+          "label": "预测分值",
+          "kind": "enum",
+          "default_value": "jaccard",
+          "description": "只在尚无直接连接的词对上计算。",
+          "options": [
+            {
+              "value": "jaccard",
+              "label": "Jaccard · 邻居交并比"
+            },
+            {
+              "value": "dice",
+              "label": "Dice · 邻居重合度"
+            },
+            {
+              "value": "overlap",
+              "label": "重叠系数 · 较小邻域覆盖率"
+            }
+          ]
+        },
+        {
+          "param_id": "link_min_common",
+          "label": "最少共同邻居数",
+          "kind": "number",
+          "default_value": 0,
+          "description": "设为 1 可排除没有共同邻居的零分词对。"
         }
       ],
       "runtime": {
@@ -2438,6 +3177,19 @@
             "widget": "number",
             "config_key": "link_prediction_top_n",
             "label": "Top N 预测",
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "link_metric",
+            "label": "预测分值"
+          },
+          {
+            "widget": "number",
+            "config_key": "link_min_common",
+            "label": "最少共同邻居数",
+            "min": 0,
             "step": 1
           }
         ]
@@ -2485,6 +3237,13 @@
               "label": "共现骨干"
             }
           ]
+        },
+        {
+          "param_id": "path_limit",
+          "label": "最多输出记录数",
+          "kind": "number",
+          "default_value": 0,
+          "description": "按主路径结果的原始顺序截取，0 保留完整结果。"
         }
       ],
       "runtime": {
@@ -2514,6 +3273,13 @@
             "widget": "select",
             "config_key": "main_path_mode",
             "label": "主路径模式"
+          },
+          {
+            "widget": "number",
+            "config_key": "path_limit",
+            "label": "最多输出记录数",
+            "min": 0,
+            "step": 1
           }
         ]
       }
@@ -2864,6 +3630,23 @@
           "description": ""
         },
         {
+          "param_id": "normalization_order",
+          "label": "数字与时间处理顺序",
+          "kind": "enum",
+          "default_value": "numbers_first",
+          "description": "两项归一同时启用时，先处理时间能完整保留日期与时刻标记。",
+          "options": [
+            {
+              "value": "numbers_first",
+              "label": "先数字，后时间"
+            },
+            {
+              "value": "dates_first",
+              "label": "先时间，后数字"
+            }
+          ]
+        },
+        {
           "param_id": "apply_regex_rules",
           "label": "应用 Regex 规则",
           "kind": "boolean",
@@ -2924,6 +3707,11 @@
             "widget": "switch",
             "config_key": "normalize_time_expr",
             "label": "时间表达归一"
+          },
+          {
+            "widget": "select",
+            "config_key": "normalization_order",
+            "label": "数字与时间处理顺序"
           },
           {
             "widget": "switch",
@@ -3009,7 +3797,7 @@
           "param_id": "overlay_rows_text",
           "label": "临时规则",
           "kind": "string",
-          "default_value": "standard_terms|llm|large language model|true",
+          "default_value": "",
           "description": ""
         }
       ],
@@ -3173,6 +3961,12 @@
           {
             "widget": "slot",
             "component_id": "threshold_gate_editor"
+          },
+          {
+            "widget": "number",
+            "config_key": "threshold",
+            "label": "阈值",
+            "step": 0.01
           }
         ]
       }
@@ -3181,7 +3975,7 @@
       "type": "sample_corpus",
       "title": "语料抽样",
       "category": "process",
-      "description": "按固定随机种子抽取样本，支持数量或比例模式。",
+      "description": "按数量或比例抽取样本，支持随机、首部、尾部和等距抽样。",
       "inputs": [
         {
           "port_id": "corpus_in",
@@ -3202,11 +3996,23 @@
           "label": "抽样方式",
           "kind": "enum",
           "default_value": "random",
-          "description": "",
+          "description": "所有方式都保持原序。等距抽样把语料分为数量相同或接近的区间，每段取中间一篇。",
           "options": [
             {
               "value": "random",
               "label": "随机抽样"
+            },
+            {
+              "value": "first",
+              "label": "取开头若干篇"
+            },
+            {
+              "value": "last",
+              "label": "取末尾若干篇"
+            },
+            {
+              "value": "systematic",
+              "label": "等距抽样"
             }
           ]
         },
@@ -3215,21 +4021,21 @@
           "label": "样本数量",
           "kind": "number",
           "default_value": 200,
-          "description": ""
+          "description": "未填写比例时生效。填 0 或超过总篇数时保留全部。"
         },
         {
           "param_id": "sample_ratio",
           "label": "抽样比例",
           "kind": "number",
           "default_value": null,
-          "description": ""
+          "description": "可留空。填写后优先按比例抽样，范围 0 到 1，例如 0.25 表示四分之一。"
         },
         {
           "param_id": "seed",
           "label": "随机种子",
           "kind": "number",
           "default_value": 42,
-          "description": ""
+          "description": "仅用于随机抽样。相同种子和相同输入可复现抽样，填 0 沿用默认值 42。"
         }
       ],
       "runtime": {
@@ -3264,13 +4070,16 @@
             "widget": "number",
             "config_key": "sample_size",
             "label": "样本数量",
-            "step": 1
+            "step": 1,
+            "min": 0
           },
           {
             "widget": "number",
             "config_key": "sample_ratio",
             "label": "抽样比例",
-            "step": 1
+            "step": 0.01,
+            "min": 0,
+            "max": 1
           },
           {
             "widget": "number",
@@ -3316,6 +4125,38 @@
           "kind": "boolean",
           "default_value": true,
           "description": ""
+        },
+        {
+          "param_id": "csv_delimiter",
+          "label": "字段分隔符",
+          "kind": "enum",
+          "default_value": "comma",
+          "description": "保留 .csv 扩展名。含分隔符、引号或换行的字段会自动加引号。",
+          "options": [
+            {
+              "value": "comma",
+              "label": "逗号（,）"
+            },
+            {
+              "value": "tab",
+              "label": "制表符（Tab）"
+            },
+            {
+              "value": "semicolon",
+              "label": "分号（;）"
+            },
+            {
+              "value": "pipe",
+              "label": "竖线（|）"
+            }
+          ]
+        },
+        {
+          "param_id": "csv_utf8_bom",
+          "label": "写入 UTF-8 BOM",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "开启便于 Excel 识别中文。接入要求纯 UTF-8 的程序时可关闭。"
         }
       ],
       "runtime": {
@@ -3352,6 +4193,16 @@
             "widget": "switch",
             "config_key": "export_csv",
             "label": "启用 CSV 导出"
+          },
+          {
+            "widget": "select",
+            "config_key": "csv_delimiter",
+            "label": "字段分隔符"
+          },
+          {
+            "widget": "switch",
+            "config_key": "csv_utf8_bom",
+            "label": "写入 UTF-8 BOM"
           }
         ],
         "summary_template": "CSV · {file_prefix}"
@@ -3399,6 +4250,27 @@
           "kind": "boolean",
           "default_value": true,
           "description": ""
+        },
+        {
+          "param_id": "report_title",
+          "label": "报告标题",
+          "kind": "string",
+          "default_value": "",
+          "description": "留空沿用项目标题，最多 160 个字符。"
+        },
+        {
+          "param_id": "preview_rows",
+          "label": "每表展示行数",
+          "kind": "number",
+          "default_value": 12,
+          "description": "每张结果表按原顺序展示前若干行。表头显示完整行数。"
+        },
+        {
+          "param_id": "include_charts",
+          "label": "嵌入图表",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "将支持绘图的结果以矢量图嵌入离线报告，关闭后仅保留说明与表格。"
         }
       ],
       "runtime": {
@@ -3440,6 +4312,24 @@
             "widget": "switch",
             "config_key": "include_audit",
             "label": "附带审计摘要"
+          },
+          {
+            "widget": "text",
+            "config_key": "report_title",
+            "label": "报告标题"
+          },
+          {
+            "widget": "number",
+            "config_key": "preview_rows",
+            "label": "每表展示行数",
+            "min": 1,
+            "max": 1000,
+            "step": 1
+          },
+          {
+            "widget": "switch",
+            "config_key": "include_charts",
+            "label": "嵌入图表"
           }
         ],
         "summary_template": "HTML · {file_prefix}"
@@ -3449,7 +4339,7 @@
       "type": "save_png",
       "title": "保存 PNG",
       "category": "output",
-      "description": "把上游分析结果按默认图表规则渲染为 PNG。",
+      "description": "把上游分析结果渲染成 PNG 图表，支持调整分辨率、排行和词云。",
       "inputs": [
         {
           "port_id": "render_in",
@@ -3487,6 +4377,20 @@
           "kind": "number",
           "default_value": 320,
           "description": ""
+        },
+        {
+          "param_id": "chart_top_n",
+          "label": "排行榜条目上限",
+          "kind": "number",
+          "default_value": 10,
+          "description": "每张条形图最多显示的项目数。散点图、关系图、热图和词云单独排版。"
+        },
+        {
+          "param_id": "wordcloud_limit",
+          "label": "词云候选词上限",
+          "kind": "number",
+          "default_value": 52,
+          "description": "仅用于项目关键词词云。按得分选择候选词，实际显示数受画布空间限制。"
         }
       ],
       "runtime": {
@@ -3531,6 +4435,22 @@
             "min": 72,
             "max": 1200,
             "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "chart_top_n",
+            "label": "排行榜条目上限",
+            "min": 1,
+            "max": 15,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "wordcloud_limit",
+            "label": "词云候选词上限",
+            "min": 1,
+            "max": 52,
+            "step": 1
           }
         ],
         "summary_template": "PNG · {file_prefix}"
@@ -3571,6 +4491,34 @@
           "kind": "boolean",
           "default_value": true,
           "description": ""
+        },
+        {
+          "param_id": "xlsx_freeze",
+          "label": "冻结窗格",
+          "kind": "enum",
+          "default_value": "header_and_first",
+          "description": "应用于每张有数据的工作表。",
+          "options": [
+            {
+              "value": "header_and_first",
+              "label": "冻结表头和首列"
+            },
+            {
+              "value": "header",
+              "label": "仅冻结表头"
+            },
+            {
+              "value": "none",
+              "label": "不冻结"
+            }
+          ]
+        },
+        {
+          "param_id": "xlsx_autofilter",
+          "label": "启用表头筛选",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "为每张工作表添加筛选按钮，写入全部数据行。"
         }
       ],
       "runtime": {
@@ -3607,6 +4555,16 @@
             "widget": "switch",
             "config_key": "export_xlsx",
             "label": "启用 Excel 导出"
+          },
+          {
+            "widget": "select",
+            "config_key": "xlsx_freeze",
+            "label": "冻结窗格"
+          },
+          {
+            "widget": "switch",
+            "config_key": "xlsx_autofilter",
+            "label": "启用表头筛选"
           }
         ],
         "summary_template": "XLSX · {file_prefix}"
@@ -3636,7 +4594,7 @@
           "param_id": "selected_table_ids_text",
           "label": "启用分表 ID / 类型",
           "kind": "string",
-          "default_value": "standard-project,synonym_map",
+          "default_value": "",
           "description": ""
         }
       ],
@@ -3674,7 +4632,7 @@
       "type": "similarity_analysis",
       "title": "相似度计算",
       "category": "analysis",
-      "description": "基于词项表示计算文档间相似度，输出可审计的文档对得分。",
+      "description": "比较词项权重或词项集合，在全部文档对中保留达到阈值、相似度最高的结果。",
       "inputs": [
         {
           "port_id": "token_corpus_in",
@@ -3700,7 +4658,15 @@
           "options": [
             {
               "value": "cosine",
-              "label": "Cosine"
+              "label": "Cosine · 余弦相似度"
+            },
+            {
+              "value": "jaccard",
+              "label": "Jaccard · 交并比"
+            },
+            {
+              "value": "dice",
+              "label": "Sørensen–Dice · 词项重合"
             }
           ]
         },
@@ -3723,7 +4689,7 @@
           "label": "特征词数量",
           "kind": "string",
           "default_value": "1000",
-          "description": ""
+          "description": "可选常用规模，也可输入任意正整数。全部保留时使用 all。"
         }
       ],
       "runtime": {
@@ -3758,13 +4724,16 @@
             "widget": "number",
             "config_key": "min_similarity",
             "label": "最小相似度",
-            "step": 1
+            "step": 0.01,
+            "min": 0,
+            "max": 1
           },
           {
             "widget": "number",
             "config_key": "similarity_top_k",
             "label": "最多文档对",
-            "step": 1
+            "step": 1,
+            "min": 1
           },
           {
             "widget": "text",
@@ -3778,7 +4747,7 @@
       "type": "split_corpus",
       "title": "语料切分",
       "category": "analysis",
-      "description": "按命名分组输出语料切分分配表，而不是复制多份全文数据。",
+      "description": "按分组权重切分语料并输出文档分配表。",
       "inputs": [
         {
           "port_id": "corpus_in",
@@ -3800,11 +4769,19 @@
           "label": "切分方式",
           "kind": "enum",
           "default_value": "ratio",
-          "description": "",
+          "description": "按原序或年份切分时依次填满各组。年份相同保持原序，年份缺失排在最后。",
           "options": [
             {
               "value": "ratio",
-              "label": "按比例"
+              "label": "随机按比例"
+            },
+            {
+              "value": "ordered",
+              "label": "按原序分段"
+            },
+            {
+              "value": "chronological",
+              "label": "按年份从早到晚"
             }
           ]
         },
@@ -3820,7 +4797,7 @@
           "label": "随机种子",
           "kind": "number",
           "default_value": 42,
-          "description": ""
+          "description": "仅用于随机切分。填 0 沿用默认值 42。"
         }
       ],
       "runtime": {
@@ -3849,6 +4826,12 @@
           {
             "widget": "slot",
             "component_id": "named_split_editor"
+          },
+          {
+            "widget": "number",
+            "config_key": "seed",
+            "label": "随机种子",
+            "step": 1
           }
         ]
       }
@@ -3879,42 +4862,42 @@
           "label": "新兴-新颖度阈值",
           "kind": "number",
           "default_value": 0.65,
-          "description": ""
+          "description": "请输入大于 0 的数。"
         },
         {
           "param_id": "threshold_emerging_growth",
           "label": "新兴-增长率阈值",
           "kind": "number",
           "default_value": 1.5,
-          "description": ""
+          "description": "请输入大于 0 的数。"
         },
         {
           "param_id": "threshold_disruptive",
           "label": "颠覆-颠覆度阈值",
           "kind": "number",
           "default_value": 0.65,
-          "description": ""
+          "description": "请输入大于 0 的数。"
         },
         {
           "param_id": "threshold_core",
           "label": "核心-成熟度阈值",
           "kind": "number",
           "default_value": 0.65,
-          "description": ""
+          "description": "请输入大于 0 的数。"
         },
         {
           "param_id": "threshold_declining_growth",
           "label": "衰退-增长率阈值",
           "kind": "number",
           "default_value": 0.75,
-          "description": ""
+          "description": "请输入大于 0 的数。"
         },
         {
           "param_id": "threshold_declining_maturity",
           "label": "衰退-成熟度阈值",
           "kind": "number",
           "default_value": 0.4,
-          "description": ""
+          "description": "请输入大于 0 的数。"
         }
       ],
       "runtime": {
@@ -3944,37 +4927,37 @@
             "widget": "number",
             "config_key": "threshold_emerging_novelty",
             "label": "新兴-新颖度阈值",
-            "step": 1
+            "step": 0.01
           },
           {
             "widget": "number",
             "config_key": "threshold_emerging_growth",
             "label": "新兴-增长率阈值",
-            "step": 1
+            "step": 0.01
           },
           {
             "widget": "number",
             "config_key": "threshold_disruptive",
             "label": "颠覆-颠覆度阈值",
-            "step": 1
+            "step": 0.01
           },
           {
             "widget": "number",
             "config_key": "threshold_core",
             "label": "核心-成熟度阈值",
-            "step": 1
+            "step": 0.01
           },
           {
             "widget": "number",
             "config_key": "threshold_declining_growth",
             "label": "衰退-增长率阈值",
-            "step": 1
+            "step": 0.01
           },
           {
             "widget": "number",
             "config_key": "threshold_declining_maturity",
             "label": "衰退-成熟度阈值",
-            "step": 1
+            "step": 0.01
           }
         ]
       }
@@ -4011,6 +4994,20 @@
           "kind": "number",
           "default_value": null,
           "description": ""
+        },
+        {
+          "param_id": "recent_years",
+          "label": "近期窗口年数",
+          "kind": "number",
+          "default_value": 3,
+          "description": "包含基准年，向前累计这一段的词频。"
+        },
+        {
+          "param_id": "baseline_years",
+          "label": "对照窗口年数",
+          "kind": "number",
+          "default_value": 5,
+          "description": "取紧邻近期窗口之前的年份。增长率比较两个窗口的总次数。"
         }
       ],
       "runtime": {
@@ -4040,7 +5037,25 @@
             "widget": "number",
             "config_key": "indicator_current_year",
             "label": "当前年份",
-            "step": 1
+            "step": 1,
+            "min": 1,
+            "max": 9999
+          },
+          {
+            "widget": "number",
+            "config_key": "recent_years",
+            "label": "近期窗口年数",
+            "min": 1,
+            "step": 1,
+            "max": 100
+          },
+          {
+            "widget": "number",
+            "config_key": "baseline_years",
+            "label": "对照窗口年数",
+            "min": 1,
+            "step": 1,
+            "max": 100
           }
         ]
       }
@@ -4065,7 +5080,22 @@
           "result_bundle_key": "term_document_table"
         }
       ],
-      "params": [],
+      "params": [
+        {
+          "param_id": "document_min_count",
+          "label": "篇内最少出现次数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "只保留达到次数的词与文档关系。"
+        },
+        {
+          "param_id": "document_term_limit",
+          "label": "每篇最多保留词数",
+          "kind": "number",
+          "default_value": 0,
+          "description": "按篇内出现次数从高到低选取，0 表示保留全部。"
+        }
+      ],
       "runtime": {
         "step_id": "analysis",
         "executor": "analysis.term_document",
@@ -4088,7 +5118,22 @@
       },
       "ui": {
         "schema_version": "1.0",
-        "layout": []
+        "layout": [
+          {
+            "widget": "number",
+            "config_key": "document_min_count",
+            "label": "篇内最少出现次数",
+            "min": 1,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "document_term_limit",
+            "label": "每篇最多保留词数",
+            "min": 0,
+            "step": 1
+          }
+        ]
       }
     },
     {
@@ -4111,7 +5156,29 @@
           "result_bundle_key": "term_year_table"
         }
       ],
-      "params": [],
+      "params": [
+        {
+          "param_id": "annual_min_tf",
+          "label": "年内最低词频",
+          "kind": "number",
+          "default_value": 1,
+          "description": "词频占比仍以该年完整词数为分母。"
+        },
+        {
+          "param_id": "annual_min_df",
+          "label": "年内最少覆盖篇数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "只保留在这一年达到覆盖要求的词。"
+        },
+        {
+          "param_id": "annual_term_limit",
+          "label": "每年最多保留词数",
+          "kind": "number",
+          "default_value": 0,
+          "description": "按年内词频取前几名，0 表示全部。下游技术指标也会使用筛选后的数据。"
+        }
+      ],
       "runtime": {
         "step_id": "analysis",
         "executor": "analysis.term_year",
@@ -4134,7 +5201,29 @@
       },
       "ui": {
         "schema_version": "1.0",
-        "layout": []
+        "layout": [
+          {
+            "widget": "number",
+            "config_key": "annual_min_tf",
+            "label": "年内最低词频",
+            "min": 1,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "annual_min_df",
+            "label": "年内最少覆盖篇数",
+            "min": 1,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "annual_term_limit",
+            "label": "每年最多保留词数",
+            "min": 0,
+            "step": 1
+          }
+        ]
       }
     },
     {
@@ -4184,14 +5273,22 @@
         },
         {
           "param_id": "tokenizer_backend",
-          "label": "切词引擎",
+          "label": "中文切分方式",
           "kind": "enum",
           "default_value": "default",
-          "description": "",
+          "description": "仅词典模式关闭新词识别。逐字切分仍保留受保护的短语，若需单字请将最小词长设为 1。",
           "options": [
             {
               "value": "default",
-              "label": "默认"
+              "label": "Jieba · 词典与新词识别"
+            },
+            {
+              "value": "jieba_exact",
+              "label": "Jieba · 仅词典"
+            },
+            {
+              "value": "character",
+              "label": "汉字逐字切分"
             }
           ]
         },
@@ -4235,7 +5332,14 @@
           "label": "拆分 CamelCase",
           "kind": "boolean",
           "default_value": true,
-          "description": ""
+          "description": "拆分由小写字母过渡到大写字母的英文词。需先关闭上游清洗中的英文小写。"
+        },
+        {
+          "param_id": "preserve_english_case",
+          "label": "保留英文大小写",
+          "kind": "boolean",
+          "default_value": false,
+          "description": "保留切分后英文词项的原始大小写。上游清洗已转为小写的文本无法恢复。"
         },
         {
           "param_id": "keep_original_order",
@@ -4249,7 +5353,7 @@
           "label": "切词前最短长度",
           "kind": "number",
           "default_value": 1,
-          "description": ""
+          "description": "在生成组合词和套用词表之前过滤过短的词，按字符数计算。"
         },
         {
           "param_id": "enable_ngrams",
@@ -4303,7 +5407,7 @@
           {
             "widget": "select",
             "config_key": "tokenizer_backend",
-            "label": "切词引擎"
+            "label": "中文切分方式"
           },
           {
             "widget": "switch",
@@ -4337,6 +5441,11 @@
           },
           {
             "widget": "switch",
+            "config_key": "preserve_english_case",
+            "label": "保留英文大小写"
+          },
+          {
+            "widget": "switch",
             "config_key": "keep_original_order",
             "label": "保留原始顺序"
           },
@@ -4344,7 +5453,8 @@
             "widget": "number",
             "config_key": "min_token_length_before_filter",
             "label": "切词前最短长度",
-            "step": 1
+            "step": 1,
+            "min": 0
           },
           {
             "widget": "switch",
@@ -4355,13 +5465,17 @@
             "widget": "number",
             "config_key": "ngram_min",
             "label": "最小 n-gram",
-            "step": 1
+            "step": 1,
+            "min": 2,
+            "max": 5
           },
           {
             "widget": "number",
             "config_key": "ngram_max",
             "label": "最大 n-gram",
-            "step": 1
+            "step": 1,
+            "min": 2,
+            "max": 5
           }
         ]
       }
@@ -4429,6 +5543,27 @@
           "kind": "number",
           "default_value": 5,
           "description": ""
+        },
+        {
+          "param_id": "topic_seed",
+          "label": "随机种子",
+          "kind": "number",
+          "default_value": 42,
+          "description": "固定种子可重复同一组初始化。"
+        },
+        {
+          "param_id": "nmf_iterations",
+          "label": "NMF 最大迭代轮数",
+          "kind": "number",
+          "default_value": 240,
+          "description": "数值收敛时提前结束。"
+        },
+        {
+          "param_id": "lda_iterations",
+          "label": "LDA 迭代轮数",
+          "kind": "number",
+          "default_value": 20,
+          "description": "轮数越多越耗时。可用不同种子检查主题是否稳定。"
         }
       ],
       "runtime": {
@@ -4463,13 +5598,40 @@
             "widget": "number",
             "config_key": "topic_model_k",
             "label": "主题数量",
-            "step": 1
+            "step": 1,
+            "min": 1,
+            "max": 32
           },
           {
             "widget": "number",
             "config_key": "top_terms_per_topic",
             "label": "每主题词项数",
-            "step": 1
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "topic_seed",
+            "label": "随机种子",
+            "min": 0,
+            "step": 1,
+            "max": 4294967295
+          },
+          {
+            "widget": "number",
+            "config_key": "nmf_iterations",
+            "label": "NMF 最大迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 2000
+          },
+          {
+            "widget": "number",
+            "config_key": "lda_iterations",
+            "label": "LDA 迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 500
           }
         ]
       }

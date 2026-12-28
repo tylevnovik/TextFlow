@@ -8,6 +8,7 @@ struct Counts {
     hits: u64,
     repeats: u64,
     batches: u64,
+    groups: u64,
     overflows: u64,
 }
 impl Counts {
@@ -24,6 +25,9 @@ impl Counts {
         self.batches = self
             .batches
             .saturating_add(b["batches"].as_u64().unwrap_or(0));
+        self.groups = self
+            .groups
+            .saturating_add(b["groups"].as_u64().unwrap_or(0));
         self.overflows = self
             .overflows
             .saturating_add(b["truncated"].as_u64().unwrap_or(0));
@@ -41,12 +45,7 @@ impl Counts {
 }
 
 fn backend(data: &Value) -> &str {
-    match field(data, "backend") {
-        "rten" => "RTen CPU",
-        "ort" => "ONNX Runtime CPU",
-        "directml" => "DirectML GPU",
-        other => other,
-    }
+    textflow_core::semantic::backend_label(field(data, "backend"))
 }
 pub(super) fn summary(trace: &Value) -> Option<String> {
     if trace["result_reuse_source"].is_string() {
@@ -73,8 +72,37 @@ pub(super) fn summary(trace: &Value) -> Option<String> {
     )
 }
 
+fn keyword_detail(audit: &Value) -> Option<String> {
+    let method = match field(audit, "method") {
+        "document_phrase_cosine" | "keybert" => "KeyBERT",
+        "embedrank" => "EmbedRank",
+        _ => return None,
+    };
+    // KeyBERT records from before MMR was introduced omit the flag.
+    let mut line = if audit["mmr"] == true {
+        let mut line = format!("{method} · MMR 已开启");
+        if let Some(weight) = audit["mmr_lambda"].as_f64() {
+            line.push_str(&format!(" · 相关性权重 λ = {weight}"));
+        }
+        line
+    } else {
+        format!("{method} · MMR 已关闭")
+    };
+    if let (Some(limit), Some(k)) = (
+        audit["candidate_limit"].as_u64(),
+        audit["keyword_k"].as_u64(),
+    ) {
+        line.push_str(&format!(
+            "\n每个单元最多比较 {limit} 个候选，最多保留 {k} 个关键词。"
+        ));
+    }
+    Some(line)
+}
+
 pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
     let mut report = Vec::new();
+    // The owner carries a whole group's audit, including other nodes' results.
+    let keywords = data["semantic_operator"] == "semantic_keywords";
     let data = if let Some(key) = data["shared_with"].as_str() {
         let label = textflow_core::semantic::title(key).unwrap_or(key);
         report.push(format!("本组推理及分析统一计入「{label}」的耗时。"));
@@ -82,6 +110,9 @@ pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
     } else {
         data
     };
+    if keywords && let Some(line) = keyword_detail(&data["analysis"]["keywords"]) {
+        report.push(line);
+    }
     if data["batches"].is_array() {
         let threads = data["threads"]
             .as_u64()
@@ -115,6 +146,7 @@ pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
     }
     let mut groups = BTreeMap::new();
     let mut warnings = BTreeSet::new();
+    let mut engines = BTreeSet::new();
     if let Some(s) = data["cache_warning"].as_str() {
         warnings.insert(s);
     }
@@ -126,20 +158,31 @@ pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
         if let Some(s) = batch["cache_warning"].as_str() {
             warnings.insert(s);
         }
+        if let Some(engine) = batch["engine"].as_str() {
+            engines.insert(engine);
+        }
         groups
-            .entry((id, field(batch, "precision")))
+            .entry((id, textflow_core::semantic::precision_label(batch)))
             .or_insert_with(Counts::default)
             .add(batch);
     }
     for ((id, precision), stats) in groups {
+        let submitted = if stats.groups > 0 && stats.groups < stats.batches {
+            format!(" · 分 {} 组提交", stats.groups)
+        } else {
+            String::new()
+        };
         report.push(format!(
-            "{id} · {precision} · {} 批\n{}",
+            "{id} · {precision} · {} 批{submitted}\n{}",
             stats.batches,
             stats.line()
         ));
         if let Some(hash) = data["models"][id].as_str() {
             report.push(format!("模型版本摘要 {}", clip(hash, 16)));
         }
+    }
+    for engine in engines {
+        report.push(format!("实际引擎 {engine}"));
     }
     for msg in warnings {
         report.push(format!("缓存提示 · {msg}"))
@@ -150,6 +193,53 @@ pub(super) fn detail(ops: &Value, data: &Value) -> Option<String> {
 mod tests {
     use super::{detail, summary};
     use serde_json::json;
+    #[test]
+    fn only_the_keyword_node_shows_its_shared_ranking() {
+        let ops = json!({
+            "@emb":{"details":{"semantic_operator":"semantic_embedding",
+                "analysis":{"keywords":{"method":"embedrank","mmr":true,
+                    "mmr_lambda":0.43,"candidate_limit":32,"keyword_k":6}}}},
+            "@kw":{"details":{"semantic_operator":"semantic_keywords","shared_with":"@emb"}},
+            "@map":{"details":{"semantic_operator":"semantic_map","shared_with":"@emb"}}
+        });
+        let info = detail(&ops, &ops["@kw"]["details"]).unwrap();
+        assert!(info.contains("EmbedRank · MMR 已开启 · 相关性权重 λ = 0.43"));
+        assert!(info.contains("最多比较 32 个候选，最多保留 6 个关键词"));
+        for key in ["@emb", "@map"] {
+            let info = detail(&ops, &ops[key]["details"]).unwrap_or_default();
+            assert!(!info.contains("EmbedRank") && !info.contains("MMR"));
+        }
+    }
+
+    #[test]
+    fn legacy_and_standalone_keyword_details_use_only_the_recorded_method() {
+        let mut data = json!({"semantic_operator":"semantic_keywords",
+            "analysis":{"keywords":{"method":"document_phrase_cosine"}}});
+        let ops = json!({});
+        assert_eq!(detail(&ops, &data).unwrap(), "KeyBERT · MMR 已关闭");
+        data["analysis"]["keywords"] = json!({"method":"embedrank","mmr":false,"mmr_lambda":0.3});
+        assert_eq!(detail(&ops, &data).unwrap(), "EmbedRank · MMR 已关闭");
+        data["analysis"]["keywords"] =
+            json!({"method":"document_phrase_cosine","mmr":true,"mmr_lambda":0.0});
+        assert!(detail(&ops, &data).unwrap().contains("λ = 0"));
+        data["analysis"]["keywords"] = json!({});
+        assert!(detail(&ops, &data).is_none());
+    }
+
+    #[test]
+    fn recorded_cpu_policy_survives_cache_hits_and_reports_the_actual_kernel() {
+        let details = json!({"backend":"specialized_q8","threads":6,"batch_size":16,"batches":[
+            {"model":"bge","precision":"int8","weight_precision":"fp32","activation_quantization":"per_token",
+            "batches":6,"groups":1,"inferred":90,"engine":"specialized_q8/1+x64-vnni+int8-token+avx512vnni"},
+            {"model":"bge","precision":"int8","weight_precision":"fp32","activation_quantization":"per_token",
+            "batches":0,"groups":0,"cache_hits":4,"engine":null}
+        ]});
+        let info = detail(&json!({}), &details).unwrap();
+        assert!(info.contains("FP32 转 INT8 · 逐词元量化"));
+        assert!(info.contains("6 批 · 分 1 组提交"));
+        assert!(info.contains("缓存命中 4 条") && info.contains("avx512vnni"));
+    }
+
     #[test]
     fn shared_history_counts_inference_only_once() {
         let mut trace = json!({"operations":{

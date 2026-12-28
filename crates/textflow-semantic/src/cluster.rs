@@ -5,6 +5,8 @@ use anyhow::Result;
 use rayon::prelude::*;
 use serde_json::{Value, json};
 
+pub(super) const DEFAULT_ITERATIONS: usize = 48;
+
 pub(super) struct Assignment {
     labels: Vec<usize>,
     scores: Vec<f32>,
@@ -116,12 +118,17 @@ fn seeds(matrix: &[Unit<'_>], k: usize, check: &Check<'_>) -> Result<(usize, Vec
     Ok((count, labels))
 }
 
-pub(super) fn fit(matrix: &[Unit<'_>], k: usize, check: &Check<'_>) -> Result<Assignment> {
+pub(super) fn fit(
+    matrix: &[Unit<'_>],
+    k: usize,
+    max_iterations: usize,
+    check: &Check<'_>,
+) -> Result<Assignment> {
     let (mut count, mut labels) = seeds(matrix, k.min(matrix.len()), check)?;
     let mut iterations = 0;
     let mut converged = matrix.is_empty();
     if count > 0 {
-        for step in 1..=48 {
+        for step in 1..=max_iterations {
             check()?;
             let members = groups(&labels, count);
             count = members.len();

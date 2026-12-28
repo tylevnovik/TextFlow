@@ -15,6 +15,23 @@ struct Entry {
     compiled: Arc<Compiled>,
 }
 
+// The same dictionary can back several routes. Gate each rule before building
+// *any* index, including Jieba's vocabulary and the protected singletons used
+// after a full row-cache hit. Token replacement alone would be too late.
+fn enabled(rule: &Rule, options: &Options) -> bool {
+    rule.enabled
+        && match rule.kind {
+            Kind::CustomLexicon => options.use_custom_lexicon,
+            Kind::PhraseLexicon => options.use_phrase_lexicon,
+            Kind::StandardTerms => options.apply_standard_terms,
+            Kind::SynonymMap => options.apply_synonym_map,
+            Kind::NearSynonymMap => options.apply_near_synonym_map,
+            Kind::Stopwords => options.apply_stopwords,
+            Kind::ExclusionTerms => options.apply_exclusion_terms,
+            Kind::RegexRules => options.apply_regex_rules,
+        }
+}
+
 // Keep a small working set of compiled literal matchers. Arbitrary regular
 // expressions and large phrase lists can grow while matching; run those
 // normally and release them at the end of this request.
@@ -25,8 +42,8 @@ fn eligible(rules: &Arc<[Rule]>, options: &Options) -> bool {
     let mut bytes = 0;
     let mut phrases = 0;
     let mut literal_bytes = 0;
-    for r in rules.iter().filter(|r| r.enabled) {
-        if r.kind == Kind::RegexRules && options.apply_regex_rules {
+    for r in rules.iter().filter(|r| enabled(r, options)) {
+        if r.kind == Kind::RegexRules {
             return false;
         }
         if r.kind == Kind::PhraseLexicon {
@@ -115,7 +132,9 @@ impl Compiled {
         filter_only: bool,
     ) -> Result<Self> {
         let raw = stage == Stage::Raw;
-        let use_chinese = raw && options.language_mode != LanguageMode::En;
+        let use_chinese = raw
+            && options.language_mode != LanguageMode::En
+            && options.tokenizer_backend != TokenizerBackend::Character;
         let mut substitutions = Vec::new();
         let mut phrases = Vec::new();
         let mut entries = HashMap::<Kind, HashMap<Box<str>, usize>>::new();
@@ -129,7 +148,7 @@ impl Compiled {
         for (row, rule) in rules
             .iter()
             .enumerate()
-            .filter(|(_, r)| r.enabled && stage != Stage::Filtered)
+            .filter(|(_, r)| stage != Stage::Filtered && enabled(r, options))
         {
             let target = rule.target.as_deref().unwrap_or("");
             ensure!(
@@ -148,12 +167,10 @@ impl Compiled {
                 continue;
             }
             match rule.kind {
-                Kind::RegexRules if raw && options.apply_regex_rules => {
+                Kind::RegexRules if raw => {
                     substitutions.push((pattern(&rule.source, target)?, row));
                 }
-                Kind::PhraseLexicon
-                    if raw && options.use_phrase_lexicon && options.preserve_domain_phrases =>
-                {
+                Kind::PhraseLexicon if raw && options.preserve_domain_phrases => {
                     phrases.push(Phrase {
                         row,
                         target: if target.is_empty() {
@@ -189,12 +206,14 @@ impl Compiled {
             }
             if use_chinese
                 && has_cjk
-                && match rule.kind {
-                    Kind::StandardTerms | Kind::SynonymMap | Kind::NearSynonymMap => true,
-                    Kind::CustomLexicon => options.use_custom_lexicon,
-                    Kind::PhraseLexicon => options.use_phrase_lexicon,
-                    _ => false,
-                }
+                && matches!(
+                    rule.kind,
+                    Kind::StandardTerms
+                        | Kind::SynonymMap
+                        | Kind::NearSynonymMap
+                        | Kind::CustomLexicon
+                        | Kind::PhraseLexicon
+                )
             {
                 for word in [rule.source.as_str(), target] {
                     if CJK.is_match(word) {

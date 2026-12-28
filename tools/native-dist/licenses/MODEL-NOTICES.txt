@@ -1,0 +1,64 @@
+TextFlow 随包模型声明 / Bundled model notices
+
+本发行包实际包含的模型、上游版本、文件地址和 SHA-256 见 bundled-models.json。
+以下按模型编号列出来源与许可，仅适用于清单中随包提供的模型。TextFlow 直接
+使用上游已转换或已量化的文件，只统一了目录和文件名，未改动文件内容。
+MIT.txt 与 Apache-2.0.txt 随附英文许可全文。再次分发请保留相关声明与许可。
+
+See bundled-models.json for the models in this package, their upstream
+revisions, source files and SHA-256 digests. Only entries present in that
+manifest apply to this package. ONNX conversion and any quantization were
+performed upstream. TextFlow normalizes paths and filenames only. It
+redistributes the model, tokenizer and configuration files byte for byte.
+
+MIT
+---
+
+* bge-small-zh-v1.5 and bge-small-zh-v1.5-int8
+  Beijing Academy of Artificial Intelligence (BAAI), BGE Small Chinese v1.5.
+  BAAI declares MIT for the model. Xenova provides the FP32 and quantized
+  ONNX weights and identifies the BAAI model as their source. Its conversion
+  repository does not declare a separate license.
+
+* bge-m3
+  BAAI, BGE M3. Both BAAI and the Xenova ONNX repository declare MIT.
+
+* multilingual-e5-small
+  intfloat, Multilingual E5 Small. The model and quantized ONNX file are
+  published together under MIT.
+
+* minilm-xnli
+  Moritz Laurer, multilingual-MiniLMv2-L6-mnli-xnli, based on Microsoft's
+  MiniLM. The original model card declares MIT. The onnx-community
+  conversion repository reproduces that card with its MIT declaration
+  and does not declare a separate license for the conversion.
+
+MIT.txt preserves the full license texts and copyright notices from the
+following upstream projects, in order. These project notices do not assign
+ownership of the downstream fine-tunes or conversions.
+
+  FlagEmbedding (BGE)
+  Copyright (c) 2022 staoxiao
+  https://github.com/FlagOpen/FlagEmbedding/blob/master/LICENSE
+
+  Microsoft UniLM (E5 and MiniLM)
+  Copyright (c) Microsoft Corporation
+  https://github.com/microsoft/unilm/blob/master/LICENSE
+
+Apache License, Version 2.0
+---------------------------
+
+* chinese-sentiment-bert
+  monica-2, Chinese sentiment BERT, based on google-bert/bert-base-chinese.
+
+* chinese-ner
+  TomatoMTL, ONNX conversion of IcyKallen/bert-mini-finetuned-ner-chinese,
+  based on hfl/minirbt-h288.
+
+* mmarco-reranker
+  cross-encoder, multilingual mMARCO reranker, based on
+  nreimers/mMiniLMv2-L12-H384-distilled-from-XLMR-Large.
+
+These three repositories each declare Apache-2.0 and provide the quantized
+ONNX file alongside the tokenizer and configuration. Apache-2.0.txt contains
+the full license from https://www.apache.org/licenses/LICENSE-2.0.txt

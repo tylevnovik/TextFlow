@@ -61,6 +61,8 @@ impl Studio {
     }
     pub fn accepts_files(&self) -> bool {
         self.has_file_drop_zone()
+            && !self.coach.welcome
+            && self.monitor.panel.is_none()
             && self.editor.is_none()
             && self.find.is_none()
             && self.guide.is_none()
@@ -170,7 +172,7 @@ impl Studio {
         );
     }
 
-    fn remove_document(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn remove_document(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(doc) = self.selected().as_deref() {
             self.ask(
                 Question::new(
@@ -188,7 +190,7 @@ impl Studio {
             )
         }
     }
-    fn workflow_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn workflow_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() || self.grid.job.is_some() || self.grid.items.visible.is_empty() {
             self.notice
                 .attention("请先等待筛选完成，并确认列表中有文档");
@@ -254,7 +256,7 @@ impl Studio {
             cx,
         );
     }
-    fn view_form(&mut self, edit: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn view_form(&mut self, edit: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.grid.job.is_some() || self.busy.is_some() {
             self.notice.attention("请先等待文档列表更新完成");
             cx.notify();
@@ -392,6 +394,25 @@ impl Studio {
         self.show(Form::new("语料资源", fields), w, cx);
     }
 
+    pub(crate) fn corpus_columns(detail: bool, wide: bool) -> grid::Columns {
+        if detail && !wide {
+            grid::columns(&[("title", "文档标题", 72.), ("year", "年份", 28.)])
+        } else if detail {
+            grid::columns(&[
+                ("title", "文档标题", 49.),
+                ("year", "年份", 16.),
+                ("institution", "机构", 35.),
+            ])
+        } else {
+            grid::columns(&[
+                ("title", "文档标题", 43.),
+                ("year", "年份", 12.),
+                ("source", "来源", 18.),
+                ("institution", "机构", 27.),
+            ])
+        }
+    }
+
     pub fn corpus(&self, p: Palette, cx: &Context<Self>) -> Div {
         let Some(pr) = self.project() else {
             return col();
@@ -414,19 +435,22 @@ impl Studio {
             .flex_shrink_0()
             .gap(px(7.))
             .child(self.search_row(p))
-            .child(filter)
+            .child(self.coach_frame("corpus-view", div().flex_shrink_0().child(filter), p))
             .child(
                 mini("save-view", Icon::FolderPlus, "保存为语料视图", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.view_form(false, w, cx))),
             )
             .when(self.import.scope.view().is_some(), |d| {
                 d.child(
                     mini("edit-view", Icon::Pencil, "编辑当前视图", p)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.view_form(true, w, cx))),
                 )
                 .child(
-                    mini("delete-view", Icon::Trash, "删除当前视图", p).on_click(cx.listener(
-                        |s, _, w, cx| {
+                    mini("delete-view", Icon::Trash, "删除当前视图", p)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, w, cx| {
                             s.ask(
                                 Question::new(
                                     "删除当前视图？",
@@ -441,12 +465,12 @@ impl Studio {
                                 w,
                                 cx,
                             )
-                        },
-                    )),
+                        })),
                 )
             })
             .child(
                 mini("show-resources", Icon::Database, "语料资源与来源文件", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.sources(w, cx))),
             )
             .child(
@@ -460,6 +484,7 @@ impl Studio {
                     "切换文档预览",
                     p,
                 )
+                .guided(self, p)
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.grid.detail = !s.grid.detail;
                     cx.notify()
@@ -488,6 +513,7 @@ impl Studio {
                     .when(n > 0, |d| {
                         d.child(
                             link("skipped", "查看原因", p)
+                                .guided(self, p)
                                 .on_click(cx.listener(|s, _, w, cx| s.skipped(w, cx))),
                         )
                     })
@@ -505,22 +531,7 @@ impl Studio {
             return body.child(self.first_import(p, cx));
         }
         let detail = self.grid.detail && selected.is_some();
-        let cols = if detail && !wide {
-            grid::columns(&[("title", "文档标题", 72.), ("year", "年份", 28.)])
-        } else if detail {
-            grid::columns(&[
-                ("title", "文档标题", 49.),
-                ("year", "年份", 16.),
-                ("institution", "机构", 35.),
-            ])
-        } else {
-            grid::columns(&[
-                ("title", "文档标题", 43.),
-                ("year", "年份", 12.),
-                ("source", "来源", 18.),
-                ("institution", "机构", 27.),
-            ])
-        };
+        let cols = Self::corpus_columns(detail, wide);
         let table = self.grid_view(cols, p, cx);
         let preview = selected.map(|doc| self.document_preview(doc, p, cx));
         body = body.child(
@@ -563,6 +574,7 @@ impl Studio {
                                 })
                                 .child(
                                     link("corpus-to-flow", "设为流程输入", p)
+                                        .guided(self, p)
                                         .child(icon(Icon::Workflow, 15., brand(p)))
                                         .on_click(
                                             cx.listener(|s, _, w, cx| s.workflow_scope(w, cx)),
@@ -572,31 +584,34 @@ impl Studio {
                     },
                 )
                 .when(selected.is_some(), |d| {
-                    d.child(link("view-document", "全部字段", p).on_click(cx.listener(
-                        |s, _, w, cx| {
-                            if let Some(doc) = s.selected().as_deref().cloned() {
-                                s.details("文档信息", &doc, w, cx)
-                            }
-                        },
-                    )))
+                    d.child(
+                        link("view-document", "全部字段", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                if let Some(doc) = s.selected().as_deref().cloned() {
+                                    s.details("文档信息", &doc, w, cx)
+                                }
+                            })),
+                    )
                     .child(
-                        mini("copy-document", Icon::Copy, "复制正文", p).on_click(cx.listener(
-                            |s, _, _, cx| {
+                        mini("copy-document", Icon::Copy, "复制正文", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, _, cx| {
                                 if let Some(doc) = s.selected().as_deref() {
                                     s.copy(string(&doc["raw_text"]), cx)
                                 }
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        mini("edit-document", Icon::PencilLine, "编辑文档", p).on_click(
-                            cx.listener(|s, _, w, cx| {
+                        mini("edit-document", Icon::PencilLine, "编辑文档", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 s.edit_document(s.grid.items.selected, w, cx)
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         mini("remove-document", Icon::Trash, "删除文档", p)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.remove_document(w, cx))),
                     )
                 }),
@@ -649,7 +664,7 @@ impl Studio {
             .child(scroll("doc-preview", &self.inspector, body))
     }
 
-    fn skipped(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn skipped(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(v) = self.last_import.as_ref() {
             let fields = rows(&v["validation_issues"])
                 .iter()
@@ -684,6 +699,7 @@ impl Studio {
 impl Studio {
     fn first_import(&self, p: Palette, cx: &Context<Self>) -> Div {
         let tight = self.height < 590.;
+        let training = self.coach.import_lesson(self.pid());
         let page = |left: f32, top: f32, color: u32| {
             col()
                 .absolute()
@@ -755,28 +771,85 @@ impl Studio {
             .items_center()
             .gap(px(if tight { 8. } else { 13. }))
             .child(illustration)
-            .child(bold("拖放文件到这里", 22., ink(p)).line_height(px(32.)))
             .child(
-                text(
-                    "支持 TXT、CSV、TSV、Excel、JSON 和 JSONL，可同时导入多份文件。",
-                    14.,
-                    muted(p),
-                )
-                .max_w(px(500.))
-                .text_center()
-                .line_height(px(22.)),
+                self.orb_mark(
+                    bold(
+                        if training.is_some() {
+                            "从一份 CSV 开始"
+                        } else {
+                            "拖放文件到这里"
+                        },
+                        22.,
+                        ink(p),
+                    )
+                    .line_height(px(32.))
+                    .relative(),
+                    coach::Subject::Reading,
+                ),
+            )
+            .child(
+                self.orb_mark(
+                    text(
+                        if training.is_some() {
+                            "当前项目为空。打开练习文件，先核对资料和字段。"
+                        } else {
+                            "支持 TXT、CSV、TSV、Excel、JSON 和 JSONL，可同时导入多份文件。"
+                        },
+                        14.,
+                        muted(p),
+                    )
+                    .max_w(px(500.))
+                    .text_center()
+                    .line_height(px(22.))
+                    .relative(),
+                    coach::Subject::Reading,
+                ),
             )
             .child(
                 row()
                     .flex_shrink_0()
                     .mt(px(6.))
                     .gap(px(12.))
+                    .when(self.can_use_my_files(), |d| {
+                        d.child(overview::tutorial::probe(
+                            "coach-personal",
+                            button(
+                                "coach-personal",
+                                Icon::WandSparkles,
+                                "引导我分析",
+                                false,
+                                cx,
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.coach_choose_path(coach::Track::Personal, w, cx)
+                            })),
+                        ))
+                    })
+                    .when_some(training, |d, c| {
+                        d.child(overview::tutorial::probe(
+                            "coach-source",
+                            button("coach-source", Icon::FileText, "打开练习 CSV", true, cx)
+                                .guided(self, p)
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.coach.pause();
+                                    s.coach_preview(c, w, cx)
+                                })),
+                        ))
+                    })
                     .child(
-                        button("import", Icon::FolderOpen, "选择文件", true, cx)
-                            .on_click(cx.listener(|s, _, w, cx| s.pick_corpus(w, cx))),
+                        button(
+                            "import",
+                            Icon::FolderOpen,
+                            "选择文件",
+                            training.is_none(),
+                            cx,
+                        )
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, w, cx| s.pick_corpus(w, cx))),
                     )
                     .child(
                         button("new-document", Icon::Plus, "新建文档", false, cx)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.edit_document(None, w, cx))),
                     ),
             )

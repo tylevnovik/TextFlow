@@ -218,6 +218,34 @@ fn short_rules_cannot_hit_generated_markers_or_override_a_longer_phrase() {
     );
 }
 #[test]
+fn cpu_backend_requires_an_explicit_embedding_and_valid_name() {
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_textflow-compute"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for (args, expected) in [
+        (&["--backend", "specialized"][..], "--embed"),
+        (&["--backend", "unlisted"], "有效的推理引擎"),
+        (
+            &["--backend", "rten", "--backend", "specialized_q8"],
+            "重复指定",
+        ),
+    ] {
+        let result = run(args);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains(expected));
+    }
+    let help = run(&["--help"]);
+    assert!(help.status.success());
+    let usage = String::from_utf8_lossy(&help.stdout);
+    for backend in ["rten_parallel", "specialized", "specialized_q8"] {
+        assert!(usage.contains(backend));
+    }
+}
+
+#[test]
 fn explicit_thread_limit_overrides_environment_preserving_tables() {
     let dir = tempdir().unwrap();
     let input = dir.path().join("request.json");

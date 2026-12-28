@@ -8,6 +8,7 @@ pub(crate) struct Basis {
     pub key: String,
     pub window: Option<usize>,
     pub focus: Option<FocusVocabulary>,
+    pub(super) tokens_only: bool,
     expected: Option<u64>,
 }
 
@@ -67,6 +68,7 @@ impl Basis {
             key: key.to_owned(),
             window,
             focus,
+            tokens_only: super::phrases::tokens_only(&run["execution_plan"], key),
             expected: p["expected_count"].as_u64(),
         })
     }
@@ -88,6 +90,7 @@ impl Basis {
             key: key.to_owned(),
             window: (key == "cooccurrence_table").then_some(report.options.cooccurrence_window),
             focus,
+            tokens_only: !report.options.keep_original_order,
             expected: p["expected_count"].as_u64(),
         }
     }

@@ -1,5 +1,5 @@
 use super::*;
-use textflow_models::{State, model};
+use textflow_models::{BUNDLED_DIR, State, model};
 
 impl Host {
     pub(super) async fn models(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -13,27 +13,66 @@ impl Host {
             self.update(cx, |s, _, _| s.page == Page::Models)?,
             "model center did not open"
         );
-        self.click("model-download", 0, cx)?;
-        self.frame("model-install", cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s
-                .editor
-                .as_ref()
-                .is_some_and(|e| e.form.title.contains(&small.name)))?,
-            "download preview missing"
-        );
+        let bundled = self.update(cx, |s, _, _| s.bundled_model(&small.id))?;
+        if bundled {
+            ensure!(
+                self.update(cx, |s, _, cx| s.model_state(&small.id) == State::Ready
+                    && cx
+                        .global::<capture::Preview>()
+                        .rects
+                        .get("model-actions")
+                        .map(Vec::len)
+                        == Some(2))?,
+                "the bundled model must be ready with just details and verification actions"
+            );
+            self.click("model-actions", 0, cx)?;
+            self.frame("model-bundled", cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| {
+                    e.form.title == small.name
+                        && e.form.fields.iter().any(|f| {
+                            f.label.contains("只读")
+                                && f.value.contains(BUNDLED_DIR)
+                                && f.value.contains(&small.id)
+                        })
+                }))?,
+                "the bundled model does not show its read-only source"
+            );
+        } else {
+            self.click("model-actions", 2, cx)?;
+            self.frame("model-install", cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title.contains(&small.name)))?,
+                "download preview missing"
+            );
+        }
         self.key("escape", cx)?;
         self.ready(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.editor.is_none())?,
             "preview not cancelled"
         );
+        if bundled {
+            self.click("model-actions", 1, cx)?;
+            self.frame("model-bundled-verified", cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.bundled_model(&small.id)
+                    && s.model_state(&small.id) == State::Ready
+                    && s.models.verified(&small.id)
+                    && !s.confirm.active()
+                    && s.notice.failure().is_none())?,
+                "could not verify the read-only bundled model"
+            );
+        }
         self.key("f1", cx)?;
-        self.ready(cx).await?;
+        self.frame("model-help", cx).await?;
+        let title = self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title))?;
         ensure!(
-            self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title)
-                == Some("安装与管理本地模型"))?,
-            "model help not available"
+            title == Some("安装与管理本地模型"),
+            "model help not available: {title:?}"
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
@@ -64,15 +103,18 @@ impl Host {
             })?;
             self.submit(cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| s.model_root() == alternate)?
+                self.update(cx, |s, _, _| s.model_root() == alternate
+                    && s.bundled_model(&small.id) == bundled)?
                     && textflow_models::default_root()? == alternate,
                 "saved directory was not activated"
             );
             self.update(cx, |s, w, cx| s.review_model_root(None, w, cx))?;
             self.submit(cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| s.model_root() == isolated)?
+                self.update(cx, |s, _, _| s.model_root() == isolated
+                    && s.bundled_model(&small.id) == bundled)?
                     && textflow_models::default_root()? == isolated
+                    && !isolated.join(&small.id).exists()
                     && fs::read_dir(&alternate)?.next().is_none(),
                 "default directory was not restored"
             );
@@ -89,27 +131,63 @@ impl Host {
             if source.is_dir() {
                 source.push("config.json");
             }
-            self.update(cx, |s, w, cx| s.review_model(small, Some(source), w, cx))?;
+            // The fixture can also simulate a user copy kept on upgrade.
+            self.update(cx, |s, w, cx| {
+                s.review_model(small, Some(source.clone()), w, cx)
+            })?;
             self.submit(cx).await?;
             self.frame("model-ready", cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| s.model_state(&small.id) == State::Ready)?,
-                "offline installation missing"
+                self.update(cx, |s, _, _| s.model_state(&small.id) == State::Ready
+                    && !s.bundled_model(&small.id))?,
+                "offline installation did not take precedence"
             );
-            self.update(cx, |s, w, cx| s.verify_model(small, w, cx))?;
+            self.click("model-actions", 2, cx)?;
             self.frame("model-verified", cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| s.model_state(&small.id) == State::Ready)?,
+                self.update(cx, |s, _, _| s.model_state(&small.id) == State::Ready
+                    && s.models.verified(&small.id))?,
                 "installed bytes failed verification"
             );
-            self.update(cx, |s, w, cx| s.remove_model(small, w, cx))?;
+            self.click("model-actions", 1, cx)?;
             self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.confirm.active())?,
+                "remove prompt missing"
+            );
             self.key("escape", cx)?;
             self.ready(cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| s.model_state(&small.id) == State::Ready)?,
+                self.update(cx, |s, _, _| s.model_state(&small.id) == State::Ready
+                    && !s.bundled_model(&small.id)
+                    && !s.confirm.active())?,
                 "remove was not cancelled"
             );
+            self.click("model-actions", 1, cx)?;
+            self.ready(cx).await?;
+            self.key("right", cx)?;
+            self.key("enter", cx)?;
+            self.frame("model-removed", cx).await?;
+            ensure!(
+                !isolated.join(&small.id).exists()
+                    && self.update(cx, |s, _, _| s.bundled_model(&small.id) == bundled
+                        && s.model_state(&small.id)
+                            == if bundled {
+                                State::Ready
+                            } else {
+                                State::Missing
+                            })?,
+                "removing the user copy did not restore the original model source"
+            );
+            if !bundled {
+                // Keep an offline model for the semantic workflow that follows.
+                self.update(cx, |s, w, cx| s.review_model(small, Some(source), w, cx))?;
+                self.submit(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.model_state(&small.id) == State::Ready)?,
+                    "could not restore the offline test model"
+                );
+            }
         }
         self.update(cx, |s, _, _| s.notice.clear())?;
         capture::resize(self.h, (724., 501.), cx).await?;

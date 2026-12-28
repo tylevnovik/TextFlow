@@ -2,7 +2,7 @@
 //! Each row update has an independent right hand side. Reductions and the
 //! convergence test keep their row order across thread counts.
 use super::{
-    Fit,
+    Fit, Training,
     sparse::{Csr, initial},
 };
 
@@ -66,9 +66,14 @@ fn update(x: &Csr, k: usize, rhs: &[f64], output: &mut [f64], violations: &mut [
         }
     }
 }
-pub(super) fn fit(x: &Csr, k: usize, control: &crate::RunControl) -> anyhow::Result<Fit> {
+pub(super) fn fit(
+    x: &Csr,
+    k: usize,
+    training: Training,
+    control: &crate::RunControl,
+) -> anyhow::Result<Fit> {
     let mut w = vec![0.; x.len() * k];
-    let mut h = initial(x.width * k);
+    let mut h = initial(x.width * k, training.seed);
     let scale = (x.width as f64).sqrt().max(1.);
     for v in &mut h {
         *v = (*v + 0.05) / scale
@@ -78,7 +83,7 @@ pub(super) fn fit(x: &Csr, k: usize, control: &crate::RunControl) -> anyhow::Res
     let mut initial = 0.;
     let mut iterations = 0;
     let mut converged = false;
-    for i in 1..=240 {
+    for i in 1..=training.iterations {
         control.check()?;
         update(x, k, &h, &mut w, &mut v[..x.len()]);
         update(&transposed, k, &w, &mut h, &mut v[x.len()..]);
@@ -130,7 +135,8 @@ mod tests {
             cols: vec![0, 1, 2, 0, 1, 2],
             values: vec![1., 0.6, 0.8, 1., 0.6, 0.8],
         };
-        let fit = fit(&data, 2, &Default::default()).unwrap();
+        let training = Training::new(crate::Algorithm::Nmf, &Default::default());
+        let fit = fit(&data, 2, training, &Default::default()).unwrap();
         let mut residual = 0.;
         for i in 0..4 {
             for j in 0..3 {

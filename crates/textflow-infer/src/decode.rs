@@ -6,7 +6,7 @@ use textflow_neural::{Entity, Prediction};
 
 pub fn metadata(row: &Encoded) -> Prediction {
     Prediction {
-        tokens: row.value.len(),
+        tokens: row.len(),
         truncated: row.truncated,
         ..Default::default()
     }
@@ -17,15 +17,27 @@ pub fn prediction(model: &Model, raw: &[f32], row: &Encoded, text: &str) -> Resu
     if row.truncated {
         return Ok(prediction);
     }
-    let tokens = row.value.len();
+    let tokens = row.len();
     let d = model.dimensions;
+    ensure!(
+        raw.iter().all(|x| x.is_finite()),
+        "模型输出包含非有限数值，请核对输入或更换后端"
+    );
+    let num_rows = match model.task {
+        Task::Embedding if model.pooling == "mean" => tokens,
+        Task::Ner => tokens,
+        _ => 1,
+    };
+    let raw = raw
+        .get(..num_rows * d)
+        .ok_or_else(|| anyhow::anyhow!("模型输出长度不足"))?;
     match model.task {
         Task::Embedding => {
-            prediction.values = pool(&raw[..tokens * d], d, &model.pooling)?;
+            prediction.values = pool(raw, d, &model.pooling)?;
         }
         Task::Ner => {
             ensure!(model.labels.len() == d, "标注标签数量有误");
-            prediction.entities = entities(text, row, &raw[..tokens * d], &model.labels)?;
+            prediction.entities = entities(text, row, raw, &model.labels)?;
         }
         Task::Sentiment | Task::ZeroShot | Task::Rerank => prediction.values = raw.to_vec(),
         Task::Acceleration => bail!("加速包无法生成预测"),
@@ -72,8 +84,8 @@ fn top(scores: &[f32]) -> (usize, f32) {
 }
 
 fn entities(text: &str, row: &Encoded, raw: &[f32], labels: &[String]) -> Result<Vec<Entity>> {
-    let offsets = row.value.get_offsets();
-    let special = row.value.get_special_tokens_mask();
+    let offsets = row.offsets();
+    let special = row.special();
     let mut result: Vec<Entity> = Vec::new();
     let mut length = 0u32;
     for (i, scores) in raw.chunks_exact(labels.len()).enumerate() {
@@ -127,8 +139,8 @@ mod tests {
         data[0] = 3.;
         data[model.dimensions + 1] = 4.;
         data[2 * model.dimensions] = 9999.;
-        let row = Encoded {
-            value: Encoding::from_tokens(
+        let row = Encoded::from_encoding(
+            Encoding::from_tokens(
                 vec![
                     Token {
                         id: 1,
@@ -143,18 +155,17 @@ mod tests {
                 ],
                 0,
             ),
-            truncated: false,
-        };
+            false,
+            true,
+        );
         let p = prediction(model, &data, &row, "ab").unwrap();
         assert_eq!(&p.values[..2], &[0.6, 0.8]);
         assert!(!p.truncated);
         assert_eq!(p.tokens, 2);
         assert_eq!(pool(&[3., 4., 2., 0.], 2, "cls").unwrap(), [0.6, 0.8]);
         assert!(pool(&[0., 0.], 2, "cls").is_err());
-        let partial = Encoded {
-            truncated: true,
-            ..row
-        };
+        let mut partial = row;
+        partial.truncated = true;
         let p = prediction(model, &data, &partial, "ab").unwrap();
         assert!(p.truncated && p.values.is_empty() && p.entities.is_empty());
         assert_eq!(p.tokens, 2);
@@ -170,10 +181,7 @@ mod tests {
                 offsets: (i, i + c.len_utf8()),
             })
             .collect();
-        let row = Encoded {
-            value: Encoding::from_tokens(tokens, 0),
-            truncated: false,
-        };
+        let row = Encoded::from_encoding(Encoding::from_tokens(tokens, 0), false, true);
         let labels = vec!["O".into(), "B-LOC".into(), "I-LOC".into()];
         let mut scores = vec![0.; 15];
         for (i, label) in [1, 2, 0, 2, 1].into_iter().enumerate() {

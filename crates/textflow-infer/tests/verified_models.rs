@@ -75,9 +75,22 @@ fn verify(id: &str, backend: &str, items: Vec<Input>) -> Vec<Prediction> {
     assert_eq!(rows.len(), size);
     // Compare the worker's manual overflow handling with the tokenizer's
     // ordinary paired template. Count non-padding tokens including prefixes.
-    let path = std::path::PathBuf::from(root)
+    // The worker can run offline with an empty user library. The integration
+    // test executable lives in a different directory, so resolve the bundled
+    // reference relative to the worker, not relative to the test runner.
+    let user_path = std::path::PathBuf::from(&root)
         .join(id)
         .join("tokenizer.json");
+    let path = if user_path.is_file() {
+        user_path
+    } else {
+        std::path::Path::new(env!("CARGO_BIN_EXE_textflow-infer"))
+            .parent()
+            .unwrap()
+            .join(textflow_models::BUNDLED_DIR)
+            .join(id)
+            .join("tokenizer.json")
+    };
     let mut tokenizer = tokenizers::Tokenizer::from_file(path).unwrap();
     tokenizer.with_padding(None);
     tokenizer.with_truncation(None).unwrap();
@@ -301,7 +314,7 @@ fn malformed_or_oversized_frames_cannot_trigger_partial_inference() {
 }
 
 #[test]
-#[ignore = "needs the eight verified model directories and the acceleration package for optional backends"]
+#[ignore = "requires eight local models (bundled or user) and acceleration for optional backends"]
 fn verified_models() {
     let backend = std::env::var("TEXTFLOW_INFER_TEST_BACKEND").unwrap_or_else(|_| "rten".into());
     check_catalog(&backend);

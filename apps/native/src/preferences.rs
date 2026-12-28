@@ -1,4 +1,5 @@
 use super::*;
+use gpui_liquid_glass::Form as GlassForm;
 use serde::{Deserialize, Serialize};
 #[derive(Default, Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]
@@ -8,6 +9,16 @@ pub struct Preferences {
     pub motion: u8,
     pub compact: bool,
     pub nav_width: f32,
+    pub welcome_seen: bool,
+    /// Logical position within the draggable area, independent of window size and DPI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orb_position: Option<[f32; 2]>,
+    #[serde(
+        default,
+        deserialize_with = "coach::read_histories",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub lessons: std::collections::BTreeMap<String, coach::CourseHistory>,
     // Older preferences used a reference boolean or numbered engine
     // selector. Preserve only the acknowledgement across unrelated edits.
     #[serde(rename = "execution", skip_serializing)]
@@ -15,15 +26,31 @@ pub struct Preferences {
     #[serde(alias = "reference", skip_serializing_if = "std::ops::Not::not")]
     pending_upgrade: bool,
     pub threads: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve_mib: Option<u64>,
 }
 impl Preferences {
+    fn save(&self, directory: &std::path::Path) -> anyhow::Result<()> {
+        anyhow::ensure!(directory.is_absolute(), "无法确定工作区目录");
+        let path = directory.join("native-preferences.json");
+        // A lesson saves after every successful step. Never truncate the last
+        // usable preferences when the new snapshot cannot be written.
+        let mut next = tempfile::NamedTempFile::new_in(directory)?;
+        std::io::Write::write_all(next.as_file_mut(), &serde_json::to_vec_pretty(self)?)?;
+        next.persist(path)?;
+        Ok(())
+    }
+
     fn normalize(&mut self) {
         let old = self.retired_mode.take();
         self.pending_upgrade |= matches!(old.as_u64(), Some(2 | 3))
             || matches!(old.as_str(), Some("compatibility" | "reference"));
-        if ![0, 1, 2, 4, 8, 16].contains(&self.threads) {
+        if ![0, 1, 2, 4, 6, 8, 12, 16, 32].contains(&self.threads) {
             self.threads = 0;
         }
+        self.reserve_mib = self
+            .reserve_mib
+            .filter(|&v| v > 0 && v.checked_mul(1 << 20).is_some());
     }
     pub fn run_warning(&self, workflow: &Workflow) -> Option<&'static str> {
         if !workflow.native_profile() && self.pending_upgrade {
@@ -76,21 +103,17 @@ pub fn load() -> Preferences {
 }
 impl Studio {
     pub fn save_preferences(&mut self, cx: &mut Context<Self>) {
-        if !self.workspace_dir.is_absolute() {
-            self.notice
-                .error("无法确定工作区目录，本次设置仅在当前会话生效".to_owned());
-            cx.notify();
-            return;
-        }
-        let path = self.workspace_dir.join("native-preferences.json");
-        if let Ok(bytes) = serde_json::to_vec_pretty(&self.prefs)
-            && let Err(e) = std::fs::write(path, bytes)
-        {
-            self.notice.error(format!("无法保存设置 · {e}"))
+        if let Err(e) = self.prefs.save(&self.workspace_dir) {
+            let message = format!("无法保存设置，更改仅在当前会话生效。{e}");
+            if let Some(panel) = &mut self.monitor.panel {
+                panel.error = Some(message);
+            } else {
+                self.notice.error(message);
+            }
         }
         cx.notify()
     }
-    fn configure(&mut self, k: usize, v: u8, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn configure(&mut self, k: usize, v: u8, w: &mut Window, cx: &mut Context<Self>) {
         match k {
             0 => self.prefs.mode = v,
             1 => self.prefs.surface = v,
@@ -104,10 +127,8 @@ impl Studio {
     }
     pub fn preferences(&self, p: Palette, cx: &Context<Self>) -> Div {
         let a = appearance::current(cx);
-        let mut appearance = paper(p)
-            .p(px(20.))
-            .gap(px(13.))
-            .child(heading("外观与交互", p));
+        let form = GlassForm::new(p);
+        let mut appearance = form.card().gap(px(13.)).child(form.section("外观与交互"));
         for (i, (id, label, options, index)) in [
             (
                 "themes",
@@ -131,21 +152,21 @@ impl Studio {
         .into_iter()
         .enumerate()
         {
-            appearance = appearance.child(
-                row()
-                    .justify_between()
-                    .child(text(label, 14., ink(p)))
-                    .child(Tabs::labels(
-                        id,
-                        p,
-                        options
-                            .into_iter()
-                            .enumerate()
-                            .map(|(j, name)| (name, j == index as usize, j as u8)),
-                        false,
-                        cx.listener(move |this, v: &u8, w, cx| this.configure(i, *v, w, cx)),
-                    )),
-            );
+            let choice = form
+                .actions()
+                .justify_between()
+                .child(text(label, 14., ink(p)))
+                .child(Tabs::labels(
+                    id,
+                    p,
+                    options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(j, name)| (name, j == index as usize, j as u8)),
+                    false,
+                    cx.listener(move |this, v: &u8, w, cx| this.configure(i, *v, w, cx)),
+                ));
+            appearance = appearance.child(self.setting_control(id, choice, p));
         }
         let info = if a.glass {
             "流动玻璃已启用 · GPUI / Direct3D 11"
@@ -164,190 +185,222 @@ impl Studio {
         } else {
             "当前流程将从语料重新计算。含文本向量的步骤会重新推理。已保存的历史记录会保留。"
         };
-        let thread_text = if std::env::var("TEXTFLOW_THREADS")
+        let thread_override = std::env::var("TEXTFLOW_THREADS")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .is_some_and(|v| (1..=32).contains(&v))
-        {
+            .is_some_and(|v| (1..=32).contains(&v));
+        let thread_text = if thread_override {
             format!(
-                "当前由 TEXTFLOW_THREADS 指定，上限 {} 个线程。",
+                "当前由 TEXTFLOW_THREADS 指定，上限 {} 个线程。这里的选择会保存，取消该环境变量并重启后生效。",
                 textflow_core::thread_limit()
             )
         } else {
             format!(
-                "当前上限 {} 个线程。自动模式最多使用 6 个，小任务按需串行处理。更改后重启应用生效。",
+                "当前上限 {} 个线程。自动模式按可用处理器数选择，最多 16 个。小任务按需串行。更改后重启应用生效。",
                 textflow_core::thread_limit()
             )
         };
-        let body =
-            col()
-                .p(px(24.))
-                .gap(px(16.))
-                .child(appearance.child(hairline(p)).child(tiny(info, p)))
-                .child(
-                    paper(p)
-                        .p(px(20.))
-                        .gap(px(12.))
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .gap(px(8.))
-                                .child(heading("本机计算", p))
-                                .child(gap())
-                                .when(has_workflow, |line| {
-                                    line.child(Tabs::labels(
-                                        "run-mode",
-                                        p,
-                                        [("完整复算", false), ("增量运行", true)].into_iter().map(
-                                            |(name, v)| (name, self.graph.incremental == v, v),
-                                        ),
-                                        false,
-                                        cx.listener(|this, v: &bool, _, cx| {
-                                            this.graph.incremental = *v;
-                                            cx.notify()
-                                        }),
-                                    ))
-                                }),
-                        )
-                        .child(text(run_hint, 13., muted(p)).line_height(px(21.)))
-                        .when(has_workflow, |body| {
-                            body.child(tiny("运行方式仅在本次会话的当前工作流中生效。", p))
-                        })
-                        .when(self.prefs.pending_upgrade, |body| {
-                            body.child(
-                                text(
-                                    "旧版计算偏好已停用。首次运行前会提示算法变化。",
-                                    13.,
-                                    p.amber,
-                                )
-                                .line_height(px(21.)),
-                            )
-                        })
-                        .child(hairline(p))
-                        .child(
-                            row()
-                                .flex_wrap()
-                                .gap(px(8.))
-                                .child(bold("计算线程", 14., ink(p)))
-                                .child(gap())
-                                .child(Tabs::labels(
-                                    "thread-limit",
-                                    p,
-                                    [
-                                        ("自动", 0),
-                                        ("1", 1),
-                                        ("2", 2),
-                                        ("4", 4),
-                                        ("8", 8),
-                                        ("16", 16),
-                                    ]
-                                    .into_iter()
-                                    .map(|(s, v)| (s, self.prefs.threads == v, v)),
-                                    false,
-                                    cx.listener(|this, v: &u8, _, cx| {
-                                        this.prefs.threads = *v;
-                                        this.save_preferences(cx)
-                                    }),
-                                )),
-                        )
-                        .child(text(thread_text, 13., muted(p)).line_height(px(21.))),
-                )
-                .child(self.plugin_card(p, cx))
-                .child(self.model_card(p, cx))
-                .child(
-                    paper(p)
-                        .p(px(20.))
-                        .gap(px(12.))
-                        .child(heading("本地工作区", p))
-                        .child(
-                            text(
-                                self.workspace_dir.to_string_lossy().into_owned(),
-                                13.,
-                                muted(p),
-                            )
-                            .line_height(px(21.)),
-                        )
-                        .child(
-                            row()
-                                .gap(px(10.))
-                                .child(
-                                    button("folder", Icon::FolderOpen, "打开目录", false, cx)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            cx.open_with_system(&this.workspace_dir)
-                                        })),
-                                )
-                                .child(
-                                    button("reload", Icon::RefreshCw, "刷新项目", false, cx)
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.send(Op::LoadWorkspace, json!({}), w, cx)
-                                        })),
-                                ),
-                        )
-                        .child(tiny(
-                            format!(
-                                "{} 个可用节点  ·  {} 个项目  ·  本地处理",
-                                self.ws.node_definitions.len(),
-                                self.ws.recent_projects.len()
-                            ),
-                            p,
-                        ))
-                        .children(
-                            self.ws
-                                .index_warnings
-                                .iter()
-                                .map(|message| text(message.clone(), 13., p.minus)),
-                        )
-                        .children(
-                            self.ws
-                                .plugin_errors
-                                .iter()
-                                .map(|err| text(string(err), 13., p.minus)),
-                        ),
-                )
-                .child(
-                    paper(p)
-                        .p(px(20.))
-                        .gap(px(12.))
-                        .child(heading("键盘快捷键", p))
-                        .children(
-                            [
-                                ("当前页面的使用指南", "F1"),
-                                ("切换页面", "Ctrl + 1 … 9"),
-                                ("收起或展开侧栏", "Ctrl + B"),
-                                ("搜索当前列表", "Ctrl + F"),
-                                ("查找页面、结果表、词表或节点", "Ctrl + P"),
-                                ("粘贴文件到概览或语料库", "Ctrl + V"),
-                                ("从分析结果查语境", "Ctrl + E"),
-                                ("复制结果行和列名", "Ctrl + C"),
-                                ("复制完整记录为 JSON", "Ctrl + Shift + C"),
-                                ("添加语料", "Ctrl + I"),
-                                ("检查原生流程", "Ctrl + K"),
-                                ("复制分析并调整参数", "Ctrl + D"),
-                                ("保存流程", "Ctrl + S"),
-                                ("运行流程", "F5"),
-                                ("确认编辑", "Ctrl + Enter"),
-                            ]
-                            .map(|(a, b)| {
-                                row()
-                                    .justify_between()
-                                    .child(text(a, 13., ink(p)))
-                                    .child(bold(b, 13., muted(p)))
-                            }),
-                        ),
-                )
-                .child(tiny(
-                    format!(
-                        "TextFlow Studio {}   ·   Rust  /  GPUI Liquid Glass",
-                        env!("CARGO_PKG_VERSION")
-                    ),
+        let run_line = form
+            .actions()
+            .justify_between()
+            .child(form.section("本机计算"))
+            .when(has_workflow, |line| {
+                line.child(Tabs::labels(
+                    "run-mode",
                     p,
-                ));
+                    [("完整复算", false), ("增量运行", true)]
+                        .into_iter()
+                        .map(|(name, v)| (name, self.graph.incremental == v, v)),
+                    false,
+                    cx.listener(|this, v: &bool, _, cx| {
+                        this.graph.incremental = *v;
+                        cx.notify()
+                    }),
+                ))
+            });
+        let threads = Tabs::labels(
+            "thread-limit",
+            p,
+            [
+                ("自动", 0),
+                ("1", 1),
+                ("2", 2),
+                ("4", 4),
+                ("6", 6),
+                ("8", 8),
+                ("12", 12),
+                ("16", 16),
+                ("32", 32),
+            ]
+            .into_iter()
+            .map(|(s, v)| (s, self.prefs.threads == v, v)),
+            false,
+            cx.listener(|this, v: &u8, _, cx| {
+                this.prefs.threads = *v;
+                this.save_preferences(cx)
+            }),
+        );
+        let thread_line = form
+            .actions()
+            .justify_between()
+            .child(bold("计算线程", 14., ink(p)))
+            .child(threads);
+        let monitor = link("settings-monitor", "资源监控与预留设置", p)
+            .on_click(cx.listener(|s, _, w, cx| s.open_monitor(w, cx)));
+        let run_controls = if has_workflow {
+            form.stack()
+                .child(self.setting_control("run-mode", run_line, p))
+                .child(form.hint(run_hint))
+                .child(form.hint("运行方式仅在本次会话的当前工作流中生效。"))
+        } else {
+            form.stack().child(run_line).child(self.setting_control(
+                "run-mode",
+                form.hint(run_hint),
+                p,
+            ))
+        };
+        let compute = form
+            .card()
+            .gap(px(12.))
+            .child(run_controls)
+            .when(self.prefs.pending_upgrade, |body| {
+                body.child(form.callout("旧版计算偏好已停用。首次运行前会提示算法变化。", p.amber))
+            })
+            .child(hairline(p))
+            .child(self.setting_control("thread-limit", thread_line, p))
+            .child(form.hint(thread_text))
+            .child(hairline(p))
+            .child(
+                form.actions()
+                    .gap(px(8.))
+                    .child(bold("系统预留内存", 14., ink(p)))
+                    .child(tiny(self.reserve_label(), p))
+                    .child(gap())
+                    .child(self.setting_control("settings-monitor", monitor, p)),
+            )
+            .child(form.hint(
+                "预留之外的可用内存都可用于计算。优先保持当前并行度，内存不足时再减少线程。",
+            ));
+        let folder = button("folder", Icon::FolderOpen, "打开目录", false, cx)
+            .on_click(cx.listener(|this, _, _, cx| cx.open_with_system(&this.workspace_dir)));
+        let reload = button("reload", Icon::RefreshCw, "刷新项目", false, cx)
+            .on_click(cx.listener(|this, _, w, cx| this.send(Op::LoadWorkspace, json!({}), w, cx)));
+        let body = form
+            .stack()
+            .p(px(if self.compact { 14. } else { 24. }))
+            .gap(px(16.))
+            .child(appearance.child(hairline(p)).child(form.hint(info)))
+            .child(compute)
+            .child(self.plugin_card(p, cx))
+            .child(self.model_card(p, cx))
+            .child(
+                form.card()
+                    .gap(px(12.))
+                    .child(form.section("本地工作区"))
+                    .child(
+                        text(
+                            self.workspace_dir.to_string_lossy().into_owned(),
+                            13.,
+                            muted(p),
+                        )
+                        .line_height(px(21.)),
+                    )
+                    .child(
+                        form.actions()
+                            .gap(px(10.))
+                            .child(self.setting_control("folder", folder, p))
+                            .child(self.setting_control("reload", reload, p)),
+                    )
+                    .child(tiny(
+                        format!(
+                            "{} 个可用节点  ·  {} 个项目  ·  本地处理",
+                            self.ws.node_definitions.len(),
+                            self.ws.recent_projects.len()
+                        ),
+                        p,
+                    ))
+                    .children(
+                        self.ws
+                            .index_warnings
+                            .iter()
+                            .map(|message| text(message.clone(), 13., p.minus)),
+                    )
+                    .children(
+                        self.ws
+                            .plugin_errors
+                            .iter()
+                            .map(|err| text(string(err), 13., p.minus)),
+                    ),
+            )
+            .child(
+                form.card()
+                    .gap(px(12.))
+                    .child(self.setting_control("shortcuts", form.section("键盘快捷键"), p))
+                    .children(
+                        [
+                            ("当前页面的使用指南", "F1"),
+                            ("操作精灵与分步练习，编辑时定位字段", "F2"),
+                            ("切换页面", "Ctrl + 1 … 9"),
+                            ("收起或展开侧栏", "Ctrl + B"),
+                            ("资源监控与预留设置", "Ctrl + Shift + M"),
+                            ("搜索当前列表", "Ctrl + F"),
+                            ("查找页面、结果表、词表或节点", "Ctrl + P"),
+                            ("粘贴文件到概览或语料库", "Ctrl + V"),
+                            ("从分析结果查语境", "Ctrl + E"),
+                            ("复制结果行和列名", "Ctrl + C"),
+                            ("复制完整记录为 JSON", "Ctrl + Shift + C"),
+                            ("添加语料", "Ctrl + I"),
+                            ("检查原生流程", "Ctrl + K"),
+                            ("复制分析并调整参数", "Ctrl + D"),
+                            ("保存流程", "Ctrl + S"),
+                            ("运行流程", "F5"),
+                            ("确认编辑", "Ctrl + Enter"),
+                        ]
+                        .map(|(a, b)| {
+                            row()
+                                .justify_between()
+                                .child(text(a, 13., ink(p)))
+                                .child(bold(b, 13., muted(p)))
+                        }),
+                    ),
+            )
+            .child(tiny(
+                format!(
+                    "TextFlow Studio {}   ·   Rust  /  GPUI Liquid Glass",
+                    env!("CARGO_PKG_VERSION")
+                ),
+                p,
+            ));
         scroll("settings-content", &self.scroll, body)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::Preferences;
+    #[test]
+    fn unreadable_lessons_do_not_destroy_other_progress_or_settings() -> anyhow::Result<()> {
+        let original = serde_json::json!({
+            "mode":2,"threads":6,"welcome_seen":true,
+            "lessons":{"one":{"tracks":[{"track":"Personal","index":3},{"track":{"Workshop":"Unknown"}}]},
+                "other":{"tracks":[{"index":490},{"course":6,"index":2}]},"bad":false}
+        });
+        let mut prefs: Preferences = serde_json::from_value(original)?;
+        assert_eq!(prefs.lessons.len(), 1);
+        assert!(prefs.lessons["one"].caption().unwrap().contains("4 / 14"));
+        let tmp = tempfile::tempdir()?;
+        prefs.save(tmp.path())?;
+        prefs.threads = 12;
+        prefs.save(tmp.path())?;
+        let restored: Preferences =
+            serde_json::from_slice(&std::fs::read(tmp.path().join("native-preferences.json"))?)?;
+        assert_eq!(
+            (restored.mode, restored.threads, restored.welcome_seen),
+            (2, 12, true)
+        );
+        assert_eq!(restored.lessons.len(), 1);
+        assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
+        Ok(())
+    }
     #[test]
     fn previous_preferences_retain_appearance_and_warn_until_acknowledged() {
         let mut workflow = super::Workflow::default();

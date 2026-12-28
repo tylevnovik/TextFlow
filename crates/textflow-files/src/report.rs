@@ -1,17 +1,31 @@
+mod options;
 mod reissue;
 use crate::{
     Sheet,
     cache::{ExportCache, Fingerprint},
     charts::{self, clip, escape},
-    value_text, write_csv, write_workbook,
+    output::{csv_with_options, workbook_with_options},
+    value_text,
 };
 use anyhow::{Result, ensure};
+pub use options::{ChartOptions, CsvOptions, ExportOptions, Freeze, WorkbookOptions};
 pub use reissue::{ExportTicket, OutputFile};
 use std::{
     fs::File,
     io::{BufWriter, Write},
     path::{Path, PathBuf},
 };
+
+type Available<'a> = dyn Fn() -> Result<Option<u64>> + Sync + 'a;
+
+/// With no live reading keep the existing high-DPI fallback. One slot is
+/// always allowed to probe a cache hit, which needs no raster allocation.
+fn raster_slots(dpi: u32, workers: usize, available: Option<u64>) -> usize {
+    let limit = available.map_or(if dpi <= 420 { 3 } else { 1 }, |free| {
+        usize::try_from(free / charts::png_workspace(dpi)).unwrap_or(usize::MAX)
+    });
+    limit.min(workers).max(1)
+}
 
 #[derive(Default, Clone, Copy)]
 pub struct Formats {
@@ -75,7 +89,39 @@ impl Report<'_> {
         dpi: u32,
         cache: Option<&ExportCache>,
     ) -> Result<(Vec<OutputFile>, usize)> {
+        self.write_scheduled(dir, formats, dpi, cache, &|| Ok(None))
+    }
+    /// The host has already subtracted its system reserve. Refresh between
+    /// raster groups since other output formats may be running concurrently.
+    pub fn write_scheduled(
+        &self,
+        dir: &Path,
+        formats: Formats,
+        dpi: u32,
+        cache: Option<&ExportCache>,
+        available: &Available<'_>,
+    ) -> Result<(Vec<OutputFile>, usize)> {
+        self.write_configured(
+            dir,
+            formats,
+            dpi,
+            ExportOptions::default(),
+            cache,
+            available,
+        )
+    }
+    /// Write one node's output with its own formatting and cache identity.
+    pub fn write_configured(
+        &self,
+        dir: &Path,
+        formats: Formats,
+        dpi: u32,
+        options: ExportOptions,
+        cache: Option<&ExportCache>,
+        available: &Available<'_>,
+    ) -> Result<(Vec<OutputFile>, usize)> {
         use std::sync::atomic::{AtomicUsize, Ordering};
+        options.validate(formats)?;
         let hits = AtomicUsize::new(0);
         ensure!(
             !formats.png || (72..=1200).contains(&dpi),
@@ -109,7 +155,7 @@ impl Report<'_> {
             ];
             let results = work
                 .into_par_iter()
-                .map(|fmt| self.write_prepared(dir, fmt, dpi, cache))
+                .map(|fmt| self.write_configured(dir, fmt, dpi, options, cache, available))
                 .collect::<Result<Vec<_>>>()?;
             let mut total = 0;
             for (paths, n) in results {
@@ -119,6 +165,9 @@ impl Report<'_> {
             return Ok((files, total));
         }
         if formats.csv {
+            // The cache lives for one worker session. Include all per-format
+            // settings in both its layout hint and complete data fingerprint.
+            let tag = format!("csv:{:?}", options.csv);
             let save = |&table: &&Sheet<'_>| -> Result<OutputFile> {
                 table.checkpoint()?;
                 ensure!(
@@ -133,15 +182,15 @@ impl Report<'_> {
                 let mut ticket = None;
                 if let Some(cache) = cache.filter(|_| table.count <= 4_000_000) {
                     let (key, hit) =
-                        cache.tabular("csv", std::slice::from_ref(table), &path, || {
-                            write_csv(table, &path)
+                        cache.tabular(&tag, std::slice::from_ref(table), &path, || {
+                            csv_with_options(table, &path, options.csv)
                         })?;
                     ticket = Some(key);
                     if hit {
                         hits.fetch_add(1, Ordering::Relaxed);
                     }
                 } else {
-                    write_csv(table, &path)?;
+                    csv_with_options(table, &path, options.csv)?;
                 }
                 Ok(OutputFile::binary(path, ticket))
             };
@@ -168,27 +217,43 @@ impl Report<'_> {
             if let Some(cache) =
                 cache.filter(|_| self.sheets.iter().map(|s| s.count).sum::<usize>() <= 6_000_000)
             {
-                let (key, hit) = cache.tabular("xlsx", &self.sheets, &path, || {
-                    write_workbook(&self.sheets, &path)
+                let tag = format!("xlsx:{:?}", options.workbook);
+                let (key, hit) = cache.tabular(&tag, &self.sheets, &path, || {
+                    workbook_with_options(&self.sheets, &path, options.workbook)
                 })?;
                 ticket = Some(key);
                 if hit {
                     hits.fetch_add(1, Ordering::Relaxed);
                 }
             } else {
-                write_workbook(&self.sheets, &path)?;
+                workbook_with_options(&self.sheets, &path, options.workbook)?;
             }
             files.push(OutputFile::binary(path, ticket));
         }
         if formats.html || formats.png {
-            let charts = charts::build(&self.sheets, cache)?;
+            let charts = if formats.png || options.include_charts {
+                charts::configured(&self.sheets, cache, options.charts)?
+            } else {
+                vec![]
+            };
             if formats.html {
                 let path = dir.join("report.html");
-                let ticket = self.html(&path, &charts, &Default::default(), cache)?;
+                let embedded = if options.include_charts {
+                    &charts[..]
+                } else {
+                    &[]
+                };
+                let ticket = self.html(
+                    &path,
+                    embedded,
+                    &Default::default(),
+                    options.preview_rows,
+                    cache,
+                )?;
                 files.push(OutputFile { path, ticket });
             }
             if formats.png {
-                let (png, n) = Self::png_files(dir, &charts, dpi, cache, &|| {
+                let (png, n) = Self::png_files(dir, &charts, dpi, cache, available, &|| {
                     for sheet in &self.sheets {
                         sheet.checkpoint()?;
                     }
@@ -205,6 +270,7 @@ impl Report<'_> {
         charts: &[charts::Chart],
         dpi: u32,
         cache: Option<&ExportCache>,
+        available: &Available<'_>,
         check: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<(Vec<OutputFile>, usize)> {
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -213,29 +279,43 @@ impl Report<'_> {
         let draw = |chart: &charts::Chart| -> Result<OutputFile> {
             check()?;
             let path = dir.join(format!("{}.png", chart.key));
+            let render = || {
+                if let Some(bytes) = available()? {
+                    let needed = charts::png_workspace(dpi);
+                    ensure!(
+                        bytes >= needed,
+                        "绘制一张 {dpi} DPI 图表预计需要 {} MiB，扣除系统预留后只剩 {} MiB。请释放内存或降低导出分辨率。",
+                        needed.div_ceil(1 << 20),
+                        bytes / (1 << 20)
+                    );
+                }
+                charts::png(chart, &path, dpi)
+            };
             let mut ticket = None;
             if let Some(cache) = cache {
                 let key = Fingerprint::png(&chart.svg, dpi);
                 ticket = Some(key);
-                if cache.write(key, &path, || charts::png(chart, &path, dpi))? {
+                if cache.write(key, &path, render)? {
                     hits.fetch_add(1, Ordering::Relaxed);
                 }
             } else {
-                charts::png(chart, &path, dpi)?;
+                render()?;
             }
             Ok(OutputFile::binary(path, ticket))
         };
-        // Only fan out inside the caller's pool. Do not start Rayon's
-        // global pool. Bound transient RGBA allocations for high DPI.
-        if rayon::current_thread_index().is_some() && dpi <= 420 && charts.len() > 1 {
-            use rayon::prelude::*;
-            for group in charts.chunks(3) {
+        // Stay inside the caller's pool. Never start the global pool.
+        let workers = rayon::current_thread_index().map_or(1, |_| rayon::current_num_threads());
+        let mut pending = charts;
+        while !pending.is_empty() {
+            let slots = raster_slots(dpi, workers, available()?).min(pending.len());
+            let (group, rest) = pending.split_at(slots);
+            if let [one] = group {
+                files.push(draw(one)?);
+            } else {
+                use rayon::prelude::*;
                 files.extend(group.par_iter().map(draw).collect::<Result<Vec<_>>>()?);
             }
-        } else {
-            for chart in charts {
-                files.push(draw(chart)?);
-            }
+            pending = rest;
         }
 
         Ok((files, hits.into_inner()))
@@ -275,6 +355,7 @@ impl Report<'_> {
         path: &Path,
         charts: &[charts::Chart],
         counts: &std::collections::HashMap<&str, usize>,
+        preview_rows: usize,
         cache: Option<&ExportCache>,
     ) -> Result<Option<ExportTicket>> {
         let mut header = BufWriter::new(File::create_new(path)?);
@@ -295,7 +376,7 @@ impl Report<'_> {
         }
         write!(
             file,
-            "<h2>结果表</h2><p>每张表展示前 12 行，长文本在此处省略。表头右侧显示完整行数。</p>"
+            "<h2>结果表</h2><p>每张表展示前 {preview_rows} 行，长文本在此处省略。表头右侧显示完整行数。</p>"
         )?;
         for table in self.sheets.iter().filter(|t| t.count > 0) {
             write!(
@@ -308,7 +389,7 @@ impl Report<'_> {
                 write!(file, "<th>{}</th>", escape(name))?;
             }
             write!(file, "</tr></thead><tbody>")?;
-            for i in 0..table.count.min(12) {
+            for i in 0..table.count.min(preview_rows) {
                 let row = table.row(i)?;
                 write!(file, "<tr>")?;
                 for key in &table.fields {
@@ -343,6 +424,48 @@ pub use saved::{ArchiveTable, ArchiveWriter, StoredTable};
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn raster_width_follows_dpi_and_available_bytes_and_preserves_cache_hits() -> Result<()> {
+        let frame = charts::png_workspace(320);
+        assert_eq!(frame, 1800 * 1110 * 8 + (1 << 20));
+        assert_eq!(raster_slots(320, 16, Some(frame * 11)), 11);
+        assert_eq!(raster_slots(320, 4, Some(frame * 11)), 4);
+        assert_eq!(raster_slots(320, 16, Some(frame * 3 - 1)), 2);
+        assert_eq!(raster_slots(1200, 16, Some(frame * 11)), 1);
+        assert_eq!(raster_slots(320, 16, None), 3);
+        assert_eq!(raster_slots(1200, 16, None), 1);
+        let d = tempfile::tempdir()?;
+        let rows = [json!({"term":"统计","tf":12})];
+        let table = Report {
+            title: "分析",
+            summary: vec![],
+            notes: vec![],
+            sheets: vec![Sheet::json("frequency_table", "词频", &rows)?],
+        };
+        let format = Formats {
+            png: true,
+            ..Default::default()
+        };
+        let mut cache = ExportCache::default();
+        cache.begin("doc", false);
+        let denied = table.write_scheduled(d.path(), format, 100, Some(&cache), &|| Ok(Some(0)));
+        assert!(denied.err().is_some_and(|e| e.to_string().contains("DPI")));
+        assert!(d.path().read_dir()?.next().is_none());
+        let (files, hits) = table.write_scheduled(d.path(), format, 100, Some(&cache), &|| {
+            Ok(Some(charts::png_workspace(100)))
+        })?;
+        assert_eq!((files.len(), hits), (1, 0));
+        cache.begin("doc", true);
+        let other = tempfile::tempdir()?;
+        let (copied, hits) =
+            table.write_scheduled(other.path(), format, 100, Some(&cache), &|| Ok(Some(0)))?;
+        assert_eq!(hits, 1);
+        assert_eq!(
+            std::fs::read(&files[0].path)?,
+            std::fs::read(&copied[0].path)?
+        );
+        Ok(())
+    }
     #[test]
     fn cache_follows_actual_data_and_never_reopens_user_files() -> Result<()> {
         use std::fs;

@@ -10,6 +10,7 @@ use crate::{
 };
 use anyhow::Result;
 use flate2::{Compression, write::GzEncoder};
+mod algorithms;
 mod encoded;
 pub(super) use encoded::ArchiveCache;
 use rusqlite::{Connection, params};
@@ -218,7 +219,8 @@ pub fn trace(
                 .operations
                 .get(&format!("@{}", node.node_id))
                 .or_else(|| report.operations.get("keyword_extraction"))
-                .is_some_and(|op| op.details["keyword_method"] == "yake")
+                .and_then(|op| op.details["keyword_method"].as_str())
+                .is_some_and(|m| m != "tfidf")
         {
             continue;
         }
@@ -243,30 +245,8 @@ pub fn trace(
         0
     };
     let mut algorithms = json!({});
+    let phrase_table = plan.config("dictionary_input")["use_phrase_lexicon"] != false;
     for n in plan.ordered() {
-        let method = match n.node_type.as_str() {
-            "tokenize" if n.config["language_mode"] == "en" => "英文词切分与短语保护",
-            "tokenize" if n.config["language_mode"] == "zh" => "中文 jieba-rs 与短语保护",
-            "tokenize" => "jieba-rs 与中英文分段切词",
-            "apply_dictionary_rules" if n.config["conflict_resolution"] == "first_match" => {
-                "同类规则首条优先 · 命中后停止"
-            }
-            "filter_terms" if n.config["filter_by_pos"] == true => "词频与中文词性过滤 · jieba-rs",
-            "overlay_dictionary_rules" => "按节点顺序叠加本次临时规则",
-            "select_dictionary_tables" => "按分表编号或类型选择规则",
-            "clean_text" | "normalize_text" | "apply_dictionary_rules" | "filter_terms" => {
-                "逐文档规则处理"
-            }
-            "keyword_extraction" | "feature_term_selection" => "平滑 TF-IDF",
-            "similarity_analysis" => "稀疏余弦相似度 · 全局 Top K",
-            "keyword_clustering" => "球面 K 均值 · 词向量",
-            "document_clustering" => "球面 K 均值 · 稀疏主成分投影",
-            "institution_topic_analysis" => "文档簇主题汇总",
-            "institution_keyword_analysis" => "按机构、关键词与年份汇总",
-            kind if plan::COUNTS.contains(&kind) => "词项计数",
-            kind if plan::SINKS.contains(&kind) => "本地文件导出",
-            _ => "项目数据读取",
-        };
         let method = report
             .operations
             .get(&format!("@{}", n.node_id))
@@ -274,14 +254,15 @@ pub fn trace(
             .filter(|op| {
                 op.details.get("timing_scope").is_none()
                     || op.details.get("keyword_method").is_some()
+                    || op.details.get("similarity_method").is_some()
             })
-            .map_or(method, |s| s.method);
+            .map_or_else(|| algorithms::fallback(n, phrase_table), |s| s.method);
         algorithms[&n.node_id] = json!({"backend":"rust","method":method});
     }
     json!({"version":2,"mode":"rust","engine":report.engine,"engine_version":report.version,"workflow_hash":workflow_hash,
         "frequency_top_n":plan.config("frequency_statistics")["top_n"],
         "count_inputs":plan.count_inputs(),
-        "input_sha256":report.input_sha256,"dictionary_hash":dictionary_hash,"workers":runtime::threads(),
+        "input_sha256":report.input_sha256,"dictionary_hash":dictionary_hash,"workers":report.parallelism,
         "batches":plan.batches_json(),"analysis_outputs":plan.published(),"analysis_passes":plan.pass_count(),"text_routes":report.routes,"route_names":plan.route_names(),"candidates":candidates,"groups":groups,"cache_hits":cached,"reused_documents":reused,"document_count":report.document_count,
         "compile_ms":ms(compile_ms),"statistics_ms":ms(report.statistics_ms),"preparation_ms":ms(report.preparation_ms),
         "vectors_ms":ms(report.vectors_ms),"total_compute_ms":ms(report.duration_ms),"parallel_branches":report.parallel_branches,

@@ -99,8 +99,8 @@ impl Csr {
 }
 
 /// A repeatable positive initialization. Values are generated in fixed cell order.
-pub(super) fn initial(n: usize) -> Vec<f64> {
-    let mut x = 42u64;
+pub(super) fn initial(n: usize, seed: u32) -> Vec<f64> {
+    let mut x = u64::from(seed);
     (0..n)
         .map(|_| {
             x = x

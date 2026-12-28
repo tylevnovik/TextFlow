@@ -20,48 +20,48 @@ pub(super) fn edges(
 ) -> Result<()> {
     let mut near = Vec::new();
     let mut duplicates = Vec::new();
+    let near_k = o.neighbor_k();
+    let duplicate_k = o.duplicate_k();
+    let width = near_k.max(duplicate_k);
     for (id, edges) in graph.iter().enumerate() {
         if id % 128 == 0 {
             check()?;
         }
-        for (i, hit) in edges.iter().take(o.top_k).enumerate() {
-            let network = o.neighbors && hit.score >= o.min_similarity;
-            let duplicate = o.duplicates && hit.score >= o.duplicate_threshold;
+        for (i, hit) in edges.iter().take(width).enumerate() {
+            let network = i < near_k && hit.score >= o.min_similarity;
+            let duplicate = i < duplicate_k && hit.score >= o.duplicate_threshold;
             if !network && !duplicate {
                 break;
             }
-            let back = graph[hit.id]
+            let reverse_rank = graph[hit.id]
                 .iter()
-                .take(o.top_k)
+                .take(width)
                 .position(|v| v.id == id)
                 .map(|r| r + 1);
-            if hit.id < id && back.is_some() {
-                continue;
-            }
-            let (a, b, ra, rb) = if id < hit.id {
-                (id, hit.id, Some(i + 1), back)
-            } else {
-                (hit.id, id, back, Some(i + 1))
-            };
-            let row = json!({
-                "source_doc_id":docs[a].id, "target_doc_id":docs[b].id,
-                "source_title":docs[a].title, "target_title":docs[b].title,
-                "similarity":hit.score, "source_rank":ra,"target_rank":rb,
-            });
-            if network {
-                budget.row("语义近邻关系", &row)?;
-            }
-            if duplicate {
-                budget.row("疑似重复关系", &row)?;
-            }
-            match (network, duplicate) {
-                (true, true) => {
-                    near.push(row.clone());
-                    duplicates.push(row);
+            // A reverse hit can exist only in the wider list. Never let it
+            // suppress a one-way edge in the narrower output.
+            for (include, limit, label, rows) in [
+                (network, near_k, "语义近邻关系", &mut near),
+                (duplicate, duplicate_k, "疑似重复关系", &mut duplicates),
+            ] {
+                let back = reverse_rank.filter(|&r| r <= limit);
+                if !include || (hit.id < id && back.is_some()) {
+                    continue;
                 }
-                (true, false) => near.push(row),
-                (false, true) => duplicates.push(row),
-                (false, false) => unreachable!(),
+                let (a, b, ra, rb) = if id < hit.id {
+                    (id, hit.id, Some(i + 1), back)
+                } else {
+                    (hit.id, id, back, Some(i + 1))
+                };
+                budget.push(
+                    label,
+                    rows,
+                    json!({
+                        "source_doc_id":docs[a].id, "target_doc_id":docs[b].id,
+                        "source_title":docs[a].title, "target_title":docs[b].title,
+                        "similarity":hit.score, "source_rank":ra,"target_rank":rb,
+                    }),
+                )?;
             }
         }
     }
@@ -207,7 +207,10 @@ pub(super) fn search(
     }
     let rows = order
         .into_iter()
-        .take(options.top_k)
+        // Keep lexical and semantic ranks relative to the full corpus.
+        // The threshold applies to cosine even when the final score is RRF.
+        .filter(|&i| dense[i] >= options.search_min_similarity)
+        .take(options.search_k())
         .enumerate()
         .map(|(r, i)| {
             json!({
@@ -222,7 +225,7 @@ pub(super) fn search(
         json!({
             "method":if hybrid {"bm25_rrf"}else{"cosine"},"approximate":false,
             "hybrid_requested":options.hybrid, "lexical_matches":matches,
-            "k1":K1, "b":B, "rrf_constant":RRF, "top_k":options.top_k,
+            "k1":K1, "b":B, "rrf_constant":RRF, "top_k":options.search_k(),
         }),
     ))
 }

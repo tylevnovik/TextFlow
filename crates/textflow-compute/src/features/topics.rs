@@ -3,9 +3,13 @@
 mod lda;
 mod nmf;
 mod sparse;
+#[cfg(test)]
+mod tests;
 
 use super::Matrix;
-use crate::{InstitutionTopic, Options, StageRun, Tables, Topic, prepare::Prepared};
+use crate::{
+    AnalysisTuning, InstitutionTopic, Options, StageRun, Tables, Topic, prepare::Prepared,
+};
 use anyhow::{Result, ensure};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -38,7 +42,7 @@ impl Algorithm {
         }
     }
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct TopicModel {
     pub topic_algorithm: Algorithm,
@@ -65,6 +69,26 @@ impl TopicModel {
     }
 }
 
+/// Only effective fitting controls participate in model identity. Changing
+/// the LDA budget, for example, cannot change an NMF fit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Training {
+    seed: u32,
+    iterations: usize,
+}
+
+impl Training {
+    fn new(algorithm: Algorithm, tuning: &AnalysisTuning) -> Self {
+        Self {
+            seed: tuning.topic_seed,
+            iterations: match algorithm {
+                Algorithm::Nmf => tuning.nmf_iterations,
+                Algorithm::Lda => tuning.lda_iterations,
+            },
+        }
+    }
+}
+
 struct Fit {
     w: Vec<f64>,
     h: Vec<f64>,
@@ -74,6 +98,7 @@ struct Fit {
 }
 struct Model {
     spec: TopicModel,
+    training: Training,
     terms: Vec<Vec<(Arc<str>, f64)>>,
     labels: Vec<Arc<str>>,
     assignment: Vec<Option<(usize, f64)>>,
@@ -87,16 +112,22 @@ impl Model {
     fn fit(
         matrix: &Matrix<'_>,
         spec: TopicModel,
+        training: Training,
         selected: Option<&HashSet<&str>>,
     ) -> Result<Self> {
         let (x, terms) = Csr::project(matrix, selected);
         let k = spec.topic_model_k.min(x.len()).min(x.width);
         let mut model = Model {
             spec,
+            training,
             terms: vec![],
             labels: vec![],
             assignment: vec![None; x.len()],
-            details: json!({"groups":k,"features":x.width}),
+            details: json!({
+                "groups":k,"features":x.width,"requested":spec.topic_model_k,
+                "seed":training.seed,"iteration_limit":training.iterations,
+                "iterations":0,"matrix":"tfidf","algorithm":spec.topic_algorithm.name()
+            }),
         };
         if k == 0 || x.values.is_empty() {
             return Ok(model);
@@ -106,8 +137,8 @@ impl Model {
             "主题矩阵过大，请降低主题数量或减少语料范围"
         );
         let fit = match spec.topic_algorithm {
-            Algorithm::Nmf => nmf::fit(&x, k, &matrix.control)?,
-            Algorithm::Lda => lda::fit(&x, k, &matrix.control)?,
+            Algorithm::Nmf => nmf::fit(&x, k, training, &matrix.control)?,
+            Algorithm::Lda => lda::fit(&x, k, training, &matrix.control)?,
         };
         ensure!(
             fit.w
@@ -116,8 +147,8 @@ impl Model {
                 .all(|v| v.is_finite() && *v >= 0.),
             "主题模型出现异常权重"
         );
-        model.details = json!({"groups":fit.k,"features":x.width,"iterations":fit.iterations,"converged":fit.converged,
-            "seed":42,"matrix":"tfidf","algorithm":spec.topic_algorithm.name(),"requested":spec.topic_model_k});
+        model.details["iterations"] = fit.iterations.into();
+        model.details["converged"] = json!(fit.converged);
         for t in 0..fit.k {
             let mut scores = fit
                 .h
@@ -219,17 +250,24 @@ impl Model {
         t.extra.insert("document_topic_table", documents);
         t.topic_summary_table = self.summary();
     }
-    fn institutions(&self, docs: &[Prepared]) -> Vec<InstitutionTopic> {
+    fn institutions(
+        &self,
+        docs: &[Prepared],
+        by_year: bool,
+        min_count: usize,
+    ) -> Vec<InstitutionTopic> {
         let mut totals = IndexMap::<(Arc<str>, usize, Option<i64>), usize>::new();
         for (doc, &assignment) in docs.iter().zip(&self.assignment) {
             if let (Some(org), Some((id, _))) = (&doc.institution, assignment)
                 && !org.trim().is_empty()
             {
-                *totals.entry((org.clone(), id, doc.year)).or_default() += 1;
+                let year = if by_year { doc.year } else { None };
+                *totals.entry((org.clone(), id, year)).or_default() += 1;
             }
         }
         totals
             .into_iter()
+            .filter(|(_, count)| *count >= min_count)
             .map(|((institution, id, year), n)| InstitutionTopic {
                 institution,
                 topic_id: id,
@@ -256,7 +294,8 @@ pub(super) fn analyze(
     let mut fitted = None;
     if let Some(spec) = options.topic_model {
         let start = Instant::now();
-        let model = Model::fit(matrix, spec, None)?;
+        let training = Training::new(spec.topic_algorithm, &options.tuning);
+        let model = Model::fit(matrix, spec, training, None)?;
         model.publish(docs, t);
         let mut info = StageRun::elapsed(
             start,
@@ -277,37 +316,53 @@ pub(super) fn analyze(
             .iter()
             .map(|row| row.term.as_str())
             .collect::<HashSet<_>>();
-        let shared = selected.len() == matrix.terms.len()
-            && fitted.as_ref().is_some_and(|v| {
-                v.spec.topic_algorithm == Algorithm::Nmf && v.spec.topic_model_k == k
-            });
+        // This node has its own algorithm and k, but does not inherit the
+        // neighbouring topic node's seed or iteration budget. Keep the matrix
+        // identical whether that sibling was requested or not: projecting
+        // all terms through Some(...) would normalize them a second time.
+        let spec = TopicModel {
+            topic_algorithm: options.tuning.institution_topic_algorithm,
+            topic_model_k: k,
+            ..Default::default()
+        };
+        let training = Training::new(spec.topic_algorithm, &AnalysisTuning::default());
+        let full = selected.len() == matrix.terms.len()
+            && matrix.terms.iter().all(|&term| selected.contains(term));
+        let shared = full
+            && fitted
+                .as_ref()
+                .is_some_and(|model| model.spec == spec && model.training == training);
         if !shared {
             fitted = Some(Model::fit(
                 matrix,
-                TopicModel {
-                    topic_model_k: k,
-                    ..Default::default()
-                },
-                Some(&selected),
+                spec,
+                training,
+                (!full).then_some(&selected),
             )?);
         }
         let model = fitted.as_ref().unwrap();
         if options.topic_model.is_none() {
             t.topic_summary_table = model.summary();
         }
-        t.institution_topic_cooccurrence = model.institutions(docs);
+        let by_year = options.tuning.institution_topic_by_year;
+        let min_count = options.tuning.institution_topic_min_count;
+        t.institution_topic_cooccurrence = model.institutions(docs, by_year, min_count);
         let mut info = StageRun::elapsed(
             start,
-            if shared {
-                "复用同一 NMF 模型 · 机构与年份汇总"
-            } else {
-                "特征词子集 NMF · 机构与年份汇总"
+            match (spec.topic_algorithm, by_year) {
+                (Algorithm::Nmf, true) => "NMF · 机构与年份汇总",
+                (Algorithm::Nmf, false) => "NMF · 机构跨年汇总",
+                (Algorithm::Lda, true) => "LDA · 机构与年份汇总",
+                (Algorithm::Lda, false) => "LDA · 机构跨年汇总",
             },
             docs.len(),
             t.institution_topic_cooccurrence.len(),
         );
         info.details = model.details.clone();
         info.details["reused"] = shared.into();
+        info.details["full_vocabulary"] = full.into();
+        info.details["institution_topic_by_year"] = by_year.into();
+        info.details["institution_topic_min_count"] = min_count.into();
         ops.insert("institution_topic_analysis".into(), info);
     }
     Ok(())

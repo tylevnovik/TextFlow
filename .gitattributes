@@ -3,10 +3,12 @@ resources/**/*.db binary
 resources/**/*.gz binary
 docs/**/*.md text eol=lf
 fixtures/*.csv text eol=lf
+resources/coach/*.csv text eol=lf
 fixtures/*.json text eol=lf
 scripts/*.ps1 text eol=crlf
 scripts/*.nsi text eol=lf
 *.rs text eol=lf
+tools/native-dist/licenses/*.txt text eol=lf
 
 # Keep retired sources available without counting them as active languages.
 deprecated/** linguist-vendored

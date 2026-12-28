@@ -1,7 +1,49 @@
 use super::*;
+mod choices;
+mod node;
+mod orb;
+mod search;
+pub(crate) mod table;
+use choices::{Chooser, Source};
+use gpui_liquid_glass::{
+    ActionButton, ButtonStyle, Checkbox, ControlStyle, Form as GlassForm, ListRow, Stepper,
+    field_message, gpui::base::FocusTrapElement,
+};
+
+fn probe(view: Div, _id: impl Into<String>) -> Div {
+    #[cfg(feature = "capture")]
+    let view = {
+        let id = _id.into();
+        view.on_children_prepainted(move |bounds, _, cx| {
+            if let Some(b) = bounds.first() {
+                gpui_liquid_glass::capture::record(&id, &[*b], cx);
+            }
+        })
+    };
+    view
+}
+
+// Both Stepper and icon_labels have two equal-width hit areas. Use each
+// instance's measured box so the replay works with repeated controls and DPI.
+fn probe_pair(view: Div, _ids: [String; 2]) -> Div {
+    #[cfg(feature = "capture")]
+    let view = view.on_children_prepainted(move |bounds, _, cx| {
+        if let Some(mut b) = bounds.first().copied() {
+            b.size.width *= 0.5;
+            for id in &_ids {
+                gpui_liquid_glass::capture::record(id, &[b], cx);
+                b.origin.x += b.size.width;
+            }
+        }
+    });
+    view
+}
 use anyhow::{Result, ensure};
+use std::{cell::Cell, rc::Rc};
 
 type Commit = Box<dyn Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>) -> Result<()>>;
+type Forecast = Box<dyn Fn(&Value) -> Result<textflow_core::resources::Forecast>>;
+type FieldVisibility = Box<dyn Fn(&[Item], &str) -> bool>;
 pub type Card = (&'static str, &'static str, &'static str, Icon);
 
 pub enum Intent {
@@ -12,6 +54,10 @@ pub enum Intent {
 #[derive(Clone)]
 pub enum Kind {
     Line,
+    Number(node::Step),
+    Combo(Source),
+    Checklist(Source, Vec<String>),
+    Table(Box<table::Spec>),
     Multi(f32),
     Pick(Vec<(String, String)>),
     Cards(Vec<Card>),
@@ -26,6 +72,7 @@ pub struct Item {
     pub value: String,
     pub kind: Kind,
     pub hint: String,
+    choice_hint: Option<fn(&str) -> &'static str>,
     pub required: bool,
 }
 
@@ -43,6 +90,7 @@ impl Item {
             value: value.into(),
             kind: Kind::Line,
             hint: String::new(),
+            choice_hint: None,
             required: false,
         }
     }
@@ -69,6 +117,17 @@ impl Item {
             ..Self::line(key, label, value)
         }
     }
+    pub(crate) fn table(key: &str, label: &str, spec: table::Spec) -> Self {
+        let value = spec.initial().to_string();
+        Self {
+            kind: Kind::Table(Box::new(spec)),
+            ..Self::line(key, label, value)
+        }
+    }
+    pub fn number(mut self, ui: Option<&Value>, initial: &Value) -> Self {
+        self.kind = Kind::Number(node::Step::new(ui, initial));
+        self
+    }
     pub fn multi(mut self, height: f32) -> Self {
         self.kind = Kind::Multi(height);
         self
@@ -77,6 +136,15 @@ impl Item {
         self.hint = hint.into();
         self
     }
+    pub fn choice_hint(mut self, explain: fn(&str) -> &'static str) -> Self {
+        self.choice_hint = Some(explain);
+        self
+    }
+
+    fn current_hint(&self) -> &str {
+        self.choice_hint
+            .map_or(&self.hint, |explain| explain(&self.value))
+    }
     pub fn required(mut self) -> Self {
         self.required = true;
         self
@@ -84,24 +152,49 @@ impl Item {
 }
 
 pub struct Form {
+    pub forecast: Option<Forecast>,
     pub title: String,
     pub detail: String,
     pub confirm: &'static str,
     pub fields: Vec<Item>,
     pub intent: Intent,
+    node: Option<node::Panel>,
+    field_visibility: Option<FieldVisibility>,
 }
 impl Form {
     pub fn new(title: impl Into<String>, fields: Vec<Item>) -> Self {
         Self {
             title: title.into(),
             fields,
+            forecast: None,
             detail: String::new(),
             confirm: "完成",
             intent: Intent::Read,
+            node: None,
+            field_visibility: None,
         }
+    }
+    /// A shared rule for rendering and validation. Hidden text inputs keep
+    /// their draft so toggling a switch back on does not lose an edit.
+    pub fn show_fields_when(mut self, rule: impl Fn(&[Item], &str) -> bool + 'static) -> Self {
+        self.field_visibility = Some(Box::new(rule));
+        self
+    }
+    fn first_actionable(&self) -> Option<usize> {
+        self.fields
+            .iter()
+            .enumerate()
+            .position(|(i, item)| self.visible(i) && !matches!(item.kind, Kind::Info))
     }
     pub fn detail(mut self, s: impl Into<String>) -> Self {
         self.detail = s.into();
+        self
+    }
+    pub fn forecast(
+        mut self,
+        estimate: impl Fn(&Value) -> Result<textflow_core::resources::Forecast> + 'static,
+    ) -> Self {
+        self.forecast = Some(Box::new(estimate));
         self
     }
     pub fn commit(
@@ -118,7 +211,80 @@ impl Form {
 enum Control {
     Line(Entity<InputState>),
     Multi(Entity<TextareaState>, f32),
+    Table(Box<table::Table>),
     Other,
+}
+
+struct CoachTarget {
+    index: usize,
+    requested: usize,
+    hint: Option<String>,
+    proposal: Option<coach::Prefill>,
+    pending: Rc<Cell<bool>>,
+}
+
+impl CoachTarget {
+    fn offset(
+        current: Pixels,
+        maximum: Pixels,
+        viewport: Bounds<Pixels>,
+        row: Bounds<Pixels>,
+    ) -> Pixels {
+        if row.top() >= viewport.top() && row.bottom() <= viewport.bottom() {
+            return current;
+        }
+        // Keep the label in view even if a table is taller than the viewport.
+        let inset = ((viewport.size.height - row.size.height) * 0.5).max(px(6.));
+        (current + viewport.top() + inset - row.top()).clamp(-maximum, px(0.))
+    }
+
+    fn mark(&self, content: Div, key: &str, scroll: &ScrollHandle, p: Palette) -> Stateful<Div> {
+        let marked = col()
+            .flex_shrink_0()
+            .mx(px(-10.))
+            .px(px(9.))
+            .py(px(7.))
+            .rounded(p.radius(8., 14.))
+            .border_1()
+            .border_color(tint(p.blue, 180))
+            .bg(tint(p.blue, 18))
+            .gap(px(6.))
+            .child(content)
+            .when_some(self.hint.clone(), |d, hint| {
+                d.child(text(hint, 13., p.blue).line_height(px(19.)).flex_shrink_0())
+            });
+        let row = col()
+            .flex_shrink_0()
+            .pt(px(5.))
+            .child(probe(marked, format!("form-coach-{key}")));
+        if !self.pending.get() {
+            return row.id("form-coach");
+        }
+        // The scroll view's only direct child is the stack. Measure the
+        // descendant after layout, including wrapped text and table rows.
+        // Apply once at the end of this update, even without a display tick.
+        let scroll = scroll.clone();
+        let pending = self.pending.clone();
+        row.on_children_prepainted(move |bounds, w, cx| {
+            let Some(&target) = bounds.first() else {
+                return;
+            };
+            let viewport = scroll.bounds();
+            if viewport.size.height <= px(0.) || !pending.replace(false) {
+                return;
+            }
+            let offset = scroll.offset();
+            let y = Self::offset(offset.y, scroll.max_offset().y, viewport, target);
+            if offset.y != y {
+                let scroll = scroll.clone();
+                w.defer(cx, move |w, _| {
+                    scroll.set_offset(point(offset.x, y));
+                    w.refresh();
+                });
+            }
+        })
+        .id("form-coach")
+    }
 }
 
 pub struct Editor {
@@ -127,49 +293,187 @@ pub struct Editor {
     scroll: ScrollHandle,
     focus: FocusHandle,
     pub error: Option<String>,
+    chooser: Option<Chooser>,
+    coach: Option<CoachTarget>,
+    // A switch, added rule or validation message must not move the dialog
+    // under the pointer. The body scrolls inside this fixed frame.
+    node_height: Option<f32>,
 }
 
 impl Editor {
-    fn new(form: Form, w: &mut Window, cx: &mut Context<Studio>) -> Self {
-        let mut controls = vec![];
-        let focus = cx.focus_handle();
-        let mut initial = None;
-        for item in &form.fields {
-            controls.push(match item.kind {
-                Kind::Multi(height) => {
-                    let input = cx.new(|cx| {
-                        TextareaState::new(w, cx)
-                            .rows(4)
-                            .default_value(item.value.clone())
-                    });
-                    initial.get_or_insert_with(|| input.focus_handle(cx));
-                    Control::Multi(input, height)
-                }
-                Kind::Line => {
-                    let input =
-                        cx.new(|cx| InputState::new(w, cx).default_value(item.value.clone()));
-                    initial.get_or_insert_with(|| input.focus_handle(cx));
-                    Control::Line(input)
-                }
-                _ => Control::Other,
-            });
+    fn table_mut(&mut self, i: usize) -> Option<&mut table::Table> {
+        match self.controls.get_mut(i)? {
+            Control::Table(t) => Some(t),
+            _ => None,
         }
+    }
+
+    fn make_control(item: &Item, watch: bool, w: &mut Window, cx: &mut Context<Studio>) -> Control {
+        match &item.kind {
+            Kind::Multi(height) => {
+                let input = cx.new(|cx| {
+                    TextareaState::new(w, cx)
+                        .rows(4)
+                        .default_value(item.value.clone())
+                });
+                Control::Multi(input, *height)
+            }
+            Kind::Line | Kind::Combo(_) | Kind::Number(_) => {
+                let input = cx.new(|cx| InputState::new(w, cx).default_value(item.value.clone()));
+                if watch || item.has_value_caption() || matches!(item.kind, Kind::Number(_)) {
+                    cx.observe(&input, |_, _, cx| cx.notify()).detach();
+                }
+                Control::Line(input)
+            }
+            Kind::Table(spec) => Control::Table(Box::new(table::Table::new(spec, w, cx))),
+            _ => Control::Other,
+        }
+    }
+    fn new(form: Form, w: &mut Window, cx: &mut Context<Studio>) -> Self {
+        let focus = cx.focus_handle();
+        let controls: Vec<_> = form
+            .fields
+            .iter()
+            .map(|item| Self::make_control(item, form.forecast.is_some(), w, cx))
+            .collect();
+        // Only focus a text input if it is the first usable control. Skipping
+        // over pickers can put a caret behind the footer in short windows.
+        let initial = if form.node.is_some() {
+            None
+        } else {
+            form.first_actionable().and_then(|i| match &controls[i] {
+                Control::Line(input) => Some(input.focus_handle(cx)),
+                Control::Multi(input, _) => Some(input.focus_handle(cx)),
+                _ => None,
+            })
+        };
         w.focus(initial.as_ref().unwrap_or(&focus), cx);
-        Self {
+        let mut editor = Self {
             form,
             controls,
             scroll: ScrollHandle::new(),
             focus,
             error: None,
+            chooser: None,
+            coach: None,
+            node_height: None,
+        };
+        if editor.form.node.is_some() {
+            editor.node_height = Some(editor.preferred_height());
         }
+        editor
     }
     pub fn focus(&self, w: &mut Window, cx: &mut Context<Studio>) {
         w.focus(&self.focus, cx)
     }
+    fn reveal(&mut self, index: usize, w: &mut Window, cx: &mut Context<Studio>) -> bool {
+        let Some(target) = self.form.coach_target(index) else {
+            return false;
+        };
+        let focus = match &self.controls[target.index] {
+            Control::Line(input) => input.focus_handle(cx),
+            Control::Multi(input, _) => input.focus_handle(cx),
+            _ => self.focus.clone(),
+        };
+        self.coach = Some(target);
+        w.focus(&focus, cx);
+        cx.notify();
+        true
+    }
+    fn select_option(&mut self, i: usize, value: String, w: &mut Window, cx: &mut Context<Studio>) {
+        self.error = None;
+        self.form.fields[i].value = value;
+        if let Some(target) = &mut self.coach
+            && target.index == i
+        {
+            if target.requested == i {
+                target.hint = None;
+                return;
+            }
+            let next = target.requested;
+            let proposal = target.proposal.take();
+            if self.reveal(next, w, cx)
+                && let Some(value) = proposal
+            {
+                let key = self.form.fields[next].key.clone();
+                self.coach_prefill(&key, value, w, cx);
+            }
+        }
+    }
+    pub(crate) fn coach_prefill(
+        &mut self,
+        key: &str,
+        value: coach::Prefill,
+        w: &mut Window,
+        cx: &mut Context<Studio>,
+    ) {
+        use coach::Prefill;
+        let Some(target) = self.coach.as_mut() else {
+            return;
+        };
+        let index = target.requested;
+        let item = &mut self.form.fields[index];
+        if item.key != key {
+            self.error = Some("这个参数由组合表格管理，请在高亮位置手动填写。".into());
+            return;
+        }
+        if index != target.index {
+            // Keep the prerequisite untouched. The proposal belongs to this
+            // focus target and expires on cancel, reset, or another search.
+            if let Some(hint) = &mut target.hint {
+                hint.push_str(&format!("调整后会预填「{}」。", value.label()));
+            }
+            target.proposal = Some(value);
+            return;
+        }
+        let before = match (&value, &item.kind, &self.controls[index]) {
+            (Prefill::Number(raw), Kind::Number(_), Control::Line(input)) => {
+                let before = input.read(cx).value().to_string();
+                input.update(cx, |state, cx| state.set_value(raw.clone(), w, cx));
+                before
+            }
+            (Prefill::Switch(_), Kind::Flag, _) => {
+                let before = Prefill::Switch(item.value == "true").label().to_owned();
+                item.value = value.value().into();
+                before
+            }
+            (Prefill::Choice { key, .. }, Kind::Pick(options), _)
+                if options.iter().any(|(k, _)| k == key) =>
+            {
+                let before = options
+                    .iter()
+                    .find(|(k, _)| k == &item.value)
+                    .map_or_else(|| item.value.clone(), |(_, title)| title.clone());
+                item.value.clone_from(key);
+                before
+            }
+            _ => {
+                self.error = Some("这个字段需要手动填写，请核对选项。".into());
+                return;
+            }
+        };
+        let original = if before.is_empty() { "空值" } else { &before };
+        target.hint = Some(format!(
+            "原值为 {original}，已预填 {}。核对后点「应用修改」。",
+            value.label()
+        ));
+        cx.notify();
+    }
     fn values(&self, cx: &App) -> Result<Value> {
         let mut v = json!({});
-        for (item, c) in self.form.fields.iter().zip(&self.controls) {
-            if matches!(item.kind, Kind::Info) {
+        if self.form.node.as_ref().is_some_and(|n| n.restore) {
+            v["_reset_to_defaults"] = json!(true);
+        }
+        for (i, (item, c)) in self.form.fields.iter().zip(&self.controls).enumerate() {
+            if matches!(item.kind, Kind::Info) || !self.form.active(i) {
+                continue;
+            }
+            if let Control::Table(t) = c {
+                v[&item.key] = t.value(cx)?;
+                continue;
+            }
+            if let Kind::Checklist(_, picked) = &item.kind {
+                v[&item.key] = json!(picked);
                 continue;
             }
             let value = match c {
@@ -190,24 +494,87 @@ impl Editor {
         }
         Ok(v)
     }
-    pub fn render(&self, w: &Window, p: Palette, cx: &Context<Studio>) -> Div {
-        let width = 610f32.min(f32::from(w.viewport_size().width) - 56.);
-        let max_h = (f32::from(w.viewport_size().height) - 68.).min(744.);
+    pub fn render(&self, w: &Window, p: Palette, studio: &Studio, cx: &Context<Studio>) -> Div {
+        if let Some(chooser) = &self.chooser {
+            return chooser.render(w, p, studio, &self.form, cx);
+        }
+        let forecast = self.form.forecast.as_ref().map(|compute| {
+            let gate = self
+                .values(cx)
+                .and_then(|v| compute(&v))
+                .and_then(|f| Ok(f.decide(studio.live_budget()?)));
+            match gate {
+                Ok(d) => {
+                    let color = if d.mode == textflow_core::resources::Mode::Blocked {
+                        p.minus
+                    } else if d.tight() || d.mode != textflow_core::resources::Mode::Normal {
+                        p.amber
+                    } else {
+                        teal(p)
+                    };
+                    let hint = format!("{}{}", d.summary(), d.advice());
+                    let memory = textflow_core::resources::bytes(d.estimated_bytes);
+                    row()
+                        .id("form-memory")
+                        .gap(px(6.))
+                        .child(dot(color))
+                        .child(text(format!("预计 {memory} · {}", d.label()), 12., color))
+                        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                }
+                Err(_) => row()
+                    .id("form-memory")
+                    .child(tiny("请检查参数和预留设置", p)),
+            }
+        });
+        let node = self.form.node.as_ref();
+        let controls = GlassForm::new(p);
+        let width = (if node.is_some() { 688f32 } else { 610f32 })
+            .min(f32::from(w.viewport_size().width) - 56.);
+        let max_h = (f32::from(w.viewport_size().height) - 68.).clamp(236., 744.);
         let compact_cards = max_h < 572.
             && self
                 .form
                 .fields
                 .iter()
                 .all(|item| matches!(item.kind, Kind::Cards(_)));
-        let mut body = col().gap(px(15.)).px(px(24.)).py(px(15.));
-        if !self.form.detail.is_empty() && !compact_cards {
-            body = body.child(text(self.form.detail.clone(), 13., muted(p)).line_height(px(21.)))
+        let compact = max_h < 572.;
+        let mut body = controls
+            .stack()
+            .gap(px(if node.is_some() || compact { 11. } else { 15. }))
+            .px(px(24.))
+            .py(px(if compact { 10. } else { 15. }));
+        if !self.form.detail.is_empty() && !compact_cards && !node.is_some_and(|n| n.details) {
+            body = body.child(controls.hint(self.form.detail.clone()))
         }
         for (i, (item, c)) in self.form.fields.iter().zip(&self.controls).enumerate() {
+            if !self.form.visible(i) {
+                continue;
+            }
+            if let Some(title) = self.form.section(i) {
+                body = body.child(
+                    row()
+                        .w_full()
+                        .gap(px(9.))
+                        .pt(px(3.))
+                        .child(bold(title, 13., p.blue))
+                        .child(div().flex_1().child(hairline(p))),
+                );
+            }
             let label = item.label.clone();
-            let descriptor = bold(label.clone(), 13., ink(p)).line_height(px(19.));
+            let descriptor = bold(label.clone(), 13.5, p.ink).line_height(px(19.));
             let mut content = col().gap(px(6.)).flex_shrink_0();
             content = match c {
+                Control::Line(input) if matches!(item.kind, Kind::Number(_)) => {
+                    self.number(input, item, p, cx)
+                }
+                Control::Line(input) if matches!(item.kind, Kind::Combo(_)) => {
+                    content.child(self.combobox(i, input, item, p, cx))
+                }
+                Control::Table(t) => {
+                    content
+                        .child(descriptor)
+                        .child(t.render(i, p, &self.scroll, cx))
+                }
                 Control::Line(input) => content
                     .child(descriptor)
                     .child(Input::new(input).h(px(35.)).aria_label(label)),
@@ -215,6 +582,7 @@ impl Editor {
                     .child(descriptor)
                     .child(Textarea::new(input).h(px(*h)).aria_label(label)),
                 Control::Other => match &item.kind {
+                    Kind::Checklist(source, picked) => self.checklist(i, item, source, picked, cx),
                     Kind::Cards(choices) => {
                         let mut grid = col()
                             .gap(px(if compact_cards { 5. } else { 8. }))
@@ -224,20 +592,23 @@ impl Editor {
                             let mut pair_row = row().w_full().gap(px(8.)).flex_shrink_0();
                             for &(value, title, subtitle, glyph) in pair {
                                 let on = value == item.value;
-                                let accent = if on { brand(p) } else { teal(p) };
+                                let accent = if on { p.blue } else { p.muted };
                                 pair_row = pair_row.child(
                                     tap(format!("form-card-{i}-{value}"))
                                         .aria_label(title)
+                                        .aria_description(subtitle)
+                                        .aria_selected(on)
+                                        .relative()
                                         .min_w_0()
                                         .flex_1()
                                         .h(px(if compact_cards { 50. } else { 63. }))
                                         .gap(px(10.))
                                         .px(px(12.))
-                                        .rounded(px(12.))
+                                        .rounded(p.radius(8., 15.))
                                         .border_1()
-                                        .border_color(rgb(if on { accent } else { line(p) }))
-                                        .when(on, |d| d.bg(tint(accent, 20)))
-                                        .when(!on, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
+                                        .border_color(if on { rgb(accent) } else { p.stroke() })
+                                        .bg(if on { rgb(p.selected) } else { p.control() })
+                                        .with_feedback(p.row_feedback())
                                         .child(icon(glyph, 18., accent))
                                         .child(
                                             col()
@@ -248,7 +619,7 @@ impl Editor {
                                                     bold(
                                                         title,
                                                         13.5,
-                                                        if on { accent } else { ink(p) },
+                                                        if on { accent } else { p.ink },
                                                     )
                                                     .truncate(),
                                                 )
@@ -258,6 +629,7 @@ impl Editor {
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             if let Some(editor) = s.editor.as_mut() {
                                                 editor.form.fields[i].value = value.to_owned();
+                                                editor.error = None;
                                             }
                                             cx.notify();
                                         })),
@@ -268,33 +640,21 @@ impl Editor {
                         content.child(grid)
                     }
                     Kind::Flag => {
-                        let on = item.value == "true";
-                        content.child(
-                            tap(("form-toggle", i))
-                                .aria_label(label)
-                                .rounded(px(8.))
-                                .justify_between()
-                                .h(px(30.))
-                                .child(descriptor)
-                                .child(
-                                    row()
-                                        .w(px(36.))
-                                        .h(px(21.))
-                                        .p(px(3.))
-                                        .bg(rgb(if on { brand(p) } else { p.faint }))
-                                        .rounded_full()
-                                        .when(on, |d| d.justify_end())
-                                        .child(
-                                            div().size(px(15.)).rounded_full().bg(rgb(0xffffff)),
-                                        ),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(e) = this.editor.as_mut() {
-                                        e.form.fields[i].value = (!on).to_string()
-                                    }
-                                    cx.notify()
-                                })),
-                        )
+                        let toggle = Checkbox::new(
+                            ("form-toggle", i),
+                            label,
+                            item.value == "true",
+                            cx.listener(move |this, &checked: &bool, w, cx| {
+                                if let Some(e) = this.editor.as_mut() {
+                                    e.select_option(i, checked.to_string(), w, cx);
+                                }
+                                cx.notify()
+                            }),
+                        );
+                        content.child(probe(
+                            col().w_full().flex_shrink_0().child(toggle),
+                            format!("form-switch-{}", item.key),
+                        ))
                     }
                     Kind::Pick(choices) => {
                         let options = choices
@@ -310,16 +670,17 @@ impl Editor {
                                 .child(
                                     Picker::new(
                                         format!("form-select-{i}"),
-                                        "选择",
+                                        "",
                                         options,
-                                        cx.listener(move |this, value: &String, _, cx| {
+                                        cx.listener(move |this, value: &String, w, cx| {
                                             if let Some(e) = this.editor.as_mut() {
-                                                e.form.fields[i].value = value.clone();
+                                                e.select_option(i, value.clone(), w, cx);
                                             }
                                             cx.notify()
                                         }),
                                     )
                                     .style(PickerStyle::End)
+                                    .probe(format!("form-select-{}", item.key))
                                     .track_scroll(&self.scroll),
                                 ),
                         )
@@ -346,49 +707,99 @@ impl Editor {
                     }
                 },
             };
-            if !item.hint.is_empty() {
-                content = content.child(text(item.hint.clone(), 12., muted(p)).line_height(px(18.)))
+            #[cfg(feature = "capture")]
+            if matches!(item.kind, Kind::Line) {
+                let id = format!("form-input-{}", item.key);
+                content = content.on_children_prepainted(move |bounds, _, cx| {
+                    // Single-line controls follow their descriptor and precede any hint.
+                    if let Some(input) = bounds.get(1) {
+                        gpui_liquid_glass::capture::record(&id, &[*input], cx)
+                    }
+                });
             }
-            body = body.child(content);
+            let hint = item.current_hint();
+            if !hint.is_empty() && !matches!(item.kind, Kind::Number(_)) {
+                content = content.child(
+                    controls
+                        .hint(hint.to_owned())
+                        .line_height(px(18.))
+                        .when(matches!(item.kind, Kind::Flag), |d| d.pl(px(35.))),
+                )
+            }
+            let content = self.form.orb_mark_field(i, content, studio);
+            if let Some(target) = self.coach.as_ref().filter(|t| t.index == i) {
+                body = body.child(target.mark(content, &item.key, &self.scroll, p));
+            } else {
+                body = body.child(content);
+            }
         }
         let edit = matches!(&self.form.intent, Intent::Edit(_));
-        let approx=self.form.fields.iter().map(|f|match f.kind{
-            Kind::Cards(ref cards)=>34.+71.*(cards.len().div_ceil(2) as f32),
-            Kind::Line=>78.,Kind::Multi(h)=>h+47.,Kind::Info=>74.+24.*((f.value.chars().count()/38+f.value.lines().count())as f32),_=>51.
-        }+if f.hint.is_empty(){0.}else{27.}).sum::<f32>()+if self.form.detail.is_empty(){152.}else{209.};
+        let height = self.node_height.unwrap_or_else(|| {
+            self.preferred_height() + if self.error.is_some() { 48. } else { 0. }
+        }) + if self.coach.is_some() { 21. } else { 0. };
         let sheet = col()
             .id("form")
             .track_focus(&self.focus)
             .role(Role::Dialog)
             .aria_label(self.form.title.clone())
             .w(px(width))
-            .h(px(
-                (approx + if self.error.is_some() { 48. } else { 0. }).clamp(236., max_h)
-            ))
-            .rounded(px(21.))
+            .h(px(height.clamp(236., max_h)))
+            .glass_surface(p, Glass::Frosted, p.radius(13., 26.), rgb(p.sheet))
             .shadow(p.floating_shadow(true))
-            .bg(rgb(area(p)))
+            .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
             .overflow_hidden()
             .child(
                 row()
-                    .h(px(58.))
+                    .h(px(if compact { 49. } else { 58. }))
                     .flex_shrink_0()
                     .px(px(22.))
-                    .child(page_title(self.form.title.clone(), p))
-                    .child(gap())
+                    .gap(px(8.))
                     .child(
-                        mini("form-x", Icon::X, "关闭", p)
-                            .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
+                        bold(self.form.title.clone(), 18., p.ink)
+                            .flex_1()
+                            .truncate(),
+                    )
+                    .when(self.form.searchable(), |d| {
+                        d.child(probe(
+                            col()
+                                .flex_shrink_0()
+                                .capture_any_mouse_down(|_, w, _| w.prevent_default())
+                                .child(
+                                    ActionButton::new(
+                                        "form-find",
+                                        "定位字段  ·  F2",
+                                        cx.listener(|s, _, w, cx| s.find_fields(w, cx)),
+                                    )
+                                    .symbol_only(Icon::TextSearch)
+                                    .small(),
+                                ),
+                            "form-find",
+                        ))
+                    })
+                    .child(
+                        ActionButton::new(
+                            "form-x",
+                            "关闭",
+                            cx.listener(|this, _, w, cx| this.dismiss(w, cx)),
+                        )
+                        .symbol_only(Icon::X)
+                        .small()
+                        .style(ButtonStyle::Gray),
                     ),
             )
             .child(hairline(p))
+            .when_some(node, |d, n| d.child(n.tabs(p, cx)))
             .child(scroll("form-body", &self.scroll, body))
             .when_some(self.error.clone(), |d, error| {
                 d.child(
-                    text(error, 13., p.minus)
+                    div()
+                        .id("form-error")
+                        .max_h(px(if compact { 72. } else { 104. }))
+                        .overflow_y_scroll()
+                        .child(field_message(p, error, true))
                         .px(px(24.))
                         .py(px(6.))
-                        .line_height(px(19.)),
+                        .flex_shrink_0(),
                 )
             })
             .child(hairline(p))
@@ -400,15 +811,20 @@ impl Editor {
                             gpui_liquid_glass::capture::record("form-submit", &[*button], _cx)
                         }
                     })
-                    .h(px(60.))
+                    .h(px(if compact { 52. } else { 60. }))
                     .flex_shrink_0()
                     .px(px(22.))
                     .gap(px(10.))
-                    .when(edit, |d| d.child(tiny("Ctrl + Enter 确认", p)))
+                    .when(edit && forecast.is_none() && node.is_none(), |d| {
+                        d.child(tiny("Ctrl + Enter 确认", p))
+                    })
+                    .when_some(node, |d, n| d.child(n.footer(p, cx)))
+                    .children(forecast)
                     .child(gap())
                     .when(edit, |d| {
                         d.child(
-                            link("form-cancel", "取消", p)
+                            controls
+                                .secondary("form-cancel", "取消")
                                 .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
                         )
                     })
@@ -416,7 +832,9 @@ impl Editor {
                         button("form-commit", Icon::Check, self.form.confirm, true, cx)
                             .on_click(cx.listener(|this, _, w, cx| this.commit_form(w, cx))),
                     ),
-            );
+            )
+            .tab_group()
+            .focus_trap("form", &self.focus);
         col()
             .absolute()
             .inset_0()
@@ -431,6 +849,24 @@ impl Editor {
 }
 
 impl Studio {
+    /// Call immediately after opening a form. Node parameters use catalog IDs,
+    /// other forms use their Item keys. A hidden parameter can first lead to
+    /// its controlling option. The user chooses whether to change that option.
+    pub(crate) fn coach_field(
+        &mut self,
+        key: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(editor) = self.editor.as_mut().filter(|e| e.chooser.is_none()) else {
+            return false;
+        };
+        let Some(index) = editor.form.coach_index(key) else {
+            return false;
+        };
+        editor.reveal(index, w, cx)
+    }
+
     pub fn show(&mut self, form: Form, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() && matches!(form.intent, Intent::Edit(_)) {
             self.notice.attention("等待当前任务完成后即可编辑");
@@ -446,6 +882,10 @@ impl Studio {
         cx.notify()
     }
     pub fn commit_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.chooser_active() {
+            self.close_choices(true, w, cx);
+            return;
+        }
         if let Some(mut e) = self.editor.take() {
             w.focus(&self.focus, cx);
             if let Intent::Edit(cb) = &e.form.intent {
@@ -477,10 +917,16 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let fields = if let Some(map) = v.as_object() {
-            map.iter()
+            let keys = document_fields(v);
+            keys.into_iter()
+                .filter_map(|key| map.get(key).map(|value| (key, value)))
                 .map(|(key, value)| {
                     Item::note(
-                        results::column_name(key),
+                        if key == "id" && v.get("doc_id").is_some() && v.get("raw_text").is_some() {
+                            "原始编号（id）"
+                        } else {
+                            results::column_name(key)
+                        },
                         if value.is_object() || value.is_array() {
                             serde_json::to_string_pretty(value).unwrap_or_default()
                         } else {
@@ -498,8 +944,70 @@ impl Studio {
         self.show(Form::new(title, fields), w, cx)
     }
 }
+
+fn document_fields(value: &Value) -> Vec<&str> {
+    let Some(map) = value.as_object() else {
+        return Vec::new();
+    };
+    let mut keys = map.keys().map(String::as_str).collect::<Vec<_>>();
+    if map.contains_key("raw_text") && map.contains_key("doc_id") {
+        // Lead with readable evidence. Preserve every source field below it.
+        const FIRST: [&str; 7] = [
+            "title",
+            "raw_text",
+            "doc_id",
+            "year",
+            "institution",
+            "source",
+            "id",
+        ];
+        keys.sort_by_key(|key| FIRST.iter().position(|k| k == key).unwrap_or(FIRST.len()));
+    }
+    keys
+}
+
 #[cfg(feature = "capture")]
 impl Editor {
+    pub(crate) fn coach_hint(&self) -> Option<&str> {
+        self.coach.as_ref()?.hint.as_deref()
+    }
+    /// Read back the active, focused control after the normal reveal path.
+    /// The second value distinguishes a prerequisite from the requested item.
+    pub(crate) fn coach_destination(&self, w: &Window, cx: &App) -> Option<(&Item, bool)> {
+        let target = self.coach.as_ref()?;
+        let i = target.index;
+        let focused = match &self.controls[i] {
+            Control::Line(input) => input.focus_handle(cx).is_focused(w),
+            Control::Multi(input, _) => input.focus_handle(cx).is_focused(w),
+            Control::Other | Control::Table(_) => self.focus.is_focused(w),
+        };
+        (focused && self.form.visible(i)).then_some((&self.form.fields[i], target.requested != i))
+    }
+
+    pub(crate) fn choice_count(&self) -> Option<usize> {
+        self.chooser.as_ref()?.count()
+    }
+    pub(crate) fn visible_keys(&self) -> Vec<&str> {
+        self.form
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| self.form.visible(*i))
+            .map(|(_, f)| f.key.as_str())
+            .collect()
+    }
+    pub fn scroll_to(&self, offset: f32) {
+        self.scroll.set_offset(point(px(0.), px(-offset)));
+    }
+
+    pub fn line_input(&self, key: &str) -> Option<&Entity<InputState>> {
+        let i = self.form.fields.iter().position(|item| item.key == key)?;
+        match self.controls.get(i)? {
+            Control::Line(input) => Some(input),
+            _ => None,
+        }
+    }
+
     pub fn fill(
         &mut self,
         key: &str,
@@ -516,9 +1024,63 @@ impl Editor {
         match &self.controls[i] {
             Control::Line(input) => input.update(cx, |s, cx| s.set_value(value, w, cx)),
             Control::Multi(input, _) => input.update(cx, |s, cx| s.set_value(value, w, cx)),
-            Control::Other => self.form.fields[i].value = value,
+            Control::Table(_) => anyhow::bail!("edit table {key} through its controls"),
+            Control::Other => {
+                let item = &mut self.form.fields[i];
+                if let Kind::Checklist(_, selected) = &mut item.kind {
+                    *selected = serde_json::from_str(&value)?;
+                }
+                item.value = value;
+            }
         }
         cx.notify();
         Ok(())
+    }
+}
+#[cfg(test)]
+mod initial_focus_tests {
+    use super::{Form, Item};
+
+    #[test]
+    fn initial_focus_respects_the_first_visible_picker_or_toggle() {
+        let form = Form::new(
+            "设置",
+            vec![
+                Item::note("说明", "核对预设"),
+                Item::flag("advanced", "高级", false),
+                Item::line("clusters", "聚类数", "3"),
+            ],
+        );
+        assert_eq!(form.first_actionable(), Some(1));
+        let filtered = form.show_fields_when(|_, key| key != "advanced");
+        assert_eq!(filtered.first_actionable(), Some(2));
+        assert_eq!(
+            Form::new("说明", vec![Item::note("版本", "1")]).first_actionable(),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod document_details_tests {
+    use super::document_fields;
+    use serde_json::json;
+    #[test]
+    fn show_text_before_metadata_without_removing_identifier_fields() {
+        let doc = json!({"doc_id":"A08","id":"A08","title":"标题","language":"zh","year":2020,"raw_text":"正文"});
+        assert_eq!(
+            document_fields(&doc),
+            ["title", "raw_text", "doc_id", "year", "id", "language"]
+        );
+        let other = json!({"year":2020,"title":"表格"});
+        assert_eq!(
+            document_fields(&other),
+            other
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        );
     }
 }

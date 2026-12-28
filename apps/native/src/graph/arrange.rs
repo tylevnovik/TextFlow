@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 const X_STEP: f32 = (WIDTH + 53.) / SX;
 const Y_STEP: f32 = (HEIGHT + 43.) / SY;
 
-fn place(flow: &Workflow) -> Result<Vec<Position>> {
+pub(super) fn place(flow: &Workflow) -> Result<Vec<Position>> {
     let n = flow.nodes.len();
     let ids: HashMap<_, _> = flow
         .nodes

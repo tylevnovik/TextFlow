@@ -76,11 +76,10 @@ fn first_match_uses_earliest_mapping_and_stops_before_stopwords() {
 
 #[test]
 fn function_words_leave_an_audit_record_but_custom_important_terms_stay() {
-    let r = run(
-        json!({"stage":"tokens","documents":[{"doc_id":"X","tokens":["我们","在","北京","的","大学","Rust"]}],
+    let mut input = json!({"stage":"tokens","documents":[{"doc_id":"X","tokens":["我们","在","北京","的","大学","Rust"]}],
         "rules":[{"kind":"custom_lexicon","source":"在"}],
-        "options":{"filter_by_pos":true,"min_token_length":1,"include_tokens":true,"audit":true}}),
-    );
+        "options":{"filter_by_pos":true,"min_token_length":1,"include_tokens":true,"audit":true}});
+    let r = run(input.clone());
     assert_eq!(
         r.tables.filtered_documents[0].filtered_tokens,
         ["在", "北京", "大学", "Rust"]
@@ -93,6 +92,13 @@ fn function_words_leave_an_audit_record_but_custom_important_terms_stay() {
         hits.iter()
             .all(|v| v.rule_type == "pos_filter" && v.action == "drop" && !v.rule_key.is_empty())
     );
+    input["options"]["use_custom_lexicon"] = false.into();
+    let disabled = run(input);
+    assert_eq!(
+        disabled.tables.filtered_documents[0].filtered_tokens,
+        ["北京", "大学", "Rust"]
+    );
+    assert_eq!(disabled.tables.audit_table[1].position, Some(1));
 }
 
 #[test]

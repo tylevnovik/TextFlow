@@ -1,7 +1,7 @@
 //! Cluster diagnostics use the two plotted coordinates, as in the original
 //! analysis. Never materialize the n by n distance matrix. Independent rows
 //! may be scored in parallel; add results in document order.
-use crate::{StageRun, Tables};
+use crate::{AnalysisTuning, StageRun, Tables, tuning::EvaluationDistance};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Instant};
@@ -10,9 +10,12 @@ use textflow_kernels::runtime;
 #[derive(Clone, Copy, Default)]
 struct Point(f64, f64);
 impl Point {
-    fn distance(self, other: Self) -> f64 {
+    fn distance(self, other: Self, metric: EvaluationDistance) -> f64 {
         let (x, y) = (self.0 - other.0, self.1 - other.1);
-        (x * x + y * y).sqrt()
+        match metric {
+            EvaluationDistance::Euclidean => (x * x + y * y).sqrt(),
+            EvaluationDistance::Manhattan => x.abs() + y.abs(),
+        }
     }
 }
 
@@ -29,10 +32,14 @@ fn six(v: f64) -> f64 {
 
 #[cfg(test)]
 fn evaluate(points: &[(usize, Point)]) -> Vec<Value> {
-    evaluate_with(points, &Default::default())
+    evaluate_with(points, &Default::default(), &Default::default())
 }
 
-fn evaluate_with(points: &[(usize, Point)], control: &crate::RunControl) -> Vec<Value> {
+fn evaluate_with(
+    points: &[(usize, Point)],
+    control: &crate::RunControl,
+    cfg: &AnalysisTuning,
+) -> Vec<Value> {
     if points.is_empty() {
         return vec![];
     }
@@ -59,7 +66,7 @@ fn evaluate_with(points: &[(usize, Point)], control: &crate::RunControl) -> Vec<
         .map(|&(id, p)| {
             let k = labels[&id];
             let c = &mut centers[k];
-            c.spread += p.distance(c.mean) / c.count as f64;
+            c.spread += p.distance(c.mean, cfg.evaluation_distance) / c.count as f64;
             (k, p)
         })
         .collect::<Vec<_>>();
@@ -68,7 +75,7 @@ fn evaluate_with(points: &[(usize, Point)], control: &crate::RunControl) -> Vec<
     let mut davies = 0.;
     if k >= 2 && n > k {
         let score = |&(own, p): &(usize, Point)| {
-            if control.is_stopping() {
+            if control.should_abort_work() {
                 return 0.;
             }
             if centers[own].count <= 1 {
@@ -76,7 +83,7 @@ fn evaluate_with(points: &[(usize, Point)], control: &crate::RunControl) -> Vec<
             }
             let mut distances = [0.; 32]; // validated upper bound of the clustering operator
             for &(j, q) in &rows {
-                distances[j] += p.distance(q);
+                distances[j] += p.distance(q, cfg.evaluation_distance);
             }
             let a = distances[own] / (centers[own].count - 1) as f64;
             let b = centers
@@ -91,19 +98,23 @@ fn evaluate_with(points: &[(usize, Point)], control: &crate::RunControl) -> Vec<
                 (b - a) / a.max(b)
             }
         };
+        let samples = sample_size(n, cfg.silhouette_samples);
+        let at = |i: usize| {
+            score(&rows[((2 * i as u128 + 1) * n as u128 / (2 * samples as u128)) as usize])
+        };
         silhouette = if n >= 384 && runtime::threads() > 1 {
-            runtime::install(|| rows.par_iter().map(score).collect::<Vec<_>>())
+            runtime::install(|| (0..samples).into_par_iter().map(at).collect::<Vec<_>>())
                 .into_iter()
                 .sum::<f64>()
         } else {
-            rows.iter().map(score).sum::<f64>()
-        } / n as f64;
+            (0..samples).map(at).sum::<f64>()
+        } / samples as f64;
         if centers.iter().any(|a| a.spread > 1e-8) {
             for a in &centers {
                 let worst = centers
                     .iter()
                     .map(|b| {
-                        let distance = a.mean.distance(b.mean);
+                        let distance = a.mean.distance(b.mean, cfg.evaluation_distance);
                         if distance == 0. {
                             0.
                         } else {
@@ -119,6 +130,9 @@ fn evaluate_with(points: &[(usize, Point)], control: &crate::RunControl) -> Vec<
         json!({"row_type":"overall","cluster_id":null,"cluster_count":k,"cluster_size":n,
         "silhouette_score":six(silhouette),"davies_bouldin_score":six(davies)}),
     ];
+    if !cfg.cluster_breakdown {
+        return rows;
+    }
     for (id, i) in labels {
         let c = &centers[i];
         rows.push(json!({"row_type":"cluster","cluster_id":id,"cluster_size":c.count,"cluster_share":six(c.count as f64/n as f64),
@@ -128,10 +142,14 @@ fn evaluate_with(points: &[(usize, Point)], control: &crate::RunControl) -> Vec<
     rows
 }
 
+fn sample_size(n: usize, limit: usize) -> usize {
+    if limit == 0 { n } else { n.min(limit) }
+}
 pub(crate) fn run(
     t: &mut Tables,
     ops: &mut BTreeMap<String, StageRun>,
     preview: bool,
+    cfg: &AnalysisTuning,
     control: &crate::RunControl,
 ) {
     let start = Instant::now();
@@ -140,14 +158,14 @@ pub(crate) fn run(
         .iter()
         .map(|r| (r.cluster_id, Point(r.x, r.y)))
         .collect::<Vec<_>>();
-    let rows = evaluate_with(&points, control);
+    let rows = evaluate_with(&points, control, cfg);
     let mut op = StageRun::elapsed(
         start,
         "二维轮廓系数与 Davies–Bouldin 指数",
         points.len(),
         rows.len(),
     );
-    op.details = json!({"dimensions":["x","y"],"metric":"euclidean","pair_matrix":false});
+    op.details = json!({"dimensions":["x","y"],"metric":cfg.evaluation_distance, "silhouette_samples":sample_size(points.len(),cfg.silhouette_samples), "cluster_breakdown":cfg.cluster_breakdown,"pair_matrix":false});
     if preview {
         op.samples = rows.iter().take(5).cloned().collect();
     }

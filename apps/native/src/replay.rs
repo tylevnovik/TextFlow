@@ -2,12 +2,20 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use gpui_liquid_glass::capture;
+mod coach;
+mod coach_manual;
+mod coach_paths;
+mod coach_search;
+mod coach_tools;
 mod exercise;
 mod extensions;
 mod modals;
 mod models;
+mod node_edit;
+mod orb;
 mod pickers;
 mod semantic;
+mod tutorial;
 use std::{fs, time::Duration};
 
 pub fn requested() -> bool {
@@ -25,7 +33,36 @@ pub fn requested() -> bool {
     let semantic = source.as_deref() == Some(std::ffi::OsStr::new("--semantic"));
     let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
     let modals = source.as_deref() == Some(std::ffi::OsStr::new("--modals"));
-    let interactive = exercise || branch || extensions || models || semantic || pickers || modals;
+    let nodes = source.as_deref() == Some(std::ffi::OsStr::new("--nodes"));
+    let tutorial = source.as_deref() == Some(std::ffi::OsStr::new("--tutorial"));
+    let coach = source.as_deref() == Some(std::ffi::OsStr::new("--coach"));
+    let coach_tools = source.as_deref() == Some(std::ffi::OsStr::new("--coach-tools"));
+    let coach_paths = source.as_deref() == Some(std::ffi::OsStr::new("--coach-paths"));
+    let coach_labs = source.as_deref() == Some(std::ffi::OsStr::new("--coach-labs"));
+    let coach_search = source.as_deref() == Some(std::ffi::OsStr::new("--coach-search"));
+    let coach_manual_extra =
+        source.as_deref() == Some(std::ffi::OsStr::new("--coach-manual-extra"));
+    let coach_manual = source.as_deref() == Some(std::ffi::OsStr::new("--coach-manual"));
+    let coach_index = source.as_deref() == Some(std::ffi::OsStr::new("--coach-index"));
+    let orb = source.as_deref() == Some(std::ffi::OsStr::new("--orb"));
+    let interactive = orb
+        || coach
+        || coach_tools
+        || coach_paths
+        || coach_labs
+        || coach_search
+        || coach_manual
+        || coach_manual_extra
+        || coach_index
+        || tutorial
+        || exercise
+        || branch
+        || extensions
+        || models
+        || semantic
+        || pickers
+        || modals
+        || nodes;
     let workspace = engine::default_workspace().expect("test workspace");
     assert!(
         std::env::var_os("TEXTFLOW_WORKSPACE_ROOT").is_some()
@@ -51,8 +88,82 @@ pub fn requested() -> bool {
         move |w, cx| Studio::new(loaded, w, cx),
         async move |h, view, cx| {
             let host = Host { h, view, output };
+            host.ready(cx).await?;
+            if orb {
+                host.orb(cx).await?;
+                fs::write(host.output.join("verified.txt"), "GPUI orb replay complete")?;
+                return Ok(());
+            }
+            if coach_manual_extra {
+                host.coach_manual_extra(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach extra manual replay complete",
+                )?;
+                return Ok(());
+            }
+            if coach_manual {
+                host.coach_manual(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach manual replay complete",
+                )?;
+                return Ok(());
+            }
+            if coach_index {
+                host.audit_coach_catalog(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach index replay complete",
+                )?;
+                return Ok(());
+            }
+            if coach_search {
+                host.coach_search(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach search replay complete",
+                )?;
+                return Ok(());
+            }
+            if coach_labs {
+                host.coach_labs(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach labs replay complete",
+                )?;
+                return Ok(());
+            }
+            if coach_paths {
+                host.coach_paths(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach paths replay complete",
+                )?;
+                return Ok(());
+            }
+            if coach_tools {
+                host.coach_tools(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach tools replay complete",
+                )?;
+                return Ok(());
+            }
+            if coach {
+                host.coach(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI coach replay complete",
+                )?;
+                return Ok(());
+            }
+            if interactive || host.update(cx, |s, _, _| s.coach.welcome)? {
+                // The existing replays begin in the first teaching project.
+                // Take the reference path through the actual welcome screen.
+                host.open_reference(cx).await?;
+            }
             if modals || exercise {
-                host.ready(cx).await?;
                 host.modals(modals, cx).await?;
                 if modals {
                     fs::write(
@@ -63,7 +174,6 @@ pub fn requested() -> bool {
                 }
             }
             if pickers {
-                host.ready(cx).await?;
                 host.pickers(cx).await?;
                 fs::write(
                     host.output.join("verified.txt"),
@@ -72,7 +182,6 @@ pub fn requested() -> bool {
                 return Ok(());
             }
             if models || semantic {
-                host.ready(cx).await?;
                 host.models(cx).await?;
                 if semantic {
                     host.semantic(cx).await?;
@@ -89,7 +198,6 @@ pub fn requested() -> bool {
                 return Ok(());
             }
             if extensions {
-                host.ready(cx).await?;
                 host.extensions(cx).await?;
                 fs::write(
                     host.output.join("verified.txt"),
@@ -97,8 +205,15 @@ pub fn requested() -> bool {
                 )?;
                 return Ok(());
             }
-            if branch {
-                host.ready(cx).await?;
+            if tutorial {
+                host.tutorial(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI tutorial replay complete",
+                )?;
+                return Ok(());
+            }
+            if branch || nodes {
                 let next = host
                     .update(cx, |s, _, _| {
                         s.ws.recent_projects
@@ -112,6 +227,17 @@ pub fn requested() -> bool {
                 })?;
                 host.ready(cx).await?;
                 capture::resize(host.h, (1280., 800.), cx).await?;
+                if nodes {
+                    host.update(cx, |s, w, cx| s.go(Page::Workflow, w, cx))?;
+                    host.frame("nodes-start", cx).await?;
+                    host.graph_gestures(cx).await?;
+                    host.node_editors(cx).await?;
+                    fs::write(
+                        host.output.join("verified.txt"),
+                        "GPUI graph editor replay complete",
+                    )?;
+                    return Ok(());
+                }
                 host.parallel_nodes(cx).await?;
                 fs::write(
                     host.output.join("verified.txt"),
@@ -212,22 +338,38 @@ impl Host {
                 && !s.accepts_files())?,
             "guide entry failed"
         );
-        self.key("pagedown", cx)?;
-        self.ready(cx).await?;
+        // The overview is a short introduction. Exercise paging on the
+        // full walkthrough, then switch chapters while scrolled down.
+        self.key("down", cx)?;
+        self.frame("guide-personal", cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.guide.as_ref().is_some_and(|g| g
-                .reader
-                .offset()
-                .y
-                < px(0.)))?,
-            "guide page down failed"
+            self.update(cx, |s, _, _| s.guide.as_ref().is_some_and(|g| {
+                g.title() == Some("用自己的资料做分析")
+                    && g.reader.offset().y == px(0.)
+                    && g.reader.max_offset().y > px(0.)
+            }))?,
+            "guide did not open a scrollable personal walkthrough at the top"
         );
+        for (key, at_top) in [("pagedown", false), ("pageup", true), ("pagedown", false)] {
+            self.key(key, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.guide.as_ref().is_some_and(|g| {
+                    let y = g.reader.offset().y;
+                    g.title() == Some("用自己的资料做分析")
+                        && if at_top { y == px(0.) } else { y < px(0.) }
+                }))?,
+                "guide {key} failed on the personal walkthrough"
+            );
+        }
+        self.frame("guide-page-down", cx).await?;
         self.key("down", cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title)
-                == Some("项目、模板与备份"))?,
-            "guide keyboard selection failed"
+            self.update(cx, |s, _, _| s.guide.as_ref().is_some_and(|g| {
+                g.title() == Some("项目、模板与备份") && g.reader.offset().y == px(0.)
+            }))?,
+            "guide keyboard selection did not open the next chapter at the top"
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
@@ -276,6 +418,20 @@ impl Host {
             self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title)
                 == Some("遇到乱码、说明行或多张表"))?,
             "guide query failed"
+        );
+        self.update(cx, |s, w, cx| {
+            s.guide
+                .as_ref()
+                .context("guide is closed")?
+                .input
+                .update(cx, |t, cx| t.set_value("C-Value F1@10", w, cx));
+            Ok::<_, anyhow::Error>(())
+        })??;
+        self.frame("compact-keyword-benchmark", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title)
+                == Some("无模型方法的效果"))?,
+            "the offline guide lost the keyword benchmark"
         );
         self.key("f1", cx)?;
         self.ready(cx).await?;

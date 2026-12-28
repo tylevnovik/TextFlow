@@ -32,7 +32,7 @@ fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
         .map(|&(i, j, w)| gain(i, j, w, m, &degree))
         .collect::<BinaryHeap<_>>();
     while let Some((delta, Reverse((i, j)))) = queue.pop() {
-        if g.control.is_stopping() {
+        if g.control.should_abort_work() {
             return vec![];
         }
         if delta < 0 {
@@ -85,7 +85,7 @@ fn propagate(g: &Graph<'_>) -> Vec<Vec<usize>> {
     loop {
         let mut changed = false;
         for &i in &order {
-            if g.control.is_stopping() {
+            if g.control.should_abort_work() {
                 return vec![];
             }
             let mut max = 0;

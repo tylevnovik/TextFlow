@@ -130,7 +130,7 @@ impl ArchiveWriter<'_> {
             charts.extend(charts::build(std::slice::from_ref(&sheet), None)?)
         }
         if formats.html {
-            let visible = (0..sheet.count.min(12))
+            let visible = (0..sheet.count.min(ExportOptions::default().preview_rows))
                 .map(|i| Ok(sheet.row(i)?.into_owned()))
                 .collect::<Result<Vec<_>>>()?;
             let preview_table = StoredTable {
@@ -147,6 +147,13 @@ impl ArchiveWriter<'_> {
         self.finish_checked(&|| Ok(()))
     }
     pub fn finish_checked(self, check: &(dyn Fn() -> Result<()> + Sync)) -> Result<Vec<PathBuf>> {
+        self.finish_scheduled(check, &|| Ok(None))
+    }
+    pub fn finish_scheduled(
+        self,
+        check: &(dyn Fn() -> Result<()> + Sync),
+        available: &Available<'_>,
+    ) -> Result<Vec<PathBuf>> {
         let Self {
             book,
             charts,
@@ -185,13 +192,19 @@ impl ArchiveWriter<'_> {
                 notes: self.notes,
                 sheets: views,
             };
-            report.html(&path, &charts, &counts, None)?;
+            report.html(
+                &path,
+                &charts,
+                &counts,
+                ExportOptions::default().preview_rows,
+                None,
+            )?;
             files.push(path)
         }
         check()?;
         if formats.png {
             files.extend(
-                Report::png_files(dir, &charts, dpi, None, check)?
+                Report::png_files(dir, &charts, dpi, None, available, check)?
                     .0
                     .into_iter()
                     .map(|file| file.path),

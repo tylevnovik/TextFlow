@@ -4,9 +4,20 @@ use rayon::prelude::*;
 use textflow_kernels::runtime;
 
 type Counts<'a> = HashMap<&'a str, usize>;
-fn add<'a>(mut counts: Counts<'a>, doc: &'a Prepared) -> Counts<'a> {
-    for t in &doc.tokens {
-        *counts.entry(t).or_default() += 1;
+fn add<'a>(mut counts: Counts<'a>, doc: &'a Prepared, distinct: bool) -> Counts<'a> {
+    if distinct {
+        let seen = doc
+            .tokens
+            .iter()
+            .map(String::as_str)
+            .collect::<HashSet<_>>();
+        for t in seen {
+            *counts.entry(t).or_default() += 1;
+        }
+    } else {
+        for t in &doc.tokens {
+            *counts.entry(t).or_default() += 1;
+        }
     }
     counts
 }
@@ -46,20 +57,23 @@ impl BeforeFilter {
             && runtime::threads() > 1
             && docs.iter().map(|d| d.tokens.len()).sum::<usize>() >= 32768;
         let mut excluded = HashMap::<String, String>::new();
-        if o.min_term_frequency > 1 || o.filter_by_pos {
+        let counts = |distinct: bool| {
             // Thread-local keys borrow tokens. Only rejected types require
             // owned keys while the document vectors are being edited.
-            let counts = if parallel {
+            if parallel {
                 runtime::install(|| {
                     docs.par_iter()
                         .with_min_len(16)
-                        .fold(HashMap::new, add)
+                        .fold(HashMap::new, |counts, d| add(counts, d, distinct))
                         .reduce(HashMap::new, merge)
                 })
             } else {
-                docs.iter().fold(HashMap::new(), add)
-            };
-            for (term, tf) in counts {
+                docs.iter()
+                    .fold(HashMap::new(), |counts, d| add(counts, d, distinct))
+            }
+        };
+        if o.min_term_frequency > 1 || o.filter_by_pos {
+            for (term, tf) in counts(false) {
                 if tf < o.min_term_frequency {
                     excluded.insert(term.to_owned(), String::new());
                     continue;
@@ -72,38 +86,49 @@ impl BeforeFilter {
                 }
             }
         }
+        if o.min_document_frequency > 1 {
+            for (term, df) in counts(true) {
+                if df < o.min_document_frequency {
+                    excluded.entry(term.to_owned()).or_default();
+                }
+            }
+        }
         let filter = |doc: &mut Prepared| {
             let mut index = 0;
+            let original_end = doc.keyword_end.unwrap_or_default();
+            let mut kept = 0;
             doc.tokens.retain(|t| {
                 let pos = index;
                 index += 1;
                 if (t.chars().take(o.min_token_length).count() < o.min_token_length
                     && !protected(t))
+                    || (o.max_token_length > 0 && t.chars().nth(o.max_token_length).is_some())
                     || (o.filter_numeric_tokens && DIGITS.is_match(t))
                 {
                     return false;
                 }
-                if excluded.is_empty() {
-                    return true;
+                if !excluded.is_empty()
+                    && let Some(kind) = excluded.get(t)
+                {
+                    if !kind.is_empty() && o.audit {
+                        doc.audit.push(Audit {
+                            doc_id: doc.id.clone(),
+                            position: Some(pos),
+                            source_term: t.clone(),
+                            target_term: None,
+                            rule_type: "pos_filter".into(),
+                            rule_key: kind.clone(),
+                            rule_entry_id: String::new(),
+                            occurrences: 1,
+                            action: "drop".into(),
+                        });
+                    }
+                    return false;
                 }
-                let Some(kind) = excluded.get(t) else {
-                    return true;
-                };
-                if !kind.is_empty() && o.audit {
-                    doc.audit.push(Audit {
-                        doc_id: doc.id.clone(),
-                        position: Some(pos),
-                        source_term: t.clone(),
-                        target_term: None,
-                        rule_type: "pos_filter".into(),
-                        rule_key: kind.clone(),
-                        rule_entry_id: String::new(),
-                        occurrences: 1,
-                        action: "drop".into(),
-                    });
-                }
-                false
+                kept += usize::from(pos < original_end);
+                true
             });
+            doc.keyword_end = doc.keyword_end.map(|_| kept);
         };
         if parallel {
             runtime::install(|| docs.par_iter_mut().for_each(filter))

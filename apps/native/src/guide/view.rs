@@ -4,6 +4,7 @@ use manual::{Book, Paragraph, highlights};
 fn glyph(book: Book) -> Icon {
     match book {
         Book::Start => Icon::BookOpenText,
+        Book::Parameters => Icon::SlidersHorizontal,
         Book::Engine => Icon::Workflow,
         Book::Compute => Icon::FileCode,
         Book::Limits => Icon::Info,
@@ -200,7 +201,7 @@ impl Guide {
             return blank(
                 Icon::TextSearch,
                 "没有找到相关章节",
-                "试试“词频”“图表”或“共现 窗口”。清空搜索返回当前页指南。",
+                "试试“操作精灵”“词频”或“共现 窗口”。清空搜索返回当前页指南。",
                 p,
             );
         };

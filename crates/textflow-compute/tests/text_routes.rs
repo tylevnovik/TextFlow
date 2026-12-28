@@ -49,6 +49,28 @@ fn filters_read_unmodified_tokens_and_keep_independent_evidence() -> Result<()> 
 }
 
 #[test]
+fn routes_with_opposite_dictionary_switches_do_not_share_singletons() -> Result<()> {
+    let mut value = sample();
+    value["rules"] = json!([{"kind":"custom_lexicon","source":"x"}]);
+    value["documents"][0]["raw_text"] = "x red".into();
+    let route = &mut value["options"]["text_routes"][0]["options"];
+    route["min_term_frequency"] = 1.into();
+    route["use_custom_lexicon"] = false.into();
+    let report = analyze(serde_json::from_value(value)?)?;
+    assert_eq!(report.routes[1].shared_from, None);
+    for (key, expected) in [
+        ("filtered_documents", json!(["x", "red"])),
+        ("filtered_documents__2", json!(["red"])),
+    ] {
+        assert_eq!(
+            report.tables.view(key, 1)?.1[0]["filtered_tokens"],
+            expected
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn reject_ambiguous_names_and_invalid_projection_sources() -> Result<()> {
     for (path, value) in [
         ("/name", json!(" ")),

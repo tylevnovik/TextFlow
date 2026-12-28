@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 use std::{fs, path::Path};
 use textflow_core::engine::{Action, Action::*, Config, Reply, Session};
 
+#[path = "standalone/empty.rs"]
+mod empty;
+
 fn execute(session: &mut Session, action: Action, p: Value) -> Result<Reply> {
     session
         .execute(action, &p, |_| {})

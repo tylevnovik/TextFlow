@@ -109,7 +109,7 @@ fn generate(root: &Path, edition: Edition, target: &str) -> Result<String> {
         format!("Target {target}. Runtime dependency roots include {}.",edition.roots().join(", ")),
         "This inventory follows the locked Cargo graph. Identical license texts are printed once.".into(),
         "Both editions include RTen, Rust bindings for ONNX Runtime and a local model manager.".into(),
-        "Model weights and Microsoft inference libraries are optional downloads.".into(),
+        "Model weights are bundled. Microsoft inference libraries are optional downloads.".into(),
         String::new()
     ];
     if edition == Edition::Studio {
@@ -121,7 +121,7 @@ fn generate(root: &Path, edition: Edition, target: &str) -> Result<String> {
             String::new()
         ]);
     }
-    resources::optional_downloads(root, &mut lines)?;
+    resources::inference_assets(root, &mut lines)?;
     lines.push("Rust".into());
     lines.push(LINE.into());
     for package in &packages {

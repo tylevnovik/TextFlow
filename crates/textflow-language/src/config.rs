@@ -4,23 +4,69 @@ use std::collections::{BTreeMap, BTreeSet};
 use textflow_models::{Task, model};
 use textflow_semantic::{Options, Projection, research};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Backend {
-    #[default]
-    Rten,
-    Ort,
-    Directml,
+pub use textflow_neural::Backend;
+
+pub const ENTITY_TYPES: &[(&str, &str)] = &[
+    ("PER", "人名"),
+    ("ORG", "机构"),
+    ("LOC", "地名"),
+    ("MISC", "其他实体"),
+];
+
+pub fn validate_entity_types(types: &[String]) -> Result<()> {
+    let mut seen = BTreeSet::new();
+    ensure!(
+        types
+            .iter()
+            .all(|v| ENTITY_TYPES.iter().any(|(id, _)| *id == v.as_str()) && seen.insert(v)),
+        "请选择不重复的实体类型 PER、ORG、LOC 或 MISC，留空保留全部类型"
+    );
+    Ok(())
 }
-impl Backend {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Rten => "rten",
-            Self::Ort => "ort",
-            Self::Directml => "directml",
-        }
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// Use the same names in the Studio wizard, node inspector and exported runs.
+/// An older or unknown engine stays identifiable when reading saved history.
+pub fn backend_label(name: &str) -> &str {
+    match Backend::parse(name) {
+        Some(Backend::Rten) => "RTen CPU",
+        Some(Backend::RtenParallel) => "RTen CPU · 并行批次",
+        Some(Backend::Specialized) => "专用 CPU · 实验",
+        Some(Backend::SpecializedQ8) => "专用 CPU · Q8（实验）",
+        Some(Backend::Ort) => "ONNX Runtime CPU",
+        Some(Backend::Directml) => "DirectML GPU",
+        None => name,
     }
 }
+
+pub fn backend_choices(allow_q8: bool) -> Vec<(&'static str, &'static str)> {
+    Backend::ALL
+        .into_iter()
+        .filter(|b| allow_q8 || *b != Backend::SpecializedQ8)
+        .map(|b| (b.name(), backend_label(b.name())))
+        .collect()
+}
+
+pub const BACKEND_HELP: &str = "Q8 仅对 BGE Small 和 MiniLM 的 FP32 权重额外量化。专用 INT8 可能改变排序、类别或实体范围。仅 ONNX Runtime 和 DirectML 需要加速包。";
+
+/// Interpret only the metadata recorded with the result. Older runs do not
+/// have enough information to infer the activation scaling policy.
+pub fn precision_label(batch: &serde_json::Value) -> &str {
+    let precision = batch["precision"].as_str().unwrap_or_default();
+    if precision == "int8" && batch["activation_quantization"] == "per_token" {
+        if batch["weight_precision"] == "fp32" {
+            "FP32 转 INT8 · 逐词元量化"
+        } else {
+            "INT8 · 逐词元量化"
+        }
+    } else {
+        precision
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Unit {
@@ -92,6 +138,20 @@ pub struct Plan {
     /// Filled at compilation time or on first CLI use; prevents an old request
     /// from silently switching tokenizer, weights or pooling conventions.
     pub model_versions: BTreeMap<String, String>,
+    /// These are post-inference policies. Their defaults are omitted so an
+    /// older query and vector cache namespace stay byte-for-byte compatible.
+    #[serde(skip_serializing_if = "is_default")]
+    pub rerank_limit: usize,
+    #[serde(skip_serializing_if = "is_default")]
+    pub sentiment_min_confidence: f32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub ner_min_confidence: f32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub entity_types: Vec<String>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub zero_shot_min_confidence: f32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub stance_min_confidence: f32,
 }
 impl Default for Plan {
     fn default() -> Self {
@@ -108,6 +168,12 @@ impl Default for Plan {
             batch_size: 16,
             backend: Backend::default(),
             model_versions: Default::default(),
+            rerank_limit: 0,
+            sentiment_min_confidence: 0.,
+            ner_min_confidence: 0.,
+            entity_types: Vec::new(),
+            zero_shot_min_confidence: 0.,
+            stance_min_confidence: 0.,
         }
     }
 }
@@ -184,7 +250,7 @@ impl Plan {
         if !self.labels.is_empty() || !self.stance.is_empty() {
             models.push("minilm-xnli");
         }
-        if self.backend != Backend::Rten {
+        if self.backend.needs_acceleration() {
             models.push("ort-directml-x64");
         }
         models
@@ -202,8 +268,44 @@ impl Plan {
         }
         Ok(())
     }
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate_output_filters(&self) -> Result<()> {
         self.analysis.validate()?;
+        ensure!(
+            self.rerank_limit <= 256 && (self.rerank || self.rerank_limit == 0),
+            "重排保留数量须在 0 至 256 之间，并需要启用重排"
+        );
+        for (name, active, min) in [
+            ("情感分析", self.sentiment, self.sentiment_min_confidence),
+            ("实体识别", self.ner, self.ner_min_confidence),
+            (
+                "零样本分类",
+                !self.labels.is_empty(),
+                self.zero_shot_min_confidence,
+            ),
+            (
+                "立场识别",
+                !self.stance.is_empty(),
+                self.stance_min_confidence,
+            ),
+        ] {
+            ensure!(
+                (0.0..=1.0).contains(&min),
+                "{name}的置信阈值须在 0 至 1 之间"
+            );
+            ensure!(active || min == 0., "设置置信阈值前请启用{name}");
+        }
+        ensure!(
+            self.ner || self.entity_types.is_empty(),
+            "设置实体类型前请启用实体识别"
+        );
+        ensure!(
+            self.zero_shot_min_confidence == 0. || self.labels.iter().all(|s| s.trim() != "待确认"),
+            "启用分类置信阈值时，「待确认」用于标记低置信度结果，请更换同名候选类别"
+        );
+        validate_entity_types(&self.entity_types)
+    }
+    pub fn validate(&self) -> Result<()> {
+        self.validate_output_filters()?;
         ensure!(
             NODES.iter().any(|(key, _)| self.enabled(key)),
             "请至少选择一项语义分析"

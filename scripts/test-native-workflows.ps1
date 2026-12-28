@@ -34,7 +34,7 @@ try {
             $env:TEXTFLOW_INFER_BIN = (Resolve-Path -LiteralPath (Join-Path $base "$profile\textflow-infer.exe")).Path
         }
     }
-    $arguments = @('test','--locked','-p','textflow-core','--test','standalone','--test','native_samples','--test','migration','--test','wasm_plugins','--test','semantic_workflow')
+    $arguments = @('test','--locked','-p','textflow-core','--test','standalone','--test','native_samples','--test','migration','--test','wasm_plugins','--test','semantic_workflow','--test','keyword_workflow')
     if ($ReleaseTests) { $arguments += '--release' }
     & cargo @arguments -- --ignored --nocapture
     if ($LASTEXITCODE -ne 0) { throw 'Native project and workflow tests failed.' }

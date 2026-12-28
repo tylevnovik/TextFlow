@@ -31,7 +31,11 @@ impl Plan {
             }
         }
         if self.has("build_network") {
-            let mut net: Network = serde_json::from_value(self.config("build_network").clone())?;
+            let mut config = self.config("build_network").clone();
+            if let Some(map) = config.as_object_mut() {
+                map.remove("binary_edges");
+            }
+            let mut net: Network = serde_json::from_value(config)?;
             net.graph_metrics = self.has("graph_metrics");
             let value = |node: &str, key: &str, default: Value| {
                 self.has(node)

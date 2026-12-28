@@ -1,4 +1,14 @@
 use super::*;
+mod orb;
+
+/// The visible slot and its source record must still agree at dispatch.
+/// Sorting or filtering may replace one without changing the other.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GridRow {
+    pub slot: usize,
+    pub record: usize,
+}
+
 #[derive(Default)]
 pub struct Grid {
     pub items: Selection,
@@ -6,6 +16,8 @@ pub struct Grid {
     pub detail: bool,
     pub job: Option<Task<()>>,
     pending_selected: Option<usize>,
+    // Only the rendered column descriptors, never a copy of table rows.
+    orb_headings: std::cell::RefCell<Columns>,
 }
 impl Grid {
     pub fn reset(&mut self) {
@@ -348,6 +360,7 @@ impl Studio {
                         s.analysis.plot = plot
                     }
                     s.grid.job = None;
+                    s.reveal_lesson_selection();
                     cx.notify();
                 });
             }));
@@ -364,6 +377,7 @@ impl Studio {
         if let Some(plot) = view.apply(records, &self.ws, &mut self.grid.items) {
             self.analysis.plot = plot;
         }
+        self.reveal_lesson_selection();
         if self.page == Page::History && self.history.tab == 0 {
             if self.grid.items.sort.is_none() {
                 self.grid.items.visible.reverse()
@@ -401,6 +415,28 @@ impl Studio {
             _ => {}
         }
     }
+    pub(crate) fn select_grid_row(
+        &mut self,
+        row: GridRow,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.grid.items.visible.get(row.slot) != Some(&row.record) {
+            return false;
+        }
+        w.focus(&self.focus, cx);
+        self.grid.items.select_at(row.slot);
+        self.row_selected();
+        cx.notify();
+        true
+    }
+
+    pub(crate) fn sort_grid_column(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.grid.items.sort_by(key);
+        self.rebuild_grid(cx);
+        cx.notify();
+    }
+
     fn row_selected(&mut self) {
         reset(&self.inspector);
         if self.page == Page::History
@@ -437,10 +473,14 @@ impl Studio {
             .flex_1()
             .gap(px(9.))
             .child(
-                div()
-                    .flex_1()
-                    .max_w(px(286.))
-                    .child(search_field(p, &self.search)),
+                self.coach_frame(
+                    "grid-search",
+                    div()
+                        .flex_1()
+                        .max_w(px(286.))
+                        .child(search_field(p, &self.search)),
+                    p,
+                ),
             )
             .child(tiny(format!("{} 项", count(self.grid.items.visible.len())), p).flex_shrink_0())
     }
@@ -491,6 +531,10 @@ impl Studio {
             );
         }
         let id_width = px(43. + 8. * n.to_string().len().saturating_sub(5) as f32);
+        let inspecting = self.orb_inspecting();
+        if inspecting && *self.grid.orb_headings.borrow() != cols {
+            self.grid.orb_headings.borrow_mut().clone_from(&cols);
+        }
         let total: f32 = cols.iter().map(|(_, _, weight)| *weight).sum();
         let widths = cols
             .into_iter()
@@ -500,6 +544,9 @@ impl Studio {
             .w_full()
             .h(px(36.))
             .rounded(px(8.))
+            .when(self.coach_target() == Some("grid-header"), |row| {
+                self.coach_frame("grid-header", row, p)
+            })
             .px(px(10.))
             .flex_shrink_0()
             .bg(rgb(wash(p)))
@@ -524,14 +571,17 @@ impl Studio {
                                 brand(p),
                             ))
                         })
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.grid.items.sort_by(&k);
-                            s.rebuild_grid(cx);
-                            cx.notify()
-                        }))
+                        .when(inspecting, |header| {
+                            self.orb_mark(
+                                header.relative(),
+                                crate::coach::Subject::Column(key.clone(), None),
+                            )
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| s.sort_grid_column(&k, cx)))
                 },
             )))
             .child(div().w(px(18.)).flex_shrink_0());
+        let guided_row = self.coach_result_row();
         let list = uniform_list(
             "grid",
             n,
@@ -561,6 +611,10 @@ impl Studio {
                                     "created_at" | "updated_at" | "timestamp" | "started_at"
                                     | "ended_at" => timestamp(label),
                                     "status" => results::status(label).into(),
+                                    "scope" | "similarity_method" if s.page == Page::Results => {
+                                        results::metric_label(&s.analysis.key, key, label)
+                                            .map_or_else(|| display(&record[key]), str::to_owned)
+                                    }
                                     "review_type" => research::review_label(label).into(),
                                     "rule_type" => dictionary::dictionary_label(label).into(),
                                     "run_mode" => match label {
@@ -654,7 +708,6 @@ impl Studio {
                                     _ if j == 0 => ink(p),
                                     _ => muted(p),
                                 };
-                                let tip = clip(&value, 165);
                                 div()
                                     .w(relative(*width))
                                     .pl(px(4.))
@@ -670,11 +723,49 @@ impl Studio {
                                             }),
                                     )
                                     .id(("cell", j))
-                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                    .when(inspecting, |cell| {
+                                        s.orb_mark(
+                                            cell.relative(),
+                                            crate::coach::Subject::Column(
+                                                key.clone(),
+                                                Some(GridRow {
+                                                    slot: i,
+                                                    record: index,
+                                                }),
+                                            ),
+                                        )
+                                    })
+                                    .when(!inspecting, |cell| {
+                                        let tip = clip(&value, 165);
+                                        cell.tooltip(move |w, cx| {
+                                            Tooltip::new(tip.clone()).build(w, cx)
+                                        })
+                                    })
                             },
                         ));
+                        let slot = row().h(px(41.)).w_full().py(px(1.));
+                        #[cfg(feature = "capture")]
+                        let slot =
+                            slot.when((i == 0 || selected) && s.page == Page::Results, |d| {
+                                d.on_children_prepainted(move |bounds, _, cx| {
+                                    if i == 0 {
+                                        gpui_liquid_glass::capture::record(
+                                            "result-first-row",
+                                            &bounds,
+                                            cx,
+                                        )
+                                    }
+                                    if selected {
+                                        gpui_liquid_glass::capture::record(
+                                            "result-selected-row",
+                                            &bounds,
+                                            cx,
+                                        )
+                                    }
+                                })
+                            });
                         Some(
-                            row().h(px(41.)).w_full().py(px(1.)).child(
+                            slot.child(
                                 row()
                                     .id(key)
                                     .cursor_pointer()
@@ -686,6 +777,11 @@ impl Studio {
                                         d.bg(tint(brand(p), if p.dark { 45 } else { 23 }))
                                     })
                                     .when(!selected, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
+                                    .when(guided_row == Some(index), |d| {
+                                        s.orb_reading_target(d.relative()).shadow(
+                                            gpui_liquid_glass::components::focus_ring(teal(p)),
+                                        )
+                                    })
                                     .child(
                                         text(
                                             (i + 1).to_string(),
@@ -703,16 +799,17 @@ impl Studio {
                                         if selected { brand(p) } else { p.faint },
                                     )))
                                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                                        w.focus(&s.focus, cx);
-                                        if s.grid.items.visible.get(i) != Some(&index) {
-                                            return;
-                                        }
-                                        s.grid.items.select_at(i);
-                                        s.row_selected();
-                                        if e.click_count() >= 2 {
+                                        if s.select_grid_row(
+                                            GridRow {
+                                                slot: i,
+                                                record: index,
+                                            },
+                                            w,
+                                            cx,
+                                        ) && e.click_count() >= 2
+                                        {
                                             s.activate_row(w, cx)
                                         }
-                                        cx.notify()
                                     })),
                             ),
                         )

@@ -17,7 +17,7 @@ use uuid::Uuid;
 const PENDING: &str = "native_pending_v1";
 const METADATA: [&str; 3] = ["import_template", "corpus_views", "ingestion_specs"];
 
-pub(super) fn digest(payload: &Value) -> Result<String> {
+pub(crate) fn digest(payload: &Value) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::fmt::Write;
     let mut sorted = payload.clone();
@@ -225,7 +225,7 @@ pub(super) fn mutate<T>(
     edit: impl FnOnce(&Connection, &mut Value) -> Result<T>,
 ) -> Result<T> {
     let mut db = connect(root, true)?;
-    mutate_on(&mut db, root, project_id, edit)
+    mutate_on(&mut db, root, project_id, edit, || Ok(()))
 }
 
 pub(super) fn mutate_on<T>(
@@ -233,6 +233,7 @@ pub(super) fn mutate_on<T>(
     root: &Path,
     project_id: &str,
     edit: impl FnOnce(&Connection, &mut Value) -> Result<T>,
+    before_commit: impl FnOnce() -> Result<()>,
 ) -> Result<T> {
     if pending(db)?.is_some() {
         recover_locked(root)?;
@@ -259,6 +260,10 @@ pub(super) fn mutate_on<T>(
         "INSERT INTO schema_meta (key,value) VALUES (?1,?2)",
         [PENDING, &encoded],
     )?;
+    // The complete journal and result tables are now staged. An error here
+    // rolls back both. After commit even a failed manifest write is instead
+    // a recoverable, committed operation and its files must be retained.
+    before_commit()?;
     tx.commit()?;
     publish(root, db, &journal["manifest"], &previous)
         .context("操作已提交，清单尚未发布。请重新打开工作区恢复，勿重复提交")?;

@@ -279,6 +279,7 @@ pub(super) fn fit(
         frequencies.push((counts, size));
     }
     let average = total / groups.len().max(1) as f64;
+    let limit = options.terms_per_topic();
     let mut terms = Vec::new();
     let mut names = Vec::new();
     for (j, (counts, size)) in frequencies.into_iter().enumerate() {
@@ -292,9 +293,9 @@ pub(super) fn fit(
             .collect();
         let order =
             |a: &(&str, usize, f64), b: &(&str, usize, f64)| b.2.total_cmp(&a.2).then(a.0.cmp(b.0));
-        if words.len() > options.keyword_k {
-            words.select_nth_unstable_by(options.keyword_k, order);
-            words.truncate(options.keyword_k);
+        if words.len() > limit {
+            words.select_nth_unstable_by(limit, order);
+            words.truncate(limit);
         }
         words.sort_unstable_by(order);
         let title = if words.is_empty() {
@@ -347,7 +348,7 @@ pub(super) fn fit(
         "method":"mutual_reachability_eom_ctfidf","neighbors":WIDTH.min(docs.len().saturating_sub(1)),
         "core_neighbors":samples,"minimum_size":minimum,"components":components,
         "topics":groups.len(),"unassigned":noise,"single_unsplit_component":single,
-        "mean_topic_tokens":average,"terms_per_topic":options.keyword_k,
+        "mean_topic_tokens":average,"terms_per_topic":limit,
     });
     Ok(Topics {
         documents,

@@ -5,8 +5,27 @@ use workflow::{CatalogEntry, Param};
 
 mod check;
 mod fields;
+pub(super) mod project_fields;
+mod tables;
 
-fn schema_field(param: &Param, value: &Value, definition: &CatalogEntry) -> Item {
+fn keyword_hint(method: &str) -> &'static str {
+    match method {
+        "yake" => "按单篇统计位置和上下文。下方可单独关闭标题或导入关键词，评测时请排除参考答案。",
+        "rake" => "用功能词切分短语并统计词语搭配。适合快速浏览，建议保留原词序和连接词。",
+        "textrank" => "优先选择与多个重要词相邻的词语和短语，适合没有标签的单篇文本。",
+        "positionrank" => "结合共现与出现位置。重点集中在开头的论文摘要、新闻可优先尝试。",
+        "topicrank" => "把用词相近的短语聚成主题，每个主题取一个代表，减少近似表述。",
+        "multipartiterank" => "按跨主题联系给候选短语打分，同时考虑首次出现的位置。",
+        "c_value" => "优先保留有独立用法的多词术语，降低只在长术语中出现的片段的权重。",
+        "nc_value" => "在 C-Value 基础上加入相邻词的证据，适合反复出现专业术语的语料。",
+        "auto" => "默认用 YAKE。达到 2,000 篇或 15 万词且有可用词项时用 TF-IDF。",
+        "keybert" => "比较短语与整段文本的向量。可直接复用文本向量，适合快速筛选。",
+        "embedrank" => "筛选内容词短语，另算内容词序列向量。适合聚焦概念和术语。",
+        _ => "按词频和跨文档稀有程度计分，适合在一批文档中找出各篇的特征词。",
+    }
+}
+
+pub(super) fn schema_field(param: &Param, value: &Value, definition: &CatalogEntry) -> Item {
     let key = &param.param_id;
     let label = &param.label;
     let original = if value.is_null() {
@@ -24,6 +43,23 @@ fn schema_field(param: &Param, value: &Value, definition: &CatalogEntry) -> Item
     };
     let item = match param.kind.as_str() {
         "boolean" => Item::flag(key, label, original == true),
+        "number" => {
+            Item::line(key, label, string(original)).number(descriptor, &param.default_value)
+        }
+        "string"
+            if key == "feature_term_count"
+                && matches!(
+                    definition.kind.as_str(),
+                    "feature_term_selection" | "similarity_analysis"
+                ) =>
+        {
+            let mut choices: Vec<_> = [50, 100, 200, 500, 1000, 2000, 5000, 10000]
+                .into_iter()
+                .map(|n| (n.to_string(), format!("前 {n} 个词")))
+                .collect();
+            choices.push(("all".into(), "不限制词数".into()));
+            Item::combo(key, label, string(original), choices)
+        }
         "enum" => Item::pick(
             key,
             label,
@@ -54,21 +90,78 @@ fn schema_field(param: &Param, value: &Value, definition: &CatalogEntry) -> Item
             }
         }
     };
-    item.hint(hint.trim().to_owned())
+    match (definition.kind.as_str(), key.as_str()) {
+        ("keyword_extraction" | "semantic_keywords", "keyword_method") => {
+            item.choice_hint(keyword_hint)
+        }
+        ("similarity_analysis", "similarity_method") => item.choice_hint(|value| match value {
+            "jaccard" => "交集词数除以并集词数。相同词只计一次，适合比较词汇重合度。",
+            "dice" => "交集词数的两倍除以两篇词数之和。与 Jaccard 排序相同，阈值需另设。",
+            _ => "比较 TF-IDF 向量方向。重复出现和语料中稀有的词会影响得分。",
+        }),
+        _ => item.hint(hint.trim().to_owned()),
+    }
+}
+
+// Reset only the declared controls and their effective legacy aliases.
+// Keep plugin metadata and unrecognized keys that may belong to a newer graph.
+fn defaults(def: &CatalogEntry, config: &Value) -> Value {
+    let mut base = config.clone();
+    if let Some(map) = base.as_object_mut() {
+        let aliases: &[&str] = match def.kind.as_str() {
+            "filter_by_metadata" => &["conditions", "values"],
+            "conditional_router" => &["values", "value"],
+            "deduplicate_documents" => &["dedupe_keys"],
+            "overlay_dictionary_rules" => &["overlay_rows"],
+            "split_corpus" => &["splits"],
+            "select_dictionary_tables" => &["selected_table_ids"],
+            "join_results" => &["join_keys"],
+            "group_compare" => &["comparison_groups"],
+            "manual_review_gate" => &["task_id"],
+            "corpus_input" => &[
+                "selected_doc_ids",
+                "category_values",
+                "source_values",
+                "institution_values",
+            ],
+            _ => &[],
+        };
+        for &key in aliases {
+            map.remove(key);
+        }
+    }
+    for param in &def.params {
+        base[&param.param_id] = param.default_value.clone();
+    }
+    base
 }
 
 fn update_config(def: &CatalogEntry, original: &Value, data: &Value) -> anyhow::Result<Value> {
+    let reset;
+    let original = if data["_reset_to_defaults"] == true {
+        reset = defaults(def, original);
+        &reset
+    } else {
+        original
+    };
     let mut next = original.clone();
     if fields::compound_filter(def, original) {
-        fields::update_conditions(&mut next, data)?;
+        if !tables::save(&def.kind, "conditions", original, data, &mut next)? {
+            fields::update_conditions(&mut next, data)?;
+        }
         return Ok(next);
     }
     for param in &def.params {
         let key = &param.param_id;
-        if fields::save_structured(&def.kind, key, original, data, &mut next)? {
+        if tables::save(&def.kind, key, original, data, &mut next)?
+            || project_fields::save(def, param, original, data, &mut next)?
+            || fields::save_structured(&def.kind, key, original, data, &mut next)?
+            || data.get(key).is_none()
+        {
             continue;
         }
-        let typed = def.value(key, &string(&data[key]), &original[key])?;
+        let text = string(&data[key]);
+        let typed = def.value(key, &text, &original[key])?;
         if def.kind == "manual_review_gate"
             && key == "review_id"
             && next["task_id"].is_string()
@@ -80,24 +173,28 @@ fn update_config(def: &CatalogEntry, original: &Value, data: &Value) -> anyhow::
             next[key] = typed
         }
     }
-    if def.kind == "corpus_input" {
-        for (key, _) in SCOPE {
-            let words = field(data, key)
-                .lines()
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .collect::<Vec<_>>();
-            next[key] = json!(words);
-        }
-        if next["mode"] == "selected_documents" {
+    tables::save_additional(def, original, data, &mut next)?;
+    project_fields::save_scope(def, original, data, &mut next)?;
+    if def.kind == "sample_corpus" {
+        if data["_sample_by"] == "ratio" {
             ensure!(
-                !rows(&next["selected_doc_ids"]).is_empty(),
-                "指定文档模式需要填写文档编号"
+                next["sample_ratio"].is_number(),
+                "请填写 0 到 1 之间的抽样比例"
             );
+        } else if data["_sample_by"] == "size" && !next["sample_ratio"].is_null() {
+            next["sample_ratio"] = Value::Null;
         }
-        if let (Some(a), Some(b)) = (next["year_from"].as_i64(), next["year_to"].as_i64()) {
-            ensure!(a <= b, "起始年份不能晚于结束年份");
-        }
+    }
+    if def.kind == "filter_terms"
+        && let (Some(lo), Some(hi)) = (
+            next["min_token_length"].as_u64(),
+            next["max_token_length"].as_u64(),
+        )
+    {
+        ensure!(
+            hi == 0 || lo <= hi,
+            "最大词长不能小于最小词长。填 0 表示不设上限。"
+        );
     }
     if !def.kind.starts_with("wasm_")
         && next["enable_ngrams"] == true
@@ -107,13 +204,6 @@ fn update_config(def: &CatalogEntry, original: &Value, data: &Value) -> anyhow::
     }
     Ok(next)
 }
-const SCOPE: [(&str, &str); 4] = [
-    ("source_values", "来源"),
-    ("institution_values", "机构"),
-    ("category_values", "类别"),
-    ("selected_doc_ids", "指定文档编号"),
-];
-
 impl Studio {
     pub fn edit_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.node_form(false, w, cx)
@@ -164,23 +254,9 @@ impl Studio {
             self.details("此节点的插件未加载", &n.config.clone(), w, cx);
             return;
         };
-        fields.extend(fields::items(def, &n.config, self.project()));
-        if n.node_type == "corpus_input" {
-            for (key, label) in SCOPE {
-                let tokens = rows(&n.config[key])
-                    .iter()
-                    .map(string)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                fields.push(Item::line(key, label, tokens).multi(68.).hint(
-                    if key == "selected_doc_ids" {
-                        "范围选“指定文档”后生效，每行一个编号。"
-                    } else {
-                        "范围选“筛选子集”后生效，每行填写一个完整值。"
-                    },
-                ))
-            }
-        }
+        fields.extend(fields::items(def, &n.config, Some(&self.ws)));
+        let end = fields.len();
+        let baseline = fields::items(def, &def.initial_config(&self.ws.corpus), Some(&self.ws));
         let upstream = g
             .edges
             .iter()
@@ -208,10 +284,11 @@ impl Studio {
                 } else if copy {
                     format!("复制分析 · {}", n.label)
                 } else {
-                    format!("{} · 参数", n.label)
+                    n.label.clone()
                 },
                 fields,
             )
+            .node(&def.kind,copy,end,baseline)
             .detail(if text_path{
                 format!("将复制此步骤及后续处理和分析，共 {} 个节点。Rust 运行会为两条路径分别保存词项、规则命中与分析结果。",g.branch_size(&id))
             }else if copy {
@@ -298,17 +375,34 @@ impl Studio {
                 "新节点放在视野内的空白处。添加后请连接上下游，已连接到输出的有效路径将参与执行。",
             )
             .commit("添加", |s, v, _, _| {
-                let def =
-                    s.ws.definition(field(&v, "kind"))
-                        .context("节点定义不可用")?;
-                let pos = s.graph.new_location();
-                s.graph.start_edit();
-                let id = s.graph.draft.add(def, pos);
+                let kind = field(&v, "kind");
+                let id = coach::add(s, kind)?;
+                let cfg = &s.graph.draft.node(&id).unwrap().config;
+                if matches!(
+                    kind,
+                    "conditional_router"
+                        | "filter_by_metadata"
+                        | "keyness_analysis"
+                        | "group_compare"
+                ) {
+                    let picked = cfg["values"][0]
+                        .as_str()
+                        .or_else(|| cfg["baseline_group"].as_str())
+                        .unwrap_or_default();
+                    if picked.is_empty()
+                        || kind == "keyness_analysis" && field(cfg, "comparison_group").is_empty()
+                    {
+                        s.notice.attention("请双击节点，按项目数据补齐条件或分组");
+                    } else {
+                        s.notice.done(format!(
+                            "已按当前语料预填「{}」，双击节点可修改",
+                            clip(picked, 24)
+                        ));
+                    }
+                }
                 if !field(&v, "label").trim().is_empty() {
                     s.graph.draft.node_mut(&id).unwrap().label = string(&v["label"])
                 }
-                s.graph.center(&id);
-                s.graph.tree.scroll_to_bottom();
                 Ok(())
             }),
             w,
@@ -396,13 +490,9 @@ impl Studio {
                 .detail("仅显示类型兼容、未占用且不会形成循环的输入端口。")
                 .commit("连接", move |s, v, _, _| {
                     let index = field(&v, "pair").parse::<usize>()?;
-                    let (a, b, c, d) = &values[index];
-                    let mut candidate = s.graph.draft.clone();
-                    candidate.connect(a, b, c, d, &s.ws.port_compatibility)?;
-                    s.graph.start_edit();
-                    s.graph.draft.edges = candidate.edges;
-                    s.graph.center(c);
-                    Ok(())
+                    let (from, out, to, input) = values.get(index).context("请选择有效端口")?;
+                    ensure!(s.graph.selected == *from, "起点已更改，请重新选择连线");
+                    coach::connect(s, out, to, input)
                 }),
             w,
             cx,

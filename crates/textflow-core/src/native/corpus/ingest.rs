@@ -95,16 +95,19 @@ pub(super) fn ingest(
         let (tx, rx) = mpsc::sync_channel::<Vec<Mapped>>(0);
         let worker = thread::Builder::new()
             .name("textflow-import".into())
-            .spawn_scoped(scope, move || {
-                visit(request, copy, template, title, control, |t, plan| {
-                    let mut rows = Vec::with_capacity(t.rows.len());
-                    mapped(t, plan, title, |doc| {
-                        rows.push(doc);
-                        Ok(())
-                    })?;
-                    tx.send(rows).map_err(|_| anyhow::anyhow!("写入已停止"))
-                })
-            })?;
+            .spawn_scoped(
+                scope,
+                runtime::bind_pool(move || {
+                    visit(request, copy, template, title, control, |t, plan| {
+                        let mut rows = Vec::with_capacity(t.rows.len());
+                        mapped(t, plan, title, |doc| {
+                            rows.push(doc);
+                            Ok(())
+                        })?;
+                        tx.send(rows).map_err(|_| anyhow::anyhow!("写入已停止"))
+                    })
+                }),
+            )?;
         // Dropping rx before joining wakes a blocked producer on failure.
         let saved = rx.into_iter().flatten().try_for_each(&mut save);
         let result = worker

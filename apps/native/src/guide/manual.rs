@@ -6,6 +6,7 @@ use std::{ops::Range, sync::OnceLock};
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 pub(super) enum Book {
     Start,
+    Parameters,
     Engine,
     Compute,
     Limits,
@@ -21,11 +22,12 @@ impl Book {
     pub fn label(self) -> &'static str {
         match self {
             Self::Start => "工作台",
+            Self::Parameters => "节点参数",
             Self::Engine => "本机计算",
             Self::Compute => "命令行",
             Self::Limits => "适用范围",
             Self::Migration => "项目迁移",
-            Self::Keywords => "YAKE 关键词",
+            Self::Keywords => "关键词与术语提取",
             Self::Patterns => "正则规则",
             Self::Plugins => "Wasm 插件",
             Self::Models => "模型中心",
@@ -184,14 +186,35 @@ pub(super) fn chapters() -> &'static [Chapter] {
                 include_str!("../../../../docs/native-start.md"),
             ),
             (
+                Book::Start,
+                include_str!("../../../../docs/tutorial-samples.md"),
+            ),
+            (
+                Book::Parameters,
+                include_str!("../../../../docs/workflow-parameters.md"),
+            ),
+            (
                 Book::Engine,
                 include_str!("../../../../docs/native-engine.md"),
             ),
+            (Book::Engine, include_str!("../../../../docs/resources.md")),
             (
                 Book::Migration,
                 include_str!("../../../../docs/migration.md"),
             ),
             (Book::Keywords, include_str!("../../../../docs/yake.md")),
+            (
+                Book::Keywords,
+                include_str!("../../../../docs/keywords-graph.md"),
+            ),
+            (
+                Book::Keywords,
+                include_str!("../../../../docs/keywords-terms.md"),
+            ),
+            (
+                Book::Keywords,
+                include_str!("../../../../docs/benchmark-keywords.md"),
+            ),
             (Book::Patterns, include_str!("../../../../docs/regex.md")),
             (Book::Plugins, include_str!("../../../../docs/wasm.md")),
             (
@@ -199,6 +222,14 @@ pub(super) fn chapters() -> &'static [Chapter] {
                 include_str!("../../../../docs/model-center.md"),
             ),
             (Book::Semantic, include_str!("../../../../docs/semantic.md")),
+            (
+                Book::Semantic,
+                include_str!("../../../../docs/semantic-algorithms.md"),
+            ),
+            (
+                Book::Semantic,
+                include_str!("../../../../docs/cpu-inference.md"),
+            ),
             (Book::Compute, include_str!("../../../../docs/compute.md")),
             (
                 Book::Limits,
@@ -209,6 +240,63 @@ pub(super) fn chapters() -> &'static [Chapter] {
         .flat_map(|(book, source)| parse(book, source))
         .collect()
     })
+}
+
+/// Match each node kind to an actual offline manual chapter. The association
+/// belongs to the interface, never to the serialized project configuration.
+pub(super) fn parameter_topic(kind: &str) -> &'static str {
+    match kind {
+        "corpus_input"
+        | "deduplicate_documents"
+        | "sample_corpus"
+        | "split_corpus"
+        | "filter_by_metadata"
+        | "normalize_metadata"
+        | "merge_corpora"
+        | "bucket_by_time" => "语料范围与抽样",
+        "clean_text" | "normalize_text" | "filter_terms" | "tokenize" => "清洗、切词和词表",
+        "dictionary_input"
+        | "apply_dictionary_rules"
+        | "overlay_dictionary_rules"
+        | "select_dictionary_tables" => "词表为什么没有命中",
+        "frequency_statistics"
+        | "term_document_analysis"
+        | "term_year_analysis"
+        | "cooccurrence_analysis" => "词频、词对和年份",
+        "keyword_extraction" => "关键词与术语",
+        "feature_term_selection" | "focus_terms" => "特征词与聚焦词项",
+        "group_compare"
+        | "keyness_analysis"
+        | "institution_keyword_analysis"
+        | "institution_topic_analysis" => "分组与机构对比",
+        "similarity_analysis" => "用词项比较两篇文档",
+        "document_clustering" | "keyword_clustering" | "topic_modeling" | "cluster_evaluation" => {
+            "分文档、分词，还是找主题"
+        }
+        "build_network"
+        | "graph_metrics"
+        | "community_detection"
+        | "link_prediction"
+        | "main_path_analysis" => "网络与技术指标",
+        "technology_indicators" | "technology_classification" => "观察增长时固定截止年份",
+        "semantic_embedding" => "先决定模型看到什么",
+        "semantic_neighbors" | "semantic_duplicates" | "semantic_search" | "semantic_rerank" => {
+            "一次查找，分清三处数量"
+        }
+        "semantic_clusters"
+        | "semantic_topics"
+        | "semantic_projection"
+        | "semantic_keywords"
+        | "semantic_research" => "探索主题和候选短语",
+        "semantic_sentiment" | "semantic_ner" | "semantic_stance" | "semantic_zero_shot" => {
+            "让不确定的结果进入人工复核"
+        }
+        "join_results" | "manual_review_gate" | "result_gate" | "conditional_router" => {
+            "连接结果与复核"
+        }
+        "save_csv" | "save_xlsx" | "save_png" | "save_html_report" => "四种输出",
+        _ => "先做一组能核对的对照",
+    }
 }
 
 pub(super) fn topic(page: Page, import: bool, evidence: bool, comparison: bool) -> &'static str {
@@ -273,6 +361,31 @@ pub(super) fn highlights(text: &str, words: &[String]) -> Vec<Range<usize>> {
 mod tests {
     use super::*;
     #[test]
+    fn each_node_has_offline_help_that_survives_chapter_renames() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../resources/native-catalog.json"))
+                .unwrap();
+        let definitions = catalog["node_definitions"].as_array().unwrap();
+        for name in definitions
+            .iter()
+            .map(|d| d["type"].as_str().unwrap())
+            .chain([
+                "semantic_embedding",
+                "semantic_search",
+                "semantic_ner",
+                "semantic_topics",
+            ])
+        {
+            let title = parameter_topic(name);
+            assert!(
+                chapters()
+                    .iter()
+                    .any(|ch| ch.book == Book::Parameters && ch.title == title),
+                "missing parameter help for {name} ({title})"
+            );
+        }
+    }
+    #[test]
     fn every_context_has_exactly_one_landing_chapter() {
         for page in Page::ALL {
             for flags in 0..8 {
@@ -295,11 +408,103 @@ mod tests {
         }
     }
     #[test]
+    fn coach_help_links_practice_files_to_terms_and_covers_every_step() {
+        let hits = results(&["操作精灵".into(), "19 步".into()]);
+        let lesson = &chapters()[hits[0]];
+        assert_eq!(lesson.book, Book::Start);
+        for (file, term) in [
+            ("transport.csv", "轨道交通"),
+            ("patents.csv", "液冷板"),
+            ("institutions.csv", "雨水花园"),
+        ] {
+            assert!(lesson.body.iter().any(|row| {
+                row.text.contains(&format!("resources/coach/{file}")) && row.text.contains(term)
+            }));
+        }
+        let steps = chapters()
+            .iter()
+            .skip(hits[0])
+            .take_while(|ch| ch.title != "分析我自己的资料")
+            .flat_map(|ch| &ch.body)
+            .filter_map(|part| part.label.parse::<usize>().ok());
+        assert!(steps.eq(1..=19));
+        for query in ["f2", "带我去", "帮我做", "连续演示", "悬浮球"] {
+            assert!(
+                results(&[query.into()])
+                    .iter()
+                    .any(|i| chapters()[*i].book == Book::Start),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn orb_help_distinguishes_inspection_from_field_search() {
+        let hits = results(&["悬浮球".into(), "shift+f1".into()]);
+        let help = &chapters()[*hits.first().expect("offline orb help")];
+        assert_eq!(help.book, Book::Start);
+        assert_eq!(help.title, "悬浮球和点选解释");
+        for term in ["拖动", "Esc", "输入框", "F2", "本机"] {
+            assert!(help.copy.contains(term), "{term}");
+        }
+    }
+
+    #[test]
+    fn personal_workshops_and_form_finder_are_available_offline() {
+        let start = |title: &str| {
+            chapters()
+                .iter()
+                .find(|ch| ch.book == Book::Start && ch.title == title)
+                .unwrap_or_else(|| panic!("missing chapter {title}"))
+        };
+        let personal = start("分析我自己的资料");
+        let steps = personal
+            .body
+            .iter()
+            .filter_map(|part| part.label.parse::<usize>().ok());
+        assert!(steps.eq(1..=14));
+        assert!(personal.copy.contains("保留当前映射"));
+        let workshops = start("八个进阶工坊");
+        assert_eq!(
+            workshops
+                .body
+                .iter()
+                .filter(|p| !p.label.is_empty())
+                .count(),
+            8
+        );
+        assert!(start("换项目后继续练习").copy.contains("继续当前练习"));
+        let proposal = start("用 F2 提问和预填参数");
+        for phrase in [
+            "请把最小词频设置为 3",
+            "切词 生成 n-gram 设为 开启",
+            "关键词提取 提取算法 设为 TextRank · 词语共现",
+            "带我去",
+            "帮我填入",
+            "添加并编辑",
+            "应用修改",
+        ] {
+            assert!(proposal.copy.contains(phrase), "{phrase}");
+        }
+        let finder = start("在表单里用 F2 定位字段");
+        assert!(finder.copy.contains("ngram_max") && finder.copy.contains("生成 n-gram"));
+    }
+
+    #[test]
     fn native_extension_examples_are_searchable() {
         for (query, book) in [
             ("term-share.wasm", Book::Plugins),
             ("迁移旧项目", Book::Migration),
             ("keyword_method", Book::Keywords),
+            ("multipartiterank", Book::Keywords),
+            ("nc-value", Book::Keywords),
+            ("inspec", Book::Keywords),
+            ("系统预留", Book::Engine),
+            ("--memory-reserve-mib", Book::Compute),
+            ("mmr_lambda", Book::Semantic),
+            ("embedrank", Book::Semantic),
+            ("jaccard", Book::Compute),
+            ("dice", Book::Compute),
             ("反向引用", Book::Patterns),
             ("bge-small-zh-v1.5-int8", Book::Models),
             ("语义分析", Book::Semantic),
@@ -312,6 +517,41 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn cpu_guide_keeps_engine_ids_and_precision_caveats_searchable() {
+        let hits = results(&["specialized_q8".into(), "minilm".into()]);
+        let chapter = hits
+            .iter()
+            .map(|i| &chapters()[*i])
+            .find(|c| c.book == Book::Semantic && c.title == "怎样选择")
+            .expect("CPU engine settings");
+        let option = chapter
+            .body
+            .iter()
+            .find(|p| p.text.contains("specialized_q8"))
+            .expect("Q8 comparison row");
+        assert!(option.label.contains("Q8"));
+        assert!(option.text.contains("FP32") && option.text.contains("分类头"));
+    }
+
+    #[test]
+    fn keyword_comparison_keeps_metric_units_and_model_free_methods() {
+        let hits = results(&["c-value".into(), "f1@10".into()]);
+        let c = &chapters()[*hits.first().expect("keyword benchmark chapter")];
+        assert!(c.book == Book::Keywords);
+        assert_eq!(c.title, "无模型方法的效果");
+        let files = results(&["keywords-windows-x64.csv".into()]);
+        assert_eq!(chapters()[files[0]].title, "中英文关键词评测");
+        let row = c
+            .body
+            .iter()
+            .find(|p| p.label == "C-Value")
+            .expect("C-Value row");
+        assert!(row.text.contains("中文 F1@10") && row.text.contains("英文 F1@10"));
+        assert!(c.body.iter().any(|p| p.text.contains("百分比")));
+    }
+
     #[test]
     fn searches_body_and_title_with_merged_byte_ranges() {
         let found = results(&["乱码".into(), "gb18030".into()]);

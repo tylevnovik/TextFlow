@@ -45,7 +45,7 @@ The product must be install-and-run without manual configuration of language run
 - Ship one Rust edition. The retired UI, engine and original build files in `deprecated/` are historical snapshots. Keep that directory outside all builds, local tests, CI and packaging.
 - Preserve read-only legacy import and explicitly report unsupported nodes. Never execute retired plugins. New table plugins use the Rust/Wasm SDK.
 - Separate UI, domain types, and execution engine cleanly
-- Run local neural inference in `textflow-infer`. Use RTen on CPU by default. Keep model weights and optional ONNX Runtime accelerators out of the main distribution.
+- Run local neural inference in `textflow-infer`. Use RTen on CPU by default. Ship all eight approved models read-only alongside Studio and Compute. Keep ONNX Runtime accelerators optional.
 - Do not hardcode workflow logic into UI components
 - Do not couple project file format to transient UI state
 - Preserve the existing graph-based workflow schema, node ports, reproducible snapshots and historical artifacts.
@@ -59,9 +59,9 @@ The product must be install-and-run without manual configuration of language run
 
 ## Engine and packaging checks
 - Run `bun run lint` and `bun run test:desktop` for workspace changes. Use `bun run test:workflows` for project, I/O, migration, plugin and workflow changes.
-- After changing bundled data or first-run logic run `cargo run --locked -p textflow-dist -- resources`, workflow tests in a fresh workspace, and package verification. Keep personal data and model weights out of the repository and release.
+- After changing bundled data or first-run logic run `cargo run --locked -p textflow-dist -- resources`, workflow tests in a fresh workspace, and package verification. Keep personal data out of the repository and release. Keep weights out of Git. Bundle only the reviewed, hash-verified files with their notices.
 - Run `bun run test:tools` for developer tools. Pin `gpui-liquid-glass` and its D3D11 renderer to the same upstream Git commit. On upgrades run `cargo test --locked -p gpui-liquid-glass --lib` and repeat the relevant GPUI replay.
-- Windows releases use `bun run build` followed by `bun run test:package`. Ship a Studio installer, a portable Studio archive, a standalone Compute archive and SHA256SUMS. Keep optional models and runtime accelerators on demand.
+- Windows releases default to the Studio portable ZIP and SHA256SUMS. Run `bun run build` followed by `bun run test:package`. Only add `-Installer` or `-StandaloneCompute` when the user explicitly requests that specific package for the current build. A general build or release request does not opt into either. Keep the Compute and inference binaries inside Studio and verify inference with an empty user model library in each requested package.
 - Use the pinned Rust toolchain. Keep macOS portability in mind when selecting dependencies.
 
 ## UX Rules
@@ -69,6 +69,8 @@ The product must be install-and-run without manual configuration of language run
 - Use empty states and guided defaults
 - Expose presets/templates where possible
 - Make audit trails visible in the UI
+- Prefer the pinned gpui-liquid-glass controls, typography, focus, overlay and scrolling behavior. Check the component library before building a control locally.
+- New projects start with no documents, rules, nodes or runs. Keep presets opt-in. Launch each guided sample in a fresh project and operate on the same editor, task handlers and stored artifacts as the user. Keep learning progress in local preferences.
 
 ## Native Desktop Validation
 - Use `bun run lint`, `bun run test:desktop` and `bun run test:workflows` for the Rust workspace and bundled workflow tests.
@@ -76,6 +78,7 @@ The product must be install-and-run without manual configuration of language run
 - Use isolated workspaces for smoke tests. Packaging and verification commands are in `docs/development.md`.
 - For popup or positioning changes run `./scripts/smoke-native.ps1 -PickersOnly` and inspect transition frames. Exercise long lists at fractional desktop scaling.
 - For modal overlays and file drop zones run `./scripts/smoke-native.ps1 -ModalsOnly`. Check `modal-layout.csv` and the foreground and background tooltip frames in both window sizes.
+- For guided practice run `./scripts/smoke-native.ps1` separately with `-CoachOnly`, `-CoachToolsOnly`, `-CoachPathsOnly` and `-CoachSearchOnly`. Use `-ApplicationRoot <app> -ReleaseCapture -CoachLabsOnly` for workshops requiring packaged models and the sample plugin. Check both window sizes, saved progress, project isolation, and actual exported content.
 
 ## CI/CD Diagnosis Rules
 - Future agents can check GitHub Actions workflow status and logs directly from the terminal if the local system has an authenticated GitHub CLI (`gh`).

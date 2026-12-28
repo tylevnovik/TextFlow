@@ -1,4 +1,4 @@
-//! Local, explicitly provisioned inference assets shared by Studio and Compute.
+//! Bundled and user-managed inference assets shared by Studio and Compute.
 #![forbid(unsafe_code)]
 
 pub mod acceleration;
@@ -11,4 +11,4 @@ pub use catalog::{Model, ModelFile, Task, catalog, model};
 pub use location::{
     default_root, default_workspace, has_override, set_workspace_root, workspace_root,
 };
-pub use store::{ModelStore, Progress, State, Status};
+pub use store::{BUNDLED_DIR, ModelStore, Progress, State, Status};

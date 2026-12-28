@@ -158,14 +158,15 @@ fn render_acceleration(pack: &Download, lines: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-pub fn optional_downloads(root: &Path, lines: &mut Vec<String>) -> Result<()> {
+pub fn inference_assets(root: &Path, lines: &mut Vec<String>) -> Result<()> {
     let dir = root.join("crates/textflow-models/src");
     let catalog: Vec<Download> = manifest(&dir.join("catalog.json"))?;
     let pack: Download = manifest(&dir.join("acceleration.json"))?;
     lines.extend([
-        "Optional downloads / 按需下载".into(),LINE.into(),
-        "模型权重和 Microsoft 加速库由用户按需安装。原模型卡与转换仓库分别列出，请查阅相应许可。".into(),
-        "The installer and portable archives contain no model weights or Microsoft inference DLLs.".into(),
+        "Bundled models and optional acceleration / 内置模型与可选加速库".into(),LINE.into(),
+        "随包模型的来源及许可见 bundled-models.json 和 model-licenses/。Microsoft 加速库按需安装。".into(),
+        "See bundled-models.json and model-licenses/ for model sources and notices.".into(),
+        "Microsoft inference DLLs are optional and distributed separately.".into(),
         "License identifiers below describe the original model cards. For conversion provenance and".into(),
         "terms see the linked repositories at the exact revisions used by the catalog.".into(),
         String::new()

@@ -67,7 +67,7 @@ pub fn semantic_notes<'a>(
         for batch in data["batches"].as_array().into_iter().flatten() {
             let id = text(&batch["model"]);
             if !id.is_empty() {
-                models.insert(id, text(&batch["precision"]));
+                models.insert(id, crate::semantic::precision_label(batch));
             }
         }
         if let Some(id) = e["model"].as_str() {
@@ -97,12 +97,7 @@ pub fn semantic_notes<'a>(
             header.push(labels.join("、"));
         }
         if let Some(backend) = data["backend"].as_str() {
-            let name = match backend {
-                "rten" => "RTen CPU",
-                "ort" => "ONNX Runtime CPU",
-                "directml" => "DirectML GPU",
-                value => value,
-            };
+            let name = crate::semantic::backend_label(backend);
             header.push(format!(
                 "{name}{}",
                 number(&data["threads"], " · 请求 ", " 个线程")
@@ -151,8 +146,45 @@ pub fn semantic_notes<'a>(
                 "立场识别用蕴含、中性和矛盾推测对给定观点的态度。否定、转述和条件句需回到原文核对。",
             ),
         ] {
-            if data[op].is_object() || ops.contains_key(op) {
-                out.push(note.into());
+            let d = &data[op];
+            if d.is_object() || ops.contains_key(op) {
+                let mut note = note.to_owned();
+                if op == "semantic_ner" {
+                    let types = d["entity_types"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|v| {
+                            crate::semantic::ENTITY_TYPES
+                                .iter()
+                                .find(|&&(id, _)| v == id)
+                                .map(|&(_, label)| label)
+                        })
+                        .collect::<Vec<_>>();
+                    if !types.is_empty() {
+                        note.push_str(&format!(
+                            "保留{}{}。",
+                            types.join("、"),
+                            number(&d["excluded_types"], "，按类型排除 ", " 处")
+                        ));
+                    }
+                }
+                if let Some(min) = d["min_confidence"].as_f64().filter(|v| *v > 0. && *v <= 1.) {
+                    let min = min as f32;
+                    let (decision, count) = if op == "semantic_ner" {
+                        (
+                            "不输出",
+                            number(&d["low_confidence"], "。按置信度排除 ", " 处"),
+                        )
+                    } else {
+                        (
+                            "标为「待确认」并保留模型分数",
+                            number(&d["low_confidence"], "。待确认 ", " 篇"),
+                        )
+                    };
+                    note.push_str(&format!("置信度低于 {min} 时{decision}{count}。"));
+                }
+                out.push(note);
             }
         }
     }
@@ -177,20 +209,25 @@ fn analysis(out: &mut Vec<String>, data: &Value, ops: &BTreeMap<&str, u64>) {
     let pairs = o["neighbors"] == true || ops.contains_key("semantic_neighbors");
     let duplicates = o["duplicates"] == true || ops.contains_key("semantic_duplicates");
     if pairs || duplicates {
-        let k = o["top_k"]
-            .as_u64()
-            .map_or_else(|| "前 K 个".to_owned(), |n| format!("前 {n} 个"));
-        near.push_str(&format!(
-            "各单元取{k}近邻，合并两个方向的候选，每对只列一次。"
-        ));
+        let k = |field: &str| {
+            o["top_k"].as_u64().map_or_else(
+                || "前 K 个".to_owned(),
+                |n| {
+                    let limit = o[field].as_u64().filter(|&v| v > 0).unwrap_or(n);
+                    format!("前 {} 个", n.min(limit))
+                },
+            )
+        };
+        near.push_str("两方向的候选合并，每对只列一次。");
         if pairs {
             near.push_str(&format!(
-                "近邻表按相似度筛选{}。连线不表示引用。",
+                "近邻表各单元取{}近邻{}。连线不表示引用。",
+                k("neighbor_limit"),
                 threshold(&o["min_similarity"])
             ));
         }
         if duplicates {
-            near.push_str(&format!("查重使用独立阈值{}。只标记疑似重复，不删除原文。即使精确建图也可能遗漏候选以外的重复对。",threshold(&o["duplicate_threshold"])));
+            near.push_str(&format!("查重各单元取{}近邻{}。只标记疑似重复，不删除原文。即使精确建图也可能遗漏候选以外的重复对。",k("duplicate_limit"),threshold(&o["duplicate_threshold"])));
         }
     }
     if !near.is_empty() {
@@ -208,25 +245,37 @@ fn analysis(out: &mut Vec<String>, data: &Value, ops: &BTreeMap<&str, u64>) {
             "cosine" => "对所有单元计算查询向量的余弦相似度，以该值排序。",
             _ => "记录缺少具体评分方法，请在本次查询内比较名次。",
         };
+        let filter = threshold(&o["search_min_similarity"]);
+        let filter = if filter.is_empty() {
+            filter
+        } else {
+            format!("按原始向量筛选{filter}。")
+        };
         out.push(format!(
-            "语义检索中，{method}{}",
+            "语义检索中，{method}{filter}{}",
             number(&search["top_k"], "最多保留 ", " 项。")
         ));
     }
-    if ops.contains_key("semantic_rerank")
+    if a["rerank"].is_object()
+        || ops.contains_key("semantic_rerank")
         || data["batches"]
             .as_array()
             .into_iter()
             .flatten()
             .any(|b| b["model"] == "mmarco-reranker")
     {
-        out.push("重排只覆盖初排返回的候选。长文本取最高分窗口，重排原分不能当作概率或与初排得分直接比较。".into());
+        let r = &a["rerank"];
+        out.push(format!("重排只覆盖初排返回的候选。{}{}{}长文本取最高分窗口，重排原分不能当作概率或与初排得分直接比较。",
+            number(&r["candidates"],"评分候选 "," 项。"),
+            number(&r["limit"],"重排后最多保留 "," 项。"),
+            number(&r["retained"],"实际保留 "," 项。")));
     }
     let c = &a["clusters"];
     if c["method"] == "spherical_kmeans" {
         let mut note = "语义聚类用球面 K 均值按方向分组".to_owned();
         note.push_str(&number(&o["cluster_k"], "，目标 ", " 组"));
         note.push_str(&number(&c["groups"], "，实际 ", " 组"));
+        note.push_str(&number(&o["cluster_iterations"], "，最多迭代 ", " 次"));
         if c["converged"] == false {
             note.push_str("，达到迭代上限");
         }
@@ -243,6 +292,11 @@ fn analysis(out: &mut Vec<String>, data: &Value, ops: &BTreeMap<&str, u64>) {
             number(&t["topics"], "，共 ", " 个主题"),
             number(&t["unassigned"], "，未归组 ", " 个单元")
         );
+        note.push_str(&number(
+            &t["terms_per_topic"],
+            "每个主题最多保留 ",
+            " 个代表词。",
+        ));
         if t["single_unsplit_component"] == true {
             note.push_str("只有一个未分开的整体，请谨慎解释。");
         }
@@ -256,14 +310,24 @@ fn analysis(out: &mut Vec<String>, data: &Value, ops: &BTreeMap<&str, u64>) {
         _ => "",
     };
     if !method.is_empty() {
+        let iterations = if projection["method"] == "pca" && projection["requested"] == "umap" {
+            String::new()
+        } else {
+            number(&o["projection_iterations"], "，设置迭代 ", " 次")
+        };
         out.push(format!(
-            "语义地图使用 {method} 二维投影。图上距离会失真，请以原向量的余弦相似度复核。"
+            "语义地图使用 {method} 二维投影{iterations}。图上距离会失真，请以原向量的余弦相似度复核。"
         ));
     }
     let phrases = &a["keywords"];
     if phrases.is_object() {
+        let ranking = if phrases["method"] == "embedrank" {
+            "EmbedRank 使用一至四词的候选短语，相关性为短语与内容词序列的向量余弦"
+        } else {
+            "KeyBERT 使用一至三词的候选短语，相关性为短语与原文本单元的向量余弦"
+        };
         out.push(format!(
-            "语义关键词从连续一至三个词组成的短语中选取候选{}，按短语与文本的余弦相似度排序{}。",
+            "语义关键词由 {ranking}{}{}。",
             number(
                 &phrases["candidate_limit"],
                 "，每个单元最多比较 ",
@@ -271,6 +335,9 @@ fn analysis(out: &mut Vec<String>, data: &Value, ops: &BTreeMap<&str, u64>) {
             ),
             number(&phrases["keyword_k"], "，最多保留 ", " 个")
         ));
+        if phrases["mmr"] == true {
+            out.push(format!("MMR 去冗余的相关性权重为 {}。先选相关性最高的短语，后续按与已选短语的最大相似度扣分。请按排名阅读，score 保留原始相关性，mmr_score 是该轮选择分。", phrases["mmr_lambda"]));
+        }
     }
 }
 
@@ -359,6 +426,46 @@ mod tests {
         }
         assert_eq!(lines.matches("bge-fixture").count(), 1);
         assert_eq!(lines.matches("BM25").count(), 1);
+    }
+
+    #[test]
+    fn reports_independent_limits_and_withheld_decisions_without_raw_labels() {
+        let owner = json!({
+            "embedding":{"model":"fixture"},
+            "analysis_options":{
+                "top_k":6, "neighbors":true, "duplicates":true,
+                "neighbor_limit":2, "duplicate_limit":18, "search_min_similarity":0.63,
+                "cluster_iterations":17,"projection_iterations":72
+            },
+            "analysis":{
+                "search":{"method":"bm25_rrf","top_k":5},
+                "rerank":{"limit":3,"candidates":4,"retained":3},
+                "topics":{"terms_per_topic":8},
+                "clusters":{"method":"spherical_kmeans"},
+                "projection":{"method":"umap"}
+            },
+            "semantic_ner":{"entity_types":["PER","ORG","private"],"min_confidence":0.8,"low_confidence":2,"excluded_types":1},
+            "semantic_stance":{"hypotheses":["private claim"],"min_confidence":0.76,"low_confidence":5}
+        });
+        let notes = semantic_notes([("semantic_embedding", &owner)]).join("\n");
+        for expected in [
+            "近邻表各单元取前 2 个",
+            "查重各单元取前 6 个",
+            "最低余弦相似度为 0.63",
+            "评分候选 4 项",
+            "重排后最多保留 3 项",
+            "最多迭代 17 次",
+            "设置迭代 72 次",
+            "最多保留 8 个代表词",
+            "保留人名、机构",
+            "按类型排除 1 处",
+            "按置信度排除 2 处",
+            "置信度低于 0.76",
+            "待确认 5 篇",
+        ] {
+            assert!(notes.contains(expected), "{expected}: {notes}");
+        }
+        assert!(!notes.contains("private"));
     }
 
     #[test]

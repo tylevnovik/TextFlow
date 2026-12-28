@@ -6,13 +6,19 @@ use super::{
 };
 use crate::{
     ClusterInfo, DocumentCluster, InstitutionTopic, KeywordCluster, Options, Tables, Topic,
-    prepare::Prepared,
+    prepare::Prepared, tuning::VectorWeight,
 };
 use indexmap::IndexMap;
 use std::sync::Arc;
 
 impl Matrix<'_> {
-    fn vectors(&self, transpose: bool, feature_limit: Option<usize>) -> Vectors {
+    fn vectors(
+        &self,
+        transpose: bool,
+        feature_limit: Option<usize>,
+        selected: Option<&[bool]>,
+        mode: VectorWeight,
+    ) -> Vectors {
         let docs = self.offsets.len() - 1;
         let terms = self.terms.len();
         let (height, width) = if transpose {
@@ -34,9 +40,17 @@ impl Matrix<'_> {
                 if weight <= 0. {
                     continue;
                 }
+                let weight = match mode {
+                    VectorWeight::Tfidf => weight,
+                    VectorWeight::Sqrt => weight.sqrt(),
+                    VectorWeight::Binary => 1.,
+                };
                 let term = self.indices[p];
                 if transpose {
-                    if feature_limit.is_some_and(|k| self.ranks[term] >= k) {
+                    if selected.map_or_else(
+                        || feature_limit.is_some_and(|k| self.ranks[term] >= k),
+                        |mask| !mask[term],
+                    ) {
                         continue;
                     }
                     result.rows[term].push((i, weight));
@@ -55,8 +69,9 @@ impl Matrix<'_> {
         options: &Options,
         tables: &mut Tables,
     ) -> ClusterInfo {
-        let data = self.vectors(false, None);
-        let fit = || data.fit(options.cluster_k);
+        let cfg = &options.tuning;
+        let data = self.vectors(false, None, None, cfg.document_weight);
+        let fit = || data.fit(options.cluster_k, cfg.document_iterations);
         let project = || options.document_clusters.then(|| data.coordinates());
         // The scatter uses the input vectors independently of the assignments.
         // Only the outer reductions run concurrently; each row keeps its order.
@@ -77,10 +92,10 @@ impl Matrix<'_> {
             });
             let best = center
                 .iter()
-                .take(6)
+                .take(6.max(cfg.document_label_terms))
                 .map(|&(i, _)| Arc::from(self.terms[i]))
                 .collect::<Vec<Arc<str>>>();
-            labels.push(label(&best));
+            labels.push(label(&best, cfg.document_label_terms));
             terms.push(best);
         }
         let mut totals = vec![(0usize, 0.); groups.centers.len()];
@@ -110,11 +125,17 @@ impl Matrix<'_> {
                 && options.institution_topic_k.is_none()
                 && let Some(name) = doc.institution.as_ref().filter(|s| !s.trim().is_empty())
             {
-                *relations.entry((name.clone(), id, doc.year)).or_default() += 1;
+                let year = if cfg.institution_topic_by_year {
+                    doc.year
+                } else {
+                    None
+                };
+                *relations.entry((name.clone(), id, year)).or_default() += 1;
             }
         }
         tables.institution_topic_cooccurrence = relations
             .into_iter()
+            .filter(|(_, count)| *count >= cfg.institution_topic_min_count)
             .map(|((institution, id, year), count)| InstitutionTopic {
                 institution,
                 topic_id: id,
@@ -143,15 +164,26 @@ impl Matrix<'_> {
         groups.info
     }
 
-    pub(super) fn group_terms(&self, options: &Options, tables: &mut Tables) -> ClusterInfo {
+    pub(super) fn group_terms(
+        &self,
+        options: &Options,
+        selected: Option<&[bool]>,
+        tables: &mut Tables,
+    ) -> ClusterInfo {
         let (k, limit) = options
             .branches
             .as_ref()
             .map_or((options.cluster_k, None), |axes| {
                 (axes.keyword_cluster_k, options.feature_term_count)
             });
-        let data = self.vectors(true, limit.filter(|_| !self.ranks.is_empty()));
-        let groups = data.fit(k);
+        let cfg = &options.tuning;
+        let data = self.vectors(
+            true,
+            limit.filter(|_| !self.ranks.is_empty()),
+            selected,
+            cfg.keyword_weight,
+        );
+        let groups = data.fit(k, cfg.keyword_iterations);
         let mut members = vec![Vec::new(); groups.centers.len()];
         for (i, &id) in groups.labels.iter().enumerate() {
             if let Some(id) = id {
@@ -166,10 +198,10 @@ impl Matrix<'_> {
             });
             let selected = terms
                 .iter()
-                .take(3)
+                .take(cfg.keyword_label_terms)
                 .map(|&i| Arc::from(self.terms[i]))
                 .collect::<Vec<Arc<str>>>();
-            let title = label(&selected);
+            let title = label(&selected, cfg.keyword_label_terms);
             tables
                 .keyword_cluster_result
                 .extend(
@@ -180,7 +212,7 @@ impl Matrix<'_> {
                             term: self.terms[i].to_owned(),
                             cluster_id: id,
                             distance_to_centroid: decimal(1. - groups.cosine[i], 1e6),
-                            is_label_term: rank < 3,
+                            is_label_term: rank < cfg.keyword_label_terms,
                             topic_label: title.clone(),
                         }),
                 );
@@ -189,10 +221,10 @@ impl Matrix<'_> {
     }
 }
 
-fn label(terms: &[Arc<str>]) -> Arc<str> {
+fn label(terms: &[Arc<str>], limit: usize) -> Arc<str> {
     terms
         .iter()
-        .take(3)
+        .take(limit)
         .map(AsRef::as_ref)
         .collect::<Vec<&str>>()
         .join(" / ")

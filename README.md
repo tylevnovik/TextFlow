@@ -4,9 +4,11 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 
 [桌面入门](docs/native-start.md) · [命令行](docs/compute.md) · [迁移旧项目](docs/migration.md) · [模型中心](docs/model-center.md) · [文档索引](docs/README.md) · [GitHub Wiki](https://github.com/tylevnovik/TextFlow/wiki)
 
-**[v0.3.0 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.3.0)**　[Studio 安装程序](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/TextFlow-Studio-0.3.0-windows-x64-setup.exe) · [Studio 便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/TextFlow-Studio-0.3.0-windows-x64-portable.zip) · [Compute 命令行](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/TextFlow-Compute-0.3.0-windows-x64.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.3.0/SHA256SUMS)
+**[v0.4.0 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.0)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.0/TextFlow-Studio-0.4.0-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.0/SHA256SUMS)
 
 > 从 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 升级时，请先备份项目。打开原生版的“全部项目”，选择“迁移旧项目”，再核对[迁移报告](docs/migration.md)。
+
+> **第一次使用**　把整个 ZIP 解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 8 个模型已随包提供。点右侧的[操作精灵](docs/native-start.md#悬浮球和点选解释)查看提示，或选“城市交通”，从空白项目开始练习。
 
 ![从项目概览查看年度分布、高频词、处理步骤和最近运行](docs/screens/home.png)
 
@@ -16,23 +18,32 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 
 | 目的 | 从哪里开始 |
 | --- | --- |
-| 在桌面上探索数据 | **Studio** 使用 GPUI 和 [gpui-liquid-glass](https://github.com/tylevnovik/gpui-liquid-glass)。Windows 10/11 x64 需要支持 Direct3D 11 的显卡。选择安装程序，或完整解压便携包后运行 `textflow-studio.exe` |
-| 批量处理文件、复算历史结果 | **Compute** 可独立解压运行。它与桌面端共用 Rust 分析库，能读取保存的 `request.json.gz`。[试跑两篇文档](docs/compute.md#先试两篇文档) |
+| 在桌面上探索数据 | **Studio** 使用 GPUI 和 [gpui-liquid-glass](https://github.com/tylevnovik/gpui-liquid-glass)。Windows 10/11 x64 需要支持 Direct3D 11 的显卡。完整解压便携包后运行 `textflow-studio.exe` |
+| 批量处理文件、复算历史结果 | **Compute** 已随 Studio 提供，可直接在解压目录运行。它与桌面端共用 Rust 分析库，能读取保存的 `request.json.gz`。[试跑两篇文档](docs/compute.md#先试两篇文档) |
 | 使用旧版项目 | 先备份，在“全部项目”中选择“迁移旧项目”。检查副本和[迁移报告](docs/migration.md)。旧 Python 插件需要换用内置节点或改写为 [Rust/Wasm 表格插件](docs/wasm.md) |
 
-安装和便携运行都无需另装 Python、Node.js 或 Rust。普通文本分析可以离线完成。语义分析由随包的 `textflow-infer.exe` 在本机运行，模型单独下载或离线导入。
+便携版无需另装 Python、Node.js 或 Rust。完整离线包中的模型、分词器和配置合计约 1.54 GB，直接从程序目录读取。换到无法联网的电脑时，带上完整压缩包即可。需要单独补齐文件时，见[模型中心](docs/model-center.md)。
 
 ## 先完成一次分析
 
-1. 首次启动时，如果工作区还没有项目目录，Studio 会准备[三个合成数据教学项目](docs/examples.md)。打开示例 01，按 **F5** 运行。
-2. 在“分析结果”选择“词频统计”。选中一个词，按 **Ctrl+E** 查语境。进入“运行记录”，查看输入快照、执行计划、节点耗时和导出文件。
-3. 按 **Ctrl+N** 新建自己的项目。按 **Ctrl+I** 导入文件，也可以将文件拖到项目概览或语料库。预览字段映射后再确认导入。
+1. 首次打开新工作区，选“城市交通”，点“开始练习”。操作精灵会新建一个独立空项目。点“打开练习 CSV”，看看第一篇的标题和摘要里各有几次“轨道交通”。
+2. 跟着[19 步练习](docs/tutorial-samples.md)拼出正文、保护短语、连接工作流。可以自己操作，也可以点“带我去”找入口，或点“帮我做”完成这一步。点“连续演示”可自动往下做，遇到确认框会暂停。
+3. 运行后，在词频表选“轨道交通”，按 **Ctrl+E** 核对原文。把最小词频从 1 提到 3，再跑一次。哪些词消失了？这个词的次数和覆盖篇数变了吗？
+4. 按 **F2** 选“跟着做”，从[八个进阶工坊](docs/tutorial-samples.md#八个进阶工坊)挑一项继续。选“从空白练习”还能换成电池专利或机构研究。想看已有流程，按 **Ctrl+1** 打开“全部项目”。已有个人项目时展开“参考项目”，在[三个教学项目](docs/examples.md)中任选一个点“查看参考”。
+
+处理自己的资料时，按 **Ctrl+N** 新建项目，保留默认的空白画布。在语料库点“引导我分析”，跟着[个人资料的 14 步练习](docs/tutorial-samples.md#分析我自己的资料)选文件、核对正文、运行词频分析并导出。想直接用预设，可在创建时勾选“加入基础工作流和内置词表”，按 **Ctrl+I** 自行导入。
+
+按 **F2** 搜操作、节点和参数。v0.4.0 内置 215 项操作与咨询、63 种节点和 257 项节点参数。可以问“怎么把标题和摘要拼成正文？”，或粘贴 `请把最小词频设置为 3`。选中参数后，“带我去”只定位，“帮我填入”可预填数字、开关或下拉选项。核对后点“应用修改”。[复制三种 F2 提问示例](docs/native-start.md#用-f2-提问和预填参数)
+
+点工作区右侧的[悬浮球](docs/native-start.md#悬浮球和点选解释)查看提示或在本机提问，再点一次收起。可以直接拖动球。按 **Shift+F1** 后点选控件看说明，表单里则解释当前输入框，按 **F2** 仍能找字段。切换项目后，在项目卡片上查看进度，点“进入”回到原项目，按 F2 选“继续当前练习”。
 
 按 **Ctrl+P** 搜索“结果 词频”或“节点 词频”，可在表格和工作流之间切换。按 **F1** 查看当前页面的离线指南。
 
 ## 从摘要到主题地图
 
-在[模型中心](docs/model-center.md)选择中文 BGE 或多语言 E5。进入工作流，点“语义分析 → 主题地图”，确认输入和模型，按 F5 运行。从图上的点可以回到文献，也可以复用这些向量检索、查重和提取短语。默认使用 Rust CPU 推理引擎 RTen，Windows x64 可选装 ONNX Runtime CPU 与 DirectML。
+新建项目时勾选“加入基础工作流和内置词表”，导入随包的 `example.csv`。进入工作流，选中“语料输入”，点“语义分析 → 主题地图 → 下一步”。保留默认的 BGE Small 中文（FP32）、文档和 RTen，点“添加到工作流”，按 F5 运行。在“分析结果 → 语义地图”查看 18 篇中文摘要的分布。换成中英文混合资料时可以试试 E5 Small 多语言。
+
+同一份向量还可用于检索、查重和提取短语。批量处理可选[并行 RTen 或实验性专用 CPU 引擎](docs/cpu-inference.md)，均随程序提供。Windows x64 可选装 ONNX Runtime CPU 与 DirectML。
 
 ![同一组教学摘要的语义地图和文献列表](docs/screens/semantic-map.png)
 
@@ -45,7 +56,9 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 | 整理多个来源 | 用 TXT、CSV/TSV、XLS/XLSX、JSON/JSONL 导入器逐文件设置编码、分隔符、工作表和表头，预览映射后拼接正文 |
 | 先看看选中语料的特点 | 筛选后运行快速统计，或点“设为流程输入”把本批编号固定到草稿 |
 | 查看工作流 | Home 查看全图，F 高亮上下游，L 自动整理，Ctrl+Z 撤销 |
-| 复跑正式流程 | 在画布配置节点、端口和参数。Ctrl+K 检查原生流程，Ctrl+S 保存，F5 运行 |
+| 调整流程参数 | 双击节点，按 F1 查看[当前节点的参数说明](docs/workflow-parameters.md)。从项目选择字段、文档和词表，直接编辑筛选条件、词表规则和分组权重 |
+| 复跑正式流程 | 拖动右下角小地图的蓝框定位，在画布连接节点。Ctrl+K 检查流程，Ctrl+S 保存，F5 运行 |
+| 确认能否跑完 | Ctrl+Shift+M 打开[资源监控](docs/resources.md)，查看当前工作流的内存预估、给系统预留空间、观察 CPU 和推理进程占用 |
 | 解释处理过程 | 从词表查看规则命中，从节点追溯预览、缓存、批次和输入快照 |
 | 在本机理解文本 | 文档、段落与句子向量，混合检索、重排、语义去重、聚类、地图、主题、关键词、情感、实体、自定义分类与立场识别 |
 | 比较主题与机构 | 使用词频、文档和年度关系、共现网络、特征词、关键词、聚类、主题模型和机构统计 |
@@ -54,11 +67,25 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 | 比较不同参数 | 在画布选中预处理或分析节点，按 Ctrl+D 添加对照路径。需要分别保存多次运行时用对照实验 |
 | 交付或复算 | 导出 CSV、XLSX、PNG 和离线 HTML。使用 Compute 重放保存的 `request.json.gz` |
 
-原生版支持 [YAKE 和 TF-IDF](docs/yake.md)、[正则环视与分组替换](docs/regex.md)和 [Rust/Wasm 表格插件](docs/wasm.md)。在设置中点“查看随包示例”即可试用词频占比。复算旧实验时，请查看[算法差异和限制](docs/current-status.md)。
+原生版支持[正则环视与分组替换](docs/regex.md)和 [Rust/Wasm 表格插件](docs/wasm.md)。在设置中点“查看随包示例”即可试用词频占比。复算旧实验时，请查看[算法差异和限制](docs/current-status.md)。
+
+## 从论文中提取关键词和术语
+
+在“语料库 → 快速统计”中试选算法，或在“工作流 → 关键词提取”中保存参数、按 Ctrl+D 复制一条对照分支。按 Ctrl+E 能回看一条短语对应的词序范围和原文。
+
+| 需求 | 可以先试 |
+| --- | --- |
+| 不运行神经模型，找出有代表性的词和短语 | [TF-IDF、YAKE](docs/yake.md) 或 [RAKE](docs/keywords-terms.md) |
+| 关注文档开头、词语联系或主题覆盖 | [TextRank、PositionRank、TopicRank、MultipartiteRank](docs/keywords-graph.md) |
+| 从整批资料中整理专业术语 | [C-Value、NC-Value](docs/keywords-terms.md)，在全库重新统计独立用法和上下文 |
+| 避免前几名都在说同一件事 | 在“语义分析 → 关键词”选择 [KeyBERT 或 EmbedRank](docs/semantic.md#提取语义关键词减少同义重复)，开启 MMR 去冗余 |
+| 只比较两篇文档用了哪些词 | 在相似度分析中选择 [Jaccard 或 Dice](docs/compute.md#同时提取关键词和比较文档)，同一词只计一次 |
+
+[中英文关键词评测](docs/benchmark-keywords.md)对照了 1,000 篇中文和 500 篇英文摘要的参考词命中、去冗余效果、并行耗时和向量缓存，包含复现方法。
 
 ## 在命令行生成一份报告
 
-完整解压 Compute 包，在解压目录打开 PowerShell。下面的命令会处理随包的 18 篇合成文本，输出目录 `study` 必须尚不存在。
+完整解压 Studio 便携包，在解压目录打开 PowerShell。下面的命令会处理随包的 18 篇合成文本，输出目录 `study` 必须尚不存在。
 
 ```powershell
 .\textflow-compute.exe --input example.csv --all --reports --export study
@@ -89,7 +116,7 @@ bun run build
 bun run test:package
 ```
 
-`bun run build` 在 `dist/native` 生成一份安装程序、一个 Studio 便携包、一个独立 Compute 压缩包和 `SHA256SUMS`。只构建命令行和推理程序可用 `bun run build:compute`。模型、加速包、个人工作区和开发用归档目录均不进入发行物。
+`bun run build` 默认在 `dist/native` 只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包包含 Compute、推理程序和 8 个校验过的模型。只有明确需要时才用 `-Installer` 加打 Windows 安装版或用 `-StandaloneCompute` 加打独立 Compute ZIP，详见[Windows 分发](docs/development.md#windows-分发)。模型权重不进入源码库，加速包、个人工作区和开发用归档目录不进入发行物。仅编译命令行和推理程序用 `bun run build:compute`。直接开发运行或只编译时，可从模型中心离线导入所需模型。
 
 版本由 [textflow.config.json](textflow.config.json) 管理。旧前端、Python 引擎和历史文档保存在 [deprecated/](deprecated/README.md)，已退出构建、测试和发行流程。
 

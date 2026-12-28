@@ -1,10 +1,48 @@
 use super::*;
+use shell::Confirm;
 use std::time::{SystemTime, UNIX_EPOCH};
 use textflow_core::ingest::*;
 mod options;
 pub(super) use options::source_detail;
 
 impl Studio {
+    pub(crate) fn confirm_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.lesson_needs_mapping() {
+            self.map_form(w, cx);
+            self.coach_field("body", w, cx);
+            return;
+        }
+        let mut payload = match self.import.confirmation() {
+            Ok(payload) => payload,
+            Err(err) => {
+                self.notice.attention(format!("{err:#}"));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(project) = self.project() else {
+            return;
+        };
+        if self.teaching_project() {
+            // File picker, paste and drop all commit through the same preview.
+            // Keep that preview intact if the user declines to mix the corpora.
+            payload["project_id"] = json!(project.id);
+            let detail = format!(
+                "「{}」已有 {} 篇文档。导入后，新资料可能和模拟数据一起参与分析。要单独分析自己的资料，请取消并按 Ctrl+N 新建项目。",
+                clip(&project.name, 28),
+                count(self.ws.corpus.len())
+            );
+            self.ask(
+                Question::new("导入到教学示例？", detail, "追加到示例"),
+                Confirm::Submit(Op::ImportProjectFiles, payload),
+                w,
+                cx,
+            );
+        } else {
+            self.send(Op::ImportProjectFiles, payload, w, cx)
+        }
+    }
+
     pub(super) fn inspect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.import.stale = true;
         let mut request = json!({"file_paths":self.import.paths,"import_template":self.import.template,"interactive":true});
@@ -14,6 +52,7 @@ impl Studio {
         self.send(Op::InspectSources, request, w, cx);
     }
     pub fn map_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let lesson = self.lesson_needs_mapping();
         let draft = &self.import.template;
         let build = &draft["text_build"];
         let available = rows(&self.import.preview["samples"])
@@ -21,12 +60,19 @@ impl Studio {
             .flat_map(|s| rows(&s["fields"]))
             .map(string)
             .collect::<std::collections::BTreeSet<_>>();
-        let mut form=vec![
-            Item::note("识别到的原始列",available.iter().cloned().collect::<Vec<_>>().join("、")),
-            Item::line("body","正文列与拼接顺序",field_list(draft)).multi(98.).required()
-                .hint("每行填写一个原始列名，或填写映射后的字段名，如 title、raw_text。只填一行即使用单一字段。"),
-            Item::line("delimiter","字段分隔符",field(build,"delimiter").replace('\n',"\\n").replace('\t',"\\t")).hint("输入 \\n 换行，\\t 制表，留空则直接拼接。"),
-            Item::flag("skip_empty","跳过空字段",build["skip_empty"]!=false),
+        let mut form = vec![
+            Item::note("识别到的原始列", available.iter().cloned().collect::<Vec<_>>().join("、")),
+            Item::line("body", "正文列与拼接顺序", field_list(draft))
+                .multi(98.)
+                .required()
+                .hint(if lesson {
+                    "第一行填「标题」，第二行填「摘要」，再点「更新预览」。"
+                } else {
+                    "每行填写一个原始列名，或填写映射后的字段名，如 title、raw_text。只填一行即使用单一字段。"
+                }),
+            Item::line("delimiter", "字段分隔符", field(build,"delimiter").replace('\n',"\\n").replace('\t',"\\t"))
+                .hint(if lesson { "本课用 \\n 让标题和摘要分行。" } else { "输入 \\n 换行，\\t 制表，留空则直接拼接。" }),
+            Item::flag("skip_empty", "跳过空字段", build["skip_empty"] != false),
         ];
         for (i, rule) in mapping_slots(draft).into_iter().enumerate() {
             let current = field(&rule, "source_field");
@@ -44,7 +90,11 @@ impl Studio {
                 "extra_metadata" => "扩展元数据",
                 _ => results::column_name(target),
             };
-            form.push(Item::pick(&format!("source-{i}"), title, current, options));
+            let mut source = Item::pick(&format!("source-{i}"), title, current, options);
+            if lesson && let Some(name) = crate::coach::lesson_column(target) {
+                source = source.hint(format!("本课选「{name}」列。"));
+            }
+            form.push(source);
             let aliases = display(&rule["aliases"]);
             form.push(
                 Item::flag(
@@ -61,9 +111,11 @@ impl Studio {
         }
         self.show(
             Form::new("字段映射与正文", form)
-                .detail(
-                    "从文件列中选择每项元数据的来源。改选列名后清除该项的预设别名，避免误匹配。",
-                )
+                .detail(if lesson {
+                    "本课还会核对编号、标题、年份和机构。更新预览不会写入项目。"
+                } else {
+                    "从文件列中选择每项元数据的来源。改选列名后清除该项的预设别名，避免误匹配。"
+                })
                 .commit("更新预览", |s, v, w, cx| {
                     s.import.template = revise(&s.import.template, &v)?;
                     s.inspect(w, cx);
@@ -74,7 +126,12 @@ impl Studio {
         )
     }
 
-    fn save_import_config(&mut self, global: bool, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn save_import_config(
+        &mut self,
+        global: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let title = if global {
             "保存为通用导入模板"
         } else {
@@ -202,8 +259,31 @@ impl Studio {
             .iter()
             .filter_map(|s| s["count"].as_u64())
             .sum::<u64>();
-        let mut examples = col().p(px(16.)).gap(px(12.));
+        let short = self.height < 565.;
+        let mut examples = col().p(px(if short { 5. } else { 16. })).gap(px(12.));
         let bad = samples.iter().position(|s| s["error"].is_string());
+        let memory = &self.import.preview["memory"];
+        // In a short window, put routine estimates under the first record.
+        // Resource warnings and encoding errors must stay above the data.
+        let mut estimate_after_first = None;
+        if !self.import.stale
+            && bad.is_none()
+            && let Some(summary) = memory["summary"].as_str()
+        {
+            let color = if memory["tight"] == true {
+                p.minus
+            } else {
+                muted(p)
+            };
+            let note = text(summary.to_owned(), 13., color)
+                .flex_shrink_0()
+                .line_height(px(20.));
+            if short && memory["tight"] != true && !rows(&sample["examples"]).is_empty() {
+                estimate_after_first = Some(note);
+            } else {
+                examples = examples.child(note);
+            }
+        }
         let can_adjust = sample["reader"].is_object();
         let fallback = sample["requested"]["encoding"] == "auto"
             && sample["reader"]["options"]["encoding"] == "gb18030";
@@ -230,6 +310,12 @@ impl Studio {
                 "修正读取",
                 Icon::Settings,
             )
+        } else if self.lesson_needs_mapping() {
+            (
+                "练习需要把标题和摘要拼成正文。先调整映射，再确认导入。".to_owned(),
+                "先设置正文",
+                Icon::Settings,
+            )
         } else {
             (
                 format!(
@@ -237,7 +323,11 @@ impl Studio {
                     samples.len(),
                     count(n as usize)
                 ),
-                "确认导入",
+                if self.teaching_project() {
+                    "导入到示例"
+                } else {
+                    "确认导入"
+                },
                 Icon::Import,
             )
         };
@@ -250,6 +340,10 @@ impl Studio {
                 .map(|m| {
                     m.iter()
                         .map(|(k, v)| {
+                            let label = match v.as_str() {
+                                Some(s) => clip(s, 100).replace(['\n', '\r', '\t'], " "),
+                                None => clip(&display(v), 100),
+                            };
                             row()
                                 .items_start()
                                 .gap(px(10.))
@@ -258,26 +352,22 @@ impl Studio {
                                         .w(relative(0.33))
                                         .line_height(px(19.)),
                                 )
-                                .child(
-                                    text(clip(&display(v), 100), 13., ink(p))
-                                        .flex_1()
-                                        .line_height(px(20.)),
-                                )
+                                .child(text(label, 13., ink(p)).flex_1().line_height(px(20.)))
                         })
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
             let source = col()
-                .gap(px(7.))
-                .p(px(14.))
+                .gap(px(if short { 3. } else { 7. }))
+                .p(px(if short { 9. } else { 14. }))
                 .rounded(px(12.))
                 .bg(rgb(wash(p)))
                 .child(bold(format!("第 {} 行  ·  原始字段", i + 1), 13., muted(p)))
                 .children(original);
             let mapped_text = field(mapped, "raw_text");
             let mapped = col()
-                .gap(px(9.))
-                .p(px(14.))
+                .gap(px(if short { 4. } else { 9. }))
+                .p(px(if short { 9. } else { 14. }))
                 .child(
                     row()
                         .gap(px(7.))
@@ -311,7 +401,7 @@ impl Studio {
                         format!(
                             "{}    {}",
                             string(&mapped["year"]),
-                            clip(&string(&mapped["institution"]), 78)
+                            clip(field(mapped, "institution"), 78)
                         ),
                         12.5,
                         muted(p),
@@ -325,9 +415,14 @@ impl Studio {
                         .items_stretch()
                         .w_full()
                         .child(source.w(relative(0.43)))
-                        .child(mapped.flex_1()),
+                        .child(mapped.flex_1().when(i == 0, |d| {
+                            self.orb_mark(d.relative(), coach::Subject::Reading)
+                        })),
                 ),
             );
+            if let Some(note) = estimate_after_first.take() {
+                examples = examples.child(note);
+            }
         }
         if let Some(err) = sample["error"].as_str() {
             examples = examples.child(
@@ -355,13 +450,19 @@ impl Studio {
         }
         col()
             .flex_1()
-            .p(px(16.))
-            .gap(px(9.))
+            .px(px(16.))
+            .py(px(if short { 9. } else { 16. }))
+            .gap(px(if short { 5. } else { 9. }))
             .child(
                 row()
                     .gap(px(8.))
-                    .child(profile_menu)
-                    .child(
+                    .child(self.coach_frame(
+                        "source-profile",
+                        row().flex_shrink_0().child(profile_menu),
+                        p,
+                    ))
+                    .child(overview::tutorial::probe(
+                        "mapping",
                         button(
                             "mapping",
                             Icon::SlidersHorizontal,
@@ -369,30 +470,34 @@ impl Studio {
                             false,
                             cx,
                         )
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.map_form(w, cx))),
-                    )
+                    ))
                     .child(gap())
                     .child(
-                        mini("read-template", Icon::FolderOpen, "载入导入模板或规格", p).on_click(
-                            cx.listener(|s, _, w, cx| {
+                        mini("read-template", Icon::FolderOpen, "载入导入模板或规格", p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 s.send(Op::ListImportTemplates, json!({}), w, cx)
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         mini("save-template", Icon::BookCopy, "保存为通用导入模板", p)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.save_import_config(true, w, cx))),
                     )
                     .child(
-                        mini("save-spec", Icon::Save, "保存项目导入规格", p).on_click(
-                            cx.listener(|s, _, w, cx| s.save_import_config(false, w, cx)),
-                        ),
+                        mini("save-spec", Icon::Save, "保存项目导入规格", p)
+                            .guided(self, p)
+                            .on_click(
+                                cx.listener(|s, _, w, cx| s.save_import_config(false, w, cx)),
+                            ),
                     ),
             )
             .child(
                 row()
                     .gap(px(10.))
-                    .child(menu)
+                    .child(self.coach_frame("source-file", row().flex_shrink_0().child(menu), p))
                     .child(tiny(options::label(sample, wide), p).flex_1().min_w_0())
                     .when(can_adjust, |r| {
                         r.child(
@@ -408,6 +513,7 @@ impl Studio {
                                 })
                                 .child(
                                     button("source-options", Icon::Settings, "读取设置", false, cx)
+                                        .guided(self, p)
                                         .on_click(cx.listener(move |s, _, w, cx| {
                                             s.source_options_form(file_index, w, cx)
                                         })),
@@ -415,24 +521,32 @@ impl Studio {
                         )
                     }),
             )
-            .child(
-                row()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .h(px(35.))
-                    .rounded(px(10.))
-                    .bg(tint(teal(p), 18))
-                    .child(icon(Icon::Layers, 15., teal(p)))
-                    .child(bold("正文模板", 12.5, teal(p)))
-                    .child(text(body_fields.clone(), 13., ink(p)).truncate())
-                    .when(
-                        !first_fields.is_empty() && first_fields != body_fields,
-                        |r| {
-                            r.child(icon(Icon::ArrowRight, 14., teal(p)))
-                                .child(bold("首条实际", 12.5, teal(p)).flex_shrink_0())
-                                .child(text(first_fields, 13., ink(p)).truncate())
-                        },
-                    ),
+            .when(
+                !short
+                    || first_fields.is_empty()
+                    || first_fields != body_fields
+                    || self.import.stale,
+                |body| {
+                    body.child(
+                        row()
+                            .gap(px(8.))
+                            .px(px(10.))
+                            .h(px(35.))
+                            .rounded(px(10.))
+                            .bg(tint(teal(p), 18))
+                            .child(icon(Icon::Layers, 15., teal(p)))
+                            .child(bold("正文模板", 12.5, teal(p)))
+                            .child(text(body_fields.clone(), 13., ink(p)).truncate())
+                            .when(
+                                !first_fields.is_empty() && first_fields != body_fields,
+                                |r| {
+                                    r.child(icon(Icon::ArrowRight, 14., teal(p)))
+                                        .child(bold("首条实际", 12.5, teal(p)).flex_shrink_0())
+                                        .child(text(first_fields, 13., ink(p)).truncate())
+                                },
+                            ),
+                    )
+                },
             )
             .child(scroll("import-preview", &self.aux, examples))
             .child(
@@ -447,27 +561,21 @@ impl Studio {
                                 #[cfg(feature = "capture")]
                                 gpui_liquid_glass::capture::record("confirm-import", &_bounds, _cx)
                             })
-                            .child(button("confirm-import", glyph, action, true, cx).on_click(
-                                cx.listener(move |s, _, w, cx| {
-                                    if s.import.stale {
-                                        s.inspect(w, cx)
-                                    } else if let Some(i) = bad {
-                                        s.import.file = i;
-                                        reset(&s.aux);
-                                        s.source_options_form(i, w, cx)
-                                    } else {
-                                        match s.import.confirmation() {
-                                            Ok(payload) => {
-                                                s.send(Op::ImportProjectFiles, payload, w, cx)
-                                            }
-                                            Err(err) => {
-                                                s.notice.attention(format!("{err:#}"));
-                                                cx.notify()
-                                            }
+                            .child(
+                                button("confirm-import", glyph, action, true, cx)
+                                    .guided(self, p)
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        if s.import.stale {
+                                            s.inspect(w, cx)
+                                        } else if let Some(i) = bad {
+                                            s.import.file = i;
+                                            reset(&s.aux);
+                                            s.source_options_form(i, w, cx)
+                                        } else {
+                                            s.confirm_import(w, cx)
                                         }
-                                    }
-                                }),
-                            )),
+                                    })),
+                            ),
                     ),
             )
     }

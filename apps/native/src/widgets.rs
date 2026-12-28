@@ -1,4 +1,5 @@
 use super::*;
+use gpui_liquid_glass::{Form as GlassForm, empty_state};
 
 pub fn clip(s: &str, n: usize) -> String {
     let mut chars = s.chars();
@@ -68,27 +69,26 @@ pub fn mini(
     p: Palette,
 ) -> Stateful<Div> {
     let tip = tip.into();
-    tap(id)
+    // Form::tool omits the label child for an empty caption. Keep the
+    // compact hit target and give the icon its accessible name and tooltip.
+    GlassForm::new(p)
+        .tool(id, glyph, "")
         .size(px(30.))
-        .flex_shrink_0()
+        .px(px(0.))
+        .gap(px(0.))
         .justify_center()
-        .rounded(px(9.))
         .aria_label(tip.clone())
-        .hover(move |s| s.bg(tint(brand(p), 23)))
-        .child(icon(glyph, 16., muted(p)))
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
 }
 pub fn link(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
-    let label = label.into();
-    tap(id)
-        .aria_label(label.clone())
-        .gap(px(4.))
-        .rounded(px(7.))
+    GlassForm::new(p)
+        .link(id, label)
         .h(px(28.))
+        .py(px(0.))
         .px(px(6.))
+        .gap(px(4.))
         .flex_shrink_0()
-        .hover(move |s| s.bg(tint(brand(p), 20)))
-        .child(text(label, 13., brand(p)).whitespace_nowrap())
+        .whitespace_nowrap()
 }
 pub fn tag_icon(glyph: Icon, color: u32, extent: f32) -> Div {
     row()
@@ -103,21 +103,11 @@ pub fn page_title(name: impl Into<SharedString>, p: Palette) -> Div {
     bold(name, 21., ink(p)).line_height(px(30.)).truncate()
 }
 pub fn blank(glyph: Icon, title: &str, detail: impl Into<SharedString>, p: Palette) -> Div {
-    col()
-        .flex_1()
-        .items_center()
-        .justify_center()
-        .gap(px(10.))
-        .p(px(22.))
+    // In a scrollable card, leave room for sibling actions below the message.
+    let detail = detail.into();
+    empty_state(glyph, title, &detail, p)
+        .h_auto()
         .min_h(px(138.))
-        .child(tag_icon(glyph, brand(p), 44.))
-        .child(heading(title.to_owned(), p))
-        .child(
-            text(detail, 13., muted(p))
-                .max_w(px(430.))
-                .text_center()
-                .line_height(px(21.)),
-        )
 }
 pub fn scroll(id: &'static str, handle: &ScrollHandle, content: impl IntoElement) -> Div {
     div()

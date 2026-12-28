@@ -1,7 +1,14 @@
 //! A transient index of navigable objects. It holds names, IDs and aliases,
 //! never corpus text or dictionary rows. Searching does not change page filters.
 use super::*;
-use gpui_liquid_glass::{Autocomplete, SuggestionAction, gpui::component::input::InputEvent};
+#[cfg(feature = "capture")]
+mod audit;
+mod intent;
+mod orb;
+use gpui_liquid_glass::{
+    Autocomplete, ControlStyle, ListRow, SuggestionAction,
+    gpui::{base::FocusTrapElement, component::input::InputEvent},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
@@ -11,10 +18,16 @@ enum Target {
     Result(String),
     Dictionary(String, String),
     Action(Command),
+    Coach(coach::Goal),
+    Field(String),
+    Resume,
+    Course(coach::Track),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Command {
+    Coach,
     Guide,
+    Monitor,
     Create,
     Import,
     Document,
@@ -98,11 +111,25 @@ fn index(s: &Studio) -> Vec<Entry> {
         ))
     };
     command(
+        Command::Coach,
+        s.page,
+        "操作精灵",
+        "F2",
+        "示例 练习 向导 带我去 帮我做 指引 教学 怎么用",
+    );
+    command(
         Command::Guide,
         s.page,
         "使用指南",
         "F1",
         "搜索帮助 说明 离线 文档 手册 help",
+    );
+    command(
+        Command::Monitor,
+        s.page,
+        "资源监控",
+        "Ctrl + Shift + M",
+        "占用 内存 预估 预留 性能 RAM CPU memory",
     );
     command(
         Command::Create,
@@ -217,6 +244,22 @@ fn index(s: &Studio) -> Vec<Entry> {
     list
 }
 
+fn field_entries(form: &Form, page: Page) -> Vec<Entry> {
+    form.field_options()
+        .into_iter()
+        .map(|f| {
+            Entry::new(
+                Target::Field(f.key.into()),
+                page,
+                f.group,
+                &f.title,
+                &f.hint,
+                &format!("{} {}", page.label(), f.aliases),
+            )
+        })
+        .collect()
+}
+
 fn matches(entries: &[Entry], text: &str) -> Vec<usize> {
     let text = text.trim().to_lowercase();
     if text.is_empty() {
@@ -245,7 +288,153 @@ fn matches(entries: &[Entry], text: &str) -> Vec<usize> {
     items.sort_unstable();
     items.into_iter().map(|(_, i)| i).collect()
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Section {
+    #[default]
+    All,
+    Current,
+    Nodes,
+    Parameters,
+    Courses,
+}
+
+fn guide_entries(s: &Studio, section: Section) -> Vec<Entry> {
+    use coach::{Goal, tasks::TASKS};
+    let mut entries = Vec::new();
+    if section == Section::All && s.coach.step_number() > 0 {
+        entries.push(Entry::new(
+            Target::Resume,
+            s.page,
+            "练习",
+            if s.coach.completed() {
+                "回看已完成练习"
+            } else {
+                "继续当前练习"
+            },
+            &format!("第 {} 步", s.coach.step_number()),
+            "回到练习 恢复跟随 操作精灵",
+        ));
+    }
+    if matches!(section, Section::All | Section::Current) {
+        // Put commands useful on this page first, even with an empty query.
+        for &op in TASKS.iter().filter(|a| a.page() == s.page).chain(
+            TASKS
+                .iter()
+                .filter(|a| section == Section::All && a.page() != s.page),
+        ) {
+            entries.push(Entry::new(
+                Target::Coach(Goal::Action(op)),
+                op.page(),
+                "操作",
+                op.title(),
+                op.page().label(),
+                &format!("{} {}", op.aliases(), op.how()),
+            ));
+        }
+    }
+    if section == Section::Courses || section == Section::All {
+        let at = entries
+            .iter()
+            .take_while(|entry| entry.page == s.page)
+            .count()
+            .min(4);
+        let paths = s.coach_paths().into_iter().map(|(track, hint)| {
+            Entry::new(
+                Target::Course(track),
+                track.page(),
+                "跟着做",
+                track.title(),
+                &hint,
+                &format!("练习 进阶 入门 课程 {} {}", track.how(), track.keywords()),
+            )
+        });
+        entries.splice(at..at, paths);
+    }
+    if section == Section::All || section == Section::Nodes {
+        for def in &s.ws.node_definitions {
+            entries.push(Entry::new(
+                Target::Coach(Goal::Add(def.kind.clone())),
+                Page::Workflow,
+                "加节点",
+                &format!("添加{}", def.title),
+                graph::category_title(&def.category),
+                &format!(
+                    "{} {} {} 节点 工作流",
+                    def.kind, def.category, def.description
+                ),
+            ));
+        }
+    }
+    if section == Section::All || section == Section::Parameters {
+        for def in &s.ws.node_definitions {
+            for param in &def.params {
+                entries.push(Entry::new(
+                    Target::Coach(Goal::Parameter(
+                        def.kind.clone(),
+                        param.param_id.clone(),
+                        None,
+                    )),
+                    Page::Workflow,
+                    if graph::project_binding(&def.kind, &param.param_id).is_some() {
+                        "查来源"
+                    } else {
+                        "改参数"
+                    },
+                    &param.label,
+                    &def.title,
+                    &format!(
+                        "{} {} {} 编辑 设置 修改 参数",
+                        def.kind, param.param_id, param.description
+                    ),
+                ));
+            }
+        }
+    }
+    entries
+}
+fn guided_matches(entries: &[Entry], q: &str, coach: bool) -> Vec<usize> {
+    if !coach {
+        return matches(entries, q);
+    }
+    let query = q.trim().trim_end_matches(['？', '?', '。']).trim();
+    let value = matches(entries, query);
+    if !value.is_empty() {
+        return intent::promote(entries, query, value);
+    }
+    let subject = intent::setting(query).map_or(query, |(name, _)| name);
+    let simplified = [
+        "请问",
+        "请帮我",
+        "帮我",
+        "我要",
+        "我想",
+        "把",
+        "将",
+        "能不能",
+        "如何",
+        "怎么",
+        "在哪里",
+        "在哪",
+        "请",
+        "一下",
+        "呢",
+        "啊",
+        "可以",
+        "节点",
+        "的",
+    ]
+    .into_iter()
+    .fold(subject.to_string(), |s, word| s.replace(word, " "));
+    if simplified.trim().is_empty() {
+        return Vec::new();
+    }
+    intent::promote(entries, subject, matches(entries, &simplified))
+}
 pub struct Finder {
+    coach: bool,
+    form_title: Option<String>,
+    focus: FocusHandle,
+    section: Section,
     pub(super) input: Entity<InputState>,
     query: String,
     entries: Vec<Entry>,
@@ -256,7 +445,48 @@ pub struct Finder {
 }
 
 impl Studio {
+    pub(super) fn find_fields(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.find.is_some()
+            || self.guide.is_some()
+            || self.confirm.active()
+            || self.monitor.panel.is_some()
+            || self.chooser_active()
+        {
+            return;
+        }
+        let Some(editor) = self.editor.as_ref().filter(|e| e.form.searchable()) else {
+            return;
+        };
+        let entries = field_entries(&editor.form, self.page);
+        let title = editor.form.title.clone();
+        self.coach.pause();
+        self.begin_find(entries, false, Some(title), w, cx);
+    }
+
     pub(super) fn open_finder(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.find_mode(false, w, cx)
+    }
+    pub(crate) fn coach_index(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.coach.pause();
+        self.find_mode(true, w, cx)
+    }
+    pub(crate) fn more_lessons(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.coach_index(w, cx);
+        self.filter_tasks(Section::Courses, w, cx);
+    }
+    fn filter_tasks(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
+        let entries = guide_entries(self, section);
+        if let Some(f) = self.find.as_mut().filter(|f| f.coach) {
+            f.section = section;
+            f.entries = entries;
+            f.visible = guided_matches(&f.entries, &f.query, true);
+            f.active = 0;
+            f.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            f.input.update(cx, |v, cx| v.focus(w, cx));
+            cx.notify();
+        }
+    }
+    fn find_mode(&mut self, coach: bool, w: &mut Window, cx: &mut Context<Self>) {
         if !self.ready
             || self.busy.is_some()
             || self.editor.is_some()
@@ -266,9 +496,30 @@ impl Studio {
         {
             return;
         }
-        let input =
-            cx.new(|cx| InputState::new(w, cx).placeholder("查找页面、操作、结果、词表或节点"));
-        let entries = index(self);
+        self.coach.pause();
+        let entries = if coach {
+            guide_entries(self, Section::All)
+        } else {
+            index(self)
+        };
+        self.begin_find(entries, coach, None, w, cx);
+    }
+    fn begin_find(
+        &mut self,
+        entries: Vec<Entry>,
+        coach: bool,
+        form_title: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let placeholder = if form_title.is_some() {
+            "搜索字段名称、分组或用途"
+        } else if coach {
+            "想做什么？试试“导入语料”“共现窗口”或“导出”"
+        } else {
+            "查找页面、操作、结果、词表或节点"
+        };
+        let input = cx.new(|cx| InputState::new(w, cx).placeholder(placeholder));
         let visible = matches(&entries, "");
         let previous = w.focused(cx);
         cx.observe(&input, |s, input, cx| {
@@ -278,7 +529,7 @@ impl Studio {
             let value = input.read(cx).value();
             if value.as_str() != f.query {
                 f.query = value.to_string();
-                f.visible = matches(&f.entries, &f.query);
+                f.visible = guided_matches(&f.entries, &f.query, f.coach || f.form_title.is_some());
                 f.active = 0;
                 f.scroll.scroll_to_item(0, ScrollStrategy::Top);
                 cx.notify();
@@ -294,6 +545,10 @@ impl Studio {
         })
         .detach();
         self.find = Some(Finder {
+            coach,
+            form_title,
+            focus: cx.focus_handle(),
+            section: Section::All,
             query: String::new(),
             input: input.clone(),
             entries,
@@ -314,7 +569,13 @@ impl Studio {
         let Some(f) = self.find.as_mut() else { return };
         let k = e.keystroke.key.as_str();
         let ctrl = e.keystroke.modifiers.control || e.keystroke.modifiers.platform;
-        let action = if k == "p" && ctrl {
+        if k == "enter" && ctrl && f.form_title.is_some() {
+            // This shortcut belongs to the form below the field finder.
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
+        let action = if k == "p" && ctrl || k == "f2" && (f.coach || f.form_title.is_some()) {
             Some(SuggestionAction::Dismiss)
         } else if k == "tab" {
             Autocomplete::key(
@@ -331,7 +592,11 @@ impl Studio {
             Autocomplete::key(k, f.active, f.visible.len())
         };
         match action {
-            Some(SuggestionAction::Dismiss) => self.close_finder(w, cx),
+            Some(SuggestionAction::Dismiss) => {
+                if !e.is_held {
+                    self.close_finder(w, cx);
+                }
+            }
             Some(SuggestionAction::Highlight(i)) => {
                 f.active = i;
                 f.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
@@ -344,17 +609,34 @@ impl Studio {
         w.prevent_default();
     }
     fn find_pick(&mut self, at: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = self
+        let Some(mut target) = self
             .find
             .as_ref()
             .and_then(|f| f.visible.get(at).map(|&i| f.entries[i].target.clone()))
         else {
             return;
         };
-        self.find = None;
-        w.focus(&self.focus, cx);
-        cx.notify();
+        if let Target::Coach(coach::Goal::Parameter(kind, key, requested)) = &mut target
+            && let Some(f) = &self.find
+            && let Some((_, value)) = intent::setting(&f.query)
+            && let Some(param) = self.ws.definition(kind).and_then(|d| d.parameter(key))
+        {
+            *requested = coach::Prefill::resolve(kind, param, value);
+        }
+        if matches!(target, Target::Field(_)) {
+            self.close_finder(w, cx);
+        } else {
+            self.find = None;
+            w.focus(&self.focus, cx);
+            cx.notify();
+        }
         match target {
+            Target::Field(key) => {
+                self.coach_field(&key, w, cx);
+            }
+            Target::Coach(goal) => self.coach_select(goal, w, cx),
+            Target::Resume => self.coach_resume(w, cx),
+            Target::Course(track) => self.coach_choose_path(track, w, cx),
             Target::Page(page) => self.go(page, w, cx),
             Target::Project(id) if id == self.pid() => self.go(Page::Overview, w, cx),
             Target::Project(id) => self.send(Op::OpenProject, json!({"project_id":id}), w, cx),
@@ -365,7 +647,9 @@ impl Studio {
             Target::Result(key) => self.choose_result(key, w, cx),
             Target::Dictionary(kind, table) => self.switch_dictionary(kind, table, w, cx),
             Target::Action(action) => match action {
+                Command::Coach => self.coach_index(w, cx),
                 Command::Guide => self.open_guide(w, cx),
+                Command::Monitor => self.open_monitor(w, cx),
                 Command::Create => self.new_project("", w, cx),
                 Command::Import => self.pick_corpus(w, cx),
                 Command::Document => self.edit_document(None, w, cx),
@@ -391,14 +675,29 @@ impl Studio {
 impl Finder {
     pub fn render(&self, w: &Window, p: Palette, cx: &Context<Studio>) -> Div {
         let width = 610f32.min(f32::from(w.viewport_size().width) - 58.);
-        let slots =
-            (((f32::from(w.viewport_size().height) - 188.) / 46.).floor() as usize).clamp(4, 9);
+        let fields = self.form_title.is_some();
+        let extra = if self.coach {
+            88.
+        } else if fields {
+            44.
+        } else {
+            0.
+        };
+        let courses_only = self.coach && self.section == Section::Courses;
+        let row_height = if fields || courses_only { 66. } else { 52. };
+        let slots = (((f32::from(w.viewport_size().height) - 188. - extra) / row_height).floor()
+            as usize)
+            .clamp(2, 9);
         let n = self.visible.len();
         let body = if n == 0 {
             col().h(px(184.)).child(blank(
                 Icon::TextSearch,
                 "没有匹配项",
-                "可以试试“词频”“机构”或“导入”。",
+                if fields {
+                    "试试字段名或分组名，清空搜索可查看全部字段。"
+                } else {
+                    "可以试试“词频”“机构”或“导入”。"
+                },
                 p,
             ))
         } else {
@@ -423,60 +722,71 @@ impl Finder {
                                 }
                                 _ => brand(p),
                             };
-                            let label = format!("{}，{}，{}", item.group, item.title, item.hint);
+                            let course = if let Target::Course(track) = &item.target {
+                                Some(*track)
+                            } else {
+                                None
+                            };
+                            let group = if fields || courses_only {
+                                if fields {
+                                    item.group.clone()
+                                } else {
+                                    item.hint.clone()
+                                }
+                            } else if item.hint.is_empty() {
+                                item.group.clone()
+                            } else {
+                                format!("{}  ·  {}", item.group, item.hint)
+                            };
+                            let icon = match &item.target {
+                                Target::Field(_) => Icon::TextSearch,
+                                Target::Course(_) | Target::Resume => Icon::GraduationCap,
+                                _ => item.page.glyph(),
+                            };
+                            let mut line = ListRow::new(("quick-find", i), item.title.clone())
+                                .icon(icon, color)
+                                .detail(group)
+                                .checked(selected)
+                                .on_select(cx.listener(move |s, _, w, cx| {
+                                    if s.find.as_ref().and_then(|f| f.visible.get(pos)) == Some(&i)
+                                    {
+                                        s.find_pick(pos, w, cx)
+                                    }
+                                }));
+                            if fields {
+                                line = line.subtitle(clip(&item.hint, 24));
+                            } else if courses_only && let Some(track) = course {
+                                line = line.subtitle(clip(track.how(), 30));
+                            }
+                            let long = course
+                                .map_or_else(|| item.hint.clone(), |track| track.how().to_string());
+                            let label = format!("{}，{}，{}", item.group, item.title, long);
+                            let outer = row().w_full().h(px(row_height)).px(px(10.));
+                            #[cfg(feature = "capture")]
+                            let outer = if let Target::Field(key) = &item.target {
+                                let id = format!("find-field-{key}");
+                                outer.on_children_prepainted(move |bounds, _, cx| {
+                                    gpui_liquid_glass::capture::record(&id, &bounds, cx)
+                                })
+                            } else {
+                                outer
+                            };
                             Some(
-                                row().w_full().h(px(46.)).px(px(10.)).child(
-                                    tap(("quick-find", i))
-                                        .aria_label(label.clone())
+                                outer.child(
+                                    div()
+                                        .id(("find-list-row", i))
                                         .w_full()
-                                        .h(px(43.))
-                                        .rounded(px(11.))
-                                        .gap(px(10.))
-                                        .px(px(11.))
+                                        .rounded(p.radius(9., 19.))
                                         .when(selected, |d| {
-                                            d.bg(tint(brand(p), if p.dark { 47 } else { 23 }))
+                                            d.bg(tint(p.blue, if p.dark { 52 } else { 23 }))
                                         })
-                                        .when(!selected, |d| {
-                                            d.hover(move |e| e.bg(tint(brand(p), 13)))
-                                        })
-                                        .child(icon(item.page.glyph(), 17., color))
-                                        .child(
-                                            text(item.group.clone(), 12., muted(p))
-                                                .w(px(56.))
-                                                .truncate(),
-                                        )
-                                        .child(
-                                            text(
-                                                item.title.clone(),
-                                                14.,
-                                                if selected { brand(p) } else { ink(p) },
-                                            )
-                                            .font_weight(if selected {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate(),
-                                        )
-                                        .child(tiny(item.hint.clone(), p).max_w(px(132.)))
-                                        .child(div().w(px(17.)).when(selected, |x| {
-                                            x.child(icon(Icon::ArrowRight, 15., brand(p)))
-                                        }))
                                         .tooltip(move |w, cx| {
                                             Tooltip::new(label.clone()).build(w, cx)
                                         })
                                         .on_mouse_down(MouseButton::Left, |_, w, _| {
                                             w.prevent_default()
                                         })
-                                        .on_click(cx.listener(move |s, _, w, cx| {
-                                            if s.find.as_ref().and_then(|f| f.visible.get(pos))
-                                                == Some(&i)
-                                            {
-                                                s.find_pick(pos, w, cx)
-                                            }
-                                        })),
+                                        .child(line),
                                 ),
                             )
                         })
@@ -487,7 +797,7 @@ impl Finder {
             .size_full();
             col()
                 .relative()
-                .h(px((n.min(slots) as f32) * 46.))
+                .h(px((n.min(slots) as f32) * row_height))
                 .child(list)
                 .child(
                     div()
@@ -504,19 +814,53 @@ impl Finder {
         let panel = col()
             .id("find-sheet")
             .role(Role::Dialog)
-            .aria_label("全局查找")
+            .aria_label(if fields {
+                "定位字段"
+            } else if self.coach {
+                "操作精灵"
+            } else {
+                "全局查找"
+            })
             .w(px(width))
-            .bg(rgb(area(p)))
-            .rounded(px(21.))
+            .glass_surface(p, Glass::Frosted, p.radius(13., 26.), rgb(p.sheet))
+            .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
             .shadow(p.floating_shadow(true))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when_some(self.form_title.clone(), |panel, title| {
+                panel.child(
+                    row()
+                        .pt(px(15.))
+                        .px(px(20.))
+                        .gap(px(9.))
+                        .child(icon(Icon::TextSearch, 18., p.blue))
+                        .child(heading("定位字段", p))
+                        .child(gap())
+                        .child(tiny(title, p).min_w_0().max_w(px(width * 0.6))),
+                )
+            })
+            .when(self.coach, |panel| {
+                panel.child(
+                    row()
+                        .pt(px(15.))
+                        .px(px(20.))
+                        .gap(px(9.))
+                        .child(icon(Icon::Sparkles, 18., p.blue))
+                        .child(heading("操作精灵", p))
+                        .child(gap())
+                        .child(tiny("先看步骤，再决定是否让精灵操作", p)),
+                )
+            })
             .child(
                 header
                     .child(
                         div().flex_1().child(
                             search_field(p, &self.input)
                                 .cleanable(false)
-                                .aria_label("查找项目与操作")
+                                .aria_label(if fields {
+                                    "搜索当前表单字段"
+                                } else {
+                                    "查找项目与操作"
+                                })
                                 .h(px(40.))
                                 .text_size(px(15.)),
                         ),
@@ -526,6 +870,27 @@ impl Finder {
                             .on_click(cx.listener(|s, _, w, cx| s.close_finder(w, cx))),
                     ),
             )
+            .when(self.coach, |panel| {
+                panel.child(
+                    div().px(px(15.)).pb(px(9.)).child(Tabs::icon_labels(
+                        "coach-search-scope",
+                        p,
+                        [
+                            (Icon::LayoutGrid, "全部", Section::All),
+                            (Icon::MapPin, "当前页", Section::Current),
+                            (Icon::Workflow, "添加节点", Section::Nodes),
+                            (Icon::Settings, "节点参数", Section::Parameters),
+                            (Icon::GraduationCap, "跟着做", Section::Courses),
+                        ]
+                        .into_iter()
+                        .map(|(glyph, title, section)| {
+                            (glyph, title, section == self.section, section)
+                        }),
+                        false,
+                        cx.listener(|s, section: &Section, w, cx| s.filter_tasks(*section, w, cx)),
+                    )),
+                )
+            })
             .child(body)
             .child(
                 row()
@@ -534,8 +899,29 @@ impl Finder {
                     .gap(px(12.))
                     .child(tiny(format!("{n} 项"), p))
                     .child(gap())
-                    .child(tiny("↑ ↓ 选择      Enter 打开      Esc 关闭", p)),
-            );
+                    .when(self.coach, |d| {
+                        d.child(
+                            link("coach-search-home", "从空白练习", p).on_click(cx.listener(
+                                |s, _, w, cx| {
+                                    s.close_finder(w, cx);
+                                    s.coach_home(w, cx)
+                                },
+                            )),
+                        )
+                    })
+                    .child(tiny(
+                        if fields {
+                            "↑ ↓ 选择      Enter 定位      Esc 返回表单"
+                        } else if self.coach {
+                            "↑ ↓ 选择      Enter 看步骤      Esc 关闭"
+                        } else {
+                            "↑ ↓ 选择      Enter 打开      Esc 关闭"
+                        },
+                        p,
+                    )),
+            )
+            .tab_group()
+            .focus_trap("find-sheet", &self.focus);
         col()
             .absolute()
             .inset_0()
@@ -557,7 +943,53 @@ impl Finder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Page, Target, matches};
+    use super::{Entry, Form, Item, Page, Target, field_entries, guided_matches, matches};
+
+    #[test]
+    fn field_search_scopes_duplicate_mapping_labels_without_indexing_drafts() {
+        let form = Form::new(
+            "正文映射",
+            vec![
+                Item::note("预览", "测试原文"),
+                Item::line("body", "拼接正文", "尚未保存的内容").hint("可按顺序组合多列"),
+                Item::pick("source-0", "标题", "", vec![]),
+                Item::flag("required-0", "此列必填", false),
+                Item::pick("source-1", "年份", "", vec![]),
+                Item::flag("required-1", "此列必填", false),
+            ],
+        );
+        let items = field_entries(&form, Page::Corpus);
+        assert_eq!(items.len(), 5);
+        assert_eq!(matches(&items, "必填"), [2, 4]);
+        assert_eq!(matches(&items, "年份 必填"), [4]);
+        assert_eq!(items[4].target, Target::Field("required-1".into()));
+        assert_eq!(matches(&items, "组合多列"), [0]);
+        assert_eq!(guided_matches(&items, "拼接正文在哪？", true), [0]);
+        assert!(matches(&items, "尚未保存的内容").is_empty());
+        assert!(matches(&items, "测试原文").is_empty());
+    }
+
+    #[test]
+    fn field_search_includes_both_node_tabs_and_guided_dependencies() {
+        let form = Form::new(
+            "分词",
+            vec![
+                Item::line("_label", "节点名称", ""),
+                Item::flag("_enabled", "执行此节点", true),
+                Item::flag("keep_original_order", "保留词序", false),
+                Item::flag("enable_ngrams", "生成 n-gram", false),
+                Item::line("ngram_max", "最多词数", "3"),
+            ],
+        )
+        .node("tokenize", false, 5, vec![]);
+        let items = field_entries(&form, Page::Workflow);
+        assert_eq!(matches(&items, "节点与连线 名称"), [0]);
+        assert_eq!(matches(&items, "词序与组合词 最多词数"), [4]);
+        assert_eq!(matches(&items, "参数设置 ngram_max"), [4]);
+        assert_eq!(items[4].target, Target::Field("ngram_max".into()));
+        assert!(items[4].hint.contains("生成 n-gram"));
+        assert_eq!(form.fields[3].value, "false");
+    }
     #[test]
     fn object_search_prioritizes_names_and_combines_words() {
         let row = |group, name, alias| {

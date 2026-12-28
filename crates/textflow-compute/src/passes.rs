@@ -168,7 +168,7 @@ impl Execution<'_> {
         // deadlock several concurrent requests. Kernels still parallelize.
         let parallel = self.parallelism > 1
             && rayon::current_thread_index().is_none()
-            && (16384..=1000000).contains(&self.token_count)
+            && self.control.parallel_branches(self.token_count, 1_000_000)
             && options.semantic.is_none()
             && first.options.semantic.is_none();
         // Only the coordinator may invoke progress (it can borrow a DB
@@ -184,21 +184,24 @@ impl Execution<'_> {
                 let (send, recv) = std::sync::mpsc::channel();
                 let job = std::thread::Builder::new()
                     .name("textflow-projections".to_owned())
-                    .spawn_scoped(scope, move || {
-                        runtime::install(|| {
-                            let run = |index: usize, plan: &Options| {
-                                self.calculate(
-                                    Rows::Shared(docs),
-                                    plan,
-                                    matrix,
-                                    &mut |step, msg| {
-                                        let _ = send.send((index, step, msg));
-                                    },
-                                )
-                            };
-                            rayon::join(|| run(0, options), || run(1, &first.options))
-                        })
-                    })?;
+                    .spawn_scoped(
+                        scope,
+                        runtime::bind_pool(move || {
+                            runtime::install(|| {
+                                let run = |index: usize, plan: &Options| {
+                                    self.calculate(
+                                        Rows::Shared(docs),
+                                        plan,
+                                        matrix,
+                                        &mut |step, msg| {
+                                            let _ = send.send((index, step, msg));
+                                        },
+                                    )
+                                };
+                                rayon::join(|| run(0, options), || run(1, &first.options))
+                            })
+                        }),
+                    )?;
                 let mut work = [0.; 2];
                 for (index, step, msg) in recv {
                     work[index] = fraction(step);
@@ -243,7 +246,7 @@ impl Execution<'_> {
             primary.batches.push("shared_tfidf");
             primary.operations.insert("shared_tfidf".into(), StageRun{
                 method:"共享稀疏 TF-IDF",duration_ms:millis,input_count:docs.len(),output_count:docs.len(),samples:vec![],
-                details:serde_json::json!({"readers":std::iter::once(options).chain(options.analysis_passes.iter().map(|p|&p.options)).filter(|o|o.needs_matrix(o.uses_yake(docs))).count()})
+                details:serde_json::json!({"readers":std::iter::once(options).chain(options.analysis_passes.iter().map(|p|&p.options)).filter(|o|o.needs_matrix(o.resolved_keywords(docs))).count()})
             });
         }
         primary.batches.push("shared_token_stream");

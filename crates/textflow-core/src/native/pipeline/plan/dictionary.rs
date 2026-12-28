@@ -72,11 +72,10 @@ fn overlays(cfg: &Value) -> Result<Vec<Rule>> {
 }
 
 impl Plan {
-    pub(crate) fn rules(&self, db: &Connection) -> Result<Vec<Rule>> {
-        if !self.has("dictionary_input") {
-            return Ok(Vec::new());
-        }
-        let regex = self.options.apply_regex_rules;
+    pub(in crate::native::pipeline) fn rule_selection(
+        &self,
+    ) -> Result<(HashSet<String>, Vec<Rule>)> {
+        let regex = self.options.uses_regex_rules();
         let mut selection = HashSet::new();
         let mut appended = vec![];
         for n in self.ordered() {
@@ -94,12 +93,21 @@ impl Plan {
                 _ => (),
             }
         }
-        let mut values = quick::selected_rules(db, regex, &selection)?;
-        values.extend(
-            appended
-                .into_iter()
-                .filter(|r| r.enabled && (r.kind != Kind::RegexRules || regex)),
-        );
+        appended.retain(|r| r.enabled && (r.kind != Kind::RegexRules || regex));
+        Ok((selection, appended))
+    }
+    pub(crate) fn rules(
+        &self,
+        db: &Connection,
+        control: &textflow_compute::RunControl,
+    ) -> Result<Vec<Rule>> {
+        if !self.has("dictionary_input") {
+            return Ok(Vec::new());
+        }
+        let (selection, appended) = self.rule_selection()?;
+        let mut values =
+            quick::selected_rules(db, self.options.uses_regex_rules(), &selection, control)?;
+        values.extend(appended);
         Ok(values)
     }
 }

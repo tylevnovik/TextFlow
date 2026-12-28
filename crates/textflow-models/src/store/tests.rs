@@ -35,6 +35,23 @@ impl Scratch {
     fn verify(&self) -> Result<PathBuf> {
         self.store.verify_model(&self.model, &mut |_| {}, &|| false)
     }
+    fn status(&self) -> Result<Status> {
+        Ok(self
+            .store
+            .sources()?
+            .resolve(&self.model)
+            .status(&self.model))
+    }
+    fn bundle(&mut self) -> Result<PathBuf> {
+        let root = self._temp.path().join(BUNDLED_DIR);
+        let dir = root.join(&self.model.id);
+        fs::create_dir_all(&dir)?;
+        for f in &self.model.files {
+            fs::copy(self.source.join(&f.remote), dir.join(&f.name))?;
+        }
+        self.store.bundled = Some(root);
+        Ok(dir)
+    }
     fn clean(&self) -> Result<()> {
         if self.store.root.exists() {
             for file in fs::read_dir(self.store.root())? {
@@ -65,7 +82,7 @@ fn publication_cancellation_keeps_installed_assets_and_verified_bytes() -> Resul
     assert_eq!(fs::read(path.join(RECEIPT))?, receipt);
     let mut data = HashMap::new();
     s.store
-        .read_model(&s.model, &mut |_| {}, &|| false, Some(&mut data))?;
+        .read_model(&s.model, &mut |_| {}, &|| false, Some(&mut data), |_| true)?;
     for file in &s.model.files {
         assert_eq!(data[&file.name], fs::read(s.source.join(&file.remote))?);
     }
@@ -177,8 +194,8 @@ fn offline_original_tree_flat_files_and_canonical_exports_work() -> Result<()> {
                 false
             })?;
     assert_eq!(s.verify()?, path);
-    assert_eq!(status(&path, &s.model).state, State::Ready);
-    assert_eq!(status(&path, &s.model).bytes, s.model.bytes());
+    assert_eq!(s.status()?.state, State::Ready);
+    assert_eq!(s.status()?.bytes, s.model.bytes());
     assert_eq!(events[0].done, 0);
     assert!(events.windows(2).all(|p| p[0].done <= p[1].done));
     assert_eq!(events.last().unwrap().done, s.model.bytes());
@@ -192,7 +209,9 @@ fn offline_original_tree_flat_files_and_canonical_exports_work() -> Result<()> {
         &mut |_| {},
         &|| false,
     )?;
-    assert_eq!(status(&roundtrip, &s.model).state, State::Ready);
+    let status = other.sources()?.resolve(&s.model).status(&s.model);
+    assert_eq!(status.path, roundtrip);
+    assert_eq!(status.state, State::Ready);
     // A browser may save the original basename next to config.json.
     fs::rename(&selected, s.source.join(selected.file_name().unwrap()))?;
     s.install()?;
@@ -231,7 +250,7 @@ fn full_verification_rejects_same_size_tampering_and_repair_restores_it() -> Res
     s.install()?;
     assert_eq!(s.verify()?, path);
     fs::remove_file(path.join("tokenizer.json"))?;
-    assert_eq!(status(&path, &s.model).state, State::Corrupt);
+    assert_eq!(s.status()?.state, State::Corrupt);
     assert!(s.verify().is_err());
     s.install()?;
     assert_eq!(s.verify()?, path);
@@ -346,5 +365,161 @@ fn redirecting_a_directory_or_file_outside_the_store_is_refused() -> Result<()> 
     assert!(s.install().is_err());
     assert!(s.store.remove_model(&s.model).is_err());
     assert!(s.source.join("config.json").is_file());
+    Ok(())
+}
+
+#[test]
+fn separate_loads_still_check_their_exact_file_bytes() -> Result<()> {
+    let s = Scratch::new()?;
+    let path = s.install()?;
+    let load = |include: fn(&str) -> bool| -> Result<_> {
+        let mut files = HashMap::new();
+        s.store
+            .read_model(&s.model, &mut |_| {}, &|| false, Some(&mut files), include)?;
+        Ok(files)
+    };
+    let tokenizer = load(|name| name != "model.onnx")?;
+    let model = load(|name| name == "model.onnx")?;
+    assert_eq!(tokenizer.len() + model.len(), s.model.files.len());
+    assert_eq!(model.len(), 1);
+    for file in &s.model.files {
+        let file_path = path.join(&file.name);
+        let mut bytes = fs::read(&file_path)?;
+        let selected = if file.name == "model.onnx" {
+            &model
+        } else {
+            &tokenizer
+        };
+        assert_eq!(selected[&file.name], bytes);
+        bytes[0] ^= 1;
+        fs::write(&file_path, &bytes)?;
+        let result = if file.name == "model.onnx" {
+            load(|name| name == "model.onnx")
+        } else {
+            load(|name| name != "model.onnx")
+        };
+        assert!(result.unwrap_err().to_string().contains("SHA-256"));
+        fs::write(&file_path, &selected[&file.name])?;
+    }
+    Ok(())
+}
+
+#[test]
+fn bundle_needs_no_receipt_or_writable_workspace_but_always_checks_loaded_bytes() -> Result<()> {
+    let mut s = Scratch::new()?;
+    let dir = s.bundle()?;
+    let weights = dir.join("model.onnx");
+    assert_eq!(s.store.path(&s.model.id)?, dir);
+    assert_eq!(s.verify()?, dir);
+    let status = s.status()?;
+    assert!(status.bundled);
+    assert_eq!(status.state, State::Ready);
+    assert_eq!(status.bytes, s.model.bytes());
+    assert!(
+        s.store
+            .remove(&s.model.id)
+            .unwrap_err()
+            .to_string()
+            .contains("只读")
+    );
+    assert!(!s.store.root().exists());
+    assert!(!dir.join(RECEIPT).exists());
+    let load = || -> Result<_> {
+        let mut files = HashMap::new();
+        s.store
+            .read_model(&s.model, &mut |_| {}, &|| false, Some(&mut files), |name| {
+                name == "model.onnx"
+            })?;
+        Ok(files)
+    };
+    let mut bytes = fs::read(&weights)?;
+    assert_eq!(load()?["model.onnx"], bytes);
+    bytes[0] ^= 1;
+    fs::write(&weights, &bytes)?;
+    assert_eq!(s.status()?.state, State::Ready);
+    assert!(s.verify().unwrap_err().to_string().contains("SHA-256"));
+    assert!(load().unwrap_err().to_string().contains("SHA-256"));
+    fs::remove_file(&weights)?;
+    fs::create_dir(&weights)?;
+    assert_eq!(s.status()?.state, State::Corrupt);
+    assert!(load().is_err());
+    assert!(!s.store.root().exists());
+    Ok(())
+}
+
+#[test]
+fn user_copy_takes_precedence_even_when_damaged_until_removed() -> Result<()> {
+    let mut s = Scratch::new()?;
+    let bundle = s.bundle()?;
+    let local = s.install()?;
+    assert_eq!(s.verify()?, local);
+    assert_eq!(s.store.path(&s.model.id)?, local);
+    assert!(!s.status()?.bundled);
+    fs::remove_file(local.join("tokenizer.json"))?;
+    assert_eq!(s.status()?.state, State::Corrupt);
+    assert!(s.verify().is_err());
+    s.store.remove_model(&s.model)?;
+    assert_eq!(s.verify()?, bundle);
+    assert!(s.status()?.bundled);
+    fs::create_dir(&local)?;
+    assert!(!s.status()?.bundled);
+    assert!(s.verify().is_err());
+    assert!(s.store.remove_model(&s.model).is_err());
+    Ok(())
+}
+
+#[test]
+fn selecting_the_bundle_cannot_turn_it_into_a_writable_store() -> Result<()> {
+    let mut s = Scratch::new()?;
+    let dir = s.bundle()?;
+    let root = dir.parent().unwrap();
+    let nested = dir.join("other");
+    let alias = root.with_file_name(BUNDLED_DIR.to_ascii_uppercase());
+    if alias.is_dir() {
+        s.store.root = alias;
+        assert!(s.store.check_user_location().is_err());
+        assert_eq!(s.verify()?, dir);
+    }
+    for selection in [root, dir.as_path(), nested.as_path(), &root.canonicalize()?] {
+        s.store.root = selection.to_path_buf();
+        assert!(s.install().is_err());
+        assert!(s.store.remove_model(&s.model).is_err());
+        assert!(!selection.join(".textflow-models.lock").exists());
+        assert_eq!(s.verify()?, dir);
+    }
+    assert!(!nested.exists());
+    // Even a matching folder in the bundle never supplies executable code.
+    let mut fake = s.model.clone();
+    fake.task = crate::Task::Acceleration;
+    assert!(s.store.installed(&fake).is_err());
+    assert_eq!(
+        s.store.sources()?.resolve(&fake).status(&fake).state,
+        State::Missing
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_rejects_links_at_every_level() -> Result<()> {
+    use std::os::unix::fs::symlink;
+    let mut s = Scratch::new()?;
+    let dir = s.bundle()?;
+    let root = dir.parent().unwrap();
+    let file = dir.join("config.json");
+    fs::remove_file(&file)?;
+    symlink(s.source.join("config.json"), &file)?;
+    assert_eq!(s.status()?.state, State::Corrupt);
+    assert!(s.verify().is_err());
+    fs::rename(&dir, root.join("backup"))?;
+    symlink(&s.source, &dir)?;
+    assert_eq!(s.status()?.state, State::Corrupt);
+    assert!(s.verify().is_err());
+    let alias = s.source.join("alias");
+    symlink(root, &alias)?;
+    s.store.root = alias.join("subdirectory");
+    assert!(s.install().is_err());
+    s.store.bundled = Some(alias);
+    assert!(s.verify().is_err());
     Ok(())
 }

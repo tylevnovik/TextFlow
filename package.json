@@ -1,7 +1,7 @@
 {
   "name": "textflow-studio",
-  "version": "0.3.0",
-  "description": "Native Rust desktop workbench for text preprocessing, text mining and local NLP. Build reproducible visual workflows, run batch analyses from the CLI, and use on-demand models for embeddings and semantic search.",
+  "version": "0.4.0",
+  "description": "Native Rust desktop workbench for text preprocessing, text mining and local NLP. Build reproducible visual workflows, run batch analyses from the CLI, and use bundled models for offline semantic analysis.",
   "repository": "github:tylevnovik/TextFlow",
   "private": true,
   "type": "module",
@@ -15,8 +15,8 @@
     "lint": "cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings",
     "test:desktop": "cargo test --locked --workspace --all-features",
     "test:workflows": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test-native-workflows.ps1",
-    "test:package": "cargo run --locked -p textflow-dist -- verify",
-    "test:tools": "cargo test --locked --manifest-path tools/native-notices/Cargo.toml && cargo test --locked --manifest-path tools/inference-bench/worker/Cargo.toml && bun test ./scripts/tests",
+    "test:package": "cargo run --locked --release -p textflow-dist -- verify",
+    "test:tools": "cargo test --locked --manifest-path tools/native-notices/Cargo.toml && cargo test --locked --manifest-path tools/inference-bench/worker/Cargo.toml && bun test ./scripts/tests ./tools/inference-bench/compare-cpu",
     "smoke:desktop:real": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/smoke-native.ps1",
     "wiki": "bun scripts/sync-to-wiki.mjs"
   }

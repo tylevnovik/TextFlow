@@ -16,6 +16,31 @@ struct Stored {
     label: String,
     rows: Rows,
 }
+enum TableSource {
+    Snapshot,
+    CurrentWorkbook,
+}
+impl Stored {
+    fn with_run_label(mut self, run: &Value, source: TableSource) -> Self {
+        let base = textflow_compute::result_base(&self.key);
+        let keyword = matches!(base, "keyword_result" | "semantic_keywords");
+        // The missing-workbook path historically uses the raw keys for other branches.
+        if !keyword && matches!(source, TableSource::CurrentWorkbook) {
+            return self;
+        }
+        let metadata = &run["execution_plan"]["analysis_outputs"][self.key.as_str()];
+        if let Some(number) = metadata["ordinal"].as_u64().filter(|n| *n > 1) {
+            let title = exchange::table_label(base);
+            let label = field(metadata, "label");
+            self.label = if keyword && exchange::is_default_branch_label(base, label, number) {
+                format!("{title} · {number}")
+            } else {
+                format!("{title} · {number} {label}")
+            };
+        }
+        self
+    }
+}
 impl ArchiveTable for Stored {
     fn sheet(&self) -> Result<Sheet<'_>> {
         match &self.rows {
@@ -134,16 +159,7 @@ pub(super) fn write(
             "「{}」的记录数已变更",
             exchange::table_label(key)
         );
-        let mut table = decode_checked(key, count, blob, control)?;
-        let metadata = &run["execution_plan"]["analysis_outputs"][key];
-        if let Some(number) = metadata["ordinal"].as_u64().filter(|n| *n > 1) {
-            table.label = format!(
-                "{} · {number} {}",
-                exchange::table_label(textflow_compute::result_base(key)),
-                field(metadata, "label")
-            );
-        }
-        Ok(table)
+        Ok(decode_checked(key, count, blob, control)?.with_run_label(run, TableSource::Snapshot))
     });
     let title = format!("{} · 历史结果", field(run, "workflow_name"));
     let mut summary = vec![
@@ -167,6 +183,11 @@ pub(super) fn write(
         ))
     }
     if let Some(operations) = plan["operations"].as_object() {
+        notes.extend(exchange::lexical_notes(
+            operations
+                .values()
+                .map(|op| (field(op, "method"), &op["details"])),
+        ));
         notes.extend(exchange::semantic_notes(
             operations
                 .iter()
@@ -182,7 +203,11 @@ pub(super) fn write(
     let mut output = report.archive(stage, formats, 320)?;
     add_tables(&mut output, tables, control)?;
     task.step(0.86, "整理历史结果与输出文件")?;
-    runtime::install(|| output.finish_checked(&|| control.check()))
+    runtime::install(|| {
+        output.finish_scheduled(&|| control.check(), &|| {
+            Ok(control.memory_budget()?.usable_bytes)
+        })
+    })
 }
 
 fn add_tables(
@@ -204,6 +229,7 @@ fn add_tables(
 
 pub(super) fn current_workbook(
     src: &ProjectSource,
+    run: &Value,
     stage: &Path,
     task: &mut Task<'_>,
 ) -> Result<()> {
@@ -217,7 +243,8 @@ pub(super) fn current_workbook(
             0.62,
             format!("生成工作簿  ·  {}", exchange::table_label(&key)),
         )?;
-        decode_checked(&key, n, blob, control)
+        Ok(decode_checked(&key, n, blob, control)?
+            .with_run_label(run, TableSource::CurrentWorkbook))
     });
     let report = textflow_files::Report {
         title: "工作簿",
@@ -249,6 +276,47 @@ mod tests {
         serde_json::to_writer(&mut writer, values)?;
         writer.flush()?;
         Ok(writer.finish()?)
+    }
+
+    #[test]
+    fn keyword_sheets_restore_branch_names_in_both_exports() -> Result<()> {
+        let run = json!({"execution_plan":{"analysis_outputs":{
+            "semantic_keywords":{"ordinal":1, "label":"主分支"},
+            "semantic_keywords__2":{"ordinal":2, "label":"语义关键词"},
+            "semantic_keywords__3":{"ordinal":3, "label":"多样化"},
+            "semantic_keywords__4":{"ordinal":4, "label":"语义关键词 · 4"},
+            "keyword_result__2":{"ordinal":2, "label":"材料术语"},
+            "keyword_result__3":{"ordinal":3, "label":"  "},
+            "keyword_result__5":{"ordinal":5, "label":"关键词提取 · 5"},
+            "keyword_result__6":{"ordinal":6, "label":"材料术语 · 6"},
+            "frequency_table__2":{"ordinal":2, "label":"高频词"}
+        }}});
+        let bytes = compressed(&[json!({"term":"材料"})])?;
+        for (key, expected) in [
+            ("semantic_keywords", "语义关键词"),
+            ("semantic_keywords__2", "语义关键词 · 2"),
+            ("semantic_keywords__3", "语义关键词 · 3 多样化"),
+            ("semantic_keywords__4", "语义关键词 · 4"),
+            ("keyword_result__2", "关键词 · 2 材料术语"),
+            ("keyword_result__3", "关键词 · 3"),
+            ("keyword_result__4", "keyword_result__4"),
+            ("keyword_result__5", "关键词 · 5"),
+            ("keyword_result__6", "关键词 · 6 材料术语 · 6"),
+        ] {
+            for source in [TableSource::Snapshot, TableSource::CurrentWorkbook] {
+                let table = decode(key, 1, bytes.clone())?.with_run_label(&run, source);
+                assert_eq!(table.sheet()?.label, expected);
+            }
+        }
+        for (source, expected) in [
+            (TableSource::Snapshot, "词频 · 2 高频词"),
+            (TableSource::CurrentWorkbook, "frequency_table__2"),
+        ] {
+            let table =
+                decode("frequency_table__2", 1, bytes.clone())?.with_run_label(&run, source);
+            assert_eq!(table.sheet()?.label, expected);
+        }
+        Ok(())
     }
 
     #[test]

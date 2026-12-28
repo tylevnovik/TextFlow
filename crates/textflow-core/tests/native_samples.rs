@@ -899,6 +899,179 @@ fn text_routes_share_only_safe_work_and_keep_their_own_sources() -> Result<()> {
 }
 #[test]
 #[ignore = "Runs the bundled native teaching projects"]
+fn resource_reserve_rejects_early_and_refreshes_audit_on_reuse() -> Result<()> {
+    use serde_json::Value;
+    use std::{collections::BTreeSet, fs};
+    use textflow_core::{
+        engine::{Action, RunControl},
+        resources::{self, Decision, MIB},
+    };
+
+    let (_temp, mut studio) = sandbox()?;
+    let project = studio
+        .execute(LoadWorkspace, &json!({}), |_| {})?
+        .workspace
+        .unwrap()
+        .recent_projects
+        .remove(0);
+    let id = &project.id;
+    let root = &project.path;
+    studio.execute(OpenProject, &json!({"project_id":id}), |_| {})?;
+    let workflow = |mode| json!({"project_id":id,"run_mode":mode,"execution_mode":"rust"});
+    let watched = |mib| RunControl::watched().with_memory_reserve_mib(Some(mib));
+    let allowed = |s: &mut Session, action: Action, p: &Value, mib: u64| -> Result<_> {
+        let mut observed = None;
+        let reply = s.execute_watched(action, p, watched(mib), |event| {
+            if let Some(detail) = event.detail
+                && detail["resources"].is_object()
+            {
+                observed = detail["resources"]["budget"]["configured_reserve_mib"].as_u64();
+            }
+        })?;
+        assert_eq!(observed, Some(mib));
+        Ok(reply)
+    };
+    let audit = |run: &Value, mib: u64| -> Result<()> {
+        let plan = &run["execution_plan"];
+        let decision: Decision = serde_json::from_value(plan["resources"].clone())?;
+        assert_eq!(decision.budget.configured_reserve_mib, Some(mib));
+        assert_eq!(decision.budget.reserve_bytes, mib * MIB);
+        assert_eq!(plan["workers"], decision.estimate.threads);
+        assert_eq!(decision.estimated_bytes, decision.estimate.bytes());
+        let dir = root.join("runs").join(field(run, "run_id"));
+        let logs: Value = serde_json::from_slice(&fs::read(dir.join("logs.json"))?)?;
+        assert_eq!(logs, run["logs"]);
+        assert!(
+            rows(&logs)
+                .iter()
+                .any(|e| e["step"] == "内存检查" && e["message"] == decision.summary())
+        );
+        Ok(())
+    };
+
+    let saved = allowed(&mut studio, RunWorkflow, &workflow("full"), 1)?
+        .workspace
+        .unwrap();
+    let first = saved.current_project.as_ref().unwrap();
+    let run = first.latest().context("missing original run")?;
+    audit(run, 1)?;
+    let selected = saved
+        .corpus
+        .iter()
+        .take(3)
+        .map(|d| &d["doc_id"])
+        .collect::<Vec<_>>();
+    let quick = json!({"project_id":id,"doc_ids":selected,"options":{"include_tokens":true}});
+    let old_quick = allowed(&mut studio, QuickAnalyze, &quick, 2)?.value;
+    assert_eq!(old_quick["resources"]["budget"]["reserve_bytes"], 2 * MIB);
+    let table =
+        json!({"project_id":id,"key":"frequency_table","input_sha256":old_quick["input_sha256"]});
+    let old_table = studio.call(LoadQuickTable, &table, |_| {})?;
+    assert!(!rows(&old_table["rows"]).is_empty());
+
+    let manifest = fs::read(root.join("project.json"))?;
+    let runs = || -> std::io::Result<BTreeSet<_>> {
+        fs::read_dir(root.join("runs"))?
+            .map(|entry| Ok(entry?.file_name()))
+            .collect()
+    };
+    let original_runs = runs()?;
+    let csv = rows(&first.results["report_files"])
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|file| file.ends_with("frequency_table.csv"))
+        .context("missing CSV")?;
+    let original_csv = fs::read(root.join(csv))?;
+    let artifact = rows(&run["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "frequency_table")
+        .context("missing historical frequency table")?;
+    let historical = json!({"project_id":id,"artifact_id":artifact["artifact_id"]});
+    let original_rows = studio.call(LoadArtifactPayload, &historical, |_| {})?;
+    assert!(!rows(&original_rows).is_empty());
+    let current = json!({"project_id":id,"key":"frequency_table"});
+
+    // The largest representable reserve exceeds physical RAM. On hosts
+    // without measurements, exercise the invalid setting path instead.
+    let impossible = if resources::memory().is_some() {
+        u64::MAX / MIB
+    } else {
+        u64::MAX
+    };
+    let mut changed = quick.clone();
+    changed["doc_ids"].as_array_mut().unwrap().pop();
+    for (action, request) in [
+        (RunWorkflow, workflow("full")),
+        (RunWorkflow, workflow("incremental")),
+        (QuickAnalyze, changed),
+    ] {
+        let mut progress = 0f32;
+        let error = studio
+            .execute_watched(action, &request, watched(impossible), |event| {
+                progress = progress.max(event.progress);
+            })
+            .err()
+            .context("an impossible reserve was accepted")?;
+        ensure!(format!("{error:#}").contains("预留"), "{error:#}");
+        assert!(progress < 0.1, "{action:?} reached analysis");
+        assert_eq!(runs()?, original_runs);
+        assert!(
+            fs::read(root.join("project.json"))? == manifest,
+            "{action:?} changed the manifest"
+        );
+        assert!(
+            fs::read(root.join(csv))? == original_csv,
+            "{action:?} changed the CSV"
+        );
+        assert_eq!(
+            studio.call(LoadResult, &current, |_| {})?["rows"],
+            original_rows
+        );
+        assert_eq!(
+            studio.call(LoadArtifactPayload, &historical, |_| {})?,
+            original_rows
+        );
+        assert_eq!(studio.call(LoadQuickTable, &table, |_| {})?, old_table);
+    }
+
+    let fresh = allowed(&mut studio, QuickAnalyze, &quick, 3)?.value;
+    assert_eq!(fresh["resources"]["budget"]["reserve_bytes"], 3 * MIB);
+    assert_eq!(fresh["input_sha256"], old_quick["input_sha256"]);
+    assert_eq!(fresh["results"], old_quick["results"]);
+    let next = allowed(&mut studio, RunWorkflow, &workflow("incremental"), 4)?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert!(next.run_history.starts_with(&first.run_history));
+    assert_eq!(next.run_history.len(), first.run_history.len() + 1);
+    let reused = next.latest().unwrap();
+    audit(reused, 4)?;
+    let trace = &reused["execution_plan"];
+    assert_eq!(trace["resources"]["estimate"]["reissue"], true);
+    assert_eq!(
+        run["execution_plan"]["resources"]["estimate"]["reissue"],
+        false
+    );
+    assert_eq!(trace["result_reuse_source"], run["run_id"]);
+    assert_eq!(trace["input_sha256"], run["execution_plan"]["input_sha256"]);
+    let params = |run: &Value| -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            root.join(field(run, "params_snapshot_path")),
+        )?)?)
+    };
+    let snapshot = params(run)?;
+    assert!(snapshot["runtime_profile"].get("resources").is_none());
+    assert_eq!(params(reused)?, snapshot);
+    assert_eq!(
+        studio.call(LoadArtifactPayload, &historical, |_| {})?,
+        original_rows
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Runs the bundled native teaching projects"]
 fn identical_incremental_runs_publish_independent_artifacts_and_link_the_computation() -> Result<()>
 {
     use std::fs;

@@ -21,7 +21,6 @@ use anyhow::{Context, Result, ensure};
 use plan::Plan;
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Instant};
-use textflow_kernels::runtime;
 
 /// Older clients can still send a mode. Never reinterpret an explicit
 /// request for an unavailable algorithm as permission for a different one.
@@ -123,18 +122,12 @@ pub fn execute(
     session: &mut Session,
     emit: &mut dyn FnMut(Progress),
 ) -> Result<Value> {
-    let control = session.control.clone();
+    let control = session.control.clone().guard_memory();
     let plugin_workspace = session.workspace.clone();
     control.check()?;
     let key = field(p, "project_id");
     let run_id = store::id("run");
-    let runs = store::directory(root, "runs")?;
-    let final_dir = store::child(&runs, &run_id)?;
-    let stage = tempfile::Builder::new()
-        .prefix(".active-")
-        .tempdir_in(&runs)?;
-    let mut published = false;
-    let apply = |tx: session::Transaction<'_>| -> Result<Value> {
+    let apply = |tx: session::Transaction<'_>, dir: &Path| -> Result<Value> {
         let session::Transaction {
             db,
             m,
@@ -152,14 +145,7 @@ pub fn execute(
         plan.bind_reviews(m);
         let compile_ms = clock.elapsed().as_secs_f64() * 1000.;
         let wf = &plan.graph;
-        if runtime::threads() > 1 && (plan.has("save_png") || plan.has("save_html_report")) {
-            runtime::install(|| {
-                rayon::spawn(|| {
-                    let _ = std::panic::catch_unwind(textflow_files::warm_fonts);
-                })
-            });
-        }
-        let workflow_hash = store::digest(&serde_json::to_value(wf)?)?;
+        let workflow_hash = wf.snapshot_hash()?;
         notify(emit, 0.03, "读取工作流范围和规则", &plan);
         control.check()?;
         let read = Instant::now();
@@ -190,14 +176,29 @@ pub fn execute(
                 control = control.with_vector_cache(path);
             }
         }
-        let (rules, rules_reused) = rule_cache.read(db, &plan, incremental)?;
-        let dir = stage.path();
+        control.check()?;
+        let (rules, rules_reused) = rule_cache.read(db, &plan, incremental, &control)?;
         let (scope, query) = input::Scope::read(db, &plan, dir, rules, &control)?;
+        let decision = control.admission(&query)?;
+        // An incremental hit never loads model weights or builds an index.
+        // Allow a cheap identity check even if cold execution would not fit.
+        // Only the exact transaction, request and previous run may then
+        // reuse results. A miss still has to pass normal admission.
+        let candidate = saved.as_deref().filter(|_| incremental);
+        let probe = candidate
+            .filter(|_| decision.mode == crate::resources::Mode::Blocked)
+            .map(|prior| prior.forecast(&decision).decide(decision.budget));
+        let snapshot_gate = probe.as_ref().unwrap_or(&decision);
+        if candidate.is_none() || snapshot_gate.mode == crate::resources::Mode::Blocked {
+            emit(Progress::admission(0.11, snapshot_gate));
+        }
+        snapshot_gate.ensure_allowed()?;
         let input_ms = read.elapsed().as_secs_f64() * 1000.;
         notify(emit, 0.12, "保存本次请求、参数和规则快照", &plan);
         control.check()?;
         let save = Instant::now();
-        let (request, request_reused) = input::snapshot(dir, query, &mut rule_cache.requests)?;
+        let (request, request_reused) =
+            snapshot_gate.run(|| input::snapshot(dir, query, &mut rule_cache.requests))?;
         let dictionary_hash = request.dictionary_hash().to_owned();
         let params = json!({
             "workflow_id": wf.workflow_id, "workflow_name": wf.name,
@@ -232,6 +233,7 @@ pub fn execute(
             root,
             key,
             incremental,
+            forecast: &decision,
             target: outputs::Delivery {
                 dir,
                 run: &run_id,
@@ -256,13 +258,19 @@ pub fn execute(
             comparison,
         } = &product;
         let mut trace = history::trace(&plan, report, &workflow_hash, &dictionary_hash, compile_ms);
+        // A memoized product keeps its original benchmark. Today's budget
+        // and scheduling decision belong to this run, never to that cache.
+        let decision = report.resources.as_ref().unwrap_or(&decision);
+        trace["resources"] = json!(decision);
+        trace["workers"] = decision.estimate.threads.into();
+        super::concordance::prefixes::save(dir, report, &mut trace)?;
         if let Some(id) = &source {
             memo::annotate(&mut trace, id, &plan);
         }
         trace["io"] = io;
         let persist = Instant::now();
-        // This is the final cancellable boundary. All files are still staged,
-        // the cache is uncommitted, and the v2 transaction can roll back.
+        // Resolve manual cancellation before entering the save phase. The
+        // system reserve is still checked separately before SQLite commits.
         control.publish()?;
         notify(emit, 0.95, "记录节点预览和历史产物", &plan);
         let records = history::Details {
@@ -313,6 +321,7 @@ pub fn execute(
                 records.len()
             ),
         )];
+        logs.push(log(&started, "info", "内存检查", &decision.summary()));
         if let Some(previous) = &source {
             logs.push(log(&ended,"info","incremental",&format!(
                 "输入、工作流和词表与 {previous} 相同，复用该次计算的全库结果。已重新保存快照、历史表和输出文件。")));
@@ -387,6 +396,7 @@ pub fn execute(
                 }
             }
         }
+        control.check_memory_now()?;
         history::persist(db, m, &mut run, &plan, tables, exports)?;
         run["ended_at"] = store::now()?.into();
         run["execution_plan"]["io"]["persist_ms"] =
@@ -399,9 +409,6 @@ pub fn execute(
             .context("找不到运行记录")?
             .push(run);
         m["incremental_state"] = json!({});
-        ensure!(!final_dir.try_exists()?, "运行编号冲突，请重试");
-        fs::rename(dir, &final_dir)?;
-        published = true;
         let processed = report.document_count;
         *saved = memo::Saved::remember(tag, &run_id, source, product);
         Ok(json!({
@@ -409,16 +416,146 @@ pub fn execute(
             "processed_document_count":processed, "status":"completed"
         }))
     };
-    let reply = session.mutate(root, key, apply);
+    stage_run(root, key, &run_id, session, apply, || {
+        control.check_memory_now()
+    })
+}
+
+/// Both a fresh computation and an exact cache hit publish their files
+/// through this transaction. The run directory must already exist before
+/// the manifest can point to it, so undo its rename on a late rejection.
+fn stage_run<T>(
+    root: &Path,
+    key: &str,
+    run_id: &str,
+    session: &mut Session,
+    apply: impl FnOnce(session::Transaction<'_>, &Path) -> Result<T>,
+    before_commit: impl FnOnce() -> Result<()>,
+) -> Result<T> {
+    let runs = store::directory(root, "runs")?;
+    let final_dir = store::child(&runs, run_id)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".active-")
+        .tempdir_in(&runs)?;
+    let mut published = false;
+    let reply = session.mutate_checked(
+        root,
+        key,
+        |tx| {
+            let value = apply(tx, stage.path())?;
+            ensure!(!final_dir.try_exists()?, "运行编号冲突，请重试");
+            fs::rename(stage.path(), &final_dir)?;
+            published = true;
+            Ok(value)
+        },
+        before_commit,
+    );
     if published {
         let _ = stage.keep();
         if let Err(e) = &reply
             && !e.to_string().starts_with("操作已提交")
             && final_dir.canonicalize()?.parent() == Some(runs.canonicalize()?.as_path())
-            && final_dir.ends_with(&run_id)
+            && final_dir.ends_with(run_id)
         {
             fs::remove_dir_all(&final_dir)?;
         }
     }
     reply
+}
+
+#[cfg(test)]
+mod publication {
+    use super::*;
+    use rusqlite::Connection;
+    use textflow_compute::RunControl;
+
+    #[test]
+    fn late_reserve_rejection_rolls_back_files_index_and_history_but_committed_files_survive()
+    -> Result<()> {
+        let work = tempfile::tempdir()?;
+        let root = work.path().join("projects/sample.tfproj");
+        let runs = root.join("runs");
+        fs::create_dir_all(runs.join("old"))?;
+        fs::write(runs.join("old/out.csv"), "old")?;
+        let db = Connection::open(root.join("project.db"))?;
+        db.execute_batch(
+            "CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT);
+            INSERT INTO schema_meta VALUES('schema_version','2026-05-v1');
+            CREATE TABLE corpus_documents(id TEXT);
+            CREATE TABLE result_tables(result_key TEXT PRIMARY KEY, payload TEXT);
+            INSERT INTO result_tables VALUES('frequency_table','old');
+            CREATE TABLE artifacts(run_id TEXT);
+            INSERT INTO artifacts VALUES('old');",
+        )?;
+        let path = root.join("project.json");
+        store::atomic(
+            &path,
+            &json!({
+                "id":"sample","schema_version":"2.0.0","updated_at":"then",
+                "workflow_definitions":[],"run_history":[{"run_id":"old"}],
+                "dictionary_set":{"storage":"project.db"},"results":{"storage":"project.db"},"corpus_views":[]
+            }),
+        )?;
+        let original = fs::read(&path)?;
+        let mut session = Session::default();
+        let write = |tx: session::Transaction<'_>, dir: &Path| -> Result<()> {
+            tx.db
+                .execute("UPDATE result_tables SET payload='new'", [])?;
+            tx.db.execute("INSERT INTO artifacts VALUES('new')", [])?;
+            tx.m["run_history"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"run_id":"new"}));
+            fs::write(dir.join("out.csv"), "new")?;
+            Ok(())
+        };
+        let current = || {
+            db.query_row("SELECT payload FROM result_tables", [], |r| {
+                r.get::<_, String>(0)
+            })
+        };
+        let count = || db.query_row("SELECT COUNT(*) FROM artifacts", [], |r| r.get::<_, i64>(0));
+
+        // Close the manual stop window, then simulate a reserve violation
+        // without consuming actual host memory or changing process settings.
+        let control = RunControl::watched();
+        control.start();
+        control.publish()?;
+        assert!(!control.request_stop());
+        let reserve = if crate::resources::memory().is_some() {
+            u64::MAX / crate::resources::MIB
+        } else {
+            0
+        };
+        let low = control
+            .with_memory_reserve_mib(Some(reserve))
+            .guard_memory();
+        let error = stage_run(&root, "sample", "new", &mut session, write, || {
+            assert_eq!(fs::read_to_string(runs.join("new/out.csv"))?, "new");
+            low.check_memory_now()
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("预留"), "{error:#}");
+        assert_eq!(fs::read(&path)?, original);
+        assert_eq!(current()?, "old");
+        assert_eq!(count()?, 1);
+        assert_eq!(fs::read_dir(&runs)?.count(), 1);
+        assert_eq!(fs::read_to_string(runs.join("old/out.csv"))?, "old");
+        assert!(!store::recover(&root)?);
+
+        // An unrelated manifest failure after commit must leave the new
+        // files and the recovery journal intact, including on a retry.
+        fs::write(root.join("metadata"), "occupied")?;
+        let error = stage_run(&root, "sample", "new", &mut session, write, || Ok(())).unwrap_err();
+        assert!(error.to_string().starts_with("操作已提交"), "{error:#}");
+        assert_eq!(current()?, "new");
+        assert_eq!(count()?, 2);
+        assert_eq!(fs::read_to_string(runs.join("new/out.csv"))?, "new");
+        fs::rename(root.join("metadata"), root.join("moved"))?;
+        assert!(store::recover(&root)?);
+        assert!(!store::recover(&root)?);
+        let m: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        assert_eq!(m["run_history"][1]["run_id"], "new");
+        Ok(())
+    }
 }

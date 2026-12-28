@@ -7,10 +7,64 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use textflow_models::{Model, Task};
-use textflow_neural::{Input, Prediction};
+use textflow_neural::{Batch, BatchGroup, Input, MAX_GROUP_BATCHES, MAX_GROUP_ROWS, Prediction};
+
+type Todo = (usize, [u8; 32], usize);
+
+fn batch_end(todo: &[Todo], begin: usize, size: usize, max_tokens: usize) -> usize {
+    let mut end = begin + 1;
+    // Keep long-context models from allocating quadratic attention matrices
+    // for a full batch of unusually long records.
+    while end < todo.len() && end - begin < size {
+        let tokens = (todo[end].2 + 16).min(max_tokens);
+        if (end - begin + 1).saturating_mul(tokens.saturating_mul(tokens)) > 2_097_152 {
+            break;
+        }
+        end += 1;
+    }
+    end
+}
+
+fn reuse_batch(
+    cache: &VectorCache,
+    todo: &mut [Todo],
+    output: &mut [Option<Arc<Prediction>>],
+    items: &[Input],
+    spec: &Model,
+    warning: &mut Option<String>,
+) -> bool {
+    let mut group = Sha256::new();
+    for (_, key, _) in todo.iter() {
+        group.update(key);
+    }
+    let common = group.finalize();
+    let mut reuse = Vec::new();
+    // Always derive the key of every row, even if the first one is a miss.
+    for (index, key, _) in todo.iter_mut() {
+        let mut h = Sha256::new();
+        h.update(common);
+        h.update(*key);
+        *key = h.finalize().into();
+        if let Some(row) = cache.get(key, spec.dimensions).unwrap_or_else(|e| {
+            *warning = Some(e.to_string());
+            None
+        }) && validate(&row, &items[*index], spec).is_ok()
+        {
+            reuse.push((*index, row));
+        }
+    }
+    if reuse.len() != todo.len() {
+        return false;
+    }
+    for (index, row) in reuse {
+        output[index] = Some(Arc::new(row));
+    }
+    true
+}
 
 pub(crate) struct Batches<'a> {
     pub runtime: &'a mut dyn Runtime,
+    pub cache_namespace: String,
     pub cache: Option<VectorCache>,
     pub active: Option<String>,
     pub engine: Option<String>,
@@ -44,9 +98,13 @@ impl Batches<'_> {
         let started = Instant::now();
         let fingerprint = spec.fingerprint();
         let embedding = spec.task == Task::Embedding;
+        let (precision, quantization) = self.backend.precision(&spec.id, &spec.precision);
+        // Grouping is a transport optimization. The original ONNX INT8 graph
+        // still sees exactly the same ordered batch as the default backend.
+        let batch_cache = quantization == "onnx_dynamic";
         let cache_id = format!(
             "{}:{}:{}",
-            self.backend.name(),
+            self.cache_namespace,
             env!("CARGO_PKG_VERSION"),
             fingerprint
         );
@@ -76,7 +134,7 @@ impl Batches<'_> {
                         v.insert(i);
                     }
                 }
-                if spec.precision != "int8"
+                if !batch_cache
                     && let Some(c) = &self.cache
                     && let Some(row) = c.get(&key, spec.dimensions).unwrap_or_else(|e| {
                         cache_warning = Some(e.to_string());
@@ -97,72 +155,75 @@ impl Batches<'_> {
         // even when duplicate texts appear in different positions or labels.
         todo.sort_by_key(|(_, _, len)| *len);
         let mut batches = 0;
+        let lanes = if self.backend.grouped() {
+            self.runtime.group_size().clamp(1, MAX_GROUP_BATCHES)
+        } else {
+            1
+        };
+        let mut groups = 0;
         let mut begin = 0;
         let mut truncated = 0;
         while begin < todo.len() {
             (self.check)()?;
-            let mut end = begin + 1;
-            // Keep long-context models from allocating quadratic attention matrices
-            // for a full batch of unusually long records.
-            while end < todo.len() && end - begin < self.batch_size {
-                let tokens = (todo[end].2 + 16).min(spec.max_tokens);
-                if (end - begin + 1).saturating_mul(tokens.saturating_mul(tokens)) > 2_097_152 {
+            let start = begin;
+            let mut limit = lanes;
+            let mut group = BatchGroup {
+                batches: Vec::new(),
+            };
+            let mut queued = Vec::new();
+            while begin < todo.len() && group.batches.len() < limit {
+                (self.check)()?;
+                let end = batch_end(&todo, begin, self.batch_size, spec.max_tokens);
+                if group.batches.is_empty() && self.backend == crate::Backend::RtenParallel {
+                    // The worker redistributes RTen threads when at most half the
+                    // lanes are active. Avoid sending e.g. four 32-row batches to
+                    // six single-thread pools. Use the actual first batch width,
+                    // since the attention limit can shrink long batches.
+                    let fit = MAX_GROUP_ROWS / (end - begin);
+                    if fit < lanes && fit > lanes / 2 {
+                        limit = lanes / 2;
+                    }
+                }
+                if queued.len() + end - begin > MAX_GROUP_ROWS {
                     break;
                 }
-                end += 1;
+                let range = &mut todo[begin..end];
+                begin = end;
+                if embedding
+                    && batch_cache
+                    && let Some(cache) = &self.cache
+                    && reuse_batch(cache, range, &mut output, items, spec, &mut cache_warning)
+                {
+                    hits += range.len();
+                    // Keep progress responsive even for a long series of hits.
+                    if group.batches.is_empty() {
+                        break;
+                    }
+                } else {
+                    group.batches.push(Batch {
+                        items: range.iter().map(|(i, ..)| items[*i].clone()).collect(),
+                    });
+                    queued.extend_from_slice(range);
+                }
             }
-            // Dynamic INT8 ranges can depend on every member of a batch.
-            // Reuse only complete batches with the same inputs in the same order.
-            if embedding
-                && spec.precision == "int8"
-                && let Some(cache) = &self.cache
-            {
-                let mut group = Sha256::new();
-                for (_, key, _) in &todo[begin..end] {
-                    group.update(key);
-                }
-                let common = group.finalize();
-                let mut reuse = Vec::new();
-                for (index, key, _) in &mut todo[begin..end] {
-                    let mut h = Sha256::new();
-                    h.update(common);
-                    h.update(*key);
-                    *key = h.finalize().into();
-                    if let Some(row) = cache.get(key, spec.dimensions).unwrap_or_else(|e| {
-                        cache_warning = Some(e.to_string());
-                        None
-                    }) && validate(&row, &items[*index], spec).is_ok()
-                    {
-                        reuse.push((*index, row));
-                    }
-                }
-                if reuse.len() == end - begin {
-                    for (index, row) in reuse {
-                        output[index] = Some(Arc::new(row));
-                        hits += 1;
-                    }
-                    begin = end;
-                    progress(begin as f32 / todo.len() as f32, "复用已核验的向量批次");
-                    continue;
-                }
+            if group.batches.is_empty() {
+                progress(begin as f32 / todo.len() as f32, "复用已核验的向量批次");
+                continue;
             }
             if self.active.as_ref() != Some(&spec.id) {
                 self.stop();
-                progress(begin as f32 / todo.len() as f32, "核验并载入本机模型");
+                progress(start as f32 / todo.len() as f32, "核验并载入本机模型");
                 let engine = self.runtime.start(spec, self.check).with_context(|| {
                     format!("无法载入「{}」。请到模型中心检查是否已安装", spec.name)
                 })?;
                 self.active = Some(spec.id.clone());
                 self.engine = Some(engine);
             }
-            let range = &todo[begin..end];
-            let inputs = range
-                .iter()
-                .map(|(i, ..)| items[*i].clone())
-                .collect::<Vec<_>>();
-            let values = self.runtime.predict(&inputs, self.check)?;
-            ensure!(values.len() == inputs.len(), "模型返回的记录数量不符");
-            for ((i, ..), row) in range.iter().zip(values) {
+            batches += group.batches.len();
+            groups += 1;
+            let values = self.runtime.predict_group(group, self.check)?;
+            ensure!(values.len() == queued.len(), "模型返回的记录数量不符");
+            for ((i, ..), row) in queued.iter().zip(values) {
                 validate(&row, &items[*i], spec)?;
                 truncated += usize::from(row.truncated);
                 output[*i] = Some(Arc::new(row));
@@ -170,7 +231,7 @@ impl Batches<'_> {
             if embedding
                 && let Some(cache) = self.cache.as_mut()
                 && let Err(e) = cache.save(
-                    range
+                    queued
                         .iter()
                         .map(|(i, key, _)| (key, output[*i].as_deref().unwrap())),
                 )
@@ -178,17 +239,22 @@ impl Batches<'_> {
                 self.cache = None;
                 cache_warning = Some(e.to_string());
             }
-            begin = end;
-            batches += 1;
             progress(begin as f32 / todo.len() as f32, "分批推理并恢复文档顺序");
         }
         if batches == 0 {
             progress(1., "已复用向量缓存");
         }
-        self.audit.push(json!({"model":spec.id,"revision":spec.revision,"model_sha256":fingerprint,
-            "engine":if batches==0{None}else{self.engine.as_deref()},"inputs":items.len(),"repeated":duplicates.len(),
-            "cache_hits":hits,"cache_policy": if spec.precision=="int8"{"batch"}else{"item"},"inferred":items.len()-hits-duplicates.len()-truncated,"batches":batches,"truncated":truncated,
-            "precision":spec.precision,"cache_warning":cache_warning,"duration_ms":started.elapsed().as_secs_f64()*1e3}));
+        self.audit.push(json!({
+            "model":spec.id, "revision":spec.revision, "model_sha256":fingerprint,
+            "engine":if batches == 0 { None } else { self.engine.as_deref() },
+            "inputs":items.len(), "repeated":duplicates.len(), "cache_hits":hits,
+            "cache_policy": if !embedding { "none" } else if batch_cache { "batch" } else { "item" },
+            "inferred":items.len()-hits-duplicates.len()-truncated,
+            "batches":batches, "truncated":truncated, "groups":groups,
+            "weight_precision":spec.precision, "precision":precision,
+            "activation_quantization":quantization,
+            "cache_warning":cache_warning, "duration_ms":started.elapsed().as_secs_f64()*1e3
+        }));
         for (i, first) in duplicates {
             output[i] = output[first].clone();
         }

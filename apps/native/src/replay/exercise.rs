@@ -2,7 +2,12 @@ use super::*;
 use capture::Pointer;
 
 impl Host {
-    fn gesture(&self, start: Point<Pixels>, end: Point<Pixels>, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) fn gesture(
+        &self,
+        start: Point<Pixels>,
+        end: Point<Pixels>,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         cx.update(|cx| {
             self.h.update(cx, |_, w, cx| {
                 for (e, at) in [
@@ -70,6 +75,69 @@ impl Host {
             "camera changed graph"
         );
         self.frame("map", cx).await?;
+        let start = self.update(cx, |s, _, _| s.graph.probe().3)?;
+        self.gesture(map.center(), map.center() + point(px(18.), px(4.)), cx)?;
+        let dragged = self.update(cx, |s, _, _| s.graph.probe().3)?;
+        ensure!(
+            dragged[0] < start[0] - 20. && dragged[1] < start[1] && dragged[2] == start[2],
+            "minimap drag failed {start:?} {dragged:?}"
+        );
+        self.frame("map-drag", cx).await?;
+        let wheel = |cx: &mut AsyncApp, shift: bool, control: bool, dy: f32| {
+            cx.update(|cx| {
+                self.h.update(cx, |_, w, cx| {
+                    let position = map.center();
+                    Pointer::Move.dispatch(position, w, cx);
+                    w.dispatch_event(
+                        PlatformInput::Scroll(ScrollEvent {
+                            position,
+                            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+                            modifiers: Modifiers {
+                                shift,
+                                control,
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        }),
+                        cx,
+                    );
+                    w.draw(cx).clear(cx);
+                })
+            })
+        };
+        wheel(cx, false, false, -24.)?;
+        let vertical = self.update(cx, |s, _, _| s.graph.probe().3)?;
+        ensure!(
+            vertical[1] < dragged[1] && vertical[0] == dragged[0] && vertical[2] == dragged[2],
+            "minimap wheel must pan, not change zoom"
+        );
+        wheel(cx, true, false, -24.)?;
+        let horizontal = self.update(cx, |s, _, _| s.graph.probe().3)?;
+        ensure!(
+            horizontal[0] < vertical[0]
+                && horizontal[1] == vertical[1]
+                && horizontal[2] == vertical[2],
+            "Shift+wheel did not pan horizontally"
+        );
+        wheel(cx, false, true, 32.)?;
+        let moved = self.update(cx, |s, _, _| s.graph.probe().3)?;
+        ensure!(moved[2] > horizontal[2], "Ctrl+wheel did not zoom in");
+        let handle = map.origin + point(px(78.), px(6.));
+        let delta = point(px(-54.), px(-70.));
+        self.gesture(handle, handle + delta, cx)?;
+        let (_, shifted, _, after) = self.update(cx, |s, _, _| s.graph.probe())?;
+        ensure!(
+            shifted.origin.x < map.origin.x - px(50.)
+                && shifted.origin.y < map.origin.y - px(65.)
+                && moved == after,
+            "map handle failed to move the panel"
+        );
+        self.frame("map-moved", cx).await?;
+        self.gesture(handle + delta, handle, cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == original && !s.graph.dirty)?,
+            "navigator edits must stay transient"
+        );
         Ok(())
     }
 
@@ -87,6 +155,9 @@ impl Host {
             "corpus query did not filter records"
         );
         self.click("quick", 0, cx)?;
+        self.enter("keyword_method", "positionrank", cx)?;
+        self.enter("similarity_method", "dice", cx)?;
+        self.enter("min_similarity", "0.01", cx)?;
         self.frame("quick-form", cx).await?;
         self.enter("cooccurrence_window", "0", cx)?;
         self.click("form-submit", 0, cx)?;
@@ -105,6 +176,9 @@ impl Host {
             self.update(cx, |s, _, _| s.analysis.quick.as_ref().is_some_and(
                 |m| m["document_count"] == count
                     && m["engine"] == "textflow-compute"
+                    && m["keyword_label"] == "PositionRank"
+                    && m["options"]["similarity_method"] == "dice"
+                    && m["results"]["similarity_table"][0]["similarity_method"] == "dice"
                     && m["enabled_rules"].as_u64().unwrap_or(0) > 0
             ) && s.page == Page::Results
                 && s.analysis.key == "frequency_table"
@@ -135,6 +209,20 @@ impl Host {
                 self.update(cx, |s, _, _| !s.data().is_empty())?,
                 "missing rapid output {key}"
             );
+            if key == "keyword_result" {
+                self.key("ctrl-e", cx)?;
+                self.frame("quick-keyword-context", cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.analysis.evidence.as_ref().is_some_and(
+                        |view| view.data.occurrences > 0
+                            && view.data.documents.len() == 1
+                            && view.data.run_id.is_none()
+                    ))?,
+                    "quick keyword could not be located in its source"
+                );
+                self.key("escape", cx)?;
+                self.ready(cx).await?;
+            }
         }
         capture::resize(self.h, (724., 501.), cx).await?;
         self.frame("compact-similarity", cx).await?;
@@ -438,6 +526,7 @@ impl Host {
         );
         self.enter("name", "城市与知识流动", cx)?;
         self.enter("description", "观察不同年份的研究主题与机构合作。", cx)?;
+        self.select_starter(cx).await?;
         self.submit(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s
@@ -559,6 +648,14 @@ impl Host {
             self.enter("header_row", "1", cx)?;
             self.submit(cx).await?;
             self.frame("compact-import", cx).await?;
+            let ball = self.visible_target("coach-open", 0, cx)?;
+            for name in ["source-options", "confirm-import", "orb-reading"] {
+                let area = self.visible_target(name, 0, cx)?;
+                ensure!(
+                    area.intersect(&ball).is_empty(),
+                    "compact import: floating assistant {ball:?} obscures {name} {area:?}"
+                );
+            }
             ensure!(
                 self.update(cx, |s, _, _| s
                     .import
@@ -658,11 +755,48 @@ impl Host {
             self.update(cx, |s, _, _| s.busy == Some(Op::RunWorkflow))?,
             "F5 was lost after stopping"
         );
+        self.key("ctrl-shift-m", cx)?;
+        self.update(cx, |s, w, cx| -> Result<()> {
+            let panel = s
+                .monitor
+                .panel
+                .as_ref()
+                .context("No monitor during analysis")?;
+            panel.input.update(cx, |input, cx| {
+                input.set_value("1.5", w, cx);
+                input.focus(w, cx);
+            });
+            Ok(())
+        })??;
+        for _ in 0..250 {
+            if self.update(cx, |s, _, _| s.monitor.sampled_run() || s.busy.is_none())? {
+                break;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(36))
+                .await;
+        }
+        ensure!(
+            self.update(cx, |s, _, _| s.monitor.sampled_run())?,
+            "Missing job budget in monitor"
+        );
+        cx.update(|cx| self.h.update(cx, |_, w, cx| w.draw(cx).clear(cx)))?;
+        capture::save_frame(self.h, self.output.join("resource-active.png"), cx)?;
+        self.frame("resource-finished", cx).await?;
+        ensure!(
+            self.update(cx, |s, w, cx| s.monitor.panel.as_ref().is_some_and(|p| {
+                p.input.focus_handle(cx).is_focused(w) && p.input.read(cx).value().as_str() == "1.5"
+            }) && s.prefs.reserve_mib.is_none())?,
+            "Finishing a run must preserve the focused reserve draft without applying it"
+        );
+        self.key("escape", cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.page == Page::Results
+            self.update(cx, |s, w, _| s.page == Page::Results
+                && s.monitor.panel.is_none()
+                && s.focus.is_focused(w)
                 && s.project().is_some_and(|p| p.latest().is_some()))?,
-            "workflow did not finish"
+            "Closing the monitor must return focus to the completed workflow results"
         );
         ensure!(
             self.update(cx, |s, _, _| s

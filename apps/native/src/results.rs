@@ -9,6 +9,7 @@ mod quick;
 pub struct Analysis {
     pub key: String,
     pub chart: bool,
+    compact_chart: bool,
     pub plot: charts::Plot,
     pub flip: bool,
     pub full: Option<columns::Complete>,
@@ -55,6 +56,7 @@ impl Analysis {
             {
                 self.key = keys.first().copied().unwrap_or("").to_owned();
                 self.chart = true;
+                self.compact_chart = false;
                 self.all_frequencies = false;
                 self.columns.clear();
             }
@@ -195,6 +197,8 @@ pub fn column_name(s: &str) -> &str {
         "cooccurrence_count" => "共现次数",
         "rank" => "排名",
         "score" => "得分",
+        "max_similarity" => "最大相似度",
+        "mmr_score" => "MMR 选择分",
         "term_count_in_doc" => "文档内频次",
         "tf_in_year" => "年度词频",
         "df_in_year" => "年度文档数",
@@ -327,6 +331,121 @@ pub fn result_name(key: &str) -> &str {
     }
 }
 
+/// Presentation only. The row inspector, clipboard and file exports keep the
+/// stable schema; unrelated reports may reuse the same column names.
+pub(super) fn metric_label(table: &str, field: &str, value: &str) -> Option<&'static str> {
+    match (result_base(table), field, value) {
+        ("keyword_result", "scope", "doc") => Some("单篇"),
+        ("keyword_result", "scope", "project") => Some("全项目"),
+        ("similarity_table", "similarity_method", "cosine") => Some("TF-IDF 余弦"),
+        ("similarity_table", "similarity_method", "jaccard") => Some("Jaccard"),
+        ("similarity_table", "similarity_method", "dice") => Some("Sørensen–Dice"),
+        _ => None,
+    }
+}
+
+fn lexical_label(method: &str) -> Option<&'static str> {
+    // Quick Statistics stores the executed stage's display label. Saved
+    // runs normally have the wire value as well, including for Auto.
+    Some(match method {
+        "tfidf" | "TF-IDF" | "平滑 TF-IDF" | "自动 · 平滑 TF-IDF" => "TF-IDF",
+        "yake" | "YAKE" | "自动 · YAKE" => "YAKE",
+        "textrank" | "text_rank" | "TextRank" => "TextRank",
+        "positionrank" | "position_rank" | "PositionRank" => "PositionRank",
+        "topicrank" | "topic_rank" | "TopicRank" => "TopicRank",
+        "multipartiterank" | "multipartite_rank" | "MultipartiteRank" => "MultipartiteRank",
+        "rake" | "RAKE" => "RAKE",
+        "c_value" | "cvalue" | "C-Value" => "C-Value",
+        "nc_value" | "ncvalue" | "NC-Value" => "NC-Value",
+        _ => return None,
+    })
+}
+
+/// Resolve the operation that published this table. The unsuffixed stage
+/// belongs to the primary output only, never to a missing secondary branch.
+fn keyword_method(trace: &Value, key: &str) -> Option<&'static str> {
+    let base = result_base(key);
+    let stage = match base {
+        "keyword_result" => "keyword_extraction",
+        "semantic_keywords" => "semantic_keywords",
+        _ => return None,
+    };
+    let ops = &trace["operations"];
+    let bound = trace["analysis_outputs"][key]["node_id"]
+        .as_str()
+        .and_then(|id| ops.get(format!("@{id}")));
+    let Some(op) = bound.or_else(|| ops.get(stage).filter(|_| key == base)) else {
+        return if key == "keyword_result" {
+            lexical_label(field(trace, "keyword_label"))
+        } else {
+            None
+        };
+    };
+    let details = &op["details"];
+    if base == "keyword_result" {
+        return lexical_label(field(details, "keyword_method"))
+            .or_else(|| lexical_label(field(op, "method")));
+    }
+    let owner = match details["shared_with"].as_str() {
+        Some(id) => &ops.get(id)?["details"],
+        None => details,
+    };
+    let audit = &owner["analysis"]["keywords"];
+    Some(match (field(audit, "method"), audit["mmr"] == true) {
+        ("embedrank", true) => "EmbedRank + MMR",
+        ("embedrank", false) => "EmbedRank",
+        ("keybert" | "document_phrase_cosine", true) => "KeyBERT + MMR",
+        ("keybert" | "document_phrase_cosine", false) => "KeyBERT",
+        _ => return None,
+    })
+}
+
+fn keyword_branch(trace: &Value, key: &str, route: Option<&str>) -> Option<String> {
+    let base = result_base(key);
+    let outputs = &trace["analysis_outputs"];
+    if !matches!(base, "keyword_result" | "semantic_keywords")
+        || (key == base && outputs.get(format!("{base}__2")).is_none())
+    {
+        return None;
+    }
+    let info = outputs.get(key)?;
+    let title = result_name(base);
+    let label = field(info, "label").trim();
+    let ordinal = info["ordinal"].as_u64().unwrap_or(1);
+    let caption = if textflow_core::is_default_branch_label(base, label, ordinal) {
+        keyword_method(trace, key)
+    } else {
+        Some(label)
+    };
+    let mut name = format!("{title} {ordinal}");
+    if let Some(caption) = caption {
+        name.push_str(" · ");
+        name.push_str(caption);
+    }
+    if let Some(route) = route.filter(|r| !r.is_empty() && Some(*r) != caption) {
+        name.push_str(" · ");
+        name.push_str(&clip(route, 14));
+    }
+    Some(name)
+}
+
+fn picker_title(key: &str, title: String, wide: bool) -> String {
+    let base = result_base(key);
+    if !matches!(base, "keyword_result" | "semantic_keywords") || title == result_name(base) {
+        return title;
+    }
+    // Keep the complete name for Find and other views. In the picker, allow
+    // room for an ASCII method and curb long user labels or route names.
+    let mut remaining = if wide { 44 } else { 32 };
+    for (i, c) in title.char_indices() {
+        remaining -= if c.is_ascii() { 1 } else { 2 };
+        if remaining < 0 {
+            return format!("{}…", title[..i].trim_end_matches([' ', '·']));
+        }
+    }
+    title
+}
+
 impl Studio {
     pub(super) fn result_title(&self, key: &str) -> String {
         let base = result_base(key);
@@ -337,16 +456,22 @@ impl Studio {
         let Some(run) = self.project().and_then(Project::latest) else {
             return title.to_owned();
         };
-        let map = &run["execution_plan"]["analysis_outputs"];
+        let trace = &run["execution_plan"];
+        let map = &trace["analysis_outputs"];
         let info = &map[key];
         let title = if base == "wasm_table" && !field(info, "label").is_empty() {
             field(info, "label")
         } else {
             title
         };
-        if let Some(route) = info["route"].as_u64().and_then(|n| n.checked_sub(1))
-            && let Some(name) = run["execution_plan"]["route_names"][route as usize].as_str()
-        {
+        let route = info["route"]
+            .as_u64()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| trace["route_names"][i as usize].as_str());
+        if let Some(name) = keyword_branch(trace, key, route) {
+            return name;
+        }
+        if let Some(name) = route {
             let index = info["ordinal"].as_u64().unwrap_or(1);
             let suffix = if let Some(w) = info["window"].as_u64() {
                 format!(" · 窗口 {w}")
@@ -377,6 +502,39 @@ impl Studio {
             quick::quick_keys(meta)
         } else {
             self.project().map_or_else(Vec::new, Project::result_keys)
+        }
+    }
+    // Chart and grid share the same viewport whether the assistant is open or closed.
+    fn chart_space(&self) -> f32 {
+        self.height
+            - if self.analysis.quick.is_some() {
+                44.
+            } else {
+                0.
+            }
+    }
+    fn chart_alone(&self) -> bool {
+        // Leave room for four fully visible records when sharing space
+        // with a chart. Short windows switch between the two views.
+        self.chart_space() < 534.
+    }
+    pub(crate) fn showing_chart(&self) -> bool {
+        if self.chart_alone() {
+            self.analysis.compact_chart
+        } else {
+            self.analysis.chart
+        }
+    }
+    pub(crate) fn reveal_result_grid(&mut self) {
+        if self.chart_alone() {
+            self.analysis.compact_chart = false;
+        }
+    }
+    pub(crate) fn toggle_chart(&mut self) {
+        if self.chart_alone() {
+            self.analysis.compact_chart = !self.analysis.compact_chart
+        } else {
+            self.analysis.chart = !self.analysis.chart
         }
     }
     pub fn choose_result(&mut self, key: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -508,7 +666,13 @@ impl Studio {
         let chart = charts::supported(key);
         let options = keys
             .into_iter()
-            .map(|k| Choice::new(self.result_title(k), k == key, k.to_owned()))
+            .map(|k| {
+                Choice::new(
+                    picker_title(k, self.result_title(k), wide),
+                    k == key,
+                    k.to_owned(),
+                )
+            })
             .collect();
         let selector = Picker::new(
             "result-picker",
@@ -519,15 +683,20 @@ impl Studio {
         let bar = row()
             .gap(px(if wide { 11. } else { 6. }))
             .flex_shrink_0()
-            .child(selector)
+            .child(self.coach_frame(
+                "result-picker",
+                overview::tutorial::probe("result-picker", selector),
+                p,
+            ))
             .child(self.search_row(p))
             .when(subset && self.analysis.loading.is_some(), |d| {
                 d.child(tiny(format!("读取 {} 行", count(total)), p))
             })
             .when(subset && self.analysis.loading.is_none(), |d| {
                 d.child(
-                    link("load-all", format!("加载全部 {}", count(total)), p).on_click(
-                        cx.listener(|s, _, w, cx| {
+                    link("load-all", format!("加载全部 {}", count(total)), p)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, w, cx| {
                             if let Some(meta) = &s.analysis.quick {
                                 s.send(
                                 Op::LoadQuickTable,
@@ -538,15 +707,16 @@ impl Studio {
                             } else {
                                 s.send(Op::LoadResult, json!({"key":s.analysis.key}), w, cx)
                             }
-                        }),
-                    ),
+                        })),
                 )
             })
             .when(self.evidence_target().is_some(), |d| {
                 let reader = if wide {
-                    link("read-evidence", "查语境", p).child(icon(Icon::BookOpen, 15., brand(p)))
+                    link("read-evidence", "查语境", p)
+                        .guided(self, p)
+                        .child(icon(Icon::BookOpen, 15., brand(p)))
                 } else {
-                    mini("read-evidence", Icon::BookOpen, "查语境  Ctrl+E", p)
+                    mini("read-evidence", Icon::BookOpen, "查语境  Ctrl+E", p).guided(self, p)
                 };
                 d.child(
                     row()
@@ -569,31 +739,44 @@ impl Studio {
                 |d| {
                     d.child(
                         mini("review-result", Icon::ClipboardCheck, "提交复核", p)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.new_review(w, cx))),
                     )
                 },
             )
             .child(
                 mini("columns", Icon::Columns3, "选择显示列", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.choose_columns(w, cx))),
             )
             .when(chart, |d| {
-                d.child(
+                d.child(overview::tutorial::probe(
+                    "chart-switch",
                     tool(
                         "chart-switch",
                         Icon::ChartColumn,
-                        "显示或收起图表",
-                        self.analysis.chart,
+                        if self.chart_alone() {
+                            if self.showing_chart() {
+                                "返回结果表"
+                            } else {
+                                "切换到图表"
+                            }
+                        } else {
+                            "显示或收起图表"
+                        },
+                        self.showing_chart(),
                         cx,
                     )
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, _, cx| {
-                        s.analysis.chart = !s.analysis.chart;
+                        s.toggle_chart();
                         cx.notify()
                     })),
-                )
+                ))
             })
             .child(
                 mini("row-details", Icon::Info, "查看完整记录", p)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.activate_row(w, cx))),
             );
         let mut body = col()
@@ -633,25 +816,33 @@ impl Studio {
                     format!("显示全部 {} 项", count(total)),
                 )
             };
-            body = body.child(
-                row()
-                    .flex_shrink_0()
-                    .gap(px(7.))
-                    .child(icon(Icon::Info, 14., p.blue))
-                    .child(tiny(hint, p))
-                    .child(
-                        link("toggle-top", action, p).on_click(cx.listener(|s, _, _, cx| {
-                            s.analysis.all_frequencies = !s.analysis.all_frequencies;
-                            s.rebuild_grid(cx);
-                            cx.notify()
-                        })),
-                    ),
-            );
+            body =
+                body.child(
+                    row()
+                        .flex_shrink_0()
+                        .gap(px(7.))
+                        .child(icon(Icon::Info, 14., p.blue))
+                        .child(tiny(hint, p))
+                        .child(link("toggle-top", action, p).guided(self, p).on_click(
+                            cx.listener(|s, _, _, cx| {
+                                s.analysis.all_frequencies = !s.analysis.all_frequencies;
+                                s.rebuild_grid(cx);
+                                cx.notify()
+                            }),
+                        )),
+                );
         }
-        if chart && self.analysis.chart && !indices.is_empty() {
-            let h = (self.height * 0.295 - if subset || limit.is_some() { 21. } else { 0. })
-                .clamp(148., 320.);
-            body = body.child(self.chart(h, p, cx))
+        if chart && self.showing_chart() && !indices.is_empty() {
+            let reserve = if subset || limit.is_some() { 28. } else { 0. };
+            let h = if self.chart_alone() {
+                (self.chart_space() - if wide { 203. } else { 174. } - reserve).clamp(148., 320.)
+            } else {
+                (self.chart_space() * 0.295 - reserve).clamp(148., 320.)
+            };
+            body = body.child(self.coach_frame("select-chart", self.chart(h, p, cx), p));
+            if self.chart_alone() {
+                return body;
+            }
         }
         let columns = self.result_columns();
         body = body.child(self.grid_view(columns, p, cx));
@@ -659,36 +850,38 @@ impl Studio {
             let stamp = pr
                 .latest()
                 .map_or_else(String::new, |r| timestamp(field(r, "started_at")));
-            body =
-                body.child(
-                    row()
-                        .gap(px(9.))
-                        .flex_shrink_0()
-                        .child(tiny(
-                            if wide {
-                                "单击列名排序   ·   双击行查看所有字段   ·   Ctrl+C 复制"
-                            } else {
-                                "Ctrl+C 复制选中行"
-                            },
-                            p,
-                        ))
-                        .child(gap())
-                        .when(self.grid.items.selected.is_some(), |d| {
-                            d.child(
-                                link("review-result", "提交复核", p)
-                                    .on_click(cx.listener(|s, _, w, cx| s.new_review(w, cx))),
-                            )
-                        })
-                        .child(link("source-run", format!("运行于 {stamp}"), p).on_click(
-                            cx.listener(|s, _, w, cx| {
+            body = body.child(
+                row()
+                    .gap(px(9.))
+                    .flex_shrink_0()
+                    .child(tiny(
+                        if wide {
+                            "单击列名排序   ·   双击行查看所有字段   ·   Ctrl+C 复制"
+                        } else {
+                            "Ctrl+C 复制选中行"
+                        },
+                        p,
+                    ))
+                    .child(gap())
+                    .when(self.grid.items.selected.is_some(), |d| {
+                        d.child(
+                            link("review-result", "提交复核", p)
+                                .guided(self, p)
+                                .on_click(cx.listener(|s, _, w, cx| s.new_review(w, cx))),
+                        )
+                    })
+                    .child(
+                        link("source-run", format!("运行于 {stamp}"), p)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 s.history.tab = 0;
                                 s.history.index = s
                                     .project()
                                     .map_or(0, |pr| pr.run_history.len().saturating_sub(1));
                                 s.go(Page::History, w, cx)
-                            }),
-                        )),
-                )
+                            })),
+                    ),
+            )
         }
         body
     }
@@ -713,8 +906,10 @@ impl Studio {
         let run_id = field(run, "run_id").to_owned();
         let files = rows(&project.results["report_files"]);
         let rebuild = history || files.is_empty();
+        let practice = !history && self.lesson_export_defaults();
         let reported = |ext: &str| {
             rebuild
+                || practice
                 || files
                     .iter()
                     .any(|f| f.as_str().is_some_and(|v| v.ends_with(ext)))
@@ -727,7 +922,12 @@ impl Studio {
         ];
         let mut fields: Vec<Item> = formats
             .into_iter()
-            .map(|(k, label, on)| Item::flag(k, label, on))
+            .map(|(k, label, on)| {
+                let choice=Item::flag(k,label,on);
+                if k=="html"{
+                    choice.hint("HTML 用于预览，默认每表展示前 12 行。要查看整张表，请同时选择 CSV 或 Excel。")
+                }else{choice}
+            })
             .collect();
         let (title, hint) = if rebuild {
             fields.push(
@@ -744,11 +944,18 @@ impl Studio {
             )
         } else {
             fields.push(
-                Item::flag("from_snapshot", "从已保存的数据表重新生成", false).hint(
+                Item::flag("from_snapshot", "从已保存的数据表重新生成", practice).hint(
                     "勾选后可补齐格式，重新绘图。需要导出完整规则记录时，请从运行记录中导出。",
                 ),
             );
-            ("导出本次运行", "默认复制本次输出，缺少 Excel 时自动生成。")
+            (
+                "导出本次运行",
+                if practice {
+                    "练习已选好四种格式。保留「从已保存的数据表重新生成」可补齐图表和报告。"
+                } else {
+                    "默认复制本次输出，缺少 Excel 时自动生成。"
+                },
+            )
         };
         self.show(Form::new(title,fields).detail(format!("{}   ·   {}\n{}保存到项目的 exports 目录。",field(run,"workflow_name"),timestamp(field(run,"started_at")),hint))
             .commit("开始导出",move|s,v,w,cx|{
@@ -777,6 +984,22 @@ impl Studio {
                 },
             ),
         ];
+        if names.iter().any(|n| n.ends_with(".html")) {
+            fields.insert(
+                0,
+                Item::note(
+                    "怎样查看结果",
+                    if names
+                        .iter()
+                        .any(|n| n.ends_with(".csv") || n.ends_with(".xlsx"))
+                    {
+                        "在 HTML 阅读图表和摘要，在 CSV 或 Excel 查看完整数据。"
+                    } else {
+                        "HTML 默认每表预览前 12 行。如需完整数据，可再次导出 CSV 或 Excel。"
+                    },
+                ),
+            );
+        }
         if !rows(&export["missing_formats"]).is_empty() {
             fields.insert(
                 0,
@@ -813,6 +1036,89 @@ impl Studio {
 mod tests {
     use super::result_name;
     use serde_json::json;
+
+    #[test]
+    fn branch_labels_prefer_custom_titles_then_the_published_method() {
+        let mut trace = json!({
+            "analysis_outputs":{
+                "keyword_result":{"node_id":"first","ordinal":1,"label":"关键词提取"},
+                "keyword_result__2":{"node_id":"second","ordinal":2,"label":"  "}
+            },
+            "operations":{
+                "keyword_extraction":{"details":{"keyword_method":"tfidf"}},
+                "@first":{"details":{"requested_keyword_method":"auto","keyword_method":"yake"}},
+                "@second":{"details":{"keyword_method":"nc_value"}}
+            }
+        });
+        assert_eq!(
+            super::keyword_branch(&trace, "keyword_result", None).unwrap(),
+            "关键词提取 1 · YAKE"
+        );
+        let key = "keyword_result__2";
+        assert_eq!(
+            super::keyword_branch(&trace, key, Some("严格过滤")).unwrap(),
+            "关键词提取 2 · NC-Value · 严格过滤"
+        );
+        trace["analysis_outputs"][key]["label"] = json!("关键词提取 · 2");
+        assert_eq!(
+            super::keyword_branch(&trace, key, None).unwrap(),
+            "关键词提取 2 · NC-Value"
+        );
+        trace["analysis_outputs"][key]["label"] = json!("材料术语");
+        assert_eq!(
+            super::keyword_branch(&trace, key, None).unwrap(),
+            "关键词提取 2 · 材料术语"
+        );
+        assert_eq!(super::keyword_method(&trace, key), Some("NC-Value"));
+        trace["analysis_outputs"][key]["node_id"] = json!("absent");
+        assert_eq!(super::keyword_method(&trace, key), None);
+        trace["analysis_outputs"][key]["label"] = json!("关键词提取 · 2");
+        assert_eq!(
+            super::keyword_branch(&trace, key, None).unwrap(),
+            "关键词提取 2"
+        );
+        assert_eq!(
+            super::keyword_method(&trace, "keyword_cluster_result"),
+            None
+        );
+    }
+
+    #[test]
+    fn compact_picker_keeps_the_method_and_limits_long_captions() {
+        let key = "semantic_keywords__2";
+        let mut trace = json!({
+            "analysis_outputs":{(key):{"ordinal":2,"node_id":"words","label":"语义关键词"}},
+            "operations":{
+                "@words":{"details":{"shared_with":"@vectors"}},
+                "@vectors":{"details":{"analysis":{"keywords":{"method":"embedrank","mmr":true}}}}
+            }
+        });
+        let caption = super::keyword_branch(&trace, key, Some("文本预处理第二路")).unwrap();
+        assert_eq!(caption, "语义关键词 2 · EmbedRank + MMR · 文本预处理第二路");
+        trace["analysis_outputs"][key]["label"] = json!("语义关键词 · 2");
+        assert_eq!(
+            super::keyword_branch(&trace, key, None).unwrap(),
+            "语义关键词 2 · EmbedRank + MMR"
+        );
+        trace["analysis_outputs"][key]["label"] = json!("筛选 · 2");
+        assert_eq!(
+            super::keyword_branch(&trace, key, None).unwrap(),
+            "语义关键词 2 · 筛选 · 2"
+        );
+        assert_eq!(
+            super::picker_title(key, caption, false),
+            "语义关键词 2 · EmbedRank + MMR…"
+        );
+        let longest = "关键词提取 2 · MultipartiteRank";
+        assert_eq!(
+            super::picker_title("keyword_result__2", longest.into(), false),
+            longest
+        );
+        assert_eq!(
+            super::picker_title("frequency_table", "词频统计".into(), false),
+            "词频统计"
+        );
+    }
     #[test]
     fn frequency_view_never_implies_the_preview_is_complete() {
         let run = json!({"execution_plan":{"frequency_top_n":15}});
@@ -820,6 +1126,21 @@ mod tests {
         assert_eq!(super::frequency_limit(Some(&run), 780, 780), Some(15));
         assert_eq!(super::frequency_limit(Some(&run), 13, 13), None);
         assert_eq!(super::frequency_limit(None, 780, 780), None);
+    }
+    #[test]
+    fn result_codes_are_translated_only_for_known_outputs() {
+        use super::metric_label;
+        assert_eq!(metric_label("keyword_result", "scope", "doc"), Some("单篇"));
+        assert_eq!(
+            metric_label("keyword_result__2", "scope", "project"),
+            Some("全项目")
+        );
+        assert_eq!(
+            metric_label("similarity_table__3", "similarity_method", "dice"),
+            Some("Sørensen–Dice")
+        );
+        assert_eq!(metric_label("keyword_result", "scope", "other"), None);
+        assert_eq!(metric_label("wasm_table", "scope", "doc"), None);
     }
     #[test]
     fn builtins_are_localized_and_custom_keys_are_preserved() {

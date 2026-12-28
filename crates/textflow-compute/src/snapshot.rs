@@ -98,6 +98,21 @@ impl Snapshot {
             progress,
         )
     }
+
+    pub fn analyze_monitored(
+        self,
+        cache: Option<&mut dyn RowCache>,
+        control: &crate::RunControl,
+        observe: impl FnMut(crate::AnalysisEvent<'_>),
+    ) -> Result<Report> {
+        crate::run_monitored(
+            self.query,
+            Some(self.digests),
+            cache.into(),
+            control,
+            observe,
+        )
+    }
 }
 
 #[cfg(test)]

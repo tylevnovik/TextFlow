@@ -26,8 +26,15 @@ pub(super) fn hint<'a>(key: &str, description: &'a str) -> &'a str {
         "language_mode" => {
             "原生模式按文字类型切分。自动和混合都保留中英文，选中文或英文时仅保留该类词、数字和受保护短语。"
         }
+        "sample_ratio" => "填写 0 到 1 之间的比例。例如 0.25 表示抽取四分之一。",
+        "sample_size" => "填写 0 或超过文档总数时保留全部。",
+        "rank_window" => "0 使用算法默认窗口，或输入 2 到 64。主题图默认比较全文。",
+        "term_support" => "没有明显分隔符时，短语内部相邻词至少共同出现几次。设为 1 会放宽筛选。",
+        "enable_ngrams" => {
+            "按分词结果追加组合词，可能跨过标点。保留词序时，图排序、RAKE、C/NC-Value 和文档级 EmbedRank 会跳过追加项。"
+        }
         "keep_original_order" => {
-            "原生模式关闭后先生成 n-gram，再按词项排序。这会改变窗口共现关系。"
+            "建议保留原词序。关闭后会对词项排序，改变窗口共现，也无法按原文断句提取短语。"
         }
         "filter_by_pos" => {
             "原生模式按中文词典过滤介词、连词、助词、语气词、代词、叹词和拟声词。可在规则命中中查看词性标记。"
@@ -35,10 +42,8 @@ pub(super) fn hint<'a>(key: &str, description: &'a str) -> &'a str {
         "conflict_resolution" => {
             "原生模式先排除，再按标准词、同义词、近义词匹配。首条模式保留最早录入的映射，命中后不再检查停用词。"
         }
-        "keyword_method" => {
-            "TF-IDF 依据语料统计，YAKE 依据单篇文本。自动模式优先用 YAKE，大语料可切换为 TF-IDF。"
-        }
         "top_k_per_doc" => "每篇文档最多保留的关键词数量。",
+        "top_k_project" => "C-Value、NC-Value 在全语料重新计分。其他算法按单篇结果和覆盖篇数汇总。",
         key if key.ends_with("_aliases_text") => {
             "每行一个映射，例如 原名|统一名称。也可以用制表符分隔。"
         }
@@ -164,18 +169,48 @@ fn structured_item(key: &str, label: &str, value: &Value) -> Item {
         .hint("每行一个完整值，含逗号的值仍算作一项。")
     }
 }
-pub(super) fn items(def: &CatalogEntry, cfg: &Value, project: Option<&Project>) -> Vec<Item> {
+pub(super) fn items(
+    def: &CatalogEntry,
+    cfg: &Value,
+    ws: Option<&std::sync::Arc<Workspace>>,
+) -> Vec<Item> {
+    let project = ws.and_then(|ws| ws.current_project.as_ref());
     if compound_filter(def, cfg) {
-        return vec![structured_item(
-            "conditions",
-            "筛选条件",
-            &cfg["conditions"],
-        )];
+        return vec![
+            tables::item(&def.kind, "conditions", "筛选条件", cfg)
+                .unwrap_or_else(|| structured_item("conditions", "筛选条件", &cfg["conditions"])),
+        ];
     }
     let mut fields = Vec::new();
     for p in &def.params {
         let k = p.param_id.as_str();
-        let item = if k == "review_id" && def.kind == "manual_review_gate" {
+        if def.kind == "sample_corpus" && k == "sample_size" {
+            fields.push(Item::pick(
+                "_sample_by",
+                "抽样依据",
+                if cfg["sample_ratio"].is_number() {
+                    "ratio"
+                } else {
+                    "size"
+                },
+                vec![
+                    ("size".into(), "按篇数".into()),
+                    ("ratio".into(), "按比例".into()),
+                ],
+            ));
+        }
+        let item = if let Some(binding) = crate::graph::project_binding(&def.kind, k)
+            && (cfg[k] == binding.id || (cfg[k].is_null() && p.default_value == binding.id))
+        {
+            let mut info =
+                Item::note(&format!("{}（只读）", p.label), binding.title).hint(binding.hint);
+            info.key = k.into();
+            info
+        } else if let Some(item) = tables::item(&def.kind, k, &p.label, cfg)
+            .or_else(|| project_fields::item(def, p, cfg, ws))
+        {
+            item
+        } else if k == "review_id" && def.kind == "manual_review_gate" {
             review(p, cfg, project)
         } else if let Some(alias) = structured_key(&def.kind, k, cfg) {
             structured_item(alias, &p.label, &cfg[alias])
@@ -184,24 +219,21 @@ pub(super) fn items(def: &CatalogEntry, cfg: &Value, project: Option<&Project>) 
         };
         fields.push(item);
     }
-    if def.kind == "select_dictionary_tables"
-        && let Some(project) = project
-    {
-        let mut enabled = Vec::new();
-        for (kind, col) in &project.dictionary_set.collections {
-            let ids = col
-                .tables
-                .iter()
-                .filter(|t| t.enabled)
-                .map(|t| format!("{}（{}）", t.name, t.id))
-                .collect::<Vec<_>>();
-            if !ids.is_empty() {
-                enabled.push(format!("{kind}   {}", ids.join("、")));
-            }
-        }
-        if !enabled.is_empty() {
-            fields.push(Item::note("可用类型与分表编号", enabled.join("\n")))
-        }
+    fields.extend(tables::additional_conditions(def, cfg));
+    fields.extend(project_fields::scope_items(def, cfg, ws));
+    if def.kind == "keyword_extraction" {
+        // Keep the chosen method's controls together, above the project rollup.
+        fields.sort_by_key(|item| match item.key.as_str() {
+            "keyword_method" => 0,
+            "top_k_per_doc" => 1,
+            "keyword_min_chars" => 2,
+            "top_k_project" => 4,
+            "project_scoring" => 5,
+            "project_min_docs" => 6,
+            _ => 3,
+        });
+    } else if def.kind.starts_with("save_") {
+        fields.sort_by_key(|field| !field.key.starts_with("export_"));
     }
     fields
 }
@@ -283,6 +315,27 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+    #[test]
+    fn fixed_project_references_can_be_inspected_without_rewriting_old_values() -> Result<()> {
+        for (kind, key, id) in [
+            ("corpus_input", "resource_mode", "project_corpus"),
+            ("dictionary_input", "resource_mode", "project_dictionary"),
+            ("dictionary_input", "resource_id", "project:dictionary_set"),
+        ] {
+            let mut def = node(kind, key);
+            def.params[0].default_value = json!(id);
+            for config in [json!({}), json!({key:id})] {
+                let fields = items(&def, &config, None);
+                assert_eq!(fields[0].key, key);
+                assert!(matches!(fields[0].kind, crate::forms::Kind::Info));
+                assert_eq!(update_config(&def, &config, &json!({}))?, config);
+            }
+            let old = items(&def, &json!({key:"previous"}), None);
+            assert!(!matches!(old[0].kind, crate::forms::Kind::Info));
+            assert_eq!(old[0].value, "previous");
+        }
+        Ok(())
     }
     #[test]
     fn edits_the_effective_value_without_losing_legacy_metadata() -> Result<()> {

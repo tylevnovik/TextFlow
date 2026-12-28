@@ -124,14 +124,11 @@ pub(super) fn check(
     fs::create_dir(&dest)?;
     env.success(setup(&env, exe, &dest)?, &[])?;
     compare(portable, &dest, &BTreeSet::new())?;
-    let (mut installed, tables) = studio(
-        source,
-        &Sandbox {
-            scratch,
-            dir: &dest,
-        },
-        true,
-    )?;
+    let app = Sandbox {
+        scratch,
+        dir: &dest,
+    };
+    let (mut installed, tables) = studio(source, &app, true)?;
     ensure!(
         &tables == expected_tables,
         "Installed and portable teaching projects differ"
@@ -139,7 +136,9 @@ pub(super) fn check(
 
     let user = BTreeSet::from([
         PathBuf::from("用户文件.txt"),
+        PathBuf::from("keywords-windows-x64-local.csv"),
         PathBuf::from("resources/keep.txt"),
+        Path::new(textflow_models::BUNDLED_DIR).join("bge-small-zh-v1.5/keep.txt"),
     ]);
     for file in &user {
         let path = dest.join(file);
@@ -148,8 +147,29 @@ pub(super) fn check(
     }
     // Reinstall must actually refresh application files, not just report success.
     fs::write(dest.join("COMPUTE.md"), "old manual")?;
+    fs::write(dest.join(package::KEYWORD_CSV), "old benchmark")?;
+    // Keep the file length intact to distinguish SHA-256 checks from inventory.
+    let model = "bge-small-zh-v1.5";
+    let config = dest
+        .join(textflow_models::BUNDLED_DIR)
+        .join(model)
+        .join("config.json");
+    let mut damaged = fs::read(&config)?;
+    *damaged.first_mut().context("Empty model config")? ^= 1;
+    fs::write(&config, damaged)?;
+    let failed = app.execute(app.compute(&["--model-verify", model])?, &[])?;
+    ensure!(
+        !failed.status.success() && String::from_utf8_lossy(&failed.stderr).contains("SHA-256"),
+        "Damaged bundled config did not fail hash verification"
+    );
     env.success(setup(&env, exe, &dest)?, &[])?;
     compare(portable, &dest, &user)?;
+    let restored = app.query(&["--model-verify", model], &[])?;
+    ensure!(
+        restored["status"]["state"] == "ready" && restored["status"]["bundled"] == true,
+        "Reinstall failed to repair the bundled model"
+    );
+    models::empty(&app.models())?;
 
     env.success(env.command(&dest.join(UNINSTALLER), &["/S"])?, &[])?;
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -190,6 +210,7 @@ pub(super) fn check(
         "empty_directory",
         "rejected_unrelated_directory",
         "upgrade",
+        "damaged_bundle_repaired",
         "uninstall",
         "retained_projects",
         "retained_user_files",

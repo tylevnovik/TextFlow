@@ -116,6 +116,7 @@ pub struct Studio {
     pub editor: Option<Editor>,
     pub find: Option<find::Finder>,
     pub guide: Option<guide::Guide>,
+    pub coach: coach::Coach,
     pub pending: Option<Editor>,
     pub rejected: Option<String>,
     pub scroll: ScrollHandle,
@@ -129,6 +130,8 @@ pub struct Studio {
     pub analysis: results::Analysis,
     pub history: research::History,
     pub models: models::Center,
+    tutorial_run: bool,
+    pub monitor: monitor::Monitor,
     pub export: Option<Value>,
     pub panel_width: f32,
     pub height: f32,
@@ -178,6 +181,7 @@ impl Studio {
             editor: None,
             find: None,
             guide: None,
+            coach: Default::default(),
             pending: None,
             rejected: None,
             scroll: ScrollHandle::new(),
@@ -191,6 +195,8 @@ impl Studio {
             analysis: Default::default(),
             history: Default::default(),
             models: Default::default(),
+            tutorial_run: false,
+            monitor: monitor::Monitor::new(cx),
             export: None,
             panel_width: 940.,
             height: 760.,
@@ -252,6 +258,11 @@ impl Studio {
     pub fn project(&self) -> Option<&Project> {
         self.ws.current_project.as_ref()
     }
+    pub(super) fn teaching_project(&self) -> bool {
+        self.project()
+            .and_then(overview::tutorial::project)
+            .is_some()
+    }
     pub fn pid(&self) -> &str {
         self.project().map_or("", |p| p.id.as_str())
     }
@@ -262,6 +273,15 @@ impl Studio {
     }
     fn install(&mut self, ws: Box<Workspace>, op: Op, cx: &mut Context<Self>) {
         let changed = ws.current_project.as_ref().map_or("", |p| p.id.as_str()) != self.pid();
+        // A previous project's run receipt must not appear over a new blank
+        // project. Keep errors and progress, as well as any new reply below.
+        if changed
+            && !self.pid().is_empty()
+            && self.notice.dismissible()
+            && self.notice.failure().is_none()
+        {
+            self.notice = Notice::default();
+        }
         self.ws = ws.into();
         self.models.reset_inventory();
         self.ready = true;
@@ -278,6 +298,7 @@ impl Studio {
         if changed || !self.graph.dirty || op == Op::SaveProject && self.graph.saving {
             self.graph.load(self.ws.workflow(), changed);
         }
+        self.update_monitor(changed, cx);
         if self.project().is_none() && !matches!(self.page, Page::Settings | Page::Models) {
             self.page = Page::Projects;
         }
@@ -285,10 +306,14 @@ impl Studio {
         self.dict.sync(&self.ws);
         self.history.sync(&self.ws, op);
         self.rebuild_grid(cx);
+        self.coach_install(op, changed, cx);
     }
 
     fn progress(&mut self, p: Progress) {
         if let Some(detail) = p.detail.as_ref() {
+            if let Some(resources) = detail.get("resources") {
+                self.monitor.admission(resources);
+            }
             for key in ["node_states", "node_state_delta"] {
                 if let Some(map) = detail[key].as_object() {
                     self.node_progress
@@ -337,9 +362,12 @@ impl Studio {
         ) {
             data["columnar"] = true.into();
         }
+        if op == Op::CompareRuns {
+            self.coach_compare_request(&mut data);
+        }
         self.error = None;
         let control = if op.stoppable() {
-            engine::RunControl::watched()
+            engine::RunControl::watched().with_memory_reserve_mib(self.prefs.reserve_mib)
         } else {
             engine::RunControl::default()
         };
@@ -347,6 +375,7 @@ impl Studio {
             if self.engine.is_none() {
                 self.engine = Some(Engine::spawn(Config::detect()?)?)
             }
+            self.workshop_request(op, &data);
             self.engine
                 .as_ref()
                 .unwrap()
@@ -361,6 +390,7 @@ impl Studio {
             }
         };
         self.control = control;
+        self.monitor.begin(op);
         self.busy = Some(op);
         if matches!(op, Op::RunWorkflow | Op::RunExperimentMatrix) {
             self.node_progress.clear();
@@ -391,6 +421,9 @@ impl Studio {
                     }
                     Event::Complete(result) => {
                         let _ = this.update_in(cx, |s, w, cx| {
+                            let monitor_focus =
+                                s.monitor.panel.as_ref().and_then(|_| w.focused(cx));
+                            s.monitor.finish();
                             s.busy = None;
                             s.progress = None;
                             s.control = Default::default();
@@ -416,6 +449,16 @@ impl Studio {
                                     s.fail(err, cx)
                                 }
                             }
+                            // A reply can open a form or restore one after failure.
+                            // Defer its focus until the monitor above it closes.
+                            if let Some(focus) = monitor_focus
+                                && !s.confirm.active()
+                                && !focus.is_focused(w)
+                                && let Some(panel) = &mut s.monitor.panel
+                            {
+                                panel.previous = w.focused(cx);
+                                w.focus(&focus, cx);
+                            }
                             cx.notify();
                         });
                         return;
@@ -430,6 +473,8 @@ impl Studio {
         cx.notify();
     }
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.coach.cancel();
+        self.monitor.finish();
         self.error = Some(message);
         self.control = Default::default();
         self.busy = None;
@@ -445,6 +490,7 @@ impl Studio {
         }
         let v = reply.value;
         if v["stopped"] == true && op.stoppable() {
+            self.coach.cancel();
             self.run_after_save = None;
             if op == Op::InspectSources && !self.import.active {
                 self.import.discard();
@@ -452,6 +498,7 @@ impl Studio {
             self.node_progress.clear();
             if self.editor.is_none()
                 && self.guide.is_none()
+                && self.monitor.panel.is_none()
                 && !self.confirm.active()
                 && !self.search.focus_handle(cx).is_focused(w)
             {
@@ -460,6 +507,7 @@ impl Studio {
             self.notice.attention(field(&v, "message").to_string());
             return;
         }
+        self.coach_observe(op, &v);
         match op {
             Op::LoadWorkspace => {}
             op if op.manages_models() => self.model_reply(op, v),
@@ -586,7 +634,13 @@ impl Studio {
             Op::RunWorkflow | Op::RunExperimentMatrix => {
                 self.dict.loaded = Default::default();
                 self.notice.done("运行完成，结果已保存");
-                self.go(Page::Results, w, cx);
+                if op != Op::RunWorkflow
+                    || !std::mem::take(&mut self.tutorial_run)
+                    || self.page != Page::Overview
+                    || !self.open_tutorial_result(w, cx)
+                {
+                    self.go(Page::Results, w, cx);
+                }
             }
             Op::ExportQuick | Op::ExportProject | Op::ExportConcordance | Op::ExportCounts => {
                 self.export = Some(v);
@@ -632,6 +686,8 @@ impl Studio {
         {
             self.load_sheet(w, cx)
         }
+        self.coach_witness(Some(op));
+        self.coach_settle(w, cx);
     }
 
     pub fn run(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -646,6 +702,12 @@ impl Studio {
             return;
         }
         if !self.check_graph(false, w, cx) {
+            return;
+        }
+        // Avoid auto-saving a dirty workflow when there is no room to start.
+        // The worker repeats this check independently at execution time.
+        if !self.live_budget().is_ok_and(|b| b.usable_bytes != Some(0)) {
+            self.open_monitor(w, cx);
             return;
         }
         if let Some(reason) = self.prefs.run_warning(&self.graph.draft) {
@@ -669,6 +731,9 @@ impl Studio {
     }
 
     fn start_workflow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // All three entry points on a lesson (card, toolbar, F5) should
+        // open its target table, including when a draft must be saved first.
+        self.tutorial_run = self.page == Page::Overview && self.teaching_project();
         let request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
         if self.graph.dirty {
             self.run_after_save = Some(request);
@@ -679,6 +744,7 @@ impl Studio {
     }
 
     pub fn go(&mut self, page: Page, w: &mut Window, cx: &mut Context<Studio>) {
+        self.coach.welcome = false;
         let dest = if self.project().is_none()
             && !matches!(page, Page::Projects | Page::Models | Page::Settings)
         {
@@ -701,7 +767,12 @@ impl Studio {
         }
         self.grid.reset();
         self.clear_query(w, cx);
-        w.focus(&self.focus, cx);
+        if let Some(panel) = &mut self.monitor.panel {
+            // The opener may have disappeared with the old page.
+            panel.previous = None;
+        } else {
+            w.focus(&self.focus, cx);
+        }
         if dest == Page::Results {
             self.prefetch_result(w, cx);
         }
@@ -756,7 +827,11 @@ impl Studio {
             }
             return;
         }
-        if self.find.is_some() || self.guide.is_some() {
+        if self.find.is_some()
+            || self.guide.is_some()
+            || self.monitor.panel.is_some()
+            || self.orb_input_focused(w, cx)
+        {
             return;
         }
         let k = e.keystroke.key.as_str();
@@ -768,6 +843,23 @@ impl Studio {
                 self.commit_form(w, cx)
             }
             return;
+        }
+        if self.coach.welcome {
+            if !e.is_held {
+                if k == "escape" {
+                    self.leave_welcome(w, cx)
+                } else if ctrl && k == "n" {
+                    self.new_project("", w, cx)
+                }
+            }
+            return;
+        }
+        if self.coach.playing() {
+            self.coach.pause();
+            cx.notify();
+            if k == "escape" {
+                return;
+            }
         }
         if ctrl && k == "p" && !e.is_held {
             self.open_finder(w, cx);
@@ -922,6 +1014,11 @@ impl Studio {
                     .id(("page", i))
                     .aria_label(label)
                     .w_full()
+                    .map(|d| self.orb_mark(d, coach::Subject::Page(page)))
+                    .when(self.coach_points_to(page), |d| {
+                        d.rounded(px(13.))
+                            .shadow(gpui_liquid_glass::components::focus_ring(teal(p)))
+                    })
                     .h(px(if self.height < 540. {
                         30.
                     } else if self.height < 620. {
@@ -983,32 +1080,15 @@ impl Studio {
             )
             .child(rail)
             .child(gap())
-            .when(!compact && self.height > 735., |d| {
-                d.child(
-                    row()
-                        .gap(px(7.))
-                        .px(px(11.))
-                        .child(dot(if self.busy.is_some() {
-                            p.amber
-                        } else if self.ready {
-                            p.plus
-                        } else {
-                            p.minus
-                        }))
-                        .child(tiny(
-                            if self.busy.is_some() {
-                                "引擎处理中"
-                            } else if self.ready {
-                                "本地工作区"
-                            } else {
-                                "未连接"
-                            },
-                            p,
-                        )),
-                )
-            })
             .child(div().mx(px(4.)).h(px(1.)).bg(tint(p.muted, 42)))
-            .child(self.model_nav(p, cx))
+            .child(self.orb_mark(
+                self.monitor_nav(p, cx).relative(),
+                coach::Subject::Control("resource-open".into()),
+            ))
+            .child(self.orb_mark(
+                self.model_nav(p, cx).relative(),
+                coach::Subject::Page(Page::Models),
+            ))
             .child(
                 row()
                     .flex_shrink_0()
@@ -1018,6 +1098,7 @@ impl Studio {
                     })
                     .child(
                         tap("guide-open")
+                            .guided(self, p)
                             .aria_label("使用指南")
                             .w_full()
                             .h(px(33.))
@@ -1047,6 +1128,10 @@ impl Studio {
                     .aria_label("设置")
                     .hover(move |s| s.bg(tint(p.muted, 19)))
                     .when(self.page == Page::Settings, |d| d.bg(tint(p.blue, 26)))
+                    .map(|d| self.orb_mark(d, coach::Subject::Page(Page::Settings)))
+                    .when(self.coach_points_to(Page::Settings), |d| {
+                        d.shadow(gpui_liquid_glass::components::focus_ring(teal(p)))
+                    })
                     .child(icon(Icon::Settings, 17., ink(p)))
                     .when(!compact, |d| {
                         d.px(px(12.))
@@ -1078,6 +1163,7 @@ impl Studio {
                     false,
                     cx,
                 )
+                .guided(self, p)
                 .on_click(cx.listener(|s, _, _, cx| s.collapse(cx))),
             )
             .child(page_title(page.label(), p));
@@ -1086,7 +1172,7 @@ impl Studio {
                 page,
                 Page::Projects | Page::Models | Page::Settings | Page::Overview
             )
-            && self.panel_width >= 870.
+            && self.panel_width >= 987.
         {
             let name = clip(
                 &self.project().unwrap().name,
@@ -1100,7 +1186,10 @@ impl Studio {
         bar = bar.child(gap());
         if let Some(progress) = &self.progress {
             return bar
-                .child(tag_icon(Icon::Activity, brand(p), 29.))
+                .child(
+                    mini("progress-monitor", Icon::Activity, "查看资源监控", p)
+                        .on_click(cx.listener(|s, _, w, cx| s.open_monitor(w, cx))),
+                )
                 .child(
                     text(
                         if self.control.is_stopping() {
@@ -1151,6 +1240,7 @@ impl Studio {
                 false,
                 cx,
             )
+            .guided(self, p)
             .on_click(cx.listener(|s, _, w, cx| s.open_finder(w, cx))),
         );
         let run = || {
@@ -1165,28 +1255,44 @@ impl Studio {
                 true,
                 cx,
             )
+            .guided(self, p)
             .on_click(cx.listener(|s, _, w, cx| s.run(w, cx)))
         };
         let import = |primary| {
             button("import", Icon::FileUp, "导入语料", primary, cx)
+                .guided(self, p)
                 .on_click(cx.listener(|s, _, w, cx| s.pick_corpus(w, cx)))
         };
         match page {
             Page::Projects => bar
                 .child(
                     button("import-package", Icon::FolderInput, "导入项目包", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.pick_package(w, cx))),
                 )
                 .child(
                     button("create", Icon::Plus, "新建项目", true, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.new_project("", w, cx))),
                 ),
             Page::Overview if has_project => bar
                 .child(
                     tool("edit-project", Icon::Pencil, "编辑项目", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.edit_project(w, cx))),
                 )
-                .child(import(self.ws.corpus.is_empty()))
+                .when_else(
+                    self.teaching_project(),
+                    |d| {
+                        d.child(overview::tutorial::probe(
+                            "tutorial-create-project",
+                            button("create", Icon::Plus, "新建项目", false, cx)
+                                .guided(self, p)
+                                .on_click(cx.listener(|s, _, w, cx| s.new_project("", w, cx))),
+                        ))
+                    },
+                    |d| d.child(import(self.ws.corpus.is_empty())),
+                )
                 .when(!self.ws.corpus.is_empty(), |d| d.child(run())),
             Page::Corpus if self.import.active => bar.child(
                 row()
@@ -1196,12 +1302,12 @@ impl Studio {
                         gpui_liquid_glass::capture::record("back-corpus", &_bounds, _cx)
                     })
                     .child(
-                        button("back-corpus", Icon::ArrowLeft, "返回语料库", false, cx).on_click(
-                            cx.listener(|s, _, w, cx| {
+                        button("back-corpus", Icon::ArrowLeft, "返回语料库", false, cx)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 s.import.discard();
                                 s.go(Page::Corpus, w, cx)
-                            }),
-                        ),
+                            })),
                     ),
             ),
             Page::Corpus if self.ws.corpus.is_empty() => bar.when(
@@ -1217,6 +1323,7 @@ impl Studio {
                             false,
                             cx,
                         )
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.sources(w, cx))),
                     )
                 },
@@ -1232,29 +1339,34 @@ impl Studio {
                             })
                             .child(
                                 button("quick", Icon::ChartNoAxesCombined, "快速统计", false, cx)
+                                    .guided(self, p)
                                     .on_click(cx.listener(|s, _, w, cx| s.quick_form(w, cx))),
                             ),
                     )
                 })
                 .child(
                     button("new-document", Icon::Plus, "新建文档", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.edit_document(None, w, cx))),
                 )
                 .child(import(true)),
             Page::Dictionary => bar
                 .child(
                     button("new-sheet", Icon::Plus, "新建词表", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.new_sheet(w, cx))),
                 )
                 .child(
                     button("add-entry", Icon::BookOpen, "添加词条", true, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.edit_entry(None, w, cx))),
                 ),
             Page::Workflow => bar
                 .when(self.graph.dirty, |d| {
                     d.child(
-                        tool("discard", Icon::Undo2, "撤销所有未保存修改", false, cx).on_click(
-                            cx.listener(|s, _, w, cx| {
+                        tool("discard", Icon::Undo2, "撤销所有未保存修改", false, cx)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| {
                                 s.ask(
                                     Question::new(
                                         "放弃未保存的修改？",
@@ -1266,11 +1378,11 @@ impl Studio {
                                     w,
                                     cx,
                                 )
-                            }),
-                        ),
+                            })),
                     )
                     .child(
                         button("save-graph", Icon::Save, "保存", false, cx)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.save_graph(w, cx))),
                     )
                 })
@@ -1288,19 +1400,23 @@ impl Studio {
                         false,
                         cx,
                     )
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.close_evidence(w, cx))),
                 )
                 .child(
                     button("copy-evidence", Icon::Copy, "复制语境", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, _, cx| s.copy_evidence(cx))),
                 )
                 .child(
                     button("export-evidence", Icon::Download, "导出语境", true, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.export_evidence(w, cx))),
                 ),
             Page::Results if self.analysis.comparison.is_some() => bar
                 .child(
                     button("back-counts", Icon::ArrowLeft, "返回结果", false, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.exit_counts(w, cx))),
                 )
                 .child(
@@ -1311,6 +1427,7 @@ impl Studio {
                         })
                         .child(
                             button("export-counts", Icon::Download, "导出对照", true, cx)
+                                .guided(self, p)
                                 .on_click(cx.listener(|s, _, w, cx| s.export_counts(w, cx))),
                         ),
                 ),
@@ -1324,14 +1441,23 @@ impl Studio {
                     })
                     .child(
                         button("end-quick", Icon::ArrowLeft, "返回语料库", false, cx)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.back_to_corpus(w, cx))),
                     )
                     .child(
                         button("export-quick", Icon::Download, "导出统计", true, cx)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.export_quick(w, cx))),
                     ),
             ),
             Page::Results if self.project().and_then(Project::latest).is_some() => bar
+                .when(self.teaching_project(), |d| {
+                    d.child(overview::tutorial::probe(
+                        "tutorial-back",
+                        button("tutorial-back", Icon::ArrowLeft, "返回练习", false, cx)
+                            .on_click(cx.listener(|s, _, w, cx| s.go(Page::Overview, w, cx))),
+                    ))
+                })
                 .when(self.can_compare_counts(), |d| {
                     d.child(
                         row()
@@ -1341,6 +1467,7 @@ impl Studio {
                             })
                             .child(
                                 button("compare-counts", Icon::GitCompare, "对照", false, cx)
+                                    .guided(self, p)
                                     .on_click(cx.listener(|s, _, w, cx| s.compare_counts(w, cx))),
                             ),
                     )
@@ -1348,19 +1475,23 @@ impl Studio {
                 .when(self.export.is_some(), |d| {
                     d.child(
                         tool("recent-export", Icon::FolderOpen, "最近导出", false, cx)
+                            .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| s.export_detail(w, cx))),
                     )
                 })
                 .child(
                     button("export", Icon::Download, "导出结果", true, cx)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.export_form(w, cx))),
                 ),
             Page::Reviews => bar.child(
                 button("new-review", Icon::Plus, "新建复核", true, cx)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.new_review(w, cx))),
             ),
             Page::Experiments => bar.child(
                 button("new-experiment", Icon::Plus, "新建实验", true, cx)
+                    .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.new_experiment(w, cx))),
             ),
             Page::Models => bar.child(self.model_commands(p, cx)),
@@ -1413,6 +1544,7 @@ impl Studio {
 
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.coach_witness(None);
         let p = Palette::get(cx);
         let size = w.viewport_size();
         let width = f32::from(size.width);
@@ -1433,18 +1565,33 @@ impl Render for Studio {
         self.panel_width = width - nav - 3. * edge;
         self.graph
             .layout(self.panel_width, self.height - 2. * edge - 65.);
+        self.orb_prepare(w, cx);
         let notice = self
             .notice
             .layer(Placement::Bottom, w, cx, |s| &mut s.notice)
-            .filter(|_| self.editor.is_none() && self.guide.is_none());
+            .map(|d| self.orb_mark(d, coach::Subject::Feedback))
+            .filter(|_| {
+                self.editor.is_none() && self.guide.is_none() && self.monitor.panel.is_none()
+            });
         let confirm = self.confirm.layer(w, cx, Self::answer);
-        let editor = self.editor.as_ref().map(|e| e.render(w, p, cx));
-        let bar = self.bar(p, cx);
+        let editor = self.editor.as_ref().map(|e| e.render(w, p, self, cx));
+        let takeover =
+            |s: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                if s.coach.playing() {
+                    s.coach.pause();
+                    cx.notify()
+                }
+            };
+        let bar = self
+            .bar(p, cx)
+            .capture_any_mouse_down(cx.listener(takeover));
         #[cfg(feature = "capture")]
         let bar = bar.on_children_prepainted(|bounds, _, cx| {
             gpui_liquid_glass::capture::record("page-bar", &bounds, cx)
         });
-        let document = self.document(p, cx);
+        let document = self
+            .document(p, cx)
+            .capture_any_mouse_down(cx.listener(takeover));
         let document = if self.has_file_drop_zone() {
             // Keep the same two-pixel border, child IDs and scroll position
             // while a dialog or a background task temporarily blocks drops.
@@ -1456,6 +1603,7 @@ impl Render for Studio {
                 cx.listener(Self::dropped_files),
             )
             .can_drop(move |_, _, _| enabled)
+            .guided(self, p)
             .w_full()
             .flex_1()
             .min_h_0()
@@ -1532,6 +1680,7 @@ impl Render for Studio {
         // overlays. A pending hover on the opener can outlive its click.
         // An empty fallback immediately before each modal masks older requests
         // while letting controls in the topmost modal show their own tips.
+        let orb = self.orb_layer(p, w, cx);
         let add_modal = |parent: Div, layer: Div| {
             let fallback = self.modal_tooltip.clone();
             parent
@@ -1567,16 +1716,26 @@ impl Render for Studio {
                         ))),
                 )
             })
-            .child(
-                row()
-                    .size_full()
-                    .p(px(edge))
-                    .gap(px(edge))
-                    .child(self.rail(nav, p, cx))
-                    .child(body),
+            .when_else(
+                self.coach.welcome,
+                |root| root.child(self.welcome_screen(width, p, cx)),
+                |root| {
+                    root.child(
+                        row()
+                            .size_full()
+                            .p(px(edge))
+                            .gap(px(edge))
+                            .child(
+                                self.rail(nav, p, cx)
+                                    .capture_any_mouse_down(cx.listener(takeover)),
+                            )
+                            .child(body),
+                    )
+                },
             )
             .when_some(editor, add_modal)
             .children(notice)
+            .children(orb)
             .when_some(
                 self.find.as_ref().map(|find| find.render(w, p, cx)),
                 add_modal,
@@ -1585,6 +1744,7 @@ impl Render for Studio {
                 self.guide.as_ref().map(|guide| guide.render(w, p, cx)),
                 add_modal,
             )
+            .when_some(self.monitor_view(w, p, cx), add_modal)
             .when_some(confirm, add_modal)
     }
 }

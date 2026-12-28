@@ -2,6 +2,7 @@
 //! nodes and edges. Executing a saved project never depends on template data.
 use super::{Node, Position, Workflow};
 use crate::model::Workspace;
+use crate::semantic::semantic::{KeywordMethod, Options, Projection};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,11 +41,36 @@ pub struct SemanticTemplate {
     pub discipline_field: String,
     pub rerank: bool,
     pub hybrid: bool,
+    pub top_k: usize,
+    pub search_min_similarity: f64,
+    pub search_limit: usize,
+    pub rerank_limit: usize,
+    pub min_similarity: f64,
+    pub neighbor_limit: usize,
+    pub duplicate_threshold: f64,
+    pub duplicate_limit: usize,
+    pub cluster_k: usize,
+    pub cluster_iterations: usize,
+    pub min_topic_size: usize,
+    pub topic_terms: usize,
+    pub projection: Projection,
+    pub projection_iterations: usize,
+    pub sentiment_min_confidence: f64,
+    pub ner_min_confidence: f64,
+    pub entity_types: Vec<String>,
+    pub zero_shot_min_confidence: f64,
+    pub stance_min_confidence: f64,
+    pub keyword_method: KeywordMethod,
+    pub keyword_k: usize,
+    pub candidate_limit: usize,
+    pub mmr: bool,
+    pub mmr_lambda: f64,
     pub export_vectors: bool,
     pub csv: bool,
 }
 impl Default for SemanticTemplate {
     fn default() -> Self {
+        let defaults = Options::default();
         Self {
             source: String::new(),
             model: crate::semantic::Embedding::default().model,
@@ -58,6 +84,30 @@ impl Default for SemanticTemplate {
             discipline_field: "discipline".into(),
             rerank: false,
             hybrid: true,
+            top_k: defaults.top_k,
+            search_min_similarity: defaults.search_min_similarity.into(),
+            search_limit: defaults.search_limit,
+            rerank_limit: 0,
+            min_similarity: defaults.min_similarity.into(),
+            neighbor_limit: defaults.neighbor_limit,
+            duplicate_threshold: 0.94,
+            duplicate_limit: defaults.duplicate_limit,
+            cluster_k: defaults.cluster_k,
+            cluster_iterations: defaults.cluster_iterations,
+            min_topic_size: defaults.min_topic_size,
+            topic_terms: defaults.topic_terms,
+            projection: Projection::Umap,
+            projection_iterations: defaults.projection_iterations,
+            sentiment_min_confidence: 0.,
+            ner_min_confidence: 0.,
+            entity_types: vec![],
+            zero_shot_min_confidence: 0.,
+            stance_min_confidence: 0.,
+            keyword_method: defaults.keyword_method,
+            keyword_k: defaults.keyword_k,
+            candidate_limit: defaults.candidate_limit,
+            mmr: defaults.mmr,
+            mmr_lambda: defaults.mmr_lambda,
             export_vectors: false,
             csv: false,
         }
@@ -192,7 +242,7 @@ impl SemanticTemplate {
         }
         let mut added = Vec::new();
         if self.preset.vectors() && !is_embedding {
-            let params = json!({"model":self.model,"unit":self.unit,"backend":self.backend,
+            let params = json!({"model":self.model,"unit":self.unit,"backend":self.backend,"top_k":self.top_k,
                 "export_vectors":self.export_vectors||self.preset==Preset::Vectors});
             parent = append(&mut graph, ws, "semantic_embedding", &parent, params)?;
             added.push(parent.clone());
@@ -200,32 +250,69 @@ impl SemanticTemplate {
         use Preset::*;
         let steps = match self.preset {
             Map => vec![
-                ("semantic_clusters", json!({})),
-                ("semantic_topics", json!({})),
-                ("semantic_projection", json!({})),
+                (
+                    "semantic_clusters",
+                    json!({"cluster_k":self.cluster_k,"cluster_iterations":self.cluster_iterations}),
+                ),
+                (
+                    "semantic_topics",
+                    json!({"min_topic_size":self.min_topic_size,"topic_terms":self.topic_terms}),
+                ),
+                (
+                    "semantic_projection",
+                    json!({"projection":self.projection,"projection_iterations":self.projection_iterations}),
+                ),
             ],
             Search => vec![(
                 "semantic_search",
-                json!({"query":self.query.trim(),"hybrid":self.hybrid}),
+                json!({"query":self.query.trim(),"hybrid":self.hybrid,
+                    "search_min_similarity":self.search_min_similarity,"search_limit":self.search_limit}),
             )],
             Compare => vec![
-                ("semantic_neighbors", json!({})),
-                ("semantic_duplicates", json!({})),
+                (
+                    "semantic_neighbors",
+                    json!({"min_similarity":self.min_similarity,"neighbor_limit":self.neighbor_limit}),
+                ),
+                (
+                    "semantic_duplicates",
+                    json!({"duplicate_threshold":self.duplicate_threshold,"duplicate_limit":self.duplicate_limit}),
+                ),
             ],
-            Phrases => vec![("semantic_keywords", json!({}))],
+            Phrases => vec![(
+                "semantic_keywords",
+                json!({
+                    "keyword_method":self.keyword_method, "keyword_k":self.keyword_k,
+                    "candidate_limit":self.candidate_limit, "mmr":self.mmr, "mmr_lambda":self.mmr_lambda
+                }),
+            )],
             Research => vec![(
                 "semantic_research",
                 json!({"kind_field":self.kind_field.trim(),"discipline_field":self.discipline_field.trim()}),
             )],
             Read => vec![
-                ("semantic_sentiment", json!({})),
-                ("semantic_ner", json!({})),
+                (
+                    "semantic_sentiment",
+                    json!({"min_confidence":self.sentiment_min_confidence}),
+                ),
+                (
+                    "semantic_ner",
+                    json!({"min_confidence":self.ner_min_confidence,"entity_types":self.entity_types}),
+                ),
             ],
-            Classify => vec![("semantic_zero_shot", json!({"labels":self.labels.trim()}))],
-            Stance => vec![("semantic_stance", json!({"claim":self.claim.trim()}))],
+            Classify => vec![(
+                "semantic_zero_shot",
+                json!({"labels":self.labels.trim(),"min_confidence":self.zero_shot_min_confidence}),
+            )],
+            Stance => vec![(
+                "semantic_stance",
+                json!({"claim":self.claim.trim(),"min_confidence":self.stance_min_confidence}),
+            )],
             Vectors => vec![],
         };
-        for (kind, config) in steps {
+        for (kind, mut config) in steps {
+            if !self.preset.vectors() {
+                config["backend"] = json!(self.backend);
+            }
             added.push(append(&mut graph, ws, kind, &parent, config)?);
         }
         if self.preset == Search && self.rerank {
@@ -234,7 +321,7 @@ impl SemanticTemplate {
                 ws,
                 "semantic_rerank",
                 added.last().unwrap(),
-                json!({}),
+                json!({"rerank_limit":self.rerank_limit}),
             )?);
         }
         if self.csv {

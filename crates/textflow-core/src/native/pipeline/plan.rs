@@ -4,6 +4,8 @@
 mod analysis;
 mod branches;
 mod dictionary;
+#[cfg(test)]
+mod parameter_tests;
 mod paths;
 mod schedule;
 mod semantics;
@@ -115,7 +117,8 @@ impl Plan {
         let n = graph.nodes.len();
         let mut indices = HashMap::new();
         let mut kinds = HashMap::new();
-        let mut repeated = false;
+        let mut separate_passes = false;
+        let mut engine = None;
         let mut multiple_inputs = false;
         let mut active = vec![false; n];
         let mut inputs = vec![vec![]; n];
@@ -144,6 +147,10 @@ impl Plan {
                 ));
             }
             active[i] = true;
+            if let Some(b) = semantics::requested_backend(node)? {
+                separate_passes |= engine.is_some_and(|previous| previous != b);
+                engine = Some(b);
+            }
             let previous = kinds.insert(node.node_type.clone(), i);
             if previous.is_some() && paths::PREP.contains(&node.node_type.as_str()) {
                 multiple_inputs = true;
@@ -151,7 +158,7 @@ impl Plan {
             }
             if previous.is_some() && !textflow_compute::analysis_outputs(&node.node_type).is_empty()
             {
-                repeated = true;
+                separate_passes = true;
                 continue;
             }
             ensure!(
@@ -227,7 +234,7 @@ impl Plan {
         // paths even if each processing operator appears only once.
         if multiple_inputs || plan.endpoints().len() > 1 {
             plan.compile_routes()?;
-        } else if repeated {
+        } else if separate_passes {
             plan.compile_passes()?;
         } else {
             plan.validate()?;
@@ -542,14 +549,11 @@ impl Plan {
         ensure!(
             self.config("tokenize")
                 .get("tokenizer_backend")
-                .is_none_or(|v| v == "default"),
-            "此分词器已不受支持，请在流程副本中选择默认分词器后重新执行"
-        );
-        ensure!(
-            self.config("similarity_analysis")
-                .get("similarity_method")
-                .is_none_or(|v| v == "cosine"),
-            "原生相似度支持余弦相似度"
+                .is_none_or(|v| matches!(
+                    v.as_str(),
+                    Some("default" | "jieba_exact" | "character")
+                )),
+            "分词器无效，请选择词典与新词识别、仅词典或逐字切分"
         );
         Ok(())
     }
@@ -576,6 +580,7 @@ impl Plan {
                     "strip_urls",
                     "strip_email",
                     "strip_phone",
+                    "strip_control_chars",
                     "lowercase_english",
                     "full_half_width_normalize",
                     "remove_emoji",
@@ -590,6 +595,7 @@ impl Plan {
                     "convert_traditional_to_simplified",
                     "normalize_numbers",
                     "normalize_time_expr",
+                    "normalization_order",
                     "apply_regex_rules",
                 ],
             ),
@@ -600,6 +606,8 @@ impl Plan {
                     "use_phrase_lexicon",
                     "preserve_domain_phrases",
                     "language_mode",
+                    "tokenizer_backend",
+                    "preserve_english_case",
                     "keep_original_order",
                     "split_hyphenated_terms",
                     "split_slash_terms",
@@ -625,7 +633,9 @@ impl Plan {
                 "filter_terms",
                 &[
                     "min_token_length",
+                    "max_token_length",
                     "min_term_frequency",
+                    "min_document_frequency",
                     "filter_numeric_tokens",
                     "filter_by_pos",
                     "keep_single_char_important_terms",
@@ -641,7 +651,7 @@ impl Plan {
             ),
             (
                 "similarity_analysis",
-                &["min_similarity", "similarity_top_k"],
+                &["similarity_method", "min_similarity", "similarity_top_k"],
             ),
         ] {
             for &name in names {
@@ -677,6 +687,7 @@ impl Plan {
             o.min_token_length = 1;
             o.min_term_frequency = 1;
         }
+        o.tuning = textflow_compute::AnalysisTuning::from_nodes(|kind| self.config(kind))?;
         o.frequency = self.has("frequency_statistics");
         o.term_document = self.has("term_document_analysis");
         o.term_year = self.has("term_year_analysis");
@@ -702,9 +713,13 @@ impl Plan {
         o.institution_topics = self.has("institution_topic_analysis");
         o.institution_keywords = self.has("institution_keyword_analysis");
         if self.has("topic_modeling") {
-            o.topic_model = Some(serde_json::from_value(
-                self.config("topic_modeling").clone(),
-            )?);
+            let mut model = self.config("topic_modeling").clone();
+            if let Some(map) = model.as_object_mut() {
+                for &key in textflow_compute::AnalysisTuning::parameters("topic_modeling") {
+                    map.remove(key);
+                }
+            }
+            o.topic_model = Some(serde_json::from_value(model)?);
         }
         if o.institution_topics {
             o.institution_topic_k = Some(serde_json::from_value(
@@ -865,6 +880,13 @@ mod tests {
             ("tfidf", KeywordMethod::Tfidf),
             ("yake", KeywordMethod::Yake),
             ("auto", KeywordMethod::Auto),
+            ("textrank", KeywordMethod::TextRank),
+            ("positionrank", KeywordMethod::PositionRank),
+            ("topicrank", KeywordMethod::TopicRank),
+            ("multipartiterank", KeywordMethod::MultipartiteRank),
+            ("rake", KeywordMethod::Rake),
+            ("c_value", KeywordMethod::CValue),
+            ("nc_value", KeywordMethod::NcValue),
         ] {
             g.node_mut("frequency_statistics").unwrap().config = json!({"keyword_method":wire});
             let o = Plan::compile(g.clone())?.options;
@@ -875,6 +897,35 @@ mod tests {
         assert!(Plan::compile(g).is_err());
         Ok(())
     }
+    #[test]
+    fn similarity_metric_survives_graph_compilation() -> Result<()> {
+        use textflow_compute::SimilarityMethod;
+        let mut g = graph();
+        g.node_mut("frequency_statistics").unwrap().node_type = "similarity_analysis".into();
+        assert_eq!(
+            Plan::compile(g.clone())?.options.similarity_method,
+            SimilarityMethod::Cosine
+        );
+        for (wire, expected) in [
+            ("cosine", SimilarityMethod::Cosine),
+            ("jaccard", SimilarityMethod::Jaccard),
+            ("dice", SimilarityMethod::Dice),
+        ] {
+            g.node_mut("frequency_statistics").unwrap().config = json!({
+                "similarity_method":wire, "min_similarity":0.55, "similarity_top_k":7
+            });
+            let options = Plan::compile(g.clone())?.options;
+            assert!(options.similarity);
+            assert_eq!(options.similarity_method, expected);
+            assert_eq!(options.min_similarity, 0.55);
+            assert_eq!(options.similarity_top_k, 7);
+        }
+        g.node_mut("frequency_statistics").unwrap().config =
+            json!({"similarity_method":"unsupported"});
+        assert!(Plan::compile(g).is_err());
+        Ok(())
+    }
+
     #[test]
     fn filters_can_branch_and_analyses_cannot_mix_streams() -> Result<()> {
         let (mut g, filter) = graph().branch_analysis(
@@ -977,3 +1028,6 @@ mod tests {
         assert!(Plan::compile(g).is_err());
     }
 }
+
+#[cfg(test)]
+mod tuning_tests;

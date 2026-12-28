@@ -12,7 +12,7 @@ use anyhow::{Result, ensure};
 use batch::Batches;
 pub use cache::FreshVectors;
 pub use config::*;
-pub use runtime::{Local, Runtime};
+pub use runtime::{Local, Runtime, active_worker_pids};
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 pub use textflow_models as models;
@@ -22,6 +22,20 @@ use textflow_semantic::Output;
 pub type Check<'a> = textflow_semantic::Check<'a>;
 pub type Progress<'a> = textflow_semantic::Progress<'a>;
 pub type Tokenize<'a> = dyn Fn(&str) -> Vec<String> + 'a;
+
+/// Optional lexical refinement for EmbedRank. The Compute entry point can
+/// reuse its built-in dictionary without pulling a second tagger into this crate.
+pub struct KeywordTagger<'a> {
+    pub name: &'static str,
+    pub role: &'a dyn Fn(&str) -> semantic::KeywordRole,
+}
+
+struct Lexicon<'a> {
+    tokenize: &'a Tokenize<'a>,
+    tagger: KeywordTagger<'a>,
+    ordered: bool,
+    keyword_len: &'a dyn Fn(usize) -> usize,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Document<'a> {
@@ -49,6 +63,43 @@ pub fn analyze(
     runtime: &mut dyn Runtime,
     context: Context<'_>,
 ) -> Result<Output> {
+    analyze_with_tagger(
+        plan,
+        records,
+        runtime,
+        context,
+        KeywordTagger {
+            name: "lexical_zh_en",
+            role: &semantic::keyword_role,
+        },
+    )
+}
+
+pub fn analyze_with_tagger(
+    plan: &Plan,
+    records: &[Document<'_>],
+    runtime: &mut dyn Runtime,
+    context: Context<'_>,
+    tagger: KeywordTagger<'_>,
+) -> Result<Output> {
+    analyze_with_token_order(plan, records, runtime, context, tagger, true, &|i| {
+        records[i].tokens.len()
+    })
+}
+
+/// Use the token order policy of the preparation path, even when multiple
+/// downstream analyses are evaluated with separate semantic plans.
+/// `keyword_len(i)` gives the number of source tokens before any generated
+/// n-gram features appended to record `i`. Only document EmbedRank uses it.
+pub fn analyze_with_token_order(
+    plan: &Plan,
+    records: &[Document<'_>],
+    runtime: &mut dyn Runtime,
+    context: Context<'_>,
+    tagger: KeywordTagger<'_>,
+    ordered: bool,
+    keyword_len: &dyn Fn(usize) -> usize,
+) -> Result<Output> {
     let Context {
         tokenize,
         cache,
@@ -59,6 +110,7 @@ pub fn analyze(
     check()?;
     plan.validate()?;
     ensure!(!records.is_empty(), "请先导入语料");
+    let cache_namespace = runtime.cache_namespace(plan.backend)?;
     let start = Instant::now();
     let mut output = Output {
         details: json!({"backend":plan.backend,"batch_size":plan.batch_size,"documents":records.len()}),
@@ -80,6 +132,7 @@ pub fn analyze(
     };
     let mut session = Batches {
         runtime,
+        cache_namespace,
         cache: db,
         active: None,
         engine: None,
@@ -102,7 +155,12 @@ pub fn analyze(
             plan,
             embedding,
             records,
-            tokenize,
+            Lexicon {
+                tokenize,
+                tagger,
+                ordered,
+                keyword_len,
+            },
             &mut session,
             &mut output,
             &mut |n, s| progress(n * stop, s),

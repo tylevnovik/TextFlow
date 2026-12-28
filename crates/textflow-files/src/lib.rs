@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 mod limited;
 pub use limited::LimitedCopy;
+mod memory;
+pub use memory::xlsx_expanded_bytes;
 mod input;
 pub use input::{
     Delimiter, FileReader, ReadOptions, Table, TextEncoding, from_json, read, value_text, visit,
@@ -13,11 +15,12 @@ pub use output::{Cell, Sheet, clipboard_row, write_csv, write_workbook};
 mod cache;
 pub use cache::ExportCache;
 mod charts;
-pub use charts::warm_fonts;
+pub use charts::{png_workspace, warm_fonts};
 mod report;
 use anyhow::{Context, Result, ensure};
 pub use report::{
-    ArchiveTable, ArchiveWriter, ExportTicket, Formats, OutputFile, Report, StoredTable,
+    ArchiveTable, ArchiveWriter, ChartOptions, CsvOptions, ExportOptions, ExportTicket, Formats,
+    Freeze, OutputFile, Report, StoredTable, WorkbookOptions,
 };
 use std::{fs, path::Path};
 

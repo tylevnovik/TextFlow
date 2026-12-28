@@ -1,8 +1,8 @@
 ; Built by textflow-dist. HKCU only, with a private test mode.
 Unicode true
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 32
+; Keep build and upgrade times bounded for 1.54 GB of mostly quantized weights.
+SetCompressor zlib
 ManifestDPIAware true
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -13,7 +13,7 @@ ManifestDPIAware true
 !define APP "TextFlow Studio (Rust)"
 !define LINK "TextFlow Studio (Rust)"
 !define PRODUCT_KEY "com.textflow.studio.rust"
-!define CONTENTS "包括原生桌面应用、独立计算程序和三个教学项目。语义分析模型可在模型中心按需安装。"
+!define CONTENTS "包括原生桌面应用、独立计算程序、三个教学项目和八个本地模型。安装后即可离线分析，无需另行下载模型。"
 InstallDir "$LOCALAPPDATA\Programs\TextFlow Studio Rust"
 Name "${APP}"
 OutFile "${OUTPUT}"
@@ -36,7 +36,7 @@ VIAddVersionKey "LegalCopyright" "TextFlow Studio Developers"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\textflow-studio.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "启动 TextFlow Studio"
 !insertmacro MUI_PAGE_FINISH
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除应用程序和随附的分析引擎。工作区、项目、词典、运行记录与导出文件将保留在本机。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "将移除应用程序、分析引擎和随包模型。工作区、另行安装的模型、项目、词典、运行记录与导出文件将保留在本机。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"

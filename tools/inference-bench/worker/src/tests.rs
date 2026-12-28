@@ -3,6 +3,10 @@ use serde_json::{Value, json};
 use std::{io::Cursor, time::Instant};
 use textflow_neural::{Batch, Prediction};
 
+mod compact;
+mod grouped;
+mod tasks;
+
 fn options(extra: &[&str]) -> Result<Options> {
     Options::parse(
         [
@@ -30,7 +34,7 @@ fn options_check_models_and_worker_limits() {
         384
     );
     for args in [
-        vec!["--model", "chinese-ner"],
+        vec!["--model", "missing-model"],
         vec!["--batch", "0"],
         vec!["--batch", "65"],
         vec!["--threads", "257"],
@@ -45,7 +49,8 @@ fn options_check_models_and_worker_limits() {
 #[test]
 fn keeps_input_order_whitespace_and_final_partial_batch() -> Result<()> {
     let input = "\u{feff}  交通 🚲  \r\n\t\r\npaper\n研究\n";
-    let corpus = corpus::parse(input.as_bytes(), 2)?;
+    let opt = options(&["--batch", "2"])?;
+    let corpus = corpus::parse(input.as_bytes(), &opt)?;
     assert_eq!(
         (
             corpus.texts,
@@ -63,9 +68,9 @@ fn keeps_input_order_whitespace_and_final_partial_batch() -> Result<()> {
         texts.extend(batch.items.into_iter().map(|i| i.text));
     }
     assert_eq!(texts, ["  交通 🚲  ", "paper", "研究"]);
-    assert!(corpus::parse(&[0xff], 1).is_err());
-    assert!(corpus::parse(b"\n  \n", 1).is_err());
-    assert!(corpus::parse(&vec![b'a'; 256 * 1024 + 1], 1).is_err());
+    assert!(corpus::parse(&[0xff], &opt).is_err());
+    assert!(corpus::parse(b"\n  \n", &opt).is_err());
+    assert!(corpus::parse(&vec![b'a'; 256 * 1024 + 1], &opt).is_err());
     Ok(())
 }
 
@@ -78,7 +83,7 @@ fn rejects_skipped_invalid_or_non_normalized_predictions() -> Result<()> {
         values: vec![0.6, 0.8],
         ..Default::default()
     };
-    assert!(protocol::validate(&good, &opt)? < 1e-5);
+    assert!(protocol::validate(&good, &opt, None)? < 1e-5);
     for bad in [
         Prediction {
             tokens: 0,
@@ -105,13 +110,18 @@ fn rejects_skipped_invalid_or_non_normalized_predictions() -> Result<()> {
             ..good
         },
     ] {
-        assert!(protocol::validate(&bad, &opt).is_err());
+        assert!(protocol::validate(&bad, &opt, None).is_err());
     }
     Ok(())
 }
 
 fn ready() -> Value {
     json!({"event":"ready","protocol":2,"engine":"rten/0.28.0","fingerprint":"f".repeat(64)})
+}
+fn ready_with(engine: &str) -> Value {
+    let mut message = ready();
+    message["engine"] = json!(engine);
+    message
 }
 fn rows(count: usize) -> Value {
     let row = json!({"truncated":false,"tokens":5,"values":[0.6,0.8]});
@@ -120,14 +130,18 @@ fn rows(count: usize) -> Value {
 fn simulate(responses: &[Value]) -> Result<(Value, Vec<u8>)> {
     let mut opt = options(&["--batch", "2", "--repeats", "2"])?;
     opt.model.dimensions = 2;
-    let corpus = corpus::parse(b"apple\nbanana\ngrape", 2)?;
+    simulate_with(&opt, b"apple\nbanana\ngrape", responses)
+}
+
+fn simulate_with(opt: &Options, raw: &[u8], responses: &[Value]) -> Result<(Value, Vec<u8>)> {
+    let corpus = corpus::parse(raw, opt)?;
     let mut output = Vec::new();
     let wire = responses
         .iter()
         .map(|reply| format!("{reply}\n"))
         .collect::<String>();
     let report = protocol::run(
-        &opt,
+        opt,
         &corpus,
         Instant::now(),
         Cursor::new(wire),
@@ -151,6 +165,13 @@ fn excludes_warmup_and_retains_last_batch() -> Result<()> {
     assert_eq!(report["passes_seconds"].as_array().unwrap().len(), 2);
     assert_eq!(report["texts"], 3);
     assert_eq!(report["tokens"], 15);
+    assert_eq!(report["frames_per_pass"], 2);
+    assert_eq!(report["reply_format"], "json");
+    assert_eq!(report["batches_per_pass"], 2);
+    assert_eq!(report["last_batch"], 1);
+    assert_eq!(report["precision"], "fp32");
+    assert_eq!(report["source_precision"], "fp32");
+    assert_eq!(report["activation_quantization"], "none");
     let requests = std::str::from_utf8(&wire)?
         .lines()
         .map(|line| serde_json::from_str::<Batch>(line).unwrap().items.len())
@@ -191,7 +212,7 @@ fn rejects_incompatible_workers_errors_and_incomplete_frames() {
             .contains("backend unavailable")
     );
     let opt = options(&[]).unwrap();
-    let corpus = corpus::parse(b"one", 1).unwrap();
+    let corpus = corpus::parse(b"one", &opt).unwrap();
     let wire = Cursor::new(ready().to_string());
     assert!(
         protocol::run(&opt, &corpus, Instant::now(), wire, Vec::new(), || {})

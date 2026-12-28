@@ -47,6 +47,50 @@ pub enum Operator {
     Lte,
 }
 
+// The result gate receives a numeric threshold from Studio. JSON preserves
+// 0 and 0.0 as different spellings, but they denote the same measurement.
+// Keep integer precision for counts above f64's exact range.
+#[derive(PartialEq)]
+enum MetricNumber {
+    Integer(i128),
+    Decimal(f64),
+}
+fn metric_number(value: &Value) -> Option<MetricNumber> {
+    if !value.is_number() && !value.is_string() {
+        return None;
+    }
+    let integer = value
+        .as_i64()
+        .map(i128::from)
+        .or_else(|| value.as_u64().map(i128::from))
+        .or_else(|| value.as_str()?.trim().parse::<i128>().ok());
+    if let Some(n) = integer {
+        return Some(MetricNumber::Integer(n));
+    }
+    let n = number(value)?;
+    Some(if n.fract() == 0. && n.abs() <= u64::MAX as f64 {
+        MetricNumber::Integer(n as i128)
+    } else {
+        MetricNumber::Decimal(n)
+    })
+}
+impl Operator {
+    pub(super) fn accepts_metric(&self, observed: &Value, threshold: &Value) -> bool {
+        if observed.is_null() {
+            return false;
+        }
+        if threshold.is_number() && matches!(self, Self::Eq | Self::Neq) {
+            let Some((x, y)) = metric_number(observed).zip(metric_number(threshold)) else {
+                return false;
+            };
+            return (x == y) == matches!(self, Self::Eq);
+        }
+        // String thresholds in saved requests and row-level condition routing
+        // preserve identifiers, including leading zeros.
+        Predicate::new(self, std::slice::from_ref(threshold)).matches(observed)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Condition {
@@ -102,7 +146,7 @@ impl Condition {
     }
 }
 impl<'a> Predicate<'a> {
-    pub(super) fn new(op: &'a Operator, values: &[Value]) -> Self {
+    fn new(op: &'a Operator, values: &[Value]) -> Self {
         let labels = values
             .iter()
             .map(text)

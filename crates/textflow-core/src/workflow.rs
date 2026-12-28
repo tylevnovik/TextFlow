@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+mod defaults;
 mod lineage;
 pub use lineage::{Direction, Lineage};
 mod semantic;
@@ -16,6 +17,13 @@ pub struct Workflow {
     pub edges: Vec<Edge>,
     #[serde(flatten)]
     pub meta: Map<String, Value>,
+}
+
+impl Workflow {
+    /// Same canonical identity as the workflow recorded by a successful run.
+    pub fn snapshot_hash(&self) -> Result<String> {
+        crate::native::snapshot_digest(&serde_json::to_value(self)?)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -96,7 +104,29 @@ impl CatalogEntry {
         let param = self
             .parameter(key)
             .ok_or_else(|| anyhow::anyhow!("未找到参数 {key}"))?;
+        if key == "feature_term_count"
+            && matches!(
+                self.kind.as_str(),
+                "similarity_analysis" | "feature_term_selection"
+            )
+        {
+            let s = text.trim();
+            if s.eq_ignore_ascii_case("all") {
+                return Ok(json!("all"));
+            }
+            let Some(n) = s.parse::<usize>().ok().filter(|&n| n > 0) else {
+                anyhow::bail!("{}需要正整数，或选择不限制词数", param.label);
+            };
+            return Ok(if original.is_number() {
+                json!(n)
+            } else {
+                json!(n.to_string())
+            });
+        }
         let typed = param.parse(text, original)?;
+        if self.kind == "keyword_extraction" && key == "rank_window" {
+            ensure!(typed.as_f64() != Some(1.), "词图窗口为 0（自动）或 2 到 64");
+        }
         if let Some(n) = typed.as_f64()
             && let Some(ui) = crate::model::rows(&self.ui["layout"])
                 .iter()
@@ -109,7 +139,17 @@ impl CatalogEntry {
                 ensure!(n <= max, "{} 不可高于 {max}", param.label)
             }
             if ui["step"] == 1 {
-                ensure!(n.fract() == 0., "{} 需要整数", param.label)
+                ensure!(n.fract() == 0., "{} 需要整数", param.label);
+                // JSON differentiates 3 from 3.0. Canonicalize exact integer
+                // inputs before deserializing native usize/i64 settings.
+                if typed.is_f64() {
+                    ensure!(
+                        n.abs() <= 9_007_199_254_740_991.,
+                        "{} 超出精确整数范围",
+                        param.label
+                    );
+                    return Ok(json!(n as i64));
+                }
             }
         }
         Ok(typed)
@@ -402,14 +442,23 @@ impl Workflow {
     }
 
     pub fn add(&mut self, d: &CatalogEntry, position: Position) -> String {
+        self.insert_node(d, position, d.default_config())
+    }
+
+    pub fn add_for_corpus(
+        &mut self,
+        d: &CatalogEntry,
+        position: Position,
+        corpus: &crate::model::Corpus,
+    ) -> String {
+        self.insert_node(d, position, d.initial_config(corpus))
+    }
+
+    fn insert_node(&mut self, d: &CatalogEntry, position: Position, config: Value) -> String {
         let id = (1..)
             .map(|i| format!("node-{}-{i}", d.kind))
             .find(|id| self.node(id).is_none())
             .unwrap();
-        let mut config = Map::new();
-        for p in &d.params {
-            config.insert(p.param_id.clone(), p.default_value.clone());
-        }
         let mut extra = Map::new();
         extra.insert("size".into(), d.graph["size"].clone());
         extra.insert(
@@ -423,7 +472,7 @@ impl Workflow {
             inputs: d.inputs.clone(),
             outputs: d.outputs.clone(),
             position,
-            config: Value::Object(config),
+            config,
             ui_state: json!({"bypassed":false,"collapsed":false}),
             extra,
         });

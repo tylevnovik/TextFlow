@@ -69,7 +69,12 @@ struct Scores<'a> {
 fn round(v: f64) -> f64 {
     (v * 1e4).round_ties_even() / 1e4
 }
-fn compute<'a>(year: i64, rows: &'a [TermYear], metrics: &[Value]) -> Vec<Scores<'a>> {
+fn compute<'a>(
+    year: i64,
+    rows: &'a [TermYear],
+    metrics: &[Value],
+    cfg: &crate::AnalysisTuning,
+) -> Vec<Scores<'a>> {
     let graph = metrics
         .iter()
         .filter_map(|r| {
@@ -90,10 +95,12 @@ fn compute<'a>(year: i64, rows: &'a [TermYear], metrics: &[Value]) -> Vec<Scores
         record.last = record.last.max(row.year);
         record.tf += row.tf_in_year;
         record.df += row.df_in_year;
-        if (year - 2..=year).contains(&row.year) {
+        if (year + 1 - cfg.recent_years..=year).contains(&row.year) {
             record.recent += row.tf_in_year;
         }
-        if (year - 7..year - 2).contains(&row.year) {
+        if (year + 1 - cfg.recent_years - cfg.baseline_years..year + 1 - cfg.recent_years)
+            .contains(&row.year)
+        {
             record.baseline += row.tf_in_year;
         }
     }
@@ -106,7 +113,11 @@ fn compute<'a>(year: i64, rows: &'a [TermYear], metrics: &[Value]) -> Vec<Scores
             let baseline = data.baseline as f64;
             let growth = (recent + 1.) / (baseline + 1.);
             let age = (data.last as f64 - data.first as f64 + 1.).max(1.);
-            let recency = if data.first >= year - 3 { 1. } else { 0.3 };
+            let recency = if data.first >= year - cfg.recent_years {
+                1.
+            } else {
+                0.3
+            };
             let novelty = recency / (1. + baseline / denominator) * (1. + recent / denominator);
             let bridge = (between * 5. + pr * 2.).min(1.);
             let disruption = (growth / (1. + growth)) * 0.7 + bridge * 0.3;
@@ -210,6 +221,7 @@ impl Technology {
         &self,
         t: &mut Tables,
         operations: &mut BTreeMap<String, StageRun>,
+        cfg: &crate::AnalysisTuning,
     ) -> Result<()> {
         let start = Instant::now();
         let graph = t
@@ -217,7 +229,7 @@ impl Technology {
             .get("graph_metric_table")
             .filter(|_| self.use_graph_metrics)
             .map_or(&[][..], Vec::as_slice);
-        let scores = compute(self.indicator_current_year, &t.term_year_table, graph);
+        let scores = compute(self.indicator_current_year, &t.term_year_table, graph, cfg);
         let indicators = scores
             .iter()
             .map(serde_json::to_value)
@@ -225,11 +237,15 @@ impl Technology {
         t.extra.insert("technology_indicator_table", indicators);
         let mut info = StageRun::elapsed(
             start,
-            "近三年与前五年的词频、增长和网络指标",
+            if cfg.recent_years == 3 && cfg.baseline_years == 5 {
+                "近三年与前五年的词频、增长和网络指标"
+            } else {
+                "自定时间窗口的词频、增长和网络指标"
+            },
             t.term_year_table.len(),
             scores.len(),
         );
-        info.details = json!({"current_year":self.indicator_current_year,"use_graph_metrics":self.use_graph_metrics});
+        info.details = json!({"current_year":self.indicator_current_year,"recent_years":cfg.recent_years,"baseline_years":cfg.baseline_years,"use_graph_metrics":self.use_graph_metrics});
         operations.insert("technology_indicators".into(), info);
         if let Some(params) = &self.classification {
             let start = Instant::now();
@@ -266,7 +282,7 @@ mod tests {
             df_in_year: 1,
             ratio_in_year: 1.,
         });
-        let out = compute(2026, &rows, &[]);
+        let out = compute(2026, &rows, &[], &Default::default());
         let s = &out[0];
         assert_eq!(
             (s.recent_tf, s.baseline_tf, s.total_tf, s.total_df),
@@ -278,7 +294,7 @@ mod tests {
             Thresholds::default().label(s)["technology_class"],
             "monitor"
         );
-        let new = compute(2026, &rows[3..5], &[]);
+        let new = compute(2026, &rows[3..5], &[], &Default::default());
         assert_eq!(
             Thresholds::default().label(&new[0])["technology_class"],
             "emerging"

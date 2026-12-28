@@ -1,4 +1,7 @@
 mod archive;
+mod options;
+#[cfg(test)]
+mod tests;
 use super::plan::{Plan, SINKS};
 use crate::{
     model::{Progress, field, rows},
@@ -86,16 +89,87 @@ pub(super) fn validate_sink(node: &Node) -> Result<()> {
             node.label
         )
     }
+    options::parse(node)?;
     Ok(())
 }
 
-pub fn write(
+/// The resident report is already reflected in available memory. Budget
+/// only the extra archive, previews and concurrently rendered output.
+pub(super) fn can_overlap(
     plan: &Plan,
-    run_dir: &Path,
-    run_id: &str,
     report: &Report<'_>,
-    cache: &textflow_files::ExportCache,
+    token_count: usize,
+    workers: usize,
+    available: Option<u64>,
+) -> bool {
+    let Some(free) = available else {
+        return token_count < 2_000_000;
+    };
+    let dpi = plan
+        .ordered()
+        .filter(|n| n.node_type == "save_png" && enabled(n))
+        .map(|n| n.config["chart_dpi"].as_u64().unwrap_or(320).min(1200) as u32)
+        .max();
+    package_scratch(report, token_count, workers, dpi) <= free
+}
+
+fn package_scratch(
+    report: &Report<'_>,
+    token_count: usize,
+    workers: usize,
+    dpi: Option<u32>,
+) -> u64 {
+    let mut bytes = 0u64;
+    for table in &report.sheets {
+        let columns = table.fields.len().max(1) as u64;
+        // Gzip output grows in memory. Only the first 50 records are
+        // decoded to dynamic values for previews. CSV and XLSX stream.
+        let rows = table.count as u64;
+        let per_column = rows.saturating_mul(16).saturating_add(rows.min(50) * 96);
+        bytes = bytes.saturating_add(columns.saturating_mul(per_column));
+        if textflow_compute::result_base(table.key) == "filtered_documents" {
+            bytes = bytes.saturating_add((token_count as u64).saturating_mul(8));
+        }
+    }
+    let raster = dpi.map(textflow_files::png_workspace).unwrap_or_default();
+    let per_worker = raster.saturating_add(1 << 20);
+    bytes.saturating_add(per_worker.saturating_mul(workers as u64))
+}
+
+#[test]
+fn packing_uses_retained_tables_and_pixels_instead_of_the_input_length() -> Result<()> {
+    let terms = [json!({"term":"研究","tf":50})];
+    let mut report = Report {
+        title: "归档",
+        summary: vec![],
+        notes: vec![],
+        sheets: vec![textflow_files::Sheet::json(
+            "frequency_table",
+            "统计",
+            &terms,
+        )?],
+    };
+    let small = package_scratch(&report, 10, 8, None);
+    assert_eq!(package_scratch(&report, 4_000_000, 8, None), small);
+    assert!(
+        package_scratch(&report, 10, 8, Some(1200)) > package_scratch(&report, 10, 8, Some(320))
+    );
+    report.sheets.push(textflow_files::Sheet::json(
+        "filtered_documents",
+        "词项",
+        &terms,
+    )?);
+    assert!(package_scratch(&report, 4_000_000, 8, None) > small + 30 * (1 << 20));
+    Ok(())
+}
+
+pub(super) fn write<'a>(
+    delivery: &Delivery<'a>,
+    report: &Report<'a>,
+    parallel: bool,
 ) -> Result<Vec<Export>> {
+    let (plan, run_dir, run_id, cache) =
+        (delivery.plan, delivery.dir, delivery.run, delivery.cache);
     let mut counts = std::collections::HashMap::new();
     let sinks = plan
         .ordered()
@@ -111,9 +185,10 @@ pub fn write(
     }
     let mut notes = report.notes.clone();
     notes.push(run_note(plan, run_id));
-    let write = |&(node, ordinal): &(&Node, usize)| -> Result<Export> {
+    let write = |&(node, ordinal): &(&'a Node, usize)| -> Result<Export> {
         let start = Instant::now();
         let (format, folder, default, formats) = sink(node);
+        let settings = options::parse(node)?;
         let mut keys = plan.output_keys(node);
         if formats.html && node.config["include_audit"] == false {
             keys.retain(|key| {
@@ -133,7 +208,7 @@ pub fn write(
             .cloned()
             .collect::<Vec<_>>();
         let view = textflow_files::Report {
-            title: report.title,
+            title: options::report_title(node).unwrap_or(report.title),
             summary: report.summary.clone(),
             notes: notes.clone(),
             sheets: selected,
@@ -156,7 +231,10 @@ pub fn write(
         let rename = !prefix.is_empty() && prefix != default;
         let mut files = vec![];
         let mut tickets = vec![];
-        let (paths, reused) = view.write_prepared(&target, formats, dpi, Some(cache))?;
+        let (paths, reused) =
+            view.write_configured(&target, formats, dpi, settings, Some(cache), &|| {
+                Ok(delivery.control.memory_budget()?.usable_bytes)
+            })?;
         for textflow_files::OutputFile { path, ticket } in paths {
             if let Some(ticket) = ticket {
                 tickets.push(ticket);
@@ -189,10 +267,11 @@ pub fn write(
     };
     // A separate file per sink, with deterministic collection order. The shared
     // pool bounds the number of open workbooks and concurrent memory users.
-    if sinks.len() > 1 && runtime::threads() > 1 {
+    if parallel && sinks.len() > 1 && runtime::threads() > 1 {
         runtime::install(|| sinks.par_iter().map(write).collect())
     } else {
-        sinks.iter().map(write).collect()
+        // Width inside one stream remains available when sinks take turns.
+        runtime::install(|| sinks.iter().map(write).collect())
     }
 }
 
@@ -227,6 +306,7 @@ pub(in crate::native) fn export(
     control: &RunControl,
     emit: &mut dyn FnMut(Progress),
 ) -> Result<Value> {
+    let control = &control.clone().guard_memory();
     let mut task = Task::start(control, emit);
     task.step(0.01, "核对运行记录")?;
     let root = src.root();
@@ -357,16 +437,18 @@ pub(in crate::native) fn export(
             files.push(json!({"path":dest.join(&filename),"format":fmt}));
         }
         if formats.contains(&"xlsx") && !found.contains("xlsx") {
-            archive::current_workbook(src, stage, &mut task)?;
+            archive::current_workbook(src, run, stage, &mut task)?;
             files.push(json!({"path":dest.join("tables.xlsx"),"format":"xlsx"}));
             found.insert("xlsx".to_owned());
         }
         task.commit("核对输出文件", "保存导出目录")?;
         Ok(files)
     });
-    // A serializer may wrap a stop as a generic I/O error. The staging
-    // directory is already gone and the typed stop takes precedence.
-    control.check()?;
+    // A serializer may wrap a stop as a generic I/O error. Restore its
+    // type only on failure. A successful directory rename is final.
+    if pending.is_err() && control.is_stopping() {
+        return Err(textflow_compute::Stopped.into());
+    }
     let files = pending?;
     let missing = formats
         .into_iter()

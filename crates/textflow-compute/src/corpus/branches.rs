@@ -164,7 +164,7 @@ impl Program {
                             ("time_bucket_assignments", "时间分桶", cfg.assign(&input)?)
                         }
                         Operation::SplitCorpus(cfg) => {
-                            ("split_assignments", "按比例划分语料", cfg.assign(&input)?)
+                            ("split_assignments", cfg.method(), cfg.assign(&input)?)
                         }
                         _ => unreachable!(),
                     };

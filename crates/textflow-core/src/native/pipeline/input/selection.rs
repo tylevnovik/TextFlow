@@ -134,7 +134,7 @@ impl Selection {
         })
     }
 
-    pub(super) fn matches(&self, d: &Value) -> bool {
+    pub(in crate::native::pipeline) fn matches(&self, d: &Value) -> bool {
         match self {
             Self::All => true,
             Self::Ids(ids) => ids.contains(field(d, "doc_id")),

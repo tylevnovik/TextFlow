@@ -7851,7 +7851,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-compute"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "csv",
@@ -7865,6 +7865,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sysinfo",
  "tempfile",
  "textflow-files",
  "textflow-kernels",
@@ -7875,7 +7876,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -7902,7 +7903,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-dist"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -7912,12 +7913,13 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "textflow-models",
  "zip",
 ]
 
 [[package]]
 name = "textflow-files"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "calamine",
@@ -7937,11 +7939,17 @@ dependencies = [
 
 [[package]]
 name = "textflow-infer"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ort",
+ "rayon",
  "rten",
+ "rten-gemm",
+ "rten-onnx",
+ "rten-simd",
+ "rten-tensor",
+ "rten-vecmath",
  "serde",
  "serde_json",
  "textflow-models",
@@ -7952,7 +7960,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-kernels"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "foldhash 0.2.0",
@@ -7962,7 +7970,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-language"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "fs2",
@@ -7978,7 +7986,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-models"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "fs2",
@@ -7993,24 +8001,26 @@ dependencies = [
 
 [[package]]
 name = "textflow-neural"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "serde",
 ]
 
 [[package]]
 name = "textflow-semantic"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "rayon",
  "serde",
  "serde_json",
+ "unicode-normalization-alignments",
 ]
 
 [[package]]
 name = "textflow-studio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -8019,6 +8029,8 @@ dependencies = [
  "resvg",
  "serde",
  "serde_json",
+ "sha2",
+ "tempfile",
  "textflow-core",
  "textflow-models",
  "tiny-skia",
@@ -8026,7 +8038,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-wasm"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "serde",

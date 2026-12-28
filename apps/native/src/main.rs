@@ -2,6 +2,7 @@
     all(windows, not(debug_assertions), not(feature = "capture")),
     windows_subsystem = "windows"
 )]
+mod coach;
 mod corpus;
 mod diagnostic;
 mod dictionary;
@@ -13,6 +14,7 @@ mod grid;
 mod guide;
 mod ingest;
 mod models;
+mod monitor;
 mod overview;
 mod preferences;
 mod projects;
@@ -23,6 +25,7 @@ mod results;
 mod shell;
 mod widgets;
 
+use coach::GuidedControl;
 use forms::{Editor, Form, Intent, Item};
 use gpui_liquid_glass::{
     Choice, Dialog, Glass, Mode, Motion, Notice, Palette, Picker, PickerStyle, Placement, Question,

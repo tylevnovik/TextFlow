@@ -1,6 +1,6 @@
 //! Tabular export. The analysis holds typed tables, not a second JSON tree.
 //! Only the current row and the small report previews need materializing.
-use super::value_text;
+use super::{CsvOptions, Freeze, WorkbookOptions, value_text};
 mod compressed;
 mod flat;
 use anyhow::{Context, Result, ensure};
@@ -210,9 +210,17 @@ fn clipboard_preserves_order_and_numeric_cells() {
 }
 
 pub fn write_csv(sheet: &Sheet<'_>, path: &Path) -> Result<()> {
+    csv_with_options(sheet, path, CsvOptions::default())
+}
+
+pub(crate) fn csv_with_options(sheet: &Sheet<'_>, path: &Path, options: CsvOptions) -> Result<()> {
     let mut file = BufWriter::new(File::create_new(path)?);
-    file.write_all(&[0xef, 0xbb, 0xbf])?;
-    let mut output = csv::Writer::from_writer(file);
+    if options.utf8_bom {
+        file.write_all(&[0xef, 0xbb, 0xbf])?;
+    }
+    let mut output = csv::WriterBuilder::new()
+        .delimiter(options.delimiter.byte())
+        .from_writer(file);
     for name in &sheet.fields {
         output.write_field(safe_text(name).as_bytes())?;
     }
@@ -304,8 +312,16 @@ fn write_text(sheet: &mut Worksheet, r: u32, c: u16, text: &str) -> Result<()> {
 /// Stream to a temporary file, leaving no partial workbook on error. A table
 /// with more rows than Excel allows is split across numbered worksheets.
 pub fn write_workbook(tables: &[Sheet<'_>], path: &Path) -> Result<()> {
+    workbook_with_options(tables, path, WorkbookOptions::default())
+}
+
+pub(crate) fn workbook_with_options(
+    tables: &[Sheet<'_>],
+    path: &Path,
+    options: WorkbookOptions,
+) -> Result<()> {
     ensure!(!path.exists(), "目标工作簿已存在");
-    let mut book = StreamBook::new();
+    let mut book = StreamBook::configured(options);
     book.add_tables(tables)?;
     for t in tables {
         t.checkpoint()?;
@@ -317,18 +333,23 @@ pub fn write_workbook(tables: &[Sheet<'_>], path: &Path) -> Result<()> {
 /// already reside in the streaming writer's temporary files.
 pub(crate) struct StreamBook {
     workbook: Workbook,
+    options: WorkbookOptions,
     used: HashSet<String>,
     header: Format,
     parts: Vec<compressed::Part>,
 }
 impl StreamBook {
     pub(crate) fn new() -> Self {
+        Self::configured(WorkbookOptions::default())
+    }
+    fn configured(options: WorkbookOptions) -> Self {
         let header = Format::new()
             .set_bold()
             .set_font_color(0xffffff)
             .set_background_color(0x1550a4);
         Self {
             workbook: Workbook::new(),
+            options,
             used: HashSet::new(),
             header,
             parts: vec![],
@@ -353,6 +374,7 @@ impl StreamBook {
                 jobs.push((table, start..end));
             }
         }
+        let options = self.options;
         let sheets = &mut self.workbook.worksheets_mut()[first..];
         if jobs.len() > 1 && total >= 4096 && rayon::current_thread_index().is_some() {
             use rayon::prelude::*;
@@ -370,7 +392,7 @@ impl StreamBook {
                     if (compress && range.len() >= compressed::MIN_ROWS)
                         || compressed::eligible(table, range.len())
                     {
-                        compressed::part(first + offset, table, range).map(Some)
+                        compressed::part(first + offset, table, range, options).map(Some)
                     } else {
                         fill(sheet, table, range).map(|_| None)
                     }
@@ -384,7 +406,7 @@ impl StreamBook {
             for (offset, (sheet, (table, range))) in sheets.iter_mut().zip(jobs).enumerate() {
                 if compressed::eligible(table, range.len()) {
                     self.parts
-                        .push(compressed::part(first + offset, table, range)?);
+                        .push(compressed::part(first + offset, table, range, options)?);
                 } else {
                     fill(sheet, table, range)?;
                 }
@@ -407,7 +429,16 @@ impl StreamBook {
         sheet
             .set_name(name(table.label, used))?
             .set_tab_color(0x1476e6);
-        sheet.set_freeze_panes(1, 1)?.set_row_height(0, 24.)?;
+        match self.options.freeze {
+            Freeze::HeaderAndFirst => {
+                sheet.set_freeze_panes(1, 1)?;
+            }
+            Freeze::Header => {
+                sheet.set_freeze_panes(1, 0)?;
+            }
+            Freeze::None => {}
+        }
+        sheet.set_row_height(0, 24.)?;
         for (c, key) in table.fields.iter().enumerate() {
             let width = match key.as_str() {
                 "raw_text" | "title" | "title_a" | "title_b" | "filtered_tokens" | "top_terms"
@@ -419,7 +450,9 @@ impl StreamBook {
             sheet.set_column_width(c as u16, width)?;
             sheet.write_string_with_format(0, c as u16, key, header)?;
         }
-        sheet.autofilter(0, 0, count as u32, table.fields.len() as u16 - 1)?;
+        if self.options.autofilter {
+            sheet.autofilter(0, 0, count as u32, table.fields.len() as u16 - 1)?;
+        }
         Ok(())
     }
     pub(crate) fn finish(self, path: &Path) -> Result<()> {

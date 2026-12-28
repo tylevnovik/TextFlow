@@ -5,11 +5,35 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use textflow_models::{Model, ModelStore};
 
-use crate::{Options, encode::Padded};
+use crate::{Options, encode::Padded, schedule::Pools, specialized};
+use textflow_neural::Backend;
 
-pub(crate) trait Backend {
-    fn name(&self) -> &'static str;
-    fn forward(&mut self, batch: &Padded) -> Result<Vec<f32>>;
+pub(crate) enum Engine {
+    Cpu {
+        network: Network,
+        pools: Pools,
+    },
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Windows(Box<crate::windows::Accelerated>),
+}
+
+pub(crate) enum Network {
+    Graph(Box<CpuGraph>),
+    Specialized(Box<specialized::Encoder>),
+}
+
+impl Engine {
+    pub(crate) fn name(&self) -> &str {
+        match self {
+            Self::Cpu { network, .. } => match network {
+                Network::Graph(graph) if graph.parallel => textflow_neural::RTEN_PARALLEL_ENGINE,
+                Network::Graph(_) => "rten/0.28.0",
+                Network::Specialized(worker) => worker.name(),
+            },
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            Self::Windows(w) => w.name(),
+        }
+    }
 }
 
 pub(crate) fn open(
@@ -17,15 +41,27 @@ pub(crate) fn open(
     model: &'static Model,
     weights: Vec<u8>,
     options: &Options,
-) -> Result<Box<dyn Backend>> {
-    match options.backend.as_str() {
-        "rten" => Ok(Box::new(Cpu::new(model, weights, options.threads)?)),
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        "ort" | "directml" => Ok(Box::new(crate::windows::Accelerated::new(
-            _store, model, weights, options,
+) -> Result<Engine> {
+    let pools = Pools::new(options.threads, options.backend)?;
+    let network = match options.backend {
+        Backend::Rten | Backend::RtenParallel => Network::Graph(Box::new(CpuGraph::new(
+            model,
+            weights,
+            options.backend.grouped(),
         )?)),
-        _ => anyhow::bail!("该系统不支持所选加速后端，请选择 RTen"),
-    }
+        Backend::Specialized | Backend::SpecializedQ8 => Network::Specialized(Box::new(
+            specialized::Encoder::new(model, weights, options.backend, pools.dispatch.as_ref())?,
+        )),
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        Backend::Ort | Backend::Directml => {
+            return Ok(Engine::Windows(Box::new(crate::windows::Accelerated::new(
+                _store, model, weights, options,
+            )?)));
+        }
+        #[cfg(not(all(windows, target_arch = "x86_64")))]
+        Backend::Ort | Backend::Directml => anyhow::bail!("该系统不支持所选加速后端，请选择 RTen"),
+    };
+    Ok(Engine::Cpu { network, pools })
 }
 
 pub(crate) fn input_names(model: &Model, actual: &[&str]) -> Result<()> {
@@ -37,15 +73,17 @@ pub(crate) fn input_names(model: &Model, actual: &[&str]) -> Result<()> {
     Ok(())
 }
 
-struct Cpu {
+pub(crate) struct CpuGraph {
     model: &'static Model,
     graph: rten::Model,
-    pool: Arc<rten::ThreadPool>,
+    parallel: bool,
 }
 
-impl Cpu {
-    fn new(model: &'static Model, weights: Vec<u8>, threads: usize) -> Result<Self> {
-        let graph = rten::ModelOptions::with_all_ops().load(weights)?;
+impl CpuGraph {
+    fn new(model: &'static Model, weights: Vec<u8>, parallel: bool) -> Result<Self> {
+        let graph = rten::ModelOptions::with_all_ops()
+            .prepack_weights(parallel)
+            .load(weights)?;
         let names: Vec<_> = graph
             .input_ids()
             .iter()
@@ -56,22 +94,19 @@ impl Cpu {
             graph.output_ids().contains(&graph.node_id(&model.output)?),
             "找不到已配置的模型输出"
         );
-        let pool = Arc::new(rten::ThreadPool::with_num_threads(threads));
-        Ok(Self { model, graph, pool })
+        Ok(Self {
+            model,
+            graph,
+            parallel,
+        })
     }
-}
-
-impl Backend for Cpu {
-    fn name(&self) -> &'static str {
-        "rten/0.28.0"
-    }
-    fn forward(&mut self, batch: &Padded) -> Result<Vec<f32>> {
+    pub fn forward(&self, batch: &Padded, pool: &Arc<rten::ThreadPool>) -> Result<Vec<f32>> {
         let mut inputs = Vec::with_capacity(self.model.inputs.len());
         for name in &self.model.inputs {
             let input = rten::ValueView::from_shape(batch.shape, batch.column(name)?)?;
             inputs.push((self.graph.node_id(name)?, input.into()));
         }
-        let opts = rten::RunOptions::default().with_thread_pool(Some(self.pool.clone()));
+        let opts = rten::RunOptions::default().with_thread_pool(Some(pool.clone()));
         let [out] = self.graph.run_n(
             inputs,
             [self.graph.node_id(&self.model.output)?],

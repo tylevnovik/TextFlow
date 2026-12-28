@@ -1,10 +1,6 @@
 //! Explicit, opt-in accelerator for the Windows x64 worker. No library
 //! discovery from PATH, project data, the current directory or ORT_DYLIB_PATH.
-use crate::{
-    Options,
-    backend::{Backend, input_names},
-    encode::Padded,
-};
+use crate::{Options, backend::input_names, encode::Padded};
 use anyhow::{Context, Result, ensure};
 use ort::session::Session;
 use std::{ffi::OsStr, os::windows::ffi::OsStrExt, path::Path};
@@ -71,7 +67,7 @@ impl Accelerated {
         let env = ort::init_from(&files.onnxruntime)?
             .with_telemetry(false)
             .build()?;
-        let gpu = options.backend == "directml";
+        let gpu = options.backend == textflow_neural::Backend::Directml;
         let mut builder = Session::builder(&env)?
             .with_intra_threads(options.threads)
             .map_err(ort::Error::<()>::from)?
@@ -103,8 +99,8 @@ impl Accelerated {
     }
 }
 
-impl Backend for Accelerated {
-    fn name(&self) -> &'static str {
+impl Accelerated {
+    pub(crate) fn name(&self) -> &'static str {
         if self.gpu {
             "directml/1.15.4+ort/1.24.4"
         } else {
@@ -112,7 +108,7 @@ impl Backend for Accelerated {
         }
     }
 
-    fn forward(&mut self, batch: &Padded) -> Result<Vec<f32>> {
+    pub(crate) fn forward(&mut self, batch: &Padded) -> Result<Vec<f32>> {
         let mut inputs = Vec::with_capacity(self.model.inputs.len());
         for name in &self.model.inputs {
             let values = batch

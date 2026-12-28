@@ -1,4 +1,5 @@
 //! Project actions are validated and executed locally on the Studio worker.
+mod archived_workflow;
 mod compare;
 mod counts;
 pub(crate) use counts::SavedCounts;
@@ -26,6 +27,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 pub(crate) use projects::expand_teaching;
 use serde_json::Value;
+pub(crate) use store::digest as snapshot_digest;
 pub(crate) use store::recover;
 use textflow_compute::RunControl;
 

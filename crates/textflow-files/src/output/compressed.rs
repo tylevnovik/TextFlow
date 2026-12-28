@@ -3,7 +3,7 @@
 //! such sheets on the same pool that fills them. Retain the original ZIP
 //! member order, global sheet names, defined ranges and workbook metadata.
 mod inline;
-use super::{Sheet, StreamBook, fill};
+use super::{Sheet, StreamBook, WorkbookOptions, fill};
 use anyhow::{Result, ensure};
 use rust_xlsxwriter::Workbook;
 use std::{
@@ -30,8 +30,13 @@ fn save(book: &mut Workbook) -> Result<File> {
     Ok(file)
 }
 
-fn layout(index: usize, table: &Sheet<'_>, rows: usize) -> Result<StreamBook> {
-    let mut part = StreamBook::new();
+fn layout(
+    index: usize,
+    table: &Sheet<'_>,
+    rows: usize,
+    options: WorkbookOptions,
+) -> Result<StreamBook> {
+    let mut part = StreamBook::configured(options);
     part.workbook.set_zip_compression_level(1);
     if index != 0 {
         // Only the first sheet may be marked active by the writer. This
@@ -62,13 +67,18 @@ fn member(index: usize) -> &'static str {
     }
 }
 
-pub(super) fn part(index: usize, table: &Sheet<'_>, range: Range<usize>) -> Result<Part> {
+pub(super) fn part(
+    index: usize,
+    table: &Sheet<'_>,
+    range: Range<usize>,
+    options: WorkbookOptions,
+) -> Result<Part> {
     if eligible(table, range.len())
-        && let Some(part) = inline::render(index, table, range.clone())?
+        && let Some(part) = inline::render(index, table, range.clone(), options)?
     {
         return Ok(part);
     }
-    let mut part = layout(index, table, range.len())?;
+    let mut part = layout(index, table, range.len(), options)?;
     fill(
         part.workbook
             .worksheets_mut()

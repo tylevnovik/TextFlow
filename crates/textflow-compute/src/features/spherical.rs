@@ -101,7 +101,7 @@ impl Vectors {
         centers
     }
 
-    pub fn fit(&self, requested: usize) -> Partition {
+    pub fn fit(&self, requested: usize, max_iterations: usize) -> Partition {
         let n = self.rows.len();
         let mut labels = vec![None; n];
         let mut cosine = vec![-1.; n];
@@ -125,7 +125,7 @@ impl Vectors {
                 &mut scratch,
             );
             groups += 1;
-            if groups >= requested || self.control.is_stopping() {
+            if groups >= requested || self.control.should_abort_work() {
                 break;
             }
             first = cosine
@@ -138,8 +138,8 @@ impl Vectors {
         let mut centers = Vec::new();
         let mut iterations = 0;
         let mut converged = groups == 0;
-        for step in 1..=30 {
-            if groups == 0 || self.control.is_stopping() {
+        for step in 1..=max_iterations {
+            if groups == 0 || self.control.should_abort_work() {
                 break;
             }
             iterations = step;
@@ -219,7 +219,7 @@ impl Vectors {
                 })
                 .collect::<Vec<_>>();
             for _ in 0..24 {
-                if self.control.is_stopping() {
+                if self.control.should_abort_work() {
                     break;
                 }
                 for (row, s) in self.rows.iter().zip(&mut scores) {

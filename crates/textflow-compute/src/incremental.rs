@@ -37,6 +37,8 @@ pub struct Reuse {
 #[derive(Serialize, Deserialize)]
 struct Stored<T, P, A, V> {
     tokens: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keyword_end: Option<usize>,
     phrases: P,
     audit: A,
     preview: V,
@@ -61,7 +63,9 @@ pub(crate) fn preparation_options(
         "keyness",
         "cluster_evaluation",
         "min_token_length",
+        "max_token_length",
         "min_term_frequency",
+        "min_document_frequency",
         "filter_numeric_tokens",
         "filter_by_pos",
         "keep_single_char_important_terms",
@@ -71,12 +75,14 @@ pub(crate) fn preparation_options(
         "cooccurrence",
         "min_cooccurrence",
         "cooccurrence_window",
+        "tuning",
         "keywords",
         "top_k_per_doc",
         "keyword_method",
         "semantic",
         "top_k_project",
         "similarity",
+        "similarity_method",
         "min_similarity",
         "similarity_top_k",
         "feature_terms",
@@ -98,13 +104,18 @@ pub(crate) fn preparation_options(
             || !matches!(
                 k,
                 "min_token_length"
+                    | "max_token_length"
                     | "min_term_frequency"
+                    | "min_document_frequency"
                     | "filter_numeric_tokens"
                     | "filter_by_pos"
                     | "keep_single_char_important_terms"
             )
         {
-            map.remove(k);
+            // preserve_order makes remove() swap in the final field. A
+            // conditional field like filter_by_pos must not reorder the
+            // remaining keys of this serialized cache identity.
+            map.shift_remove(k);
         }
     }
     Ok(normalized)
@@ -114,7 +125,8 @@ pub(crate) fn prefix(o: &Options, dictionary_digest: &str, cjk: bool) -> Result<
     // Keep the dictionary's canonical hash, never the mutable DB version or
     // the table count. Every edit and priority change invalidates old entries.
     let normalized = serde_json::to_vec(&(
-        "text-preparation-v4",
+        // v4 could segment with disabled standard and synonym mappings.
+        "text-preparation-v5",
         env!("CARGO_PKG_VERSION"),
         normalized,
         cjk,
@@ -139,12 +151,27 @@ fn checksum(key: &[u8; 32], bytes: &[u8]) -> [u8; 32] {
     hash.finalize().into()
 }
 
-fn restore(payload: &[u8], key: &[u8; 32], doc: &Document, preview: bool) -> Option<Prepared> {
+fn restore(
+    payload: &[u8],
+    key: &[u8; 32],
+    doc: &Document,
+    preview: bool,
+    needs_prefix: bool,
+) -> Option<Prepared> {
     let (tag, bytes) = payload.split_at_checked(32)?;
     if tag != checksum(key, bytes) {
         return None;
     }
     let stored: Materialized = serde_json::from_slice(bytes).ok()?;
+    // Older rows lack the split. Only ordered n-gram streams need to be
+    // regenerated. Never infer provenance from a token's underscores.
+    if stored.keyword_end.is_some() != needs_prefix
+        || stored
+            .keyword_end
+            .is_some_and(|end| end > stored.tokens.len())
+    {
+        return None;
+    }
     if stored.audit.iter().any(|a| a.doc_id.as_ref() != doc.doc_id) {
         return None;
     }
@@ -163,6 +190,8 @@ fn restore(payload: &[u8], key: &[u8; 32], doc: &Document, preview: bool) -> Opt
         institution: doc.institution.as_deref().map(Arc::from),
         year: doc.year,
         tokens: stored.tokens,
+        keyword_end: stored.keyword_end,
+        keyword_gaps: Vec::new(),
         phrases: stored.phrases,
         audit: stored.audit,
         preview: sample,
@@ -192,8 +221,15 @@ pub(crate) fn prepare(
     // A single owner reads the SQLite snapshot. Decode and validate the
     // immutable payloads in bounded batches, then gather in corpus order.
     let decode = |(i, doc, key, bytes): (usize, Document, [u8; 32], Option<Vec<u8>>)| {
-        let cached =
-            bytes.and_then(|bytes| restore(&bytes, &key, &doc, options.preview_stages && i < 5));
+        let cached = bytes.and_then(|bytes| {
+            restore(
+                &bytes,
+                &key,
+                &doc,
+                options.preview_stages && i < 5,
+                options.enable_ngrams && options.keep_original_order,
+            )
+        });
         (i, doc, key, cached)
     };
     let mut input = documents.into_iter().enumerate().peekable();
@@ -243,6 +279,7 @@ pub(crate) fn prepare(
             &mut payload,
             &Stored {
                 tokens: &result.tokens,
+                keyword_end: result.keyword_end,
                 phrases: &result.phrases,
                 audit: &result.audit,
                 preview: &result.preview,
