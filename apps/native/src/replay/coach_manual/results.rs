@@ -1,196 +1,182 @@
-//! Look up the exercise examples through the same table picker and grid as a reader.
+//! Audit the row and its explanation before acknowledging it. These fixtures
+//! contain two independent counts, and a document-level keyword in lesson 3.
 use super::*;
 
-impl Host {
-    pub(super) async fn manual_term(&self, lesson: Lesson, cx: &mut AsyncApp) -> Result<()> {
-        self.manual_page(7, Page::Results, cx).await?;
-        match lesson {
-            Lesson::Transport => {
-                self.manual_row(
-                    "轨道交通",
-                    |r| r["term"] == "轨道交通" && r["tf"] == 17 && r["df"] == 13,
-                    cx,
-                )
-                .await
-            }
-            Lesson::Patents => {
-                self.manual_table(lesson, "cooccurrence_table", cx).await?;
-                self.manual_row(
-                    "电池 × 液冷板",
-                    |r| {
-                        let pair = [field(r, "term_a"), field(r, "term_b")];
-                        pair.contains(&"电池")
-                            && pair.contains(&"液冷板")
-                            && r["cooccurrence_count"] == 24
-                    },
-                    cx,
-                )
-                .await
-            }
-            Lesson::Institutions => {
-                self.manual_table(lesson, "institution_keyword_cooccurrence", cx)
-                    .await?;
-                self.manual_row(
-                    "清源生态研究院 2022 年",
-                    |r| {
-                        r["keyword"] == "雨水花园"
-                            && r["institution"] == "清源生态研究院"
-                            && r["year"] == 2022
-                            && r["cooccurrence_count"] == 1
-                    },
-                    cx,
-                )
-                .await
-            }
-        }
-    }
-
-    async fn manual_table(&self, lesson: Lesson, key: &str, cx: &mut AsyncApp) -> Result<()> {
-        let index = self
-            .update(cx, |s, _, _| {
-                s.result_choices().iter().position(|&k| k == key)
-            })?
-            .with_context(|| format!("the result picker did not offer {key}"))?;
-        let frame = lesson.frame(&format!("pick-{key}"));
-        self.manual_popup("result-picker", index, Some(&frame), cx)
-            .await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.analysis.key == key && s.query.is_empty())?,
-            "the result picker did not open a fresh {key} table"
-        );
-        if lesson == Lesson::Institutions {
-            // Fill the focused text control, leaving filtering to the normal observer.
-            // A click back into the filtered grid preserves the search, unlike Esc.
-            let word = if key == "keyword_result" {
-                "R01"
-            } else {
-                "雨水花园"
-            };
-            self.key("ctrl-f", cx)?;
-            self.update(cx, |s, w, cx| -> Result<()> {
-                ensure!(
-                    s.search.focus_handle(cx).is_focused(w),
-                    "Ctrl+F did not focus the table search"
-                );
-                s.search
-                    .update(cx, |input, cx| input.set_value(word, w, cx));
-                Ok(())
-            })??;
-            self.frame(&lesson.frame(&format!("search-{key}")), cx)
-                .await?;
-            ensure!(
-                self.update(cx, |s, _, _| s.query == word
-                    && !s.grid.items.visible.is_empty()
-                    && s.grid.items.visible.len() < s.record_count()
-                    && (word != "R01"
-                        || s.grid.items.visible.iter().all(|&i| s.cell(i, "doc_id")
-                            == "R01"
-                            && s.cell(i, "scope") == "doc")))?,
-                "searching for {word} did not narrow {key}"
-            );
-            capture::checked_click(self.h, "result-first-row", 0, (24., 16.), cx)?;
-            self.ready(cx).await?;
-            ensure!(
-                self.update(cx, |s, _, _| s.query == word
-                    && s.grid.items.selected == s.grid.items.visible.first().copied())?,
-                "clicking the first filtered row lost the search in {key}"
-            );
-        }
-        Ok(())
-    }
-
-    async fn manual_row(
-        &self,
-        label: &str,
-        matches: impl Fn(&Value) -> bool,
-        cx: &mut AsyncApp,
-    ) -> Result<()> {
-        let position = self
-            .update(cx, |s, _, _| {
-                s.grid
-                    .items
-                    .visible
-                    .iter()
-                    .position(|&i| s.record(i).is_some_and(|r| matches(&r)))
-            })?
-            .with_context(|| format!("missing visible example for {label}"))?;
-        self.key("home", cx)?;
-        for _ in 0..position {
-            self.key("down", cx)?;
-        }
-        self.ready(cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.selected().is_some_and(|r| matches(&r)))?,
-            "keyboard navigation did not select {label}"
-        );
-        Ok(())
-    }
-
-    pub(super) async fn manual_evidence(&self, lesson: Lesson, cx: &mut AsyncApp) -> Result<()> {
-        if lesson == Lesson::Institutions {
-            // The institution total itself has no document. Look up the source
-            // on the separate keyword table, avoiding its project-level row.
-            self.manual_table(lesson, "keyword_result", cx).await?;
-            self.manual_row(
-                "雨水花园 · R01",
-                |r| {
-                    r["scope"] == "doc"
-                        && r["doc_id"] == "R01"
-                        && r["keyword"] == "雨水花园"
-                        && r["rank"] == 7
-                },
-                cx,
-            )
-            .await?;
-            self.frame(&lesson.frame("document-r01"), cx).await?;
-        }
-        self.key("ctrl-e", cx)?;
-        self.ready(cx).await?;
-        self.follow_visit(cx).await?;
-        let first = self.update(cx, |s, _, _| s.coach_instruction())?;
-        match lesson {
-            Lesson::Transport => ensure!(
-                first.contains("T01 命中 2 次"),
-                "missing initial document note: {first}"
-            ),
-            Lesson::Patents => ensure!(
-                first.contains("P01 有 ") && first.contains("个命中窗口，窗口宽度为 5 个词"),
-                "missing patent evidence: {first}"
-            ),
-            Lesson::Institutions => {
-                ensure!(
-                    first.contains("在 R01 中，这个词排第 7"),
-                    "missing R01 rank: {first}"
-                );
-                return Ok(());
-            }
-        }
-        self.key("end", cx)?;
-        self.frame(&lesson.frame("last-evidence"), cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.analysis.evidence.as_ref().is_some_and(
-                |reader| {
-                    let doc = &reader.data.documents[reader.doc];
-                    let note = s.coach_instruction();
-                    let hits = doc.positions.len();
-                    let expected = if lesson == Lesson::Transport {
-                        format!("{} 命中 {hits} 次", doc.id)
-                    } else {
-                        format!("{} 有 {hits} 个命中窗口", doc.id)
+impl Walk<'_> {
+    pub(super) async fn results(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        match self.step {
+            13 => {
+                self.press(control("result-picker"), cx).await?;
+                self.host.update(cx, |s, _, _| -> Result<()> {
+                    let row = s
+                        .selected()
+                        .context("no selected row on the lesson result table")?;
+                    let caption = s.practice_caption().context("no explanation for the row")?;
+                    let expected = match self.lesson {
+                        Lesson::Transport => {
+                            s.analysis.key == "frequency_table"
+                                && row["term"] == "轨道交通"
+                                && row["tf"] == 17
+                                && row["df"] == 13
+                                && caption.contains("17 次")
+                                && caption.contains("13 篇")
+                        }
+                        Lesson::Patents => {
+                            let pair = [field(&row, "term_a"), field(&row, "term_b")];
+                            s.analysis.key == "cooccurrence_table"
+                                && pair.contains(&"电池")
+                                && pair.contains(&"液冷板")
+                                && row["cooccurrence_count"] == 24
+                                && caption.contains("电池")
+                                && caption.contains("24 个窗口")
+                        }
+                        Lesson::Institutions => {
+                            s.analysis.key == "institution_keyword_cooccurrence"
+                                && row["keyword"] == "雨水花园"
+                                && row["institution"] == "清源生态研究院"
+                                && row["year"] == 2022
+                                && row["cooccurrence_count"] == 1
+                                && caption.contains("清源生态研究院")
+                                && caption.contains("2022")
+                        }
                     };
-                    reader.doc + 1 == reader.data.documents.len()
-                        && first != note
-                        && note.contains(&expected)
-                }
-            ))?,
-            "the lesson note did not follow the new document"
-        );
-        self.key("home", cx)?;
-        self.ready(cx).await?;
+                    ensure!(
+                        s.page == Page::Results
+                            && expected
+                            && caption.contains(self.lesson.dictionary().1),
+                        "wrong result or explanation: {row:?}, {caption}"
+                    );
+                    Ok(())
+                })??;
+                self.press(Subject::Reading, cx).await
+            }
+            14 => self.evidence(cx).await,
+            17 => self.comparison(cx).await,
+            18 => self.export(cx).await,
+            _ => unreachable!(),
+        }
+    }
+
+    async fn evidence(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        if self.lesson == Lesson::Institutions {
+            self.press(control("result-picker"), cx).await?;
+            ensure!(
+                self.host
+                    .update(cx, |s, _, _| s.analysis.key == "keyword_result"
+                        && s.selected().is_some_and(|r| r["scope"] == "doc"
+                            && r["doc_id"] == "R01"
+                            && r["keyword"] == "雨水花园"
+                            && r["rank"] == 7))?,
+                "the institution total did not resolve to R01's seventh-ranked keyword"
+            );
+        }
+        self.press(control("read-evidence"), cx).await?;
+        let caption = self
+            .host
+            .update(cx, |s, _, _| s.practice_caption())?
+            .context("missing evidence caption")?;
+        let correct = match self.lesson {
+            Lesson::Transport => caption.contains("T01 命中 2 次"),
+            Lesson::Patents => {
+                caption.contains("P01 有 ") && caption.contains("个命中窗口，窗口宽度为 5 个词")
+            }
+            Lesson::Institutions => caption.contains("在 R01 中，这个词排第 7"),
+        };
         ensure!(
-            self.update(cx, |s, _, _| s.coach_instruction() == first)?,
-            "Home did not return to the first matching document"
+            correct,
+            "the prompt did not explain the evidence: {caption}"
+        );
+        // End normally changes the document. A guided example must keep
+        // the learner on the highlighted document until the next target.
+        if self.lesson != Lesson::Institutions {
+            self.host.key("end", cx)?;
+            self.host.ready(cx).await?;
+            ensure!(
+                self.host
+                    .update(cx, |s, _, _| s.practice_caption().as_ref()
+                        == Some(&caption)
+                        && s.analysis
+                            .evidence
+                            .as_ref()
+                            .is_some_and(|e| e.doc == 0 && e.data.documents.len() > 1))?,
+                "End navigated away from the example document during the locked step"
+            );
+        }
+        Ok(())
+    }
+
+    async fn comparison(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        self.press(Subject::Page(Page::History), cx).await?;
+        self.press(control("compare"), cx).await?;
+        self.host.update(cx, |s, _, _| -> Result<()> {
+            let e = s.editor.as_ref().context("missing comparison form")?;
+            let runs = &s.project().context("missing project")?.run_history;
+            ensure!(
+                e.form.title == "对比两次运行" && runs.len() == 2,
+                "expected the comparison of two runs"
+            );
+            for (i, key) in ["left_run_id", "right_run_id"].iter().enumerate() {
+                let id = field(&runs[i], "run_id");
+                ensure!(
+                    !id.is_empty() && e.form.fields.iter().any(|f| f.key == *key && f.value == id),
+                    "{key} did not identify run {}",
+                    i + 1
+                );
+            }
+            Ok(())
+        })??;
+        self.commit(cx).await?;
+        let caption = self
+            .host
+            .update(cx, |s, _, _| s.practice_caption())?
+            .context("missing comparison caption")?;
+        ensure!(
+            match self.lesson {
+                Lesson::Transport => caption.contains("仍出现 17 次，覆盖 13 篇"),
+                Lesson::Patents => caption.contains("从 24 次变为 8 次"),
+                Lesson::Institutions =>
+                    caption.contains("从 8 行变为 0 行") && caption.contains("R01 原排第 7"),
+            },
+            "wrong lesson comparison: {caption}"
         );
         Ok(())
+    }
+
+    async fn export(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        self.press(Subject::Page(Page::Results), cx).await?;
+        self.press(control("export"), cx).await?;
+        let verify = |cx: &mut AsyncApp| {
+            self.host.update(cx, |s, _, _| -> Result<()> {
+                let e = s.editor.as_ref().context("missing export form")?;
+                ensure!(e.form.title == "导出本次运行", "unexpected export source");
+                let flag = |key: &str| {
+                    e.form
+                        .fields
+                        .iter()
+                        .find(|f| f.key == key)
+                        .map(|f| f.value.as_str())
+                };
+                for key in ["xlsx", "csv", "png", "html"] {
+                    ensure!(flag(key) == Some("true"), "missing export option {key}");
+                }
+                ensure!(
+                    flag("from_snapshot") == Some("true")
+                        || (flag("from_snapshot").is_none()
+                            && flag("include_audit") == Some("false")
+                            && s.project()
+                                .is_some_and(|p| rows(&p.results["report_files"]).is_empty())),
+                    "the practice export should regenerate from the saved run"
+                );
+                Ok(())
+            })?
+        };
+        verify(cx)?;
+        if self.lesson == Lesson::Transport {
+            // This is a real checkbox but it is not this step's lighted target.
+            capture::checked_click(self.host.h, "form-switch-png", 0, (12., 12.), cx)?;
+            self.host.ready(cx).await?;
+            verify(cx)?;
+        }
+        self.commit(cx).await
     }
 }

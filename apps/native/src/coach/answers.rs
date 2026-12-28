@@ -77,6 +77,7 @@ fn question(text: &str) -> Option<Question> {
         // The settings pickers always open at the saved value. Do not
         // suggest a value has already been filled or applied.
         return match value {
+            _ if task == Task::InferenceBackend => (text != task.title()).then_some(Inference),
             Some(v) if task == Task::ReserveMemory && v.contains("多少") => {
                 Some(Help(Task::HowMemory))
             }
@@ -119,7 +120,9 @@ fn question(text: &str) -> Option<Question> {
             ExportLocation
         } else if has("导出 导不出 导不了") {
             Export
-        } else if has("vulkan gpu 显卡 推理引擎 推理后端 specialized directml rten 专用cpu")
+        } else if has(
+            "vulkan gpu 显卡 推理引擎 运算引擎 计算引擎 推理后端 计算后端 运算后端 specialized directml rten 专用cpu",
+        ) && !has("命令行 textflowcompute cli")
         {
             if has("实际 验证 生效 看出 怎么看 在跑 用上 命中") {
                 InferenceAudit
@@ -232,9 +235,12 @@ pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
         Result => metric(s, query).unwrap_or_else(|| result(s)),
         Models => models(s),
         Inference => Answer::new(
-            "选择推理引擎",
-            "在「工作流 → 语义分析」选任务，再选「推理引擎」。默认 RTen 用 CPU。Windows x64 可试 Vulkan GPU，需兼容驱动，免装加速包。DirectML 需加速包。已有流程可双击文本向量节点修改。",
-        ).suggest(s, Task::Semantic),
+            Task::InferenceBackend.title(),
+            format!(
+                "在「设置 → 本机计算 → 推理引擎」手动选择，当前默认是「{}」。清洗和词频统计不调用模型，不受影响。默认值用于新建的语义方案和支持切换引擎的新增节点。在「工作流 → 语义分析」可单独选引擎，已有流程请双击模型节点修改。RTen 用 CPU。Windows x64 上的 Vulkan GPU 需兼容驱动，免装加速包。DirectML 和 ONNX Runtime 需加速包。",
+                textflow_core::semantic::backend_label(s.prefs.inference_backend.name())
+            ),
+        ).suggest(s, Task::InferenceBackend),
         InferenceAudit => Answer::new(
             "核对本次推理",
             "在「运行记录 → 计划」查看语义节点。vk-coop 表示 FP16 协作矩阵，vk-tiled 表示 FP32 分块。若全部命中缓存，本次没有重新推理。",
@@ -1306,7 +1312,7 @@ pub(crate) fn context(s: &Studio) -> Answer {
         Page::Models => models(s),
         Page::Settings => Answer::new(
             "本机设置",
-            "这里调整界面、运行方式和内存预留，也能查看工作区目录与表格插件。可先查看快捷键，按 F1 打开离线指南。",
+            "在「本机计算」里选默认推理引擎、线程数和运行方式。这里也能调整界面与内存预留，查看工作区、插件和快捷键。按 F1 打开离线指南。",
         ).suggest(s,Task::Shortcuts),
     }
 }
@@ -1348,6 +1354,14 @@ mod tests {
             ("需要下载模型吗", Models),
             ("用 Vulkan GPU 要不要下载加速包？", Inference),
             ("推理引擎怎么选", Inference),
+            ("在哪儿切换运算引擎啊", Inference),
+            ("我在哪里切换计算引擎？", Inference),
+            ("帮我把推理后端设为 Vulkan", Inference),
+            ("切换引擎", Inference),
+            ("GPU", Inference),
+            ("Vulkan", Inference),
+            ("切换运算引擎会影响词频统计吗？", Inference),
+            ("如何验证计算引擎实际生效？", InferenceAudit),
             ("怎么知道显卡实际用上了？", InferenceAudit),
             ("怎样离线使用", Models),
             ("如何拼接正文", Mapping),

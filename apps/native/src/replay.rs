@@ -14,6 +14,7 @@ mod introduction;
 mod modals;
 mod models;
 mod node_edit;
+mod node_library;
 mod orb;
 mod page_tours;
 mod pickers;
@@ -37,6 +38,7 @@ pub fn requested() -> bool {
     let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
     let modals = source.as_deref() == Some(std::ffi::OsStr::new("--modals"));
     let nodes = source.as_deref() == Some(std::ffi::OsStr::new("--nodes"));
+    let node_library = source.as_deref() == Some(std::ffi::OsStr::new("--node-library"));
     let tutorial = source.as_deref() == Some(std::ffi::OsStr::new("--tutorial"));
     let coach = source.as_deref() == Some(std::ffi::OsStr::new("--coach"));
     let coach_tools = source.as_deref() == Some(std::ffi::OsStr::new("--coach-tools"));
@@ -73,6 +75,7 @@ pub fn requested() -> bool {
         || semantic
         || pickers
         || modals
+        || node_library
         || nodes;
     let workspace = engine::default_workspace().expect("test workspace");
     assert!(
@@ -122,6 +125,14 @@ pub fn requested() -> bool {
                 host.frame("first-introduction", cx).await?;
                 capture::checked_click(host.h, "tour-stop", 0, (24., 9.), cx)?;
                 host.ready(cx).await?;
+            }
+            if node_library {
+                host.node_library(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI node library and default inference complete",
+                )?;
+                return Ok(());
             }
             if layers {
                 host.assistant_layers(cx).await?;

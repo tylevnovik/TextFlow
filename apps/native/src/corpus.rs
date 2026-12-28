@@ -61,6 +61,7 @@ impl Studio {
     }
     pub fn accepts_files(&self) -> bool {
         self.has_file_drop_zone()
+            && !self.practice_locked()
             && self.monitor.panel.is_none()
             && self.editor.is_none()
             && self.find.is_none()

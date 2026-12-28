@@ -120,7 +120,7 @@ impl Host {
             s.go(Page::Workflow, w, cx);
             s.add_node(w, cx)
         })?;
-        self.enter("kind", &kind, cx)?;
+        self.library_pick(&kind, "plugin-node-library", cx).await?;
         self.submit(cx).await?;
         self.update(cx, |s, w, cx| s.edit_node(w, cx))?;
         self.enter("min_tf", "1", cx)?;

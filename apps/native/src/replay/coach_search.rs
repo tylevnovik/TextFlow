@@ -1,6 +1,7 @@
 //! Search live tasks and parameters. Verify both useful actions and cases
 //! where the coach must wait for confirmation or preserve the user's work.
 use super::*;
+use crate::coach::Track;
 mod choices;
 mod index;
 
@@ -179,11 +180,25 @@ impl Host {
 
     async fn search_settings(&self, cx: &mut AsyncApp) -> Result<()> {
         capture::resize(self.h, (724., 501.), cx).await?;
-        let before = self.update(cx, |s, _, _| (s.prefs.mode, s.prefs.threads))?;
+        let before = self.update(cx, |s, _, _| {
+            (s.prefs.mode, s.prefs.threads, s.prefs.inference_backend)
+        })?;
+        self.search_choice("在哪儿切换运算引擎啊", 0, cx).await?;
+        self.frame("compact-search-engine-direct", cx).await?;
+        let marker = self.visible_target("coach-setting-inference-backend", 0, cx)?;
+        let picker = self.visible_target("inference-backend", 0, cx)?;
+        ensure!(
+            marker.contains(&picker.center())
+                && self.update(cx, |s, _, _| s.page == Page::Settings
+                    && s.coach_target() == Some("inference-backend")
+                    && s.prefs.inference_backend == before.2)?,
+            "the engine question in F2 did not lead directly to the settings picker"
+        );
         self.do_task("查看键盘快捷键", cx).await?;
         for (text, target) in [
             ("请问如何更改界面主题？", "themes"),
             ("设置本机计算线程数", "thread-limit"),
+            ("运算引擎", "inference-backend"),
             ("查看键盘快捷键", "shortcuts"),
         ] {
             // Start at the opposite end of the actual settings viewport.
@@ -198,11 +213,29 @@ impl Host {
             self.ready(cx).await?;
             let old = self.update(cx, |s, _, _| s.scroll.offset().y)?;
             self.search_choice(text, 0, cx).await?;
-            capture::checked_click(self.h, "coach-locate", 0, (24., 16.), cx)?;
+            // A short alias must also locate the picker from the other end
+            // of the settings page. Repeating the action cannot change it.
+            let action = if target == "inference-backend" {
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.coach_target() == Some(target)
+                        && s.scroll.offset().y != old
+                        && s.prefs.inference_backend == before.2)?,
+                    "F2 did not locate the default engine directly for {text}"
+                );
+                "coach-do"
+            } else {
+                "coach-locate"
+            };
+            capture::checked_click(self.h, action, 0, (24., 16.), cx)?;
             self.ready(cx).await?;
             self.frame(&format!("compact-search-setting-{target}"), cx)
                 .await?;
             let marker = self.visible_target(&format!("coach-setting-{target}"), 0, cx)?;
+            if target == "inference-backend" {
+                let picker = self.visible_target(target, 0, cx)?;
+                ensure!(marker.contains(&picker.center()), "wrong inference picker");
+            }
             ensure!(
                 self.update(cx, |s, _, _| {
                     let viewport = s.scroll.bounds();
@@ -211,7 +244,7 @@ impl Host {
                         && s.scroll.offset().y != old
                         && marker.top() >= viewport.top() - px(1.)
                         && marker.bottom() <= viewport.bottom() + px(1.)
-                        && (s.prefs.mode, s.prefs.threads) == before
+                        && (s.prefs.mode, s.prefs.threads, s.prefs.inference_backend) == before
                         && s.editor.is_none()
                 })?,
                 "locating {text} did not scroll the real control into view"
@@ -224,11 +257,75 @@ impl Host {
     }
 
     async fn resume_example(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
-        self.search_choice("继续当前练习", 0, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.practice_locked() && s.has_example_track())?,
+            "expected the original example to be available in F2"
+        );
+        self.search_choice(Track::Example.title(), 4, cx).await?;
         self.coach_step(step, cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.coach.active_course() == Some(0))?,
+            self.update(cx, |s, _, _| s.practice_locked()
+                && s.coach.active_course() == Some(0))?,
             "the task finder did not resume the original lesson"
+        );
+        Ok(())
+    }
+
+    async fn check_practice_shortcuts(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_locked())?,
+            "expected a locked example before testing shortcuts at step {step}"
+        );
+        let (ws, page, graph) =
+            self.update(cx, |s, _, _| (s.ws.clone(), s.page, s.graph.draft.clone()))?;
+        // Both shortcuts normally open a UI. Neither can write to the project
+        // even if a future regression lets the command through.
+        for key in ["f2", "ctrl-n"] {
+            self.key(key, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.practice_locked()
+                    && s.coach.active_course() == Some(0)
+                    && s.coach.step_number() == step
+                    && s.find.is_none()
+                    && s.editor.is_none()
+                    && !s.confirm.active()
+                    && s.page == page
+                    && std::sync::Arc::ptr_eq(&s.ws, &ws)
+                    && s.graph.draft == graph)?,
+                "{key} interrupted the locked example at step {step}"
+            );
+        }
+        Ok(())
+    }
+
+    async fn leave_search_example(&self, escape: bool, cx: &mut AsyncApp) -> Result<()> {
+        let (ws, draft, dirty, step) = self.update(cx, |s, _, _| {
+            (
+                s.ws.clone(),
+                s.graph.draft.clone(),
+                s.graph.dirty,
+                s.coach.step_number(),
+            )
+        })?;
+        self.visible_target("practice-exit", 0, cx)?;
+        if escape {
+            self.key("escape", cx)?;
+        } else {
+            capture::checked_click(self.h, "practice-exit", 0, (12., 12.), cx)?;
+        }
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.practice_locked()
+                && s.has_example_track()
+                && s.coach.step_number() == step
+                && s.find.is_none()
+                && s.editor.is_none()
+                && !s.confirm.active()
+                && std::sync::Arc::ptr_eq(&s.ws, &ws)
+                && s.graph.draft == draft
+                && s.graph.dirty == dirty)?,
+            "exiting example step {step} lost the bookmark or changed project data"
         );
         Ok(())
     }
@@ -237,18 +334,19 @@ impl Host {
         self.do_task("从空白开始练习", cx).await?;
         capture::checked_click(self.h, "coach-start", 0, (24., 16.), cx)?;
         self.coach_step(1, cx).await?;
-        for next in 2..=4 {
-            self.search_click(cx).await?;
-            self.coach_step(next, cx).await?;
+        for step in 1..=3 {
+            self.practice_step(step, cx).await?;
         }
+        self.coach_step(4, cx).await?;
+        self.check_practice_shortcuts(4, cx).await?;
+        self.leave_search_example(true, cx).await?;
         let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
             self.update(cx, |s, _, _| s.coach_imported(0)
                 && s.graph.draft.nodes.is_empty()
-                && s.coach_paths()
-                    .iter()
-                    .any(|(track, hint)| *track == crate::coach::Track::Personal
-                        && hint == "需要空白工作流"))?,
+                && s.coach_paths().iter().any(|(track, hint)| *track
+                    == Track::Personal
+                    && hint == "需要空白工作流"))?,
             "the imported teaching data was offered as personal input"
         );
         self.search_choice("分析我自己的资料", 4, cx).await?;
@@ -270,11 +368,24 @@ impl Host {
         self.key("escape", cx)?;
         self.ready(cx).await?;
         self.resume_example(4, cx).await?;
-        for next in [5, 6] {
-            self.search_click(cx).await?;
-            self.coach_step(next, cx).await?;
+        for step in 4..=5 {
+            self.practice_step(step, cx).await?;
         }
-        Ok(())
+        self.coach_step(6, cx).await?;
+        self.leave_search_example(false, cx).await?;
+        // The all-tasks shortcut is separate from selecting the example in
+        // the courses tab. Both must restore the same protected step.
+        self.search_choice("继续当前练习", 0, cx).await?;
+        self.coach_step(6, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_locked()
+                && s.coach.active_course() == Some(0)
+                && s.pid() == project
+                && s.graph.draft.nodes.is_empty()
+                && !s.graph.dirty)?,
+            "the resume shortcut did not return to the original blank workflow"
+        );
+        self.leave_search_example(true, cx).await
     }
 
     async fn search_dependent_parameter(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -356,7 +467,12 @@ impl Host {
         Ok(())
     }
 
-    async fn refuse_graph_change(&self, label: &str, cx: &mut AsyncApp) -> Result<()> {
+    async fn refuse_graph_change(
+        &self,
+        label: &str,
+        reason: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         let (before, saved, dirty) = self.update(cx, |s, _, _| {
             (
                 s.graph.draft.clone(),
@@ -365,8 +481,13 @@ impl Host {
             )
         })?;
         self.resume_example(6, cx).await?;
-        self.search_click(cx).await?;
         self.frame(&format!("search-protected-{label}"), cx).await?;
+        let caption = self.update(cx, |s, _, _| s.practice_caption())?;
+        ensure!(
+            caption.as_deref().is_some_and(|text| text.contains(reason)),
+            "resuming the {label} workflow should explain {reason}, got {caption:?}"
+        );
+        self.check_practice_shortcuts(6, cx).await?;
         self.coach_step(6, cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.coach_imported(0)
@@ -378,7 +499,7 @@ impl Host {
                 && s.project().is_some_and(|p| p.run_history.is_empty()))?,
             "the lesson edited or ran the {label} workflow"
         );
-        Ok(())
+        self.leave_search_example(false, cx).await
     }
 
     async fn guard_example_graph(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -399,7 +520,8 @@ impl Host {
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
-        self.refuse_graph_change("unrelated-node", cx).await?;
+        self.refuse_graph_change("unrelated-node", "不在本课流程", cx)
+            .await?;
         self.key("ctrl-z", cx)?;
         self.ready(cx).await?;
         for count in 0..2 {
@@ -420,7 +542,8 @@ impl Host {
                     .all(|n| n.node_type == "corpus_input"))?,
             "expected two independent corpus inputs"
         );
-        self.refuse_graph_change("duplicate-node", cx).await?;
+        self.refuse_graph_change("duplicate-node", "类型或编号重复", cx)
+            .await?;
         self.key("ctrl-z", cx)?;
         self.key("ctrl-z", cx)?;
         self.ready(cx).await?;
@@ -441,7 +564,8 @@ impl Host {
                         && p.workflow_definitions.contains(&original)))?,
             "the workflow copy did not preserve its source"
         );
-        self.refuse_graph_change("workflow-copy", cx).await
+        self.refuse_graph_change("workflow-copy", "原工作流", cx)
+            .await
     }
 
     // Work on the empty copy left by the safeguard check. Adding a node is

@@ -195,7 +195,7 @@ impl Host {
         Ok(())
     }
 
-    async fn press_tour_target(&self, target: Subject, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn press_tour_target(&self, target: Subject, cx: &mut AsyncApp) -> Result<()> {
         cx.update(|cx| {
             self.h.update(cx, |_, w, cx| -> Result<()> {
                 let (_, bounds) = self

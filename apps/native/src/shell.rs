@@ -210,42 +210,8 @@ impl Studio {
         };
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
-            weak.update(cx, |s, cx| {
-                if matches!(s.busy, Some(Op::InstallModel | Op::RemoveModel)) {
-                    s.notice.attention("正在更新模型文件，请等待结束后再关闭。");
-                    cx.notify();
-                    return false;
-                }
-                if s.busy.is_some_and(|op| {
-                    (op.refresh() && op != Op::LoadWorkspace)
-                        || matches!(
-                            op,
-                            Op::ExportProject | Op::ExportQuick | Op::ExportProjectBackup
-                        )
-                }) {
-                    s.notice.attention("项目正在写入，请等待任务结束后再关闭。");
-                    cx.notify();
-                    return false;
-                }
-                if s.graph.dirty
-                    || s.editor
-                        .as_ref()
-                        .is_some_and(|e| matches!(e.form.intent, Intent::Edit(_)))
-                {
-                    s.confirm.open(
-                        Question::new("关闭并放弃修改？", "尚未保存的编辑将丢失。", "放弃并退出")
-                            .destructive()
-                            .cancel_label("取消"),
-                        Confirm::Exit,
-                        w,
-                        cx,
-                    );
-                    cx.notify();
-                    return false;
-                }
-                true
-            })
-            .unwrap_or(true)
+            weak.update(cx, |s, cx| s.request_close(w, cx))
+                .unwrap_or(true)
         });
         if let Some(ws) = loaded {
             studio.install(Box::new(ws), Op::LoadWorkspace, cx);
@@ -253,6 +219,45 @@ impl Studio {
             studio.send(Op::LoadWorkspace, json!({}), w, cx);
         }
         studio
+    }
+
+    pub(crate) fn request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if matches!(self.busy, Some(Op::InstallModel | Op::RemoveModel)) {
+            self.notice
+                .attention("正在更新模型文件，请等待结束后再关闭。");
+            cx.notify();
+            return false;
+        }
+        if self.busy.is_some_and(|op| {
+            (op.refresh() && op != Op::LoadWorkspace)
+                || matches!(
+                    op,
+                    Op::ExportProject | Op::ExportQuick | Op::ExportProjectBackup
+                )
+        }) {
+            self.notice
+                .attention("项目正在写入，请等待任务结束后再关闭。");
+            cx.notify();
+            return false;
+        }
+        if self.graph.dirty
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| matches!(e.form.intent, Intent::Edit(_)))
+        {
+            self.confirm.open(
+                Question::new("关闭并放弃修改？", "尚未保存的编辑将丢失。", "放弃并退出")
+                    .destructive()
+                    .cancel_label("取消"),
+                Confirm::Exit,
+                w,
+                cx,
+            );
+            cx.notify();
+            return false;
+        }
+        true
     }
 
     pub fn project(&self) -> Option<&Project> {
@@ -473,6 +478,7 @@ impl Studio {
         cx.notify();
     }
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.practice_failed(&message);
         self.coach.cancel();
         self.monitor.finish();
         self.error = Some(message);
@@ -508,6 +514,9 @@ impl Studio {
             return;
         }
         self.coach_observe(op, &v);
+        if matches!(op, Op::ExportProject | Op::CompareRuns) {
+            self.practice_store_receipt(cx);
+        }
         match op {
             Op::LoadWorkspace => {}
             op if op.manages_models() => self.model_reply(op, v),
@@ -731,10 +740,11 @@ impl Studio {
     }
 
     fn start_workflow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        // All three entry points on a lesson (card, toolbar, F5) should
-        // open its target table, including when a draft must be saved first.
+        // Attach the comparison constraint before a dirty graph is saved
+        // so the deferred run has the same checks as the direct path.
         self.tutorial_run = self.page == Page::Overview && self.teaching_project();
-        let request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        let mut request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        self.practice_starting_run(&mut request.payload);
         if self.graph.dirty {
             self.run_after_save = Some(request);
             self.save_graph(w, cx)
@@ -823,6 +833,9 @@ impl Studio {
         cx.notify()
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.practice_locked() {
+            return;
+        }
         if self.orb_keys_owned(w, cx) && (!self.orb_on_page() || self.orb_input_focused(w, cx)) {
             return;
         }
@@ -848,13 +861,6 @@ impl Studio {
                 self.commit_form(w, cx)
             }
             return;
-        }
-        if self.coach.playing() {
-            self.coach.pause();
-            cx.notify();
-            if k == "escape" {
-                return;
-            }
         }
         if ctrl && k == "p" && !e.is_held {
             self.open_finder(w, cx);
@@ -1545,23 +1551,12 @@ impl Render for Studio {
             });
         let confirm = self.confirm.layer(w, cx, Self::answer);
         let editor = self.editor.as_ref().map(|e| e.render(w, p, self, cx));
-        let takeover =
-            |s: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
-                if s.coach.playing() {
-                    s.coach.pause();
-                    cx.notify()
-                }
-            };
-        let bar = self
-            .bar(p, cx)
-            .capture_any_mouse_down(cx.listener(takeover));
+        let bar = self.bar(p, cx);
         #[cfg(feature = "capture")]
         let bar = bar.on_children_prepainted(|bounds, _, cx| {
             gpui_liquid_glass::capture::record("page-bar", &bounds, cx)
         });
-        let document = self
-            .document(p, cx)
-            .capture_any_mouse_down(cx.listener(takeover));
+        let document = self.document(p, cx);
         let document = if self.has_file_drop_zone() {
             // Keep the same two-pixel border, child IDs and scroll position
             // while a dialog or a background task temporarily blocks drops.
@@ -1691,13 +1686,7 @@ impl Render for Studio {
                     .size_full()
                     .p(px(edge))
                     .gap(px(edge))
-                    .child(
-                        self.orb_region(
-                            self.rail(nav, p, cx)
-                                .capture_any_mouse_down(cx.listener(takeover)),
-                            "navigation",
-                        ),
-                    )
+                    .child(self.orb_region(self.rail(nav, p, cx), "navigation"))
                     .child(body),
             )
             .when_some(editor, add_modal)

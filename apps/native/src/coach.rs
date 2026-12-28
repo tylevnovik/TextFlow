@@ -3,7 +3,6 @@
 use super::*;
 use graph::coach::{self as plan, Step};
 use lesson::{COURSES, Stage, latest};
-use std::time::Duration;
 
 mod answers;
 mod assist;
@@ -21,6 +20,7 @@ mod import;
 mod lesson;
 mod lexicon;
 mod personal;
+mod practice;
 mod prefill;
 mod readout;
 mod receipts;
@@ -53,8 +53,7 @@ pub(crate) struct Coach {
     showing: bool,
     orb: orb::Orb,
     pending: Option<Stage>,
-    playing: bool,
-    generation: u64,
+    practice: practice::Session,
     message: String,
     comparison: Option<String>,
 }
@@ -63,9 +62,6 @@ impl Coach {
     #[cfg(feature = "capture")]
     pub(crate) fn current_goal(&self) -> Option<&Goal> {
         self.goal.as_ref()
-    }
-    pub(crate) fn playing(&self) -> bool {
-        self.playing
     }
     pub(crate) fn visible(&self) -> bool {
         self.showing && !self.welcome && (self.goal.is_some() || self.book.is_some())
@@ -87,12 +83,7 @@ impl Coach {
             .as_ref()
             .is_some_and(|b| b.stage() == Stage::Complete)
     }
-    pub(crate) fn pause(&mut self) {
-        self.playing = false;
-        self.generation = self.generation.wrapping_add(1);
-    }
     pub(crate) fn cancel(&mut self) {
-        self.pause();
         self.creating = None;
         self.pending = None;
     }
@@ -114,10 +105,6 @@ impl Studio {
                 .is_some_and(|book| book.stage() == Stage::Export && book.matches_run(self, true))
     }
 
-    #[cfg(feature = "capture")]
-    pub(crate) fn coach_current_ready(&self) -> bool {
-        self.coach.lesson() && self.coach.book.as_ref().is_some_and(|b| b.ready(self))
-    }
     pub(crate) fn coach_install(&mut self, op: Op, changed: bool, cx: &mut Context<Self>) {
         if changed || op == Op::LoadWorkspace {
             let starting = self
@@ -166,7 +153,6 @@ impl Studio {
                 welcome,
                 project: pid,
                 book,
-                generation: self.coach.generation.wrapping_add(1),
                 ..Default::default()
             };
             self.coach.personal = personal::Personal::bind(self);
@@ -206,7 +192,6 @@ impl Studio {
         if self.busy.is_some() {
             return;
         }
-        self.coach.pause();
         self.orb_follow();
         self.coach.orb.expanded = true;
         self.coach.orb.orientation.interrupt();
@@ -282,7 +267,6 @@ impl Studio {
         self.orb_follow();
         self.coach.orb.expanded = false;
         self.coach.orb.orientation.interrupt();
-        self.coach.pause();
         self.coach.showing = false;
         self.coach.goal = None;
         self.coach.message.clear();
@@ -292,7 +276,23 @@ impl Studio {
         self.coach_store(cx);
         cx.notify()
     }
+    pub(crate) fn practice_store_receipt(&mut self, cx: &mut Context<Self>) {
+        if self.coach.book.as_ref().is_some_and(|b| {
+            b.track == Track::Example
+                && matches!(b.stage(), Stage::Compare | Stage::Export)
+                && b.ready(self)
+        }) {
+            self.coach_store(cx);
+        }
+    }
     pub(crate) fn coach_resume(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(mut book) = self.coach.book.take() {
+            if book.track == Track::Example && book.stage() != Stage::Complete {
+                book.recover(self);
+            }
+            self.coach.book = Some(book);
+        }
+        self.coach.practice.advance();
         self.orb_follow();
         self.coach.cancel();
         self.coach.goal = None;
@@ -302,8 +302,11 @@ impl Studio {
         self.coach.welcome = false;
         self.coach.message.clear();
         if let Some(b) = &mut self.coach.book {
-            b.closed = false;
+            b.closed = b.track == Track::Example && b.stage() == Stage::Complete;
             self.coach_store(cx);
+        }
+        if self.practice_locked() {
+            self.practice_select_source();
         }
         w.focus(&self.focus, cx);
         cx.notify()
@@ -375,7 +378,7 @@ impl Studio {
 
     /// Only successful engine responses may finish asynchronous actions. This
     /// runs after chained Save -> Run and EditTable -> LoadTable have settled.
-    pub(crate) fn coach_settle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn coach_settle(&mut self, _w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             return;
         }
@@ -383,11 +386,9 @@ impl Studio {
             return;
         };
         if self.coach.project != self.pid() || self.coach.active_stage() != Some(stage) {
-            self.coach.pause();
             return;
         }
         if !self.coach.book.as_ref().is_some_and(|b| b.ready(self)) {
-            self.coach.pause();
             cx.notify();
             return;
         }
@@ -407,49 +408,19 @@ impl Studio {
             }
             b.index = (b.index + 1).min(b.len() - 1);
             self.coach.witnessed = false;
-            if b.stage() == Stage::Complete {
-                self.coach.pause();
+            if b.track == Track::Example {
+                self.coach.practice.advance();
+                if b.stage() == Stage::Complete {
+                    self.coach.practice.finished_here = true;
+                    b.closed = true;
+                }
             }
         }
         self.coach.message.clear();
         self.coach_store(cx);
-        if self.coach.playing {
-            if self.editor.is_some() || self.confirm.active() || self.monitor.panel.is_some() {
-                self.coach.pause();
-            } else {
-                self.coach_schedule(w, cx);
-            }
-        }
         cx.notify();
     }
 
-    fn coach_schedule(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.coach.generation = self.coach.generation.wrapping_add(1);
-        let token = self.coach.generation;
-        let step = self.coach.active_stage();
-        let delay = match step {
-            Some(Stage::Graph(Step::Tune) | Stage::Evidence | Stage::Compare) => 4000,
-            _ => 2300,
-        };
-        cx.spawn_in(w, async move |view, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(delay))
-                .await;
-            let _ = view.update_in(cx, move |s, w, cx| {
-                if s.coach.generation != token || !s.coach.playing || step != s.coach.active_stage()
-                {
-                    return;
-                }
-                if !s.coach_can_act() || !w.is_window_active() {
-                    s.coach.pause();
-                    cx.notify();
-                    return;
-                }
-                s.coach_do(w, cx)
-            });
-        })
-        .detach();
-    }
     fn coach_can_act(&self) -> bool {
         self.ready
             && self.busy.is_none()

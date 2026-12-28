@@ -108,6 +108,7 @@ impl Targets {
             let in_document = match &t.what {
                 Subject::Control(id) => !matches!(id.as_str(), "resource-open" | "guide-open"),
                 Subject::Reading | Subject::Ranking(..) => true,
+                Subject::Field(_) => t.priority,
                 // A temporary notice spans the whole bottom strip. It cannot
                 // displace an open tutorial card onto the user's next action.
                 Subject::Feedback => target.is_none(),
@@ -192,8 +193,15 @@ impl Studio {
         };
         self.orb_register(control, subject, focused)
     }
-    // A placement-only exclusion, e.g. the submit button in a live dialog.
-    // Never turn it into a suggestion or change any of its hit behaviour.
+    // During exercises only, the real submit button can be the exclusive target.
+    pub(crate) fn orb_form_commit<T: ParentElement + Styled>(&self, control: T) -> T {
+        if self.practice_locked() {
+            self.orb_register(control, Subject::Control("form-commit".into()), true)
+        } else {
+            self.orb_exclusion(control)
+        }
+    }
+
     pub(crate) fn orb_exclusion<T: ParentElement + Styled>(&self, control: T) -> T {
         self.orb_register(control, Subject::Reading, false)
     }

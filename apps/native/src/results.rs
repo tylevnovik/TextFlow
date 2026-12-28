@@ -1041,15 +1041,17 @@ impl Studio {
                 ),
             );
         }
+        let receipt = Form::new(format!("导出完成 · {} 个文件", names.len()), fields);
+        if self.practice_locked() {
+            self.show(receipt, w, cx);
+            return;
+        }
         self.show(
-            Form::new(format!("导出完成 · {} 个文件", names.len()), fields).commit(
-                "打开文件夹",
-                move |_, _, _, cx| {
-                    anyhow::ensure!(dir.is_dir(), "导出目录已经移动");
-                    cx.open_with_system(&dir);
-                    Ok(())
-                },
-            ),
+            receipt.commit("打开文件夹", move |_, _, _, cx| {
+                anyhow::ensure!(dir.is_dir(), "导出目录已经移动");
+                cx.open_with_system(&dir);
+                Ok(())
+            }),
             w,
             cx,
         )

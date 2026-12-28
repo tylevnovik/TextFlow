@@ -1,0 +1,463 @@
+//! Purpose-based labels for the node picker. The live workspace still determines
+//! which nodes exist, which ports may connect, and how each node executes.
+use crate::Icon;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Group {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub icon: Icon,
+    pub summary: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Entry {
+    pub kind: &'static str,
+    pub group: &'static str,
+    pub icon: Icon,
+    pub title: &'static str,
+    pub summary: &'static str,
+    pub input: &'static str,
+    pub output: &'static str,
+    pub aliases: &'static str,
+    example: &'static str,
+}
+
+impl Entry {
+    pub(crate) fn example(&self) -> &'static str {
+        self.example
+    }
+
+    /// Match all search terms, including mixed queries such as “Excel 冻结”.
+    pub(crate) fn matches(&self, query: &str) -> bool {
+        let fields = [
+            self.title,
+            self.summary,
+            self.input,
+            self.output,
+            self.aliases,
+            self.example(),
+            self.kind,
+        ];
+        query.split_whitespace().all(|word| {
+            fields.iter().any(|s| {
+                s.as_bytes()
+                    .windows(word.len())
+                    .any(|part| part.eq_ignore_ascii_case(word.as_bytes()))
+            })
+        })
+    }
+}
+
+/// Unlisted types (including workspace plugins) use their live definitions.
+pub(crate) fn entry(kind: &str) -> Option<&'static Entry> {
+    ENTRIES.iter().find(|e| e.kind == kind)
+}
+
+// Keep the ordered group list and the flattened search results in sync.
+// Each row gives type, icon, name, purpose, example, ports and search terms.
+macro_rules! catalog {
+    ($(
+        ($id:literal, $label:literal, $symbol:ident, $about:literal) {
+            $(($kind:literal, $icon:ident, $title:literal, $summary:literal,
+               $example:literal, $input:literal, $output:literal, $aliases:literal),)+
+        }
+    )+) => {
+        pub(crate) const GROUPS: &[Group] = &[
+            $(Group { id: $id, label: $label, icon: Icon::$symbol, summary: $about },)+
+        ];
+        pub(crate) const ENTRIES: &[Entry] = &[
+            $($(Entry {
+                kind: $kind, group: $id, icon: Icon::$icon, title: $title,
+                summary: $summary, example: $example, input: $input, output: $output, aliases: $aliases,
+            },)+)+
+        ];
+    };
+}
+
+catalog! {
+    ("corpus", "整理语料", Folders, "筛选文档、去重、抽样或分组") {
+        ("corpus_input", FolderInput, "选择项目语料",
+         "默认读取项目中的全部文档，也可以限定范围",
+         "项目有 30 篇文章 → 读取选中的 5 篇",
+         "项目文档", "语料", "语料输入 读取文本 选择文档 范围 来源 数据源 年份 起点"),
+        ("filter_by_metadata", ListFilter, "按字段筛选文档",
+         "按年份、机构或来源等条件挑出文档",
+         "选来源为期刊 → 只留期刊文章",
+         "语料", "筛选后语料", "按元数据筛选 标签 类别 年份范围 扩展字段 条件 过滤文档"),
+        ("normalize_metadata", TableProperties, "统一文档信息",
+         "归并机构或地区的不同写法，整理年份和类别",
+         "北大、北京大学 → 统一写成北京大学",
+         "语料", "语料和修改记录", "元数据标准化 别名 映射 单位 机构归一 国家 地区 标签 审计"),
+        ("deduplicate_documents", CopyMinus, "按字段去重",
+         "比较指定字段的内容，每组重复文档只保留一篇",
+         "按标题去重 → 同名三篇保留一篇",
+         "语料", "去重后语料", "文档去重 重复文章 去掉重复 保留首条 末条 最长正文"),
+        ("sample_corpus", Dices, "抽取部分文档",
+         "按数量或比例抽样，可随机抽取或按原顺序选取",
+         "100 篇抽取 10% → 10 篇样本",
+         "语料", "样本文档", "语料抽样 随机抽样 等距 抽样比例 抽样种子 首部 末尾"),
+        ("merge_corpora", GitMerge, "合并多路语料",
+         "把不同分支的文档追加到一起，可同时去重",
+         "八篇论文加两篇专利 → 合并成十篇",
+         "多路语料", "合并后语料", "合并语料 合并文档 汇合 追加 拼接 去重追加"),
+        ("split_corpus", TableRowsSplit, "分配文档到各组",
+         "按比例分组，列出每篇文档所属的组",
+         "十篇按七三分 → 甲组七篇，乙组三篇",
+         "语料", "文档分组表", "语料切分 拆分文档 比例 训练集 测试集 按原序 分配表 种子"),
+        ("bucket_by_time", CalendarRange, "按时间段分组",
+         "按一年、五年或十年给文档分组",
+         "五年一组，2023 → 2021-2025",
+         "语料", "文档时段表", "时间分桶 年份区间 时间字段 年代 五年期 十年期"),
+    }
+
+    ("terms", "清洗与分词", Scissors, "清理正文、切分词语并套用词表") {
+        ("clean_text", BrushCleaning, "清洗正文",
+         "去掉网页标签、网址等杂项，整理空格和标点",
+         "<b>地铁</b> → 地铁",
+         "语料", "清洗后语料", "基础清洗 文本清洗 HTML URL 邮箱 手机号 表情 特殊字符 全半角 小写 去噪"),
+        ("normalize_text", Replace, "统一正文写法",
+         "可将繁体转为简体，统一数字和时间的写法",
+         "電車到站 → 电车到站",
+         "清洗后语料", "语料和替换记录", "统一写法 正则表达式 regex 繁简转换 繁转简 标准化 归一化 审计"),
+        ("tokenize", Scissors, "把正文切成词",
+         "把句子拆成词，可保留指定的完整短语",
+         "轨道交通方便 → 轨道交通 / 方便",
+         "统一写法的语料", "分词结果", "切词 分词器 Jieba 结巴 n-gram ngram 中英混合 token 连字符 逐字"),
+        ("dictionary_input", BookOpen, "引入项目词表",
+         "引入项目的短语、同义词和停用词表",
+         "项目词库 → 取出停用词表和同义词表",
+         "项目词表", "所选词表", "词表输入 词典输入 词库 自定义词典 停用词 同义词 短语词典"),
+        ("select_dictionary_tables", BookCheck, "挑选具体词表",
+         "同一类型有多张词表时，指定这条流程用哪几张",
+         "通用表和交通表 → 只用交通表",
+         "词表", "筛选后词表", "选择词表分表 分表 ID 启用词表 选择词典"),
+        ("overlay_dictionary_rules", BookPlus, "追加临时规则",
+         "为这条流程补充词条，项目原有词表保持不变",
+         "原停用词表 → 临时加上「本文」",
+         "词表", "叠加后词表", "叠加临时词表规则 临时词典 临时停用词 追加规则"),
+        ("apply_dictionary_rules", ListChecks, "套用词表规则",
+         "合并同义词、换成标准词或去掉停用词，记录命中的规则",
+         "按同义词表 → 公共汽车改为公交车",
+         "分词结果和词表", "处理后的词和记录", "套用词表 应用词典 近义词 规范词 排除词 冲突 词条 审计"),
+        ("filter_terms", Funnel, "过滤词项",
+         "按词长、词频或出现的篇数去掉不需要的词",
+         "最短两字 → 去掉「车」，保留「公交」",
+         "分词结果", "分析词项", "筛词 词性过滤 最小词频 文档频次 最小词长 纯数字 单字词 阈值"),
+        ("focus_terms", Focus, "只分析指定词",
+         "只保留特征词表或关键词表里列出的词",
+         "公交、地铁、换乘 → 只保留表里的「地铁」",
+         "分析词项和候选表", "所选词和筛选摘要", "聚焦词项 限制词表 候选词 词库 按名单筛词"),
+    }
+
+    ("counts", "词频与关键词", ChartColumn, "统计用词、提取关键词、比较各组") {
+        ("frequency_statistics", ChartBarDecreasing, "统计词频",
+         "统计每个词出现的总次数、覆盖篇数和占比",
+         "地铁 → 出现 7 次，来自 4 篇文章",
+         "分析词项", "词频表", "词频统计 高频词 计数 出现次数 文档频次 词频排行 TF DF Top N"),
+        ("term_document_analysis", FileSearch, "逐篇统计词频",
+         "查一个词出现在哪些文档里，每篇各出现多少次",
+         "地铁 → 甲文 3 次，乙文 4 次",
+         "分析词项", "词项文档表", "词项文档分析 词与文档 篇内词频 单篇 文档关系 文档篇次"),
+        ("term_year_analysis", ChartLine, "逐年统计词频",
+         "按年份统计每个词的出现次数和覆盖篇数",
+         "地铁 → 2023 年三次，次年四次",
+         "分析词项", "词项年份表", "词项年份分析 年度词频 词频趋势 历年变化 时间序列 年份关系"),
+        ("group_compare", Columns3, "比较各组用词",
+         "按机构或类别对比词频、篇数和占比",
+         "地铁 → 期刊提到 8 次，专利 2 次",
+         "分析词项", "分组比较表", "分组比较 群组差异 分组对比 标准化频率 基准组 对照组"),
+        ("keyness_analysis", Scale, "识别组间差异词",
+         "找出在某一组里格外常见的词",
+         "两组专利 → 「充电」在甲组更常见",
+         "分析词项", "关键性结果表", "关键性分析 显著性 LLR 对数似然比 相对比率 特有词 区分性"),
+        ("keyword_extraction", Highlighter, "提取关键词",
+         "按词的权重、位置等提取每篇文档和全项目的关键词",
+         "地铁换乘指南 → 候选词「地铁」「换乘」",
+         "分析词项", "关键词表", "关键词提取 关键短语 领域术语 TF-IDF TFIDF YAKE RAKE TextRank PositionRank TopicRank MultipartiteRank C-Value NC-Value"),
+        ("institution_keyword_analysis", Building2, "按机构统计关键词",
+         "查看每家机构关联哪些关键词，可按年份分开统计",
+         "甲大学 → 3 篇文章的关键词含「储能」",
+         "关键词表", "机构关键词表", "机构关键词分析 机构共现 单位 组织 关联篇数"),
+        ("feature_term_selection", ListFilterPlus, "筛选特征词",
+         "按词的权重或覆盖篇数挑出一批词，供后续聚类",
+         "按篇数选前十 → 第七名「地铁」入选",
+         "分析词项", "特征词表", "特征词筛选 特征选择 词项权重 TF-IDF TFIDF 词汇表"),
+    }
+
+    ("topics", "聚类与主题", ChartScatter, "按用词相似度分组，发现主题") {
+        ("document_clustering", Files, "按用词聚类文档",
+         "把用词相近的文档归为一组，列出分组和代表词",
+         "多篇常用「储能」的文章 → 可能分到同组",
+         "分析词项", "文档聚类表", "文档聚类 文章分组 文档簇 kmeans k-means TF-IDF 散点图"),
+        ("cluster_evaluation", ClipboardCheck, "评估文档聚类",
+         "用图中坐标检查同组文档是否聚拢、不同组是否分开",
+         "十篇分成两组 → 占比 70% 和 30%",
+         "文档聚类表", "聚类评估表", "聚类评估 轮廓系数 Davies-Bouldin DBI 簇规模 欧氏距离 曼哈顿距离"),
+        ("similarity_analysis", FileDiff, "按用词比较文档",
+         "两两对比文档的用词重合度或词权重，列出相似文档对",
+         "共五个不同词，三个重合 → 交并比 0.6",
+         "分析词项", "文档相似度表", "相似度计算 文档相似性 词项集合 Cosine 余弦 Jaccard Dice 交并比"),
+        ("keyword_clustering", Tags, "给特征词分组",
+         "把常在相似文档中出现的词分到一组",
+         "地铁、公交常在同篇出现 → 可能归为一组",
+         "特征词表", "关键词聚类表", "关键词聚类 词簇 主题簇 词语分组 主题标签 代表词"),
+        ("institution_topic_analysis", University, "按机构统计主题",
+         "查看每家机构的文档涉及哪些主题和各主题的篇数",
+         "甲研究所 → 交通主题下有 5 篇文章",
+         "关键词聚类表", "机构主题表", "机构主题分析 组织 单位 主题共现 NMF LDA 机构分布"),
+        ("topic_modeling", Layers, "从用词发现主题",
+         "提取各主题的代表词，列出文档最匹配的主题和得分",
+         "一批出行报道 → 主题代表词如地铁、公交",
+         "分析词项", "主题词、归属和摘要", "主题建模 主题模型 主题分析 文档主题 NMF LDA 主题分布"),
+    }
+
+    ("network", "共现与网络", Network, "找出常一起出现的词和关键关联") {
+        ("cooccurrence_analysis", Link2, "统计词语共现",
+         "用滑动窗口查看哪些词一起出现，统计每对词的共现次数",
+         "地铁和换乘同在 3 个窗口 → 共现 3 次",
+         "分析词项", "共现表", "共现分析 共现窗口 词对 搭配词 关联词 共词 同现"),
+        ("build_network", Network, "构建共现网络",
+         "把词变成网络中的点，用连线表示两词的共现关系",
+         "地铁和换乘共现 → 两个点之间连一条线",
+         "共现表", "节点表和边表", "构建网络 词网络 共词网络 关系图 节点 边权重"),
+        ("graph_metrics", ChartNetwork, "衡量词的网络位置",
+         "找出连接较多的词，以及经常连接不同词群的词",
+         "地铁连着 4 个词 → 连接数为 4",
+         "节点表和边表", "网络指标表", "网络指标 中心性 介数 PageRank 度数 排名"),
+        ("community_detection", Group, "发现网络社群",
+         "把联系紧密的词划到同一组，查看每个词所属的社群",
+         "地铁、公交、换乘 → 可能属于同一社群",
+         "节点表和边表", "社群归属表", "社区发现 社群发现 网络社区 贪心模块度 标签传播"),
+        ("main_path_analysis", Route, "提取网络主路径",
+         "从网络中筛出主干连线，沿路径查看关键关联",
+         "交通词网络 → 主路径如地铁—换乘—公交",
+         "节点表和边表", "主路径表", "主路径分析 主干路径 网络骨干 加权骨干 引用路径"),
+        ("link_prediction", Link, "预测潜在连接",
+         "根据共同邻居找出可能相关的两个词",
+         "地铁和公交都连着换乘 → 建议连接地铁和公交",
+         "节点表和边表", "候选连线表", "链接预测 边预测 缺失链接 共同邻居 Jaccard Dice 重叠系数"),
+        ("technology_indicators", Gauge, "计算技术指标",
+         "结合历年词频和网络位置，估算新颖度、颠覆度和成熟度",
+         "储能历年词频和网络位置 → 估算新颖度",
+         "年份表和网络指标表", "技术指标表", "技术指标 趋势 增长率 新兴技术 近期窗口 对照窗口"),
+        ("technology_classification", Tags, "划分技术类型",
+         "按指标阈值识别新兴、颠覆性、核心或衰退技术",
+         "新颖度和增长率均达标 → 新兴技术",
+         "技术指标表", "技术分类表", "技术分类 技术识别 技术成熟度 新兴技术 核心技术"),
+    }
+
+    ("semantic", "本地语义分析", Cpu, "用本机模型检索文本、识别态度") {
+        ("semantic_embedding", Binary, "计算文本向量",
+         "把文档、段落或句子转成表示含义的数字，供后续比较",
+         "「地铁到站了」 → 一组表示句意的数字",
+         "分词或过滤结果", "文本向量", "文本向量 向量化 embedding 本地模型 BGE 向量索引 语义编码"),
+        ("semantic_search", Search, "按意思检索文本",
+         "输入一句话，找出意思相关的文本，可结合字词匹配",
+         "怎么换乘 → 候选文章「转车指南」",
+         "文本向量", "检索候选表", "语义检索 语义搜索 自然语言 查询 问题 BM25 混合检索 召回"),
+        ("semantic_rerank", ListOrdered, "重新排列检索结果",
+         "逐条对照问题，把更相关的结果排在前面",
+         "查询地铁票价 → 票价说明可能排到前面",
+         "检索候选表", "重排结果表", "相关性重排 重排序 精排 rerank reranker 跨编码器"),
+        ("semantic_neighbors", Waypoints, "连接相似文本",
+         "为每段文本找出意思最接近的内容，列出它们的相似度",
+         "「公交晚点」 → 相近句子「巴士迟到」",
+         "文本向量", "相似文本对", "语义近邻网络 语义相似度 近邻图 最近邻 kNN 相似文章"),
+        ("semantic_duplicates", CopyCheck, "查找疑似重复文本",
+         "找出表述不同但意思相近的文本供复核，保留原文档",
+         "列车延误、火车晚点 → 疑似重复，待核对",
+         "文本向量", "疑似重复表", "语义去重 近重复 查重 重复检测 重复文档"),
+        ("semantic_clusters", Layers2, "按语义聚类文本",
+         "把意思相近的文本分组，列出每组的代表文本",
+         "问路和导航的文章 → 可能分到同组",
+         "文本向量", "语义聚类表", "语义聚类 文本聚类 语义分组 文档聚类 代表文档"),
+        ("semantic_projection", Map, "绘制语义地图",
+         "把文本放到二维平面上，直观看哪些内容聚在一起",
+         "三篇文档各算一个向量 → 地图上三个点",
+         "文本向量", "二维坐标表", "语义地图 向量降维 二维投影 散点图 语义可视化"),
+        ("semantic_topics", MessagesSquare, "按语义发现主题",
+         "从语义相近的文本中找出主题，列出归属和代表词",
+         "一组相近报道 → 代表词如骑行、单车",
+         "文本向量", "主题归属和代表词", "语义主题 主题发现 主题分组 密度 主题词"),
+        ("semantic_keywords", Sparkles, "提取语义关键词",
+         "比较短语和原文的含义，挑出最能代表原文的短语",
+         "「车主反映充电难」 → 候选短语「充电难」",
+         "文本向量", "语义关键词表", "语义关键词 关键短语 KeyBERT EmbedRank MMR 候选词"),
+        ("semantic_research", ChartNoAxesCombined, "追踪研究趋势",
+         "按年对比论文、专利中的研究方向",
+         "历年储能论文 → 近三年电池回收研究增多",
+         "文档向量", "研究趋势和关联表", "研究趋势与关联 新颖度 学科距离 技术融合 演化路径 新兴主题 覆盖缺口 语义漂移"),
+        ("semantic_sentiment", MessageCircleHeart, "判断中文情感",
+         "估计中文原文传达的情绪偏正面还是负面，给出分数",
+         "「换乘真方便」 → 可能判为正向",
+         "分词或过滤结果", "情感评分表", "情感分析 情感倾向 正向 负向 情绪分析 好评 差评 sentiment"),
+        ("semantic_stance", MessageSquareQuote, "判断对观点的立场",
+         "给出一个观点，估计原文支持、反对还是未表明立场",
+         "建议增站，原文「赞成」 → 可能支持增站",
+         "分词或过滤结果", "立场判断表", "立场识别 立场分析 态度 赞同 反驳 观点判断 stance"),
+        ("semantic_ner", ScanText, "识别人名和机构",
+         "标出中文原文中的人名、地名、机构名等及所在位置",
+         "「列车抵达上海」 → 地名「上海」",
+         "分词或过滤结果", "实体和位置表", "命名实体识别 实体抽取 专名识别 中文 NER 组织名"),
+        ("semantic_zero_shot", Tag, "按自定类别分类",
+         "给出一组候选标签，让模型判断每篇原文更符合哪一类",
+         "「地铁调价」 → 候选类别「交通」",
+         "分词或过滤结果", "类别评分表", "零样本分类 自定义标签 文本分类 候选类别 zero shot NLI 多语言"),
+    }
+
+    ("flow", "组织工作流", Workflow, "设置分支、关联表格和整理画布") {
+        ("conditional_router", GitBranch, "按条件分两路",
+         "按字段条件把文档或表格行分成匹配和未匹配两路",
+         "按年份分流 → 2020 年前和其余文档",
+         "语料或表格", "两路数据和摘要", "条件路由 分支 分流 分叉 匹配 未匹配 if else"),
+        ("join_results", TableCellsMerge, "按列关联两张表",
+         "指定两张表中用来匹配的列，把对应记录合成一行",
+         "按文档编号匹配 → 标题和词频放在同一行",
+         "左右两张表", "关联结果表", "连接结果表 合并表格 拼表 联表 join 内连接 外连接 左连接 右连接 连接键"),
+        ("result_gate", ShieldCheck, "按指标放行表格",
+         "指标达标时才把表格交给下一步",
+         "得分须达 0.5 → 只有 0.3 时拦截",
+         "指标表和待检表", "分流表和判断摘要", "结果门禁 判断 阈值 条件控制 拦截 放行"),
+        ("manual_review_gate", ClipboardList, "按复核状态放行",
+         "复核任务达到指定状态后再传出表格",
+         "三条记录待复核 → 暂停传出整张表",
+         "待复核表格", "分流表和复核摘要", "人工复核门禁 人工审核 审批 待处理 复核任务"),
+        ("note", StickyNote, "添加画布注释",
+         "写下处理理由或注意事项，帮助读者理解流程",
+         "写下筛选依据 → 注释「仅分析期刊」",
+         "无需连线", "画布注释", "注释 备注 便签 说明 注解"),
+        ("group", SquareDashed, "标记画布分组",
+         "为相关节点设置分组标题，标明这部分流程的用途",
+         "清洗、分词、过滤 → 标为「预处理」",
+         "无需连线", "画布分组", "分组 画布区域 分组框 可视分组 节点整理"),
+    }
+
+    ("export", "导出与报告", FileDown, "保存表格、图片或网页报告") {
+        ("save_csv", FileText, "导出 CSV 表格",
+         "把表格存成纯文本，可选择逗号或制表符等分隔方式",
+         "词频表 → 用逗号分隔各列的文本文件",
+         "上游表格", "CSV 文件", "保存 CSV 导出CSV 下载表格 TSV 分隔符 BOM 逗号"),
+        ("save_xlsx", FileSpreadsheet, "导出 Excel",
+         "生成可编辑的工作簿，可冻结表头、首列或开启筛选",
+         "词频表 → 带筛选按钮的 Excel 表格",
+         "上游表格", "XLSX 文件", "保存 XLSX 导出Excel 导出XLSX Excel 表格 电子表格 工作表 电子表"),
+        ("save_png", FileImage, "导出 PNG 图片",
+         "把支持绘图的分析结果存成图片，可调整分辨率",
+         "高频词排行 → 可插入文档的 PNG 图",
+         "可绘图的结果", "PNG 图片", "保存 PNG 图表导出 图片导出 排行榜 词云 DPI"),
+        ("save_html_report", FileChartColumn, "导出网页报告",
+         "生成可在浏览器里打开的报告，可附图表和审计摘要",
+         "分析表和图 → 浏览器可打开的报告",
+         "分析结果", "HTML 报告", "保存 HTML 报告 网页导出 图文报告 离线报告 审计摘要"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_builtin_has_one_card_and_its_original_name_is_searchable() {
+        let catalog: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../resources/native-catalog.json"))
+                .unwrap();
+        let standard = catalog["node_definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| (d["type"].as_str().unwrap(), d["title"].as_str().unwrap()));
+        let mut kinds = HashSet::new();
+        for (kind, title) in standard.chain(textflow_core::semantic::NODES.iter().copied()) {
+            assert!(kinds.insert(kind), "duplicate built-in {kind}");
+            let card = entry(kind).unwrap_or_else(|| panic!("missing card for {kind}"));
+            assert!(card.matches(title), "{kind} must match {title}");
+            assert!(card.matches(kind));
+        }
+        assert_eq!(kinds.len(), 63);
+        assert_eq!(ENTRIES.len(), kinds.len());
+        assert!(entry("wasm_abc").is_none());
+        assert!(entry("future_node").is_none());
+    }
+
+    #[test]
+    fn cards_stay_short_and_distinct_in_the_compact_picker() {
+        assert_eq!(GROUPS.len(), 8);
+        let mut ids = HashSet::new();
+        let mut titles = HashSet::new();
+        let mut group_icons = HashSet::new();
+        for group in GROUPS {
+            assert!(ids.insert(group.id));
+            assert!(group_icons.insert(group.icon));
+            assert!((4..=7).contains(&group.label.chars().count()));
+            assert!((12..=16).contains(&group.summary.chars().count()));
+            let mut icons = HashSet::new();
+            for card in ENTRIES.iter().filter(|c| c.group == group.id) {
+                assert!(titles.insert(card.title), "duplicate title {}", card.title);
+                assert!(icons.insert(card.icon), "repeated icon in {}", group.id);
+                assert!((4..=9).contains(&card.title.chars().count()), "{card:?}");
+                assert!(
+                    (12..=28).contains(&card.summary.chars().count()),
+                    "{card:?}"
+                );
+                for port in [card.input, card.output] {
+                    assert!((2..=9).contains(&port.chars().count()), "{card:?}");
+                }
+            }
+            assert!(icons.len() >= 4, "sparse group {}", group.id);
+        }
+        assert_eq!(titles.len(), ENTRIES.len());
+    }
+
+    #[test]
+    fn each_example_shows_a_searchable_input_and_outcome_in_one_line() {
+        let mut examples = HashSet::new();
+        for card in ENTRIES {
+            let example = card.example();
+            let (before, after) = example
+                .split_once(" → ")
+                .unwrap_or_else(|| panic!("missing example for {}", card.kind));
+            assert!(
+                !before.trim().is_empty() && !after.trim().is_empty(),
+                "{example}"
+            );
+            assert!(
+                !example.contains(['\n', '\r']) && example.chars().count() <= 22,
+                "{example}"
+            );
+            assert_ne!(example, card.summary);
+            assert!(examples.insert(example), "{example}");
+            assert!(card.matches(example), "{}", card.kind);
+        }
+        assert!(entry("tokenize").unwrap().matches("轨道交通方便"));
+        assert!(entry("normalize_metadata").unwrap().matches("北京大学"));
+    }
+
+    #[test]
+    fn searches_distinguish_similar_tasks_and_support_mixed_queries() {
+        for (query, kind, group) in [
+            ("文档去重", "deduplicate_documents", "corpus"),
+            ("语义去重", "semantic_duplicates", "semantic"),
+            ("词频统计", "frequency_statistics", "counts"),
+            ("  词频 逐年  ", "term_year_analysis", "counts"),
+            ("停用词 合并同义词", "apply_dictionary_rules", "terms"),
+            ("按用词聚类", "document_clustering", "topics"),
+            ("按语义聚类", "semantic_clusters", "semantic"),
+            ("社区发现", "community_detection", "network"),
+            ("命名实体识别", "semantic_ner", "semantic"),
+            ("kEyBeRt", "semantic_keywords", "semantic"),
+            ("复核状态", "manual_review_gate", "flow"),
+            ("excel 冻结", "save_xlsx", "export"),
+        ] {
+            let hits: Vec<_> = ENTRIES
+                .iter()
+                .filter(|e| e.matches(query))
+                .map(|e| (e.kind, e.group))
+                .collect();
+            assert_eq!(hits, [(kind, group)], "{query}");
+        }
+        assert!(ENTRIES.iter().all(|e| e.matches("  ")));
+        assert!(!ENTRIES.iter().any(|e| e.matches("词频统计 excel")));
+    }
+}

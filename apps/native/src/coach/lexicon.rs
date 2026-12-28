@@ -42,7 +42,7 @@ fn matching_sheet<'a>(sheets: &'a [Sheet], selected: &str, course: usize) -> Opt
 
 // Check the actual entries. A nonempty sheet might contain only unrelated
 // words, or the same source mapped to another spelling.
-enum Phrase<'a> {
+pub(super) enum Phrase<'a> {
     Active,
     Disabled(&'a Value),
     Absent,
@@ -59,6 +59,7 @@ fn inspect<'a>(sheet: &Sheet, loaded: &'a Value, word: &str) -> Phrase<'a> {
         };
     }
     let mut disabled = None;
+    let mut active = false;
     for row in rows(&loaded["entries"])
         .iter()
         .filter(|e| e["source"] == word)
@@ -66,17 +67,19 @@ fn inspect<'a>(sheet: &Sheet, loaded: &'a Value, word: &str) -> Phrase<'a> {
         let target = field(row, "target");
         let keeps_word = target.is_empty() || target == word;
         if row["enabled"] == true {
-            return if keeps_word {
-                Phrase::Active
-            } else {
-                Phrase::Conflict
-            };
-        }
-        if keeps_word {
+            if !keeps_word {
+                return Phrase::Conflict;
+            }
+            active = true;
+        } else if keeps_word {
             disabled = Some(row);
         }
     }
-    disabled.map_or(Phrase::Absent, Phrase::Disabled)
+    if active {
+        Phrase::Active
+    } else {
+        disabled.map_or(Phrase::Absent, Phrase::Disabled)
+    }
 }
 
 impl Studio {
@@ -85,18 +88,31 @@ impl Studio {
         matching_sheet(sheets, &self.dict.table, course)
     }
 
+    pub(super) fn practice_table_exists(&self, course: usize) -> bool {
+        self.lesson_sheet(course).is_some()
+    }
+
+    pub(super) fn practice_phrase(&self, course: usize) -> Phrase<'_> {
+        self.lesson_sheet(course)
+            .filter(|sheet| sheet.enabled)
+            .map_or(Phrase::Unloaded, |sheet| {
+                inspect(sheet, &self.dict.loaded, phrase(course))
+            })
+    }
+
+    pub(super) fn practice_sheet_selected(&self, course: usize) -> bool {
+        self.dict.kind == KIND
+            && self
+                .lesson_sheet(course)
+                .is_some_and(|s| s.enabled && s.id == self.dict.table)
+    }
+
     pub(crate) fn coach_has_table(&self, course: usize) -> bool {
         self.lesson_sheet(course).is_some_and(|s| s.enabled)
     }
 
     pub(crate) fn coach_has_phrase(&self, course: usize) -> bool {
-        self.lesson_sheet(course).is_some_and(|s| {
-            s.enabled
-                && matches!(
-                    inspect(s, &self.dict.loaded, phrase(course)),
-                    Phrase::Active
-                )
-        })
+        matches!(self.practice_phrase(course), Phrase::Active)
     }
 
     fn lesson_edit(&mut self, data: Value, w: &mut Window, cx: &mut Context<Self>) {
@@ -142,8 +158,7 @@ impl Studio {
             }
             Phrase::Unloaded => {
                 self.switch_dictionary(KIND.into(), sheet.id.clone(), w, cx);
-                self.notice
-                    .attention("先读取已有词条。尚未添加时，再点一次代做。");
+                self.notice.attention("正在读取已有词条。");
                 return;
             }
             Phrase::Conflict => {
@@ -225,6 +240,12 @@ mod tests {
         assert!(matches!(inspect(&table, &loaded, word), Phrase::Active));
         loaded["entries"][0]["target"] = json!("地铁");
         assert!(matches!(inspect(&table, &loaded, word), Phrase::Conflict));
+        loaded["entries"]
+            .as_array_mut()
+            .unwrap()
+            .insert(0, json!({"id":"y","source":word,"enabled":true}));
+        assert!(matches!(inspect(&table, &loaded, word), Phrase::Conflict));
+        loaded["entries"].as_array_mut().unwrap().remove(0);
         loaded["entries"][0]["target"] = Value::Null;
         loaded["entries"][0]["enabled"] = false.into();
         assert!(

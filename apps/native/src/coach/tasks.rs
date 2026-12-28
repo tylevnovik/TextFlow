@@ -204,7 +204,7 @@ tasks! {
     }
     Workflow {
         AddNode("添加工作流节点", "流程图 画布 开始 节点库 新增 输入 输出",
-            "点节点列表中的「添加节点」，从节点库选类型并点「添加」，新节点出现后再连接上下游。");
+            "点「添加节点」，选一个用途，看右边的输入和输出示例。点「添加到画布」后再连线。");
         EditNode("编辑选中节点参数", "双击 参数 配置 改名 跳过 旁路 禁用 启用",
             "双击节点，调整参数或「执行此节点」开关，点「应用修改」写入草稿，按 Ctrl+S 保存。");
         PreviousNode("定位到上一个节点", "上一个步骤 前一个 节点列表 PageUp",
@@ -433,6 +433,8 @@ tasks! {
             "按 Ctrl+B 调整侧栏，收起时保留图标，为正文留出空间。窗口较窄时侧栏会自动收起。");
         Threads("设置本机计算线程数", "性能 核心 并行 CPU 线程限制 自动 TEXTFLOW_THREADS",
             "在设置的「本机计算」里选择自动或指定线程上限。重启软件后生效，小任务仍可能串行执行。");
+        InferenceBackend("切换默认推理引擎", "运算引擎 计算引擎 切换引擎 推理后端 计算后端 运算后端 默认引擎 GPU Vulkan 显卡 CPU RTen DirectML ONNX Runtime 专用 CPU specialized_gpu",
+            "在「设置 → 本机计算 → 推理引擎」手动选择。只影响新建的模型推理任务，清洗和词频统计不调用模型。");
         RunMode("切换完整复算或增量运行", "运行方式 缓存 复用 更新 性能 增量模式",
             "在设置的「本机计算」选择完整复算或增量运行。仅影响本次会话的当前工作流，不会立即启动计算。");
         Shortcuts("查看键盘快捷键", "热键 键盘 操作 按键 一览 快捷方式 shortcuts",
@@ -2409,6 +2411,7 @@ impl Task {
                     cx,
                 );
             }
+            InferenceBackend => s.locate_setting(w, cx),
             RunMode => {
                 let options = vec![
                     (false, "完整复算".to_owned()),
@@ -2611,6 +2614,8 @@ mod tests {
         assert!(Task::OpenProject.opens_project());
         assert!(!Task::OpenProject.needs_project());
         assert!(!Task::NewProject.needs_project());
+        assert_eq!(Task::InferenceBackend.page(), Page::Settings);
+        assert!(!Task::InferenceBackend.needs_project());
         assert!(Task::Duplicate.needs_project());
         assert!(Task::Backup.requires_saved());
         assert!(!Task::Save.requires_saved());

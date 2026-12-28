@@ -602,8 +602,8 @@ impl Step {
 
     fn visit(self, s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Result<()> {
         ensure!(
-            s.busy.is_none() && !s.coach.playing,
-            "请先等待当前任务完成并暂停演示。"
+            s.busy.is_none() && !s.practice_locked(),
+            "请等当前操作完成后再开始。"
         );
         ensure!(s.analysis.quick.is_none(), "请先处理临时统计并返回语料库。");
         ensure!(!example(s), EXAMPLE);

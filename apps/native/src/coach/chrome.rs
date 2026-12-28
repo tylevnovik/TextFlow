@@ -104,17 +104,20 @@ impl Studio {
             .flex_shrink_0(),
         );
         if let Some(b) = book {
-            head = head.child(probe(
-                "coach-steps",
-                link("coach-steps", format!("{} / {}", b.index + 1, b.len()), p).on_click(
-                    cx.listener(|s, _, _, cx| {
-                        s.coach.pause();
-                        s.coach.orb.menu = true;
-                        reset(&s.coach.orb.scroll);
-                        cx.notify();
-                    }),
-                ),
-            ));
+            if b.track == Track::Example && b.stage() == Stage::Complete {
+                head = head.child(text(b.progress_label(), 12., muted(p)));
+            } else {
+                head = head.child(probe(
+                    "coach-steps",
+                    link("coach-steps", b.progress_label(), p).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.coach.orb.menu = true;
+                            reset(&s.coach.orb.scroll);
+                            cx.notify();
+                        },
+                    )),
+                ));
+            }
         }
         head = head.child(gap());
         if plain && scene.can_tour() {
@@ -125,36 +128,6 @@ impl Studio {
             ));
         }
         if task {
-            if self.coach.active_course().is_some() && !self.coach.completed() {
-                let playing = self.coach.playing();
-                head = head.child(probe(
-                    "coach-play",
-                    tool(
-                        "coach-play",
-                        if playing {
-                            Icon::Pause
-                        } else {
-                            Icon::CirclePlay
-                        },
-                        if playing {
-                            "暂停后续步骤，已开始的操作会完成"
-                        } else {
-                            "连续代做本课，跳过页面介绍。再次点击可暂停后续步骤"
-                        },
-                        playing,
-                        cx,
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        if s.coach.playing {
-                            s.coach.pause();
-                        } else if s.coach_can_act() && s.coach.lesson() {
-                            s.coach.playing = true;
-                            s.coach_do(w, cx);
-                        }
-                        cx.notify();
-                    })),
-                ));
-            }
             if self.coach.goal.is_some() && self.coach.book.is_some() {
                 head = head.child(probe(
                     "coach-back",
@@ -227,11 +200,6 @@ impl Studio {
             _=>return None,
         };
         Some((editor.form.title.clone(), note))
-    }
-
-    #[cfg(feature = "capture")]
-    pub(crate) fn orb_current_help(&self, w: &Window, cx: &App) -> Option<String> {
-        self.orb_field_copy(w, cx).map(|(_, detail)| detail)
     }
 
     pub(super) fn orb_field_copy(&self, w: &Window, cx: &App) -> Option<(String, String)> {
@@ -354,11 +322,22 @@ impl Studio {
             .and_then(CourseHistory::caption)
             && !self.coach.visible()
         {
-            links = links.child(probe(
-                "coach-resume",
-                link("coach-resume", clip(&caption, 12), p)
+            links =
+                links.child(probe(
+                    "coach-resume",
+                    link(
+                        "coach-resume",
+                        if self.coach.book.as_ref().is_some_and(|b| {
+                            b.track == Track::Example && b.stage() != Stage::Complete
+                        }) {
+                            format!("继续练习 · 第 {} 步", self.coach.step_number())
+                        } else {
+                            clip(&caption, 12)
+                        },
+                        p,
+                    )
                     .on_click(cx.listener(|s, _, w, cx| s.coach_resume(w, cx))),
-            ));
+                ));
         }
         links
     }

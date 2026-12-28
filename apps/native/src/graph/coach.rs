@@ -1,8 +1,11 @@
 //! Small, reversible edits for the guided exercises. A step is complete when
 //! the draft has the requested nodes, ports or values, regardless of how it
 //! was edited. No lesson progress is written into the workflow schema.
+pub(crate) mod practice;
+
 use super::{Graph, Node, Studio, Workflow, Workspace, arrange, clip};
 use anyhow::{Context, Result, ensure};
+use textflow_core::semantic::Backend;
 use textflow_core::workflow::CatalogEntry;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,10 +166,35 @@ fn insert(graph: &mut Graph, ws: &Workspace, defs: &[&CatalogEntry]) -> String {
     id
 }
 
+fn new_node_backend(def: &CatalogEntry, preferred: Backend) -> Option<Backend> {
+    if def.runtime["executor"] != "rust.semantic" {
+        return None;
+    }
+    let param = def.parameter("backend")?;
+    [preferred, Backend::Rten].into_iter().find(|engine| {
+        param
+            .options
+            .iter()
+            .any(|option| option["value"] == engine.name())
+    })
+}
+
 pub(crate) fn add(s: &mut Studio, kind: &str) -> Result<String> {
     editable(s)?;
     let def = s.ws.definition(kind).context("节点定义不可用")?;
-    Ok(insert(&mut s.graph, &s.ws, &[def]))
+    let id = insert(&mut s.graph, &s.ws, &[def]);
+    // Only this entry point creates a fresh node without an explicit config.
+    // Copies, saved graphs and templates retain their own engine choices.
+    let preferred = s.prefs.inference_backend;
+    if let Some(engine) = new_node_backend(def, preferred) {
+        let node = s.graph.draft.node_mut(&id).expect("just inserted");
+        node.config["backend"] = engine.name().into();
+        if engine != preferred {
+            s.notice
+                .attention("此节点不支持所选默认引擎，已使用 RTen CPU。");
+        }
+    }
+    Ok(id)
 }
 
 type Link<'a> = (&'a str, &'a str, &'a str, &'a str);
@@ -592,6 +620,32 @@ pub(crate) fn apply(s: &mut Studio, course: usize, step: Step) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    #[test]
+    fn new_model_nodes_only_accept_declared_backends() {
+        let mut def = CatalogEntry {
+            kind: "semantic_embedding".into(),
+            runtime: json!({"executor":"rust.semantic"}),
+            ..Default::default()
+        };
+        let selected = Backend::RtenParallel;
+        assert_eq!(new_node_backend(&def, selected), None);
+        def.params.push(
+            serde_json::from_value(json!({
+                "param_id":"backend", "label":"推理引擎", "kind":"enum",
+                "default_value":"inherit", "options":[{"value":"inherit"}]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(new_node_backend(&def, selected), None);
+        def.params[0].options.push(json!({"value":"rten"}));
+        assert_eq!(new_node_backend(&def, selected), Some(Backend::Rten));
+        def.params[0].options.push(json!({"value":"rten_parallel"}));
+        assert_eq!(new_node_backend(&def, selected), Some(selected));
+        assert_eq!(def.params[0].default_value, "inherit");
+        def.runtime = json!({"executor":"wasm"});
+        assert_eq!(new_node_backend(&def, selected), None);
+    }
 
     fn workspace() -> Workspace {
         let mut catalog: Value =

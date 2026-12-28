@@ -11,10 +11,17 @@ fn edge(w: &mut Window, b: Bounds<Pixels>, radius: Pixels, width: f32, ink: Back
     if b.size.width < px(3.) || b.size.height < px(3.) {
         return;
     }
+    let mut path = PathBuilder::stroke(px(width));
+    contour(&mut path, b, radius);
+    if let Ok(path) = path.build() {
+        w.paint_path(path, ink);
+    }
+}
+
+pub(super) fn contour(path: &mut PathBuilder, b: Bounds<Pixels>, radius: Pixels) {
     let r = radius.min(b.size.width * 0.5).min(b.size.height * 0.5);
     let x = point(r, px(0.));
     let y = point(px(0.), r);
-    let mut path = PathBuilder::stroke(px(width));
     path.move_to(b.origin + x);
     path.line_to(b.top_right() - x);
     path.curve_to(b.top_right() + y, b.top_right());
@@ -25,9 +32,6 @@ fn edge(w: &mut Window, b: Bounds<Pixels>, radius: Pixels, width: f32, ink: Back
     path.line_to(b.origin + y);
     path.curve_to(b.origin + x, b.origin);
     path.close();
-    if let Ok(path) = path.build() {
-        w.paint_path(path, ink);
-    }
 }
 fn frost(angle: f32, a: u32, b: u32, opacity: u8) -> Background {
     linear_gradient(

@@ -39,6 +39,25 @@ pub(super) fn setting(text: &str) -> Option<(&str, &str)> {
     Some((head, value))
 }
 
+/// A bare engine name points to the default. Keep qualified node fields,
+/// runtime installation and actual-run diagnostics on their own paths.
+pub(super) fn backend_setting(text: &str) -> bool {
+    let compact = text
+        .split_whitespace()
+        .collect::<String>()
+        .to_ascii_lowercase();
+    let q = compact.trim_end_matches(['？', '?', '。', '啊', '呢', '吗']);
+    let has = |words: &str| words.split_ascii_whitespace().any(|word| q.contains(word));
+    if has(
+        "命令行 cli textflowcompute 节点 加速包 安装 下载 实际 验证 生效 看出 怎么看 在跑 用上 命中 删除 取消 卸载",
+    ) {
+        return false;
+    }
+    let engines = "引擎 运算引擎 计算引擎 推理引擎 推理后端 计算后端 运算后端 gpu vulkan vulkangpu 显卡 rten 专用cpu directml specialized_gpu onnxruntime";
+    engines.split_ascii_whitespace().any(|name| q == name)
+        || (has(engines) && has("切换 换成 更换 选择 默认 设置 在哪 哪里 哪儿 如何 怎么 怎样"))
+}
+
 fn target(text: &str) -> Option<Target> {
     let lower = text.to_lowercase();
     let q = lower.as_str();
@@ -88,7 +107,9 @@ fn target(text: &str) -> Option<Target> {
     {
         return Some(Target::Course(Track::Personal));
     }
-    let task = if (any(&["标题", "题名"])
+    let task = if backend_setting(q) {
+        Task::InferenceBackend
+    } else if (any(&["标题", "题名"])
         && any(&["摘要", "正文"])
         && any(&["正文", "合", "拼", "连接"]))
         || any(&[
@@ -98,7 +119,8 @@ fn target(text: &str) -> Option<Target> {
             "哪几列",
             "正文列",
             "多列合并",
-        ]) {
+        ])
+    {
         Task::Mapping
     } else if any(&["乱码", "编码不对", "分隔符", "表头不对", "换工作表"]) {
         Task::ReaderOptions
@@ -188,13 +210,14 @@ fn target(text: &str) -> Option<Target> {
     Some(Target::Coach(Goal::Action(task)))
 }
 
-/// A catalog label always wins. Show the likely answer first while preserving
-/// other matching items and respecting the current search scope.
+/// Prefer an exact label, except for the engine field shared by multiple
+/// nodes. A bare query should locate the default when it is in scope.
 pub(super) fn promote(entries: &[Entry], q: &str, mut found: Vec<usize>) -> Vec<usize> {
     let lower = q.to_lowercase();
-    if found
-        .first()
-        .is_some_and(|&i| entries[i].normalized == lower)
+    if lower != "推理引擎"
+        && found
+            .first()
+            .is_some_and(|&i| entries[i].normalized == lower)
     {
         return found;
     }

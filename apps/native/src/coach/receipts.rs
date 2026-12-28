@@ -99,7 +99,7 @@ impl Bookmark {
             .config[key] = param.default_value.clone();
         ensure!(
             from_graph(baseline, s.pid(), &original, s.ws.corpus.len()),
-            "除目标参数外，流程或节点位置也变了。请撤销多余修改，或回到「第一次运行」重新建立对照。"
+            "还改动过其他节点或连线。请退出练习，恢复这些改动，或新建一套练习。"
         );
         Ok(())
     }
@@ -149,7 +149,7 @@ impl Bookmark {
                 (self.baseline(s), s.project().and_then(Project::latest))
             && !same_dictionary(first, current)
         {
-            return "两次运行用的词表不同。请从步骤菜单回到「第一次运行」，恢复参数默认值后重新建立对照。".into();
+            return "两次运行用的词表不同。请退出练习，恢复原词表后再继续，或新建一套练习。".into();
         }
         "已收到运行结果，但无法核对练习数据。请检查导入的 18 篇文档、工作流和结果表。".into()
     }

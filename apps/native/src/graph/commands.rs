@@ -343,39 +343,35 @@ impl Studio {
         )
     }
     pub fn add_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.add_node_with_kind("", false, w, cx)
+    }
+
+    pub(crate) fn add_node_with_kind(
+        &mut self,
+        kind: &str,
+        locked: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy.is_some() {
             return;
         }
-        let p = Palette::get(cx);
-        let mut defs = self.ws.node_definitions.iter().collect::<Vec<_>>();
-        defs.sort_by_key(|d| d.graph["toolbox_order"].as_i64().unwrap_or(i64::MAX));
-        let options = defs
-            .iter()
-            .map(|d| {
-                (
-                    d.kind.clone(),
-                    format!("{} · {}", category(p, &d.category).2, d.title),
-                )
-            })
-            .collect();
+        if (locked || !kind.is_empty()) && self.ws.definition(kind).is_none() {
+            self.notice
+                .attention("当前节点库没有这项操作，请检查节点或插件是否可用");
+            cx.notify();
+            return;
+        }
+        let required = locked.then(|| kind.to_owned());
+        let form = Form::node_library(&self.ws.node_definitions, kind, locked, w, cx);
         self.show(
-            Form::new(
-                "添加节点",
-                vec![
-                    Item::pick(
-                        "kind",
-                        "节点库",
-                        defs.first().map_or("", |d| &d.kind),
-                        options,
-                    ),
-                    Item::line("label", "自定义名称（可选）", ""),
-                ],
-            )
-            .detail(
-                "新节点放在视野内的空白处。添加后请连接上下游，已连接到输出的有效路径将参与执行。",
-            )
-            .commit("添加", |s, v, _, _| {
+            form.commit("添加到画布", move |s, v, _, _| {
                 let kind = field(&v, "kind");
+                ensure!(!kind.is_empty(), "请先选择一个节点");
+                ensure!(
+                    required.as_deref().is_none_or(|id| id == kind),
+                    "请选择本步指定的节点"
+                );
                 let id = coach::add(s, kind)?;
                 let cfg = &s.graph.draft.node(&id).unwrap().config;
                 if matches!(
@@ -431,13 +427,23 @@ impl Studio {
         }
     }
     pub fn link_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
+        if self.busy.is_some() || self.graph.draft.node(&self.graph.selected).is_none() {
             return;
         }
+        if let Err(error) = self.link_node_dialog(None, w, cx) {
+            self.notice.attention(error.to_string());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn link_node_dialog(
+        &mut self,
+        preset: Option<coach::practice::LinkPreset>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         let g = &self.graph.draft;
-        let Some(n) = g.node(&self.graph.selected) else {
-            return;
-        };
+        let n = g.node(&self.graph.selected).context("请先选择连线起点")?;
         let mut values = vec![];
         let mut options = vec![];
         let mut links = vec![];
@@ -452,6 +458,11 @@ impl Studio {
             }
             for out in &n.outputs {
                 for input in &target.inputs {
+                    if preset.as_ref().is_some_and(|p| {
+                        !p.matches((&n.node_id, &out.port_id, &target.node_id, &input.port_id))
+                    }) {
+                        continue;
+                    }
                     if !self.ws.port_compatibility.can_link(out, input) {
                         continue;
                     }
@@ -475,12 +486,10 @@ impl Studio {
                 }
             }
         }
-        if options.is_empty() {
-            self.notice
-                .attention("没有空闲的兼容端口，可先添加下游节点或断开已有连接");
-            cx.notify();
-            return;
-        }
+        ensure!(
+            !options.is_empty(),
+            "没有空闲的兼容端口，可先添加下游节点或断开已有连接"
+        );
         let mut fields = vec![Item::pick("pair", "输出 → 下游输入", "0", options)];
         if !links.is_empty() {
             fields.push(Item::note("当前连接", links.join("\n")))
@@ -492,11 +501,15 @@ impl Studio {
                     let index = field(&v, "pair").parse::<usize>()?;
                     let (from, out, to, input) = values.get(index).context("请选择有效端口")?;
                     ensure!(s.graph.selected == *from, "起点已更改，请重新选择连线");
+                    if let Some(required) = &preset {
+                        required.validate(s)?;
+                    }
                     coach::connect(s, out, to, input)
                 }),
             w,
             cx,
-        )
+        );
+        Ok(())
     }
     pub fn unlink_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {

@@ -3,6 +3,7 @@ param(
     [switch]$ReleaseCapture,
     [switch]$RoutesOnly,
     [switch]$NodesOnly,
+    [switch]$NodeLibraryOnly,
     [switch]$TutorialOnly,
     [switch]$CoachOnly,
     [switch]$OrbOnly,
@@ -49,7 +50,7 @@ try {
         & (Join-Path $PSScriptRoot 'prepare-native.ps1')
     }
     $coreReplay = $FirstCourseOnly -or $AssistantLayersOnly -or $PageToursOnly -or $IntroductionOnly -or $OrbOnly -or $RoutesOnly -or $TutorialOnly -or $CoachOnly -or $CoachToolsOnly -or $CoachPathsOnly -or
-        $CoachSearchOnly -or $CoachManualExtraOnly -or $CoachManualOnly -or $CoachIndexOnly -or $NodesOnly -or $PickersOnly -or $ModalsOnly
+        $CoachSearchOnly -or $CoachManualExtraOnly -or $CoachManualOnly -or $CoachIndexOnly -or $NodeLibraryOnly -or $NodesOnly -or $PickersOnly -or $ModalsOnly
     if (-not $coreReplay) { & (Join-Path $PSScriptRoot 'prepare-test-plugin.ps1') -ApplicationRoot $ApplicationRoot }
     & cargo @build
     if ($LASTEXITCODE -ne 0) { throw 'Replay build failed.' }
@@ -62,7 +63,7 @@ try {
         $assets = (Resolve-Path -LiteralPath (Join-Path $package 'resources')).Path
         if (-not (Test-Path -LiteralPath (Join-Path $assets 'native-catalog.json') -PathType Leaf)) { throw 'Missing packaged catalog.' }
         Copy-Item -LiteralPath $assets -Destination (Join-Path $smoke 'resources') -Recurse
-        if (-not ($coreReplay -or $ExtensionsOnly)) {
+        if ($NodeLibraryOnly -or -not ($coreReplay -or $ExtensionsOnly)) {
             # Replay discovers models next to its executable, just like the shipped Studio.
             $models = Join-Path $package 'bundled-models'
             if (-not (Test-Path -LiteralPath $models -PathType Container)) { throw 'Missing bundled models.' }
@@ -72,7 +73,7 @@ try {
         $program = Join-Path $smoke 'replay.exe'
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     }
-    $scenario = if ($FirstCourseOnly) { '--first-course' } elseif ($AssistantLayersOnly) { '--assistant-layers' } elseif ($PageToursOnly) { '--page-tours' } elseif ($IntroductionOnly) { '--introduction' } elseif ($OrbOnly) { '--orb' } elseif ($CoachManualExtraOnly) { '--coach-manual-extra' } elseif ($CoachManualOnly) { '--coach-manual' } elseif ($CoachIndexOnly) { '--coach-index' } elseif ($CoachSearchOnly) { '--coach-search' } elseif ($CoachLabsOnly) { '--coach-labs' } elseif ($CoachPathsOnly) { '--coach-paths' } elseif ($CoachToolsOnly) { '--coach-tools' } elseif ($CoachOnly) { '--coach' } elseif ($TutorialOnly) { '--tutorial' } elseif ($NodesOnly) { '--nodes' } elseif ($ModalsOnly) { '--modals' } elseif ($PickersOnly) { '--pickers' } elseif ($RoutesOnly) { '--branches' } elseif ($ExtensionsOnly) { '--extensions' } elseif ($ModelsOnly) { '--models' } elseif ($SemanticOnly) { '--semantic' } else { '--exercise' }
+    $scenario = if ($FirstCourseOnly) { '--first-course' } elseif ($AssistantLayersOnly) { '--assistant-layers' } elseif ($PageToursOnly) { '--page-tours' } elseif ($IntroductionOnly) { '--introduction' } elseif ($OrbOnly) { '--orb' } elseif ($CoachManualExtraOnly) { '--coach-manual-extra' } elseif ($CoachManualOnly) { '--coach-manual' } elseif ($CoachIndexOnly) { '--coach-index' } elseif ($CoachSearchOnly) { '--coach-search' } elseif ($CoachLabsOnly) { '--coach-labs' } elseif ($CoachPathsOnly) { '--coach-paths' } elseif ($CoachToolsOnly) { '--coach-tools' } elseif ($CoachOnly) { '--coach' } elseif ($TutorialOnly) { '--tutorial' } elseif ($NodeLibraryOnly) { '--node-library' } elseif ($NodesOnly) { '--nodes' } elseif ($ModalsOnly) { '--modals' } elseif ($PickersOnly) { '--pickers' } elseif ($RoutesOnly) { '--branches' } elseif ($ExtensionsOnly) { '--extensions' } elseif ($ModelsOnly) { '--models' } elseif ($SemanticOnly) { '--semantic' } else { '--exercise' }
     $run = Start-Process -FilePath $program -WorkingDirectory $smoke -WindowStyle Hidden -PassThru -Wait -ArgumentList @(
         '--verify', ('"' + $frames + '"'), $scenario
     ) -RedirectStandardOutput (Join-Path $smoke 'replay.log') -RedirectStandardError (Join-Path $smoke 'replay.err')

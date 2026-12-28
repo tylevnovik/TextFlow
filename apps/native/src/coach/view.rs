@@ -13,7 +13,8 @@ use overview::tutorial::probe;
 impl Studio {
     #[cfg(feature = "capture")]
     pub(crate) fn coach_instruction(&self) -> String {
-        self.coach_details().1
+        self.practice_caption()
+            .unwrap_or_else(|| self.coach_details().1)
     }
 
     pub(super) fn coach_details(&self) -> (String, String, String, bool) {
@@ -213,7 +214,6 @@ impl Studio {
             "coach-do",
             action,
             cx.listener(|s, _, w, cx| {
-                s.coach.pause();
                 s.coach_do(w, cx);
             }),
         )
@@ -550,7 +550,14 @@ impl Studio {
         body
     }
 
-    pub(super) fn orb_panel(&self, p: Palette, w: &Window, cx: &Context<Self>) -> Option<Div> {
+    pub(super) fn orb_panel(
+        &self,
+        p: Palette,
+        w: &Window,
+        cx: &Context<Self>,
+        practice: Option<&practice::Prompt>,
+        fallback: bool,
+    ) -> Option<Div> {
         let orb = &self.coach.orb;
         if !orb.expanded {
             return None;
@@ -583,6 +590,13 @@ impl Studio {
             })
             .occlude()
             .id("orb-panel")
+            // Field help follows the editor's focused input. Moving focus on
+            // mouse-down would change the card's height and move its buttons
+            // before mouse-up. The field finder keeps its own input focus.
+            .when(
+                self.editor.is_some() && !self.orb_in_index() && !orb.settings,
+                |d| d.capture_any_mouse_down(|_, w, _| w.prevent_default()),
+            )
             .when_some(self.coach.orb.focus.as_ref(), |d, focus| {
                 d.track_focus(focus)
             })
@@ -601,7 +615,21 @@ impl Studio {
                         .bg(tint(p.sheet, if p.dark { 205 } else { 184 })),
                 );
         }
-        let content = if pick {
+        let content = if let Some(prompt) = practice {
+            self.practice_body(prompt, fallback, p, cx)
+        } else if self.practice_active() {
+            // No lesson controls above a native confirmation or memory monitor.
+            let hint = if self.confirm.active() {
+                "点「取消」可以回到刚才那一步。"
+            } else {
+                "关闭资源监控后继续练习。"
+            };
+            row()
+                .w_full()
+                .px(px(14.))
+                .py(px(10.))
+                .child(text(hint, 13., p.ink))
+        } else if pick {
             row()
                 .w_full()
                 .px(px(13.))

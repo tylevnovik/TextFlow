@@ -733,7 +733,8 @@ fn native_project_lifecycle() -> Result<()> {
     )?;
     let again = call(
         RunWorkflow,
-        json!({"project_id":id,"run_mode":"incremental"}),
+        json!({"project_id":id,"run_mode":"incremental",
+            "require_dictionary_from_run":rerun.latest().unwrap()["run_id"]}),
     )?
     .workspace
     .unwrap()
@@ -757,6 +758,29 @@ fn native_project_lifecycle() -> Result<()> {
         EditTable,
         json!({"project_id":id,"kind":"stopwords","table_id":table,"operation":"append","entries":[{"source":"数据"}]}),
     )?;
+    let guarded = json!({"project_id":id,"run_mode":"incremental",
+        "require_dictionary_from_run":again.latest().unwrap()["run_id"]});
+    for _ in 0..2 {
+        let rejected = call(RunWorkflow, guarded.clone())
+            .err()
+            .context("changed dictionary accepted")?;
+        assert!(
+            rejected
+                .chain()
+                .any(|cause| cause.to_string().contains("词表和第一次运行时不同")),
+            "{rejected:#}"
+        );
+    }
+    let untouched = call(LoadWorkspace, json!({}))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(untouched.run_history.len(), again.run_history.len());
+    assert_eq!(
+        untouched.latest().unwrap()["run_id"],
+        again.latest().unwrap()["run_id"]
+    );
     let changed = call(
         RunWorkflow,
         json!({"project_id":id,"run_mode":"incremental"}),

@@ -229,6 +229,13 @@ impl Form {
         })
     }
     pub(super) fn destination(&self, requested: usize) -> Option<(usize, Option<String>)> {
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|l| !l.can_target(requested))
+        {
+            return None;
+        }
         Some(match self.visibility(requested) {
             Visibility::Shown => (requested, None),
             Visibility::Hidden if self.field_visibility.is_some() => {

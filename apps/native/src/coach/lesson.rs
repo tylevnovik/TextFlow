@@ -106,6 +106,15 @@ impl Bookmark {
             Track::Workshop(route) => route.steps().len() + 1,
         }
     }
+    // The fixed sample path ends in a receipt, not another user action.
+    // The optional self-directed tracks retain their own step numbering.
+    pub(super) fn display_count(&self) -> usize {
+        self.len() - usize::from(self.track == Track::Example)
+    }
+    pub(super) fn progress_label(&self) -> String {
+        let total = self.display_count();
+        format!("{} / {total}", (self.index + 1).min(total))
+    }
     pub(super) fn step(&self, index: usize) -> Stage {
         match self.track {
             Track::Example => PATH.get(index).copied().unwrap_or(Complete),
@@ -165,15 +174,35 @@ impl Bookmark {
                 self.index = route.resume_index(s, self.index);
                 return;
             }
+            Track::Example if self.stage() == Stage::Complete => {
+                // Review is read-only. Once the project becomes an ordinary
+                // workspace, later edits cannot reactivate a finished lesson.
+                self.closed = true;
+                return;
+            }
             Track::Example => {}
         }
         let c = self.course;
         let rewind = if s.ws.corpus.is_empty() {
-            Preview
+            if s.coach_map_ready(c) {
+                Import
+            } else if s.coach_preview_ready(c) {
+                Map
+            } else {
+                Preview
+            }
         } else if !s.coach_has_table(c) {
             Table
-        } else if s.graph.draft.nodes.is_empty() && self.index > 5 {
-            Graph(Step::Sources)
+        } else if self.index > Graph(Step::Sources).index()
+            && plan::example_graph(s, c, &self.workflow).is_ok()
+            && let Some(step) = [Step::Sources, Step::Prepare, Step::Analyze, Step::Wire]
+                .into_iter()
+                .find(|&edit| {
+                    self.index > Graph(edit).index()
+                        && matches!(plan::status(s, c, edit), Ok(false))
+                })
+        {
+            Graph(step)
         } else if latest(s).is_empty() && self.index > 11 {
             Run
         } else if matches!(self.stage(), Rerun) && !plan::status(s, c, Step::Tune).unwrap_or(false)
@@ -319,7 +348,7 @@ impl Stage {
             Rerun => format!("点「保存并运行」或按 F5。{}", COURSES[c].change),
             Compare => "点「对比」，基准选练习的第一次运行，对照选本次运行，再点「对比」。变化量为本次减去基准。".into(),
             Export => "点「导出结果」，保留 XLSX、CSV、PNG 和 HTML。若显示「从已保存的数据表重新生成」则勾选，再点「开始导出」。".into(),
-            Complete => format!("{} 项目已保留。按 F2 可继续学其他操作，或新建自己的空白项目。",readout::difference(s,c).unwrap_or_default()),
+            Complete => format!("{} 两次运行都已保存。现在可以自由操作了，按 F2 能查找其他功能。",readout::difference(s,c).unwrap_or_default()),
         }
     }
 }
@@ -327,6 +356,16 @@ impl Stage {
 #[cfg(test)]
 mod tests {
     use super::{Bookmark, COURSES, PATH, Stage, json, lexicon, readout};
+    #[test]
+    fn completion_receipt_is_not_counted_as_a_nineteenth_operation() {
+        let mut b = Bookmark::default();
+        assert_eq!(b.progress_label(), "1 / 18");
+        b.index = 17;
+        assert_eq!(b.progress_label(), "18 / 18");
+        b.index = 18;
+        assert_eq!(b.stage(), Stage::Complete);
+        assert_eq!(b.progress_label(), "18 / 18");
+    }
     #[test]
     fn all_steps_are_distinct_and_addressable() {
         for (i, &step) in PATH.iter().enumerate() {

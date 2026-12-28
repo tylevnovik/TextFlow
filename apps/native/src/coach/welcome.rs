@@ -25,8 +25,8 @@ impl Studio {
         );
         let sub = if self.coach.message.is_empty() {
             format!(
-                "{} · 从空项目开始，导入 18 篇模拟资料。{}",
-                item.topic, item.change
+                "{} · 从空项目开始，用 18 篇资料做一遍。只点亮起的位置，按 Esc 可退出，进度会保留。",
+                item.topic
             )
         } else {
             self.coach.message.clone()
@@ -99,7 +99,7 @@ impl Studio {
 
     pub(super) fn step_list(&self, book: &Bookmark, p: Palette, cx: &Context<Self>) -> Div {
         let mut list = col().w_full().gap(px(2.));
-        for i in 0..book.len() {
+        for i in 0..book.display_count() {
             let stage = book.step(i);
             let label = format!("{:02}   {}", i + 1, stage.title());
             let mut tile = ListRow::new(("walk-step", i), label);
@@ -116,7 +116,6 @@ impl Studio {
                     {
                         b.index = i;
                         s.coach.witnessed = false;
-                        s.coach.pause();
                         s.coach.orb.menu = false;
                         s.coach.message.clear();
                         s.coach_store(cx);

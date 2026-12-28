@@ -14,6 +14,12 @@ impl Editor {
             return (chooser.orb_focused(w, cx) && self.form.visible(i))
                 .then(|| self.form.orb_key(i));
         }
+        if self
+            .library_input(0)
+            .is_some_and(|i| i.focus_handle(cx).is_focused(w))
+        {
+            return Some(self.form.orb_key(0));
+        }
         self.controls.iter().enumerate().find_map(|(i, control)| {
             let focused = match control {
                 Control::Line(input) => input.focus_handle(cx).is_focused(w),
@@ -315,7 +321,7 @@ impl Form {
             }
 
             ("添加节点", "kind") => {
-                "选择工作流中的一个处理步骤。添加后在画布上连接上下游，按 Ctrl + K 检查流程。"
+                "搜「分词」或「词频」，选左边的节点，右边会显示它的输入和输出。点「添加到画布」才会加进流程。"
             }
             ("添加节点", "label") => {
                 "可留空。若同一种节点有多个，给每个起个易辨认的名字，例如「去重前词频」「去重后词频」。"

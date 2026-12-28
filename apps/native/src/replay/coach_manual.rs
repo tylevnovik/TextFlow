@@ -1,10 +1,13 @@
-//! Follow the lessons without using a single delegated action.
-//! The guide's next button is only pressed after its own completion check
-//! and the independent project checkpoint both pass.
+//! Follow the single highlighted target at every stage. The expected sequence
+//! and checks below are independent of the prompt generator.
 use super::*;
-use crate::forms::Kind;
+use crate::{coach::Subject, forms::Kind};
+use std::io::Write as _;
 mod graph;
 mod results;
+
+const LARGE: (f32, f32) = (1280., 800.);
+const SMALL: (f32, f32) = (724., 501.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lesson {
@@ -31,63 +34,39 @@ impl Lesson {
         }
     }
 
-    fn action(self, step: usize) -> &'static str {
-        match (self, step) {
-            (Self::Patents, 13) => "select-battery-pair",
-            (Self::Patents, 15) => "edit-window",
-            (Self::Institutions, 9) => "link-nine-port-pairs",
-            (Self::Institutions, 13) => "select-institution-keyword",
-            (Self::Institutions, 14) => "search-document-keyword-ctrl-e",
-            (Self::Institutions, 15) => "edit-keywords-per-document",
-            _ => ACTIONS[step - 1],
-        }
+    fn compact(self) -> bool {
+        self == Self::Patents
     }
 }
 
-const ACTIONS: [&str; 18] = [
-    "open-practice-csv",
-    "map-title-and-summary",
-    "confirm-import",
-    "create-phrase-sheet",
-    "add-phrase",
-    "pick-inputs",
-    "pick-processing",
-    "pick-analysis-and-output",
-    "link-eight-port-pairs",
-    "arrange",
-    "ctrl-k-then-ctrl-s",
-    "f5",
-    "select-term",
-    "ctrl-e",
-    "edit-threshold",
-    "f5-save-and-run",
-    "compare-archived-runs",
-    "export-four-formats",
-];
+fn control(id: &'static str) -> Subject {
+    Subject::Control(id.into())
+}
+
+struct Walk<'a> {
+    host: &'a Host,
+    lesson: Lesson,
+    project: String,
+    step: usize,
+    click: usize,
+}
 
 impl Host {
     pub(super) async fn coach_manual(&self, cx: &mut AsyncApp) -> Result<()> {
-        capture::resize(self.h, (1280., 800.), cx).await?;
         let mut log = format!("mode,interaction,{}", super::coach::CHECKPOINT_COLUMNS);
         self.manual_course(Lesson::Transport, "coach-manual.csv", &mut log, cx)
             .await
     }
 
     pub(super) async fn coach_manual_extra(&self, cx: &mut AsyncApp) -> Result<()> {
-        capture::resize(self.h, (1280., 800.), cx).await?;
         let mut log = format!("mode,interaction,{}", super::coach::CHECKPOINT_COLUMNS);
         for lesson in [Lesson::Patents, Lesson::Institutions] {
             if lesson == Lesson::Institutions {
-                capture::checked_click(self.h, "coach-home", 0, (24., 16.), cx)?;
+                self.coach_card_button("coach-home", cx)?;
                 self.ready(cx).await?;
             }
             capture::checked_click(self.h, "coach-courses", lesson as usize, (24., 16.), cx)?;
-            self.frame(&lesson.frame("welcome"), cx).await?;
-            ensure!(
-                self.update(cx, |s, _, _| s.coach.welcome
-                    && s.coach.course == lesson as usize)?,
-                "the welcome screen did not switch to {lesson:?}"
-            );
+            self.ready(cx).await?;
             self.manual_course(lesson, "coach-manual-extra.csv", &mut log, cx)
                 .await
                 .with_context(|| format!("{lesson:?} manual exercise"))?;
@@ -102,10 +81,17 @@ impl Host {
         log: &mut String,
         cx: &mut AsyncApp,
     ) -> Result<()> {
+        capture::resize(self.h, if lesson.compact() { SMALL } else { LARGE }, cx).await?;
+        self.frame(&lesson.frame("welcome"), cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.coach.welcome
+                && s.coach.course == lesson as usize
+                && !s.orb_touring())?,
+            "wrong course on the welcome screen"
+        );
         let projects = self.update(cx, |s, _, _| s.ws.recent_projects.len())?;
-        capture::checked_click(self.h, "coach-start", 0, (24., 16.), cx)?;
-        self.coach_step(1, cx).await?;
-        self.follow_visit(cx).await?;
+        self.coach_card_button("coach-start", cx)?;
+        self.ready(cx).await?;
         let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.active_course()
@@ -114,158 +100,62 @@ impl Host {
                 && s.ws.corpus.is_empty()
                 && s.graph.draft.nodes.is_empty()
                 && s.project().is_some_and(|p| p.run_history.is_empty()))?,
-            "manual practice needs a new empty {lesson:?} project"
+            "practice needs a new empty {lesson:?} project"
         );
+        let mut walk = Walk {
+            host: self,
+            lesson,
+            project,
+            step: 0,
+            click: 0,
+        };
         let mut selected = Value::Null;
-        for step in 1..=ACTIONS.len() {
-            let action = lesson.action(step);
-            self.coach_step(step, cx).await?;
-            if let Err(error) = self.manual_action(lesson, step, cx).await {
+        for step in 1..=18 {
+            walk.step = step;
+            walk.click = 0;
+            if let Err(error) = walk.actions(cx).await {
                 self.frame(&lesson.frame(&format!("{step:02}-failed")), cx)
                     .await?;
-                return Err(error).with_context(|| format!("manual step {step}: {action}"));
+                return Err(error)
+                    .with_context(|| format!("{lesson:?} step {step}, target {}", walk.click));
             }
-            self.frame(&lesson.frame(&format!("{step:02}-{action}")), cx)
-                .await?;
+            // Read receipts while they are still visible. Acknowledging them
+            // must not repeat either the comparison or the export.
             let mut row = String::new();
             self.update(cx, |s, _, _| {
-                super::coach::playback_checkpoint(s, step, &project, &mut selected, &mut row)
+                super::coach::playback_checkpoint(s, step, &walk.project, &mut selected, &mut row)
             })??;
             if matches!(step, 17 | 18) {
-                // Close the comparison or export receipt without opening any file.
-                self.key("escape", cx)?;
-                self.ready(cx).await?;
+                let before =
+                    self.update(cx, |s, _, _| (s.graph.draft.clone(), s.export.clone()))?;
+                walk.commit(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.editor.is_none()
+                        && s.graph.draft == before.0
+                        && s.export == before.1
+                        && s.project().is_some_and(|p| p.run_history.len() == 2))?,
+                    "closing receipt at {step} changed the saved results"
+                );
             }
-            self.manual_next(lesson, step, cx).await?;
-            log.push_str(&format!("manual,{action},{row}"));
+            ensure!(
+                self.update(cx, |s, _, _| s.coach.step_number() == step + 1
+                    && !s.orb_touring()
+                    && s.practice_locked() == (step < 18)
+                    && s.editor.is_none())?,
+                "step {step} did not advance exactly once"
+            );
+            log.push_str(&format!("manual,{}-target-clicks,{row}", walk.click));
             fs::write(self.output.join(file), log.as_bytes())?;
         }
         ensure!(
             self.update(cx, |s, _, _| s.coach.completed()
-                && s.pid() == project
+                && s.pid() == walk.project
                 && !s.graph.dirty
                 && s.ws.workflow() == Some(&s.graph.draft)
                 && s.project().is_some_and(|p| p.run_history.len() == 2))?,
-            "the manual course did not finish with exactly two saved runs"
+            "practice did not finish with exactly two saved runs"
         );
         self.frame(&lesson.frame("19-complete"), cx).await
-    }
-
-    async fn manual_next(&self, lesson: Lesson, step: usize, cx: &mut AsyncApp) -> Result<()> {
-        let (workspace, graph, dirty, preview) = self.update(cx, |s, _, _| -> Result<_> {
-            ensure!(
-                s.coach.active_course() == Some(lesson as usize)
-                    && s.coach.step_number() == step
-                    && !s.coach.playing()
-                    && s.coach_current_ready()
-                    && s.editor.is_none()
-                    && !s.confirm.active(),
-                "the guide did not recognize manual step {step} on {:?}",
-                s.page
-            );
-            Ok((
-                s.ws.clone(),
-                s.graph.draft.clone(),
-                s.graph.dirty,
-                s.import.preview.clone(),
-            ))
-        })??;
-        capture::checked_click(self.h, "coach-do", 0, (24., 16.), cx)?;
-        self.coach_step(step + 1, cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| std::sync::Arc::ptr_eq(&s.ws, &workspace)
-                && s.graph.draft == graph
-                && s.graph.dirty == dirty
-                && s.import.preview == preview
-                && !s.coach.playing()
-                && s.editor.is_none())?,
-            "acknowledging step {step} repeated the action or changed project data"
-        );
-        Ok(())
-    }
-
-    async fn manual_action(&self, lesson: Lesson, step: usize, cx: &mut AsyncApp) -> Result<()> {
-        match step {
-            1 => capture::checked_click(self.h, "coach-source", 0, (24., 16.), cx)?,
-            2 => {
-                capture::checked_click(self.h, "mapping", 0, (24., 16.), cx)?;
-                self.ready(cx).await?;
-                self.follow_visit(cx).await?;
-                self.enter("body", "标题\n摘要", cx)?;
-                self.frame(&lesson.frame("map-form"), cx).await?;
-                self.submit(cx).await?;
-            }
-            3 => capture::checked_click(self.h, "confirm-import", 0, (24., 16.), cx)?,
-            4 => {
-                self.manual_page(4, Page::Dictionary, cx).await?;
-                self.manual_bar(2, "新建词表", cx).await?;
-                self.manual_pick("kind", |key, _| key == "phrase_lexicon", None, cx)
-                    .await?;
-                self.enter("name", lesson.dictionary().0, cx)?;
-                self.submit(cx).await?;
-            }
-            5 => {
-                self.manual_bar(1, "添加词条", cx).await?;
-                self.enter("source", lesson.dictionary().1, cx)?;
-                self.submit(cx).await?;
-            }
-            6..=12 | 15 | 16 => self.manual_graph(lesson, step, cx).await?,
-            13 => self.manual_term(lesson, cx).await?,
-            14 => self.manual_evidence(lesson, cx).await?,
-            17 => {
-                self.manual_page(8, Page::History, cx).await?;
-                capture::checked_click(self.h, "compare", 0, (24., 16.), cx)?;
-                self.ready(cx).await?;
-                self.follow_visit(cx).await?;
-                self.frame(&lesson.frame("comparison-pair"), cx).await?;
-                ensure!(
-                    self.update(cx, |s, _, _| s
-                        .editor
-                        .as_ref()
-                        .is_some_and(|e| e.form.title == "对比两次运行"))?,
-                    "the history comparison picker was not shown"
-                );
-                self.submit(cx).await?;
-            }
-            18 => self.manual_export(lesson, cx).await?,
-            _ => unreachable!(),
-        }
-        self.ready(cx).await?;
-        self.follow_visit(cx).await
-    }
-
-    async fn manual_page(&self, index: usize, page: Page, cx: &mut AsyncApp) -> Result<()> {
-        capture::checked_click(self.h, "destinations", index, (24., 16.), cx)?;
-        self.ready(cx).await?;
-        self.follow_visit(cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.page == page)?,
-            "could not open {page:?}"
-        );
-        Ok(())
-    }
-
-    async fn manual_bar(&self, from_end: usize, title: &str, cx: &mut AsyncApp) -> Result<()> {
-        let index = self
-            .update(cx, |_, _, cx| {
-                cx.global::<capture::Preview>()
-                    .rects
-                    .get("page-bar")?
-                    .len()
-                    .checked_sub(from_end)
-            })?
-            .context("missing page actions")?;
-        capture::checked_click(self.h, "page-bar", index, (24., 16.), cx)?;
-        self.ready(cx).await?;
-        self.follow_visit(cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s
-                .editor
-                .as_ref()
-                .is_some_and(|e| e.form.title == title))?,
-            "expected {title} from the toolbar"
-        );
-        Ok(())
     }
 
     /// Inspect the offered choices, then use the ordinary popup keyboard
@@ -330,52 +220,269 @@ impl Host {
         self.key("enter", cx)?;
         self.ready(cx).await
     }
+}
 
-    async fn manual_export(&self, lesson: Lesson, cx: &mut AsyncApp) -> Result<()> {
-        self.manual_page(7, Page::Results, cx).await?;
-        self.manual_bar(1, "导出本次运行", cx).await?;
-        self.frame(&lesson.frame("export-defaults"), cx).await?;
-        let check_options = |png: bool, cx: &mut AsyncApp| -> Result<()> {
-            self.update(cx, |s, _, _| -> Result<()> {
-                let editor = s.editor.as_ref().context("missing export form")?;
-                let flag = |key: &str| {
-                    editor
-                        .form
-                        .fields
-                        .iter()
-                        .find(|f| f.key == key)
-                        .map(|f| f.value.as_str())
-                };
-                for key in ["xlsx", "csv", "png", "html"] {
-                    let value = if key == "png" && !png {
-                        "false"
-                    } else {
-                        "true"
-                    };
+impl Walk<'_> {
+    async fn actions(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        match self.step {
+            1 => {
+                // The projects tab is live behind the shield, as is Ctrl+N.
+                // Neither may interrupt the lesson or advance the first step.
+                if self.lesson == Lesson::Transport {
+                    capture::checked_click(self.host.h, "destinations", 0, (12., 12.), cx)?;
+                    self.host.key("ctrl-n", cx)?;
+                    self.host.ready(cx).await?;
                     ensure!(
-                        flag(key) == Some(value),
-                        "expected export option {key} = {value}"
+                        self.host.update(cx, |s, _, _| s.page == Page::Corpus
+                            && !s.import.active
+                            && s.editor.is_none()
+                            && s.ws.corpus.is_empty())?,
+                        "unrelated input reached the project behind the practice"
                     );
                 }
-                // A run without any pre-existing report files is always rebuilt.
+                self.press(control("import"), cx).await
+            }
+            2 => {
+                self.press(control("mapping"), cx).await?;
+                self.prefill("body", "标题\n摘要", cx)?;
+                self.commit(cx).await
+            }
+            3 => self.press(control("confirm-import"), cx).await,
+            4 => {
+                self.press(Subject::Page(Page::Dictionary), cx).await?;
+                self.press(control("new-sheet"), cx).await?;
+                self.prefill("name", self.lesson.dictionary().0, cx)?;
                 ensure!(
-                    flag("from_snapshot") == Some("true")
-                        || (flag("from_snapshot").is_none()
-                            && flag("include_audit") == Some("false")
-                            && s.project()
-                                .is_some_and(|p| rows(&p.results["report_files"]).is_empty())),
-                    "the practice export should regenerate from the saved run"
+                    self.host
+                        .update(cx, |s, _, _| s.dict.kind == "phrase_lexicon"
+                            && s.editor.as_ref().is_some_and(|e| e
+                                .form
+                                .fields
+                                .iter()
+                                .any(|f| f.key == "kind" && f.value == "phrase_lexicon")))?,
+                    "unexpected practice dictionary type"
                 );
-                Ok(())
-            })?
-        };
-        check_options(true, cx)?;
-        for png in [false, true] {
-            capture::checked_click(self.h, "form-switch-png", 0, (12., 12.), cx)?;
-            self.ready(cx).await?;
-            check_options(png, cx)?;
+                self.commit(cx).await
+            }
+            5 => {
+                self.press(control("add-entry"), cx).await?;
+                self.prefill("source", self.lesson.dictionary().1, cx)?;
+                self.commit(cx).await
+            }
+            6..=12 | 15 | 16 => self.graph(cx).await,
+            13 | 14 | 17 | 18 => self.results(cx).await,
+            _ => unreachable!(),
         }
-        self.frame(&lesson.frame("export-options"), cx).await?;
-        self.submit(cx).await
+    }
+
+    fn prefill(&self, key: &str, value: &str, cx: &mut AsyncApp) -> Result<()> {
+        let actual = self.host.update(cx, |s, _, cx| {
+            let e = s.editor.as_ref()?;
+            e.visible_keys()
+                .contains(&key)
+                .then(|| e.exercise_text(key, cx))
+                .flatten()
+        })?;
+        ensure!(
+            actual.as_deref() == Some(value),
+            "visible {key} expected {value:?}, got {actual:?}"
+        );
+        Ok(())
+    }
+
+    async fn commit(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        self.press(control("form-commit"), cx).await
+    }
+
+    async fn press(&mut self, target: Subject, cx: &mut AsyncApp) -> Result<()> {
+        self.click += 1;
+        let name = self
+            .lesson
+            .frame(&format!("{:02}-{:02}", self.step, self.click));
+        let compact = self.lesson.compact();
+        // Repeat only representative dialogs at both sizes. All clicks on
+        // the patent exercise, including every connection, use the small window.
+        if !compact
+            && matches!(
+                (self.step, self.click),
+                (2, 2) | (6, 3) | (13, 2) | (15, 3) | (17, 4)
+            )
+        {
+            capture::resize(self.host.h, SMALL, cx).await?;
+            self.record(&format!("compact-{name}"), &target, true, cx)
+                .await?;
+            capture::resize(self.host.h, LARGE, cx).await?;
+        }
+        let photo =
+            !matches!(self.step, 7..=9) || self.click <= 2 || self.step == 7 && self.click == 6;
+        let name = if compact {
+            format!("compact-{name}")
+        } else {
+            name
+        };
+        self.record(&name, &target, photo, cx).await?;
+        self.host.practice_press(cx).await?;
+        ensure!(
+            self.host
+                .update(cx, |s, _, _| !s.orb_touring() && s.pid() == self.project)?,
+            "a page introduction or another project interrupted {name}"
+        );
+        Ok(())
+    }
+
+    async fn record(
+        &self,
+        name: &str,
+        target: &Subject,
+        photo: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        if photo {
+            self.host.frame(name, cx).await?;
+        }
+        let hit = self.host.visible_target("practice-hit", 0, cx)?;
+        let state = self.host.update(cx, |s, w, cx| -> Result<_> {
+            let caption = self.check_hit(name, target, hit, s, cx)?;
+            let node_preview = if let Some((_, _, candidates, index, locked)) =
+                s.editor.as_ref().and_then(|e| e.node_library_snapshot())
+            {
+                ensure!(
+                    locked && candidates.len() == 1 && index == 0,
+                    "{name}: the exercise must only offer the requested node"
+                );
+                let kind = &candidates[0];
+                let (input, output) = s
+                    .practice_node_preview(kind)
+                    .with_context(|| format!("{name}: missing exercise data for {kind}"))?;
+                let rects = &cx.global::<capture::Preview>().rects;
+                let sample = rects
+                    .get("node-example")
+                    .and_then(|a| a.first())
+                    .context("missing exercise data preview")?;
+                let panel = &rects["coach-panel"][0];
+                ensure!(
+                    !sample.intersects(panel),
+                    "{name}: the assistant covers the preview"
+                );
+                if kind == "corpus_input" {
+                    ensure!(
+                        s.ws.corpus.len() == 18
+                            && input.contains("18 篇")
+                            && output.contains("18 篇"),
+                        "{name}: the source preview must match this lesson"
+                    );
+                }
+                Some(json!({"kind":kind,"input":input,"output":output}))
+            } else {
+                None
+            };
+            let viewport = w.viewport_size();
+            let size = hit.size;
+            let fallback = !cx
+                .global::<capture::Preview>()
+                .rects
+                .contains_key("orb-highlight");
+            Ok(json!({
+                "course": self.lesson as usize + 1, "step": self.step, "click": self.click,
+                "frame": photo.then_some(name),
+                "size": [viewport.width.as_f32(), viewport.height.as_f32()],
+                "target": format!("{target:?}"), "caption": caption, "fallback": fallback,
+                "hit": [hit.left().as_f32(), hit.top().as_f32(),
+                    size.width.as_f32(), size.height.as_f32()],
+                "page": s.page.label(), "dialog": s.editor.as_ref().map(|e| &e.form.title),
+                "nodes": s.graph.draft.nodes.len(), "edges": s.graph.draft.edges.len(),
+                "selected_node": s.graph.selected, "result": s.analysis.key,
+                "node_preview": node_preview
+            }))
+        })??;
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.host.output.join("manual-targets.jsonl"))?;
+        writeln!(log, "{state}")?;
+        Ok(())
+    }
+
+    fn check_hit(
+        &self,
+        name: &str,
+        target: &Subject,
+        hit: Bounds<Pixels>,
+        s: &Studio,
+        cx: &App,
+    ) -> Result<String> {
+        let step = self.step;
+        let actual = s.practice_target();
+        let caption = s
+            .practice_caption()
+            .context("practice has no visible guidance")?;
+        ensure!(
+            s.practice_locked()
+                && !s.orb_touring()
+                && s.pid() == self.project
+                && s.coach.active_course() == Some(self.lesson as usize)
+                && s.coach.step_number() == step
+                && actual.as_ref() == Some(target)
+                && !s.confirm.active()
+                && !caption.trim().is_empty(),
+            "{name}: expected {target:?}, got {actual:?} on {:?}, step {}, {caption}",
+            s.page,
+            s.coach.step_number()
+        );
+        let rects = &cx.global::<capture::Preview>().rects;
+        let rect = |id: &str| rects.get(id).and_then(|v| v.first()).copied();
+        let panel = rect("coach-panel").context("missing practice caption panel")?;
+        let ball = rect("coach-open").context("missing assistant")?;
+        let fallback = rect("orb-highlight").is_none();
+        ensure!(
+            rects["practice-hit"].len() == 1 && !ball.contains(&hit.center()),
+            "expected one reachable action at {name}"
+        );
+        if fallback {
+            ensure!(
+                panel.contains(&hit.center())
+                    && !matches!(target, Subject::Reading)
+                    && *target != control("form-commit"),
+                "missing ordinary row or form action at {name}"
+            );
+        } else {
+            ensure!(
+                rect("orb-highlight") == Some(hit) && !panel.contains(&hit.center()),
+                "the click target and visible highlight disagree at {name}"
+            );
+            let live = match target {
+                Subject::Reading => {
+                    Some(rect("result-selected-row").context("selected row is off screen")?)
+                }
+                Subject::Control(id) if id.as_str() == "form-commit" => {
+                    Some(rect("form-submit").context("missing live submit button")?)
+                }
+                _ => s
+                    .orb_control_sample(|subject| subject == target)
+                    .map(|(_, b)| b),
+            };
+            if let Some(bounds) = live {
+                ensure!(
+                    bounds.contains(&hit.center()),
+                    "highlight {hit:?} is outside {target:?} {bounds:?} in {name}"
+                );
+            }
+        }
+        if let Subject::Page(page) = target {
+            ensure!(
+                caption.contains(page.label()),
+                "wrong page name for {target:?}: {caption}"
+            );
+        }
+        if *target == control("form-commit") {
+            ensure!(
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| caption.contains(e.form.confirm)),
+                "the prompt and the form do not name the same action: {caption}"
+            );
+        }
+
+        Ok(caption)
     }
 }

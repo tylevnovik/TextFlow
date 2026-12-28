@@ -72,8 +72,29 @@ pub(super) fn atomic(path: &Path, data: &Value) -> Result<()> {
         writer.flush()?;
     }
     tmp.as_file().sync_all()?;
-    tmp.persist(path)
-        .with_context(|| format!("无法写入 {}", path.display()))?;
+    publish_metadata(tmp, path).with_context(|| format!("无法写入 {}", path.display()))
+}
+
+// The project can already be committed when its workspace index is replaced.
+// A Windows reader can briefly deny FILE_SHARE_DELETE. Retry the *same*
+// flushed file and never replay the database operation or remove the old file.
+fn publish_metadata(tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    let tmp = {
+        let mut pending = tmp;
+        for ms in [10, 20, 40, 80] {
+            match pending.persist(path) {
+                Ok(_) => return Ok(()),
+                Err(e) if matches!(e.error.raw_os_error(), Some(5 | 32 | 33)) => {
+                    pending = e.file;
+                    std::thread::sleep(std::time::Duration::from_millis(ms));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        pending
+    };
+    tmp.persist(path)?;
     Ok(())
 }
 
@@ -274,6 +295,30 @@ pub(super) fn mutate_on<T>(
 mod tests {
     use super::*;
     use anyhow::bail;
+    #[cfg(windows)]
+    #[test]
+    fn atomic_retries_a_short_windows_file_lock_and_preserves_a_busy_destination() -> Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("workspace.json");
+        let hold = || File::options().read(true).share_mode(3).open(&path);
+        let contents = || -> Result<Value> { Ok(serde_json::from_slice(&fs::read(&path)?)?) };
+        atomic(&path, &json!({"revision":1}))?;
+        let reader = hold()?;
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            drop(reader);
+        });
+        atomic(&path, &json!({"revision":2}))?;
+        release.join().unwrap();
+        assert_eq!(contents()?["revision"], 2);
+        let _reader = hold()?;
+        assert!(atomic(&path, &json!({"revision":3})).is_err());
+        assert_eq!(contents()?["revision"], 2);
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
     #[test]
     fn rollback_and_recover_committed_sqlite_update() -> Result<()> {
         let work = tempfile::tempdir()?;

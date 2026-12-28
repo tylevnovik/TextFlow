@@ -460,11 +460,11 @@ impl Studio {
                         "开关决定这一条规则是否参与处理。关掉后条目依然保存在词表里。".into(),
                         "保持启用并点「保存词条」。回到词表，检查刚才的词是否出现。".into()),
                     ("add-node","kind")=>(
-                        "节点库列出可以加入画布的步骤。输入节点提供原料，处理节点生成新的数据，输出节点保存结果。".into(),
-                        if self.graph.draft.nodes.is_empty() {"展开列表，先选「语料输入」。点「添加」之后，画布上会有第一个节点。"} else {"按要做的工作选一个步骤，添加后再连接它的输入和输出。"}.into()),
+                        "这里能搜节点名称和用途。点左边的名称，右边会显示处理前后的例子。".into(),
+                        if self.graph.draft.nodes.is_empty() {"在「常用」里选「选择项目语料」，再点「添加到画布」。这个节点决定要读哪些文档。"} else {"按要做的工作选一个步骤，添加后再连接它的输入和输出。"}.into()),
                     ("add-node","label")=>(
                         "名字显示在画布和节点列表里。遇到两个同类节点，可以给它们取不同的名字。".into(),
-                        "留空会沿用标准名称，方便跟着精灵核对。点「添加」后仍可改名。".into()),
+                        "点右边的铅笔改名，留空就用原名。添加后也能在画布上双击节点改名。".into()),
                     ("connect","pair")=>(
                         "箭头左边是上游的输出，右边是下游接收数据的位置。这里只列出类型相符的空闲输入。".into(),
                         "选一对端口并点「连接」。回到画布，检查两步之间有没有出现连线。".into()),
@@ -555,7 +555,6 @@ impl Studio {
             self.coach.orb.orientation.interrupt();
             if self.coach.orb.expanded
                 && scene.automatic()
-                && !self.coach.playing
                 && !self.prefs.manual_introductions
                 && !self.prefs.introductions.contains(scene.id)
                 && self.editor.as_ref().and_then(Editor::coach_index).is_none()
@@ -606,7 +605,6 @@ impl Studio {
         if !scene.can_tour() {
             return;
         }
-        self.coach.pause();
         self.coach.orb.orientation.interrupt();
         self.coach.orb.orientation.resume.remove(scene.id);
         self.coach.orb.settings = false;

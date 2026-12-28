@@ -2,6 +2,7 @@
 //! validates the complete draft before it enters the undo stack.
 use super::*;
 use anyhow::{Context as _, Result};
+use textflow_core::semantic::{Backend, backend_choices, backend_label};
 use textflow_models::{State, Task as ModelTask};
 use workflow::{Preset, SemanticTemplate};
 
@@ -64,6 +65,34 @@ fn template_field_active(fields: &[Item], key: &str, existing: &[String]) -> boo
         "mmr_lambda" => get("mmr") == Some("true"),
         _ => true,
     }
+}
+
+fn backend_field(preset: Preset, existing: bool, preferred: Backend) -> Item {
+    let choices = backend_choices(preset != Preset::Read);
+    let supported = choices.iter().any(|&(key, _)| key == preferred.name());
+    let initial = if supported { preferred } else { Backend::Rten };
+    let field = Item::pick(
+        "backend",
+        if existing {
+            "新建时的引擎"
+        } else {
+            "推理引擎"
+        },
+        initial.name(),
+        choices
+            .into_iter()
+            .map(|(key, label)| (key.to_owned(), label.to_owned()))
+            .collect(),
+    );
+    if !supported {
+        return field.hint(format!(
+            "此方案不支持「{}」，已预选 RTen CPU。可在这里另选引擎，默认设置保持不变。",
+            backend_label(preferred.name())
+        ));
+    }
+    field.choice_hint(|key| {
+        crate::preferences::backend_note(Backend::parse(key).unwrap_or_default())
+    })
 }
 
 fn presets() -> Vec<forms::Card> {
@@ -263,23 +292,11 @@ impl Studio {
                 ))
             }
         }
-        let engines = textflow_core::semantic::backend_choices(preset != Preset::Read)
-            .into_iter()
-            .map(|(value, label)| (value.to_owned(), label.to_owned()))
-            .collect();
-        items.push(
-            Item::pick(
-                "backend",
-                if existing {
-                    "新建时的引擎"
-                } else {
-                    "推理引擎"
-                },
-                "rten",
-                engines,
-            )
-            .hint(textflow_core::semantic::BACKEND_HELP),
-        );
+        items.push(backend_field(
+            preset,
+            existing,
+            self.prefs.inference_backend,
+        ));
         match preset {
             Preset::Phrases => {
                 let def = self
@@ -462,5 +479,44 @@ impl Studio {
             cx,
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Backend, Item, Preset, backend_field, template_field_active};
+
+    #[test]
+    fn new_semantic_plans_use_the_preference_unless_the_preset_excludes_it() {
+        for engine in Backend::ALL {
+            let map = backend_field(Preset::Map, false, engine);
+            assert_eq!(map.value, engine.name());
+            let read = backend_field(Preset::Read, false, engine);
+            if engine == Backend::SpecializedQ8 {
+                assert_eq!(read.value, "rten");
+                assert!(read.hint.contains("Q8") && read.hint.contains("RTen CPU"));
+            } else {
+                assert_eq!(read.value, engine.name());
+            }
+        }
+    }
+
+    #[test]
+    fn reusing_vectors_omits_the_new_engine_and_manual_choices_survive() {
+        let mut fields = [
+            Item::line("source", "接入位置", "existing"),
+            backend_field(Preset::Search, true, Backend::RtenParallel),
+        ];
+        let existing = ["existing".to_owned()];
+        assert!(!template_field_active(&fields, "backend", &existing));
+        fields[0].value = "fresh".to_owned();
+        assert!(template_field_active(&fields, "backend", &existing));
+        assert_eq!(fields[1].value, "rten_parallel");
+        fields[1].value = "rten".to_owned();
+        fields[0].value = "existing".to_owned();
+        assert!(!template_field_active(&fields, "backend", &existing));
+        fields[0].value = "fresh".to_owned();
+        assert!(template_field_active(&fields, "backend", &existing));
+        assert_eq!(fields[1].value, "rten");
     }
 }

@@ -2,6 +2,8 @@
 use super::*;
 use std::fmt::Write as _;
 
+mod recovery;
+
 pub(super) const CHECKPOINT_COLUMNS: &str =
     "course,step,action,page,documents,nodes,edges,runs,table,rows\n";
 
@@ -557,113 +559,112 @@ impl Host {
         Ok(())
     }
 
-    async fn coach_mapping_field(&self, cx: &mut AsyncApp) -> Result<()> {
-        let original = self.update(cx, |s, _, _| s.import.template.clone())?;
-        let paths = self.update(cx, |s, _, _| s.import.paths.clone())?;
-        self.coach_card_button("coach-locate", cx)?;
+    pub(super) async fn practice_press(&self, cx: &mut AsyncApp) -> Result<()> {
+        let state = |s: &Studio| {
+            (
+                s.coach.step_number(),
+                s.page,
+                s.editor.as_ref().map(|e| e.form.title.clone()),
+                s.practice_caption(),
+                s.practice_target(),
+                s.graph.draft.nodes.len(),
+                s.graph.draft.edges.len(),
+            )
+        };
+        let before = self.update(cx, |s, _, _| state(s))?;
+        let hit = self
+            .visible_target("practice-hit", 0, cx)
+            .with_context(|| format!("no action in {before:?}"))?;
+        let card = self.visible_target("coach-panel", 0, cx)?;
+        let ball = self.visible_target("coach-open", 0, cx)?;
+        let exit = self.visible_target("practice-exit", 0, cx)?;
+        ensure!(
+            card.contains(&exit.center()),
+            "exercise exit is outside the card in {before:?}"
+        );
+        if !card.contains(&hit.center()) {
+            ensure!(
+                !ball.contains(&hit.center()) && hit.intersect(&card).is_empty(),
+                "assistant covers {:?} at {hit:?}: card {card:?}, orb {ball:?}",
+                before.4
+            );
+            ensure!(
+                self.visible_target("orb-highlight", 0, cx)?
+                    .contains(&hit.center()),
+                "hit is not on the highlighted target"
+            );
+        }
+        capture::checked_click(self.h, "practice-hit", 0, (12., 12.), cx)?;
         self.ready(cx).await?;
-        self.coach_frames("locate-mapping", cx).await?;
-        cx.update(|cx| {
-            self.h.update(cx, |_, w, cx| -> Result<()> {
-                cx.global_mut::<capture::Preview>().rects.clear();
-                w.refresh();
-                w.draw(cx).clear(cx);
-                let s = self.view.read(cx);
-                ensure!(
-                    s.editor
-                        .as_ref()
-                        .is_some_and(|e| e.form.title == "字段映射与正文"
-                            && e.form.fields.iter().any(|item| item.key == "body"
-                                && item.value == "摘要"
-                                && !item.hint.contains("第一行填「标题」")
-                                && !item.hint.contains("练习"))),
-                    "the first preview should map only the summary"
-                );
-                let field = capture::check_target("form-coach-body", 0, (64., 40.), w, cx)?;
-                let card = capture::check_target("coach-panel", 0, (48., 36.), w, cx)?;
-                ensure!(
-                    !card.contains(&field.center()),
-                    "the card covers the body field"
-                );
-                Ok(())
-            })
-        })??;
-        self.key("escape", cx)?;
-        self.coach_step(2, cx).await?;
+        let after = self.update(cx, |s, _, _| state(s))?;
         ensure!(
-            self.update(cx, |s, _, _| s.import.active
-                && s.import.template == original
-                && s.ws.corpus.is_empty()
-                && s.editor.is_none())?,
-            "inspecting the body mapping changed the preview"
+            after != before,
+            "exercise click had no effect at {before:?} / {hit:?} / {card:?}"
         );
-        // The normal preview accepts a single column. Use its mapping button,
-        // then cancel a real edit so the lesson can still demonstrate both fields.
-        self.coach_card_button("coach-hide", cx)?;
-        self.ready(cx).await?;
-        self.coach_collapsed(cx)?;
-        capture::checked_click(self.h, "mapping", 0, (24., 16.), cx)?;
-        self.coach_frames("guard-hidden", cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
-                .form
-                .title
-                == "字段映射与正文"
-                && e.form.fields.iter().any(|f| f.key == "body"
-                    && f.value == "摘要"
-                    && !f.hint.contains("练习")
-                    && !f.hint.contains("第一行填「标题」"))))?,
-            "the ordinary mapping editor changed the single-column preview"
+            (before.0..=before.0 + 1).contains(&after.0),
+            "click jumped {before:?} → {after:?}"
         );
-        self.enter("body", "标题\n摘要", cx)?;
-        self.frame("coach-cancel-body-edit", cx).await?;
-        self.key("escape", cx)?;
-        self.ready(cx).await?;
-        self.coach_collapsed(cx)?;
-        capture::checked_click(self.h, "coach-open", 0, (24., 24.), cx)?;
-        self.coach_step(2, cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.import.template == original
-                && s.import.paths == paths
-                && !s.coach_map_ready(0)
-                && s.coach_instruction().contains("标题")
-                && s.coach_instruction().contains("摘要"))?,
-            "a cancelled edit changed the mapping or lost the instructions"
-        );
-        // The F2 command must still wait for a separate user confirmation.
-        self.do_task("确认导入预览中的文件", cx).await?;
-        self.coach_frames("guard-finder", cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
-                .form
-                .title
-                == "核对导入目标"
-                && e.form.fields.iter().any(
-                    |f| f.label == "目标项目" && s.project().is_some_and(|p| f.value == p.name)
-                )
-                && e.form.fields.iter().any(|f| f.label == "首个文件"
-                    && paths
-                        .first()
-                        .is_some_and(|p| p.to_string_lossy() == f.value)))
-                && s.import.active
-                && s.import.template == original
-                && s.ws.corpus.is_empty()
-                && s.coach.step_number() == 2)?,
-            "F2 skipped the import confirmation or changed the preview"
-        );
-        self.key("escape", cx)?;
-        self.ready(cx).await?;
-        self.coach_card_button("coach-back", cx)?;
-        self.coach_step(2, cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.import.active
-                && s.import.paths == paths
-                && s.import.template == original
-                && s.ws.corpus.is_empty()
-                && s.editor.is_none()
-                && s.coach.active_course() == Some(0))?,
-            "cancelling the F2 import did not restore the untouched lesson"
-        );
+        Ok(())
+    }
+
+    pub(super) async fn practice_step(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
+        self.coach_step(step, cx).await?;
+        for _ in 0..24 {
+            self.practice_press(cx).await?;
+            if self.update(cx, |s, _, _| s.coach.step_number() == step + 1)? {
+                return self.coach_step(step + 1, cx).await;
+            }
+        }
+        anyhow::bail!("exercise step {step} did not advance")
+    }
+
+    async fn practice_blocked(&self, cx: &mut AsyncApp) -> Result<()> {
+        let state = |s: &Studio| {
+            (
+                s.pid().to_owned(),
+                s.page,
+                s.coach.step_number(),
+                s.practice_caption(),
+                s.graph.draft.nodes.len(),
+                s.graph.draft.edges.len(),
+                s.graph.selected.clone(),
+                s.editor.as_ref().map(|e| e.form.title.clone()),
+            )
+        };
+        let expected = self.update(cx, |s, _, _| state(s))?;
+        for key in [
+            "f1",
+            "f2",
+            "f5",
+            "ctrl-n",
+            "ctrl-p",
+            "ctrl-z",
+            "ctrl-enter",
+            "ctrl-v",
+            "pagedown",
+            "delete",
+        ] {
+            self.key(key, cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| s.practice_locked()
+                    && !s.accepts_files()
+                    && s.guide.is_none()
+                    && s.find.is_none()
+                    && !s.confirm.active()
+                    && s.busy.is_none()
+                    && state(s) == expected)?,
+                "{key} escaped the exercise at {expected:?}"
+            );
+        }
+        if expected.7.is_none() {
+            self.press_tour_target(crate::coach::Subject::Page(Page::Projects), cx)
+                .await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.practice_locked() && state(s) == expected)?,
+                "off-target click escaped the exercise at {expected:?}"
+            );
+        }
         Ok(())
     }
 
@@ -731,113 +732,76 @@ impl Host {
             "the coach should create a separate empty project without preloaded terms or nodes"
         );
         let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
-        let preview = if manual {
-            Some(self.preview_manually(cx).await?)
-        } else {
-            None
-        };
         let mut selected = Value::Null;
-        for (index, label) in LESSON.iter().enumerate() {
-            let step = index + 1;
+        for (i, label) in LESSON.iter().enumerate() {
+            let step = i + 1;
             self.coach_step(step, cx).await?;
-            if manual && step == 2 {
-                self.coach_mapping_field(cx).await?;
+            if manual && matches!(step, 1 | 7 | 13) {
+                self.practice_blocked(cx).await?;
             }
-            if manual && matches!(step, 4 | 6) {
-                capture::checked_click(self.h, "coach-locate", 0, (24., 16.), cx)?;
-                self.coach_frames(&format!("locate-{label}"), cx).await?;
-                self.coach_step(step, cx).await?;
-                ensure!(
-                    self.update(cx, |s, _, _| {
-                        if step == 4 {
-                            s.page == Page::Dictionary
-                                && s.dict.kind == "phrase_lexicon"
-                                && s.dict.table.is_empty()
-                        } else {
-                            s.page == Page::Workflow
-                                && s.graph.draft.nodes.is_empty()
-                                && !s.graph.dirty
-                        }
-                    })?,
-                    "locating step {step} did not reveal the empty destination"
-                );
+            if manual && step == 2 {
+                self.practice_press(cx).await?;
+                self.practice_blocked(cx).await?;
+                self.coach_frames("mapping-confirm", cx).await?;
+                self.check_mapping_recovery(cx).await?;
+            }
+            if manual && step == 5 {
+                self.check_phrase_recovery(cx).await?;
+            }
+            if manual && step == 7 {
+                self.check_partial_graph_recovery(cx).await?;
             }
             if step == 14 && course.name == "institutions" {
-                capture::checked_click(self.h, "coach-locate", 0, (24., 16.), cx)?;
-                self.ready(cx).await?;
+                self.practice_press(cx).await?;
                 self.coach_frames("institutions-document-target", cx)
                     .await?;
-                ensure!(
-                    self.update(cx, |s, _, _| s.analysis.key == "keyword_result"
-                        && s.query == "R01"
-                        && s.analysis.evidence.is_none()
-                        && s.selected().is_some_and(|r| r["doc_id"] == "R01"
-                            && r["scope"] == "doc"
-                            && r["keyword"] == course.phrase)
-                        && s.result_columns().iter().any(|c| c.0 == "doc_id")
-                        && s.evidence_target().is_some()
-                        && s.coach_instruction().contains("Ctrl+E"))?,
-                    "location must select R01 in the per-document keyword table before opening evidence"
-                );
-                self.coach_step(step, cx).await?;
             }
-            if step == 15 {
-                capture::checked_click(self.h, "coach-locate", 0, (24., 16.), cx)?;
-                self.coach_parameter_field(
-                    course,
-                    course.initial,
-                    &format!("coach-{}-locate-parameter", course.name),
-                    cx,
-                )
-                .await?;
-                self.coach_step(step, cx).await?;
+            if matches!(step, 17 | 18) {
+                for _ in 0..4 {
+                    if self.update(cx, |s, _, _| {
+                        s.editor
+                            .as_ref()
+                            .is_some_and(|e| matches!(e.form.intent, crate::forms::Intent::Read))
+                    })? {
+                        break;
+                    }
+                    self.practice_press(cx).await?;
+                }
+            } else if manual && step == 12 {
+                self.check_upgrade_recovery(cx).await?;
+            } else {
+                self.practice_step(step, cx).await?;
             }
-            self.coach_card_button("coach-do", cx)
-                .with_context(|| format!("missing action for step {step} ({label})"))?;
             self.coach_frames(&format!("{}-{step:02}-{label}", course.name), cx)
                 .await?;
             self.visible_target("coach-open", 0, cx)?;
             self.visible_target("coach-panel", 0, cx)?;
             self.update(cx, |s, _, _| {
-                checkpoint(s, step, &project, course, &selected, report)
+                playback_checkpoint(s, step, &project, &mut selected, report)
             })??;
-            if step == 1
-                && let Some(paths) = &preview
-            {
-                ensure!(
-                    self.update(cx, |s, _, _| &s.import.paths == paths)?,
-                    "recognizing a manual preview replaced its source"
-                );
-            }
-            if step == 13 {
-                selected = self
-                    .update(cx, |s, _, _| s.selected().map(|row| row.into_owned()))?
-                    .context("missing selected lesson row")?;
-            }
-            if matches!(step, 17 | 18) {
-                // Never launch an external viewer from an export confirmation.
-                self.key("escape", cx)?;
-                self.ready(cx).await?;
-                ensure!(
-                    self.update(cx, |s, _, _| s.editor.is_none())?,
-                    "closing the {label} dialog did not restore the guide"
-                );
-                if step == 17 {
-                    self.coach_frames(&format!("{}-difference", course.name), cx)
-                        .await?;
-                }
+            if manual && step == 18 {
+                self.check_export_recovery(cx).await?;
+            } else if matches!(step, 17 | 18) {
+                self.practice_step(step, cx).await?;
             }
         }
         self.coach_step(19, cx).await?;
+        if manual {
+            self.check_completed_recovery(cx).await?;
+        }
         self.coach_frames(&format!("{}-done", course.name), cx)
             .await?;
-        self.coach_card_button("coach-do", cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.practice_locked() && s.editor.is_none())?,
+            "exercise still blocked after export"
+        );
+        self.coach_card_button("coach-home", cx)?;
         self.frame(&format!("coach-{}-finished", course.name), cx)
             .await?;
         self.visible_target("coach-start", 0, cx)?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.welcome
-                && !s.coach.playing()
+                && !s.practice_locked()
                 && s.pid() == project
                 && !s.graph.dirty
                 && s.ws.corpus.len() == 18
@@ -846,41 +810,6 @@ impl Host {
             course.name
         );
         Ok(())
-    }
-
-    async fn preview_manually(&self, cx: &mut AsyncApp) -> Result<Vec<PathBuf>> {
-        self.coach_step(1, cx).await?;
-        self.coach_card_button("coach-steps", cx)?;
-        self.coach_frames("step-list", cx).await?;
-        self.coach_card_button("coach-step-0", cx)?;
-        self.coach_step(1, cx).await?;
-        self.visible_target("coach-do", 0, cx)?;
-        self.coach_card_button("coach-hide", cx)?;
-        self.frame("coach-hidden", cx).await?;
-        self.coach_collapsed(cx)?;
-        capture::checked_click(self.h, "coach-open", 0, (24., 24.), cx)?;
-        self.coach_step(1, cx).await?;
-        capture::checked_click(self.h, "coach-locate", 0, (24., 16.), cx)?;
-        self.coach_frames("locate", cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.page == Page::Corpus
-                && !s.import.active
-                && s.ws.corpus.is_empty())?,
-            "locating the source changed the corpus"
-        );
-        // A manual preview should be recognized as completed and not
-        // import records or append another copy of the source.
-        self.coach_card_button("coach-source", cx)?;
-        self.frame("coach-manual", cx).await?;
-        let preview = self.update(cx, |s, _, _| s.import.paths.clone())?;
-        ensure!(
-            preview.len() == 1
-                && self.update(cx, |s, _, _| s.import.active
-                    && s.import.preview["samples"][0]["count"] == 18
-                    && s.ws.corpus.is_empty())?,
-            "the CSV did not open an 18-record preview"
-        );
-        Ok(preview)
     }
 
     async fn coach_index(&self, cx: &mut AsyncApp) -> Result<()> {

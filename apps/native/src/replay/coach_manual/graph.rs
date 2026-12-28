@@ -1,5 +1,5 @@
-//! Follow the labels in the lesson, using the same controls as a learner.
-//! The intended order is independent of the coach's automatic graph builder.
+//! Expected nodes, port pairs and parameter values are deliberately kept
+//! separate from the code that decides what the practice will offer.
 use super::*;
 
 const INPUTS: &[&str] = &["corpus_input", "dictionary_input"];
@@ -33,237 +33,216 @@ impl Lesson {
     }
 }
 
-impl Host {
-    pub(super) async fn manual_graph(
-        &self,
-        lesson: Lesson,
-        step: usize,
-        cx: &mut AsyncApp,
-    ) -> Result<()> {
-        match step {
+impl Walk<'_> {
+    pub(super) async fn graph(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        match self.step {
             6 => {
-                self.manual_page(5, Page::Workflow, cx).await?;
-                self.manual_nodes(lesson, INPUTS, cx).await?;
+                self.press(Subject::Page(Page::Workflow), cx).await?;
+                self.nodes(INPUTS, cx).await
             }
-            7 => self.manual_nodes(lesson, PREPARATION, cx).await?,
-            8 => self.manual_nodes(lesson, lesson.outputs(), cx).await?,
-            9 => self.manual_connections(lesson, cx).await?,
-            10 => capture::checked_click(self.h, "auto-arrange", 0, (12., 12.), cx)?,
+            7 => self.nodes(PREPARATION, cx).await,
+            8 => self.nodes(self.lesson.outputs(), cx).await,
+            9 => self.connections(cx).await,
+            10 => self.press(control("auto-arrange"), cx).await,
             11 => {
-                self.key("ctrl-k", cx)?;
-                self.frame(&lesson.frame("workflow-check"), cx).await?;
+                self.press(control("check-workflow"), cx).await?;
                 ensure!(
-                    self.update(cx, |s, _, _| s.graph.dirty
+                    self.host.update(cx, |s, _, _| s.graph.dirty
                         && s.editor
                             .as_ref()
-                            .is_some_and(|editor| editor.form.title == "原生工作流检查通过"))?,
-                    "the manual workflow did not pass preflight"
+                            .is_some_and(|e| e.form.title == "原生工作流检查通过"))?,
+                    "preflight did not show a successful inspection"
                 );
-                self.key("escape", cx)?;
-                self.ready(cx).await?;
-                self.key("ctrl-s", cx)?;
+                self.commit(cx).await?;
+                ensure!(
+                    self.host
+                        .update(cx, |s, _, _| s.graph.dirty && s.editor.is_none())?,
+                    "closing the inspection should not save the graph"
+                );
+                self.press(control("save-graph"), cx).await
             }
             12 | 16 => {
                 ensure!(
-                    self.update(cx, |s, _, _| s.page == Page::Workflow
-                        && s.graph.dirty == (step == 16)
-                        && s.project()
-                            .is_some_and(|p| p.run_history.len() == usize::from(step == 16)))?,
-                    "F5 must run the saved baseline once and the edited draft once"
+                    self.host.update(cx, |s, _, _| {
+                        s.page == Page::Workflow
+                            && s.graph.dirty == (self.step == 16)
+                            && s.project().is_some_and(|p| {
+                                p.run_history.len() == usize::from(self.step == 16)
+                            })
+                    })?,
+                    "expected the baseline first, then the single-parameter draft"
                 );
-                self.key("f5", cx)?;
+                self.press(control("run"), cx).await
             }
-            15 => self.manual_threshold(lesson, cx).await?,
+            15 => self.threshold(cx).await,
             _ => unreachable!(),
         }
-        Ok(())
     }
 
-    async fn manual_nodes(&self, lesson: Lesson, kinds: &[&str], cx: &mut AsyncApp) -> Result<()> {
-        let frame = lesson.frame("node-picker");
-        for kind in kinds {
-            let count = self.update(cx, |s, _, _| s.graph.draft.nodes.len())?;
-            capture::checked_click(self.h, "add-node", 0, (12., 12.), cx)?;
-            self.ready(cx).await?;
-            self.follow_visit(cx).await?;
+    async fn nodes(&mut self, kinds: &[&str], cx: &mut AsyncApp) -> Result<()> {
+        for &kind in kinds {
+            let before = self.host.update(cx, |s, _, _| s.graph.draft.clone())?;
+            let title = crate::graph::catalog::entry(kind)
+                .context("lesson node has no visible name")?
+                .title;
             ensure!(
-                self.update(cx, |s, w, cx| s.orb_current_help(w, cx).is_some_and(
-                    |hint| hint.contains("节点库") && !hint.contains("加号")
-                ))?,
-                "an open node library should explain the actual choice"
+                self.host.update(cx, |s, _, _| s
+                    .practice_caption()
+                    .is_some_and(|caption| caption.contains(title)))?,
+                "the prompt did not name the upcoming node {title}"
             );
-            self.manual_pick(
-                "kind",
-                |key, _| key == *kind,
-                (*kind == "tokenize").then_some(frame.as_str()),
-                cx,
-            )
-            .await
-            .with_context(|| format!("picking {kind}"))?;
-            self.submit(cx).await?;
-            self.follow_visit(cx).await?;
+            self.press(control("add-node"), cx).await?;
+            self.host
+                .visible_target(&format!("node-option-{kind}"), 0, cx)?;
+            self.host.update(cx, |s, _, _| -> Result<()> {
+                let e = s.editor.as_ref().context("missing node dialog")?;
+                let (_, query, choices, cursor, locked) = e
+                    .node_library_snapshot()
+                    .context("expected a locked node library")?;
+                ensure!(
+                    s.page == Page::Workflow
+                        && s.graph.draft == before
+                        && e.form.title == "添加节点"
+                        && locked
+                        && query.is_empty()
+                        && e.line_input("node-search").is_none()
+                        && cursor == 0
+                        && choices.len() == 1
+                        && choices[0] == kind
+                        && e.form
+                            .fields
+                            .iter()
+                            .any(|f| f.key == "kind" && f.value == kind),
+                    "expected only {kind}, saw {choices:?}"
+                );
+                Ok(())
+            })??;
+            self.commit(cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| {
-                    let draft = &s.graph.draft;
+                self.host.update(cx, |s, _, _| {
+                    let flow = &s.graph.draft;
                     s.graph.dirty
                         && s.editor.is_none()
-                        && draft.nodes.len() == count + 1
-                        && draft.edges.is_empty()
-                        && draft
-                            .node(&s.graph.selected)
-                            .is_some_and(|n| n.node_type == *kind)
+                        && flow.edges.is_empty()
+                        && flow.nodes.len() == before.nodes.len() + 1
+                        && flow.nodes.starts_with(&before.nodes)
+                        && flow.nodes.last().is_some_and(|n| n.node_type == kind)
                 })?,
-                "the node picker did not insert and select {kind}"
+                "did not add exactly one {kind}"
             );
         }
         Ok(())
     }
 
-    async fn manual_select_node(&self, kind: &str, cx: &mut AsyncApp) -> Result<()> {
-        let (current, target) = self.update(cx, |s, _, _| -> Result<_> {
-            let nodes = &s.graph.draft.nodes;
-            let current = nodes
-                .iter()
-                .position(|n| n.node_id == s.graph.selected)
-                .context("no selected node for PageUp/PageDown")?;
-            let target = nodes
-                .iter()
-                .position(|n| n.node_type == kind)
-                .with_context(|| format!("missing node {kind}"))?;
-            Ok((current, target))
-        })??;
-        for _ in 0..current.abs_diff(target) {
-            self.key(
-                if current > target {
-                    "pageup"
-                } else {
-                    "pagedown"
-                },
-                cx,
-            )?;
-        }
-        self.ready(cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s
-                .graph
-                .draft
-                .node(&s.graph.selected)
-                .is_some_and(|n| n.node_type == kind))?,
-            "could not navigate to {kind} using PageUp/PageDown"
-        );
-        Ok(())
-    }
-
-    async fn manual_connections(&self, lesson: Lesson, cx: &mut AsyncApp) -> Result<()> {
-        self.manual_page(5, Page::Workflow, cx).await?;
-        let frame = lesson.frame("link-picker");
+    async fn connections(&mut self, cx: &mut AsyncApp) -> Result<()> {
         let path = std::iter::once("corpus_input")
             .chain(PREPARATION.iter().copied())
-            .chain(lesson.outputs().iter().copied());
+            .chain(self.lesson.outputs().iter().copied());
         let pairs = path.clone().zip(path.skip(1)).chain(std::iter::once((
             "dictionary_input",
             "apply_dictionary_rules",
         )));
-        for (index, (from, to)) in pairs.enumerate() {
-            self.manual_select_node(from, cx).await?;
-            let name = self
-                .update(cx, |s, _, _| {
-                    s.graph
-                        .draft
-                        .nodes
-                        .iter()
-                        .find(|n| n.node_type == to)
-                        .map(|n| n.label.clone())
-                })?
-                .with_context(|| format!("missing downstream node {to}"))?;
-            capture::checked_click(self.h, "connect", 0, (12., 12.), cx)?;
-            self.ready(cx).await?;
-            self.follow_visit(cx).await?;
-            let target = format!(" → {name} · ");
+        for (from, to) in pairs {
+            let before = self.host.update(cx, |s, _, _| s.graph.draft.clone())?;
+            let a = before
+                .nodes
+                .iter()
+                .find(|n| n.node_type == from)
+                .context("missing upstream node")?;
+            let b = before
+                .nodes
+                .iter()
+                .find(|n| n.node_type == to)
+                .context("missing downstream node")?;
             ensure!(
-                self.update(cx, |s, w, cx| s.orb_current_help(w, cx).is_some_and(
-                    |hint| hint.contains("连接") && !hint.contains("点连线")
-                ))?,
-                "an open port chooser should explain its destination"
+                self.host
+                    .update(cx, |s, _, _| s.practice_caption().is_some_and(
+                        |caption| caption.contains(&a.label) && caption.contains(&b.label)
+                    ))?,
+                "the prompt omitted a connection endpoint for {from} → {to}"
             );
-            self.manual_pick(
-                "pair",
-                |_, label| label.contains(&target),
-                (index == 0).then_some(frame.as_str()),
-                cx,
-            )
-            .await
-            .with_context(|| format!("choosing {from} → {to}"))?;
-            self.submit(cx).await?;
-            self.follow_visit(cx).await?;
+            self.press(control("connect"), cx).await?;
+            // Determine the unique legal ports for this pair from the live
+            // schema. Verify both the displayed option and the committed IDs.
+            let (output, input) = self.host.update(cx, |s, _, _| -> Result<_> {
+                let e = s.editor.as_ref().context("missing link dialog")?;
+                let pair = e
+                    .form
+                    .fields
+                    .iter()
+                    .find(|f| f.key == "pair")
+                    .context("missing port pair")?;
+                let Kind::Pick(options) = &pair.kind else {
+                    anyhow::bail!("link has no picker")
+                };
+                let ports = &s.ws.port_compatibility;
+                let mut legal = a.outputs.iter().flat_map(|out| {
+                    b.inputs
+                        .iter()
+                        .filter_map(move |input| ports.can_link(out, input).then_some((out, input)))
+                });
+                let (out, input) = legal.next().context("no compatible ports")?;
+                let description = format!("{} → {} · {}", out.label, b.label, input.label);
+                ensure!(
+                    legal.next().is_none()
+                        && s.graph.draft == before
+                        && s.graph.selected == a.node_id
+                        && e.form.title.contains(&a.label)
+                        && options.len() == 1
+                        && options[0].0 == pair.value
+                        && options[0].1 == description,
+                    "expected {from} → {to}, saw {options:?}"
+                );
+                Ok((out.port_id.clone(), input.port_id.clone()))
+            })??;
+            self.commit(cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| {
-                    let draft = &s.graph.draft;
-                    draft.edges.len() == index + 1
-                        && draft.edges.iter().any(|edge| {
-                            draft
-                                .node(&edge.from_node)
-                                .zip(draft.node(&edge.to_node))
-                                .is_some_and(|(a, b)| a.node_type == from && b.node_type == to)
+                self.host.update(cx, |s, _, _| {
+                    let flow = &s.graph.draft;
+                    flow.nodes == before.nodes
+                        && flow.edges.len() == before.edges.len() + 1
+                        && flow.edges.starts_with(&before.edges)
+                        && flow.edges.last().is_some_and(|e| {
+                            e.from_node == a.node_id
+                                && e.to_node == b.node_id
+                                && e.from_port == output
+                                && e.to_port == input
                         })
                 })?,
-                "missing manual connection {from} → {to}"
+                "incorrect port connection for {from} → {to}"
             );
         }
         Ok(())
     }
 
-    async fn manual_threshold(&self, lesson: Lesson, cx: &mut AsyncApp) -> Result<()> {
-        let (kind, key, original, target) = lesson.change();
-        self.manual_page(5, Page::Workflow, cx).await?;
-        self.manual_select_node(kind, cx).await?;
-        let baseline = self.update(cx, |s, _, _| s.graph.draft.clone())?;
-        // Only change the expected copy. The draft must remain unchanged until submit.
-        let mut revised = baseline.clone();
-        let node = revised
+    async fn threshold(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        let (kind, key, initial, trial) = self.lesson.change();
+        self.press(Subject::Page(Page::Workflow), cx).await?;
+        let baseline = self.host.update(cx, |s, _, _| s.graph.draft.clone())?;
+        let mut expected = baseline.clone();
+        let node = expected
             .nodes
             .iter_mut()
             .find(|n| n.node_type == kind)
-            .with_context(|| format!("missing {kind} in the first run"))?;
+            .with_context(|| format!("missing {kind}"))?;
         ensure!(
-            node.config[key] == original,
-            "expected {kind}.{key} = {original}"
+            node.config[key] == initial,
+            "wrong baseline for {kind}.{key}"
         );
-        node.config[key] = json!(target);
-        self.key("enter", cx)?;
-        self.ready(cx).await?;
-        self.follow_visit(cx).await?;
-        let increment = target > original;
-        let button = format!("form-{}-{key}", if increment { "add" } else { "sub" });
-        for delta in 1..=original.abs_diff(target) {
-            let value = if increment {
-                original + delta
-            } else {
-                original - delta
-            };
-            capture::checked_click(self.h, &button, 0, (10., 10.), cx)?;
-            self.ready(cx).await?;
-            ensure!(
-                self.update(cx, |s, _, cx| s.graph.draft == baseline
-                    && s.editor
-                        .as_ref()
-                        .and_then(|editor| editor.line_input(key))
-                        .is_some_and(|input| input
-                            .read(cx)
-                            .value()
-                            .as_str()
-                            .parse::<u64>()
-                            == Ok(value)))?,
-                "the {key} stepper did not reach {value}"
-            );
-        }
-        self.frame(&lesson.frame("threshold-form"), cx).await?;
-        self.submit(cx).await?;
+        node.config[key] = json!(trial);
+        self.press(control("edit-node"), cx).await?;
+        self.prefill(key, &trial.to_string(), cx)?;
         ensure!(
-            self.update(cx, |s, _, _| s.graph.dirty
-                && s.graph.draft == revised
+            self.host.update(cx, |s, _, _| s.graph.draft == baseline
+                && s.graph.selected == node.node_id)?,
+            "the editor targeted the wrong node or wrote the draft before confirmation"
+        );
+        self.commit(cx).await?;
+        ensure!(
+            self.host.update(cx, |s, _, _| s.graph.dirty
+                && s.graph.draft == expected
                 && s.ws.workflow() == Some(&baseline))?,
-            "applying {key} changed more than the draft parameter"
+            "applying {key} changed more than one parameter"
         );
         Ok(())
     }

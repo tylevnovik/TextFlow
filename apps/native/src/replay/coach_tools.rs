@@ -1,5 +1,4 @@
-//! Real-time playback, handoff, project isolation and the in-form finder.
-//! This replay deliberately uses the application's timers, never a virtual clock.
+//! Locked practice, explicit handoff, project isolation and the in-form finder.
 use super::*;
 use std::{fmt::Write as _, time::Instant};
 
@@ -34,52 +33,217 @@ impl Host {
         self.coach_step(1, cx).await?;
         let lesson = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
-            self.update(cx, |s, _, _| s.coach.active_course() == Some(0)
+            self.update(cx, |s, _, _| s.practice_locked()
+                && s.coach.active_course() == Some(0)
                 && s.page == Page::Corpus
                 && s.ws.corpus.is_empty())?,
-            "expected a new transport project"
+            "expected a locked, empty transport project"
         );
         self.drag_coach(cx).await?;
 
-        let mut log = String::from("from,step,playing,elapsed_ms,documents,nodes\n");
-        self.play_until(1, 3, &mut log, cx).await?;
+        let mut log = String::from("step,elapsed_ms,documents,nodes\n");
+        let mut report = String::from(super::coach::CHECKPOINT_COLUMNS);
+        let mut selected = Value::Null;
+        let mut docs = Vec::new();
+        for step in 1..=18 {
+            self.coach_step(step, cx).await?;
+            let start = Instant::now();
+            match step {
+                2 => {
+                    // A single Enter opens the mapping editor. Submitting the
+                    // two fields still requires a separate deliberate action.
+                    self.key("enter", cx)?;
+                    self.coach_step(step, cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.practice_locked()
+                            && s.editor.is_some()
+                            && s.coach_preview_ready(0)
+                            && !s.coach_map_ready(0)
+                            && s.ws.corpus.is_empty())?,
+                        "one Enter must open mapping without applying it"
+                    );
+                    self.frame("compact-coach-enter-mapping", cx).await?;
+                }
+                3 => docs = self.handoff_import(cx).await?,
+                4 => self.switch_tool_projects(&lesson, &docs, cx).await?,
+                7 => {
+                    self.frame("coach-paused-graph", cx).await?;
+                    self.wait_for_practice_input(step, cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.page == Page::Workflow
+                            && s.coach_has_table(0)
+                            && s.coach_has_phrase(0)
+                            && s.graph.dirty
+                            && s.graph.draft.nodes.len() == 2
+                            && s.graph.draft.edges.is_empty())?,
+                        "the lesson advanced beyond the two inputs without a click"
+                    );
+                }
+                _ => {}
+            }
+            // Inspect the read-only result before the final click dismisses
+            // it. Esc would exit the lesson rather than close just the form.
+            if step >= 17 {
+                self.reveal_practice_receipt(step, cx).await?;
+            } else {
+                self.practice_step(step, cx).await?;
+            }
+            self.update(cx, |s, _, _| {
+                super::coach::playback_checkpoint(s, step, &lesson, &mut selected, &mut report)
+            })??;
+            if step == 14 {
+                self.frame("coach-playback-evidence", cx).await?;
+            } else if step >= 17 {
+                self.practice_step(step, cx).await?;
+            }
+            self.coach_step(step + 1, cx).await?;
+            self.update(cx, |s, _, _| -> Result<()> {
+                ensure!(
+                    s.pid() == lesson
+                        && s.practice_locked() == (step < 18)
+                        && (step < 3
+                            || (s.ws.corpus.as_slice() == docs.as_slice()
+                                && !s.import.active
+                                && s.coach_imported(0))),
+                    "step {step} lost its lock, switched projects or changed imported data"
+                );
+                writeln!(
+                    log,
+                    "{step},{},{},{}",
+                    start.elapsed().as_millis(),
+                    s.ws.corpus.len(),
+                    s.graph.draft.nodes.len()
+                )?;
+                Ok(())
+            })??;
+            fs::write(self.output.join("coach-playback.csv"), &log)?;
+            fs::write(self.output.join("coach-playback-steps.csv"), &report)?;
+        }
+        ensure!(
+            self.update(cx, |s, _, _| !s.graph.dirty
+                && s.editor.is_none()
+                && s.project().is_some_and(|p| p.run_history.len() == 2)
+                && s.coach.completed())?,
+            "the resumed practice did not finish with two saved runs"
+        );
+        self.frame("coach-playback-complete", cx).await
+    }
+
+    async fn wait_for_practice_input(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
+        let (caption, target) =
+            self.update(cx, |s, _, _| (s.practice_caption(), s.practice_target()))?;
+        self.visible_target("practice-hit", 0, cx)?;
+        // Wait longer than the former automatic advance interval. Neither a
+        // form nor an ordinary step can proceed without the user's next click.
+        cx.background_executor()
+            .timer(Duration::from_millis(2650))
+            .await;
+        self.coach_step(step, cx).await?;
+        ensure!(
+            caption.is_some()
+                && self.update(cx, |s, _, _| s.practice_locked()
+                    && s.practice_caption() == caption
+                    && s.practice_target() == target)?,
+            "the exercise changed its prompt without input at step {step}"
+        );
+        Ok(())
+    }
+
+    async fn reveal_practice_receipt(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
+        for _ in 0..3 {
+            self.practice_press(cx).await?;
+            if self.update(cx, |s, _, _| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| matches!(e.form.intent, crate::forms::Intent::Read))
+            })? {
+                break;
+            }
+        }
+        self.coach_step(step, cx).await?;
+        if step == 17 {
+            self.frame("coach-playback-comparison", cx).await?;
+            self.wait_for_practice_input(step, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.export.is_none())?,
+                "comparison started an export"
+            );
+        } else {
+            self.frame("coach-playback-export", cx).await?;
+        }
+        Ok(())
+    }
+
+    async fn handoff_import(&self, cx: &mut AsyncApp) -> Result<Vec<Value>> {
+        self.key("escape", cx)?;
         self.frame("compact-coach-paused", cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.coach_map_ready(0) && s.ws.corpus.is_empty())?,
-            "pause did not leave the two-column preview ready for manual import"
+            self.update(cx, |s, _, _| !s.practice_locked()
+                && !s.coach.visible()
+                && s.coach.step_number() == 3
+                && s.coach_map_ready(0)
+                && s.ws.corpus.is_empty())?,
+            "leaving practice did not preserve the two-column import preview"
         );
-        self.coach_position("mapping", true, cx)?;
         self.find_mapping_field(cx).await?;
-        self.coach_position("confirm-import", true, cx)?;
         capture::checked_click(self.h, "confirm-import", 0, (34., 16.), cx)?;
         self.frame("compact-coach-manual-import", cx).await?;
-        self.coach_step(3, cx).await?;
         let docs = self.update(cx, |s, _, _| s.ws.corpus.as_slice().to_vec())?;
         ensure!(
             docs.len() == 18
-                && self.update(cx, |s, _, _| !s.import.active && s.coach_imported(0))?,
+                && self.update(cx, |s, _, _| !s.practice_locked()
+                    && !s.import.active
+                    && s.coach_imported(0))?,
             "manual import did not create one complete corpus"
         );
-        capture::checked_click(self.h, "coach-do", 0, (24., 16.), cx)?;
-        self.coach_step(4, cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.ws.corpus.as_slice() == docs.as_slice()
-                && !s.import.active
-                && s.coach_imported(0))?,
-            "acknowledging the manual import imported it again"
-        );
+        self.resume_tool_practice(3, cx).await?;
+        Ok(docs)
+    }
 
-        // Switch projects while the guide is hidden. Neither its visibility
-        // nor its progress should be inherited by the other project.
-        capture::checked_click(self.h, "coach-hide", 0, (14., 14.), cx)?;
+    pub(super) async fn resume_tool_practice(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
+        // The in-form finder can leave the assistant open. If the ball is
+        // collapsed, first open it, then use the saved lesson if offered.
+        self.visible_target("coach-open", 0, cx)?;
+        if !self.update(cx, |_, _, cx| {
+            cx.global::<capture::Preview>()
+                .rects
+                .contains_key("coach-panel")
+        })? {
+            capture::checked_click(self.h, "coach-open", 0, (26., 26.), cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                !self.update(cx, |s, _, _| s.practice_locked())?,
+                "opening the daily assistant must not restart an exited lesson"
+            );
+            self.visible_target("coach-resume", 0, cx)?;
+        }
+        if !self.update(cx, |s, _, _| s.practice_locked())? {
+            self.coach_card_button("coach-resume", cx)?;
+        }
+        self.coach_step(step, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_locked())?,
+            "step {step} resumed without its input lock"
+        );
+        Ok(())
+    }
+
+    async fn switch_tool_projects(
+        &self,
+        lesson: &str,
+        docs: &[Value],
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.coach_card_button("practice-exit", cx)?;
         self.ready(cx).await?;
         let prefs = preferences::load();
-        let saved = serde_json::to_value(prefs.lessons.get(&lesson))?;
+        let saved = serde_json::to_value(prefs.lessons.get(lesson))?;
         ensure!(
             prefs.welcome_seen
                 && saved["tracks"][0]["index"] == 3
-                && saved["tracks"][0]["closed"] == true,
-            "the hidden step was not saved to the workspace"
+                && saved["tracks"][0]["closed"] == true
+                && self.update(cx, |s, _, _| !s.practice_locked())?,
+            "exiting practice did not save the step to the workspace"
         );
         self.find_project_fields(cx).await?;
         capture::resize(self.h, (1280., 800.), cx).await?;
@@ -94,119 +258,16 @@ impl Host {
         self.frame("coach-resume-hidden", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.pid() == lesson
-                && s.ws.corpus.as_slice() == docs.as_slice()
+                && s.ws.corpus.as_slice() == docs
                 && !s.coach.welcome
                 && !s.coach.visible()
-                && !s.coach.playing()
+                && !s.practice_locked()
                 && s.coach.step_number() == 4
                 && s.coach_imported(0))?,
-            "reopening the lesson lost its progress, hidden state or imported data"
+            "reopening the lesson lost its progress, closed state or imported data"
         );
-        // F2 reopened the ball in the other project. The window stays
-        // expanded but the previously closed lesson needs an explicit resume.
-        self.visible_target("coach-panel", 0, cx)?;
-        capture::checked_click(self.h, "coach-resume", 0, (24., 12.), cx)?;
-        self.coach_step(4, cx).await?;
-        self.frame("coach-resumed", cx).await?;
-        self.play_until(4, 7, &mut log, cx).await?;
-        self.frame("coach-paused-graph", cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.pid() == lesson
-                && s.ws.corpus.as_slice() == docs.as_slice()
-                && s.coach_imported(0)
-                && s.coach_has_table(0)
-                && s.page == Page::Workflow
-                && s.graph.dirty
-                && s.graph.draft.nodes.len() == 2
-                && s.graph.draft.edges.is_empty())?,
-            "playback did not stop after adding the two input nodes"
-        );
-        fs::write(self.output.join("coach-playback.csv"), log)?;
-        self.finish_playback(&lesson, cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.pid() == lesson
-                && s.ws.corpus.as_slice() == docs.as_slice()
-                && !s.graph.dirty
-                && s.project().is_some_and(|p| p.run_history.len() == 2)
-                && s.coach.completed()
-                && !s.coach.playing())?,
-            "continuing the demonstration did not finish the original project"
-        );
-        Ok(())
-    }
-
-    async fn finish_playback(&self, project: &str, cx: &mut AsyncApp) -> Result<()> {
-        let mut selected = Value::Null;
-        let mut report = String::from(super::coach::CHECKPOINT_COLUMNS);
-        let started = Instant::now();
-        let mut last = started;
-        for step in 7..=18 {
-            // Only two user gestures start playback, once after manually
-            // pausing at the graph and once after reviewing the comparison.
-            if matches!(step, 7 | 18) {
-                capture::checked_click(self.h, "coach-play", 0, (14., 14.), cx)?;
-                last = Instant::now();
-            }
-            loop {
-                self.ready(cx).await?;
-                let advanced = self.update(cx, |s, w, _| -> Result<bool> {
-                    let current = s.coach.step_number();
-                    let playing = s.coach.playing();
-                    let advanced = current == step + 1;
-                    ensure!(
-                        (current == step || advanced)
-                            && s.coach.active_course() == Some(0)
-                            && playing != (advanced && step >= 17)
-                            && last.elapsed() < Duration::from_secs(30),
-                        "playback stalled at {step}: observed {current}, playing={playing}, active={}, editor={:?}, notice={:?}",
-                        w.is_window_active(),
-                        s.editor.as_ref().map(|e| &e.form.title),
-                        s.notice.failure()
-                    );
-                    if advanced {
-                        ensure!(
-                            step == 18 || started.elapsed() >= Duration::from_secs(2 * (step - 7) as u64),
-                            "step {step} ran before its scheduled delay"
-                        );
-                        super::coach::playback_checkpoint(s, step, project, &mut selected, &mut report)?;
-                    }
-                    Ok(advanced)
-                })??;
-                if advanced {
-                    last = Instant::now();
-                    break;
-                }
-            }
-            fs::write(self.output.join("coach-playback-steps.csv"), &report)?;
-            if step == 14 {
-                self.frame("coach-playback-evidence", cx).await?;
-            } else if matches!(step, 17 | 18) {
-                if step == 17 {
-                    self.frame("coach-playback-comparison", cx).await?;
-                    cx.background_executor()
-                        .timer(Duration::from_millis(2650))
-                        .await;
-                    ensure!(
-                        self.update(cx, |s, _, _| s.coach.step_number() == 18
-                            && !s.coach.playing()
-                            && s.export.is_none()
-                            && s.editor
-                                .as_ref()
-                                .is_some_and(|e| e.form.title == "运行对比"))?,
-                        "playback continued past the comparison without user input"
-                    );
-                } else {
-                    self.frame("coach-playback-export", cx).await?;
-                }
-                self.key("escape", cx)?;
-                self.coach_step(step + 1, cx).await?;
-                ensure!(
-                    self.update(cx, |s, _, _| s.editor.is_none() && !s.coach.playing())?,
-                    "dismissing the step {step} dialog restarted playback"
-                );
-            }
-        }
-        self.frame("coach-playback-complete", cx).await
+        self.resume_tool_practice(4, cx).await?;
+        self.frame("coach-resumed", cx).await
     }
 
     pub(super) fn visible_target(
@@ -258,18 +319,31 @@ impl Host {
                         !card.intersects(&target) && !card.intersects(&orb),
                         "floating card {card:?} obscures {target_id} {target:?} or orb {orb:?}"
                     );
-                    for id in ["coach-hide", "coach-do", "coach-play"] {
-                        let button = capture::check_target(id, 0, (12., 12.), w, cx)?;
+                    let exit = capture::check_target("practice-exit", 0, (12., 12.), w, cx)?;
+                    let hit = capture::check_target("practice-hit", 0, (12., 12.), w, cx)?;
+                    ensure!(
+                        card.contains(&exit.center()) && target.contains(&hit.center()),
+                        "the exit or the import highlight is misplaced: exit={exit:?}, hit={hit:?}, import={target:?}"
+                    );
+                    for id in [
+                        "coach-hide",
+                        "coach-do",
+                        "coach-play",
+                        "coach-steps",
+                        "orb-ask",
+                    ] {
                         ensure!(
-                            card.contains(&button.center()),
-                            "{id} is outside the floating card"
+                            rects.get(id).is_none_or(Vec::is_empty),
+                            "a non-practice action is available while locked: {id}"
                         );
                     }
                     Some(card)
                 } else {
                     ensure!(
-                        rects.get("coach-panel").is_none_or(Vec::is_empty),
-                        "the collapsed guide still has a floating card"
+                        ["coach-panel", "practice-hit", "practice-exit"]
+                            .into_iter()
+                            .all(|id| rects.get(id).is_none_or(Vec::is_empty)),
+                        "the dismissed exercise retained a card or an input blocker"
                     );
                     None
                 };
@@ -298,7 +372,7 @@ impl Host {
         ensure!(
             self.update(cx, |s, _, _| s.coach.visible() == expanded
                 && s.coach.step_number() == 1
-                && !s.coach.playing()
+                && s.practice_locked() == expanded
                 && s.page == Page::Corpus
                 && !s.import.active
                 && s.import.paths.is_empty()
@@ -337,7 +411,7 @@ impl Host {
             "the orb did not return to the smaller viewport"
         );
         // Exercise both resize directions and leave the compact preview ready
-        // for the real playback, mapping and import interactions below.
+        // for the mapping and manual import interactions below.
         for (dims, label, before) in [
             ((1280., 800.), "coach-resized-back", &desktop),
             ((724., 501.), "compact-coach-resized-back", &compact),
@@ -375,7 +449,12 @@ impl Host {
             initial.orb,
             moved.orb
         );
-        capture::checked_click(self.h, "coach-hide", 0, (14., 14.), cx)?;
+        // A plain click on the ball must not toggle the protected lesson.
+        capture::checked_click(self.h, "coach-open", 0, (26., 26.), cx)?;
+        self.coach_position_frame(&frame("locked"), true, report, cx)
+            .await?
+            .unchanged_page(&initial)?;
+        self.coach_card_button("practice-exit", cx)?;
         let hidden = self
             .coach_position_frame(&frame("minimized"), false, report, cx)
             .await?;
@@ -395,98 +474,12 @@ impl Host {
             "closed orb did not follow the pointer to the right edge: {:?}",
             parked.orb
         );
-        capture::checked_click(self.h, "coach-open", 0, (51., 51.), cx)?;
+        self.resume_tool_practice(1, cx).await?;
         let restored = self
             .coach_position_frame(&frame("restored"), true, report, cx)
             .await?;
         restored.unchanged_page(&initial)?;
         Ok(restored)
-    }
-
-    async fn play_until(
-        &self,
-        from: usize,
-        through: usize,
-        log: &mut String,
-        cx: &mut AsyncApp,
-    ) -> Result<()> {
-        let toggle =
-            |cx: &mut AsyncApp| capture::checked_click(self.h, "coach-play", 0, (14., 14.), cx);
-        let start = Instant::now();
-        toggle(cx)?;
-        // The first action is immediate. Subsequent steps must come from
-        // the real delayed callback, with no further synthetic input.
-        for expected in from + 1..=through {
-            loop {
-                self.ready(cx).await?;
-                let step = self.update(cx, |s, w, _| -> Result<usize> {
-                    let step = s.coach.step_number();
-                    let playing = s.coach.playing();
-                    let active = w.is_window_active();
-                    ensure!(
-                        playing
-                            && s.coach.active_course() == Some(0)
-                            && step <= expected
-                            && start.elapsed() < Duration::from_secs(15),
-                        "expected {expected}, saw {step}, playing={playing}, active={active}, {:?}",
-                        s.notice.failure()
-                    );
-                    if step < expected {
-                        return Ok(step);
-                    }
-                    let elapsed = start.elapsed().as_millis();
-                    ensure!(
-                        elapsed >= (step - from - 1) as u128 * 2000,
-                        "auto action advanced without waiting"
-                    );
-                    let valid = match step {
-                        2 => s.coach_preview_ready(0) && !s.coach_map_ready(0),
-                        3 => s.coach_map_ready(0),
-                        5 => s.coach_has_table(0) && !s.coach_has_phrase(0),
-                        6 => s.coach_has_phrase(0),
-                        7 => s.graph.draft.nodes.len() == 2,
-                        _ => false,
-                    };
-                    ensure!(
-                        valid,
-                        "step {step} advanced without the expected project changes"
-                    );
-                    writeln!(
-                        log,
-                        "{from},{step},true,{elapsed},{},{}",
-                        s.ws.corpus.len(),
-                        s.graph.draft.nodes.len()
-                    )?;
-                    Ok(step)
-                })??;
-                if step == expected {
-                    break;
-                }
-            }
-        }
-        toggle(cx)?;
-        self.coach_step(through, cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| !s.coach.playing())?,
-            "pause button did not stop playback"
-        );
-        // Wait beyond the next 2.3 s callback. A cancelled timer must
-        // neither change the project nor issue another operation.
-        cx.background_executor()
-            .timer(Duration::from_millis(2650))
-            .await;
-        self.coach_step(through, cx).await?;
-        self.update(cx, |s, _, _| -> Result<()> {
-            ensure!(!s.coach.playing(), "playback resumed by itself");
-            writeln!(
-                log,
-                "{from},{through},false,{},{},{}",
-                start.elapsed().as_millis(),
-                s.ws.corpus.len(),
-                s.graph.draft.nodes.len()
-            )?;
-            Ok(())
-        })?
     }
 
     async fn find_mapping_field(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -531,9 +524,11 @@ impl Host {
             "the revealed checkbox was unreachable or a prior edit was overwritten"
         );
         self.key("escape", cx)?;
-        self.coach_step(3, cx).await?;
+        self.ready(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.editor.is_none()
+                && !s.practice_locked()
+                && s.coach.step_number() == 3
                 && s.import.template == template
                 && s.coach_map_ready(0)
                 && s.ws.corpus.is_empty())?,
@@ -618,7 +613,12 @@ impl Host {
         Ok(())
     }
 
-    async fn find_form_query(&self, query: &str, key: &str, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn find_form_query(
+        &self,
+        query: &str,
+        key: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         self.ready(cx).await?;
         self.update(cx, |s, w, cx| -> Result<()> {
             let finder = s.find.as_ref().context("missing in-form finder")?;

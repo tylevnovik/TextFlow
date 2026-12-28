@@ -115,6 +115,30 @@ fn graph(m: &Value, variant: &Value) -> Result<Workflow> {
     Ok(graph)
 }
 
+/// Optional run constraint. Only the engine can compare the actual enabled
+/// rules (including edits that leave the table sizes and names unchanged).
+/// Check inside the transaction, before executing or publishing a result.
+fn check_dictionary_baseline(manifest: &Value, payload: &Value, hash: &str) -> Result<()> {
+    let Some(requested) = payload.get("require_dictionary_from_run") else {
+        return Ok(());
+    };
+    let id = requested
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .context("缺少用来对比的运行编号。")?;
+    let baseline = rows(&manifest["run_history"])
+        .iter()
+        .find(|r| r["run_id"] == id && r["status"] == "completed")
+        .context("找不到用来对比的运行记录。本次没有运行。")?;
+    ensure!(
+        !hash.is_empty()
+            && baseline["execution_plan"]["dictionary_hash"] == hash
+            && baseline["dictionary_version"] == manifest["dictionary_set"]["version"],
+        "词表和第一次运行时不同，本次没有运行。请先恢复原词表再试。"
+    );
+    Ok(())
+}
+
 pub fn execute(
     root: &Path,
     p: &Value,
@@ -200,6 +224,7 @@ pub fn execute(
         let (request, request_reused) =
             snapshot_gate.run(|| input::snapshot(dir, query, &mut rule_cache.requests))?;
         let dictionary_hash = request.dictionary_hash().to_owned();
+        check_dictionary_baseline(m, p, &dictionary_hash)?;
         let params = json!({
             "workflow_id": wf.workflow_id, "workflow_name": wf.name,
             "workflow_definition": wf, "workflow_hash": workflow_hash,
@@ -468,6 +493,27 @@ mod publication {
     use super::*;
     use rusqlite::Connection;
     use textflow_compute::RunControl;
+
+    #[test]
+    fn optional_dictionary_constraint_requires_the_exact_completed_snapshot() {
+        let mut manifest = json!({"dictionary_set":{"version":"1"},
+            "run_history":[{"run_id":"earlier","status":"completed","dictionary_version":"1",
+               "execution_plan":{"dictionary_hash":"first"}}]});
+        let requested = json!({"require_dictionary_from_run":"earlier"});
+        assert!(check_dictionary_baseline(&manifest, &requested, "first").is_ok());
+        assert!(check_dictionary_baseline(&manifest, &requested, "second").is_err());
+        assert!(check_dictionary_baseline(&manifest, &json!({}), "second").is_ok());
+        assert!(
+            check_dictionary_baseline(
+                &manifest,
+                &json!({"require_dictionary_from_run":""}),
+                "first"
+            )
+            .is_err()
+        );
+        manifest["run_history"][0]["status"] = "failed".into();
+        assert!(check_dictionary_baseline(&manifest, &requested, "first").is_err());
+    }
 
     #[test]
     fn late_reserve_rejection_rolls_back_files_index_and_history_but_committed_files_survive()

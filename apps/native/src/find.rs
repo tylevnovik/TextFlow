@@ -519,7 +519,6 @@ impl Studio {
         };
         let entries = field_entries(&editor.form, self.page);
         let title = editor.form.title.clone();
-        self.coach.pause();
         self.begin_find(entries, false, Some(title), w, cx);
     }
 
@@ -561,7 +560,6 @@ impl Studio {
         {
             return;
         }
-        self.coach.pause();
         let entries = if coach {
             guide_entries(self, Section::All)
         } else {
@@ -724,6 +722,10 @@ impl Studio {
         match target {
             Target::Field(key) => {
                 self.coach_field(&key, w, cx);
+            }
+            Target::Coach(goal @ coach::Goal::Action(coach::tasks::Task::InferenceBackend)) => {
+                self.coach_select(goal, w, cx);
+                self.coach_locate(w, cx);
             }
             Target::Coach(goal) => self.coach_select(goal, w, cx),
             Target::Resume => self.coach_resume(w, cx),

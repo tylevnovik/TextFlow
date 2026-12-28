@@ -142,6 +142,7 @@ impl Goal {
             ) => "先确认",
             Self::Action(Action::Run) => "运行流程",
             Self::Action(Action::Save) => "保存流程",
+            Self::Action(Action::InferenceBackend) => "去设置",
             Self::Action(_) => "帮我做",
         }
     }
@@ -286,11 +287,10 @@ impl Studio {
             self.graph.reveal_selected();
         }
     }
-    pub(super) fn coach_locate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn coach_locate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.coach_can_act() {
             return;
         }
-        self.coach.pause();
         w.focus(&self.focus, cx);
         self.coach.message.clear();
         if let Some(Goal::Action(action)) = self.coach.goal.as_ref()

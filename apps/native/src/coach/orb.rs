@@ -193,7 +193,13 @@ impl Studio {
             self.coach.orb.targets.reset();
             return;
         }
-        self.orb_orient(scope, changed, w, cx);
+        if self.practice_active() {
+            self.practice_prepare(w, cx);
+        } else if std::mem::take(&mut self.coach.practice.finished_here) {
+            self.coach.orb.orientation.interrupt();
+        } else {
+            self.orb_orient(scope, changed, w, cx);
+        }
         self.measure_intro_column(w.viewport_size());
         self.coach.orb.targets.reset();
         if self.coach.orb.focus.is_none() {
@@ -248,7 +254,6 @@ impl Studio {
     }
 
     pub(super) fn orb_show(&mut self, card: Card, w: &mut Window, cx: &mut Context<Self>) {
-        self.coach.pause();
         self.orb_reveal(cx);
         if !self.coach.orb.expanded || matches!(card, Card::Pick) && !self.orb_keys_owned(w, cx) {
             self.coach.orb.previous = w.focused(cx);
@@ -313,7 +318,7 @@ impl Studio {
                     .is_some_and(|f| f.contains_focused(w, cx)))
     }
     pub(super) fn orb_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.orb_available() {
+        if !self.orb_available() || self.practice_active() {
             return;
         }
         if self.coach.orb.expanded {
@@ -325,12 +330,9 @@ impl Studio {
                 .orb_focused_field(w, cx)
                 .map_or(Card::Home, |key| Card::Describe(Subject::Field(key)));
             self.orb_show(card, w, cx);
-        } else if self
-            .coach
-            .book
-            .as_ref()
-            .is_some_and(|b| b.stage() != Stage::Complete)
-        {
+        } else if self.coach.book.as_ref().is_some_and(|b| {
+            b.stage() != Stage::Complete && (b.track != Track::Example || !b.closed)
+        }) {
             self.coach_resume(w, cx);
         } else {
             self.orb_home(w, cx);
@@ -375,6 +377,9 @@ impl Studio {
     ) -> bool {
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if self.practice_active() {
+            return false;
+        }
         let pressed = key == "f1" && m.shift && !m.control && !m.platform && !m.alt;
         if pressed || key == "f2" {
             self.orb_reveal(cx);
@@ -578,7 +583,7 @@ impl Studio {
         if drag.moved {
             self.prefs.orb_position = Some(placement::relative(w.viewport_size(), drag.location));
             self.save_preferences(cx);
-        } else {
+        } else if !self.practice_locked() {
             self.coach_toggle(w, cx);
         }
         cx.stop_propagation();
@@ -591,7 +596,9 @@ impl Studio {
         let open = self.coach.orb.expanded;
         let face = self.coach.orb.optics.lens(held, p, w, cx);
         tap("textflow-orb")
-            .aria_label(if open {
+            .aria_label(if self.practice_locked() {
+                "拖动精灵"
+            } else if open {
                 "收起操作精灵"
             } else {
                 "打开操作精灵"
@@ -615,7 +622,7 @@ impl Studio {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::orb_up))
             .on_mouse_move(cx.listener(Self::orb_move))
             .on_click(cx.listener(|s, event: &ClickEvent, w, cx| {
-                if !matches!(event, ClickEvent::Mouse(_)) {
+                if !s.practice_locked() && !matches!(event, ClickEvent::Mouse(_)) {
                     s.coach_toggle(w, cx)
                 }
             }))
@@ -690,13 +697,18 @@ impl Studio {
         let drag = self.coach.orb.drag;
         let moving = drag.is_some_and(|d| d.moved);
         let pick = matches!(self.coach.orb.card, Some(Card::Pick));
+        let practice = self.practice_prompt();
+        let locked = practice.is_some();
+        let confirming = self.practice_active() && self.confirm.active();
         let tour = self.coach.orb.orientation.target();
         let explaining = tour.is_some() && self.orb_touring();
         let active = self.coach.orb.expanded
             && !self.coach.orb.settings
             && !self.coach.orb.menu
             && !self.orb_in_index();
-        let description = if !active {
+        let description = if let Some(prompt) = &practice {
+            prompt.target.clone()
+        } else if !active {
             None
         } else if tour.is_some() {
             tour
@@ -715,8 +727,21 @@ impl Studio {
         let picked_at = self.coach.orb.picked_at;
         let anchor = self.coach.orb.anchor.clone();
         let mut orb = self.orb_sphere(p, w, cx).into_any_element();
-        let mut panel = self.orb_panel(p, w, cx).map(IntoElement::into_any_element);
+        let mut panel = self
+            .orb_panel(p, w, cx, practice.as_ref(), false)
+            .map(IntoElement::into_any_element);
+        let fallback_panel = practice
+            .as_ref()
+            .filter(|q| q.actionable())
+            .and_then(|q| self.orb_panel(p, w, cx, Some(q), true))
+            .map(IntoElement::into_any_element);
+        let hit = practice
+            .filter(|q| q.actionable())
+            .map(|q| self.practice_hit(q, cx));
         let mut layer = div().absolute().inset_0();
+        if locked {
+            layer = layer.child(self.practice_shield());
+        }
         if pick {
             layer = layer.child(self.orb_pick_shield(cx));
         }
@@ -727,13 +752,22 @@ impl Studio {
             canvas(
                 move |_, w, cx| {
                     let selected = description.or_else(|| {
-                        if show_primary && !pick {
+                        if !locked && show_primary && !pick {
                             entries.priority()
                         } else {
                             None
                         }
                     });
                     let mut avoid = entries.obstacles(selected.as_ref(), picked_at, pick);
+                    if confirming {
+                        // Match the shared 334 px confirmation sheet, including its actions.
+                        let center = point(viewport.width * 0.5, viewport.height * 0.5);
+                        let half = point(px(178.), px(174.));
+                        avoid.insert(
+                            0,
+                            Bounds::new(center - half, size(half.x * 2., half.y * 2.)),
+                        );
+                    }
                     if explaining {
                         // Keep Next within reach. Unrelated rows, transient notices
                         // and buttons elsewhere should not push a tour across the window.
@@ -748,6 +782,12 @@ impl Studio {
                             Some((subject.clone(), entries.bounds_of(&subject, picked_at)?))
                         })
                     };
+                    let hovered = hovered.filter(|(_, b)| {
+                        !locked || b.size.width >= px(12.) && b.size.height >= px(12.)
+                    });
+                    if locked && hovered.is_none() && fallback_panel.is_some() {
+                        panel = fallback_panel;
+                    }
                     if moving {
                         avoid.clear();
                     }
@@ -764,6 +804,18 @@ impl Studio {
                         home
                     };
                     let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
+                    // Use this frame's clipped bounds only. If a compact layout
+                    // hides the command, offer that one action in the card.
+                    let hit = hit.zip(hovered.as_ref()).map(|(d, (_, bounds))| {
+                        let mut target = d
+                            .w(bounds.size.width)
+                            .h(bounds.size.height)
+                            .into_any_element();
+                        target.prepaint_as_root(bounds.origin, max, w, cx);
+                        #[cfg(feature = "capture")]
+                        gpui_liquid_glass::capture::record("practice-hit", &[*bounds], cx);
+                        target
+                    });
                     let at = if let Some(card) = &mut panel {
                         let measured = card.layout_as_root(max, w, cx);
                         // Aiming at a control cannot make the pick prompt chase the mouse.
@@ -772,7 +824,10 @@ impl Studio {
                         }
                         let (ball, origin) = placement::place(viewport, home, measured, &avoid);
                         let origin = w.pixel_snap_point(origin);
-                        if pick || Bounds::new(origin, measured).contains(&w.mouse_position()) {
+                        if locked
+                            || pick
+                            || Bounds::new(origin, measured).contains(&w.mouse_position())
+                        {
                             w.set_tooltip(fallback.clone());
                         }
                         card.prepaint_at(origin, w, cx);
@@ -807,16 +862,22 @@ impl Studio {
                             gpui_liquid_glass::capture::record("orb-highlight", &[*b], cx);
                         }
                     }
-                    (orb, panel, hovered)
+                    (orb, panel, hovered, hit)
                 },
-                move |_, (mut orb, panel, hovered), w, cx| {
+                move |_, (mut orb, panel, hovered, hit), w, cx| {
                     // The first mouse-up removes the picker. Swallow only repeats
                     // belonging to that same physical double/triple click, so a
                     // double-click on a node or row cannot open its editor.
                     if let Some(at) = repeat_origin.get() {
                         guard_repeat_click(w, at, repeat_origin);
                     }
+                    if locked {
+                        practice::dim(viewport, hovered.as_ref().map(|(_, b)| *b), p, w);
+                    }
                     light.paint(hovered, p, w, cx);
+                    if let Some(mut target) = hit {
+                        target.paint(w, cx);
+                    }
                     if let Some(mut card) = panel {
                         card.paint(w, cx)
                     }

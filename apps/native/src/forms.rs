@@ -1,5 +1,6 @@
 use super::*;
 mod choices;
+mod library;
 mod node;
 mod orb;
 mod search;
@@ -159,6 +160,7 @@ pub struct Form {
     pub fields: Vec<Item>,
     pub intent: Intent,
     node: Option<node::Panel>,
+    library: Option<Box<library::Library>>,
     field_visibility: Option<FieldVisibility>,
 }
 impl Form {
@@ -171,6 +173,7 @@ impl Form {
             confirm: "完成",
             intent: Intent::Read,
             node: None,
+            library: None,
             field_visibility: None,
         }
     }
@@ -330,7 +333,9 @@ impl Editor {
             .collect();
         // Only focus a text input if it is the first usable control. Skipping
         // over pickers can put a caret behind the footer in short windows.
-        let initial = if form.node.is_some() {
+        let initial = if let Some(library) = &form.library {
+            library.search_input().map(|input| input.focus_handle(cx))
+        } else if form.node.is_some() {
             None
         } else {
             form.first_actionable().and_then(|i| match &controls[i] {
@@ -362,7 +367,11 @@ impl Editor {
         let Some(target) = self.form.coach_target(index) else {
             return false;
         };
+        if let Some(library) = self.form.library.as_mut() {
+            library.reveal_field(target.index);
+        }
         let focus = match &self.controls[target.index] {
+            _ if let Some(search) = self.library_input(target.index) => search.focus_handle(cx),
             Control::Line(input) => input.focus_handle(cx),
             Control::Multi(input, _) => input.focus_handle(cx),
             _ => self.focus.clone(),
@@ -392,6 +401,32 @@ impl Editor {
             }
         }
     }
+    /// Populate only a visible, named text field of the current exercise.
+    /// The ordinary editor still validates and submits the form.
+    pub(crate) fn fill_example(
+        &mut self,
+        key: &str,
+        value: String,
+        w: &mut Window,
+        cx: &mut Context<Studio>,
+    ) -> anyhow::Result<()> {
+        let i = self
+            .form
+            .coach_index(key)
+            .filter(|&i| self.form.fields[i].key == key)
+            .ok_or_else(|| anyhow::anyhow!("没有找到表单里的「{key}」。"))?;
+        anyhow::ensure!(
+            self.reveal(i, w, cx) && self.coach_index() == Some(i),
+            "「{key}」尚未显示。"
+        );
+        match &self.controls[i] {
+            Control::Line(input) => input.update(cx, |s, cx| s.set_value(value, w, cx)),
+            Control::Multi(input, _) => input.update(cx, |s, cx| s.set_value(value, w, cx)),
+            _ => anyhow::bail!("「{key}」不是可填写的文字或数字。"),
+        }
+        Ok(())
+    }
+
     pub(crate) fn coach_prefill(
         &mut self,
         key: &str,
@@ -488,50 +523,21 @@ impl Editor {
         }
         Ok(v)
     }
-    pub fn render(&self, w: &Window, p: Palette, studio: &Studio, cx: &Context<Studio>) -> Div {
-        if let Some(chooser) = &self.chooser {
-            return chooser.render(w, p, studio, &self.form, cx);
-        }
-        let forecast = self.form.forecast.as_ref().map(|compute| {
-            let gate = self
-                .values(cx)
-                .and_then(|v| compute(&v))
-                .and_then(|f| Ok(f.decide(studio.live_budget()?)));
-            match gate {
-                Ok(d) => {
-                    let color = if d.mode == textflow_core::resources::Mode::Blocked {
-                        p.minus
-                    } else if d.tight() || d.mode != textflow_core::resources::Mode::Normal {
-                        p.amber
-                    } else {
-                        teal(p)
-                    };
-                    let hint = format!("{}{}", d.summary(), d.advice());
-                    let memory = textflow_core::resources::bytes(d.estimated_bytes);
-                    row()
-                        .id("form-memory")
-                        .gap(px(6.))
-                        .child(dot(color))
-                        .child(text(format!("预计 {memory} · {}", d.label()), 12., color))
-                        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
-                }
-                Err(_) => row()
-                    .id("form-memory")
-                    .child(tiny("请检查参数和预留设置", p)),
-            }
-        });
-        let node = self.form.node.as_ref();
+    fn ordinary_fields(
+        &self,
+        compact: bool,
+        p: Palette,
+        studio: &Studio,
+        cx: &Context<Studio>,
+    ) -> Div {
         let controls = GlassForm::new(p);
-        let width = (if node.is_some() { 688f32 } else { 610f32 })
-            .min(f32::from(w.viewport_size().width) - 56.);
-        let max_h = (f32::from(w.viewport_size().height) - 68.).clamp(236., 744.);
-        let compact_cards = max_h < 572.
+        let node = self.form.node.as_ref();
+        let compact_cards = compact
             && self
                 .form
                 .fields
                 .iter()
                 .all(|item| matches!(item.kind, Kind::Cards(_)));
-        let compact = max_h < 572.;
         let mut body = controls
             .stack()
             .gap(px(if node.is_some() || compact { 11. } else { 15. }))
@@ -725,117 +731,195 @@ impl Editor {
             }
             body = body.child(self.form.orb_mark_field(i, content, studio));
         }
-        let edit = matches!(&self.form.intent, Intent::Edit(_));
-        let height = self.node_height.unwrap_or_else(|| {
-            self.preferred_height() + if self.error.is_some() { 48. } else { 0. }
+        scroll("form-body", &self.scroll, body)
+    }
+
+    pub fn render(&self, w: &Window, p: Palette, studio: &Studio, cx: &Context<Studio>) -> Div {
+        if let Some(chooser) = &self.chooser {
+            return chooser.render(w, p, studio, &self.form, cx);
+        }
+        let forecast = self.form.forecast.as_ref().map(|compute| {
+            let gate = self
+                .values(cx)
+                .and_then(|v| compute(&v))
+                .and_then(|f| Ok(f.decide(studio.live_budget()?)));
+            match gate {
+                Ok(d) => {
+                    let color = if d.mode == textflow_core::resources::Mode::Blocked {
+                        p.minus
+                    } else if d.tight() || d.mode != textflow_core::resources::Mode::Normal {
+                        p.amber
+                    } else {
+                        teal(p)
+                    };
+                    let hint = format!("{}{}", d.summary(), d.advice());
+                    let memory = textflow_core::resources::bytes(d.estimated_bytes);
+                    row()
+                        .id("form-memory")
+                        .gap(px(6.))
+                        .child(dot(color))
+                        .child(text(format!("预计 {memory} · {}", d.label()), 12., color))
+                        .tooltip(move |w, cx| Tooltip::new(hint.clone()).build(w, cx))
+                }
+                Err(_) => row()
+                    .id("form-memory")
+                    .child(tiny("请检查参数和预留设置", p)),
+            }
         });
+        let node = self.form.node.as_ref();
+        let controls = GlassForm::new(p);
+        let library = self.form.library.as_deref();
+        let viewport = w.viewport_size();
+        let library_size = library.map(|l| l.dimensions(viewport.width.as_f32()));
+        let (width, max_h) = if let Some((width, _, _)) = library_size {
+            (width, (viewport.height.as_f32() - 36.).clamp(236., 744.))
+        } else {
+            (
+                (if node.is_some() { 688f32 } else { 610f32 }).min(viewport.width.as_f32() - 56.),
+                (viewport.height.as_f32() - 68.).clamp(236., 744.),
+            )
+        };
+        let compact = max_h < 572.;
+        let edit = matches!(&self.form.intent, Intent::Edit(_));
+        let height = library_size
+            .map(|(_, h, _)| h)
+            .or(self.node_height)
+            .unwrap_or_else(|| {
+                self.preferred_height() + if self.error.is_some() { 48. } else { 0. }
+            });
+        let radius = p.radius(13., 26.);
         let sheet = col()
             .id("form")
             .track_focus(&self.focus)
+            .when(library.is_some(), |d| {
+                d.capture_key_down(cx.listener(Studio::node_library_key))
+            })
             .role(Role::Dialog)
             .aria_label(self.form.title.clone())
             .w(px(width))
             .h(px(height.clamp(236., max_h)))
-            .glass_surface(p, Glass::Frosted, p.radius(13., 26.), rgb(p.sheet))
+            .glass_surface(p, Glass::Frosted, radius, rgb(p.sheet))
             .shadow(p.floating_shadow(true))
             .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
-            .overflow_hidden()
-            .child(
-                row()
-                    .h(px(if compact { 49. } else { 58. }))
-                    .flex_shrink_0()
-                    .px(px(22.))
-                    .gap(px(8.))
-                    .child(
-                        bold(self.form.title.clone(), 18., p.ink)
-                            .flex_1()
-                            .truncate(),
-                    )
-                    .when(self.form.searchable(), |d| {
-                        d.child(probe(
-                            col()
-                                .flex_shrink_0()
-                                .capture_any_mouse_down(|_, w, _| w.prevent_default())
-                                .child(
-                                    ActionButton::new(
-                                        "form-find",
-                                        "定位字段  ·  F2",
-                                        cx.listener(|s, _, w, cx| s.find_fields(w, cx)),
-                                    )
-                                    .symbol_only(Icon::TextSearch)
-                                    .small(),
-                                ),
-                            "form-find",
-                        ))
-                    })
-                    .child(
-                        ActionButton::new(
-                            "form-x",
-                            "关闭",
-                            cx.listener(|this, _, w, cx| this.dismiss(w, cx)),
+            .overflow_hidden();
+        let sheet = if let Some(lib) = library {
+            sheet.child(lib.body(self, studio, p, cx).rounded(radius))
+        } else {
+            let body = self.ordinary_fields(compact, p, studio, cx);
+            sheet
+                .child(
+                    row()
+                        .h(px(if compact { 49. } else { 58. }))
+                        .flex_shrink_0()
+                        .px(px(22.))
+                        .gap(px(8.))
+                        .child(
+                            bold(self.form.title.clone(), 18., p.ink)
+                                .flex_1()
+                                .truncate(),
                         )
-                        .symbol_only(Icon::X)
-                        .small()
-                        .style(ButtonStyle::Gray),
-                    ),
-            )
-            .child(hairline(p))
-            .when_some(node, |d, n| d.child(n.tabs(p, cx)))
-            .child(scroll("form-body", &self.scroll, body))
-            .when_some(self.error.clone(), |d, error| {
-                d.child(
-                    div()
-                        .id("form-error")
-                        .max_h(px(if compact { 72. } else { 104. }))
-                        .overflow_y_scroll()
-                        .child(field_message(p, error, true))
-                        .px(px(24.))
-                        .py(px(6.))
-                        .flex_shrink_0(),
-                )
-            })
-            .child(hairline(p))
-            .child(
-                row()
-                    .on_children_prepainted(|_bounds, _, _cx| {
-                        #[cfg(feature = "capture")]
-                        if let Some(button) = _bounds.last() {
-                            gpui_liquid_glass::capture::record("form-submit", &[*button], _cx)
-                        }
-                    })
-                    .h(px(if compact { 52. } else { 60. }))
-                    .flex_shrink_0()
-                    .px(px(22.))
-                    .gap(px(10.))
-                    .when(edit && forecast.is_none() && node.is_none(), |d| {
-                        d.child(tiny("Ctrl + Enter 确认", p))
-                    })
-                    .when_some(node, |d, n| d.child(n.footer(p, cx)))
-                    .children(forecast)
-                    .child(gap())
-                    .when(edit, |d| {
-                        d.child(
-                            controls
-                                .secondary("form-cancel", "取消")
-                                .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
-                        )
-                    })
-                    .child(
-                        studio.orb_exclusion(
-                            button("form-commit", Icon::Check, self.form.confirm, true, cx)
-                                .on_click(cx.listener(|this, _, w, cx| this.commit_form(w, cx))),
+                        .when(self.form.searchable(), |d| {
+                            d.child(probe(
+                                col()
+                                    .flex_shrink_0()
+                                    .capture_any_mouse_down(|_, w, _| w.prevent_default())
+                                    .child(
+                                        ActionButton::new(
+                                            "form-find",
+                                            "定位字段  ·  F2",
+                                            cx.listener(|s, _, w, cx| s.find_fields(w, cx)),
+                                        )
+                                        .symbol_only(Icon::TextSearch)
+                                        .small(),
+                                    ),
+                                "form-find",
+                            ))
+                        })
+                        .child(
+                            ActionButton::new(
+                                "form-x",
+                                "关闭",
+                                cx.listener(|this, _, w, cx| this.dismiss(w, cx)),
+                            )
+                            .symbol_only(Icon::X)
+                            .small()
+                            .style(ButtonStyle::Gray),
                         ),
-                    ),
-            )
-            .tab_group()
-            .focus_trap("form", &self.focus);
+                )
+                .child(hairline(p))
+                .when_some(node, |d, n| d.child(n.tabs(p, cx)))
+                .child(body)
+                .when_some(self.error.clone(), |d, error| {
+                    d.child(
+                        div()
+                            .id("form-error")
+                            .max_h(px(if compact { 72. } else { 104. }))
+                            .overflow_y_scroll()
+                            .child(field_message(p, error, true))
+                            .px(px(24.))
+                            .py(px(6.))
+                            .flex_shrink_0(),
+                    )
+                })
+                .child(hairline(p))
+                .child(
+                    row()
+                        .on_children_prepainted(|_bounds, _, _cx| {
+                            #[cfg(feature = "capture")]
+                            if let Some(button) = _bounds.last() {
+                                gpui_liquid_glass::capture::record("form-submit", &[*button], _cx)
+                            }
+                        })
+                        .h(px(if compact { 52. } else { 60. }))
+                        .flex_shrink_0()
+                        .px(px(22.))
+                        .gap(px(10.))
+                        .when(
+                            edit && !studio.practice_locked()
+                                && forecast.is_none()
+                                && node.is_none(),
+                            |d| d.child(tiny("Ctrl + Enter 确认", p)),
+                        )
+                        .when_some(node.filter(|_| !studio.practice_locked()), |d, n| {
+                            d.child(n.footer(p, cx))
+                        })
+                        .children(forecast)
+                        .child(gap())
+                        .when(edit, |d| {
+                            d.child(
+                                controls
+                                    .secondary("form-cancel", "取消")
+                                    .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
+                            )
+                        })
+                        .child(
+                            studio.orb_form_commit(
+                                button("form-commit", Icon::Check, self.form.confirm, true, cx)
+                                    .on_click(
+                                        cx.listener(|this, _, w, cx| this.commit_form(w, cx)),
+                                    ),
+                            ),
+                        ),
+                )
+        };
+        let sheet = sheet.tab_group().focus_trap("form", &self.focus);
         col()
             .absolute()
             .inset_0()
             .occlude()
             .items_center()
             .justify_center()
-            .bg(tint(0x071629, if p.dark { 125 } else { 74 }))
+            .when_some(library_size, |d, (_, _, shift)| d.pr(px(shift)))
+            .bg(tint(
+                0x071629,
+                if p.dark {
+                    125
+                } else if library.is_some() {
+                    48
+                } else {
+                    74
+                },
+            ))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_scroll(|_, _, cx| cx.stop_propagation())
             .child(sheet)
@@ -961,6 +1045,13 @@ fn document_fields(value: &Value) -> Vec<&str> {
 }
 
 impl Editor {
+    fn library_input(&self, index: usize) -> Option<&Entity<InputState>> {
+        self.form
+            .library
+            .as_ref()
+            .filter(|_| index == 0)?
+            .search_input()
+    }
     fn visible_target(&self) -> Option<&CoachTarget> {
         self.coach
             .as_ref()
@@ -985,6 +1076,7 @@ impl Editor {
         let target = self.visible_target()?;
         let i = target.index;
         let focused = match &self.controls[i] {
+            _ if let Some(search) = self.library_input(i) => search.focus_handle(cx).is_focused(w),
             Control::Line(input) => input.focus_handle(cx).is_focused(w),
             Control::Multi(input, _) => input.focus_handle(cx).is_focused(w),
             Control::Other | Control::Table(_) => self.focus.is_focused(w),
@@ -1011,7 +1103,19 @@ impl Editor {
         self.scroll.set_offset(point(px(0.), px(-offset)));
     }
 
+    pub(crate) fn exercise_text(&self, key: &str, cx: &App) -> Option<String> {
+        let i = self.form.fields.iter().position(|f| f.key == key)?;
+        match &self.controls[i] {
+            Control::Line(input) => Some(input.read(cx).value().to_string()),
+            Control::Multi(input, _) => Some(input.read(cx).value().to_string()),
+            _ => None,
+        }
+    }
+
     pub fn line_input(&self, key: &str) -> Option<&Entity<InputState>> {
+        if key == "node-search" {
+            return self.form.library.as_ref()?.search_input();
+        }
         let i = self.form.fields.iter().position(|item| item.key == key)?;
         match self.controls.get(i)? {
             Control::Line(input) => Some(input),
@@ -1026,6 +1130,13 @@ impl Editor {
         w: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Result<()> {
+        if key == "node-search" {
+            let input = self
+                .line_input(key)
+                .ok_or_else(|| anyhow::anyhow!("node search is closed"))?;
+            input.update(cx, |s, cx| s.set_value(value, w, cx));
+            return Ok(());
+        }
         let i = self
             .form
             .fields

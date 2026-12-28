@@ -102,7 +102,7 @@ impl Host {
         ensure!(
             self.update(cx, |s, _, _| s.coach.lesson()
                 && s.coach.active_course().is_none()
-                && !s.coach.playing())?,
+                && !s.practice_locked())?,
             "{label} switched to an example or autoplay"
         );
         Ok(())

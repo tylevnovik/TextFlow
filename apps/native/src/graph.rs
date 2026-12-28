@@ -4,6 +4,7 @@ use workflow::{Lineage, Node, Position};
 
 mod arrange;
 mod canvas_view;
+pub(crate) mod catalog;
 pub(crate) mod coach;
 mod commands;
 mod labels;

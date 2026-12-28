@@ -134,6 +134,9 @@ impl Studio {
         cx.notify();
     }
     pub(super) fn overlay_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.practice_key(e, w, cx) {
+            return;
+        }
         if self.orb_key(e, w, cx) || self.orb_keys_owned(w, cx) || self.confirm.active() {
             return;
         }

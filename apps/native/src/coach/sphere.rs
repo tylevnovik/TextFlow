@@ -9,6 +9,7 @@ use std::{
     cell::Cell,
     rc::Rc,
     sync::{Arc, LazyLock, OnceLock},
+    time::Duration,
     time::Instant,
 };
 

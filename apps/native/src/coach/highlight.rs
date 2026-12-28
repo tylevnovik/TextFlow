@@ -145,6 +145,7 @@ impl Goal {
                 Material => "materials",
                 Motion => "motion",
                 Threads => "thread-limit",
+                InferenceBackend => "inference-backend",
                 Shortcuts => "shortcuts",
                 RunMode => "run-mode",
                 PluginInfo => "plugin-info",

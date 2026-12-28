@@ -14,8 +14,12 @@ pub(crate) fn read_histories<'de, D: serde::Deserializer<'de>>(
         for (id, history) in projects {
             let mut courses = CourseHistory::default();
             for row in rows(&history["tracks"]).iter().rev() {
+                // Missing identity must not silently select the first lesson
+                // through the defaults for old preference files.
                 if row.get("index").is_some()
+                    && row.get("track").is_some()
                     && let Ok(b) = serde_json::from_value::<Bookmark>(row.clone())
+                    && (b.track != Track::Example || !b.workflow.trim().is_empty())
                     && b.valid()
                 {
                     courses.put(b);
@@ -54,9 +58,8 @@ impl CourseHistory {
             format!("{name} · 练习完成")
         } else {
             format!(
-                "练习进度  {} / {}    ·    {}",
-                b.index + 1,
-                b.len(),
+                "练习进度  {}    ·    {}",
+                b.progress_label(),
                 b.stage().title()
             )
         })
@@ -130,7 +133,7 @@ impl Studio {
                     if b.stage() == Stage::Complete {
                         "已完成".to_owned()
                     } else {
-                        format!("第 {} / {} 步", b.index + 1, b.len())
+                        format!("第 {} 步", b.progress_label())
                     }
                 } else {
                     match track {

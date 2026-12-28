@@ -1,6 +1,27 @@
 use super::*;
 use gpui_liquid_glass::Form as GlassForm;
 use serde::{Deserialize, Serialize};
+use textflow_core::semantic::{Backend, backend_label};
+
+// A preference from a newer build must not invalidate the rest of this file.
+fn read_backend<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Backend, D::Error> {
+    Ok(Value::deserialize(d)?
+        .as_str()
+        .and_then(Backend::parse)
+        .unwrap_or_default())
+}
+
+pub(crate) fn backend_note(engine: Backend) -> &'static str {
+    match engine {
+        Backend::Rten => "RTen CPU 可直接使用，无需加速包。",
+        Backend::RtenParallel => "在 CPU 上并行处理多个批次，适合较多文档。",
+        Backend::Specialized => "专用 CPU 引擎仍在实验阶段，建议先用少量文档对比。",
+        Backend::SpecializedQ8 => "Q8 会额外量化部分模型，可能改变排序或分类结果。",
+        Backend::SpecializedGpu => "Vulkan 需 Windows x64 和兼容驱动，结果可能与 CPU 不同。",
+        Backend::Ort | Backend::Directml => "需要对应的加速包，请在模型中心检查是否就绪。",
+    }
+}
+
 #[derive(Default, Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Preferences {
@@ -33,6 +54,8 @@ pub struct Preferences {
     retired_mode: Value,
     #[serde(alias = "reference", skip_serializing_if = "std::ops::Not::not")]
     pending_upgrade: bool,
+    #[serde(default, deserialize_with = "read_backend")]
+    pub inference_backend: Backend,
     pub threads: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
@@ -133,6 +156,12 @@ impl Studio {
         appearance::set_motion(next.motion, w, cx);
         self.save_preferences(cx)
     }
+
+    pub(crate) fn set_inference_backend(&mut self, value: Backend, cx: &mut Context<Self>) {
+        self.prefs.inference_backend = value;
+        self.save_preferences(cx);
+    }
+
     pub fn preferences(&self, p: Palette, cx: &Context<Self>) -> Div {
         let a = appearance::current(cx);
         let form = GlassForm::new(p);
@@ -226,6 +255,24 @@ impl Studio {
                     }),
                 ))
             });
+        let engine = self.prefs.inference_backend;
+        let picker = Picker::new(
+            "inference-backend",
+            "",
+            Backend::ALL
+                .into_iter()
+                .map(|v| Choice::new(backend_label(v.name()), v == engine, v))
+                .collect(),
+            cx.listener(|s, value: &Backend, _, cx| s.set_inference_backend(*value, cx)),
+        )
+        .style(PickerStyle::End)
+        .probe("inference-backend")
+        .track_scroll(&self.scroll);
+        let engine_line = form
+            .actions()
+            .justify_between()
+            .child(bold("推理引擎", 14., ink(p)))
+            .child(picker);
         let threads = Tabs::labels(
             "thread-limit",
             p,
@@ -274,6 +321,10 @@ impl Studio {
             .when(self.prefs.pending_upgrade, |body| {
                 body.child(form.callout("旧版计算偏好已停用。首次运行前会提示算法变化。", p.amber))
             })
+            .child(hairline(p))
+            .child(self.setting_control("inference-backend", engine_line, p))
+            .child(form.hint("仅设置新建语义方案和模型节点的默认推理引擎。已有流程请在画布上双击模型节点修改。复用向量时沿用原节点设置。"))
+            .child(form.hint(format!("{}清洗、分词和统计的优化自动生效。", backend_note(engine))))
             .child(hairline(p))
             .child(self.setting_control("thread-limit", thread_line, p))
             .child(form.hint(thread_text))
@@ -384,7 +435,46 @@ impl Studio {
 }
 #[cfg(test)]
 mod tests {
-    use super::Preferences;
+    use super::{Backend, Preferences};
+
+    #[test]
+    fn engine_preferences_use_stable_ids_and_ignore_unknown_values_locally() {
+        assert_eq!(Preferences::default().inference_backend, Backend::Rten);
+        for engine in Backend::ALL {
+            let prefs = Preferences {
+                inference_backend: engine,
+                ..Default::default()
+            };
+            let saved = serde_json::to_value(&prefs).unwrap();
+            assert_eq!(saved["inference_backend"], engine.name());
+            let restored: Preferences = serde_json::from_value(saved).unwrap();
+            assert_eq!(restored.inference_backend, engine);
+        }
+        for raw in [
+            r#"{"threads":6}"#,
+            r#"{"threads":6,"inference_backend":"future"}"#,
+            r#"{"threads":6,"inference_backend":17}"#,
+        ] {
+            let prefs: Preferences = serde_json::from_str(raw).unwrap();
+            assert_eq!(prefs.inference_backend, Backend::Rten);
+            assert_eq!(prefs.threads, 6);
+        }
+    }
+    #[test]
+    fn example_progress_requires_explicit_track_and_workflow() -> anyhow::Result<()> {
+        let prefs: Preferences = serde_json::from_value(serde_json::json!({
+            "lessons": {
+                "missing-track":{"tracks":[{"course":0,"index":0,"workflow":"w"}]},
+                "missing-workflow":{"tracks":[{"track":"Example","course":1,"index":2}]},
+                "empty-workflow":{"tracks":[{"track":"Example","index":3,"workflow":" "}]},
+                "current":{"tracks":[{"track":"Example","course":0,"index":0,"workflow":"w"}]}
+            }
+        }))?;
+        assert_eq!(prefs.lessons.len(), 1);
+        assert!(prefs.lessons.contains_key("current"));
+        Ok(())
+    }
+
     #[test]
     fn unreadable_lessons_do_not_destroy_other_progress_or_settings() -> anyhow::Result<()> {
         let original = serde_json::json!({

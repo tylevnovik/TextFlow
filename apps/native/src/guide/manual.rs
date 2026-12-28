@@ -409,7 +409,7 @@ mod tests {
     }
     #[test]
     fn coach_help_links_practice_files_to_terms_and_covers_every_step() {
-        let hits = results(&["操作精灵".into(), "19 步".into()]);
+        let hits = results(&["操作精灵".into(), "18 步".into()]);
         let lesson = &chapters()[hits[0]];
         assert_eq!(lesson.book, Book::Start);
         for (file, term) in [
@@ -427,8 +427,8 @@ mod tests {
             .take_while(|ch| ch.title != "分析我自己的资料")
             .flat_map(|ch| &ch.body)
             .filter_map(|part| part.label.parse::<usize>().ok());
-        assert!(steps.eq(1..=19));
-        for query in ["f2", "带我去", "帮我做", "连续演示", "悬浮球"] {
+        assert!(steps.eq(1..=18));
+        for query in ["f2", "带我去", "帮我做", "退出练习", "悬浮球"] {
             assert!(
                 results(&[query.into()])
                     .iter()

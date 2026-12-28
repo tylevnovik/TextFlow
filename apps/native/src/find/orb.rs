@@ -80,6 +80,7 @@ fn preference(noun: &str) -> Option<Task> {
             Task::Threads
         }
         "内存预留" | "预留内存" | "给系统预留的内存" => Task::ReserveMemory,
+        _ if intent::backend_setting(noun) => Task::InferenceBackend,
         _ => return None,
     })
 }
@@ -222,7 +223,7 @@ fn suggestions(entries: &[Entry], ws: &Workspace, query: &str) -> Vec<Goal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Goal, Prefill, Target, Task, Workspace, suggestions};
+    use super::{Entry, Goal, Prefill, Target, Task, Workspace, guided_matches, suggestions};
     use crate::{
         Page,
         coach::{Track, tasks::TASKS},
@@ -272,6 +273,59 @@ mod tests {
             );
         }
         assert!(!suggestions(&entries, &ws, "主题模型").contains(&Goal::Action(Task::Theme)));
+    }
+
+    #[test]
+    fn unqualified_engine_queries_locate_settings_without_editing_a_node() {
+        let mut entries = actions();
+        let ws = Workspace::default();
+        let field = Goal::Parameter("semantic_embedding".into(), "backend".into(), None);
+        entries.push(Entry::new(
+            Target::Coach(field.clone()),
+            Page::Workflow,
+            "改参数",
+            "推理引擎",
+            "文本向量",
+            "semantic_embedding backend",
+        ));
+        let first = |q: &str| {
+            let found = guided_matches(&entries, q, true);
+            entries[found[0]].target.clone()
+        };
+        let setting = Goal::Action(Task::InferenceBackend);
+        for q in [
+            "运算引擎",
+            "计算引擎",
+            "切换引擎",
+            "推理引擎",
+            "推理后端",
+            "GPU",
+            "Vulkan",
+            "在哪儿切换运算引擎啊",
+            "把推理后端设为 Vulkan",
+        ] {
+            assert_eq!(first(q), Target::Coach(setting.clone()), "{q}");
+            assert_eq!(
+                suggestions(&entries, &ws, q),
+                std::slice::from_ref(&setting),
+                "{q}"
+            );
+        }
+        for q in ["文本向量 推理引擎", "semantic_embedding backend"] {
+            assert_eq!(first(q), Target::Coach(field.clone()), "{q}");
+            assert_eq!(
+                suggestions(&entries, &ws, q),
+                std::slice::from_ref(&field),
+                "{q}"
+            );
+        }
+        for (q, action) in [
+            ("语义分析", Task::Semantic),
+            ("CLI 计算引擎", Task::HowCompute),
+            ("安装可选推理加速包", Task::Accelerator),
+        ] {
+            assert_eq!(first(q), Target::Coach(Goal::Action(action)), "{q}");
+        }
     }
 
     #[test]
