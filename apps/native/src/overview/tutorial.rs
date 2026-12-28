@@ -1,10 +1,7 @@
 //! Reference-project actions invoked by the assistant. The project overview
 //! stays the same as for any other project.
 use super::*;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::Arc;
 use textflow_core::result_base;
 
 pub(crate) struct Lesson {
@@ -104,7 +101,7 @@ pub(crate) fn project(pr: &Project) -> Option<&'static Lesson> {
     )
 }
 
-// Match exactly the excerpt shown in the document window. Keep the lookup
+// Prefer a term near the start of the full document. Keep the lookup
 // bounded even when a reference project has grown into a much larger corpus.
 fn anchor_index(corpus: &[Value], anchor: &str) -> Option<usize> {
     corpus
@@ -506,32 +503,28 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut fields = Vec::new();
-        for doc in examples(&self.ws.corpus, lesson.anchor) {
-            let profile = match field(doc, "source_profile") {
-                "wos" => "WoS 论文",
-                "incopat" => "IncoPat 专利",
-                other => other,
-            };
-            let year = string(&doc["year"]);
-            let title = [
-                profile,
-                &year,
-                field(doc, "institution"),
-                field(doc, "doc_id"),
-            ]
-            .into_iter()
-            .filter(|part| !part.is_empty())
-            .map(|part| clip(part, 35))
-            .collect::<Vec<_>>()
-            .join(" · ");
-            fields.push(Item::note(&title, clip(field(doc, "raw_text"), 1600)));
-        }
-        if fields.is_empty() {
+        let docs = examples(&self.ws.corpus, lesson.anchor);
+        let Some(&doc) = docs.first() else {
             self.go(Page::Corpus, w, cx);
             return;
+        };
+        let mut note = lesson.read_hint(self);
+        for doc in &docs {
+            let source = match field(doc, "source_profile") {
+                "wos" => "WoS",
+                "incopat" => "IncoPat",
+                other => other,
+            };
+            note.push_str(&format!(
+                "\n{} · {} · {}",
+                source,
+                field(doc, "doc_id"),
+                clip(field(doc, "raw_text"), 100)
+            ));
         }
-        self.show(Form::new("文档原文 · 模拟数据", fields), w, cx);
+        let record = doc.clone();
+        self.document_info(&record, w, cx);
+        self.attach_reference_note(note);
     }
 
     pub(crate) fn tune_tutorial(
@@ -560,34 +553,53 @@ impl Studio {
 
     pub(crate) fn compare_tutorial(
         &mut self,
-        lesson: &'static Lesson,
+        lesson: &Lesson,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pr) = self.project() else { return };
+        let Some(pr) = self.project().filter(|pr| lesson.can_compare(pr)) else {
+            return;
+        };
+        // Use the same editable pair as selecting the latest history row.
+        self.compare_form_at(pr.run_history.len() - 1, w, cx);
+    }
+
+    /// Explain only the exact pair that was compared. Summary and archived
+    /// parameters never change the fields in the ordinary comparison receipt.
+    pub(crate) fn explain_run_comparison(
+        &mut self,
+        result: &Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pr) = self.project() else {
+            return;
+        };
+        let Some(lesson) = project(pr) else {
+            return;
+        };
+        let [.., left, right] = pr.run_history.as_slice() else {
+            return;
+        };
+        if result["left_run_id"] != left["run_id"] || result["right_run_id"] != right["run_id"] {
+            return;
+        }
         let Some((a, b)) = lesson.pair(&pr.run_history, lesson.key(pr).unwrap_or(lesson.result))
         else {
             return;
         };
-        let title = format!("最近两次运行 · {}", results::result_name(lesson.result));
-        let mut fields = vec![
-            Item::note(&format!("上次 · {}", a.time), a.lines(lesson)),
-            Item::note(&format!("本次 · {}", b.time), b.lines(lesson)),
-        ];
         let (summary, examples) = lesson.comparison(&a, &b);
-        // Show the counts immediately. A late snapshot must not overwrite
-        // another dialog, even if the same comparison has just been reopened.
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let token = format!(
-            "tutorial-compare-{}",
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        let summary = format!("{} · {summary}", results::result_name(lesson.result));
+        let examples = format!(
+            "{examples}\n上次 · {}\n{}\n本次 · {}\n{}",
+            a.time,
+            a.lines(lesson),
+            b.time,
+            b.lines(lesson)
         );
-        fields[0].key = token.clone();
-        self.show(
-            Form::new(title, fields).detail(format!("{summary}{examples}")),
-            w,
-            cx,
-        );
+        let Some(id) = self.attach_reference_note(format!("{summary}{examples}")) else {
+            return;
+        };
         let ws = self.ws.clone();
         cx.spawn_in(w, async move |this, cx| {
             let source = ws.clone();
@@ -598,11 +610,9 @@ impl Studio {
                 return;
             };
             let _ = this.update(cx, move |s, cx| {
-                if Arc::ptr_eq(&s.ws, &ws)
-                    && let Some(editor) = s.editor.as_mut()
-                    && editor.form.fields.first().is_some_and(|f| f.key == token)
+                if Arc::ptr_eq(&s.ws, &ws) && s.editor.as_ref().is_some_and(|e| e.identity() == &id)
                 {
-                    editor.form.detail = format!("{summary}{parameter}{examples}");
+                    s.attach_reference_note(format!("{summary}{parameter}{examples}"));
                     cx.notify();
                 }
             });

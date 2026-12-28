@@ -1,7 +1,7 @@
 //! Search live tasks and parameters. Verify both useful actions and cases
 //! where the coach must wait for confirmation or preserve the user's work.
 use super::*;
-use crate::coach::Track;
+use crate::coach::{Subject, Track};
 mod choices;
 mod index;
 
@@ -123,11 +123,12 @@ impl Host {
     async fn cancel_search_tasks(&self, cx: &mut AsyncApp) -> Result<()> {
         capture::checked_click(self.h, "destinations", 3, (24., 16.), cx)?;
         self.ready(cx).await?;
+        let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
             self.update(cx, |s, _, _| s.page == Page::Corpus
-                && s.teaching_project()
+                && !s.ws.corpus.is_empty()
                 && s.selected().is_some())?,
-            "a teaching document must be selected"
+            "an existing document must be selected"
         );
         self.reject_task("确认是否删除选中文档", "document", cx)
             .await?;
@@ -171,7 +172,7 @@ impl Host {
             self.update(cx, |s, _, _| !s.import.active
                 && s.import.paths.is_empty()
                 && s.page == Page::Corpus
-                && s.teaching_project())?,
+                && s.pid() == project)?,
             "cancelling the preview should discard only the import draft"
         );
         self.reject_task("确认是否删除当前项目", "project", cx)
@@ -330,11 +331,92 @@ impl Host {
         Ok(())
     }
 
+    async fn handoff_file_selection(&self, cx: &mut AsyncApp) -> Result<()> {
+        let directory = crate::files::examples().context("missing example data directory")?;
+        let csv = directory.join("transport.csv");
+        self.coach_step(1, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.page == Page::Corpus
+                && s.practice_target() == Some(Subject::Control("import".into()))
+                && s.files.is_none()
+                && !s.import.active)?,
+            "practice did not start at the normal empty corpus"
+        );
+        self.practice_press(cx).await?;
+        self.update(cx, |s, _, _| -> Result<()> {
+            let browser = s
+                .files
+                .as_ref()
+                .context("import did not open the browser")?;
+            let place = browser
+                .place_index(&directory)
+                .context("missing examples shortcut")?;
+            ensure!(
+                !browser.at(&directory)
+                    && !s.import.active
+                    && s.practice_target()
+                        == Some(Subject::Control(format!("file-place-{place}").into())),
+                "the file browser bypassed the choice of folder"
+            );
+            Ok(())
+        })??;
+        self.practice_press(cx).await?;
+        self.update(cx, |s, _, _| -> Result<()> {
+            let browser = s
+                .files
+                .as_ref()
+                .context("choosing a folder closed the browser")?;
+            let index = browser.file_index(&csv).context("missing transport.csv")?;
+            ensure!(
+                browser.at(&directory)
+                    && !browser.picked(&csv)
+                    && s.practice_target()
+                        == Some(Subject::Control(format!("file-entry-{index}").into())),
+                "choosing the folder must not select a file"
+            );
+            Ok(())
+        })??;
+        self.practice_press(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .files
+                .as_ref()
+                .is_some_and(|b| b.picked(&csv))
+                && !s.import.active
+                && s.practice_target()
+                    == Some(Subject::Control("file-accept".into())))?,
+            "choosing a CSV must wait for the Open button"
+        );
+        self.leave_search_example(true, cx).await?;
+        self.frame("search-file-selection-paused", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .files
+                .as_ref()
+                .is_some_and(|b| b.at(&directory) && b.picked(&csv))
+                && !s.import.active
+                && s.ws.corpus.is_empty())?,
+            "Esc lost the pending file selection or silently opened it"
+        );
+        capture::checked_click(self.h, "file-accept", 0, (24., 14.), cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.practice_locked()
+                && s.files.is_none()
+                && s.import.paths.as_slice() == std::slice::from_ref(&csv)
+                && s.coach_preview_ready(0)
+                && !s.coach_map_ready(0)
+                && s.ws.corpus.is_empty())?,
+            "ordinary Open did not produce an unmodified import preview"
+        );
+        self.resume_example(2, cx).await
+    }
+
     async fn start_protected_example(&self, cx: &mut AsyncApp) -> Result<()> {
         self.do_task("从空白开始练习", cx).await?;
-        capture::checked_click(self.h, "coach-start", 0, (24., 16.), cx)?;
-        self.coach_step(1, cx).await?;
-        for step in 1..=3 {
+        self.practice_start("交通词频与项目保护", cx).await?;
+        self.handoff_file_selection(cx).await?;
+        for step in 2..=3 {
             self.practice_step(step, cx).await?;
         }
         self.coach_step(4, cx).await?;

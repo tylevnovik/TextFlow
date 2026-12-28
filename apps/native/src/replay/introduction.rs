@@ -31,7 +31,7 @@ impl Host {
         let visited = self.update(cx, |s, _, _| s.prefs.introductions.clone())?;
         // The same manual replay also checks each individual target, form and
         // result. Here automatic introductions deliberately remain enabled.
-        self.coach_manual(cx).await?;
+        self.coach_manual(false, cx).await?;
         self.intro_idle(cx)?;
         let prefs = preferences::load();
         ensure!(
@@ -356,7 +356,12 @@ impl Host {
         Ok(())
     }
 
-    async fn intro_at(&self, scene: &str, index: usize, cx: &mut AsyncApp) -> Result<Snapshot> {
+    pub(super) async fn intro_at(
+        &self,
+        scene: &str,
+        index: usize,
+        cx: &mut AsyncApp,
+    ) -> Result<Snapshot> {
         // A new scene first lays out its real controls. An explicit restart
         // needs another frame to measure fields before the stop list is ready.
         for _ in 0..6 {

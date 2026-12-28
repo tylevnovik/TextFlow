@@ -21,6 +21,10 @@ impl Import {
     }
 }
 impl Studio {
+    pub(crate) fn document_info(&mut self, doc: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        self.details("文档信息", doc, w, cx)
+    }
+
     pub fn jump_to_scope(&mut self, scope: Scope, w: &mut Window, cx: &mut Context<Self>) {
         if self.import.active {
             self.pick_corpus(w, cx);
@@ -38,8 +42,7 @@ impl Studio {
         }
         let project = self.pid().to_owned();
         self.choose_files(
-            true,
-            "导入语料",
+            files::Kind::Corpus,
             move |s, paths, w, cx| {
                 if project == s.pid() {
                     s.preview_files(paths, w, cx);
@@ -62,6 +65,7 @@ impl Studio {
     pub fn accepts_files(&self) -> bool {
         self.has_file_drop_zone()
             && !self.practice_locked()
+            && self.files.is_none()
             && self.monitor.panel.is_none()
             && self.editor.is_none()
             && self.find.is_none()
@@ -603,7 +607,7 @@ impl Studio {
                             .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 if let Some(doc) = s.selected().as_deref().cloned() {
-                                    s.details("文档信息", &doc, w, cx)
+                                    s.document_info(&doc, w, cx)
                                 }
                             })),
                     )

@@ -487,13 +487,17 @@ impl Studio {
     }
 
     pub fn compare_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.compare_form_at(self.history.index, w, cx)
+    }
+
+    pub(crate) fn compare_form_at(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.project() else { return };
         let list = &p.run_history;
-        if list.len() < 2 {
+        if list.len() < 2 || index >= list.len() {
             return;
         }
-        let other = self.history.index.checked_sub(1).unwrap_or(1);
-        let mut pair = [other, self.history.index];
+        let other = index.checked_sub(1).unwrap_or(1);
+        let mut pair = [other, index];
         pair.sort();
         let choices = list
             .iter()
@@ -615,7 +619,8 @@ impl Studio {
             fields.push(Item::note("产物记录数", diffs))
         }
         fields.push(identities);
-        self.show(Form::new("运行对比", fields), w, cx)
+        self.show(Form::new("运行对比", fields), w, cx);
+        self.explain_run_comparison(&v, w, cx);
     }
 }
 fn pretty(v: &Value) -> String {

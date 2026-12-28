@@ -140,6 +140,9 @@ impl Studio {
         if self.orb_key(e, w, cx) || self.orb_keys_owned(w, cx) || self.confirm.active() {
             return;
         }
+        if self.files.is_some() {
+            return self.file_key(e, w, cx);
+        }
         if self.find.is_some() {
             return self.finder_key(e, w, cx);
         }

@@ -56,6 +56,13 @@ impl Host {
         // Remove the unimported source while the daily UI is available.
         self.key("escape", cx)?;
         self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, cx| !s.practice_locked()
+                && state(s, cx).as_ref() == Some(&before))?,
+            "exiting the guide must leave the ordinary draft open"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
         capture::checked_click(self.h, "back-corpus", 0, (16., 14.), cx)?;
         self.ready(cx).await?;
         ensure!(
@@ -126,7 +133,7 @@ impl Host {
         ensure!(
             self.update(cx, |s, _, _| s
                 .practice_caption()
-                .is_some_and(|text| text.contains("启用已有的词条"))
+                .is_some_and(|text| text.contains("重新启用"))
                 && s.dict.loaded["entries"][0]["id"] == conflict["id"])?,
             "the existing disabled phrase should be offered for reuse"
         );
@@ -211,9 +218,16 @@ impl Host {
             .context("missing export receipt")?;
         self.key("escape", cx)?;
         self.ready(cx).await?;
-        self.resume_tool_practice(18, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_some() && !s.practice_locked())?,
+            "exit should leave the receipt open"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        capture::checked_click(self.h, "coach-open", 0, (24., 24.), cx)?;
+        self.ready(cx).await?;
+        self.coach_card_button("coach-resume", cx)?;
         self.frame("coach-resume-after-export", cx).await?;
-        self.practice_press(cx).await?;
         self.coach_step(19, cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.export.as_ref() == Some(&receipt)

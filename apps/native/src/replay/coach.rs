@@ -174,7 +174,7 @@ fn evidence(s: &Studio, course: &Practice, selected: &Value) -> bool {
     }
 }
 
-fn check_export(export: &Value) -> Result<()> {
+pub(super) fn check_export(export: &Value) -> Result<()> {
     ensure!(
         rows(&export["missing_formats"]).is_empty(),
         "missing export format"
@@ -238,7 +238,8 @@ fn checkpoint(
             s.import.active
                 && s.import.preview["samples"][0]["count"] == 18
                 && s.ws.corpus.is_empty()
-                && rows(&s.import.template["text_build"]["fields"]).len() == 1
+                && s.project()
+                    .is_some_and(|p| p.import_template == s.import.template)
         }
         2 => {
             s.import.active
@@ -559,6 +560,100 @@ impl Host {
         Ok(())
     }
 
+    pub(super) async fn practice_start(&self, name: &str, cx: &mut AsyncApp) -> Result<()> {
+        use crate::coach::Subject;
+        let projects = self.update(cx, |s, _, _| {
+            s.recent_folder = Some(s.workspace_dir.clone());
+            s.ws.recent_projects.len()
+        })?;
+        self.coach_card_button("coach-start", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_locked()
+                && s.ws.recent_projects.len() == projects
+                && s.editor.is_none())?,
+            "opening a lesson must not create a project or a form"
+        );
+        if self.update(cx, |s, _, _| s.page != Page::Projects)? {
+            self.practice_press(cx).await?;
+        }
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_target()
+                == Some(Subject::Control("create".into())))?,
+            "the regular create button must be the first action"
+        );
+        self.practice_press(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, cx| blank_form(s)
+                && s.editor
+                    .as_ref()
+                    .is_some_and(
+                        |e| e.guide_value("name", cx).as_deref() == Some("")
+                    ))?,
+            "name, description and starter must use the ordinary blank form"
+        );
+        self.frame("coach-real-new-project", cx).await?;
+        capture::checked_click(self.h, "practice-hit", 0, (12., 12.), cx)?;
+        self.type_value(name, cx).await?;
+        self.practice_press(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.ws.recent_projects.len() == projects + 1
+                && s.project()
+                    .is_some_and(|p| p.name == name && p.description.is_empty())
+                && blank_project(s))?,
+            "real project name or empty initial state was lost"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn type_value(&self, value: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.key(
+            if cfg!(target_os = "macos") {
+                "cmd-a"
+            } else {
+                "ctrl-a"
+            },
+            cx,
+        )?;
+        for c in value.chars() {
+            if c == '\n' {
+                self.key("enter", cx)?;
+                continue;
+            }
+            cx.update(|cx| {
+                self.h.update(cx, |_, w, cx| -> Result<()> {
+                    let key = Keystroke {
+                        key: c.to_string(),
+                        key_char: Some(c.to_string()),
+                        ..Default::default()
+                    };
+                    ensure!(
+                        w.dispatch_keystroke(key, cx),
+                        "focused GPUI input did not receive {c:?}"
+                    );
+                    w.draw(cx).clear(cx);
+                    Ok(())
+                })
+            })??;
+        }
+        self.ready(cx).await
+    }
+
+    pub(super) fn practice_text(&self, key: &str, cx: &mut AsyncApp) -> Result<String> {
+        self.update(cx, |s, _, _| {
+            let index = s.coach.active_course().context("text outside course")?;
+            let course = &PRACTICES[index];
+            Ok(match key {
+                "body" => "标题\n摘要".into(),
+                "delimiter" => "\\n".into(),
+                "name" => ["交通短语", "专利短语", "机构研究短语"][index].into(),
+                "source" => course.phrase.into(),
+                param if param == course.parameter => course.trial.to_string(),
+                _ => anyhow::bail!("unexpected guided text {key}"),
+            })
+        })?
+    }
+
     pub(super) async fn practice_press(&self, cx: &mut AsyncApp) -> Result<()> {
         let state = |s: &Studio| {
             (
@@ -594,15 +689,32 @@ impl Host {
                 "hit is not on the highlighted target"
             );
         }
+        ensure!(
+            !card.contains(&hit.center()),
+            "no substitute action in the assistant"
+        );
         capture::checked_click(self.h, "practice-hit", 0, (12., 12.), cx)?;
         self.ready(cx).await?;
+        if let Some(crate::coach::Subject::Control(id)) = &before.4
+            && let Some(key) = id.strip_prefix("form-input-")
+        {
+            let value = self.practice_text(key, cx)?;
+            self.type_value(&value, cx).await?;
+            let actual = self.update(cx, |s, _, cx| {
+                s.editor.as_ref().and_then(|e| e.guide_value(key, cx))
+            })?;
+            ensure!(
+                actual.as_deref() == Some(&value),
+                "typed {key}: wanted {value:?}, found {actual:?}"
+            );
+        }
         let after = self.update(cx, |s, _, _| state(s))?;
         ensure!(
             after != before,
             "exercise click had no effect at {before:?} / {hit:?} / {card:?}"
         );
         ensure!(
-            (before.0..=before.0 + 1).contains(&after.0),
+            before.0 == 0 || after.0 == 1 || (before.0..=before.0 + 1).contains(&after.0),
             "click jumped {before:?} → {after:?}"
         );
         Ok(())
@@ -610,7 +722,7 @@ impl Host {
 
     pub(super) async fn practice_step(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
         self.coach_step(step, cx).await?;
-        for _ in 0..24 {
+        for _ in 0..64 {
             self.practice_press(cx).await?;
             if self.update(cx, |s, _, _| s.coach.step_number() == step + 1)? {
                 return self.coach_step(step + 1, cx).await;
@@ -723,9 +835,7 @@ impl Host {
         cx: &mut AsyncApp,
     ) -> Result<()> {
         let original = self.update(cx, |s, _, _| s.ws.recent_projects.len())?;
-        self.coach_card_button("coach-start", cx)?;
-        self.coach_frames(&format!("{}-blank", course.name), cx)
-            .await?;
+        self.practice_start(course.name, cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.ws.recent_projects.len() == original + 1
                 && blank_project(s))?,
@@ -757,11 +867,11 @@ impl Host {
                     .await?;
             }
             if matches!(step, 17 | 18) {
-                for _ in 0..4 {
+                for _ in 0..10 {
                     if self.update(cx, |s, _, _| {
-                        s.editor
-                            .as_ref()
-                            .is_some_and(|e| matches!(e.form.intent, crate::forms::Intent::Read))
+                        s.editor.as_ref().is_some_and(|e| {
+                            e.form.title == "运行对比" || e.form.title.starts_with("导出完成")
+                        })
                     })? {
                         break;
                     }

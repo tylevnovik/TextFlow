@@ -4,12 +4,13 @@
 
 | 任务 | 用户入口 | 主要实现与验证 |
 | --- | --- | --- |
-| 操作精灵 | 悬浮球 → 从空白项目练习、F2 | `coach/lesson.rs`、`coach/personal.rs` 和 `coach/workshops.rs` 分别负责模拟练习、个人资料和进阶工坊。`coach/tracks.rs` 按项目独立存进度。`coach/practice.rs` 在三套示例中一次只开放当前操作，按实际预览、词表、画布和运行结果核对步骤。`graph/coach.rs` 复用工作流草稿。`coach/receipts.rs` 对照首次运行，核对唯一改参、词表版本、实际重跑和同次导出的格式。相关回放见[开发说明](development.md) |
+| 操作精灵 | 悬浮球 → 从空白项目练习、F2 | `coach/lesson.rs`、`coach/personal.rs` 和 `coach/workshops.rs` 分别负责模拟练习、个人资料和进阶工坊。`coach/tracks.rs` 按项目独立存进度。三套示例复用日常操作界面，`coach/practice.rs` 提示当前操作、定位目标并限制点击范围，按实际预览、词表、画布和运行结果核对步骤。`graph/coach.rs` 复用工作流草稿。`coach/receipts.rs` 对照首次运行，核对唯一改参、词表版本、实际重跑和同次导出的格式。相关回放见[开发说明](development.md) |
 | 操作和表单定位 | F2 | `find.rs` 组合 `coach/tasks.rs` 中的操作与咨询、节点目录、参数和练习。`find/intent.rs` 将常见中文问句匹配到目录项，`coach/prefill.rs` 按参数类型校验数字、开关和枚举，`coach/assist.rs` 先验证范围，再按请求预填表单。在可编辑表单走 `forms/search.rs`，按字段和分组检索。`forms/node.rs` 解析隐藏字段所需的选项，用户调整后再定位目标 |
 | 使用指南 | F1 | `guide.rs` 与 `guide/manual.rs`。从桌面入门、操作精灵练习、节点参数、本机计算、Compute、交付状态、项目迁移、关键词提取与中英文评测、正则、Wasm、模型中心和语义分析文档构建离线索引，回放检查表单焦点恢复和小窗口检索 |
 | 首次恢复与项目管理 | 全部项目 | `apps/native/src/projects.rs`，`textflow-core/src/native_index.rs` 和 `native/projects.rs`。用 `standalone.rs` 检查复制、项目包导入与独立写入 |
 | [迁移旧项目](migration.md) | 全部项目 → 迁移旧项目 | `extensions.rs` 和 `native/packages/migrate.rs`。`tests/migration.rs` 检查副本、历史与异常输入 |
-| 字段映射与导入 | 语料库 | `ingest.rs`、`corpus.rs`，`native/corpus.rs`、`native/mapping.rs`、`textflow-files/src/input.rs`。预览和写入复用字段解释 |
+| 文件浏览器 | 导入、另存为、选择文件夹 | `files.rs` 和 `files/` 共用文件列表、目录导航和选择逻辑。“示例数据”指向 `resources/coach/`，选中 CSV 后点“打开”进入普通语料预览 |
+| 字段映射与导入 | 语料库 → 导入语料 | `ingest.rs`、`corpus.rs`，`native/corpus.rs`、`native/mapping.rs`、`textflow-files/src/input.rs`。预览和写入复用字段解释 |
 | 追溯命中 | 词表中心、分析结果 | `dictionary.rs`、`native/dictionary.rs`、`audit.rs`，检查词条编号、表类型、冲突顺序和启用状态 |
 | 添加节点 | 工作流 → 添加节点 | `graph/catalog.rs` 给出分组、用途、输入输出和示例，`forms/library.rs` 负责搜索、预览和命名。点“添加到画布”或按 Enter、Ctrl+Enter 后，`graph/commands.rs` 将高亮节点写入草稿。用 `-NodeLibraryOnly` 核对两种窗口大小下的鼠标和键盘操作 |
 | 编辑、检查与运行 | 工作流 | `graph.rs`、`graph/commands`、`workflow.rs`、`native/pipeline`。编译器测试包括反序节点、跳过、缺失输入和环路 |

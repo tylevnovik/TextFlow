@@ -1,9 +1,11 @@
 use super::*;
 mod choices;
+mod guide;
 mod library;
 mod node;
 mod orb;
 mod search;
+mod select;
 pub(crate) mod table;
 use choices::{Chooser, Source};
 use gpui_liquid_glass::{
@@ -26,12 +28,19 @@ fn probe(view: Div, _id: impl Into<String>) -> Div {
 
 // Both Stepper and icon_labels have two equal-width hit areas. Use each
 // instance's measured box so the replay works with repeated controls and DPI.
-fn probe_pair(view: Div, _ids: [String; 2]) -> Div {
+fn probe_pair(view: Div, ids: [String; 2], studio: &Studio) -> Div {
+    let regions = row().absolute().inset_0().children(ids.iter().map(|id| {
+        studio.orb_mark(
+            div().relative().flex_1().h_full(),
+            coach::Subject::Control(id.clone().into()),
+        )
+    }));
+    let view = view.relative().child(regions);
     #[cfg(feature = "capture")]
     let view = view.on_children_prepainted(move |bounds, _, cx| {
         if let Some(mut b) = bounds.first().copied() {
             b.size.width *= 0.5;
-            for id in &_ids {
+            for id in &ids {
                 gpui_liquid_glass::capture::record(id, &[b], cx);
                 b.origin.x += b.size.width;
             }
@@ -74,6 +83,7 @@ pub struct Item {
     pub kind: Kind,
     pub hint: String,
     choice_hint: Option<fn(&str) -> &'static str>,
+    expandable: bool,
     pub required: bool,
 }
 
@@ -92,6 +102,7 @@ impl Item {
             kind: Kind::Line,
             hint: String::new(),
             choice_hint: None,
+            expandable: false,
             required: false,
         }
     }
@@ -226,23 +237,23 @@ struct CoachTarget {
     pending: Rc<Cell<bool>>,
 }
 
+fn reveal_offset(
+    current: Pixels,
+    maximum: Pixels,
+    viewport: Bounds<Pixels>,
+    row: Bounds<Pixels>,
+) -> Pixels {
+    if row.top() >= viewport.top() && row.bottom() <= viewport.bottom() {
+        return current;
+    }
+    // Keep the label in view even if a table is taller than the viewport.
+    let inset = ((viewport.size.height - row.size.height) * 0.5).max(px(6.));
+    (current + viewport.top() + inset - row.top()).clamp(-maximum, px(0.))
+}
+
 impl CoachTarget {
     fn visible(&self, form: &Form, chooser_open: bool) -> bool {
         !chooser_open && form.visible(self.index)
-    }
-
-    fn offset(
-        current: Pixels,
-        maximum: Pixels,
-        viewport: Bounds<Pixels>,
-        row: Bounds<Pixels>,
-    ) -> Pixels {
-        if row.top() >= viewport.top() && row.bottom() <= viewport.bottom() {
-            return current;
-        }
-        // Keep the label in view even if a table is taller than the viewport.
-        let inset = ((viewport.size.height - row.size.height) * 0.5).max(px(6.));
-        (current + viewport.top() + inset - row.top()).clamp(-maximum, px(0.))
     }
 
     fn locate(&self, row: Div, _key: &str, scroll: &ScrollHandle) -> Div {
@@ -266,7 +277,7 @@ impl CoachTarget {
                         return;
                     }
                     let offset = scroll.offset();
-                    let y = Self::offset(offset.y, scroll.max_offset().y, viewport, target);
+                    let y = reveal_offset(offset.y, scroll.max_offset().y, viewport, target);
                     if offset.y != y {
                         w.defer(cx, move |w, _| {
                             scroll.set_offset(point(offset.x, y));
@@ -289,6 +300,8 @@ pub struct Editor {
     focus: FocusHandle,
     pub error: Option<String>,
     chooser: Option<Chooser>,
+    expanded: Option<select::Expanded>,
+    guide: std::cell::RefCell<Option<String>>,
     coach: Option<CoachTarget>,
     // A switch, added rule or validation message must not move the dialog
     // under the pointer. The body scrolls inside this fixed frame.
@@ -303,6 +316,17 @@ impl Editor {
         }
     }
 
+    fn observe_input<T: 'static>(input: &Entity<T>, watch: bool, cx: &mut Context<Studio>) {
+        // Text fields own their drafts. A guide or forecast reading those
+        // drafts must also update when the input, not just Studio, changes.
+        cx.observe(input, move |s, _, cx| {
+            if watch || s.editor.as_ref().is_some_and(Editor::has_guide) {
+                cx.notify();
+            }
+        })
+        .detach();
+    }
+
     fn make_control(item: &Item, watch: bool, w: &mut Window, cx: &mut Context<Studio>) -> Control {
         match &item.kind {
             Kind::Multi(height) => {
@@ -311,13 +335,14 @@ impl Editor {
                         .rows(4)
                         .default_value(item.value.clone())
                 });
+                Self::observe_input(&input, watch, cx);
                 Control::Multi(input, *height)
             }
             Kind::Line | Kind::Combo(_) | Kind::Number(_) => {
                 let input = cx.new(|cx| InputState::new(w, cx).default_value(item.value.clone()));
-                if watch || item.has_value_caption() || matches!(item.kind, Kind::Number(_)) {
-                    cx.observe(&input, |_, _, cx| cx.notify()).detach();
-                }
+                let watch =
+                    watch || item.has_value_caption() || matches!(item.kind, Kind::Number(_));
+                Self::observe_input(&input, watch, cx);
                 Control::Line(input)
             }
             Kind::Table(spec) => Control::Table(Box::new(table::Table::new(spec, w, cx))),
@@ -352,6 +377,8 @@ impl Editor {
             focus,
             error: None,
             chooser: None,
+            expanded: None,
+            guide: Default::default(),
             coach: None,
             node_height: None,
         };
@@ -360,6 +387,10 @@ impl Editor {
         }
         editor
     }
+    pub(crate) fn identity(&self) -> &FocusHandle {
+        &self.focus
+    }
+
     pub fn focus(&self, w: &mut Window, cx: &mut Context<Studio>) {
         w.focus(&self.focus, cx)
     }
@@ -367,6 +398,8 @@ impl Editor {
         let Some(target) = self.form.coach_target(index) else {
             return false;
         };
+        self.expanded = None;
+        self.guide.take();
         if let Some(library) = self.form.library.as_mut() {
             library.reveal_field(target.index);
         }
@@ -401,32 +434,6 @@ impl Editor {
             }
         }
     }
-    /// Populate only a visible, named text field of the current exercise.
-    /// The ordinary editor still validates and submits the form.
-    pub(crate) fn fill_example(
-        &mut self,
-        key: &str,
-        value: String,
-        w: &mut Window,
-        cx: &mut Context<Studio>,
-    ) -> anyhow::Result<()> {
-        let i = self
-            .form
-            .coach_index(key)
-            .filter(|&i| self.form.fields[i].key == key)
-            .ok_or_else(|| anyhow::anyhow!("没有找到表单里的「{key}」。"))?;
-        anyhow::ensure!(
-            self.reveal(i, w, cx) && self.coach_index() == Some(i),
-            "「{key}」尚未显示。"
-        );
-        match &self.controls[i] {
-            Control::Line(input) => input.update(cx, |s, cx| s.set_value(value, w, cx)),
-            Control::Multi(input, _) => input.update(cx, |s, cx| s.set_value(value, w, cx)),
-            _ => anyhow::bail!("「{key}」不是可填写的文字或数字。"),
-        }
-        Ok(())
-    }
-
     pub(crate) fn coach_prefill(
         &mut self,
         key: &str,
@@ -565,75 +572,92 @@ impl Editor {
             let mut content = col().gap(px(6.)).flex_shrink_0();
             content = match c {
                 Control::Line(input) if matches!(item.kind, Kind::Number(_)) => {
-                    self.number(input, item, p, cx)
+                    self.number(input, item, p, studio, cx)
                 }
                 Control::Line(input) if matches!(item.kind, Kind::Combo(_)) => {
-                    content.child(self.combobox(i, input, item, p, cx))
+                    content.child(self.combobox(i, input, item, p, studio, cx))
                 }
                 Control::Table(t) => {
                     content
                         .child(descriptor)
                         .child(t.render(i, p, &self.scroll, cx))
                 }
-                Control::Line(input) => content
-                    .child(descriptor)
-                    .child(Input::new(input).h(px(35.)).aria_label(label)),
-                Control::Multi(input, h) => content
-                    .child(descriptor)
-                    .child(Textarea::new(input).h(px(*h)).aria_label(label)),
+                Control::Line(input) => content.child(descriptor).child(
+                    self.mark_probe(
+                        studio,
+                        col()
+                            .w_full()
+                            .flex_shrink_0()
+                            .child(Input::new(input).h(px(35.)).aria_label(label)),
+                        format!("form-input-{}", item.key),
+                    ),
+                ),
+                Control::Multi(input, h) => content.child(descriptor).child(
+                    self.mark_probe(
+                        studio,
+                        col()
+                            .w_full()
+                            .flex_shrink_0()
+                            .child(Textarea::new(input).h(px(*h)).aria_label(label)),
+                        format!("form-input-{}", item.key),
+                    ),
+                ),
                 Control::Other => match &item.kind {
-                    Kind::Checklist(source, picked) => self.checklist(i, item, source, picked, cx),
+                    Kind::Checklist(source, picked) => {
+                        content.child(self.checklist(i, item, source, picked, studio, cx))
+                    }
                     Kind::Cards(choices) => {
                         let mut grid = col()
                             .gap(px(if compact_cards { 5. } else { 8. }))
                             .w_full()
                             .when(!compact_cards, |d| d.child(descriptor));
-                        for pair in choices.chunks(2) {
+                        for (r, pair) in choices.chunks(2).enumerate() {
                             let mut pair_row = row().w_full().gap(px(8.)).flex_shrink_0();
-                            for &(value, title, subtitle, glyph) in pair {
+                            for (column, &(value, title, subtitle, glyph)) in
+                                pair.iter().enumerate()
+                            {
                                 let on = value == item.value;
                                 let accent = if on { p.blue } else { p.muted };
-                                pair_row = pair_row.child(
-                                    tap(format!("form-card-{i}-{value}"))
-                                        .aria_label(title)
-                                        .aria_description(subtitle)
-                                        .aria_selected(on)
-                                        .relative()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .h(px(if compact_cards { 50. } else { 63. }))
-                                        .gap(px(10.))
-                                        .px(px(12.))
-                                        .rounded(p.radius(8., 15.))
-                                        .border_1()
-                                        .border_color(if on { rgb(accent) } else { p.stroke() })
-                                        .bg(if on { rgb(p.selected) } else { p.control() })
-                                        .with_feedback(p.row_feedback())
-                                        .child(icon(glyph, 18., accent))
-                                        .child(
-                                            col()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .gap(px(if compact_cards { 0. } else { 3. }))
-                                                .child(
-                                                    bold(
-                                                        title,
-                                                        13.5,
-                                                        if on { accent } else { p.ink },
-                                                    )
+                                let card = tap(format!("form-card-{i}-{value}"))
+                                    .aria_label(title)
+                                    .aria_description(subtitle)
+                                    .aria_selected(on)
+                                    .relative()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .h(px(if compact_cards { 50. } else { 63. }))
+                                    .gap(px(10.))
+                                    .px(px(12.))
+                                    .rounded(p.radius(8., 15.))
+                                    .border_1()
+                                    .border_color(if on { rgb(accent) } else { p.stroke() })
+                                    .bg(if on { rgb(p.selected) } else { p.control() })
+                                    .with_feedback(p.row_feedback())
+                                    .child(icon(glyph, 18., accent))
+                                    .child(
+                                        col()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .gap(px(if compact_cards { 0. } else { 3. }))
+                                            .child(
+                                                bold(title, 13.5, if on { accent } else { p.ink })
                                                     .truncate(),
-                                                )
-                                                .child(tiny(subtitle, p)),
-                                        )
-                                        .when(on, |d| d.child(icon(Icon::Check, 15., accent)))
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            if let Some(editor) = s.editor.as_mut() {
-                                                editor.form.fields[i].value = value.to_owned();
-                                                editor.error = None;
-                                            }
-                                            cx.notify();
-                                        })),
-                                );
+                                            )
+                                            .child(tiny(subtitle, p)),
+                                    )
+                                    .when(on, |d| d.child(icon(Icon::Check, 15., accent)))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if let Some(editor) = s.editor.as_mut() {
+                                            editor.form.fields[i].value = value.to_owned();
+                                            editor.error = None;
+                                        }
+                                        cx.notify();
+                                    }));
+                                pair_row = pair_row.child(self.mark_probe(
+                                    studio,
+                                    row().flex_1().child(card),
+                                    format!("form-option-{}-{}", item.key, r * 2 + column),
+                                ));
                             }
                             grid = grid.child(pair_row);
                         }
@@ -651,10 +675,16 @@ impl Editor {
                                 cx.notify()
                             }),
                         );
-                        content.child(probe(
-                            col().w_full().flex_shrink_0().child(toggle),
+                        // Keep the hit area as wide as the checkbox and label.
+                        // The remaining row and its hint are not controls.
+                        content.child(row().w_full().child(self.mark_probe(
+                            studio,
+                            col().child(toggle),
                             format!("form-switch-{}", item.key),
-                        ))
+                        )))
+                    }
+                    Kind::Pick(choices) if item.expandable => {
+                        self.expanded_select(i, choices, studio, p, cx)
                     }
                     Kind::Pick(choices) => {
                         let options = choices
@@ -668,20 +698,26 @@ impl Editor {
                                 .gap(px(8.))
                                 .child(descriptor)
                                 .child(
-                                    Picker::new(
-                                        format!("form-select-{i}"),
-                                        "",
-                                        options,
-                                        cx.listener(move |this, value: &String, w, cx| {
-                                            if let Some(e) = this.editor.as_mut() {
-                                                e.select_option(i, value.clone(), w, cx);
-                                            }
-                                            cx.notify()
-                                        }),
-                                    )
-                                    .style(PickerStyle::End)
-                                    .probe(format!("form-select-{}", item.key))
-                                    .track_scroll(&self.scroll),
+                                    self.mark_control(
+                                        studio,
+                                        div().flex_shrink_0().child(
+                                            Picker::new(
+                                                format!("form-select-{i}"),
+                                                "",
+                                                options,
+                                                cx.listener(move |this, value: &String, w, cx| {
+                                                    if let Some(e) = this.editor.as_mut() {
+                                                        e.select_option(i, value.clone(), w, cx);
+                                                    }
+                                                    cx.notify()
+                                                }),
+                                            )
+                                            .style(PickerStyle::End)
+                                            .probe(format!("form-select-{}", item.key))
+                                            .track_scroll(&self.scroll),
+                                        ),
+                                        format!("form-select-{}", item.key),
+                                    ),
                                 ),
                         )
                     }
@@ -707,16 +743,6 @@ impl Editor {
                     }
                 },
             };
-            #[cfg(feature = "capture")]
-            if matches!(item.kind, Kind::Line) {
-                let id = format!("form-input-{}", item.key);
-                content = content.on_children_prepainted(move |bounds, _, cx| {
-                    // Single-line controls follow their descriptor and precede any hint.
-                    if let Some(input) = bounds.get(1) {
-                        gpui_liquid_glass::capture::record(&id, &[*input], cx)
-                    }
-                });
-            }
             let hint = item.current_hint();
             if !hint.is_empty() && !matches!(item.kind, Kind::Number(_)) {
                 content = content.child(
@@ -786,13 +812,20 @@ impl Editor {
             .or(self.node_height)
             .unwrap_or_else(|| {
                 self.preferred_height() + if self.error.is_some() { 48. } else { 0. }
-            });
+            })
+            + self
+                .expanded
+                .as_ref()
+                .map_or(0., |list| list.height(&self.form));
         let radius = p.radius(13., 26.);
         let sheet = col()
             .id("form")
             .track_focus(&self.focus)
             .when(library.is_some(), |d| {
                 d.capture_key_down(cx.listener(Studio::node_library_key))
+            })
+            .when(self.expanded.is_some(), |d| {
+                d.capture_key_down(cx.listener(Studio::expanded_select_key))
             })
             .role(Role::Dialog)
             .aria_label(self.form.title.clone())
@@ -836,18 +869,24 @@ impl Editor {
                             ))
                         })
                         .child(
-                            ActionButton::new(
+                            self.mark_probe(
+                                studio,
+                                col().flex_shrink_0().child(
+                                    ActionButton::new(
+                                        "form-x",
+                                        "关闭",
+                                        cx.listener(|this, _, w, cx| this.dismiss(w, cx)),
+                                    )
+                                    .symbol_only(Icon::X)
+                                    .small()
+                                    .style(ButtonStyle::Gray),
+                                ),
                                 "form-x",
-                                "关闭",
-                                cx.listener(|this, _, w, cx| this.dismiss(w, cx)),
-                            )
-                            .symbol_only(Icon::X)
-                            .small()
-                            .style(ButtonStyle::Gray),
+                            ),
                         ),
                 )
                 .child(hairline(p))
-                .when_some(node, |d, n| d.child(n.tabs(p, cx)))
+                .when_some(node, |d, n| d.child(n.tabs(p, studio, cx)))
                 .child(body)
                 .when_some(self.error.clone(), |d, error| {
                     d.child(
@@ -874,15 +913,10 @@ impl Editor {
                         .flex_shrink_0()
                         .px(px(22.))
                         .gap(px(10.))
-                        .when(
-                            edit && !studio.practice_locked()
-                                && forecast.is_none()
-                                && node.is_none(),
-                            |d| d.child(tiny("Ctrl + Enter 确认", p)),
-                        )
-                        .when_some(node.filter(|_| !studio.practice_locked()), |d, n| {
-                            d.child(n.footer(p, cx))
+                        .when(edit && forecast.is_none() && node.is_none(), |d| {
+                            d.child(tiny("Ctrl + Enter 确认", p))
                         })
+                        .when_some(node, |d, n| d.child(n.footer(p, cx)))
                         .children(forecast)
                         .child(gap())
                         .when(edit, |d| {
@@ -1099,6 +1133,11 @@ impl Editor {
             .map(|(_, f)| f.key.as_str())
             .collect()
     }
+    #[cfg(feature = "capture")]
+    pub(super) fn viewport(&self) -> Bounds<Pixels> {
+        self.scroll.bounds()
+    }
+
     pub fn scroll_to(&self, offset: f32) {
         self.scroll.set_offset(point(px(0.), px(-offset)));
     }

@@ -218,6 +218,17 @@ fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
     }
     Ok(())
 }
+
+fn copy_studio_resources(root: &Path, folder: &Path) -> Result<()> {
+    let data = root.join("resources");
+    for item in resources::validate(&data)? {
+        let dest = folder.join("resources").join(&item);
+        fs::create_dir_all(dest.parent().unwrap())?;
+        fs::copy(data.join(item), dest)?;
+    }
+    Ok(())
+}
+
 fn stage(root: &Path, work: &Path, bin: &Path, wasm: &Path, desktop: bool) -> Result<PathBuf> {
     let kind = if desktop { "studio" } else { "compute" };
     let folder = work.join(kind);
@@ -252,12 +263,7 @@ fn stage(root: &Path, work: &Path, bin: &Path, wasm: &Path, desktop: bool) -> Re
     fs::copy(notice, folder.join("THIRD-PARTY-NOTICES.txt"))?;
     manuals(root, &folder, desktop)?;
     if desktop {
-        let data = root.join("resources");
-        for item in resources::validate(&data)? {
-            let dest = folder.join("resources").join(&item);
-            fs::create_dir_all(dest.parent().unwrap())?;
-            fs::copy(data.join(item), dest)?;
-        }
+        copy_studio_resources(root, &folder)?;
     }
     Ok(folder)
 }
@@ -437,6 +443,27 @@ mod tests {
             &["--all"],
         ] {
             assert!(parse(flags).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_studio_preserves_importable_practice_files() -> Result<()> {
+        let root = crate::workspace::current_root()?;
+        let tmp = tempfile::tempdir()?;
+        let app = tmp.path().join("studio");
+        copy_studio_resources(&root, &app)?;
+        let zip = tmp.path().join("studio.zip");
+        archive(&app, &zip)?;
+        let unpacked = tmp.path().join("便携版");
+        unpack(&zip, &unpacked)?;
+        for file in ["transport.csv", "patents.csv", "institutions.csv"] {
+            let rel = Path::new("resources/coach").join(file);
+            assert_eq!(
+                fs::read(unpacked.join(&rel))?,
+                fs::read(root.join(&rel))?,
+                "{file}"
+            );
         }
         Ok(())
     }

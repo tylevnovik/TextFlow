@@ -41,6 +41,7 @@ bun run dev
 ./scripts/smoke-native.ps1 -FirstCourseOnly
 ./scripts/smoke-native.ps1 -NodeLibraryOnly
 ./scripts/smoke-native.ps1 -CoachOnly
+./scripts/smoke-native.ps1 -FilesOnly
 ./scripts/smoke-native.ps1 -CoachManualOnly
 ./scripts/smoke-native.ps1 -CoachManualExtraOnly
 ./scripts/smoke-native.ps1 -CoachToolsOnly
@@ -55,16 +56,17 @@ bun run dev
 | `-IntroductionOnly` | 首次认识“全部项目”后，选择新建普通空项目，拖入“阅读笔记.csv”。检查项目名、空语料库、18 条预览和正文映射，确认介绍不会提交数据。小窗口重看介绍、关闭自动介绍并手动打开“认识本页”。核对 `introduction.csv` 和 `intro-`、`compact-intro-` 截图 |
 | `-PageToursOnly` | 关闭自动介绍，在未运行的参考项目中分别以 1280×800 和 724×501 逐页点“认识本页”。逐站测量 11 个主页面的高亮区域、精灵卡和球的位置。再打开新建项目、两级复核和两级对照实验表单，逐个认识字段后取消。核对输入框、按钮全部露出，介绍期间未提交表单，工作区和草稿未改动。查看 `page-tours.csv` 和文件名含 `page-tour-`、`form-tour-` 的原生截图 |
 | `-AssistantLayersOnly` | 在两种窗口尺寸下打开表单、全局查找、指南、资源监控、确认框和下拉菜单。核对悬浮球与卡片的位置、拖动时没有误点底层按钮、查找字段保留草稿、隐藏球后 F2 能找回。检查 `layers.csv` 和 `layers-`、`compact-layers-` 截图 |
-| `-FirstCourseOnly` | 保留“首次自动介绍”，看完项目页后切换三门课，确认点“开始练习”前不会创建项目。逐项完成“城市交通”，期间只显示练习提示。完成后按 Ctrl+N 检查普通介绍恢复，取消新建后仍保留两次运行。核对 `introduction.csv`、`coach-manual.csv`、`manual-targets.jsonl` 和 `first-choose-course` 截图 |
+| `-FirstCourseOnly` | 保留“首次自动介绍”，看完项目页后切换三门课，确认浏览课程不会创建项目。点“开始练习”，自行命名并创建普通空项目，逐项完成“城市交通”，期间检查页面介绍不会打断练习。完成后按 Ctrl+N 检查普通介绍恢复，取消新建后仍保留两次运行。核对 `introduction.csv`、`coach-manual.csv`、`manual-targets.jsonl` 和 `first-choose-course` 截图 |
 | `-OrbOnly` | 在真实窗口用悬浮球提问、查找、定位和代开设置。检查点选说明与连续点击不会操作底层控件，表单草稿和焦点保留，表格、页面和工作流说明对应实际所指元素。查看 `orb-` 和 `compact-orb-` 截图，覆盖浅色、深色、玻璃和纯色 |
 | `-NodeLibraryOnly` | 在两种窗口尺寸检查“常用”6 项和 8 个用途分组、跨组搜索、空结果、改名、左右切组和上下浏览。分别用按钮、Enter、Ctrl+Enter 添加节点，核对撤销和重做。切换 RTen 与并行 RTen，检查新方案和新节点读取默认值，已有流程保持不变。这组不执行模型推理。查看 `node-library.jsonl` 和 `node-library-common-tokenize`、`compact-node-library-search-preview`、`compact-node-library-enter`、`compact-node-library-ctrl-enter`、`node-library-complete` 截图 |
 | `-NodesOnly` | 打开已存模板与目录中的每个节点，验证原样应用、分页表单、有效参数、默认值、项目候选和小地图。查 `node-editors.csv` 及两种尺寸的 `controls-`、`compact-`、`map-` 截图。回放逐项检查表单焦点和目标可见性，定位结果写入 `node-coach.csv`。当前默认目录预期为直接 230、依赖 16、组合 8、只读 3，合计 257 项，不应出现“未找到” |
-| `-CoachOnly` | 三套示例各做 18 步，再核对完成状态。从“选择文件”“字段映射与正文”开始，检查点错位置和无关快捷键不会跳步，取消关闭和升级确认会保留当前步骤，撤销节点后能继续，恢复已导出的练习不会再次写文件，核对 18 篇资料、两次运行、对比和四种格式的导出。同时回放已有短语被改写和停用两种情况，确认回看完成记录时不会锁住已改动的项目。查看 `coach-steps.csv` 和 `coach-`、`compact-coach-` 截图 |
-| `-CoachToolsOnly` | 检查拖动精灵球时主页面保持原位、一次 Enter 只打开映射表单。退出后测试表单内 F2 找字段、切换项目和继续练习。核对 `coach-placement.csv`、`coach-playback.csv`、`coach-playback-steps.csv` 和 `compact-coach-enter-mapping`、`coach-resumed` 截图 |
+| `-CoachOnly` | 三套示例各做 18 步，再核对完成状态。从普通新建项目开始，进入“导入语料 → 示例数据”，选择对应的 CSV 并打开，手填正文列。检查点错位置和无关快捷键不会跳步，取消关闭和升级确认会保留当前步骤，撤销节点后能继续，恢复已导出的练习不会再次写文件，核对 18 篇资料、两次运行、对比和四种格式的导出。同时回放已有短语被改写和停用两种情况，确认回看完成记录时不会锁住已改动的项目。查看 `coach-steps.csv` 和 `coach-`、`compact-coach-` 截图 |
+| `-CoachToolsOnly` | 检查拖动精灵球时主页面保持原位，练习时自动滚动到目标，按 Esc 或点“退出练习”后仍保留表单内容和进度。退出后测试表单内 F2 找字段、切换项目和继续练习。核对 `coach-placement.csv`、`coach-playback.csv`、`coach-playback-steps.csv` 和 `coach-resumed` 截图 |
 | `-CoachPathsOnly` | 将 `fixtures/native-smoke.csv` 复制为“自选语料.csv”模拟拖入。走个人资料 14 步，核对首行词频及语境、取消导出和只导出 CSV。再做历史产物、快速统计和项目停用词三个工坊。查 `coach-paths.json` 中四条进度和 `paths-`、`paths-compact-` 截图。这组回放仅覆盖八个工坊中的三项 |
 | `-CoachLabsOnly` | 用完整 Studio 包另测五个工坊。核对原文与待复核建议、保存的语料视图、资源与插件权限、BGE Small 中文 FP32 文件校验和语义流程预检、两组对照实验。检查 `coach-labs.json` 和 `paths-review-`、`paths-compact-view-`、`paths-plugin-permissions`、`paths-semantic-preflight`、`paths-experiment-comparison` 截图。此处取消安装示例插件，语义流程只做预检并撤销草稿 |
-| `-CoachManualOnly` | 用 1280×800 窗口完成“城市交通”，并抽查小窗口。每次只点亮起的位置，检查预填值、节点、端口和表单提交。查看 `coach-manual.csv`。按 `manual-targets.jsonl` 里的步骤、点击序号、命中区域和截图逐次核对，`fallback` 标记通过卡片操作的情况 |
-| `-CoachManualExtraOnly` | 用 724×501 窗口完成“电池专利”，用 1280×800 窗口完成“机构研究”并抽查小窗口。核对共现窗口、每文档关键词数和逐篇原文。查看 `coach-manual-extra.csv`、`manual-targets.jsonl` 和 `manual-patents-`、`manual-institutions-` 截图 |
+| `-FilesOnly` | 在两种窗口尺寸下选择本地文件、搜索、多选、进入文件夹、重试错误路径、创建目录、保存、取消和确认覆盖。通过 F2 打开文件窗口的“认识本页”，分别检查打开、另存、创建目录和选目录的提示。用“指着问”点已启用的按钮和文件行，断言没有打开文件、更改选择或执行写入。检查 `files-` 和 `compact-files-` 截图 |
+| `-CoachManualOnly` | 用 1280×800 窗口完成“城市交通”，并抽查小窗口。使用与普通项目相同的表单。手动输入项目名和正文列，从应用内文件浏览器打开语料，选择短语词表、节点和下游端口，勾选导出格式。查看 `coach-manual.csv`。按 `manual-targets.jsonl` 里的步骤、点击序号、命中区域和截图逐次核对。再隐藏精灵，重建一个普通空项目，按同一顺序点击，通过滚轮查找屏外的控件。核对 `manual-independent.csv` 中的 18 处对照结果 |
+| `-CoachManualExtraOnly` | 用 724×501 窗口完成“电池专利”，用 1280×800 窗口完成“机构研究”并抽查小窗口。核对共现窗口、每文档关键词数和逐篇原文。查看 `coach-manual-extra.csv`、`manual-targets.jsonl` 和 `manual-patents-`、`manual-institutions-` 截图。另两个 `*-independent.csv` 分别记录这两课隐藏精灵后的逐步对照 |
 | `-CoachIndexOnly` | 独立运行，在宽窗口对全部 216 项操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将 63 种节点各添加到草稿一次并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
 | `-CoachSearchOnly` | 可独立运行。检查 `coach-index.json`，按操作或课程全名、“添加＋节点名”、“节点名 字段名”搜索时，目标都应排第一（`rank` 为 1）。参数另验“节点 ID 字段 ID”。回放取消删除和追加导入、保护练习草稿、中文提问、设置及依赖字段定位、撤销重做。核对数字、开关和下拉选项的定位、预填、取消及应用。查看 `verified.txt`、`search-` 和 `compact-search-` 截图 |
 | `-TutorialOnly` | 进入三个参考项目，核对首篇原文、教程给出的数字和目标表。在小窗口用键盘分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
@@ -154,6 +156,7 @@ bun run test:package
 $app = 'D:\build\target\native-stage-xxxxxxxxxx\studio'
 ./scripts/test-native-workflows.ps1 -ApplicationRoot $app -ReleaseTests
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -FilesOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -PickersOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -ModalsOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -NodesOnly

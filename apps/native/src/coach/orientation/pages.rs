@@ -55,7 +55,7 @@ pub(super) const PAGES: &[Stop] = &[
         "import",
         "选择文件",
         "支持 TXT、CSV、Excel 和 JSON。表格通常一行算一篇。",
-        "练习时，点精灵里的「打开练习 CSV」就能预览。",
+        "点「导入语料」，在「示例数据」里选一个 CSV，点「打开」查看预览。",
     ),
     Stop::control(
         "new-document",

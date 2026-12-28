@@ -595,6 +595,57 @@ impl Studio {
         )
     }
 
+    pub(crate) fn toggle_node_list(&mut self, cx: &mut Context<Self>) {
+        self.graph.tree_hidden = !self.graph.tree_hidden;
+        if !self.graph.tree_hidden {
+            self.graph.reveal_selected();
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn select_graph_node(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.page == Page::Workflow && !self.graph.tree_hidden,
+            "请先展开工作流左侧的节点列表"
+        );
+        anyhow::ensure!(
+            self.graph.draft.node(id).is_some(),
+            "节点已变化，请重新选择"
+        );
+        self.graph.center(id);
+        w.focus(&self.focus, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    // Measure the control itself, without wrapping a flex button or adding
+    // extra children to the scroll list. Only visible pixels are clickable.
+    fn graph_control(&self, control: Stateful<Div>, p: Palette) -> Stateful<Div> {
+        let control = control.relative().guided(self, p);
+        #[cfg(feature = "capture")]
+        if let Some(ElementId::Name(id)) = Element::id(&control) {
+            return control.child(
+                canvas(
+                    move |b, w, cx| {
+                        let visible = b.intersect(&w.content_mask().bounds);
+                        if visible.size.width > px(0.) && visible.size.height > px(0.) {
+                            gpui_liquid_glass::capture::record(id.as_str(), &[visible], cx);
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
+        control
+    }
+
     fn objects(&self, p: Palette, trace: Option<&Lineage<'_>>, cx: &Context<Self>) -> Div {
         let g = &self.graph;
         let collapse = mini(
@@ -607,14 +658,8 @@ impl Studio {
             "切换节点列表",
             p,
         )
-        .guided(self, p)
-        .on_click(cx.listener(|s, _, _, cx| {
-            s.graph.tree_hidden = !s.graph.tree_hidden;
-            if !s.graph.tree_hidden {
-                s.graph.reveal_selected();
-            }
-            cx.notify()
-        }));
+        .map(|d| self.graph_control(d, p))
+        .on_click(cx.listener(|s, _, _, cx| s.toggle_node_list(cx)));
         // Register the broad region before its controls and the individual
         // node rows. The scroll handle continues to see only real nodes.
         let toolbox = self.orb_region(col().relative(), "workflow-tools");
@@ -653,9 +698,15 @@ impl Studio {
             .track_scroll(&g.tree);
         let target_kind = self.coach_node_kind();
         let inspecting = self.orb_inspecting();
-        let visible_rows = (inspecting && g.tree.bounds_for_item(0).is_some())
+        // A pending scroll changes the visible range during prepaint. Keep
+        // all anchors in that case so the newly revealed row is usable.
+        let mark_all = self.practice_locked() || cfg!(feature = "capture");
+        let visible_rows = (!mark_all && g.tree.bounds_for_item(0).is_some())
             .then(|| g.tree.top_item()..=g.tree.bottom_item());
         for (index, n) in g.draft.nodes.iter().enumerate() {
+            let visible = visible_rows
+                .as_ref()
+                .is_none_or(|rows| rows.contains(&index));
             let id = n.node_id.clone();
             let on = g.selected == id;
             let (glyph, color, _) = self.class(n, p);
@@ -663,6 +714,7 @@ impl Studio {
             let tip = format!("{}  ·  {}", n.label, n.node_type);
             list = list.child(
                 tap(format!("tree-{id}"))
+                    .when(visible, |d| self.graph_control(d, p))
                     .when(target_kind == Some(n.node_type.as_str()), |d| {
                         self.orb_reading_target(d.relative())
                     })
@@ -698,21 +750,14 @@ impl Studio {
                         }
                         _ => d,
                     })
-                    .when(
-                        inspecting
-                            && visible_rows
-                                .as_ref()
-                                .is_none_or(|rows| rows.contains(&index)),
-                        |d| self.orb_mark(d.relative(), crate::coach::Subject::Node(id.clone())),
-                    )
+                    .when(inspecting && visible, |d| {
+                        self.orb_mark(d.relative(), crate::coach::Subject::Node(id.clone()))
+                    })
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                        s.graph.center(&id);
-                        w.focus(&s.focus, cx);
-                        if e.click_count() >= 2 {
+                        if s.select_graph_node(&id, w, cx).is_ok() && e.click_count() >= 2 {
                             s.edit_node(w, cx)
                         }
-                        cx.notify()
                     })),
             );
         }
@@ -889,7 +934,7 @@ impl Studio {
                         .gap(px(5.))
                         .child(
                             button("edit-node", Icon::Pencil, "参数", false, cx)
-                                .guided(self, p)
+                                .map(|d| self.graph_control(d, p))
                                 .flex_1()
                                 .justify_center()
                                 .when(inspecting, |d| {
@@ -1051,6 +1096,30 @@ impl Graph {
 #[cfg(test)]
 mod tests {
     use super::{Camera, Graph, HEIGHT, Node, Position, Workflow};
+    #[test]
+    fn scrolling_to_another_node_does_not_select_or_edit_it() {
+        let mut g = Graph::default();
+        let wf = Workflow {
+            nodes: ["selected", "target"]
+                .into_iter()
+                .map(|id| Node {
+                    node_id: id.into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        g.load(Some(&wf), true);
+        g.selected = "selected".into();
+        let before = g.draft.clone();
+        for id in ["target", "missing"] {
+            g.reveal_node(id);
+            assert_eq!(g.selected, "selected");
+            assert_eq!(g.draft, before);
+            assert!(!g.dirty);
+        }
+    }
+
     #[test]
     fn projection_is_reversible_after_skipped_layers() {
         let map = super::Axis::from_columns(vec![120., 120., 1500., 1920., 2450., 3860.]);

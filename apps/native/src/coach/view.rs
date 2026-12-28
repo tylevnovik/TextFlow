@@ -32,9 +32,9 @@ impl Studio {
             let label = match stage {
                 Stage::Complete => "完成",
                 _ if ready => "下一步",
-                Stage::Export => "导出四种格式",
                 Stage::Personal(step) => step.action_label(),
-                _ => "帮我做",
+                Stage::Workshop(..) => "帮我做",
+                _ => "查看提示",
             };
             let detail = if ready
                 && !done
@@ -70,10 +70,7 @@ impl Studio {
                         Page::Corpus => "在这里查看原始材料，再确认哪些文字要参与分析。",
                         _ => "",
                     };
-                    format!(
-                        "{note}先从左侧打开「{}」，或点「带我去」。{why}",
-                        stage.page().label()
-                    )
+                    format!("{note}先从左侧打开「{}」。{why}", stage.page().label())
                 } else {
                     format!("{note}打开「{}」。{}", stage.page().label(), detail)
                 }
@@ -233,7 +230,6 @@ impl Studio {
             .w_full()
             .gap(px(11.))
             .child(self.orb_copy(title, details, !self.coach.message.is_empty(), p))
-            .children(self.lesson_file(cx))
             .child(actions);
         if let Some(book) = self.coach.book.as_ref().filter(|_| self.coach.lesson()) {
             body = body.child(
@@ -556,7 +552,6 @@ impl Studio {
         w: &Window,
         cx: &Context<Self>,
         practice: Option<&practice::Prompt>,
-        fallback: bool,
     ) -> Option<Div> {
         let orb = &self.coach.orb;
         if !orb.expanded {
@@ -616,7 +611,7 @@ impl Studio {
                 );
         }
         let content = if let Some(prompt) = practice {
-            self.practice_body(prompt, fallback, p, cx)
+            self.practice_body(prompt, p, cx)
         } else if self.practice_active() {
             // No lesson controls above a native confirmation or memory monitor.
             let hint = if self.confirm.active() {

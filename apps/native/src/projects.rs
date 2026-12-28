@@ -5,86 +5,9 @@ use shell::Confirm;
 mod guide;
 
 impl Studio {
-    pub fn choose_files(
-        &mut self,
-        multiple: bool,
-        caption: &'static str,
-        accept: impl Fn(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let answer = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple,
-            prompt: Some(caption.into()),
-        });
-        cx.spawn_in(w, async move |view, cx| {
-            let result = answer.await;
-            let _ = view.update_in(cx, move |s, w, cx| {
-                match result {
-                    Ok(Ok(Some(paths))) if !paths.is_empty() => accept(s, paths, w, cx),
-                    Ok(Ok(_)) => {}
-                    _ => s.notice.error("无法打开文件选择器"),
-                }
-                cx.notify()
-            });
-        })
-        .detach()
-    }
-    pub fn save_as(
-        &mut self,
-        name: &str,
-        op: Op,
-        mut data: Value,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let folder = std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| self.workspace_dir.clone());
-        let reply = cx.prompt_for_new_path(&folder, Some(name));
-        let ext = std::path::Path::new(name).extension().map(|s| s.to_owned());
-        cx.spawn_in(w, async move |view, cx| {
-            let result = reply.await;
-            let _ = view.update_in(cx, move |s, w, cx| {
-                match result {
-                    Ok(Ok(Some(mut path))) => {
-                        if path.extension().is_none()
-                            && let Some(ext) = ext
-                        {
-                            path.set_extension(ext);
-                        }
-                        data["path"] = json!(path);
-                        if path.exists() {
-                            data["replace_existing"] = true.into();
-                            s.ask(
-                                Question::new(
-                                    "替换已有文件？",
-                                    path.to_string_lossy().into_owned(),
-                                    "替换",
-                                )
-                                .destructive(),
-                                Confirm::Submit(op, data),
-                                w,
-                                cx,
-                            );
-                        } else {
-                            s.send(op, data, w, cx)
-                        }
-                    }
-                    Ok(Ok(None)) => {}
-                    _ => s.notice.error("无法打开保存对话框"),
-                }
-                cx.notify();
-            });
-        })
-        .detach()
-    }
     pub fn pick_package(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.choose_files(
-            false,
-            "导入 .tfproj 项目包",
+            files::Kind::Project,
             |s, files, w, cx| {
                 if !files[0]
                     .extension()
@@ -145,23 +68,15 @@ impl Studio {
     }
     pub fn edit_project(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(pr) = self.project() else { return };
-        let notes = overview::project_notes(&pr.description);
-        let original = (notes != pr.description).then(|| pr.description.clone());
         self.show(
             Form::new(
                 "项目设置",
                 vec![
                     Item::line("name", "项目名称", pr.name.clone()).required(),
-                    Item::line("description", "研究目标与备注", notes.to_owned()).multi(164.),
+                    Item::line("description", "研究目标与备注", pr.description.clone()).multi(164.),
                 ],
             )
-            .commit("保存", move |s, mut data, w, cx| {
-                // Renaming a legacy project alone must not change its notes.
-                if let Some(original) = &original
-                    && field(&data, "description") == overview::project_notes(original)
-                {
-                    data["description"] = json!(original);
-                }
+            .commit("保存", |s, mut data, w, cx| {
                 data["id"] = json!(s.pid());
                 s.send(Op::SaveProject, data, w, cx);
                 Ok(())
@@ -182,7 +97,7 @@ impl Studio {
                     "项目详情",
                     vec![
                         Item::note("名称", pr.name.clone()),
-                        Item::note("研究目标与备注", overview::project_notes(&pr.description)),
+                        Item::note("研究目标与备注", pr.description.clone()),
                         Item::note("工作流", self.ws.workflow().map_or("", |g| &g.name)),
                         Item::note(
                             "文档 / 运行",
@@ -327,9 +242,6 @@ impl Studio {
             );
         }
         let mut total = 0;
-        let mut references = col().gap(px(10.)).pt(px(6.));
-        let mut ref_count = 0usize;
-        let group_references = guide::grouped(summaries, &q);
         for (i, pr) in summaries
             .iter()
             .enumerate()
@@ -347,13 +259,8 @@ impl Studio {
             let del_name = pr.name.clone();
             let template = pr.name.clone();
             let time = timestamp(&pr.updated_at);
-            let lesson = tutorial::summary(pr);
-            let description = overview::project_caption(&pr.description, lesson.is_some());
-            let description = if description.is_empty() {
-                pr.path.to_string_lossy().into_owned()
-            } else {
-                description
-            };
+            let description = overview::project_notes(&pr.description)
+                .map_or_else(|| pr.path.to_string_lossy().into_owned(), str::to_owned);
             let open = link(("open-project", i), "进入", p)
                 .child(icon(Icon::ArrowRight, 14., brand(p)))
                 .on_click(cx.listener(move |s, _, w, cx| {
@@ -367,7 +274,7 @@ impl Studio {
             // ordinary Enter action. No extra control or layout is required.
             let open = tutorial::probe_alias(
                 format!("open-project-{}", pr.id),
-                lesson.map(|l| format!("tutorial-open-{}", l.number)),
+                tutorial::summary(pr).map(|l| format!("tutorial-open-{}", l.number)),
                 open,
             );
             let open = if let Some(id) = target.filter(|_| guided_open == Some(i)) {
@@ -465,34 +372,10 @@ impl Studio {
                 })
                 .child(summary)
                 .child(tools)
-                .when(i == 0, |card| {
+                .when(total == 1, |card| {
                     self.orb_region(card.relative(), "projects-list")
                 });
-            if lesson.is_some() && group_references {
-                ref_count += 1;
-                references = references.child(card);
-            } else {
-                body = body.child(card);
-            }
-        }
-        if ref_count > 0 {
-            let open = self.reference_projects_open();
-            let disclosure = gpui_liquid_glass::Disclosure::new(
-                "reference-projects",
-                "模拟数据项目",
-                open,
-                references,
-                cx.listener(|s, expanded: &bool, _, cx| {
-                    s.coach.references_expanded = Some(*expanded);
-                    cx.notify()
-                }),
-            )
-            .detail(format!("{} 个项目", ref_count));
-            body = body.child(self.coach_frame(
-                "reference-projects",
-                col().flex_shrink_0().child(disclosure),
-                p,
-            ));
+            body = body.child(card);
         }
         if total == 0 {
             body = body.child(blank(

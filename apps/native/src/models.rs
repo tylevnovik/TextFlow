@@ -334,28 +334,16 @@ impl Studio {
     }
 
     pub(crate) fn pick_model_root(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("选择用户模型库".into()),
-        });
-        cx.spawn_in(w, async move |view, cx| {
-            let reply = chosen.await;
-            let _ = view.update_in(cx, |s, w, cx| match reply {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(selected) = paths.into_iter().next() {
-                        s.review_model_root(Some(selected), w, cx)
-                    }
+        self.choose_files(
+            files::Kind::ModelRoot,
+            |s, paths, w, cx| {
+                if let Some(selected) = paths.into_iter().next() {
+                    s.review_model_root(Some(selected), w, cx)
                 }
-                Ok(Ok(None)) => {}
-                _ => {
-                    s.notice.error("无法打开文件夹选择器");
-                    cx.notify()
-                }
-            });
-        })
-        .detach();
+            },
+            w,
+            cx,
+        );
     }
     pub fn review_model_root(
         &mut self,
@@ -764,9 +752,9 @@ impl Studio {
             }
             if !bundled && state != State::Ready {
                 let offline = if m.task == ModelTask::Acceleration {
-                    "选择一个 NuGet 包"
+                    files::Kind::Accelerator
                 } else {
-                    "选择模型目录中的文件"
+                    files::Kind::Model
                 };
                 actions = actions
                     .child(mark(
@@ -774,7 +762,6 @@ impl Studio {
                         form.secondary(("model-import", i), "离线导入")
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 s.choose_files(
-                                    false,
                                     offline,
                                     move |s, paths, w, cx| {
                                         if let Some(source) = paths.into_iter().next() {

@@ -86,7 +86,7 @@ pub(super) struct Orb {
     pub targets: Targets,
     optics: sphere::Optics,
     anchor: Rc<Cell<Point<Pixels>>>,
-    previous: Option<FocusHandle>,
+    pub(super) previous: Option<FocusHandle>,
     pub scope: Option<orientation::Scene>,
     drag: Option<Drag>,
     picking_from_home: bool,
@@ -116,6 +116,7 @@ impl Studio {
     pub(super) fn orb_blocked(&self) -> bool {
         self.confirm.active()
             || self.monitor.panel.is_some()
+            || self.files.is_some()
             || self.guide.is_some()
             || self.find.as_ref().is_some_and(|f| !f.in_orb())
             || self.chooser_active()
@@ -168,6 +169,9 @@ impl Studio {
             return;
         }
         let scope = orientation::Scene::current(self);
+        if self.coach.reference_note.is_some() && self.reference_note().is_none() {
+            self.coach.reference_note = None;
+        }
         let changed = self.coach.orb.scope != Some(scope);
         if changed {
             // F2 is non-modal. Never leave actions from a stale form or
@@ -296,7 +300,11 @@ impl Studio {
         let previous = self.coach.orb.previous.take();
         self.coach_hide(cx);
         if focused {
-            if let Some(previous) = previous.filter(|p| self.coach.orb.focus.as_ref() != Some(p)) {
+            if let Some(files) = &self.files {
+                files.restore_focus(previous.as_ref(), w, cx);
+            } else if let Some(previous) =
+                previous.filter(|p| self.coach.orb.focus.as_ref() != Some(p))
+            {
                 w.focus(&previous, cx);
             } else if let Some(editor) = &self.editor {
                 editor.focus(w, cx);
@@ -388,7 +396,11 @@ impl Studio {
             return false;
         }
         let pick = matches!(self.coach.orb.card, Some(Card::Pick));
-        if key == "f2"
+        if self.files.is_some() && key == "f2" && m == Modifiers::default() && !pick {
+            if !e.is_held {
+                self.orb_home(w, cx);
+            }
+        } else if key == "f2"
             && !m.control
             && !m.alt
             && !pick
@@ -728,20 +740,11 @@ impl Studio {
         let anchor = self.coach.orb.anchor.clone();
         let mut orb = self.orb_sphere(p, w, cx).into_any_element();
         let mut panel = self
-            .orb_panel(p, w, cx, practice.as_ref(), false)
+            .orb_panel(p, w, cx, practice.as_ref())
             .map(IntoElement::into_any_element);
-        let fallback_panel = practice
-            .as_ref()
-            .filter(|q| q.actionable())
-            .and_then(|q| self.orb_panel(p, w, cx, Some(q), true))
-            .map(IntoElement::into_any_element);
-        let hit = practice
-            .filter(|q| q.actionable())
-            .map(|q| self.practice_hit(q, cx));
+        let gesture = self.coach.practice.gesture();
+        let studio = cx.weak_entity();
         let mut layer = div().absolute().inset_0();
-        if locked {
-            layer = layer.child(self.practice_shield());
-        }
         if pick {
             layer = layer.child(self.orb_pick_shield(cx));
         }
@@ -785,9 +788,6 @@ impl Studio {
                     let hovered = hovered.filter(|(_, b)| {
                         !locked || b.size.width >= px(12.) && b.size.height >= px(12.)
                     });
-                    if locked && hovered.is_none() && fallback_panel.is_some() {
-                        panel = fallback_panel;
-                    }
                     if moving {
                         avoid.clear();
                     }
@@ -804,18 +804,16 @@ impl Studio {
                         home
                     };
                     let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-                    // Use this frame's clipped bounds only. If a compact layout
-                    // hides the command, offer that one action in the card.
-                    let hit = hit.zip(hovered.as_ref()).map(|(d, (_, bounds))| {
-                        let mut target = d
-                            .w(bounds.size.width)
-                            .h(bounds.size.height)
-                            .into_any_element();
-                        target.prepaint_as_root(bounds.origin, max, w, cx);
+                    let hit = if locked {
+                        let hole = hovered.as_ref().map(|(_, b)| *b);
                         #[cfg(feature = "capture")]
-                        gpui_liquid_glass::capture::record("practice-hit", &[*bounds], cx);
-                        target
-                    });
+                        if let Some(bounds) = hole {
+                            gpui_liquid_glass::capture::record("practice-hit", &[bounds], cx);
+                        }
+                        practice::shield(viewport, hole, w)
+                    } else {
+                        None
+                    };
                     let at = if let Some(card) = &mut panel {
                         let measured = card.layout_as_root(max, w, cx);
                         // Aiming at a control cannot make the pick prompt chase the mouse.
@@ -875,8 +873,8 @@ impl Studio {
                         practice::dim(viewport, hovered.as_ref().map(|(_, b)| *b), p, w);
                     }
                     light.paint(hovered, p, w, cx);
-                    if let Some(mut target) = hit {
-                        target.paint(w, cx);
+                    if let Some(prompt) = practice {
+                        practice::watch(w, hit, studio, prompt, gesture);
                     }
                     if let Some(mut card) = panel {
                         card.paint(w, cx)

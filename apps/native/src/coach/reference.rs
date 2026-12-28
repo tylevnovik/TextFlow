@@ -28,6 +28,19 @@ fn recommendation(dirty: bool, has_run: bool, comparable: bool, tunable: bool) -
 }
 
 impl Studio {
+    // Interpretations belong to the orb and expire with this specific editor.
+    // Reopening a dialog with identical field labels must not revive a note.
+    pub(crate) fn attach_reference_note(&mut self, text: String) -> Option<FocusHandle> {
+        let id = self.editor.as_ref()?.identity().clone();
+        self.coach.reference_note = Some((id.clone(), text));
+        Some(id)
+    }
+
+    pub(crate) fn reference_note(&self) -> Option<&str> {
+        let (id, text) = self.coach.reference_note.as_ref()?;
+        (self.editor.as_ref()?.identity() == id).then_some(text.as_str())
+    }
+
     fn reference_lesson(&self) -> Option<&'static Lesson> {
         if self.page != Page::Overview
             || self.editor.is_some()

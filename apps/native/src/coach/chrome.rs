@@ -3,7 +3,6 @@ use super::{
     orientation::{Layer, Scene},
     *,
 };
-use gpui_liquid_glass::{ActionButton, ButtonStyle};
 use overview::tutorial::probe;
 
 impl Studio {
@@ -204,6 +203,9 @@ impl Studio {
 
     pub(super) fn orb_field_copy(&self, w: &Window, cx: &App) -> Option<(String, String)> {
         let editor = self.editor.as_ref()?;
+        if let Some(note) = self.reference_note() {
+            return Some((editor.form.title.clone(), note.to_owned()));
+        }
         if self
             .editor
             .as_ref()
@@ -268,6 +270,10 @@ impl Studio {
                 "等待你确认",
                 "请核对弹窗中的对象和操作后果。点取消或按 Esc 可返回。精灵会在这里等你，不会代你确认。",
             ),
+            Layer::Files => self.files.as_ref().map_or(
+                ("选择文件", "从左边的位置进入文件夹。"),
+                orientation::browser::home,
+            ),
             Layer::Finder => (
                 "查找并跳转",
                 "在搜索框输入名称，按上下键选中项目、节点或命令。按 Enter 打开，按 Esc 返回原来的页面。",
@@ -291,7 +297,7 @@ impl Studio {
                 .w_full()
                 .gap(px(9.))
                 .child(self.orb_copy(title.into(), detail.into(), false, p));
-        if matches!(scene.layer, Layer::Choices | Layer::Monitor) {
+        if matches!(scene.layer, Layer::Choices | Layer::Monitor | Layer::Files) {
             body = body.child(row().child(self.orb_pick_button(cx)));
         }
         body
@@ -340,31 +346,5 @@ impl Studio {
                 ));
         }
         links
-    }
-
-    pub(super) fn lesson_file(&self, cx: &Context<Self>) -> Option<Div> {
-        let course = self.coach.active_course()?;
-        if self.coach.import_lesson(self.pid()) != Some(course)
-            || self.import.active
-            || !self.ws.corpus.is_empty()
-        {
-            return None;
-        }
-        Some(probe(
-            "coach-source",
-            ActionButton::new(
-                "coach-source",
-                "打开练习 CSV",
-                cx.listener(move |s, _, w, cx| {
-                    if s.coach_can_act() {
-                        s.coach_preview(course, w, cx);
-                    }
-                }),
-            )
-            .small()
-            .style(ButtonStyle::Tinted)
-            .icon(Icon::FileText)
-            .disabled(!self.coach_can_act()),
-        ))
     }
 }

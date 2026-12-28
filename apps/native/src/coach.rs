@@ -40,7 +40,6 @@ pub(crate) use tracks::{CourseHistory, Track, read_histories};
 pub(crate) struct Coach {
     pub welcome: bool,
     pub course: usize,
-    pub(crate) references_expanded: Option<bool>,
     creating: Option<usize>,
     // Session state. None of this lives in the user's project or run record.
     project: String,
@@ -56,6 +55,7 @@ pub(crate) struct Coach {
     practice: practice::Session,
     message: String,
     comparison: Option<String>,
+    reference_note: Option<(FocusHandle, String)>,
 }
 
 impl Coach {
@@ -96,15 +96,6 @@ impl Coach {
 }
 
 impl Studio {
-    pub(crate) fn lesson_export_defaults(&self) -> bool {
-        self.coach.active_course().is_some()
-            && self
-                .coach
-                .book
-                .as_ref()
-                .is_some_and(|book| book.stage() == Stage::Export && book.matches_run(self, true))
-    }
-
     pub(crate) fn coach_install(&mut self, op: Op, changed: bool, cx: &mut Context<Self>) {
         if changed || op == Op::LoadWorkspace {
             let starting = self
@@ -235,28 +226,18 @@ impl Studio {
             cx.notify();
             return;
         }
-        let c = self.coach.course;
-        let Some(course) = COURSES.get(c) else { return };
-        let base = format!("{} · {}练习", course.name, course.topic);
-        let mut name = base.clone();
-        let mut n = 1;
-        while self.ws.recent_projects.iter().any(|pr| pr.name == name) {
-            n += 1;
-            name = format!("{base} ({n})");
+        if COURSES.get(self.coach.course).is_none() {
+            return;
         }
-        self.coach.creating = Some(c);
-        self.send(
-            Op::CreateProject,
-            json!({
-                "empty":true,"name":name,
-                "description":"模拟数据 · 虚构记录"
-            }),
-            w,
-            cx,
-        );
-        if self.busy != Some(Op::CreateProject) {
-            self.coach.creating = None;
-        }
+        self.coach.creating = Some(self.coach.course);
+        self.coach.practice.advance();
+        self.coach_leave_courses(cx);
+        self.coach.showing = false;
+        self.coach.goal = None;
+        self.coach.message.clear();
+        self.orb_follow();
+        w.focus(&self.focus, cx);
+        cx.notify();
     }
     pub(crate) fn coach_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.orb_toggle(w, cx);
@@ -305,14 +286,12 @@ impl Studio {
             b.closed = b.track == Track::Example && b.stage() == Stage::Complete;
             self.coach_store(cx);
         }
-        if self.practice_locked() {
-            self.practice_select_source();
-        }
         w.focus(&self.focus, cx);
         cx.notify()
     }
     pub(crate) fn coach_compare_request(&self, data: &mut Value) {
-        if self.coach.project == self.pid()
+        if self.practice_active()
+            && self.coach.project == self.pid()
             && let Some(b) = &self.coach.book
             && b.track == Track::Example
             && b.course == 2
@@ -425,6 +404,7 @@ impl Studio {
         self.ready
             && self.busy.is_none()
             && !self.confirm.active()
+            && self.files.is_none()
             && self.find.is_none()
             && self.guide.is_none()
             && self.monitor.panel.is_none()

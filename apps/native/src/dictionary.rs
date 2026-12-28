@@ -1,4 +1,6 @@
 use super::*;
+mod targets;
+
 pub struct DictionaryState {
     pub kind: String,
     pub audit_route: usize,
@@ -16,6 +18,13 @@ impl Default for DictionaryState {
     }
 }
 impl DictionaryState {
+    fn writable<'a>(&self, tables: &'a [model::Sheet]) -> Option<&'a model::Sheet> {
+        tables
+            .iter()
+            .find(|t| t.editable && !t.built_in && t.id == self.table)
+            .or_else(|| tables.iter().find(|t| t.editable && !t.built_in))
+    }
+
     pub fn sync(&mut self, ws: &Workspace) {
         if self.audit_route > 1
             && ws
@@ -144,7 +153,7 @@ impl Studio {
             Form::new(
                 "新建词表",
                 vec![
-                    Item::pick("kind", "词表类型", self.dict.kind.clone(), kinds),
+                    Item::pick("kind", "词表类型", self.dict.kind.clone(), kinds).expandable(),
                     Item::line("name", "词表名称", "").required(),
                 ],
             )
@@ -165,10 +174,7 @@ impl Studio {
             .collections
             .get(&self.dict.kind)?
             .tables;
-        tables
-            .iter()
-            .find(|t| t.editable && !t.built_in && t.id == self.dict.table)
-            .or_else(|| tables.iter().find(|t| t.editable && !t.built_in))
+        self.dict.writable(tables)
     }
     pub fn edit_entry(&mut self, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         let Some(sheet) = self.edit_target() else {
@@ -271,8 +277,7 @@ impl Studio {
     }
     pub(crate) fn import_dictionary(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.choose_files(
-            false,
-            "导入 JSON 词表",
+            files::Kind::Dictionary,
             |s, files, w, cx| {
                 s.send(
                     Op::ImportDictionarySheet,
@@ -417,21 +422,47 @@ impl Studio {
                 s.switch_dictionary(s.dict.kind.clone(), key.clone(), w, cx)
             }),
         );
-        let toggle=Switch::new("dict-enable","启用",sheet.enabled,cx.listener(|s,_,w,cx|{
-            let on=s.dict.loaded["enabled"]!=true;
-            if !s.dict.loaded.is_null(){s.send(Op::EditTable,json!({"kind":s.dict.kind,"table_id":s.dict.table,"operation":"enable","enabled":on}),w,cx)}
-        }));
+        let toggle = Switch::new(
+            "dict-enable",
+            "启用",
+            sheet.enabled,
+            cx.listener(|s, _, w, cx| {
+                if s.busy.is_none() && s.dict.current_loaded() {
+                    s.send(
+                        Op::EditTable,
+                        json!({"kind":s.dict.kind,"table_id":s.dict.table,"operation":"enable","enabled":s.dict.loaded["enabled"] != true}),
+                        w,
+                        cx,
+                    );
+                }
+            }),
+        );
         let top = row()
             .gap(px(8.))
             .flex_shrink_0()
             .when(!wide, |d| d.child(self.dictionary_category(p, cx)))
             .child(self.coach_frame("dict-sheet", row().child(selector), p))
             .child(gap())
-            .child(self.coach_frame("dict-enable", row().child(toggle), p));
+            .child(self.coach_frame(
+                "dict-enable",
+                row().relative().flex_shrink_0().child(toggle),
+                p,
+            ));
         let actions = row()
             .gap(px(6.))
             .flex_shrink_0()
             .child(self.search_row(p))
+            .when(!self.query.is_empty(), |d| {
+                d.child(overview::tutorial::probe(
+                    "dict-clear-query",
+                    link("dict-clear-query", "显示全部", p)
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            s.clear_query(w, cx);
+                            cx.notify();
+                        })),
+                ))
+            })
             .child(
                 link("batch-entry", "批量添加", p)
                     .guided(self, p)
@@ -616,13 +647,14 @@ impl Studio {
                             })),
                     )
                     .when(sheet.editable && !sheet.built_in, |d| {
-                        d.child(
+                        d.child(overview::tutorial::probe(
+                            "edit-entry",
                             mini("edit-entry", Icon::Pencil, "编辑词条", p)
                                 .guided(self, p)
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.edit_entry(s.grid.items.selected, w, cx)
                                 })),
-                        )
+                        ))
                         .child(
                             mini("delete-entry", Icon::Trash, "删除词条", p)
                                 .guided(self, p)
@@ -690,7 +722,28 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_entries;
+    use super::{DictionaryState, model, parse_entries};
+
+    #[test]
+    fn first_entry_writes_to_the_new_empty_sheet_even_with_an_older_sibling() {
+        let mut state = DictionaryState::default();
+        assert!(state.writable(&[]).is_none());
+        let sheet = |id: &str| model::Sheet {
+            id: id.into(),
+            name: "项目短语".into(),
+            description: String::new(),
+            editable: true,
+            built_in: false,
+            enabled: true,
+            entry_count: 0,
+        };
+        state.kind = "phrase_lexicon".into();
+        state.table = "new".into();
+        assert_eq!(state.writable(&[sheet("new")]).unwrap().id, "new");
+        let tables = [sheet("old"), sheet("new")];
+        assert_eq!(state.writable(&tables).unwrap().id, "new");
+    }
+
     #[test]
     fn bulk_terms_preserve_spaces() {
         let rows = parse_entries(

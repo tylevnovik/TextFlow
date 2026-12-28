@@ -7,6 +7,7 @@ mod corpus;
 mod diagnostic;
 mod dictionary;
 mod extensions;
+mod files;
 mod find;
 mod forms;
 mod graph;

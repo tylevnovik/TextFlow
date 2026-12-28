@@ -1,6 +1,5 @@
-//! Small, reversible edits for the guided exercises. A step is complete when
-//! the draft has the requested nodes, ports or values, regardless of how it
-//! was edited. No lesson progress is written into the workflow schema.
+//! The example lessons inspect the live draft for nodes, links and values.
+//! Only the ordinary editor and the personal workflow builder make edits.
 pub(crate) mod practice;
 
 use super::{Graph, Node, Studio, Workflow, Workspace, arrange, clip};
@@ -148,7 +147,7 @@ fn editable(s: &Studio) -> Result<()> {
     Ok(())
 }
 
-// Shared by the ordinary node picker and grouped additions. Resolve every
+// Shared by the ordinary node picker and the personal builder. Resolve every
 // definition before starting a single undo entry for the whole gesture.
 fn insert(graph: &mut Graph, ws: &Workspace, defs: &[&CatalogEntry]) -> String {
     graph.start_edit();
@@ -267,7 +266,7 @@ fn unique<'a>(flow: &'a Workflow, kind: &str) -> Result<Option<&'a Node>> {
     };
     ensure!(
         matching.next().is_none(),
-        "有多个与「{}」同类型的节点，请手动确认分支。练习只自动连接唯一的节点。",
+        "有多个与「{}」同类型的节点，请核对各自的输入和输出，确认要使用的分支。",
         node.label
     );
     ensure!(
@@ -431,12 +430,12 @@ impl Course {
             if let Some(next) = missing.first() {
                 if sheet.is_some() {
                     return Ok(Some(format!(
-                        "在「节点库」选「{}」，自定义名称可留空。点「添加」后，在画布上找到它。",
+                        "搜索「{}」，选中对应节点，自定义名称可留空。点「添加到画布」后找到它。",
                         next.title
                     )));
                 }
                 return Ok(Some(format!(
-                    "还需添加 {} 个节点。点列表下方的加号，在节点库选「{}」，点「添加」。",
+                    "还需添加 {} 个节点。点「添加节点」，搜索「{}」，选中后点「添加到画布」。",
                     missing.len(),
                     next.title
                 )));
@@ -518,7 +517,7 @@ impl Course {
         }
     }
 
-    fn apply(&self, graph: &mut Graph, ws: &Workspace, step: Step) -> Result<()> {
+    fn build(&self, graph: &mut Graph, ws: &Workspace, step: Step) -> Result<()> {
         let flow = &graph.draft;
         if self.complete(flow, ws, step)? {
             return Ok(());
@@ -560,23 +559,7 @@ impl Course {
                 );
                 graph.arrange()?;
             }
-            Step::Tune => {
-                let node = unique(flow, self.tune)?.context("请先添加要调整的节点")?;
-                let id = node.node_id.clone();
-                let def = ws.definition(self.tune).context("节点定义不可用")?;
-                let param = def.parameter(self.parameter).context("找不到练习参数")?;
-                let current = &node.config[self.parameter];
-                ensure!(
-                    current == &param.default_value,
-                    "「{}」已有自定义值。请手动确认并改为 {}。",
-                    param.label,
-                    self.trial
-                );
-                let value = def.value(self.parameter, &self.trial.to_string(), current)?;
-                graph.start_edit();
-                graph.draft.node_mut(&id).expect("checked node").config[self.parameter] = value;
-                graph.center(&id);
-            }
+            Step::Tune => anyhow::bail!("请在节点参数中手动调整设置。"),
         }
         Ok(())
     }
@@ -603,23 +586,51 @@ pub(crate) fn next_hint(s: &Studio, course: usize, step: Step) -> Option<String>
         .unwrap_or_else(|e| Some(clip(&e.to_string(), 60)))
 }
 
-pub(crate) fn apply(s: &mut Studio, course: usize, step: Step) -> Result<()> {
+pub(crate) fn apply_personal(s: &mut Studio, step: Step) -> Result<()> {
+    ensure!(
+        s.coach.active_course().is_none(),
+        "请回到操作精灵，按提示点击圈出的控件继续练习。"
+    );
     editable(s)?;
     ensure!(
         s.ws.workflow()
             .is_some_and(|w| w.workflow_id == s.graph.draft.workflow_id),
-        "请先打开要练习的工作流"
+        "请先打开当前项目的工作流"
     );
-    COURSES
-        .get(course)
-        .context("请选择有效练习")?
-        .apply(&mut s.graph, &s.ws, step)
+    // The personal track creates a term-frequency workflow only.
+    COURSES[0].build(&mut s.graph, &s.ws, step)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    impl Course {
+        // Produce the same edited draft a user would create in the parameter
+        // sheet. No production path writes an example's trial value.
+        fn apply(&self, graph: &mut Graph, ws: &Workspace, step: Step) -> Result<()> {
+            if step != Step::Tune {
+                return self.build(graph, ws, step);
+            }
+            let flow = &graph.draft;
+            if self.complete(flow, ws, step)? {
+                return Ok(());
+            }
+            ensure!(self.complete(flow, ws, Step::Wire)?, "incomplete workflow");
+            let node = unique(flow, self.tune)?.context("missing node")?;
+            let id = node.node_id.clone();
+            let def = ws.definition(self.tune).context("missing definition")?;
+            let param = def.parameter(self.parameter).context("missing parameter")?;
+            let current = &node.config[self.parameter];
+            ensure!(current == &param.default_value, "custom value");
+            let value = def.value(self.parameter, &self.trial.to_string(), current)?;
+            graph.start_edit();
+            graph.draft.node_mut(&id).unwrap().config[self.parameter] = value;
+            graph.center(&id);
+            Ok(())
+        }
+    }
 
     #[test]
     fn new_model_nodes_only_accept_declared_backends() {
@@ -769,6 +780,10 @@ mod tests {
             ] {
                 let prior = graph.draft.clone();
                 assert!(!course.complete(&graph.draft, &ws, step)?);
+                if step == Step::Tune {
+                    assert!(course.build(&mut graph, &ws, step).is_err());
+                    assert_eq!(graph.draft, prior);
+                }
                 course.apply(&mut graph, &ws, step)?;
                 assert!(course.complete(&graph.draft, &ws, step)?);
                 assert_eq!(

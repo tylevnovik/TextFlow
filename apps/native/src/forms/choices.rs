@@ -306,6 +306,7 @@ impl Editor {
         input: &Entity<InputState>,
         item: &Item,
         p: Palette,
+        studio: &Studio,
         cx: &Context<Studio>,
     ) -> Div {
         let id = format!("form-choose-{}", item.key);
@@ -329,25 +330,31 @@ impl Editor {
                     .child(bold(item.label.clone(), 13.5, p.ink))
                     .when_some(caption, |d, caption| d.child(tiny(caption, p))),
             )
-            .child(probe(
-                col()
-                    .w(px(252.))
-                    .min_w_0()
-                    .child(Input::new(input).h(px(35.)).aria_label(item.label.clone())),
-                format!("form-input-{}", item.key),
-            ))
-            .child(probe(
-                div().flex_shrink_0().child(
-                    ActionButton::new(
-                        ("form-choices", i),
-                        "选择",
-                        cx.listener(move |s, _, w, cx| s.open_choices(i, w, cx)),
-                    )
-                    .small()
-                    .icon(Icon::Search),
+            .child(
+                self.mark_probe(
+                    studio,
+                    col()
+                        .w(px(252.))
+                        .min_w_0()
+                        .child(Input::new(input).h(px(35.)).aria_label(item.label.clone())),
+                    format!("form-input-{}", item.key),
                 ),
-                id,
-            ))
+            )
+            .child(
+                self.mark_probe(
+                    studio,
+                    div().flex_shrink_0().child(
+                        ActionButton::new(
+                            ("form-choices", i),
+                            "选择",
+                            cx.listener(move |s, _, w, cx| s.open_choices(i, w, cx)),
+                        )
+                        .small()
+                        .icon(Icon::Search),
+                    ),
+                    id,
+                ),
+            )
     }
     pub(super) fn checklist(
         &self,
@@ -355,6 +362,7 @@ impl Editor {
         item: &Item,
         source: &Source,
         picked: &[String],
+        studio: &Studio,
         cx: &Context<Studio>,
     ) -> Div {
         let summary = source.summary.clone().unwrap_or_else(|| {
@@ -379,7 +387,8 @@ impl Editor {
             format!("已选 {} 项 · {summary}", count(picked.len()))
         };
         let id = format!("form-choose-{}", item.key);
-        probe(
+        self.mark_probe(
+            studio,
             col().flex_shrink_0().w_full().min_w_0().child(
                 ListRow::new(("form-choices", i), item.label.clone())
                     .detail(detail)

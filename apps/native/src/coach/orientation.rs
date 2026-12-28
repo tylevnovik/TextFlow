@@ -3,6 +3,7 @@
 use super::{inspect::Targets, orb::Card, *};
 use gpui_liquid_glass::{ActionButton, ButtonStyle};
 use overview::tutorial::probe;
+pub(super) mod browser;
 mod fields;
 mod pages;
 mod sections;
@@ -13,6 +14,7 @@ pub(super) enum Layer {
     Editor,
     Choices,
     Finder,
+    Files,
     Guide,
     Monitor,
     Confirm,
@@ -31,6 +33,8 @@ impl Scene {
             (Layer::Confirm, "confirm")
         } else if s.monitor.panel.is_some() {
             (Layer::Monitor, "monitor")
+        } else if let Some(browser) = &s.files {
+            (Layer::Files, browser::scene(browser))
         } else if s.guide.is_some() {
             (Layer::Guide, "guide")
         } else if s.find.as_ref().is_some_and(|f| !f.in_orb()) {
@@ -105,17 +109,27 @@ impl Scene {
     }
     pub fn allows(self, subject: &Subject) -> bool {
         match self.layer {
-            Layer::Editor | Layer::Choices => matches!(subject, Subject::Field(_)),
+            Layer::Editor | Layer::Choices => {
+                matches!(subject, Subject::Field(_))
+                    || matches!(subject, Subject::Control(key) if key.starts_with("form-") || key.starts_with("node-"))
+            }
             Layer::Monitor => matches!(subject,Subject::Region(key) if key.starts_with("monitor-")),
             Layer::Page => !matches!(subject, Subject::Field(_)),
-            Layer::Guide | Layer::Finder | Layer::Confirm => false,
+            Layer::Files => matches!(subject, Subject::Control(key) if key.starts_with("file-")),
+            Layer::Finder => {
+                matches!(subject, Subject::Control(key) if key.starts_with("find-result-") || key.starts_with("find-sheet-"))
+            }
+            Layer::Guide | Layer::Confirm => false,
         }
     }
     pub fn can_tour(self) -> bool {
-        matches!(self.layer, Layer::Page | Layer::Editor | Layer::Monitor)
+        matches!(
+            self.layer,
+            Layer::Page | Layer::Editor | Layer::Monitor | Layer::Files
+        )
     }
     fn automatic(self) -> bool {
-        self.can_tour() && self.id != "editor"
+        self.can_tour() && self.layer != Layer::Files && self.id != "editor"
     }
     pub fn label(self) -> &'static str {
         match self.id {
@@ -135,6 +149,10 @@ impl Scene {
             "document" => "文档字段",
             "editor" => "当前窗口",
             "monitor" => "资源监控",
+            "files" => "选择文件",
+            "files-save" => "另存为",
+            "files-folder" => "选择文件夹",
+            "files-create" => "新建文件夹",
             "import" => "导入预览",
             "reading" => "原文语境",
             "compare" => "结果对照",
@@ -289,11 +307,13 @@ fn page_steps(scene: Scene, s: &Studio) -> Vec<StepCard> {
         // later course step just because its button happens to be visible.
         match stop.id {
             "import" if !practice => {
-                item.how = "点「选择文件」后检查预览。可以同时选择多个文件，并逐个核对列名。".into()
+                item.how =
+                    "点「导入语料」，选中文件再点「打开」。可同时选择多个文件，逐个核对列名。"
+                        .into()
             }
-            "new-document" if practice => {
-                item.how = "本课用表格批量导入。点「返回练习」，再从精灵里打开练习 CSV。".into()
-            }
+            "new-document" if practice => item.how =
+                "本课用表格批量导入。点「返回练习」，再点「导入语料」，从「示例数据」里选择 CSV。"
+                    .into(),
             "import-fields" if s.lesson_needs_mapping() => {
                 item.how =
                     "右侧粗体是文档标题。看「正文来源」一行，核对哪些列会真正参与分析。".into()
@@ -574,10 +594,10 @@ impl Studio {
             return;
         }
         self.coach.orb.orientation.pending = false;
-        let items = if scene.layer == Layer::Editor {
-            self.form_steps(scene)
-        } else {
-            page_steps(scene, self)
+        let items = match scene.layer {
+            Layer::Editor => self.form_steps(scene),
+            Layer::Files => browser::steps(self),
+            _ => page_steps(scene, self),
         };
         if items.is_empty() {
             return;
@@ -624,7 +644,9 @@ impl Studio {
         }
         // The last step's button now disappears. Return keys to the live
         // form/workbench, not a detached button in the floating card.
-        if let Some(editor) = &self.editor {
+        if let Some(files) = &self.files {
+            files.restore_focus(self.coach.orb.previous.as_ref(), w, cx);
+        } else if let Some(editor) = &self.editor {
             editor.focus(w, cx);
         } else if let Some(panel) = &self.monitor.panel {
             w.focus(&panel.input.focus_handle(cx), cx);
@@ -663,7 +685,9 @@ impl Studio {
         let slim = self.intro_column().is_some_and(|width| width < 270.);
         let first = walk.at == 0;
         let last = walk.at + 1 >= walk.items.len();
-        let end = if walk.scene.layer == Layer::Editor {
+        let end = if walk.scene.layer == Layer::Files {
+            "回到窗口"
+        } else if walk.scene.layer == Layer::Editor {
             "回到表单"
         } else if self.coach.welcome {
             "选练习"
@@ -743,7 +767,12 @@ impl Studio {
     pub(super) fn intro_name(&self) -> Option<String> {
         let walk = self.coach.orb.orientation.walk.as_ref()?;
         Some(format!(
-            "认识{}   {} / {}",
+            "{}{}   {} / {}",
+            if walk.scene.layer == Layer::Files {
+                ""
+            } else {
+                "认识"
+            },
             walk.scene.label(),
             walk.at + 1,
             walk.items.len()
@@ -787,6 +816,7 @@ mod tests {
         for layer in [
             Layer::Confirm,
             Layer::Finder,
+            Layer::Files,
             Layer::Guide,
             Layer::Choices,
             Layer::Monitor,
@@ -798,6 +828,13 @@ mod tests {
                 id: "test",
             };
             assert!(!s.allows(&Subject::Control("run".into())));
+            assert_eq!(
+                s.allows(&Subject::Control("file-address".into())),
+                layer == Layer::Files
+            );
+            if layer == Layer::Files {
+                assert!(s.can_tour() && !s.automatic());
+            }
             assert!(!s.allows(&Subject::Node("draft".into())));
             assert!(!s.allows(&Subject::Region("workflow-canvas")));
             assert_eq!(

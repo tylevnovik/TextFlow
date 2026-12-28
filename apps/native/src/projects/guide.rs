@@ -2,16 +2,7 @@ use super::*;
 use model::Summary;
 
 pub(super) fn matches(pr: &Summary, q: &str) -> bool {
-    q.is_empty()
-        || pr.name.to_lowercase().contains(q)
-        || overview::project_notes(&pr.description)
-            .to_lowercase()
-            .contains(q)
-        || (overview::SAMPLE_SOURCE.contains(q) && tutorial::summary(pr).is_some())
-}
-
-pub(super) fn grouped(projects: &[Summary], q: &str) -> bool {
-    q.is_empty() && projects.iter().any(|pr| tutorial::summary(pr).is_none())
+    q.is_empty() || pr.name.to_lowercase().contains(q) || pr.description.to_lowercase().contains(q)
 }
 
 // The action and its highlight must pick the same bundled identity even when
@@ -27,15 +18,10 @@ pub(super) fn open_index(
         "tutorial-open-2" => 2,
         "tutorial-open-3" => 3,
         "open-project" => {
-            return projects.iter().position(|pr| pr.id == current).or_else(|| {
-                if grouped(projects, q) {
-                    projects
-                        .iter()
-                        .position(|pr| tutorial::summary(pr).is_none())
-                } else {
-                    projects.iter().position(|pr| matches(pr, q))
-                }
-            });
+            return projects
+                .iter()
+                .position(|pr| pr.id == current)
+                .or_else(|| projects.iter().position(|pr| matches(pr, q)));
         }
         _ => return None,
     };
@@ -48,7 +34,6 @@ fn visible_target(
     projects: &[Summary],
     current: &str,
     q: &str,
-    expanded: bool,
     target: &'static str,
 ) -> &'static str {
     let index = match target {
@@ -61,9 +46,6 @@ fn visible_target(
         if !matches(&projects[i], q) {
             return "project-search";
         }
-        if !expanded && tutorial::summary(&projects[i]).is_some() && grouped(projects, q) {
-            return "reference-projects";
-        }
     } else if target == "open-project" && !q.is_empty() && !projects.is_empty() {
         return "project-search";
     }
@@ -71,18 +53,11 @@ fn visible_target(
 }
 
 impl Studio {
-    pub(super) fn reference_projects_open(&self) -> bool {
-        self.coach
-            .references_expanded
-            .unwrap_or_else(|| self.teaching_project())
-    }
-
     pub(crate) fn project_guide_target(&self, target: &'static str) -> &'static str {
         visible_target(
             &self.ws.recent_projects,
             self.pid(),
             &self.query.trim().to_lowercase(),
-            self.reference_projects_open(),
             target,
         )
     }
@@ -123,7 +98,7 @@ mod tests {
     }
 
     #[test]
-    fn open_targets_follow_identity_and_disclosure_visibility() {
+    fn open_targets_follow_identity_in_one_searchable_list() {
         let projects = [
             "project-2f274eb1bc08",
             "示例 01 - 个人论文",
@@ -138,13 +113,9 @@ mod tests {
             ("tutorial-open-3", 0),
         ] {
             assert_eq!(open_index(&projects, "当前项目", "", target), Some(i));
+            assert_eq!(visible_target(&projects, "", "", target), target);
             assert_eq!(
-                visible_target(&projects, "", "", false, target),
-                "reference-projects"
-            );
-            assert_eq!(visible_target(&projects, "", "", true, target), target);
-            assert_eq!(
-                visible_target(&projects, "", "个人", true, target),
+                visible_target(&projects, "", "个人", target),
                 "project-search"
             );
         }
@@ -152,11 +123,11 @@ mod tests {
             open_index(&projects, "当前项目", "", "open-project"),
             Some(4)
         );
-        assert_eq!(open_index(&projects, "", "", "open-project"), Some(1));
+        assert_eq!(open_index(&projects, "", "", "open-project"), Some(0));
         assert_eq!(open_index(&projects, "", "当前", "open-project"), Some(4));
         assert_eq!(
-            visible_target(&projects[2..4], "", "", false, "tutorial-open-2"),
-            "tutorial-open-2"
+            visible_target(&projects, "", "无匹配", "open-project"),
+            "project-search"
         );
     }
 
@@ -172,29 +143,28 @@ mod tests {
             "remove",
         ] {
             assert_eq!(open_index(&projects, id, "", target), None);
+            assert_eq!(visible_target(&projects, id, "", target), target);
             assert_eq!(
-                visible_target(&projects, id, "", false, target),
-                "reference-projects"
-            );
-            assert_eq!(
-                visible_target(&projects, id, "个人", true, target),
+                visible_target(&projects, id, "个人", target),
                 "project-search"
             );
-            assert_eq!(visible_target(&projects, "个人", "", false, target), target);
+            assert_eq!(visible_target(&projects, "个人", "", target), target);
         }
     }
 
     #[test]
-    fn project_search_uses_project_metadata_without_injected_questions() {
-        let sample = project("project-1e552b90d841");
+    fn project_search_uses_only_the_saved_name_and_description() {
+        let mut sample = project("project-1e552b90d841");
+        assert!(!super::matches(&sample, "模拟数据"));
+        sample.description = "教学模拟数据，由 TextFlow 生成。".into();
         assert!(super::matches(&sample, "模拟数据"));
-        assert!(!super::matches(&sample, "哪些高频词"));
         let mut regular = project("我的论文");
         regular.description = "分析 WoS 文献".into();
         assert!(super::matches(&regular, "wos"));
         assert!(!super::matches(&regular, "模拟数据"));
         regular.description = "大家在谈论哪些出行问题？ 练习使用模拟数据，可以自由修改。".into();
         assert!(super::matches(&regular, "模拟数据"));
-        assert!(!super::matches(&regular, "练习"));
+        assert!(super::matches(&regular, "练习"));
+        assert!(super::matches(&regular, "出行问题"));
     }
 }

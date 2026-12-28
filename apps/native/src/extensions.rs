@@ -20,8 +20,7 @@ impl Studio {
     }
     pub fn pick_plugin(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.choose_files(
-            false,
-            "检查本地 .wasm 插件",
+            files::Kind::Plugin,
             |s, files, w, cx| {
                 if !files[0]
                     .extension()
@@ -189,8 +188,7 @@ impl Studio {
 
     pub fn pick_migration(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.choose_files(
-            false,
-            "选择旧项目的 project.json、.tfproj 或 .zip",
+            files::Kind::Migration,
             |s, files, w, cx| s.review_migration(files[0].clone(), w, cx),
             w,
             cx,

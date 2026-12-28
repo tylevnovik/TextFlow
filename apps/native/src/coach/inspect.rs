@@ -173,6 +173,26 @@ impl Studio {
         matches!(self.coach.orb.card, Some(Card::Pick | Card::Describe(_)))
     }
     pub(crate) fn orb_mark<T: ParentElement + Styled>(&self, control: T, subject: Subject) -> T {
+        // A passive measurement for the independent replay. No assistant,
+        // exercise or suggested target is enabled in this second project.
+        #[cfg(feature = "capture")]
+        if self.prefs.orb_hidden {
+            let id = match &subject {
+                Subject::Control(key) => format!("plain-{key}"),
+                Subject::Page(page) => format!("plain-page-{}", page.label()),
+                _ => return control,
+            };
+            return control.child(
+                canvas(
+                    move |b, w, cx| {
+                        gpui_liquid_glass::capture::record(&id, &[b, w.content_mask().bounds], cx);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            );
+        }
         if !self
             .coach
             .orb
@@ -271,6 +291,11 @@ impl Studio {
     }
 
     fn orb_control_info(&self, key: &str) -> Answer {
+        if let Some(browser) = self.files.as_ref()
+            && let Some(answer) = orientation::browser::answer(browser, key)
+        {
+            return answer;
+        }
         let id = if key == "empty-import-sheet" {
             "import-sheet"
         } else {

@@ -1,6 +1,5 @@
-//! The guided path writes through the same dictionary commands as the editor.
-//! Only a matching, enabled project sheet can complete a lesson.
-use crate::{Context, Op, Page, Studio, Value, Window, field, json, model::Sheet, rows};
+//! Match the selected sheet and its actual entries without changing either.
+use crate::{Studio, Value, field, model::Sheet, rows};
 
 const KIND: &str = "phrase_lexicon";
 const LESSONS: [(&str, &str); 3] = [
@@ -83,7 +82,7 @@ fn inspect<'a>(sheet: &Sheet, loaded: &'a Value, word: &str) -> Phrase<'a> {
 }
 
 impl Studio {
-    fn lesson_sheet(&self, course: usize) -> Option<&Sheet> {
+    pub(super) fn lesson_sheet(&self, course: usize) -> Option<&Sheet> {
         let sheets = &self.project()?.dictionary_set.collections.get(KIND)?.tables;
         matching_sheet(sheets, &self.dict.table, course)
     }
@@ -114,75 +113,12 @@ impl Studio {
     pub(crate) fn coach_has_phrase(&self, course: usize) -> bool {
         matches!(self.practice_phrase(course), Phrase::Active)
     }
-
-    fn lesson_edit(&mut self, data: Value, w: &mut Window, cx: &mut Context<Self>) {
-        self.dict.kind = KIND.into();
-        self.dict.table = field(&data, "table_id").to_owned();
-        self.dict.loaded = Default::default();
-        // Submit before navigating so go() cannot start a competing LoadTable.
-        // The EditTable reply selects the saved ID and loads the full sheet.
-        self.send(Op::EditTable, data, w, cx);
-        self.go(Page::Dictionary, w, cx);
-    }
-
-    pub(crate) fn coach_table(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() || self.project().is_none() || table_name(course).is_empty() {
-            return;
-        }
-        let change = match self.lesson_sheet(course) {
-            Some(s) if s.enabled => {
-                self.switch_dictionary(KIND.into(), s.id.clone(), w, cx);
-                return;
-            }
-            Some(s) => json!({"kind":KIND, "operation":"enable", "table_id":s.id, "enabled":true}),
-            None => {
-                json!({"kind":KIND, "operation":"create", "name":table_name(course), "enabled":true})
-            }
-        };
-        self.lesson_edit(change, w, cx);
-    }
-
-    pub(crate) fn coach_phrase(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() {
-            return;
-        }
-        let Some(sheet) = self.lesson_sheet(course).filter(|s| s.enabled) else {
-            self.coach_table(course, w, cx);
-            return;
-        };
-        let word = phrase(course);
-        let change = match inspect(sheet, &self.dict.loaded, word) {
-            Phrase::Active => {
-                self.go(Page::Dictionary, w, cx);
-                return;
-            }
-            Phrase::Unloaded => {
-                self.switch_dictionary(KIND.into(), sheet.id.clone(), w, cx);
-                self.notice.attention("正在读取已有词条。");
-                return;
-            }
-            Phrase::Conflict => {
-                self.go(Page::Dictionary, w, cx);
-                self.notice
-                    .attention(format!("「{word}」已有不同目标词，请先核对原规则。"));
-                return;
-            }
-            Phrase::Disabled(row) => {
-                let mut entry = row.clone();
-                entry["enabled"] = true.into();
-                json!({"kind":KIND, "operation":"update", "table_id":sheet.id,
-                    "entry_id":row["id"], "entries":[entry]})
-            }
-            Phrase::Absent => json!({"kind":KIND, "operation":"append", "table_id":sheet.id,
-                "entries":[{"source":word,"enabled":true}]}),
-        };
-        self.lesson_edit(change, w, cx);
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn sheet(id: &str) -> Sheet {
         Sheet {

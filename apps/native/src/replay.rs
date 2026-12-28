@@ -10,6 +10,7 @@ mod coach_search;
 mod coach_tools;
 mod exercise;
 mod extensions;
+mod files;
 mod introduction;
 mod modals;
 mod models;
@@ -33,6 +34,7 @@ pub fn requested() -> bool {
     let exercise = source.as_deref() == Some(std::ffi::OsStr::new("--exercise"));
     let branch = source.as_deref() == Some(std::ffi::OsStr::new("--branches"));
     let extensions = source.as_deref() == Some(std::ffi::OsStr::new("--extensions"));
+    let files = source.as_deref() == Some(std::ffi::OsStr::new("--files"));
     let models = source.as_deref() == Some(std::ffi::OsStr::new("--models"));
     let semantic = source.as_deref() == Some(std::ffi::OsStr::new("--semantic"));
     let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
@@ -71,6 +73,7 @@ pub fn requested() -> bool {
         || exercise
         || branch
         || extensions
+        || files
         || models
         || semantic
         || pickers
@@ -161,7 +164,7 @@ pub fn requested() -> bool {
                 return Ok(());
             }
             if coach_manual {
-                host.coach_manual(cx).await?;
+                host.coach_manual(true, cx).await?;
                 fs::write(
                     host.output.join("verified.txt"),
                     "GPUI coach manual replay complete",
@@ -220,6 +223,14 @@ pub fn requested() -> bool {
                 // The existing replays begin in the first teaching project.
                 // Use the reference action in the floating course card.
                 host.open_reference(cx).await?;
+            }
+            if files {
+                host.file_dialogs(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI file browser replay complete",
+                )?;
+                return Ok(());
             }
             if modals || exercise {
                 host.modals(modals, cx).await?;
@@ -341,7 +352,10 @@ impl Host {
                     if let Some(err) = s.error.clone() {
                         anyhow::bail!("{err}")
                     }
-                    Ok(s.busy.is_none() && s.analysis.loading.is_none() && s.grid.job.is_none())
+                    Ok(s.busy.is_none()
+                        && s.analysis.loading.is_none()
+                        && s.grid.job.is_none()
+                        && s.files.as_ref().is_none_or(|b| !b.reading()))
                 })
             })??;
             if done {
@@ -398,6 +412,14 @@ impl Host {
         );
         // The overview is a short introduction. Exercise paging on the
         // full walkthrough, then switch chapters while scrolled down.
+        self.key("down", cx)?;
+        self.frame("guide-files", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.guide.as_ref().is_some_and(|g| {
+                g.title() == Some("在应用里选文件") && g.reader.offset().y == px(0.)
+            }))?,
+            "guide did not open the file browser chapter at the top"
+        );
         self.key("down", cx)?;
         self.frame("guide-personal", cx).await?;
         ensure!(

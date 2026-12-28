@@ -530,6 +530,17 @@ impl Studio {
             self.analysis.compact_chart = false;
         }
     }
+    /// Scroll the current table to a source record without changing filters,
+    /// the displayed table, the chart toggle, or the user's selection.
+    pub(crate) fn reveal_result_row(&self, record: usize) -> bool {
+        self.page == Page::Results
+            && self.analysis.evidence.is_none()
+            && self.analysis.comparison.is_none()
+            && !(self.chart_alone()
+                && self.showing_chart()
+                && charts::supported(&self.analysis.key))
+            && self.grid.reveal_record(record)
+    }
     pub(crate) fn toggle_chart(&mut self) {
         if self.chart_alone() {
             self.analysis.compact_chart = !self.analysis.compact_chart
@@ -907,16 +918,14 @@ impl Studio {
             return;
         };
         let files = rows(&project.results["report_files"]);
-        let regenerate = !history && self.lesson_export_defaults();
-        self.show(Self::export_options(run, files, history, regenerate), w, cx)
+        self.show(Self::export_options(run, files, history), w, cx)
     }
 
-    fn export_options(run: &Value, files: &[Value], history: bool, regenerate: bool) -> Form {
+    fn export_options(run: &Value, files: &[Value], history: bool) -> Form {
         let run_id = field(run, "run_id").to_owned();
         let rebuild = history || files.is_empty();
         let reported = |ext: &str| {
             rebuild
-                || regenerate
                 || files
                     .iter()
                     .any(|f| f.as_str().is_some_and(|v| v.ends_with(ext)))
@@ -953,7 +962,7 @@ impl Studio {
             )
         } else {
             fields.push(
-                Item::flag("from_snapshot", "从已保存的数据表重新生成", regenerate).hint(
+                Item::flag("from_snapshot", "从已保存的数据表重新生成", false).hint(
                     "勾选后可补齐格式，重新绘图。需要导出完整规则记录时，请从运行记录中导出。",
                 ),
             );
@@ -1042,10 +1051,6 @@ impl Studio {
             );
         }
         let receipt = Form::new(format!("导出完成 · {} 个文件", names.len()), fields);
-        if self.practice_locked() {
-            self.show(receipt, w, cx);
-            return;
-        }
         self.show(
             receipt.commit("打开文件夹", move |_, _, _, cx| {
                 anyhow::ensure!(dir.is_dir(), "导出目录已经移动");
@@ -1064,29 +1069,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn export_prefill_changes_only_the_checked_options() {
+    fn current_export_offers_all_formats_but_only_defaults_to_available_files_and_excel() {
         let run = json!({"workflow_name":"词频","run_id":"r1"});
-        let files = [json!("output.csv")];
-        let plain = Studio::export_options(&run, &files, false, false);
-        let filled = Studio::export_options(&run, &files, false, true);
-        assert_eq!(plain.title, filled.title);
-        assert_eq!(plain.detail, filled.detail);
-        assert_eq!(plain.confirm, filled.confirm);
-        assert_eq!(plain.fields.len(), 5);
-        assert_eq!(plain.fields.len(), filled.fields.len());
-        for (a, b) in plain.fields.iter().zip(&filled.fields) {
-            assert_eq!((&a.key, &a.label, &a.hint), (&b.key, &b.label, &b.hint));
-            assert_eq!(a.value == "true", matches!(a.key.as_str(), "xlsx" | "csv"));
-            assert_eq!(b.value, "true");
+        for (files, checked) in [
+            (vec![json!("output.csv")], vec!["xlsx", "csv"]),
+            (
+                vec![json!("report.html"), json!("chart.png")],
+                vec!["xlsx", "png", "html"],
+            ),
+        ] {
+            let form = Studio::export_options(&run, &files, false);
+            assert_eq!(form.title, "导出本次运行");
+            assert_eq!(form.confirm, "开始导出");
+            assert_eq!(
+                form.fields
+                    .iter()
+                    .map(|f| f.key.as_str())
+                    .collect::<Vec<_>>(),
+                ["xlsx", "csv", "png", "html", "from_snapshot"]
+            );
+            for f in form.fields {
+                assert_eq!(f.value == "true", checked.contains(&f.key.as_str()));
+            }
         }
-        let history = Studio::export_options(&run, &files, true, false);
-        assert!(
-            history
-                .fields
-                .iter()
-                .any(|f| f.key == "include_audit" && f.value == "false")
-        );
-        assert!(!history.fields.iter().any(|f| f.key == "from_snapshot"));
+    }
+
+    #[test]
+    fn archive_and_missing_files_rebuild_all_formats_with_audit_opt_in() {
+        let run = json!({"workflow_name":"词频","run_id":"r1"});
+        for form in [
+            Studio::export_options(&run, &[json!("output.csv")], true),
+            Studio::export_options(&run, &[], false),
+        ] {
+            assert_eq!(
+                form.fields
+                    .iter()
+                    .map(|f| (f.key.as_str(), f.value.as_str()))
+                    .collect::<Vec<_>>(),
+                [
+                    ("xlsx", "true"),
+                    ("csv", "true"),
+                    ("png", "true"),
+                    ("html", "true"),
+                    ("include_audit", "false"),
+                ]
+            );
+        }
     }
 
     #[test]

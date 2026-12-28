@@ -1,11 +1,25 @@
 //! A searchable node library embedded in the ordinary add-node form.
 //! Browsing never mutates the workflow. Only the form's explicit commit does.
 use super::*;
+use crate::coach::Subject;
 use crate::graph::catalog::{self, ENTRIES, GROUPS, Group};
 use workflow::CatalogEntry;
 
 const OPTION_HEIGHT: f32 = 40.;
 const OPTION_GAP: f32 = 3.;
+
+// All options share one scroll child. Compute its offset from the row's
+// position on that rail, including when the viewport has yet to be measured.
+fn row_offset(index: usize, offset: Pixels, height: Pixels) -> Pixels {
+    let top = px(index as f32 * (OPTION_HEIGHT + OPTION_GAP));
+    if index == 0 || height <= px(0.) || top + offset < px(0.) {
+        -top
+    } else if top + px(OPTION_HEIGHT) + offset > height {
+        height - top - px(OPTION_HEIGHT)
+    } else {
+        offset
+    }
+}
 
 const EXTENSIONS: Group = Group {
     id: "extensions",
@@ -103,14 +117,12 @@ struct Browser {
     query: String,
     visible: Vec<usize>,
     cursor: usize,
-    locked: bool,
 }
 
 impl Browser {
-    fn new(definitions: &[CatalogEntry], initial: &str, locked: bool) -> Self {
+    fn new(definitions: &[CatalogEntry]) -> Self {
         let mut nodes = definitions
             .iter()
-            .filter(|def| !locked || def.kind == initial)
             .map(Node::from_definition)
             .collect::<Vec<_>>();
         nodes.sort_by_key(|node| {
@@ -125,22 +137,15 @@ impl Browser {
             .chain([EXTENSIONS])
             .filter(|g| nodes.iter().any(|n| n.group == g.id))
             .collect();
-        let group = nodes.iter().find(|n| n.kind == initial).map(|n| n.group);
         let mut browser = Self {
             groups,
             nodes,
-            group,
+            group: None,
             query: String::new(),
             visible: Vec::new(),
             cursor: 0,
-            locked,
         };
         browser.filter("");
-        browser.cursor = browser
-            .visible
-            .iter()
-            .position(|&i| browser.nodes[i].kind == initial)
-            .unwrap_or(0);
         browser
     }
 }
@@ -179,6 +184,18 @@ impl Browser {
     }
     fn selected_kind(&self) -> String {
         self.selected().map(|n| n.kind.clone()).unwrap_or_default()
+    }
+    fn row_for(&self, kind: &str) -> Option<usize> {
+        self.visible
+            .iter()
+            .position(|&i| self.nodes[i].kind == kind)
+    }
+    fn target_for(&self, kind: &str) -> Option<String> {
+        if self.row_for(kind).is_some() {
+            return Some(option_id(kind));
+        }
+        let group = self.nodes.iter().find(|n| n.kind == kind)?.group;
+        Some(section_id(Some(group)))
     }
     fn home(&self) -> bool {
         self.group.is_none() && self.query.is_empty()
@@ -233,7 +250,7 @@ impl Browser {
             .map_or(0, |i| i + 1)
     }
     fn browse(&mut self, index: usize) {
-        if self.locked || index > self.groups.len() {
+        if index > self.groups.len() {
             return;
         }
         self.group = index.checked_sub(1).map(|i| self.groups[i].id);
@@ -262,15 +279,21 @@ pub(super) struct Library {
     renaming: bool,
 }
 
+fn option_id(kind: &str) -> String {
+    format!("node-option-{kind}")
+}
+
+fn section_id(group: Option<&str>) -> String {
+    group.map_or_else(|| "node-back".into(), |id| format!("node-group-{id}"))
+}
+
 impl Form {
     pub(crate) fn node_library(
         definitions: &[CatalogEntry],
-        initial: &str,
-        locked: bool,
         w: &mut Window,
         cx: &mut Context<Studio>,
     ) -> Self {
-        let browser = Browser::new(definitions, initial, locked);
+        let browser = Browser::new(definitions);
         let options = browser
             .nodes
             .iter()
@@ -290,12 +313,7 @@ impl Form {
             let Some(editor) = s.editor.as_mut() else {
                 return;
             };
-            let Some(l) = editor
-                .form
-                .library
-                .as_mut()
-                .filter(|l| l.input == input && !l.browser.locked)
-            else {
+            let Some(l) = editor.form.library.as_mut().filter(|l| l.input == input) else {
                 return;
             };
             let state = input.read(cx);
@@ -324,6 +342,36 @@ impl Form {
 }
 
 impl Editor {
+    pub(crate) fn library_group_name(&self, kind: &str) -> Option<&'static str> {
+        let browser = &self.form.library.as_ref()?.browser;
+        let node = browser.nodes.iter().find(|n| n.kind == kind)?;
+        browser
+            .groups
+            .iter()
+            .find(|g| g.id == node.group)
+            .map(section_name)
+    }
+    pub(crate) fn node_library_selected(&self) -> Option<&str> {
+        Some(&self.form.library.as_ref()?.browser.selected()?.kind)
+    }
+
+    /// Use a row when the current list contains it, otherwise its category.
+    pub(crate) fn node_library_target(&self, kind: &str) -> Option<String> {
+        self.form.library.as_ref()?.browser.target_for(kind)
+    }
+
+    /// Reveal a real row without picking it, changing the query or editing its name.
+    pub(crate) fn reveal_library_node(&self, kind: &str) -> bool {
+        let Some(library) = self.form.library.as_ref() else {
+            return false;
+        };
+        let Some(row) = library.browser.row_for(kind) else {
+            return false;
+        };
+        library.reveal_row(row);
+        true
+    }
+
     // A name belongs to one candidate. Preserve it during comparison,
     // even if an intermediate search has no matches. Closing discards all drafts.
     fn sync_library_choice(&mut self, w: &mut Window, cx: &mut Context<Studio>) {
@@ -363,7 +411,7 @@ impl Studio {
         let Some(editor) = self.editor.as_mut() else {
             return;
         };
-        let Some(lib) = editor.form.library.as_mut().filter(|l| !l.browser.locked) else {
+        let Some(lib) = editor.form.library.as_mut() else {
             return;
         };
         let clear = !lib.browser.query.is_empty();
@@ -387,7 +435,7 @@ impl Studio {
 
     fn library_rename(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor.as_mut()
-            && let Some(lib) = editor.form.library.as_mut().filter(|l| !l.browser.locked)
+            && let Some(lib) = editor.form.library.as_mut()
             && let Control::Line(input) = &editor.controls[1]
         {
             editor.coach = None;
@@ -406,7 +454,7 @@ impl Studio {
         let Some(editor) = self.editor.as_ref() else {
             return;
         };
-        let Some(lib) = editor.form.library.as_ref().filter(|l| !l.browser.locked) else {
+        let Some(lib) = editor.form.library.as_ref() else {
             return;
         };
         // Enter finalizes a composition before it can add the selection.
@@ -456,42 +504,33 @@ impl Studio {
 
 impl Library {
     pub(super) fn can_target(&self, index: usize) -> bool {
-        !self.browser.locked && (index == 0 || index == 1 && self.browser.selected().is_some())
+        index == 0 || index == 1 && self.browser.selected().is_some()
     }
     pub(super) fn reveal_field(&mut self, index: usize) {
         self.renaming = index == 1;
     }
     pub(super) fn search_input(&self) -> Option<&Entity<InputState>> {
-        (!self.browser.locked).then_some(&self.input)
+        Some(&self.input)
     }
-    // Reserve space for the 52 px orb on narrow windows. With one
-    // prescribed node, keep the preview beside the assistant card.
+    // Reserve space for the floating controls on narrow windows.
     pub(super) fn dimensions(&self, view: f32) -> (f32, f32, f32) {
-        if self.browser.locked {
-            let width = (view - 392.).clamp(300., 400.).min(view - 36.);
-            let shift = (width + 752. - view).clamp(0., (view - width - 32.).max(0.));
-            (width, 314., shift)
-        } else {
-            ((view - 144.).clamp(548., 654.).min(view - 28.), 410., 0.)
-        }
+        ((view - 144.).clamp(548., 654.).min(view - 28.), 410., 0.)
     }
     fn reveal(&self) {
-        // Input focus stays in Search, so PageUp/Down bypass Tabs' own key
-        // listener. The scroll view contains the entire rail as one child.
+        self.reveal_row(self.browser.cursor);
+    }
+    fn reveal_row(&self, index: usize) {
         let mut offset = self.scroll.offset();
-        let height = self.scroll.bounds().size.height;
-        let top = px(self.browser.cursor as f32 * (OPTION_HEIGHT + OPTION_GAP));
-        if self.browser.cursor == 0 || top + offset.y < px(0.) {
-            offset.y = -top;
-        } else if height > px(0.) && top + px(OPTION_HEIGHT) + offset.y > height {
-            offset.y = height - top - px(OPTION_HEIGHT);
+        let y = row_offset(index, offset.y, self.scroll.bounds().size.height);
+        if y != offset.y {
+            offset.y = y;
+            self.scroll.set_offset(offset);
         }
-        self.scroll.set_offset(offset);
     }
 
     /// GPUI owns the highlight and drag movement in both dimensions. The
     /// catalog changes which definitions are visible; browsing never edits the draft.
-    fn sections(&self, p: Palette, cx: &Context<Studio>) -> Div {
+    fn sections(&self, p: Palette, studio: &Studio, cx: &Context<Studio>) -> Div {
         let mut tabs = Tabs::strip("node-sections", p, false);
         let b = &self.browser;
         for (index, group) in std::iter::once(None)
@@ -499,10 +538,7 @@ impl Library {
             .enumerate()
         {
             let caption = group.map_or("常用", section_name);
-            let key = group.map_or_else(
-                || "node-back".to_string(),
-                |g| format!("node-group-{}", g.id),
-            );
+            let key = section_id(group.map(|g| g.id));
             let selected = if b.query.is_empty() {
                 b.section() == index
             } else {
@@ -526,7 +562,7 @@ impl Library {
                             })
                             .whitespace_nowrap(),
                     ),
-                    key,
+                    key.as_str(),
                 ));
             if let Some(g) = group {
                 let explanation = format!("{} · {}", g.label, g.summary);
@@ -534,7 +570,7 @@ impl Library {
             }
             tabs.item(
                 selected,
-                tab,
+                studio.orb_mark(tab.relative(), Subject::Control(key.into())),
                 cx.listener(move |s, _, w, cx| s.library_pick(Pick::Browse(index), w, cx)),
             );
         }
@@ -577,11 +613,12 @@ impl Library {
             )
     }
 
-    fn options(&self, p: Palette, compact: bool, cx: &Context<Studio>) -> Div {
+    fn options(&self, p: Palette, studio: &Studio, cx: &Context<Studio>) -> Div {
         let b = &self.browser;
         let mut tabs = Tabs::new("node-list", col().w_full().gap(px(OPTION_GAP))).vertical();
         for (i, &index) in b.visible.iter().enumerate() {
             let n = &b.nodes[index];
+            let key = option_id(&n.kind);
             let active = i == b.cursor;
             let glyph = if active { p.blue } else { n.tone(p) };
             let title = text(n.title.clone(), 14., if active { p.blue } else { p.ink })
@@ -608,11 +645,11 @@ impl Library {
                             .child(title.flex_1())
                             .when(active, |d| d.child(icon(Icon::ChevronRight, 14., p.blue))),
                     ),
-                    format!("node-option-{}", n.kind),
+                    key.as_str(),
                 ));
             tabs.item(
                 active,
-                item,
+                studio.orb_mark(item.relative(), Subject::Control(key.into())),
                 cx.listener(move |s, _, w, cx| s.library_pick(Pick::Preview(i), w, cx)),
             );
         }
@@ -622,7 +659,7 @@ impl Library {
         let list = div()
             .relative()
             .h_full()
-            .w(px(if compact { 206. } else { 234. }))
+            .w(px(if studio.compact { 206. } else { 234. }))
             .flex_shrink_0()
             .child(
                 col()
@@ -677,25 +714,23 @@ impl Library {
         } else {
             header = header.child(bold(name, 18., p.ink).flex_1().truncate());
         }
-        if !self.browser.locked {
-            header = header.child(probe(
-                div().child(
-                    ActionButton::new(
-                        "node-rename",
-                        if rename {
-                            "完成命名"
-                        } else {
-                            "自定义名称"
-                        },
-                        cx.listener(|s, _, w, cx| s.library_rename(w, cx)),
-                    )
-                    .symbol_only(if rename { Icon::Check } else { Icon::Pencil })
-                    .style(ButtonStyle::Plain)
-                    .small(),
-                ),
-                "node-rename",
-            ));
-        }
+        header = header.child(probe(
+            div().child(
+                ActionButton::new(
+                    "node-rename",
+                    if rename {
+                        "完成命名"
+                    } else {
+                        "自定义名称"
+                    },
+                    cx.listener(|s, _, w, cx| s.library_rename(w, cx)),
+                )
+                .symbol_only(if rename { Icon::Check } else { Icon::Pencil })
+                .style(ButtonStyle::Plain)
+                .small(),
+            ),
+            "node-rename",
+        ));
         editor.form.orb_mark_field(1, header, studio)
     }
 
@@ -707,21 +742,10 @@ impl Library {
         p: Palette,
         cx: &Context<Studio>,
     ) -> Div {
-        let locked = self.browser.locked;
         let tone = n.tone(p);
         let title = self.title(n, editor, studio, p, cx);
-        let current = locked
-            .then(|| studio.practice_node_preview(&n.kind))
-            .flatten();
-        let example = if let Some(e) = catalog::entry(&n.kind)
-            && (!locked || current.is_some())
-        {
-            let (input, before, output, after) = if let Some((a, b)) = &current {
-                ("本次输入", a.as_str(), "运行后", b.as_str())
-            } else {
-                let (a, b) = e.example().split_once(" → ").unwrap_or_default();
-                ("输入示例", a, "输出示例", b)
-            };
+        let example = if let Some(e) = catalog::entry(&n.kind) {
+            let (before, after) = e.example().split_once(" → ").unwrap_or_default();
             let lane = |label: &str, port: &str, sample: &str, accent| {
                 row()
                     .w_full()
@@ -759,9 +783,9 @@ impl Library {
                         .py(px(11.))
                         .rounded(p.radius(8., 17.))
                         .bg(tint(tone, if p.dark { 23 } else { 15 }))
-                        .child(lane(input, e.input, before, muted(p)))
+                        .child(lane("输入示例", e.input, before, muted(p)))
                         .child(div().pl(px(25.)).child(hairline(p)))
-                        .child(lane(output, e.output, after, tone)),
+                        .child(lane("输出示例", e.output, after, tone)),
                 ),
                 "node-example",
             )
@@ -792,7 +816,7 @@ impl Library {
             .w_full()
             .flex_shrink_0()
             .gap(px(10.))
-            .when(!locked, |d| d.child(tiny("↑ ↓  浏览   ↵  添加", p)))
+            .child(tiny("↑ ↓  浏览   ↵  添加", p))
             .child(gap())
             .child(probe(div().child(add), "form-submit"));
         col()
@@ -825,23 +849,12 @@ impl Library {
             .p(px(18.))
             .gap(px(12.))
             .when(p.glass, |d| d.bg(tint(p.sheet, 55)));
-        if b.locked
-            && let Some(current) = b.selected()
-        {
-            return panel.child(probe(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.detail(current, editor, studio, p, cx)),
-                format!("node-option-{}", current.kind),
-            ));
-        }
         let choices = if let Some(current) = b.selected() {
             row()
                 .size_full()
                 .gap(px(15.))
                 .items_start()
-                .child(self.options(p, studio.compact, cx))
+                .child(self.options(p, studio, cx))
                 .child(div().h_full().w(px(1.)).bg(p.stroke()))
                 .child(self.detail(current, editor, studio, p, cx))
         } else {
@@ -857,7 +870,7 @@ impl Library {
         };
         panel
             .child(editor.form.orb_mark_field(0, self.search(p, cx), studio))
-            .child(self.sections(p, cx))
+            .child(self.sections(p, studio, cx))
             .child(div().min_h_0().flex_1().child(choices))
     }
 }
@@ -880,7 +893,7 @@ impl Node {
 }
 
 #[cfg(feature = "capture")]
-type Snapshot = (String, String, Vec<String>, usize, bool);
+type Snapshot = (String, String, Vec<String>, usize);
 
 #[cfg(feature = "capture")]
 impl Editor {
@@ -896,14 +909,13 @@ impl Editor {
             b.query.clone(),
             b.visible.iter().map(|&i| b.nodes[i].kind.clone()).collect(),
             b.cursor,
-            b.locked,
         ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Browser, COMMON, CatalogEntry, ENTRIES, EXTENSIONS, GROUPS};
+    use super::{Browser, COMMON, CatalogEntry, ENTRIES, EXTENSIONS, GROUPS, px, row_offset};
     use crate::workflow;
 
     fn definitions() -> Vec<CatalogEntry> {
@@ -921,7 +933,7 @@ mod tests {
 
     #[test]
     fn home_group_and_back_follow_the_same_order_as_keyboard_navigation() {
-        let mut b = Browser::new(&definitions(), "", false);
+        let mut b = Browser::new(&definitions());
         assert!(b.home());
         assert_eq!(b.groups.len(), GROUPS.len());
         assert_eq!(b.selected_kind(), "corpus_input");
@@ -956,7 +968,7 @@ mod tests {
 
     #[test]
     fn exact_tab_names_show_the_tab_without_unrelated_example_hits() {
-        let mut b = Browser::new(&definitions(), "", false);
+        let mut b = Browser::new(&definitions());
         let common = b.visible.clone();
         for (i, group) in GROUPS.iter().enumerate() {
             b.browse(i + 1);
@@ -975,9 +987,11 @@ mod tests {
     fn search_is_global_prefers_exact_names_and_returns_to_the_open_group() {
         let mut defs = definitions();
         defs.iter_mut().find(|d| d.kind == "group").unwrap().title = "分组".into();
-        let mut b = Browser::new(&defs, "tokenize", false);
+        let mut b = Browser::new(&defs);
+        b.browse(2);
         assert_eq!(b.group, Some("terms"));
-        assert_eq!(b.choose(b.cursor), Some("tokenize"));
+        let index = b.row_for("tokenize").unwrap();
+        assert_eq!(b.choose(index), Some("tokenize"));
         for (query, kind) in [
             ("词频", "frequency_statistics"),
             ("分组", "group"),
@@ -997,14 +1011,52 @@ mod tests {
     }
 
     #[test]
-    fn preset_exposes_only_the_requested_definition_when_locked() {
-        let mut b = Browser::new(&definitions(), "tokenize", true);
-        assert!(b.locked);
-        assert_eq!(b.nodes.len(), 1);
-        assert_eq!(b.choose(0), Some("tokenize"));
-        assert_eq!(b.choose(1), None);
-        b.filter("save_xlsx");
-        assert!(b.visible.is_empty());
+    fn targets_follow_the_live_list_without_changing_the_choice() {
+        let mut b = Browser::new(&definitions());
+        assert_eq!(b.nodes.len(), ENTRIES.len());
+        assert_eq!(
+            b.target_for("tokenize").as_deref(),
+            Some("node-option-tokenize")
+        );
+        assert_eq!(
+            b.target_for("filter_terms").as_deref(),
+            Some("node-group-terms")
+        );
+        assert_eq!(b.target_for("unknown"), None);
+        assert_eq!(b.selected_kind(), "corpus_input");
+        for (i, group) in GROUPS.iter().enumerate() {
+            b.browse(i + 1);
+            for e in ENTRIES.iter().filter(|e| e.group == group.id) {
+                let row = b.row_for(e.kind).unwrap();
+                assert_eq!(
+                    b.target_for(e.kind),
+                    Some(format!("node-option-{}", e.kind))
+                );
+                assert_eq!(b.nodes[b.visible[row]].kind, e.kind);
+                assert_eq!(b.cursor, 0);
+            }
+        }
+        b.filter("切词");
+        assert_eq!(
+            b.target_for("tokenize").as_deref(),
+            Some("node-option-tokenize")
+        );
+        b.filter("nothing-matched");
+        assert_eq!(
+            b.target_for("tokenize").as_deref(),
+            Some("node-group-terms")
+        );
+        assert!(b.selected().is_none());
+        assert_eq!(b.query, "nothing-matched");
+    }
+
+    #[test]
+    fn scrolling_a_row_into_view_only_moves_as_far_as_necessary() {
+        assert_eq!(row_offset(2, px(0.), px(100.)), px(-26.));
+        assert_eq!(row_offset(1, px(-26.), px(100.)), px(-26.));
+        assert_eq!(row_offset(1, px(-86.), px(100.)), px(-43.));
+        assert_eq!(row_offset(0, px(-43.), px(100.)), px(0.));
+        assert_eq!(row_offset(3, px(0.), px(0.)), px(-129.));
     }
 
     #[test]
@@ -1018,7 +1070,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        let mut b = Browser::new(std::slice::from_ref(&plugin), "", false);
+        let mut b = Browser::new(std::slice::from_ref(&plugin));
         assert_eq!(b.groups.len(), 1);
         assert_eq!(b.groups[0].id, EXTENSIONS.id);
         for q in ["表格 整理结果", plugin.kind.as_str()] {

@@ -1,4 +1,4 @@
-//! Exercise the ordinary node chooser without a lesson selecting a node for us.
+//! Exercise the native node chooser and verify its live preview.
 use super::*;
 use crate::coach::Subject;
 use std::io::Write as _;
@@ -32,7 +32,6 @@ struct Library {
     query: String,
     kinds: Vec<String>,
     cursor: usize,
-    locked: bool,
     selected: String,
     detail: Option<String>,
     example: bool,
@@ -43,10 +42,9 @@ impl Library {
     // value and browser cursor alone cannot catch an outdated detail pane.
     fn read(s: &Studio, w: &Window, cx: &App) -> Result<Option<Self>> {
         let Some(e) = &s.editor else { return Ok(None) };
-        let Some((group, query, kinds, cursor, locked)) = e.node_library_snapshot() else {
+        let Some((group, query, kinds, cursor)) = e.node_library_snapshot() else {
             return Ok(None);
         };
-        ensure!(!locked, "the ordinary library was lesson-locked");
         let selected = e
             .form
             .fields
@@ -127,7 +125,6 @@ impl Library {
             query,
             kinds,
             cursor,
-            locked,
             selected,
             detail,
             example,
@@ -140,7 +137,6 @@ impl Library {
             && self.kinds.iter().map(String::as_str).eq(COMMON)
             && self.cursor == 0
             && self.selected == COMMON[0]
-            && !self.locked
     }
 }
 

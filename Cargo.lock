@@ -7851,7 +7851,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-compute"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "csv",
@@ -7876,7 +7876,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-core"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -7903,7 +7903,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-dist"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "flate2",
@@ -7919,7 +7919,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-files"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "calamine",
@@ -7939,7 +7939,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-infer"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "ort",
@@ -7960,7 +7960,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-kernels"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "aho-corasick",
  "foldhash 0.2.0",
@@ -7970,7 +7970,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-language"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "fs2",
@@ -7986,7 +7986,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-models"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "fs2",
@@ -8001,7 +8001,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-neural"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -8009,7 +8009,7 @@ dependencies = [
 
 [[package]]
 name = "textflow-semantic"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "rayon",
@@ -8020,10 +8020,11 @@ dependencies = [
 
 [[package]]
 name = "textflow-studio"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "async-channel",
+ "dirs 6.0.0",
  "embed-resource",
  "gpui-liquid-glass",
  "resvg",
@@ -8034,11 +8035,12 @@ dependencies = [
  "textflow-core",
  "textflow-models",
  "tiny-skia",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "textflow-wasm"
-version = "0.4.3"
+version = "0.4.4"
 dependencies = [
  "anyhow",
  "serde",

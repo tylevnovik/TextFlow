@@ -114,6 +114,8 @@ pub struct Studio {
     pub notice: Notice,
     pub confirm: Dialog<Confirm>,
     pub editor: Option<Editor>,
+    pub(crate) files: Option<files::Browser>,
+    pub(crate) recent_folder: Option<PathBuf>,
     pub find: Option<find::Finder>,
     pub guide: Option<guide::Guide>,
     pub coach: coach::Coach,
@@ -130,7 +132,6 @@ pub struct Studio {
     pub analysis: results::Analysis,
     pub history: research::History,
     pub models: models::Center,
-    tutorial_run: bool,
     pub monitor: monitor::Monitor,
     pub export: Option<Value>,
     pub panel_width: f32,
@@ -179,6 +180,8 @@ impl Studio {
             notice: Notice::default(),
             confirm: Dialog::default(),
             editor: None,
+            files: None,
+            recent_folder: None,
             find: None,
             guide: None,
             coach: Default::default(),
@@ -195,7 +198,6 @@ impl Studio {
             analysis: Default::default(),
             history: Default::default(),
             models: Default::default(),
-            tutorial_run: false,
             monitor: monitor::Monitor::new(cx),
             export: None,
             panel_width: 940.,
@@ -643,13 +645,7 @@ impl Studio {
             Op::RunWorkflow | Op::RunExperimentMatrix => {
                 self.dict.loaded = Default::default();
                 self.notice.done("运行完成，结果已保存");
-                if op != Op::RunWorkflow
-                    || !std::mem::take(&mut self.tutorial_run)
-                    || self.page != Page::Overview
-                    || !self.open_tutorial_result(w, cx)
-                {
-                    self.go(Page::Results, w, cx);
-                }
+                self.go(Page::Results, w, cx);
             }
             Op::ExportQuick | Op::ExportProject | Op::ExportConcordance | Op::ExportCounts => {
                 self.export = Some(v);
@@ -742,7 +738,6 @@ impl Studio {
     fn start_workflow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         // Attach the comparison constraint before a dirty graph is saved
         // so the deferred run has the same checks as the direct path.
-        self.tutorial_run = self.page == Page::Overview && self.teaching_project();
         let mut request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
         self.practice_starting_run(&mut request.payload);
         if self.graph.dirty {
@@ -845,7 +840,8 @@ impl Studio {
             }
             return;
         }
-        if self.find.is_some()
+        if self.files.is_some()
+            || self.find.is_some()
             || self.guide.is_some()
             || self.monitor.panel.is_some()
             || self.orb_input_focused(w, cx)
@@ -1226,17 +1222,23 @@ impl Studio {
         if !self.ready {
             return bar;
         }
-        bar = bar.child(
-            tool(
-                "find-all",
-                Icon::TextSearch,
-                "全局查找  ·  Ctrl + P",
-                false,
-                cx,
-            )
-            .guided(self, p)
-            .on_click(cx.listener(|s, _, w, cx| s.open_finder(w, cx))),
-        );
+        let finder = tool(
+            "find-all",
+            Icon::TextSearch,
+            "全局查找  ·  Ctrl + P",
+            false,
+            cx,
+        )
+        .guided(self, p)
+        .on_click(cx.listener(|s, _, w, cx| s.open_finder(w, cx)));
+        #[cfg(feature = "capture")]
+        let finder = row()
+            .flex_shrink_0()
+            .on_children_prepainted(|bounds, _, cx| {
+                gpui_liquid_glass::capture::record("find-all", &bounds, cx)
+            })
+            .child(finder);
+        bar = bar.child(finder);
         let run = || {
             button(
                 "run",
@@ -1702,6 +1704,7 @@ impl Render for Studio {
                 self.guide.as_ref().map(|guide| guide.render(w, p, cx)),
                 add_modal,
             )
+            .when_some(self.file_layer(w, p, cx), add_modal)
             .when_some(self.monitor_view(w, p, cx), add_modal)
             .when_some(confirm, add_modal)
             // A picker can defer a second overlay of its own. Queue the assistant

@@ -303,6 +303,31 @@ fn matches(entries: &[Entry], text: &str) -> Vec<usize> {
     items.sort_unstable();
     items.into_iter().map(|(_, i)| i).collect()
 }
+
+// The scroll handle consumes positions in the filtered list. Matching by
+// title here could open a similarly named workflow node or a sibling table.
+fn result_slot(entries: &[Entry], visible: &[usize], key: &str) -> Option<usize> {
+    visible.iter().position(|&i| {
+        entries
+            .get(i)
+            .is_some_and(|entry| matches!(&entry.target, Target::Result(id) if id == key))
+    })
+}
+
+// Keep the original entry index in the anchor. Filtering can change the
+// display slot and a project can contain several sheets with the same name.
+fn sheet_index(entries: &[Entry], visible: &[usize], kind: &str, id: &str) -> Option<usize> {
+    visible.iter().copied().find(|&i| {
+        entries.get(i).is_some_and(
+            |entry| matches!(&entry.target, Target::Dictionary(k, t) if k == kind && t == id),
+        )
+    })
+}
+
+fn sheet_anchor(i: usize) -> String {
+    format!("find-sheet-{i}")
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Section {
     #[default]
@@ -463,6 +488,26 @@ pub struct Finder {
 }
 
 impl Finder {
+    pub(super) fn sheet_target(&self, kind: &str, id: &str) -> Option<String> {
+        if self.in_orb() {
+            return None;
+        }
+        sheet_index(&self.entries, &self.visible, kind, id).map(sheet_anchor)
+    }
+
+    pub(super) fn reveal_sheet(&self, index: usize) {
+        if !self.in_orb()
+            && self
+                .entries
+                .get(index)
+                .is_some_and(|entry| matches!(&entry.target, Target::Dictionary(..)))
+            && let Some(slot) = self.visible.iter().position(|&i| i == index)
+        {
+            self.scroll
+                .scroll_to_item_strict(slot, ScrollStrategy::Center);
+        }
+    }
+
     pub(crate) fn in_orb(&self) -> bool {
         self.coach || self.form_title.is_some()
     }
@@ -524,6 +569,18 @@ impl Studio {
 
     pub(super) fn open_finder(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.find_mode(false, w, cx)
+    }
+    /// Reveal an existing result entry in the regular finder without changing
+    /// the query, keyboard selection or focus. Only a user action opens it.
+    pub(crate) fn reveal_find_result(&self, key: &str) -> bool {
+        let Some(f) = self.find.as_ref().filter(|f| !f.in_orb()) else {
+            return false;
+        };
+        let Some(slot) = result_slot(&f.entries, &f.visible, key) else {
+            return false;
+        };
+        f.scroll.scroll_to_item_strict(slot, ScrollStrategy::Center);
+        true
     }
     pub(crate) fn coach_index(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.find_mode(true, w, cx)
@@ -861,14 +918,28 @@ impl Finder {
                         } else {
                             10.
                         }));
+                        let anchor = match &item.target {
+                            Target::Result(key) => Some(format!("find-result-{key}")),
+                            Target::Dictionary(..) => Some(sheet_anchor(i)),
+                            _ => None,
+                        };
                         #[cfg(feature = "capture")]
                         let outer = {
-                            let field_id = match &item.target {
+                            let control_id = match &item.target {
                                 Target::Field(key) => Some(format!("find-field-{key}")),
-                                _ => None,
+                                _ => anchor.clone(),
                             };
-                            outer.on_children_prepainted(move |bounds, _, cx| {
-                                if let Some(id) = &field_id {
+                            outer.on_children_prepainted(move |bounds, w, cx| {
+                                // The sought result may not be in the virtual list yet.
+                                // Let the capture driver scroll via any visible ordinary row.
+                                if !embedded && let Some(b) = bounds.first() {
+                                    gpui_liquid_glass::capture::record(
+                                        &format!("plain-find-row-{pos}"),
+                                        &[*b, w.content_mask().bounds],
+                                        cx,
+                                    );
+                                }
+                                if let Some(id) = &control_id {
                                     gpui_liquid_glass::capture::record(id, &bounds, cx);
                                 }
                                 if embedded {
@@ -891,7 +962,13 @@ impl Finder {
                                     })
                                     .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
                                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
-                                    .child(line),
+                                    .child(line)
+                                    .when_some(anchor, |row, id| {
+                                        s.orb_mark(
+                                            row.relative(),
+                                            coach::Subject::Control(id.into()),
+                                        )
+                                    }),
                             ),
                         )
                     })
@@ -984,7 +1061,54 @@ impl Finder {
 
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Form, Item, Page, Target, field_entries, guided_matches, matches};
+    use super::{
+        Entry, Form, Item, Page, Target, field_entries, guided_matches, matches, result_slot,
+        sheet_anchor, sheet_index,
+    };
+
+    #[test]
+    fn sheet_anchors_use_kind_and_id_even_after_search_reorders_rows() {
+        let sheet = |kind: &str, id: &str| {
+            Entry::new(
+                Target::Dictionary(kind.into(), id.into()),
+                Page::Dictionary,
+                "词表",
+                "项目词表",
+                kind,
+                "",
+            )
+        };
+        let entries = [
+            sheet("stopwords", "a"),
+            sheet("phrase_lexicon", "b"),
+            sheet("phrase_lexicon", "a"),
+        ];
+        let visible = matches(&entries, "phrase_lexicon");
+        assert_eq!(visible, [1, 2]);
+        let find = |kind, id| sheet_index(&entries, &visible, kind, id).map(sheet_anchor);
+        assert_eq!(find("phrase_lexicon", "a").as_deref(), Some("find-sheet-2"));
+        assert_eq!(find("phrase_lexicon", "b").as_deref(), Some("find-sheet-1"));
+        assert_eq!(find("stopwords", "a"), None);
+        assert_eq!(find("phrase_lexicon", "missing"), None);
+    }
+
+    #[test]
+    fn result_anchors_follow_the_filtered_slot_and_distinguish_matching_names() {
+        let row = |target, name| Entry::new(target, Page::Results, "结果表", name, "", "");
+        let entries = [
+            row(Target::Node("node".into()), "词频统计"),
+            row(Target::Result("keyword_result".into()), "关键词提取"),
+            row(Target::Result("frequency_table__2".into()), "词频统计"),
+            row(Target::Result("frequency_table".into()), "词频统计"),
+        ];
+        let locate = |query, key| result_slot(&entries, &matches(&entries, query), key);
+        assert_eq!(locate("", "frequency_table"), Some(3));
+        assert_eq!(locate("词频", "frequency_table"), Some(2));
+        assert_eq!(locate("词频", "frequency_table__2"), Some(1));
+        assert_eq!(locate("词频", "keyword_result"), None);
+        assert_eq!(locate("关键词", "keyword_result"), Some(0));
+        assert_eq!(locate("", "node"), None);
+    }
 
     #[test]
     fn a_stale_field_cannot_jump_to_a_changed_prerequisite_or_a_different_label() {

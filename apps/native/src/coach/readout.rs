@@ -1,7 +1,7 @@
 //! Read only the in-memory result projections and archived run summaries.
 //! The regular concordance worker retrieves the original text from the run.
 use super::lexicon::phrase;
-use crate::{Context, Page, ScrollStrategy, Studio, Value, Window, clip, field, rows};
+use crate::{Context, Page, Studio, Value, Window, clip, field, rows};
 use anyhow::{Context as _, Result, ensure};
 use textflow_core::result_key;
 
@@ -40,16 +40,21 @@ fn keywords_for(run: &Value, tables: &Value, row: &Value) -> Option<usize> {
         .iter()
         .find(|n| n["node_type"] == "corpus_input")?;
     let docs = rows(&input["output_previews"]["corpus"]["rows"]);
-    rows(&tables[KEYWORDS]).iter().position(|candidate| {
-        candidate["scope"] == "doc"
-            && candidate["keyword"] == row["keyword"]
-            && !field(candidate, "doc_id").is_empty()
-            && docs.iter().any(|doc| {
-                doc["doc_id"] == candidate["doc_id"]
-                    && doc["institution"] == row["institution"]
-                    && (row["year"].is_null() || doc["year"] == row["year"])
-            })
-    })
+    rows(&tables[KEYWORDS])
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| {
+            candidate["scope"] == "doc"
+                && candidate["keyword"] == row["keyword"]
+                && !field(candidate, "doc_id").is_empty()
+                && docs.iter().any(|doc| {
+                    doc["doc_id"] == candidate["doc_id"]
+                        && doc["institution"] == row["institution"]
+                        && (row["year"].is_null() || doc["year"] == row["year"])
+                })
+        })
+        .min_by_key(|(_, candidate)| candidate["doc_id"] != "R01")
+        .map(|(index, _)| index)
 }
 
 fn pair(row: &Value) -> bool {
@@ -86,10 +91,11 @@ fn representative(run: &Value, tables: &Value, course: usize) -> Option<(usize, 
                 let doc = keywords_for(run, tables, row)?;
                 Some((i, doc))
             })
-            .min_by_key(|&(i, _)| {
+            .min_by_key(|&(i, doc)| {
                 (
                     results[i]["keyword"] != phrase(2),
                     results[i]["institution"] != "清源生态研究院",
+                    tables[KEYWORDS][doc]["doc_id"] != "R01",
                 )
             });
     }
@@ -146,23 +152,10 @@ pub(super) fn select(
         .items
         .position(index)
         .context("请先展开完整结果表，再核对练习行")?;
+    ensure!(s.reveal_result_row(index), "请先切回结果表，再核对练习行");
     s.grid.items.select_at(position);
-    s.grid
-        .scroll
-        .scroll_to_item_strict(position, ScrollStrategy::Center);
     cx.notify();
     Ok(())
-}
-
-pub(crate) fn inspect_result(
-    s: &mut Studio,
-    course: usize,
-    w: &mut Window,
-    cx: &mut Context<Studio>,
-) -> Result<()> {
-    let (index, _) =
-        target(s, course).context("未找到可追溯的练习行，请检查短语词表和工作流后重新运行")?;
-    select(s, key(course), index, w, cx)
 }
 
 pub(super) fn showing(s: &Studio, name: &str, index: usize) -> bool {
@@ -182,42 +175,16 @@ pub(crate) fn has_result(s: &Studio, course: usize) -> bool {
         })
 }
 
-pub(super) fn prepare_evidence(
-    s: &mut Studio,
-    course: usize,
-    w: &mut Window,
-    cx: &mut Context<Studio>,
-) -> Result<()> {
-    let (index, doc) = target(s, course).context("运行中缺少可核对的原文线索，请重新运行练习")?;
-    if course == 2 {
-        select(s, KEYWORDS, doc, w, cx)?;
-    } else if !showing(s, key(course), index) {
-        select(s, key(course), index, w, cx)?;
-    }
-    ensure!(
-        s.evidence_target().is_some(),
-        "未找到逐篇分词记录，请重新运行练习"
-    );
-    Ok(())
-}
-
-pub(crate) fn evidence(
-    s: &mut Studio,
-    course: usize,
-    w: &mut Window,
-    cx: &mut Context<Studio>,
-) -> Result<()> {
-    prepare_evidence(s, course, w, cx)?;
-    s.open_evidence(w, cx);
-    Ok(())
-}
-
 pub(super) fn document_table(s: &Studio) -> bool {
     s.analysis.key == KEYWORDS && s.analysis.quick.is_none() && s.analysis.comparison.is_none()
 }
 
+/// Absolute source index, not the visible slot after sorting or searching.
+/// Resolving the target neither runs a search nor selects the row.
 pub(super) fn exercise_row(s: &Studio, course: usize, evidence: bool) -> Option<usize> {
-    if s.analysis.quick.is_some()
+    if s.page != Page::Results
+        || s.grid.job.is_some()
+        || s.analysis.quick.is_some()
         || s.analysis.comparison.is_some()
         || s.analysis.evidence.is_some()
     {
@@ -568,6 +535,28 @@ mod tests {
         run["execution_plan"]["analysis_outputs"][key(2)]["pass"] = json!(2);
         table[KEYWORDS][2]["doc_id"] = json!("unrelated");
         assert!(representative(&run, &table, 2).is_none());
+    }
+
+    #[test]
+    fn institution_trace_finds_r01_even_when_later_years_and_peer_documents_come_first() {
+        let mut run = saved("run", 2, 2);
+        run["node_runs"][1]["output_previews"]["corpus"]["rows"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"doc_id":"R01","institution":"清源生态研究院","year":2022}));
+        let tables = json!({
+            "institution_keyword_cooccurrence":[
+                {"institution":"清源生态研究院","year":2023,"keyword":"雨水花园"},
+                {"institution":"清源生态研究院","year":2022,"keyword":"雨水花园"}
+            ],
+            "keyword_result":[
+                {"keyword":"雨水花园","scope":"doc","doc_id":"B"},
+                {"keyword":"雨水花园","scope":"doc","doc_id":"A"},
+                {"keyword":"雨水花园","scope":"project","doc_id":"R01"},
+                {"keyword":"雨水花园","scope":"doc","doc_id":"R01"}
+            ]
+        });
+        assert_eq!(representative(&run, &tables, 2), Some((1, 3)));
     }
 
     #[test]

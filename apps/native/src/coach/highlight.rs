@@ -258,8 +258,9 @@ impl Studio {
         let course = self.coach.active_course()?;
         match self.coach.active_stage()? {
             Stage::Inspect => readout::exercise_row(self, course, false),
-            Stage::Evidence => readout::exercise_row(self, course, true)
-                .filter(|i| self.grid.items.selected != Some(*i)),
+            // A filter can select its first row on its own. Keep the row
+            // addressable until the actual pointer action has been observed.
+            Stage::Evidence => readout::exercise_row(self, course, true),
             _ => None,
         }
     }
@@ -312,8 +313,7 @@ impl Studio {
             Stage::Workshop(route, index) => {
                 return Goal::Action(route.steps()[index].action(self)).target(self);
             }
-            // The practice CSV opens from the orb, never the file chooser.
-            Stage::Preview => return None,
+            Stage::Preview => "import",
             Stage::Map => "mapping",
             Stage::Import => "confirm-import",
             Stage::Table => "new-sheet",

@@ -670,7 +670,7 @@ impl Step {
             Graph(edit) => {
                 ensure!(bare_project(s), MANUAL);
                 ensure!(edit != Edit::Tune, "请自行核对过滤条件。");
-                plan::apply(s, 0, edit)?;
+                plan::apply_personal(s, edit)?;
             }
             Save => {
                 ensure!(bare_project(s), MANUAL);

@@ -164,14 +164,13 @@ impl Form {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, CoachTarget, Form, Item, point, px, size};
+    use super::{Bounds, Form, Item, point, px, reveal_offset, size};
 
     #[test]
     fn reveal_only_scrolls_clipped_rows_and_clamps_to_the_viewport() {
         let rect = |y, height| Bounds::new(point(px(0.), px(y)), size(px(300.), px(height)));
         let viewport = rect(120., 240.);
-        let reveal =
-            |y, height| CoachTarget::offset(px(-100.), px(500.), viewport, rect(y, height));
+        let reveal = |y, height| reveal_offset(px(-100.), px(500.), viewport, rect(y, height));
         assert_eq!(reveal(155., 55.), px(-100.));
         assert_eq!(reveal(-20., 55.), px(0.));
         assert_eq!(reveal(480., 60.), px(-370.));

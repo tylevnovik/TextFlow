@@ -1,5 +1,6 @@
 //! Locked practice, explicit handoff, project isolation and the in-form finder.
 use super::*;
+use crate::coach::Subject;
 use std::{fmt::Write as _, time::Instant};
 
 struct CoachPosition {
@@ -29,7 +30,7 @@ impl CoachPosition {
 impl Host {
     pub(super) async fn coach_tools(&self, cx: &mut AsyncApp) -> Result<()> {
         capture::resize(self.h, (1280., 800.), cx).await?;
-        capture::checked_click(self.h, "coach-start", 0, (36., 18.), cx)?;
+        self.practice_start("城市交通词频与原文核对", cx).await?;
         self.coach_step(1, cx).await?;
         let lesson = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
@@ -49,21 +50,7 @@ impl Host {
             self.coach_step(step, cx).await?;
             let start = Instant::now();
             match step {
-                2 => {
-                    // A single Enter opens the mapping editor. Submitting the
-                    // two fields still requires a separate deliberate action.
-                    self.key("enter", cx)?;
-                    self.coach_step(step, cx).await?;
-                    ensure!(
-                        self.update(cx, |s, _, _| s.practice_locked()
-                            && s.editor.is_some()
-                            && s.coach_preview_ready(0)
-                            && !s.coach_map_ready(0)
-                            && s.ws.corpus.is_empty())?,
-                        "one Enter must open mapping without applying it"
-                    );
-                    self.frame("compact-coach-enter-mapping", cx).await?;
-                }
+                2 => self.handoff_mapping(cx).await?,
                 3 => docs = self.handoff_import(cx).await?,
                 4 => self.switch_tool_projects(&lesson, &docs, cx).await?,
                 7 => {
@@ -81,11 +68,11 @@ impl Host {
                 }
                 _ => {}
             }
-            // Inspect the read-only result before the final click dismisses
-            // it. Esc would exit the lesson rather than close just the form.
+            // A manual import is already complete on resumption. Keep the
+            // comparison and export receipts open for the data checks below.
             if step >= 17 {
                 self.reveal_practice_receipt(step, cx).await?;
-            } else {
+            } else if step != 3 {
                 self.practice_step(step, cx).await?;
             }
             self.update(cx, |s, _, _| {
@@ -150,17 +137,30 @@ impl Host {
     }
 
     async fn reveal_practice_receipt(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
-        for _ in 0..3 {
+        // The export form can require several explicit format choices.
+        // Its receipt is actionable, but opening the folder is not part of
+        // this replay. Only the highlighted close button may finish it.
+        let receipt = |s: &Studio| {
+            s.editor.as_ref().is_some_and(|e| match step {
+                17 => e.form.title == "运行对比",
+                18 => e.form.title.starts_with("导出完成"),
+                _ => false,
+            })
+        };
+        for _ in 0..10 {
             self.practice_press(cx).await?;
-            if self.update(cx, |s, _, _| {
-                s.editor
-                    .as_ref()
-                    .is_some_and(|e| matches!(e.form.intent, crate::forms::Intent::Read))
-            })? {
+            if self.update(cx, |s, _, _| receipt(s))? {
                 break;
             }
+            self.coach_step(step, cx).await?;
         }
         self.coach_step(step, cx).await?;
+        let close = if step == 17 { "form-commit" } else { "form-x" };
+        ensure!(
+            self.update(cx, |s, _, _| receipt(s)
+                && s.practice_target() == Some(Subject::Control(close.into())))?,
+            "step {step} did not stop at the visible receipt's close action"
+        );
         if step == 17 {
             self.frame("coach-playback-comparison", cx).await?;
             self.wait_for_practice_input(step, cx).await?;
@@ -172,6 +172,66 @@ impl Host {
             self.frame("coach-playback-export", cx).await?;
         }
         Ok(())
+    }
+
+    async fn handoff_mapping(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (template, body) = self.update(cx, |s, _, _| {
+            (
+                s.import.template.clone(),
+                textflow_core::ingest::field_list(&s.import.template),
+            )
+        })?;
+        self.key("enter", cx)?;
+        self.coach_step(2, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_locked()
+                && s.practice_target() == Some(Subject::Control("mapping".into()))
+                && s.editor.is_none()
+                && s.coach_preview_ready(0)
+                && !s.coach_map_ready(0)
+                && s.ws.corpus.is_empty())?,
+            "Enter replaced the required click on the mapping control"
+        );
+        self.practice_press(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, cx| s.practice_target()
+                == Some(Subject::Control("form-input-body".into()))
+                && s.editor
+                    .as_ref()
+                    .and_then(|e| e.guide_value("body", cx))
+                    .as_ref()
+                    == Some(&body))?,
+            "the mapping form did not open at the project's ordinary body value"
+        );
+        self.frame("compact-coach-enter-mapping", cx).await?;
+        self.practice_press(cx).await?;
+        self.coach_card_button("practice-exit", cx)?;
+        self.frame("compact-coach-paused-mapping", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, cx| !s.practice_locked()
+                && !s.coach.visible()
+                && s.coach.step_number() == 2
+                && s.import.template == template
+                && s.ws.corpus.is_empty()
+                && s.editor
+                    .as_ref()
+                    .and_then(|e| e.guide_value("body", cx))
+                    .as_deref()
+                    == Some("标题\n摘要"))?,
+            "leaving the exercise lost or applied the uncommitted two-line input"
+        );
+        // The ordinary editor can still be cancelled separately. Reopen it
+        // through the lesson and finish the mapping with real field edits.
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_none()
+                && s.import.template == template
+                && s.coach_preview_ready(0)
+                && !s.coach_map_ready(0))?,
+            "cancelling the mapping changed the preview"
+        );
+        self.resume_tool_practice(2, cx).await
     }
 
     async fn handoff_import(&self, cx: &mut AsyncApp) -> Result<Vec<Value>> {
@@ -196,7 +256,7 @@ impl Host {
                     && s.coach_imported(0))?,
             "manual import did not create one complete corpus"
         );
-        self.resume_tool_practice(3, cx).await?;
+        self.resume_tool_practice(4, cx).await?;
         Ok(docs)
     }
 

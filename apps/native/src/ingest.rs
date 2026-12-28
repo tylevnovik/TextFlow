@@ -18,17 +18,17 @@ impl Studio {
         let Some(project) = self.project() else {
             return;
         };
-        if self.teaching_project() {
+        if !self.ws.corpus.is_empty() {
             // File picker, paste and drop all commit through the same preview.
             // Keep that preview intact if the user declines to mix the corpora.
             payload["project_id"] = json!(project.id);
             let detail = format!(
-                "「{}」已有 {} 篇文档。导入后，新资料可能和模拟数据一起参与分析。要单独分析自己的资料，请取消并按 Ctrl+N 新建项目。",
+                "「{}」已有 {} 篇文档。新文档会追加到同一语料库。若要单独分析，请取消并按 Ctrl+N 新建项目。",
                 clip(&project.name, 28),
                 count(self.ws.corpus.len())
             );
             self.ask(
-                Question::new("导入到教学示例？", detail, "追加到示例"),
+                Question::new("追加到当前项目？", detail, "确认追加"),
                 Confirm::Submit(Op::ImportProjectFiles, payload),
                 w,
                 cx,
@@ -80,7 +80,7 @@ impl Studio {
                 "extra_metadata" => "扩展元数据",
                 _ => results::column_name(target),
             };
-            form.push(Item::pick(&format!("source-{i}"), title, current, options));
+            form.push(Item::pick(&format!("source-{i}"), title, current, options).expandable());
             let aliases = display(&rule["aliases"]);
             form.push(
                 Item::flag(

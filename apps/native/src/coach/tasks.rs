@@ -88,7 +88,7 @@ tasks! {
         TuneTutorial("调整参考流程参数", "改参数 示例 教学 试一试",
             "在参考项目概览打开精灵球，点「调参」。只改一个参数，应用修改后再次运行。");
         CompareTutorial("查看参考项目两次运行的变化", "看变化 示例 对比参数 教学",
-            "运行参考项目两次后，在概览打开精灵球，点「对比」核对参数和目标结果的变化。");
+            "在概览打开精灵球，点「对比」。核对基准和对照两次运行，再点「对比」。");
     }
     Corpus {
         ImportCorpus("导入语料", "选择文件 数据 导入文本 批量 CSV TSV TXT Excel XLS XLSX JSON JSONL Ctrl+I",
@@ -146,7 +146,7 @@ tasks! {
         DropFiles("拖入语料文件", "导入 拖放 拖拽 文件 拖到这里",
             "在项目语料库把本地文件拖进内容区，松开后检查预览、字段和正文，再确认导入。");
         ConfirmImport("确认导入预览中的文件", "确认导入 追加写入 预览完成",
-            "检查预览、目标项目和正文，点「确认导入」写入语料。教学项目点「确认导入」后再确认。");
+            "核对预览和正文，点「确认导入」。项目已有文档时，核对项目名称后点「确认追加」。");
         CancelImport("取消导入预览", "返回语料库 退出预览 放弃导入",
             "预览时点「返回语料库」，放弃本次预览和未保存的映射改动，保留原文件和项目语料。");
         SearchCorpus("搜索语料库中的记录", "筛选 查找 Ctrl+F 文档标题 机构 年份",
@@ -690,10 +690,9 @@ impl Task {
             return Some("请先回到语料库确认导入，或点「返回语料库」取消当前预览。");
         }
         if self.lesson().is_some() {
-            return self
-                .lesson_id(&s.ws)
-                .is_none()
-                .then_some("未找到这项参考流程，可在「全部项目」从空白开始练习。");
+            return self.lesson_id(&s.ws).is_none().then_some(
+                "未找到这项参考流程。打开精灵球，选「从空白项目练习」也可以自己搭建流程。",
+            );
         }
         let run_count = s.project().map_or(0, |p| p.run_history.len());
         let no_docs = s.ws.corpus.is_empty();
@@ -894,7 +893,7 @@ impl Task {
             ReadTutorial | TuneTutorial | CompareTutorial => {
                 let project = s.project()?;
                 let Some(lesson) = overview::tutorial::project(project) else {
-                    return Some("在「全部项目」的模拟数据项目卡片点「进入」，打开原始教学示例。");
+                    return Some("在「全部项目」找到随附的论文、专利或机构项目，点「进入」。");
                 };
                 match self {
                     ReadTutorial if no_docs => {
@@ -1589,9 +1588,6 @@ impl Task {
                 }
                 Page::Models => s.open_models(w, cx),
                 Page::Dictionary => {}
-                // The overview opens the lesson's intended table after a run.
-                Page::Workflow
-                    if self == Run && s.page == Page::Overview && s.teaching_project() => {}
                 _ if matches!(
                     self,
                     Monitor
@@ -1716,7 +1712,8 @@ impl Task {
                 }
                 cx.notify();
             }
-            ConfirmImport if s.teaching_project() => s.confirm_import(w, cx),
+            // Existing documents already trigger the ordinary append confirmation.
+            ConfirmImport if !s.ws.corpus.is_empty() => s.confirm_import(w, cx),
             ConfirmImport | CancelImport => {
                 s.show(preview_decision(s, self == ConfirmImport), w, cx)
             }
@@ -1813,7 +1810,7 @@ impl Task {
             }
             DocumentInfo => {
                 if let Some(record) = s.selected().map(|row| row.into_owned()) {
-                    s.details("文档信息", &record, w, cx);
+                    s.document_info(&record, w, cx);
                 }
             }
             Sources => s.sources(w, cx),
@@ -2326,8 +2323,7 @@ impl Task {
                                 RemoveUserModel => s.remove_model(m, w, cx),
                                 RepairModel => s.review_model(m, None, w, cx),
                                 OfflineModel => s.choose_files(
-                                    false,
-                                    "选择模型目录中的文件",
+                                    crate::files::Kind::Model,
                                     move |s, paths, w, cx| {
                                         if let Some(source) = paths.into_iter().next() {
                                             s.review_model(m, Some(source), w, cx)
@@ -2362,8 +2358,7 @@ impl Task {
                         s.review_model(m, None, w, cx);
                     } else {
                         s.choose_files(
-                            false,
-                            "选择一个 NuGet 包",
+                            crate::files::Kind::Accelerator,
                             move |s, paths, w, cx| {
                                 if let Some(file) = paths.into_iter().next() {
                                     s.review_model(m, Some(file), w, cx);

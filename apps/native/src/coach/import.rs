@@ -1,10 +1,9 @@
-//! The coach uses the ordinary CSV reader, preview, field mapper and transaction.
-//! Only the exact bundled exercise may be imported on the learner's behalf.
+//! Read-only guidance for the ordinary file picker, mapping form and import preview.
 use super::{Coach, Stage, Track};
-use crate::{Config, Context, Page, Studio, Value, Window, corpus::Import, field, json, rows};
+use crate::{Studio, Value, corpus::Import, field, rows};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, sync::LazyLock};
-use textflow_core::ingest::{mapping_slots, revise};
+use textflow_core::ingest::mapping_slots;
 
 struct Example {
     filename: &'static str,
@@ -121,7 +120,11 @@ fn example(course: usize) -> Option<&'static Example> {
     EXAMPLES.get(course)
 }
 
-pub(crate) fn lesson_column(target: &str) -> Option<&'static str> {
+pub(crate) fn file_name(course: usize) -> Option<&'static str> {
+    example(course).map(|e| e.filename)
+}
+
+fn lesson_column(target: &str) -> Option<&'static str> {
     match target {
         "doc_id" => Some("编号"),
         "title" => Some("标题"),
@@ -132,12 +135,27 @@ pub(crate) fn lesson_column(target: &str) -> Option<&'static str> {
     }
 }
 
-// Keep guidance out of the ordinary form. The source-* order follows the
-// current template, including user changes and any extra vendor fields.
+// Compare the live controls in display order. The body is multiline, but the
+// separator is typed literally into a single-line field. No draft is changed.
+pub(crate) fn mapping_fields(template: &Value) -> Vec<(String, String)> {
+    let mut fields = vec![
+        ("body".into(), "标题\n摘要".into()),
+        ("delimiter".into(), "\\n".into()),
+        ("skip_empty".into(), "true".into()),
+    ];
+    for (i, slot) in mapping_slots(template).iter().enumerate() {
+        if let Some(name) = lesson_column(field(slot, "target_field")) {
+            fields.push((format!("source-{i}"), name.into()));
+        }
+    }
+    fields
+}
+
 fn mapping_hint(template: &Value, key: &str) -> Option<String> {
     match key {
-        "body" => Some("第一行填「标题」，第二行填「摘要」，再点「更新预览」。".into()),
-        "delimiter" => Some("本课用 \\n 让标题和摘要分行。".into()),
+        "body" => Some("把原来的列名替换为两行，第一行填「标题」，第二行填「摘要」。".into()),
+        "delimiter" => Some("只填一个 \\n（反斜线和小写 n），让标题与摘要分行。".into()),
+        "skip_empty" => Some("勾选「跳过空字段」，缺少某一列内容时就不会多出空行。".into()),
         _ => {
             let index = key.strip_prefix("source-")?.parse::<usize>().ok()?;
             let slots = mapping_slots(template);
@@ -145,23 +163,6 @@ fn mapping_hint(template: &Value, key: &str) -> Option<String> {
             Some(format!("本课选「{name}」列。"))
         }
     }
-}
-
-// Use the exact form conversion used by “字段映射与正文”. The first preview
-// includes metadata but deliberately leaves the title out of the body.
-fn mapped_template(template: &Value, include_title: bool) -> anyhow::Result<Value> {
-    let mut form = json!({
-        "body": if include_title { "标题\n摘要" } else { "摘要" },
-        "delimiter": "\\n", "skip_empty": true
-    });
-    for (i, slot) in mapping_slots(template).iter().enumerate() {
-        let Some(source) = lesson_column(field(slot, "target_field")) else {
-            continue;
-        };
-        form[format!("source-{i}")] = source.into();
-        form[format!("required-{i}")] = false.into();
-    }
-    revise(template, &form)
 }
 
 impl Coach {
@@ -180,7 +181,6 @@ impl Coach {
 }
 
 impl Studio {
-    // These checks apply only to the coach's advice and delegated actions.
     // The regular preview may be confirmed independently of the lesson.
     pub(crate) fn lesson_needs_mapping(&self) -> bool {
         self.coach
@@ -206,7 +206,7 @@ impl Studio {
         let stage = self.coach.book.as_ref()?.stage();
         if !self.import.active {
             return (stage != Stage::Preview)
-                .then_some("预览已关闭。在精灵里点「打开练习 CSV」，重新核对字段。");
+                .then_some("预览已关闭。请在语料库点「选择文件」，重新选中本课 CSV 并核对字段。");
         }
         if self.import.stale {
             return Some("预览已失效。点「重新预览」核对文件和正文。");
@@ -247,101 +247,35 @@ impl Studio {
             example(course).is_some_and(|e| e.imported(&p.source_files, &self.ws.corpus))
         })
     }
-
-    fn coach_import_guard(&mut self, course: usize, cx: &mut Context<Self>) -> bool {
-        let reason = if self.coach.import_lesson(self.pid()) != Some(course) {
-            "当前项目或步骤已变化，请重新选择练习。"
-        } else if self.busy.is_some() || self.editor.is_some() || self.confirm.active() {
-            "请先完成当前操作"
-        } else if !self.coach_empty_corpus() {
-            EXISTING_DATA
-        } else {
-            return true;
-        };
-        self.coach_problem(reason.into(), cx);
-        false
-    }
-
-    fn coach_keep_preview(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        self.go(Page::Corpus, w, cx);
-        let issue = self.coach_import_issue(course).unwrap_or(OTHER_PREVIEW);
-        self.coach_problem(issue.into(), cx);
-    }
-
-    pub(crate) fn coach_preview(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = example(course) else { return };
-        if !self.coach_import_guard(course, cx) {
-            return;
-        }
-        self.coach.message.clear();
-        if self.coach_preview_ready(course) {
-            self.go(Page::Corpus, w, cx);
-            return;
-        }
-        if self.import.active || !self.import.paths.is_empty() {
-            self.coach_keep_preview(course, w, cx);
-            return;
-        }
-        let setup = (|| -> anyhow::Result<_> {
-            let file = Config::detect()?.resources.join("coach").join(e.filename);
-            let generic = self
-                .ws
-                .profiles
-                .iter()
-                .find(|p| p["source_profile"] == "generic")
-                .ok_or_else(|| anyhow::anyhow!("未找到通用导入模板"))?;
-            let template = mapped_template(generic, false)?;
-            self.preview_sources(vec![file], template, w, cx)
-        })();
-        if let Err(err) = setup {
-            self.coach_problem(format!("无法打开练习文件 · {err:#}"), cx);
-        }
-    }
-
-    pub(crate) fn coach_map(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.coach_import_guard(course, cx) {
-            return;
-        }
-        if !self.coach_preview_ready(course) {
-            self.coach_keep_preview(course, w, cx);
-            return;
-        }
-        match mapped_template(&self.import.template, true) {
-            Ok(template) => {
-                self.import.template = template;
-                self.inspect(w, cx);
-            }
-            Err(err) => self.coach_problem(format!("请核对字段映射 · {err:#}"), cx),
-        }
-    }
-
-    pub(crate) fn coach_import(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.coach_import_guard(course, cx) {
-            return;
-        }
-        if !self.coach_map_ready(course) {
-            // The learner may have reopened the file after leaving Map.
-            // Repair only this exercise's preview, never write it in the same action.
-            if self.lesson_needs_mapping() {
-                self.coach_map(course, w, cx);
-            } else {
-                self.coach_keep_preview(course, w, cx);
-            }
-            return;
-        }
-        self.confirm_import(w, cx);
-    }
 }
 
 const EXISTING_DATA: &str = "现有资料与练习要求不一致，已保留原项目。请在空白项目重新开始本课。";
-const OTHER_PREVIEW: &str =
-    "当前预览与本课文件不符。请自行处理，或点「返回语料库」取消预览后在精灵里打开练习 CSV。";
+const OTHER_PREVIEW: &str = "当前预览与本课文件不符。可继续处理当前文件，或点「返回语料库」取消预览，再点「选择文件」选中本课 CSV。";
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::coach::{Bookmark, Goal, tasks::Task};
-    use crate::{Op, PathBuf, engine::Session};
+    use crate::{Config, Op, PathBuf, engine::Session, json};
+    use textflow_core::ingest::revise;
+
+    // Reproduce a complete form submission in tests, including untouched
+    // optional columns. Production guidance can only read the current form.
+    fn mapped_template(template: &Value, include_title: bool) -> anyhow::Result<Value> {
+        let mut form = json!({});
+        for (i, rule) in mapping_slots(template).iter().enumerate() {
+            form[format!("source-{i}")] = rule["source_field"].clone();
+            form[format!("required-{i}")] = (rule["required"] == true).into();
+        }
+        for (key, value) in mapping_fields(template) {
+            form[&key] = match key.as_str() {
+                "skip_empty" => (value == "true").into(),
+                "body" if !include_title => "摘要".into(),
+                _ => value.into(),
+            };
+        }
+        revise(template, &form)
+    }
 
     #[test]
     fn coach_field_advice_follows_the_actual_form_slots() {
@@ -351,6 +285,20 @@ mod tests {
             {"target_field":"raw_text"},
             {"target_field":"doc_id"}
         ]});
+        assert_eq!(
+            mapping_fields(&template),
+            [
+                ("body", "标题\n摘要"),
+                ("delimiter", "\\n"),
+                ("skip_empty", "true"),
+                ("source-0", "机构"),
+                ("source-2", "摘要"),
+                ("source-3", "编号"),
+                ("source-4", "标题"),
+                ("source-5", "年份"),
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        );
         for (key, column) in [
             ("source-0", "机构"),
             ("source-2", "摘要"),
@@ -364,6 +312,11 @@ mod tests {
             mapping_hint(&template, "delimiter")
                 .unwrap()
                 .contains("\\n")
+        );
+        assert!(
+            mapping_hint(&template, "skip_empty")
+                .unwrap()
+                .contains("勾选")
         );
         for key in [
             "source-1",
@@ -408,23 +361,45 @@ mod tests {
     #[test]
     fn lessons_use_real_csv_previews_and_preserve_the_reader_digest() -> anyhow::Result<()> {
         let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
-        let generic: Value =
+        let catalog: Value =
             serde_json::from_str(include_str!("../../../../resources/native-catalog.json"))?;
+        let blank: Value = serde_json::from_str(include_str!(
+            "../../../../resources/bundled_sample_workspace/blank/project.json"
+        ))?;
+        let generic = &blank["import_template"];
+        assert_eq!(*generic, catalog["profiles"][0]);
         let mut reader = Session::new(Config {
             workspace: PathBuf::new(),
             resources: resources.clone(),
         });
-        for course in 0..3 {
+        assert_eq!(file_name(3), None);
+        for (course, filename) in ["transport.csv", "patents.csv", "institutions.csv"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(file_name(course), Some(filename));
             let example = example(course).unwrap();
             assert_eq!(example.records.len(), 18);
             let mut draft = Import {
                 active: true,
-                paths: vec![resources.join("coach").join(example.filename)],
-                template: generic["profiles"][0].clone(),
+                paths: vec![resources.join("coach").join(filename)],
+                template: generic.clone(),
                 ..Default::default()
             };
+            // The untouched English profile can read all 18 records, even
+            // though the Chinese columns still need mapping by the learner.
+            draft.preview = reader.call(Op::InspectSources,
+                &json!({"file_paths":draft.paths, "import_template":draft.template, "interactive":true}),
+                |_| {})?;
+            assert!(example.preview(&draft));
+            assert!(!example.mapped(&draft));
+            assert_eq!(
+                draft.preview["samples"][0]["examples"][0]["mapped"]["raw_text"],
+                ""
+            );
+            assert_eq!(draft.confirmation()?["import_template"], *generic);
             for include_title in [false, true] {
-                draft.template = mapped_template(&draft.template, include_title)?;
+                draft.template = mapped_template(generic, include_title)?;
                 draft.preview = reader.call(Op::InspectSources,
                     &json!({"file_paths":draft.paths, "import_template":draft.template, "interactive":true}),
                     |_| {})?;

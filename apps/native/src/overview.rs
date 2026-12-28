@@ -1,48 +1,9 @@
 use super::*;
 pub(crate) mod tutorial;
 
-pub(crate) const SAMPLE_SOURCE: &str = "模拟数据 · 虚构记录";
-
-/// Old versions generated a complete question as the project's description.
-/// Do not infer this from a project name, a question mark or a bookmark alone.
-pub(crate) fn project_notes(description: &str) -> &str {
-    if description
-        .trim()
-        .ends_with("？ 练习使用模拟数据，可以自由修改。")
-    {
-        SAMPLE_SOURCE
-    } else {
-        description
-    }
-}
-
-/// The list and the overview use a single caption, independent of the
-/// project's saved lesson progress. All other project notes stay editable.
-pub(crate) fn project_caption(description: &str, reference: bool) -> String {
-    let description = project_notes(description).trim();
-    if description == SAMPLE_SOURCE {
-        return SAMPLE_SOURCE.to_owned();
-    }
-    let generated = description.starts_with("教学模拟数据，由 TextFlow 生成。");
-    let details = if generated {
-        description.split_once('\n').map_or("", |(_, text)| text)
-    } else {
-        description
-    };
-    let short = details
-        .trim()
-        .trim_start_matches("目标：")
-        .split("处理流程：")
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if reference || generated {
-        if short.is_empty() {
-            return SAMPLE_SOURCE.to_owned();
-        }
-        return format!("{SAMPLE_SOURCE} · {short}");
-    }
-    short.to_owned()
+/// Only empty notes need a display fallback. The saved text is user-editable.
+pub(crate) fn project_notes(description: &str) -> Option<&str> {
+    (!description.trim().is_empty()).then_some(description)
 }
 
 impl Studio {
@@ -94,15 +55,7 @@ impl Studio {
                 p.amber,
             ),
         ];
-        let sample = tutorial::project(project).is_some()
-            || field(&project.settings["sample_project"], "license_note")
-                .starts_with("教学模拟数据");
-        let description = project_caption(&project.description, sample);
-        let intro = if description.is_empty() {
-            "暂无项目备注"
-        } else {
-            &description
-        };
+        let intro = project_notes(&project.description).unwrap_or("暂无项目备注");
         let name = project.name.clone();
         let cover = col()
             .relative()
@@ -720,30 +673,23 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{SAMPLE_SOURCE, project_caption, project_notes};
+    use super::project_notes;
 
     #[test]
-    fn old_project_questions_become_a_source_notice_in_both_places() {
-        let old = "大家在谈论哪些出行问题？ 练习使用模拟数据，可以自由修改。";
-        assert_eq!(project_notes(old), SAMPLE_SOURCE);
-        assert_eq!(project_caption(old, false), SAMPLE_SOURCE);
-        assert_eq!(project_caption(SAMPLE_SOURCE, true), SAMPLE_SOURCE);
-        let user = "我的问题是哪些机构在合作？";
-        assert_eq!(project_caption(user, false), user);
-        assert_eq!(
-            project_caption(user, true),
-            format!("{SAMPLE_SOURCE} · {user}")
-        );
+    fn captions_preserve_personal_and_legacy_notes_verbatim() {
+        for notes in [
+            "  目标：稀土趋势报告。处理流程：先导入文档。  ",
+            "大家在谈论哪些出行问题？ 练习使用模拟数据，可以自由修改。",
+            "教学模拟数据，由 TextFlow 生成。仅供演示。\n目标：整理报告。",
+            "模拟数据 · 虚构记录",
+        ] {
+            assert_eq!(project_notes(notes), Some(notes));
+        }
     }
 
     #[test]
-    fn reference_projects_keep_provenance_and_their_research_summary() {
-        let full = "教学模拟数据，由 TextFlow 生成。仅供演示。\n目标：稀土趋势报告。处理流程：先导入文档。";
-        assert_eq!(
-            project_caption(full, true),
-            format!("{SAMPLE_SOURCE} · 稀土趋势报告。")
-        );
-        assert_eq!(project_caption("", true), SAMPLE_SOURCE);
-        assert_eq!(project_caption("", false), "");
+    fn only_blank_notes_use_the_page_fallback() {
+        assert_eq!(project_notes(""), None);
+        assert_eq!(project_notes("\n  \t"), None);
     }
 }

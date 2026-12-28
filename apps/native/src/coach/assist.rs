@@ -2,6 +2,8 @@ use super::*;
 use anyhow::{Context as _, Result, ensure};
 use tasks::Task as Action;
 
+const EXAMPLE_HINT: &str = "请回到操作精灵，按提示点击圈出的控件继续练习。";
+
 /// The catalog is built from the same definitions as the graph editor, also
 /// including compatible plug-ins. Re-resolve an entry before executing it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -291,6 +293,10 @@ impl Studio {
         if !self.coach_can_act() {
             return;
         }
+        if self.coach.active_course().is_some() {
+            self.coach_problem(EXAMPLE_HINT.into(), cx);
+            return;
+        }
         w.focus(&self.focus, cx);
         self.coach.message.clear();
         if let Some(Goal::Action(action)) = self.coach.goal.as_ref()
@@ -327,51 +333,19 @@ impl Studio {
                 self.coach_problem(format!("{e:#}"), cx)
             }
         } else if let Some(stage) = self.coach.active_stage() {
-            if let Stage::Personal(step) = stage {
-                if let Err(e) = step.locate(self, w, cx) {
-                    self.coach_problem(format!("{e:#}"), cx)
-                }
-                return;
-            }
-            if let Some(c) = self.coach.active_course()
-                && matches!(stage, Stage::Table | Stage::Phrase)
-            {
-                if self.coach_has_table(c) {
-                    self.coach_table(c, w, cx);
-                } else {
-                    self.switch_dictionary("phrase_lexicon".into(), String::new(), w, cx);
-                }
-                return;
-            }
-            self.coach_page(stage.page(), w, cx);
-            if stage.page() == Page::Settings {
-                self.locate_setting(w, cx);
-            } else if stage.page() == Page::Models {
-                self.locate_model(w, cx);
-            }
-            let Some(c) = self.coach.active_course() else {
-                cx.notify();
-                return;
-            };
             match stage {
-                Stage::Map if self.coach_preview_ready(c) => {
-                    self.map_form(w, cx);
-                    self.coach_field("body", w, cx);
-                }
-                Stage::Graph(Step::Tune) => {
-                    let (kind, id) = plan::tune_target(c);
-                    if let Err(e) = self.coach_parameter(kind, id, w, cx) {
-                        self.coach_problem(format!("{e:#}"), cx)
+                Stage::Personal(step) => {
+                    if let Err(e) = step.locate(self, w, cx) {
+                        self.coach_problem(format!("{e:#}"), cx);
                     }
+                    return;
                 }
-                Stage::Evidence => {
-                    if let Err(e) = readout::prepare_evidence(self, c, w, cx) {
-                        self.coach_problem(format!("{e:#}"), cx)
-                    }
-                }
-                Stage::Inspect => {
-                    if let Err(e) = readout::inspect_result(self, c, w, cx) {
-                        self.coach_problem(format!("{e:#}"), cx)
+                Stage::Workshop(..) => {
+                    self.coach_page(stage.page(), w, cx);
+                    match stage.page() {
+                        Page::Settings => self.locate_setting(w, cx),
+                        Page::Models => self.locate_model(w, cx),
+                        _ => {}
                     }
                 }
                 _ => {}
@@ -383,108 +357,20 @@ impl Studio {
     pub(super) fn coach_action(
         &mut self,
         stage: Stage,
-        c: usize,
+        _course: usize,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<()> {
-        use Stage::*;
         match stage {
-            Personal(step) => return step.perform(self, w, cx),
-            Workshop(route, index) => {
-                let stop = route.steps()[index];
+            Stage::Personal(step) => step.perform(self, w, cx),
+            Stage::Workshop(route, index) => {
+                let stop = route.steps().get(index).context("请重新选择练习步骤")?;
                 if let Some(reason) = stop.blocked(self) {
                     anyhow::bail!(reason)
                 }
-                return Goal::Action(stop.action(self)).perform(self, w, cx);
+                Goal::Action(stop.action(self)).perform(self, w, cx)
             }
-            _ => {}
+            _ => anyhow::bail!(EXAMPLE_HINT),
         }
-        ensure!(
-            self.analysis.quick.is_none(),
-            "请先导出需要的临时统计，再点「返回语料库」。"
-        );
-        let book = self.coach.book.as_ref().context("请先选择练习")?;
-        if matches!(stage, Graph(_) | Save | Run | Rerun) {
-            plan::example_graph(self, c, &book.workflow)?;
-        }
-        if matches!(stage, Run | Rerun) {
-            book.check_parameters(self, stage == Rerun)?;
-        }
-        if matches!(stage, Compare | Export) {
-            ensure!(
-                book.matches_run(self, true),
-                "当前结果与练习中的两次运行不符。请回到「用新参数再跑一次」，核对工作流后重新运行。"
-            );
-        }
-        if !matches!(stage, Preview | Map | Import) {
-            ensure!(
-                !self.import.active && self.coach_imported(c),
-                "项目中的资料已经变化。请收起练习，按 F2 使用单项操作，或从空白项目重新开始。"
-            );
-        }
-        match stage {
-            Preview => self.coach_preview(c, w, cx),
-            Map => self.coach_map(c, w, cx),
-            Import => self.coach_import(c, w, cx),
-            Table => self.coach_table(c, w, cx),
-            Phrase => self.coach_phrase(c, w, cx),
-            Graph(step) => {
-                self.coach_page(Page::Workflow, w, cx);
-                plan::apply(self, c, step)?;
-            }
-            Save => {
-                self.coach_page(Page::Workflow, w, cx);
-                ensure!(
-                    plan::status(self, c, Step::Wire)?,
-                    "请先接好练习中的输入和输出"
-                );
-                if self.check_graph(false, w, cx) {
-                    self.save_graph(w, cx)
-                }
-            }
-            Run | Rerun => {
-                ensure!(
-                    plan::status(
-                        self,
-                        c,
-                        if stage == Rerun {
-                            Step::Tune
-                        } else {
-                            Step::Wire
-                        }
-                    )?,
-                    "请先检查流程连接和本次的参数"
-                );
-                self.coach_page(Page::Workflow, w, cx);
-                self.run(w, cx);
-            }
-            Inspect => readout::inspect_result(self, c, w, cx)?,
-            Evidence => readout::evidence(self, c, w, cx)?,
-            Compare => {
-                let baseline = book.first.clone();
-                self.coach_page(Page::History, w, cx);
-                let history = &self.project().context("请先打开练习")?.run_history;
-                ensure!(history.len() >= 2, "请先完成两次运行");
-                let payload = json!({"left_run_id":baseline,"right_run_id":history[history.len()-1]["run_id"]});
-                self.history.index = history.len() - 1;
-                self.send(Op::CompareRuns, payload, w, cx);
-            }
-            Export => {
-                ensure!(!latest(self).is_empty(), "这个项目还没有可导出的运行");
-                if self.analysis.quick.is_some() {
-                    self.go(Page::Overview, w, cx)
-                }
-                self.choose_result(readout::key(c).into(), w, cx);
-                self.send(
-                    Op::ExportProject,
-                    json!({"run_id":latest(self),"from_snapshot":true,
-                    "formats":["xlsx","csv","png","html"],"include_audit":false}),
-                    w,
-                    cx,
-                )
-            }
-            Personal(_) | Workshop(_, _) | Complete => {}
-        }
-        Ok(())
     }
 }

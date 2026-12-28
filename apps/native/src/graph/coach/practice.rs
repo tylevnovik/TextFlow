@@ -1,9 +1,7 @@
 //! Single steps for the assistant. Read the live draft each time so manual
 //! additions, undo and changes to the selected workflow are all respected.
-use super::{
-    COURSES, Course, Link, Step, Studio, Workflow, Workspace, editable, example_graph, unique,
-};
-use crate::{Context, Window};
+use super::super::commands::link_choices;
+use super::{COURSES, Course, Link, Step, Studio, Workflow, Workspace, example_graph, unique};
 use anyhow::{Context as _, Result, ensure};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,81 +99,36 @@ pub(crate) fn next_link(s: &Studio, course: usize) -> Result<Option<Connection>>
         .transpose()
 }
 
-// The ordinary form owns these identifiers until it is submitted or closed.
-// A display label is never used as a node or port identifier.
-pub(in crate::graph) struct LinkPreset {
-    course: usize,
-    project: String,
-    workflow: String,
-    from: String,
-    output: String,
-    to: String,
-    input: String,
+// The regular connection picker is unfiltered. Identify the desired entry by
+// both node and port IDs, even when several visible names are identical.
+fn candidate_value(
+    flow: &Workflow,
+    ws: &Workspace,
+    selected: &str,
+    wanted: Link<'_>,
+) -> Result<String> {
+    ensure!(selected == wanted.0, "请先在左侧列表选中连线起点");
+    let n = flow.node(selected).context("找不到连线起点")?;
+    let choices = link_choices(flow, ws, n);
+    let mut matches = choices
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.endpoints() == wanted);
+    let (index, _) = matches.next().context("请检查目标端口是否已被占用")?;
+    ensure!(matches.next().is_none(), "连线端口重复，请检查节点");
+    Ok(index.to_string())
 }
 
-impl LinkPreset {
-    fn new(
-        course: usize,
-        project: &str,
-        workflow: &str,
-        (from, output, to, input): Link<'_>,
-    ) -> Self {
-        Self {
-            course,
-            project: project.to_owned(),
-            workflow: workflow.to_owned(),
-            from: from.to_owned(),
-            output: output.to_owned(),
-            to: to.to_owned(),
-            input: input.to_owned(),
-        }
-    }
-
-    pub(in crate::graph) fn matches(&self, pair: (&str, &str, &str, &str)) -> bool {
-        pair == (
-            self.from.as_str(),
-            self.output.as_str(),
-            self.to.as_str(),
-            self.input.as_str(),
-        )
-    }
-
-    pub(in crate::graph) fn validate(&self, s: &Studio) -> Result<()> {
-        ensure!(
-            s.pid() == self.project && s.graph.draft.workflow_id == self.workflow,
-            "项目或工作流已经切换，请重新选择连线"
-        );
-        let next = first_link(checked(s, self.course)?, &s.graph.draft, &s.ws)?;
-        ensure!(
-            next.is_some_and(|pair| self.matches(pair)),
-            "待连接的端口已变化，请重新选择连线"
-        );
-        Ok(())
-    }
-}
-
-pub(crate) fn open_link(
-    s: &mut Studio,
-    course: usize,
-    w: &mut Window,
-    cx: &mut Context<Studio>,
-) -> Result<()> {
-    editable(s)?;
-    ensure!(
-        s.editor.is_none() && !s.confirm.active(),
-        "请先完成当前窗口的操作"
-    );
+pub(crate) fn pair_value(s: &Studio, course: usize) -> Result<String> {
     let flow = &s.graph.draft;
     let link = first_link(checked(s, course)?, flow, &s.ws)?.context("本课需要的连线已经接好")?;
-    let preset = LinkPreset::new(course, s.pid(), &flow.workflow_id, link);
-    s.graph.traced_from = None;
-    s.graph.center(&preset.from);
-    s.link_node_dialog(Some(preset), w, cx)
+    candidate_value(flow, &s.ws, &s.graph.selected, link)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{forms::Kind, graph::commands::link_picker};
     use serde_json::{Value, json};
 
     fn workspace() -> Result<Workspace> {
@@ -251,6 +204,7 @@ mod tests {
                 .map(|pair| (pair[0], pair[1]))
                 .chain([("dictionary_input", "apply_dictionary_rules")]);
             let total = path.len();
+            let mut decisions = 0;
             for (index, (a, b)) in expected.enumerate() {
                 c.check_path(&flow, &ws, "practice")?;
                 assert_eq!(ordinal(c, &flow, &ws, Step::Wire), Some((index + 1, total)));
@@ -258,9 +212,25 @@ mod tests {
                 let description = describe(&flow, link)?;
                 assert_eq!(flow.node(&description.from).unwrap().node_type, a);
                 assert_eq!(flow.node(&description.to).unwrap().node_type, b);
+                let choices = link_choices(&flow, &ws, flow.node(link.0).unwrap());
+                let index = candidate_value(&flow, &ws, link.0, link)?.parse::<usize>()?;
+                assert_eq!(choices[index].endpoints(), link);
+                let picker = link_picker(&choices);
+                let Kind::Pick(options) = picker.kind else {
+                    anyhow::bail!("expected a port picker")
+                };
+                assert_eq!(options.len(), choices.len());
+                assert_eq!(options[index].0, index.to_string());
+                assert_eq!(options[index].1, choices[index].label);
+                assert!(picker.required);
+                assert_eq!(picker.value, if choices.len() == 1 { "0" } else { "" });
+                if choices.len() > 1 {
+                    decisions += 1;
+                }
                 assert_eq!(first_link(c, &flow, &ws)?, Some(link));
                 flow = super::super::linked(&flow, &ws, &[link])?;
             }
+            assert!(decisions > 0 && decisions < total);
             assert_eq!(first_link(c, &flow, &ws)?, None);
             assert_eq!(ordinal(c, &flow, &ws, Step::Wire), None);
             assert!(c.complete(&flow, &ws, Step::Wire)?);
@@ -321,13 +291,24 @@ mod tests {
         assert_eq!(visible.source, "同名节点");
         assert_eq!(visible.target, "同名节点");
         assert_ne!(visible.from, visible.to);
-        let preset = LinkPreset::new(2, "demo", "practice", link);
-        assert!(preset.matches(link));
-        assert!(!preset.matches((to, out, from, input)));
-        assert!(!preset.matches((from, "wrong", to, input)));
-        assert!(!preset.matches((from, out, to, "wrong")));
+        // Give the ordinary picker an earlier, equally compatible target with
+        // the very same display name, and verify it isn't silently selected.
+        let mut ambiguous = flow.clone();
+        let mut extra = flow.node(to).unwrap().clone();
+        extra.node_id = "competing".into();
+        ambiguous.nodes.insert(0, extra);
+        let choices = link_choices(&ambiguous, &ws, ambiguous.node(from).unwrap());
+        assert!(choices.len() > 1);
+        assert!(link_picker(&choices).value.is_empty());
+        let index = candidate_value(&ambiguous, &ws, from, link)?.parse::<usize>()?;
+        assert!(index > 0);
+        assert_eq!(choices[index].endpoints(), link);
+        assert_ne!(choices[0].label, choices[index].label);
+        assert!(candidate_value(&flow, &ws, to, link).is_err());
+        assert!(candidate_value(&flow, &ws, from, (from, "wrong", to, input)).is_err());
+        assert!(candidate_value(&flow, &ws, from, (from, out, to, "wrong")).is_err());
         let updated = super::super::linked(&flow, &ws, &[link])?;
-        assert!(!preset.matches(first_link(c, &updated, &ws)?.unwrap()));
+        assert!(candidate_value(&updated, &ws, from, link).is_err());
         Ok(())
     }
 

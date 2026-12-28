@@ -399,30 +399,42 @@ impl Host {
             self.update(cx, |s, _, _| s.import.active && s.import.paths.len() == 1)?,
             "Drop did not open a preview after closing"
         );
-        let before = self.update(cx, |s, _, _| (s.pid().to_owned(), s.ws.corpus.len()))?;
+        let (id, documents, preview) = self.update(cx, |s, _, _| -> Result<_> {
+            Ok((
+                s.pid().to_owned(),
+                s.ws.corpus.len(),
+                s.import.confirmation()?,
+            ))
+        })??;
+        ensure!(
+            documents > 0,
+            "append confirmation needs an existing corpus"
+        );
         self.click("confirm-import", 0, cx)?;
         self.frame("compact-tutorial-import-warning", cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.teaching_project()
+            self.update(cx, |s, _, _| s.pid() == id
+                && s.ws.corpus.len() == documents
                 && s.confirm.active()
                 && s.import.active
                 && s.busy.is_none())?,
-            "Import into the teaching corpus was not held for confirmation"
+            "append to an existing corpus was not held for confirmation"
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| !s.confirm.active()
-                && s.import.confirmation().is_ok()
-                && s.pid() == before.0
-                && s.ws.corpus.len() == before.1)?,
-            "Declining a teaching import changed the corpus or lost the preview"
+                && s.import.active
+                && s.import.confirmation().is_ok_and(|v| v == preview)
+                && s.pid() == id
+                && s.ws.corpus.len() == documents)?,
+            "declining an append changed the project or its preview"
         );
         self.click("back-corpus", 0, cx)?;
         self.ready(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.page == Page::Corpus && !s.import.active)?,
-            "Could not cancel the teaching project preview"
+            "could not cancel the import preview"
         );
         self.update(cx, |s, w, cx| {
             appearance::set_material(Surface::Glass, w, cx);

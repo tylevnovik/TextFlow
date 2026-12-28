@@ -343,35 +343,14 @@ impl Studio {
         )
     }
     pub fn add_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.add_node_with_kind("", false, w, cx)
-    }
-
-    pub(crate) fn add_node_with_kind(
-        &mut self,
-        kind: &str,
-        locked: bool,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         if self.busy.is_some() {
             return;
         }
-        if (locked || !kind.is_empty()) && self.ws.definition(kind).is_none() {
-            self.notice
-                .attention("当前节点库没有这项操作，请检查节点或插件是否可用");
-            cx.notify();
-            return;
-        }
-        let required = locked.then(|| kind.to_owned());
-        let form = Form::node_library(&self.ws.node_definitions, kind, locked, w, cx);
+        let form = Form::node_library(&self.ws.node_definitions, w, cx);
         self.show(
-            form.commit("添加到画布", move |s, v, _, _| {
+            form.commit("添加到画布", |s, v, _, _| {
                 let kind = field(&v, "kind");
                 ensure!(!kind.is_empty(), "请先选择一个节点");
-                ensure!(
-                    required.as_deref().is_none_or(|id| id == kind),
-                    "请选择本步指定的节点"
-                );
                 let id = coach::add(s, kind)?;
                 let cfg = &s.graph.draft.node(&id).unwrap().config;
                 if matches!(
@@ -427,70 +406,27 @@ impl Studio {
         }
     }
     pub fn link_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() || self.graph.draft.node(&self.graph.selected).is_none() {
+        if self.busy.is_some() {
             return;
         }
-        if let Err(error) = self.link_node_dialog(None, w, cx) {
-            self.notice.attention(error.to_string());
-            cx.notify();
-        }
-    }
-
-    pub(super) fn link_node_dialog(
-        &mut self,
-        preset: Option<coach::practice::LinkPreset>,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
         let g = &self.graph.draft;
-        let n = g.node(&self.graph.selected).context("请先选择连线起点")?;
-        let mut values = vec![];
-        let mut options = vec![];
-        let mut links = vec![];
-        for edge in &g.edges {
-            if edge.to_node == n.node_id || edge.from_node == n.node_id {
-                links.push(connection_label(g, edge));
-            }
+        let Some(n) = g.node(&self.graph.selected) else {
+            return;
+        };
+        let choices = link_choices(g, &self.ws, n);
+        if choices.is_empty() {
+            self.notice
+                .attention("没有空闲的兼容端口，可先添加下游节点或断开已有连接");
+            cx.notify();
+            return;
         }
-        for target in &g.nodes {
-            if g.cyclic(&n.node_id, &target.node_id) {
-                continue;
-            }
-            for out in &n.outputs {
-                for input in &target.inputs {
-                    if preset.as_ref().is_some_and(|p| {
-                        !p.matches((&n.node_id, &out.port_id, &target.node_id, &input.port_id))
-                    }) {
-                        continue;
-                    }
-                    if !self.ws.port_compatibility.can_link(out, input) {
-                        continue;
-                    }
-                    let occupied = g.edges.iter().any(|e| {
-                        e.to_node == target.node_id
-                            && e.to_port == input.port_id
-                            && (input.extra.get("allow_multiple") != Some(&Value::Bool(true))
-                                || (e.from_node == n.node_id && e.from_port == out.port_id))
-                    });
-                    if occupied {
-                        continue;
-                    }
-                    let label = format!("{} → {} · {}", out.label, target.label, input.label);
-                    options.push((values.len().to_string(), label));
-                    values.push((
-                        n.node_id.clone(),
-                        out.port_id.clone(),
-                        target.node_id.clone(),
-                        input.port_id.clone(),
-                    ));
-                }
-            }
-        }
-        ensure!(
-            !options.is_empty(),
-            "没有空闲的兼容端口，可先添加下游节点或断开已有连接"
-        );
-        let mut fields = vec![Item::pick("pair", "输出 → 下游输入", "0", options)];
+        let mut fields = vec![link_picker(&choices)];
+        let links = g
+            .edges
+            .iter()
+            .filter(|e| e.to_node == n.node_id || e.from_node == n.node_id)
+            .map(|e| connection_label(g, e))
+            .collect::<Vec<_>>();
         if !links.is_empty() {
             fields.push(Item::note("当前连接", links.join("\n")))
         }
@@ -498,18 +434,17 @@ impl Studio {
             Form::new(format!("从「{}」连接", n.label), fields)
                 .detail("仅显示类型兼容、未占用且不会形成循环的输入端口。")
                 .commit("连接", move |s, v, _, _| {
-                    let index = field(&v, "pair").parse::<usize>()?;
-                    let (from, out, to, input) = values.get(index).context("请选择有效端口")?;
-                    ensure!(s.graph.selected == *from, "起点已更改，请重新选择连线");
-                    if let Some(required) = &preset {
-                        required.validate(s)?;
-                    }
+                    let index = field(&v, "pair")
+                        .parse::<usize>()
+                        .context("请选择下游输入")?;
+                    let choice = choices.get(index).context("请选择有效端口")?;
+                    let (from, out, to, input) = choice.endpoints();
+                    ensure!(s.graph.selected == from, "起点已更改，请重新选择连线");
                     coach::connect(s, out, to, input)
                 }),
             w,
             cx,
-        );
-        Ok(())
+        )
     }
     pub fn unlink_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
@@ -648,6 +583,86 @@ impl Studio {
         }
     }
 }
+
+/// The picker and callers locating a particular candidate use the same order.
+/// Identifiers, never display labels, determine which ports are connected.
+pub(super) struct LinkChoice {
+    from: String,
+    output: String,
+    to: String,
+    input: String,
+    pub(super) label: String,
+}
+
+impl LinkChoice {
+    pub(super) fn endpoints(&self) -> (&str, &str, &str, &str) {
+        (&self.from, &self.output, &self.to, &self.input)
+    }
+}
+
+pub(super) fn link_picker(choices: &[LinkChoice]) -> Item {
+    let options = choices
+        .iter()
+        .enumerate()
+        .map(|(i, entry)| (i.to_string(), entry.label.clone()))
+        .collect();
+    let initial = if choices.len() == 1 { "0" } else { "" };
+    Item::pick("pair", "输出 → 下游输入", initial, options)
+        .expandable()
+        .required()
+}
+
+pub(super) fn link_choices(g: &Workflow, ws: &Workspace, n: &Node) -> Vec<LinkChoice> {
+    let mut names = std::collections::HashSet::new();
+    let duplicates: std::collections::HashSet<_> = g
+        .nodes
+        .iter()
+        .map(|node| node.label.as_str())
+        .filter(|name| !names.insert(*name))
+        .collect();
+    let mut choices = Vec::new();
+    for (i, target) in g.nodes.iter().enumerate() {
+        if g.cyclic(&n.node_id, &target.node_id) {
+            continue;
+        }
+        for out in &n.outputs {
+            for input in &target.inputs {
+                if !ws.port_compatibility.can_link(out, input) {
+                    continue;
+                }
+                let occupied = g.edges.iter().any(|e| {
+                    e.to_node == target.node_id
+                        && e.to_port == input.port_id
+                        && (input.extra.get("allow_multiple") != Some(&Value::Bool(true))
+                            || (e.from_node == n.node_id && e.from_port == out.port_id))
+                });
+                if occupied {
+                    continue;
+                }
+                let label = if duplicates.contains(target.label.as_str()) {
+                    format!(
+                        "{} → {:02} {} · {}",
+                        out.label,
+                        i + 1,
+                        target.label,
+                        input.label
+                    )
+                } else {
+                    format!("{} → {} · {}", out.label, target.label, input.label)
+                };
+                choices.push(LinkChoice {
+                    from: n.node_id.clone(),
+                    output: out.port_id.clone(),
+                    to: target.node_id.clone(),
+                    input: input.port_id.clone(),
+                    label,
+                });
+            }
+        }
+    }
+    choices
+}
+
 fn connection_label(g: &Workflow, e: &workflow::Edge) -> String {
     let port = |id: &str, key: &str, output: bool| {
         if let Some(n) = g.node(id) {

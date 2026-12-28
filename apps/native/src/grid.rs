@@ -9,6 +9,12 @@ pub(crate) struct GridRow {
     pub record: usize,
 }
 
+impl GridRow {
+    fn result_id(self) -> String {
+        format!("result-row-{}", self.record)
+    }
+}
+
 #[derive(Default)]
 pub struct Grid {
     pub items: Selection,
@@ -25,6 +31,19 @@ impl Grid {
             detail: true,
             ..Default::default()
         };
+    }
+    // The scroll handle uses display slots. Never use a source index as a
+    // slot after a sort, filter, or a change to the frequency limit.
+    pub(super) fn reveal_record(&self, record: usize) -> bool {
+        if self.job.is_some() {
+            return false;
+        }
+        let Some(slot) = self.items.position(record) else {
+            return false;
+        };
+        self.scroll
+            .scroll_to_item_strict(slot, ScrollStrategy::Center);
+        true
     }
 }
 pub type Columns = Vec<(String, String, f32)>;
@@ -469,19 +488,18 @@ impl Studio {
         }
     }
     pub fn search_row(&self, p: Palette) -> Div {
+        let input = div()
+            .flex_1()
+            .max_w(px(286.))
+            .child(search_field(p, &self.search));
+        #[cfg(feature = "capture")]
+        let input = input.on_children_prepainted(|bounds, _, cx| {
+            gpui_liquid_glass::capture::record("grid-search", &bounds, cx);
+        });
         row()
             .flex_1()
             .gap(px(9.))
-            .child(
-                self.coach_frame(
-                    "grid-search",
-                    div()
-                        .flex_1()
-                        .max_w(px(286.))
-                        .child(search_field(p, &self.search)),
-                    p,
-                ),
-            )
+            .child(self.coach_frame("grid-search", input, p))
             .child(tiny(format!("{} 项", count(self.grid.items.visible.len())), p).flex_shrink_0())
     }
 
@@ -589,6 +607,10 @@ impl Studio {
                 range
                     .filter_map(|i| {
                         let index = *s.grid.items.visible.get(i)?;
+                        let at = GridRow {
+                            slot: i,
+                            record: index,
+                        };
                         let record = s.record(index)?;
                         let record = record.as_ref();
                         let selected = s.grid.items.selected == Some(index);
@@ -726,13 +748,7 @@ impl Studio {
                                     .when(inspecting, |cell| {
                                         s.orb_mark(
                                             cell.relative(),
-                                            crate::coach::Subject::Column(
-                                                key.clone(),
-                                                Some(GridRow {
-                                                    slot: i,
-                                                    record: index,
-                                                }),
-                                            ),
+                                            crate::coach::Subject::Column(key.clone(), Some(at)),
                                         )
                                     })
                                     .when(!inspecting, |cell| {
@@ -745,25 +761,33 @@ impl Studio {
                         ));
                         let slot = row().h(px(41.)).w_full().py(px(1.));
                         #[cfg(feature = "capture")]
-                        let slot =
-                            slot.when((i == 0 || selected) && s.page == Page::Results, |d| {
-                                d.on_children_prepainted(move |bounds, _, cx| {
-                                    if i == 0 {
-                                        gpui_liquid_glass::capture::record(
-                                            "result-first-row",
-                                            &bounds,
-                                            cx,
-                                        )
-                                    }
-                                    if selected {
-                                        gpui_liquid_glass::capture::record(
-                                            "result-selected-row",
-                                            &bounds,
-                                            cx,
-                                        )
-                                    }
-                                })
-                            });
+                        let slot = slot.when(s.page == Page::Results, |d| {
+                            let plain = s.prefs.orb_hidden;
+                            d.on_children_prepainted(move |bounds, w, cx| {
+                                gpui_liquid_glass::capture::record(&at.result_id(), &bounds, cx);
+                                if plain && let Some(b) = bounds.first() {
+                                    gpui_liquid_glass::capture::record(
+                                        &format!("plain-{}", at.result_id()),
+                                        &[*b, w.content_mask().bounds],
+                                        cx,
+                                    );
+                                }
+                                if i == 0 {
+                                    gpui_liquid_glass::capture::record(
+                                        "result-first-row",
+                                        &bounds,
+                                        cx,
+                                    )
+                                }
+                                if selected {
+                                    gpui_liquid_glass::capture::record(
+                                        "result-selected-row",
+                                        &bounds,
+                                        cx,
+                                    )
+                                }
+                            })
+                        });
                         Some(
                             slot.child(
                                 row()
@@ -777,8 +801,14 @@ impl Studio {
                                         d.bg(tint(brand(p), if p.dark { 45 } else { 23 }))
                                     })
                                     .when(!selected, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
+                                    .when(s.page == Page::Dictionary, |d| {
+                                        s.mark_dictionary_entry(d, index)
+                                    })
                                     .when(guided_row == Some(index), |d| {
-                                        s.orb_reading_target(d.relative())
+                                        s.orb_mark(
+                                            s.orb_reading_target(d.relative()),
+                                            crate::coach::Subject::Control(at.result_id().into()),
+                                        )
                                     })
                                     .child(
                                         text(
@@ -797,15 +827,7 @@ impl Studio {
                                         if selected { brand(p) } else { p.faint },
                                     )))
                                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                                        if s.select_grid_row(
-                                            GridRow {
-                                                slot: i,
-                                                record: index,
-                                            },
-                                            w,
-                                            cx,
-                                        ) && e.click_count() >= 2
-                                        {
+                                        if s.select_grid_row(at, w, cx) && e.click_count() >= 2 {
                                             s.activate_row(w, cx)
                                         }
                                     })),
@@ -830,8 +852,35 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::matches_view;
+    use super::{Grid, GridRow, matches_view};
     use serde_json::json;
+
+    #[test]
+    fn revealing_results_respects_filters_and_never_changes_the_selection() {
+        let records = [
+            json!({"term":"甲", "tf":2}),
+            json!({"term":"乙", "tf":8}),
+            json!({"term":"丙", "tf":4}),
+        ];
+        let mut grid = Grid::default();
+        grid.items.sort_by("tf");
+        grid.items.rebuild(&records, "", &[], |r| r["term"] != "乙");
+        assert_eq!(grid.items.visible, [2, 0]);
+        assert_eq!(grid.items.selected, Some(2));
+        assert!(grid.reveal_record(0));
+        assert!(!grid.reveal_record(1));
+        assert_eq!(grid.items.selected, Some(2));
+        assert_eq!(grid.items.ordinal(), Some(1));
+        let id = |slot| {
+            GridRow {
+                slot,
+                record: grid.items.visible[slot],
+            }
+            .result_id()
+        };
+        assert_eq!(id(0), "result-row-2");
+        assert_eq!(id(1), "result-row-0");
+    }
     #[test]
     fn resource_and_metadata_filters() {
         let r = json!({"doc_id":"d","year":2021,"extra_metadata":{"city":"北京","_source_file_name":"a.txt"}});

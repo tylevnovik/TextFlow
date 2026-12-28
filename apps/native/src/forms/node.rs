@@ -306,7 +306,15 @@ impl Panel {
     fn is_detail(&self, i: usize, field: &Item) -> bool {
         (!self.copy && (i < 2 || matches!(field.kind, Kind::Info))) || i >= self.end
     }
-    pub(super) fn tabs(&self, p: Palette, cx: &Context<Studio>) -> Div {
+    pub(super) fn tab_target(&self, index: usize, item: &Item) -> Option<&'static str> {
+        let detail = self.is_detail(index, item);
+        (!self.copy && self.end != 2 && self.details != detail).then_some(if detail {
+            "node-details"
+        } else {
+            "node-settings"
+        })
+    }
+    pub(super) fn tabs(&self, p: Palette, studio: &Studio, cx: &Context<Studio>) -> Div {
         let pages = if self.copy || self.end == 2 {
             let (label, id) = if self.details {
                 ("节点与连线", "node-details")
@@ -330,6 +338,7 @@ impl Panel {
                     if let Some(n) = e.form.node.as_mut() {
                         n.details = details;
                     }
+                    e.expanded = None;
                     reset(&e.scroll);
                     e.focus(w, cx);
                     cx.notify();
@@ -338,6 +347,7 @@ impl Panel {
             probe_pair(
                 row().w(px(284.)).flex_shrink_0().child(tabs),
                 ["node-settings".into(), "node-details".into()],
+                studio,
             )
         };
         row()
@@ -397,6 +407,8 @@ impl Editor {
         panel.restore = true;
         panel.details = false;
         self.coach = None;
+        self.expanded = None;
+        self.guide.take();
         self.error = None;
         reset(&self.scroll);
         self.focus(w, cx);
@@ -407,6 +419,7 @@ impl Editor {
         input: &Entity<InputState>,
         item: &Item,
         p: Palette,
+        studio: &Studio,
         cx: &Context<Studio>,
     ) -> Div {
         let Kind::Number(step) = item.kind else {
@@ -457,13 +470,16 @@ impl Editor {
             .gap(px(7.))
             .flex_shrink_0()
             .child(description)
-            .child(probe(
-                col()
-                    .w(px(102.))
-                    .flex_shrink_0()
-                    .child(Input::new(input).h(px(35.)).aria_label(item.label.clone())),
-                format!("form-input-{}", item.key),
-            ))
+            .child(
+                self.mark_probe(
+                    studio,
+                    col()
+                        .w(px(102.))
+                        .flex_shrink_0()
+                        .child(Input::new(input).h(px(35.)).aria_label(item.label.clone())),
+                    format!("form-input-{}", item.key),
+                ),
+            )
             .child(
                 probe_pair(
                     row().flex_shrink_0().child(stepper),
@@ -471,6 +487,7 @@ impl Editor {
                         format!("form-sub-{}", item.key),
                         format!("form-add-{}", item.key),
                     ],
+                    studio,
                 )
                 .id(("form-stepper", input.entity_id())),
             )
@@ -481,6 +498,7 @@ impl Editor {
         for (i, (f, control)) in self.form.fields.iter().zip(&self.controls).enumerate() {
             let extra = if f.current_hint().is_empty() { 0. } else { 24. };
             let mut h = match &f.kind {
+                Kind::Pick(_) if f.expandable => 65.,
                 Kind::Cards(cards) => 34. + 71. * (cards.len().div_ceil(2) as f32),
                 Kind::Line => 78.,
                 Kind::Multi(h) => h + 47.,
