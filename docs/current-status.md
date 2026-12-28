@@ -1,10 +1,10 @@
 # 当前交付状态
 
-本文介绍 v0.4.4 的本地源码和 Studio 便携版。最近一次公开发布为 [v0.4.0 便携版](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.0)。新版练习、节点选择器和默认推理引擎设置尚未公开发布。Studio 使用 GPUI 界面，Compute 可独立运行，二者共用本机分析库。桌面版和命令行版都可以按需调用同目录的 `textflow-infer.exe`。
+下载 [TextFlow Studio v0.4.4 Windows x64 便携版](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.4)，完整解压后双击 `textflow-studio.exe`。包内包含计算引擎、8 个离线模型和三份练习数据。Studio 和 Compute 共用本机分析库，都可以按需调用同目录的 `textflow-infer.exe`。
 
-v0.4.0 内置 8 个离线模型，新增从空项目开始的练习和可拖动的操作精灵。相比 v0.3.0，新增四种图排序算法、RAKE、C-Value、NC-Value、EmbedRank、MMR 去冗余及 Jaccard 和 Dice 相似度。请用构建该工作流的版本或支持对应算法的后续版本复算。
+v0.4.4 的练习和日常操作使用同一套界面。可在应用内选择文件，在节点库查看输入输出示例，在“设置 → 本机计算 → 推理引擎”修改新模型节点的默认引擎。已有节点保留原有设置。复算历史项目时，请使用支持原工作流算法和参数的版本。
 
-**如何辨认旧版**　2026 年 5 月发布的 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 使用旧前端和 Python 引擎。原生版开发期间也曾使用这个版本号。请下载文件名含 `0.4.0` 的 Studio 便携包，再按[迁移说明](migration.md)处理已有项目。
+**如何辨认旧版**　2026 年 5 月发布的 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 使用旧前端和 Python 引擎。原生版开发期间也曾使用这个版本号。请先备份项目，再按[迁移说明](migration.md)在 v0.4.4 中导入副本。
 
 ## 选择版本
 

@@ -4,13 +4,13 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 
 [桌面入门](docs/native-start.md) · [命令行](docs/compute.md) · [迁移旧项目](docs/migration.md) · [模型中心](docs/model-center.md) · [文档索引](docs/README.md) · [GitHub Wiki](https://github.com/tylevnovik/TextFlow/wiki)
 
-**[v0.4.0 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.0)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.0/TextFlow-Studio-0.4.0-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.0/SHA256SUMS)
+**[v0.4.4 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.4)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.4/TextFlow-Studio-0.4.4-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.4/SHA256SUMS)
 
 > 从 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 升级时，请先备份项目。打开原生版的“全部项目”，选择“迁移旧项目”，再核对[迁移报告](docs/migration.md)。
 
-> **第一次使用**　把整个 ZIP 解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 8 个模型已随包提供。点右侧的[操作精灵](docs/native-start.md#悬浮球和点选解释)查看提示。想试一次完整分析，选“从空白项目练习”。公开的 v0.4.0 使用旧版引导。
+> **第一次使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎、8 个模型和三份练习数据已随包提供。打开右侧的[操作精灵](docs/native-start.md#悬浮球和点选解释)，选“从空白项目练习 → 城市交通 → 开始练习”。
 
-> **当前源码 v0.4.4**　从“新建项目”开始，在应用内选取示例 CSV，自己搭流程、运行和导出。练习时精灵只放行当前步骤，按 Esc 即可自由操作。添加节点时先选用途，看过输入和输出示例再加到画布。在“设置 → 本机计算 → 推理引擎”选择新模型节点的默认引擎。[更新记录](CHANGELOG.md)
+> **试一批文档**　点“新建项目”，给空项目起名。打开“语料库 → 导入语料 → 示例数据”，选 `transport.csv` 再点“打开”。精灵会带你核对 18 条记录、搭建流程、运行和导出。按 Esc 退出引导后，可在原窗口继续操作。[三套练习](docs/tutorial-samples.md) · [更新记录](CHANGELOG.md)
 
 ![从项目概览查看年度分布、高频词、处理步骤和最近运行](docs/screens/home.png)
 
