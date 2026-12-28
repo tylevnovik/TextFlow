@@ -306,7 +306,10 @@ impl Studio {
         );
         // In a narrow window all eight categories share this one trigger.
         // Keep sheet, entry and toolbar actions off the category picker.
-        let control = row().flex_shrink_0().child(picker);
+        let control = self.orb_region(
+            row().relative().flex_shrink_0().child(picker),
+            "dictionary-category",
+        );
         match self.coach_target() {
             Some(kind) if model::DICTIONARIES.contains(&kind) => self.coach_frame(kind, control, p),
             _ => control,
@@ -382,7 +385,8 @@ impl Studio {
                                 )
                                 .guided(self, p)
                                 .on_click(cx.listener(|s, _, w, cx| s.import_dictionary(w, cx))),
-                            ),
+                            )
+                            .map(|d| self.orb_region(d.relative(), "dictionary-empty")),
                     ),
                 ),
             );
@@ -455,7 +459,7 @@ impl Studio {
             .flex_1()
             .h_full()
             .gap(px(13.))
-            .child(top)
+            .child(self.orb_region(top.relative(), "dictionary-sheet"))
             .child(
                 row()
                     .gap(px(8.))
@@ -491,7 +495,7 @@ impl Studio {
                             })),
                     ),
             )
-            .child(actions);
+            .child(self.orb_region(actions.relative(), "dictionary-tools"));
         if let Some(run) = pr.latest()
             && let names = rows(&run["execution_plan"]["route_names"])
             && names.len() > 1
@@ -675,7 +679,8 @@ impl Studio {
                             "dictionary-kinds",
                             &self.aux,
                             col().gap(px(4.)).children(entries),
-                        )),
+                        ))
+                        .map(|d| self.orb_region(d.relative(), "dictionary-category")),
                 )
                 .child(div().w(px(1.)).bg(rgb(line(p))));
         }

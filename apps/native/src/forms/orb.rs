@@ -29,7 +29,7 @@ impl Editor {
 impl Form {
     // Notes have no key. Keep their hit targets local to this form and leave
     // the original field keys (including those used by F2) untouched.
-    fn orb_key(&self, i: usize) -> String {
+    pub(crate) fn orb_key(&self, i: usize) -> String {
         let key = &self.fields[i].key;
         if key.is_empty() || key.starts_with('@') || self.fields[..i].iter().any(|f| f.key == *key)
         {
@@ -40,7 +40,10 @@ impl Form {
     }
 
     pub(super) fn orb_mark_field(&self, i: usize, row: Div, studio: &Studio) -> Div {
-        if studio.orb_inspecting() {
+        if studio.orb_inspecting()
+            || studio.orb_touring()
+            || studio.editor.as_ref().and_then(Editor::coach_index) == Some(i)
+        {
             studio.orb_mark(
                 row.relative(),
                 crate::coach::Subject::Field(self.orb_key(i)),
@@ -117,9 +120,60 @@ impl Form {
 
     // A key such as "delimiter" or "name" has different meanings on different
     // forms. Match the owning form, never a draft, file path or option value.
+    /// Purpose and an observable consequence for the most common first-run
+    /// parameters. A parameter key is only meaningful on its owning node.
+    pub(crate) fn orb_node_tip(&self, key: &str) -> Option<(&'static str, &'static str)> {
+        Some(match (self.node_kind()?, key) {
+            ("filter_terms", "min_term_frequency") => (
+                "这是一个词在这条路径的全部文档中至少要出现的次数。",
+                "设为 3 时，只出现一两次的词会被滤掉。同一篇里的重复也计数。",
+            ),
+            ("filter_terms", "min_document_frequency") => (
+                "这个数看词在多少篇不同文档里出现。一个词在同一篇出现十次，也只算一篇。",
+                "若设为 2，只在一篇里反复出现的词就会被滤掉。",
+            ),
+            ("filter_terms", "min_token_length") => (
+                "词长按字符计算。普通词短于这个值会被滤掉，受保护的短语不受下限影响。",
+                "例如设为 2 时，普通单字词会被滤掉，「地铁」仍能通过长度检查。",
+            ),
+            ("filter_terms", "max_token_length") => (
+                "这是允许保留的最长词项，按字符数计算。填 0 表示不限。",
+                "例如设为 3 时，四个字的「轨道交通」也会被滤掉。需要保留长专名时先核对这里。",
+            ),
+            ("filter_terms", "filter_numeric_tokens") => (
+                "开启会滤掉只由数字组成的词，例如分词得到的「2025」。",
+                "研究年份或编号的用词时，可以关掉它。单独映射的年份字段不受影响。",
+            ),
+            ("cooccurrence_analysis", "cooccurrence_window") => (
+                "窗口决定两个词要靠多近才算一次共现，单位是分词后的词项。",
+                "缩小窗口后，相隔较远的词对会减少。对照共现表和原文查看变化。",
+            ),
+            ("cooccurrence_analysis", "min_cooccurrence") => (
+                "这是词对至少要共同出现的次数，和单个词的总词频不同。",
+                "设为 2 时，只共同出现一次的词对就不再列出。",
+            ),
+            ("keyword_extraction", "top_k_per_doc") => (
+                "每篇文档分别给关键词排序，这个数决定最多保留前几名。",
+                "例如设为 3 时，各篇只保留前三名。到关键词表按文档编号核对排名。",
+            ),
+            ("keyword_extraction", "top_k_project") => (
+                "这里限制整个项目的关键词数量，和每篇各保留几个词是两件事。",
+                "看关键词表时先核对范围。要精简项目的总体主题，可调低这里的上限。",
+            ),
+            _ => return None,
+        })
+    }
+
     fn orb_purpose(&self, item: &Item) -> Option<&'static str> {
         let key = item.key.as_str();
         if self.node.is_some() {
+            if let Some((meaning, example)) = self.orb_node_tip(key) {
+                return Some(if item.current_hint().trim().is_empty() {
+                    meaning
+                } else {
+                    example
+                });
+            }
             // Node titles are user-defined. Preserve their own parameter hints.
             return (key == "_label").then_some(
                 "这个名称显示在画布上。若有两条分析路径，可以分别命名为「保留短语」和「普通分词」，方便对照结果。",
@@ -440,7 +494,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_and_mapping_explain_different_delimiters_and_keep_lesson_hints() {
+    fn reading_and_mapping_explain_different_delimiters_and_keep_field_hints() {
         let reader = Form::new(
             "读取设置",
             vec![Item::pick("delimiter", "列分隔符", "", vec![])],
@@ -448,17 +502,17 @@ mod tests {
         let mapping = Form::new(
             "字段映射与正文",
             vec![
-                Item::line("delimiter", "字段分隔符", "私密字符").hint("本课用换行。"),
-                Item::pick("source-2", "年份", "私密列", vec![]).hint("本课选「年份」列。"),
+                Item::line("delimiter", "字段分隔符", "私密字符").hint("留空则直接拼接。"),
+                Item::pick("source-2", "年份", "私密列", vec![]),
                 Item::flag("required-2", "此列必填", false),
             ],
         );
         let (_, split) = reader.orb_description("delimiter", None).unwrap();
         let (_, join) = mapping.orb_description("delimiter", None).unwrap();
         assert!(split.contains("拆成列") && !split.contains("正文之间"));
-        assert!(join.contains("正文之间") && join.contains("本课用换行"));
+        assert!(join.contains("正文之间") && join.contains("留空则直接拼接"));
         let (_, source) = mapping.orb_description("source-2", None).unwrap();
-        assert!(source.contains("本课选「年份」列") && source.contains("不映射"));
+        assert!(source.contains("按年统计") && source.contains("不映射"));
         assert!(!source.contains("私密") && !join.contains("私密"));
         let (label, hint) = mapping.orb_description("required-2", None).unwrap();
         assert_eq!(label, "年份 · 此列必填");

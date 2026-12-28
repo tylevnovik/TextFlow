@@ -517,7 +517,10 @@ impl Studio {
             let target = destination
                 .filter(|(model, _, _)| model.id == m.id)
                 .map(|(_, id, button)| (id, button));
-            rows = rows.child(self.model_row(i, m, target, p, cx));
+            rows = rows.child(
+                self.model_row(i, m, target, p, cx)
+                    .when(i == 0, |d| self.orb_region(d.relative(), "models-entry")),
+            );
             count += 1;
         }
         if count == 0 {
@@ -637,8 +640,8 @@ impl Studio {
                     .pt(px(14.))
                     .pb(px(6.))
                     .gap(px(5.))
-                    .child(header)
-                    .child(folder)
+                    .child(self.orb_region(header.relative(), "models-status"))
+                    .child(self.orb_region(folder.relative(), "models-library"))
                     .when_some(unavailable, |d, (id, reason)| {
                         d.child(self.setting_control(id, form.callout(reason, p.amber), p))
                     }),
@@ -649,7 +652,8 @@ impl Studio {
                     .gap(px(8.))
                     .child(self.setting_control("model-tabs", tabs, p))
                     .child(gap())
-                    .when(!narrow, |d| d.child(tiny(format!("{count} 项"), p))),
+                    .when(!narrow, |d| d.child(tiny(format!("{count} 项"), p)))
+                    .map(|d| self.orb_region(d.relative(), "models-filter")),
             )
             .child(rows);
         scroll("model-page", &self.scroll, body)

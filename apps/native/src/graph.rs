@@ -614,8 +614,11 @@ impl Studio {
             }
             cx.notify()
         }));
+        // Register the broad region before its controls and the individual
+        // node rows. The scroll handle continues to see only real nodes.
+        let toolbox = self.orb_region(col().relative(), "workflow-tools");
         if g.tree_hidden {
-            return col()
+            return toolbox
                 .w(px(39.))
                 .items_center()
                 .pt(px(8.))
@@ -627,11 +630,10 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.semantic_picker(w, cx))),
                 );
         }
-        // The docked coach reduces the canvas height even on a wide screen.
         // Recover space between tool rows, keeping every button full-sized.
         let short = g.height < 390.;
         let side = px(9.);
-        let mut body = col()
+        let mut body = toolbox
             .h_full()
             .w(px(g.tree_width()))
             .flex_shrink_0()
@@ -648,7 +650,7 @@ impl Studio {
             .pr(Scrollbar::width())
             .overflow_y_scroll()
             .track_scroll(&g.tree);
-        let highlighted_kind = self.coach_node_kind();
+        let target_kind = self.coach_node_kind();
         let inspecting = self.orb_inspecting();
         let visible_rows = (inspecting && g.tree.bounds_for_item(0).is_some())
             .then(|| g.tree.top_item()..=g.tree.bottom_item());
@@ -660,8 +662,8 @@ impl Studio {
             let tip = format!("{}  ·  {}", n.label, n.node_type);
             list = list.child(
                 tap(format!("tree-{id}"))
-                    .when(highlighted_kind == Some(n.node_type.as_str()), |d| {
-                        d.shadow(gpui_liquid_glass::components::focus_ring(teal(p)))
+                    .when(target_kind == Some(n.node_type.as_str()), |d| {
+                        self.orb_reading_target(d.relative())
                     })
                     .h(px(31.))
                     .flex_shrink_0()
@@ -714,7 +716,8 @@ impl Studio {
             );
         }
         let selected = g.draft.node(&g.selected);
-        let tools = row()
+        let tools = self
+            .orb_region(row().relative(), "workflow-actions")
             .justify_between()
             .child(overview::tutorial::probe(
                 "add-node",
@@ -864,8 +867,7 @@ impl Studio {
                     ),
             )
             .child(
-                div()
-                    .relative()
+                self.orb_region(div().relative(), "workflow-list")
                     .min_h_0()
                     .flex_1()
                     .mr(-side)
@@ -882,7 +884,7 @@ impl Studio {
         if let Some(n) = selected {
             body = body
                 .child(
-                    row()
+                    self.orb_region(row().relative(), "workflow-properties")
                         .gap(px(5.))
                         .child(
                             button("edit-node", Icon::Pencil, "参数", false, cx)

@@ -22,4 +22,6 @@ capture = ["gpui-liquid-glass/capture"]
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 resvg = { version = "0.49", default-features = false }
+
+[build-dependencies]
 tiny-skia = "0.12"

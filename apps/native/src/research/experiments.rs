@@ -316,9 +316,12 @@ impl Studio {
             return div();
         };
         if pr.experiment_specs.is_empty() {
-            return col().flex_1().items_center().justify_center().gap(px(12.))
-                .child(div().child(blank(Icon::FlaskConical,"比较不同配置的影响","例如，选择「过滤词项」的最小词长。将当前设置与其他词长分别运行，再比较两次结果。",p)))
-                .child(tiny("每组参数单独记录，项目保存的工作流保持原样。",p));
+            return col().flex_1().items_center().justify_center().child(blank(
+                Icon::FlaskConical,
+                "暂无对照实验",
+                "各组参数的运行记录独立保存，原工作流保持不变。",
+                p,
+            ));
         }
         let wide = self.panel_width > 765.;
         let bar = row()
@@ -362,7 +365,7 @@ impl Studio {
             .min_h_0()
             .p(px(if wide { 19. } else { 13. }))
             .gap(px(13.))
-            .child(bar)
+            .child(self.orb_region(bar.relative(), "experiments-tools"))
             .child(self.grid_view(cols, p, cx));
         if let Some(spec) = self.selected().as_deref() {
             let g = pr
@@ -397,7 +400,8 @@ impl Studio {
                             .child(gap())
                             .child(tiny(g.map_or("", |g| &g.name).to_owned(), p)),
                     )
-                    .child(scroll("variants", &self.inspector, lines)),
+                    .child(scroll("variants", &self.inspector, lines))
+                    .map(|d| self.orb_region(d.relative(), "experiments-variants")),
             );
         }
         body

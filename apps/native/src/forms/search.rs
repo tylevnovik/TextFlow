@@ -180,6 +180,34 @@ mod tests {
     }
 
     #[test]
+    fn reveal_keeps_guidance_out_of_the_field_and_stops_at_hidden_controls() {
+        let mut form = Form::new(
+            "筛选",
+            vec![
+                Item::flag("advanced", "高级设置", false).hint("展开更多选项。"),
+                Item::line("limit", "数量上限", "3").hint("填正整数。"),
+            ],
+        )
+        .show_fields_when(|fields, key| key != "limit" || fields[0].value == "true");
+        let prerequisite = form.coach_target(1).unwrap();
+        assert!(prerequisite.visible(&form, false));
+        assert!(!prerequisite.visible(&form, true));
+        assert!(prerequisite.hint.unwrap().contains("数量上限"));
+        assert_eq!(form.fields[0].current_hint(), "展开更多选项。");
+        assert_eq!(form.fields[0].value, "false");
+
+        form.fields[0].value = "true".into();
+        let target = form.coach_target(1).unwrap();
+        assert_eq!(target.index, 1);
+        assert!(target.visible(&form, false));
+        assert!(target.hint.is_none());
+        form.fields[0].value = "false".into();
+        assert!(!target.visible(&form, false));
+        assert_eq!(form.fields[1].current_hint(), "填正整数。");
+        assert_eq!(form.fields[1].value, "3");
+    }
+
+    #[test]
     fn custom_visibility_previews_a_real_option_without_changing_the_form() {
         let mut form = Form::new(
             "语义模板",

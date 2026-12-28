@@ -39,9 +39,6 @@ impl Goal {
     pub(super) fn how(&self, s: &Studio) -> String {
         match self {
             Self::Path(track) => track.how().into(),
-            Self::Action(Action::ConfirmImport) if s.lesson_needs_mapping() => {
-                "先把「标题」和「摘要」分两行填入正文，更新预览后再确认导入。".into()
-            }
             Self::Action(a) => a.blocked(s).unwrap_or_else(|| a.how()).into(),
             Self::Add(kind) => {
                 let Some(d) = s.ws.definition(kind) else {
@@ -129,7 +126,6 @@ impl Goal {
             Self::Parameter(_, _, Some(_)) => "帮我填入",
             Self::Parameter(..) => "去编辑",
             Self::Action(a) if a.guide_topic().is_some() => "看指南",
-            Self::Action(Action::ConfirmImport) if s.lesson_needs_mapping() => "先设置正文",
             Self::Action(
                 Action::DeleteProject
                 | Action::DeleteEntry
@@ -185,7 +181,12 @@ impl Goal {
                 // This action removes its own button. Keep the canvas live for
                 // Enter, Undo, and the next F2 without requiring a mouse click.
                 w.focus(&s.focus, cx);
-                s.notice.done("已添加到草稿，按 Enter 编辑，Ctrl+Z 撤销");
+                s.orb_show(orb::Card::Reply(answers::Answer {
+                    title: "已添加到草稿".into(),
+                    body: "画布上选中了刚添加的节点。按 Enter 编辑参数，或按 Ctrl+Z 撤销。保存工作流后才会写入项目。".into(),
+                    next:None
+                }),w,cx);
+                w.focus(&s.focus, cx);
             }
             Self::Parameter(kind, id, requested) => {
                 let def = s.ws.definition(&kind).context("找不到匹配的节点")?;
@@ -223,6 +224,8 @@ impl Studio {
         self.coach.message.clear();
         self.coach.project = self.pid().to_owned();
         self.coach.showing = true;
+        self.coach.orb.expanded = true;
+        self.coach.orb.orientation.interrupt();
         w.focus(&self.focus, cx);
         cx.notify();
     }
@@ -256,17 +259,14 @@ impl Studio {
         };
         self.graph.center(&node);
         self.edit_node(w, cx);
-        if !self.coach_field(id, w, cx)
-            && let Some(editor) = &mut self.editor
-        {
+        if !self.coach_field(id, w, cx) {
             let title = self
                 .ws
                 .definition(kind)
                 .and_then(|d| d.parameter(id))
                 .map_or(id, |p| &p.label);
-            editor.error = Some(format!(
-                "「{title}」在当前配置中没有单独的输入框。请检查相关选项或参数表。"
-            ));
+            self.coach.message =
+                format!("「{title}」在当前配置中没有单独的输入框。请检查相关选项或参数表。");
         }
         Ok(())
     }

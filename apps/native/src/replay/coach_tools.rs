@@ -85,6 +85,11 @@ impl Host {
         capture::resize(self.h, (1280., 800.), cx).await?;
         capture::checked_click(self.h, "destinations", 0, (24., 18.), cx)?;
         self.frame("coach-switch-projects", cx).await?;
+        let open = self.visible_target(&format!("open-project-{lesson}"), 0, cx)?;
+        ensure!(
+            !self.visible_target("coach-panel", 0, cx)?.intersects(&open),
+            "assistant covered the project entry"
+        );
         capture::checked_click(self.h, &format!("open-project-{lesson}"), 0, (24., 16.), cx)?;
         self.frame("coach-resume-hidden", cx).await?;
         ensure!(
@@ -97,7 +102,10 @@ impl Host {
                 && s.coach_imported(0))?,
             "reopening the lesson lost its progress, hidden state or imported data"
         );
-        capture::checked_click(self.h, "coach-open", 0, (51., 51.), cx)?;
+        // F2 reopened the ball in the other project. The window stays
+        // expanded but the previously closed lesson needs an explicit resume.
+        self.visible_target("coach-panel", 0, cx)?;
+        capture::checked_click(self.h, "coach-resume", 0, (24., 12.), cx)?;
         self.coach_step(4, cx).await?;
         self.frame("coach-resumed", cx).await?;
         self.play_until(4, 7, &mut log, cx).await?;
@@ -285,7 +293,7 @@ impl Host {
     ) -> Result<CoachPosition> {
         self.frame(label, cx).await?;
         let at = self
-            .coach_position("coach-source", expanded, cx)
+            .coach_position("orb-file-picker", expanded, cx)
             .with_context(|| format!("measuring {label}"))?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.visible() == expanded
@@ -354,7 +362,7 @@ impl Host {
             .await?;
         let center = point(px(26.), px(26.));
         // Release just inside the left snap zone while the guide is open.
-        // The card may disappear during the gesture, but must return on release.
+        // The separate layer-order replay checks every event during this gesture.
         self.gesture(initial.orb.origin + center, point(px(46.), px(168.)), cx)?;
         let moved = self
             .coach_position_frame(&frame("floating-drag"), true, report, cx)

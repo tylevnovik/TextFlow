@@ -778,9 +778,7 @@ impl Studio {
                                     })
                                     .when(!selected, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
                                     .when(guided_row == Some(index), |d| {
-                                        s.orb_reading_target(d.relative()).shadow(
-                                            gpui_liquid_glass::components::focus_ring(teal(p)),
-                                        )
+                                        s.orb_reading_target(d.relative())
                                     })
                                     .child(
                                         text(

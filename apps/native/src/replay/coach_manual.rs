@@ -105,6 +105,7 @@ impl Host {
         let projects = self.update(cx, |s, _, _| s.ws.recent_projects.len())?;
         capture::checked_click(self.h, "coach-start", 0, (24., 16.), cx)?;
         self.coach_step(1, cx).await?;
+        self.follow_visit(cx).await?;
         let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.active_course()
@@ -189,6 +190,7 @@ impl Host {
             2 => {
                 capture::checked_click(self.h, "mapping", 0, (24., 16.), cx)?;
                 self.ready(cx).await?;
+                self.follow_visit(cx).await?;
                 self.enter("body", "标题\n摘要", cx)?;
                 self.frame(&lesson.frame("map-form"), cx).await?;
                 self.submit(cx).await?;
@@ -213,6 +215,8 @@ impl Host {
             17 => {
                 self.manual_page(8, Page::History, cx).await?;
                 capture::checked_click(self.h, "compare", 0, (24., 16.), cx)?;
+                self.ready(cx).await?;
+                self.follow_visit(cx).await?;
                 self.frame(&lesson.frame("comparison-pair"), cx).await?;
                 ensure!(
                     self.update(cx, |s, _, _| s
@@ -226,12 +230,14 @@ impl Host {
             18 => self.manual_export(lesson, cx).await?,
             _ => unreachable!(),
         }
-        self.ready(cx).await
+        self.ready(cx).await?;
+        self.follow_visit(cx).await
     }
 
     async fn manual_page(&self, index: usize, page: Page, cx: &mut AsyncApp) -> Result<()> {
         capture::checked_click(self.h, "destinations", index, (24., 16.), cx)?;
         self.ready(cx).await?;
+        self.follow_visit(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.page == page)?,
             "could not open {page:?}"
@@ -251,6 +257,7 @@ impl Host {
             .context("missing page actions")?;
         capture::checked_click(self.h, "page-bar", index, (24., 16.), cx)?;
         self.ready(cx).await?;
+        self.follow_visit(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s
                 .editor

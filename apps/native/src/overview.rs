@@ -1,6 +1,50 @@
 use super::*;
 pub(crate) mod tutorial;
 
+pub(crate) const SAMPLE_SOURCE: &str = "模拟数据 · 虚构记录";
+
+/// Old versions generated a complete question as the project's description.
+/// Do not infer this from a project name, a question mark or a bookmark alone.
+pub(crate) fn project_notes(description: &str) -> &str {
+    if description
+        .trim()
+        .ends_with("？ 练习使用模拟数据，可以自由修改。")
+    {
+        SAMPLE_SOURCE
+    } else {
+        description
+    }
+}
+
+/// The list and the overview use a single caption, independent of the
+/// project's saved lesson progress. All other project notes stay editable.
+pub(crate) fn project_caption(description: &str, reference: bool) -> String {
+    let description = project_notes(description).trim();
+    if description == SAMPLE_SOURCE {
+        return SAMPLE_SOURCE.to_owned();
+    }
+    let generated = description.starts_with("教学模拟数据，由 TextFlow 生成。");
+    let details = if generated {
+        description.split_once('\n').map_or("", |(_, text)| text)
+    } else {
+        description
+    };
+    let short = details
+        .trim()
+        .trim_start_matches("目标：")
+        .split("处理流程：")
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if reference || generated {
+        if short.is_empty() {
+            return SAMPLE_SOURCE.to_owned();
+        }
+        return format!("{SAMPLE_SOURCE} · {short}");
+    }
+    short.to_owned()
+}
+
 impl Studio {
     pub fn overview(&self, p: Palette, cx: &Context<Self>) -> Div {
         let Some(project) = self.project() else {
@@ -50,30 +94,15 @@ impl Studio {
                 p.amber,
             ),
         ];
-        let info = project
-            .description
-            .trim()
-            .trim_start_matches("目标：")
-            .split("处理流程：")
-            .next()
-            .unwrap_or_default()
-            .trim();
-        let sample = &project.settings["sample_project"];
-        let notice = field(sample, "license_note");
-        let teaching = notice.starts_with("教学模拟数据");
-        let goal = field(sample, "goal").trim();
-        let intro =
-            if teaching && project.description.trim().starts_with(notice) && !goal.is_empty() {
-                goal
-            } else if info.is_empty() {
-                if self.ws.corpus.is_empty() {
-                    "从导入一份文本或表格开始。"
-                } else {
-                    "从语料整理到可复现的分析结果。"
-                }
-            } else {
-                info
-            };
+        let sample = tutorial::project(project).is_some()
+            || field(&project.settings["sample_project"], "license_note")
+                .starts_with("教学模拟数据");
+        let description = project_caption(&project.description, sample);
+        let intro = if description.is_empty() {
+            "暂无项目备注"
+        } else {
+            &description
+        };
         let name = project.name.clone();
         let cover = col()
             .relative()
@@ -104,15 +133,7 @@ impl Studio {
                         row()
                             .gap(px(6.))
                             .child(icon(Icon::FolderOpen, 15., brand(p)))
-                            .child(bold(
-                                if teaching {
-                                    "教学模拟 · 虚构记录"
-                                } else {
-                                    "当前项目"
-                                },
-                                12.5,
-                                if teaching { teal(p) } else { brand(p) },
-                            ))
+                            .child(bold("当前项目", 12.5, brand(p)))
                             .child(text(" / ", 12., muted(p)))
                             .child(tiny(
                                 format!("更新于 {}", timestamp(&project.updated_at)),
@@ -140,11 +161,7 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.project_info(w, cx))),
                 ),
             );
-        let cover = if let Some(lesson) = tutorial::project(project) {
-            self.tutorial_cover(lesson, p, cx)
-        } else {
-            cover
-        };
+        let cover = self.orb_region(cover, "overview-cover");
         let metrics = row()
             .w_full()
             .h(px(
@@ -244,7 +261,7 @@ impl Studio {
             .py(px((gutter - 10. * density).max(12.)))
             .gap(px(12. - 4. * density))
             .child(cover)
-            .child(metrics);
+            .child(self.orb_region(metrics.relative(), "overview-metrics"));
         if self.ws.corpus.is_empty() {
             body = body.child(
                 paper(p)
@@ -252,8 +269,8 @@ impl Studio {
                     .pb(px(20.))
                     .child(blank(
                         Icon::FileUp,
-                        "导入第一份语料",
-                        "拖入 TXT、CSV、Excel 或 JSON 文件，也可按 Ctrl+V 粘贴文件。确认前可预览正文。",
+                        "暂无语料",
+                        "支持 TXT、CSV、Excel 和 JSON 文件，可拖入或粘贴文件。",
                         p,
                     ))
                     .child(
@@ -272,7 +289,10 @@ impl Studio {
                     .child(rank),
             );
         }
-        body = body.child(self.workflow_strip(p, density, cx));
+        body = body.child(self.orb_region(
+            self.workflow_strip(p, density, cx).relative(),
+            "overview-workflow",
+        ));
         if let Some(r) = project.latest() {
             body = body.child(
                 tap("last-run")
@@ -304,15 +324,7 @@ impl Studio {
                     .aria_label("运行前检查输入与执行计划")
                     .hover(move |s| s.bg(tint(brand(p), 21)))
                     .child(icon(Icon::ListChecks, 18., brand(p)))
-                    .child(bold("首次运行", 13., ink(p)))
-                    .child(tiny(
-                        if narrow {
-                            "核对输入后按 F5 运行"
-                        } else {
-                            "先核对输入范围与处理步骤，再按 F5 运行。"
-                        },
-                        p,
-                    ))
+                    .child(bold("尚无运行记录", 13., ink(p)))
                     .child(gap())
                     .child(bold("检查流程", 13., brand(p)))
                     .child(icon(Icon::ArrowRight, 15., brand(p)))
@@ -703,5 +715,35 @@ impl Studio {
                             .when(i < 3, |d| d.child(icon(Icon::ChevronRight, 13., p.faint)))
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SAMPLE_SOURCE, project_caption, project_notes};
+
+    #[test]
+    fn old_project_questions_become_a_source_notice_in_both_places() {
+        let old = "大家在谈论哪些出行问题？ 练习使用模拟数据，可以自由修改。";
+        assert_eq!(project_notes(old), SAMPLE_SOURCE);
+        assert_eq!(project_caption(old, false), SAMPLE_SOURCE);
+        assert_eq!(project_caption(SAMPLE_SOURCE, true), SAMPLE_SOURCE);
+        let user = "我的问题是哪些机构在合作？";
+        assert_eq!(project_caption(user, false), user);
+        assert_eq!(
+            project_caption(user, true),
+            format!("{SAMPLE_SOURCE} · {user}")
+        );
+    }
+
+    #[test]
+    fn reference_projects_keep_provenance_and_their_research_summary() {
+        let full = "教学模拟数据，由 TextFlow 生成。仅供演示。\n目标：稀土趋势报告。处理流程：先导入文档。";
+        assert_eq!(
+            project_caption(full, true),
+            format!("{SAMPLE_SOURCE} · 稀土趋势报告。")
+        );
+        assert_eq!(project_caption("", true), SAMPLE_SOURCE);
+        assert_eq!(project_caption("", false), "");
     }
 }

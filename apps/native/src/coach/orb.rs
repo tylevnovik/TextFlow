@@ -74,14 +74,20 @@ impl SelectionContext {
 
 #[derive(Default)]
 pub(super) struct Orb {
+    pub expanded: bool,
     pub card: Option<Card>,
+    pub orientation: orientation::Orientation,
+    pub focus: Option<FocusHandle>,
+    pub menu: bool,
+    pub settings: bool,
+    pub light: beacon::Light,
     pub input: Option<Entity<InputState>>,
     pub scroll: ScrollHandle,
     pub targets: Targets,
     optics: sphere::Optics,
     anchor: Rc<Cell<Point<Pixels>>>,
     previous: Option<FocusHandle>,
-    scope: Option<(Page, bool)>,
+    pub scope: Option<orientation::Scene>,
     drag: Option<Drag>,
     picking_from_home: bool,
     pick_focus: Option<FocusHandle>,
@@ -90,50 +96,130 @@ pub(super) struct Orb {
     repeat_origin: Rc<Cell<Option<Point<Pixels>>>>,
 }
 
+impl Orb {
+    pub fn rebind(&mut self) {
+        // Rebind actions, never the window's expansion, position or motion.
+        self.card = None;
+        self.previous = None;
+        self.context = None;
+        self.picked_at = None;
+        self.menu = false;
+        self.orientation.interrupt();
+        self.repeat_origin.set(None);
+    }
+}
+
 impl Studio {
-    fn orb_available(&self) -> bool {
-        self.ready
-            && !self.coach.welcome
-            && !self.confirm.active()
-            && self.find.is_none()
-            && self.guide.is_none()
-            && self.monitor.panel.is_none()
+    pub(super) fn orb_available(&self) -> bool {
+        self.ready && !self.prefs.orb_hidden
+    }
+    pub(super) fn orb_blocked(&self) -> bool {
+        self.confirm.active()
+            || self.monitor.panel.is_some()
+            || self.guide.is_some()
+            || self.find.as_ref().is_some_and(|f| !f.in_orb())
+            || self.chooser_active()
+    }
+    pub(crate) fn orb_on_page(&self) -> bool {
+        !self.orb_blocked() && self.editor.is_none() && self.find.is_none()
+    }
+    pub(super) fn orb_in_index(&self) -> bool {
+        self.find.as_ref().is_some_and(|f| f.in_orb())
+    }
+    pub(crate) fn orb_enter_index(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.orb_reveal(cx);
+        let orb = &mut self.coach.orb;
+        if !orb.expanded {
+            orb.previous = w.focused(cx);
+            orb.expanded = true;
+            orb.card = Some(Card::Home);
+        }
+        orb.menu = false;
+        orb.settings = false;
+        cx.notify();
+    }
+    pub(super) fn orb_reveal(&mut self, cx: &mut Context<Self>) {
+        if self.prefs.orb_hidden {
+            self.prefs.orb_hidden = false;
+            self.save_preferences(cx);
+        }
     }
     pub(super) fn orb_follow(&mut self) {
-        self.coach.orb.card = None;
-        self.coach.orb.previous = None;
-        self.coach.orb.pick_focus = None;
-        self.coach.orb.context = None;
-        self.coach.orb.repeat_origin.set(None);
-        self.coach.orb.picked_at = None;
-        reset(&self.coach.orb.scroll);
+        let orb = &mut self.coach.orb;
+        orb.expanded = true;
+        orb.card = None;
+        orb.menu = false;
+        orb.settings = false;
+        orb.pick_focus = None;
+        orb.context = None;
+        orb.repeat_origin.set(None);
+        orb.picked_at = None;
+        reset(&orb.scroll);
     }
     pub(super) fn orb_guiding(&self) -> bool {
-        self.editor.is_none() && self.coach.visible() && self.coach.orb.card.is_none()
+        self.coach.orb.expanded
+            && self.orb_on_page()
+            && self.coach.visible()
+            && self.coach.orb.card.is_none()
+            && !self.orb_touring()
     }
     pub(crate) fn orb_prepare(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let scope = (self.page, self.editor.is_some());
-        self.coach.orb.targets.reset();
-        if self.coach.orb.scope != Some(scope) {
-            self.orb_follow();
-            self.coach.orb.scope = Some(scope);
-            self.coach.orb.drag = None;
-            self.coach.orb.input = None;
+        if !self.ready {
+            return;
+        }
+        let scope = orientation::Scene::current(self);
+        let changed = self.coach.orb.scope != Some(scope);
+        if changed {
+            // F2 is non-modal. Never leave actions from a stale form or
+            // project available when the user navigates behind the card.
+            if self.coach.orb.scope.is_some() && self.orb_in_index() {
+                self.find = None;
+            }
+            let orb = &mut self.coach.orb;
+            orb.scope = Some(scope);
+            orb.previous = w.focused(cx).filter(|f| orb.focus.as_ref() != Some(f));
+            orb.menu = false;
+            orb.context = None;
+            orb.picked_at = None;
+            orb.pick_focus = None;
+            if !matches!(orb.card, Some(Card::Home)) {
+                orb.card = None;
+            }
+            reset(&orb.scroll);
         }
         if !self.orb_available() {
             self.coach.orb.drag = None;
             self.coach.orb.optics.hot = false;
+            self.coach.orb.targets.reset();
             return;
         }
+        self.orb_orient(scope, changed, w, cx);
+        self.measure_intro_column(w.viewport_size());
+        self.coach.orb.targets.reset();
+        if self.coach.orb.focus.is_none() {
+            self.coach.orb.focus = Some(cx.focus_handle());
+        }
+        if !self.coach.orb.expanded {
+            return;
+        }
+        if self.coach.orb.card.is_none() && !self.coach.visible() && !self.coach.welcome {
+            self.coach.orb.card = Some(Card::Home);
+        }
         self.orb_check_selection(w, cx);
-        if self.coach.orb.input.is_none() && self.coach.orb.card.is_some() && self.editor.is_none()
-        {
+        if self.coach.orb.input.is_none() {
             let input =
                 cx.new(|cx| InputState::new(w, cx).placeholder("提问或找操作，如“设置主题”"));
             cx.subscribe_in(&input, w, |s, input, event, w, cx| {
-                if matches!(event, InputEvent::PressEnter { .. })
-                    && s.coach.orb.input.as_ref() == Some(input)
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false
+                    }
+                ) && s.coach.orb.input.as_ref() == Some(input)
                     && s.orb_available()
+                    && s.coach.orb.expanded
+                    && s.orb_on_page()
                 {
                     s.orb_submit(w, cx);
                 }
@@ -163,16 +249,29 @@ impl Studio {
 
     pub(super) fn orb_show(&mut self, card: Card, w: &mut Window, cx: &mut Context<Self>) {
         self.coach.pause();
-        if self.coach.orb.card.is_none() {
+        self.orb_reveal(cx);
+        if !self.coach.orb.expanded || matches!(card, Card::Pick) && !self.orb_keys_owned(w, cx) {
             self.coach.orb.previous = w.focused(cx);
         }
+        self.coach.orb.expanded = true;
+        self.coach.orb.settings = false;
+        self.coach.orb.menu = false;
+        self.coach.welcome = false;
+        self.coach.orb.orientation.interrupt();
         if !matches!(card, Card::Describe(_)) {
             self.coach.orb.picked_at = None;
         }
         // A button in the old card may be removed by this transition. Never
         // leave keyboard focus on a detached element or a hidden query input.
-        if matches!(card, Card::Pick) || (self.editor.is_none() && !self.orb_input_focused(w, cx)) {
+        if matches!(card, Card::Describe(_)) && self.orb_on_page() {
             w.focus(&self.focus, cx);
+        } else if matches!(card, Card::Pick) || !self.orb_input_focused(w, cx) {
+            let focus = self
+                .coach
+                .orb
+                .focus
+                .get_or_insert_with(|| cx.focus_handle());
+            w.focus(focus, cx);
         }
         self.coach.orb.context =
             matches!(card, Card::Reply(_) | Card::Choices(_) | Card::Describe(_))
@@ -185,23 +284,42 @@ impl Studio {
         self.orb_show(Card::Home, w, cx);
     }
     pub(super) fn orb_close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.orb_in_index() {
+            self.close_finder(w, cx);
+        }
+        let focused = self.orb_keys_owned(w, cx);
         let previous = self.coach.orb.previous.take();
-        let editing = self.editor.is_some();
-        let focused = self.orb_input_focused(w, cx) || self.focus.is_focused(w) || !editing;
-        self.orb_follow();
-        if !editing && self.coach.visible() {
-            self.coach_hide(w, cx);
-        } else if focused {
-            w.focus(previous.as_ref().unwrap_or(&self.focus), cx);
+        self.coach_hide(cx);
+        if focused {
+            if let Some(previous) = previous.filter(|p| self.coach.orb.focus.as_ref() != Some(p)) {
+                w.focus(&previous, cx);
+            } else if let Some(editor) = &self.editor {
+                editor.focus(w, cx);
+            } else {
+                w.focus(&self.focus, cx);
+            }
         }
         cx.notify();
+    }
+    pub(crate) fn orb_keys_owned(&self, w: &Window, cx: &App) -> bool {
+        self.coach.orb.expanded
+            && !self.orb_in_index()
+            && (self.orb_input_focused(w, cx)
+                || self
+                    .coach
+                    .orb
+                    .focus
+                    .as_ref()
+                    .is_some_and(|f| f.contains_focused(w, cx)))
     }
     pub(super) fn orb_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.orb_available() {
             return;
         }
-        if self.coach.orb.card.is_some() || self.orb_guiding() {
+        if self.coach.orb.expanded {
             self.orb_close(w, cx);
+        } else if self.orb_blocked() {
+            self.orb_home(w, cx);
         } else if let Some(editor) = &self.editor {
             let card = editor
                 .orb_focused_field(w, cx)
@@ -219,14 +337,14 @@ impl Studio {
         }
     }
     pub(super) fn orb_pick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.coach.orb.picking_from_home = self.coach.orb.card.is_some();
+        self.coach.orb.picking_from_home = self.coach.orb.card.is_some() || !self.coach.visible();
         // A transient action button is not a valid focus destination once the
         // pick overlay replaces the card. Preserve fields and the query input.
         self.coach.orb.pick_focus =
             if !self.coach.orb.picking_from_home || self.orb_input_focused(w, cx) {
                 w.focused(cx)
             } else {
-                Some(self.focus.clone())
+                self.coach.orb.focus.clone()
             };
         self.orb_show(Card::Pick, w, cx);
     }
@@ -255,14 +373,31 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.orb_available() {
-            return false;
-        }
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
-        let pick = matches!(self.coach.orb.card, Some(Card::Pick));
         let pressed = key == "f1" && m.shift && !m.control && !m.platform && !m.alt;
-        if self.coach.orb.drag.is_some() && key == "escape" {
+        if pressed || key == "f2" {
+            self.orb_reveal(cx);
+        }
+        if !self.orb_available() || self.orb_in_index() {
+            return false;
+        }
+        let pick = matches!(self.coach.orb.card, Some(Card::Pick));
+        if key == "f2"
+            && !m.control
+            && !m.alt
+            && !pick
+            && self.orb_keys_owned(w, cx)
+            && !self.orb_blocked()
+        {
+            if !e.is_held {
+                if self.editor.is_some() {
+                    self.find_fields(w, cx);
+                } else {
+                    self.coach_index(w, cx);
+                }
+            }
+        } else if self.coach.orb.drag.is_some() && key == "escape" {
             self.coach.orb.drag = None;
         } else if pick {
             // No keyboard action can slip through the one-shot pointer shield.
@@ -271,7 +406,13 @@ impl Studio {
             }
         } else if pressed {
             if !e.is_held {
-                if let Some(id) = self
+                if self.confirm.active()
+                    || self.guide.is_some()
+                    || self.find.as_ref().is_some_and(|f| !f.in_orb())
+                {
+                    // These layers deliberately expose no underlying hit targets.
+                    self.orb_home(w, cx);
+                } else if let Some(id) = self
                     .editor
                     .as_ref()
                     .and_then(|e| e.orb_focused_field(w, cx))
@@ -281,13 +422,25 @@ impl Studio {
                     self.orb_pick(w, cx);
                 }
             }
-        } else if key == "escape" && self.coach.orb.card.is_some() {
+        } else if key == "escape"
+            && (self.orb_keys_owned(w, cx)
+                || self.orb_on_page()
+                    && self.focus.is_focused(w)
+                    && matches!(
+                        self.coach.orb.card,
+                        Some(Card::Describe(_) | Card::Reply(_) | Card::Choices(_))
+                    ))
+        {
             if !e.is_held {
-                if self.coach.visible() && self.editor.is_none() {
-                    if self.orb_input_focused(w, cx) {
-                        w.focus(&self.focus, cx)
-                    }
+                if self.coach.orb.settings || self.coach.orb.menu {
+                    self.coach.orb.settings = false;
+                    self.coach.orb.menu = false;
+                } else if self.coach.visible()
+                    && self.coach.orb.card.is_some()
+                    && self.orb_on_page()
+                {
                     self.orb_follow();
+                    w.focus(&self.focus, cx);
                 } else {
                     self.orb_close(w, cx);
                 }
@@ -304,6 +457,9 @@ impl Studio {
         let Some(input) = self.coach.orb.input.clone() else {
             return;
         };
+        if !self.orb_on_page() {
+            return;
+        }
         let query = input.read(cx).value().trim().to_owned();
         if query.is_empty() {
             input.update(cx, |t, cx| t.focus(w, cx));
@@ -344,6 +500,7 @@ impl Studio {
         if self.busy.is_some()
             || self.grid.job.is_some()
             || !self.orb_available()
+            || !self.orb_on_page()
             || !self.orb_check_selection(w, cx)
             || self
                 .coach
@@ -374,7 +531,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         if !self.orb_available()
-            || self.editor.is_some()
+            || !self.orb_on_page()
             || self.busy.is_some()
             || !self.orb_check_selection(w, cx)
         {
@@ -431,7 +588,7 @@ impl Studio {
 
     fn orb_sphere(&mut self, p: Palette, w: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let held = self.coach.orb.drag.is_some();
-        let open = self.orb_guiding() || self.coach.orb.card.is_some();
+        let open = self.coach.orb.expanded;
         let face = self.coach.orb.optics.lens(held, p, w, cx);
         tap("textflow-orb")
             .aria_label(if open {
@@ -533,20 +690,32 @@ impl Studio {
         let drag = self.coach.orb.drag;
         let moving = drag.is_some_and(|d| d.moved);
         let pick = matches!(self.coach.orb.card, Some(Card::Pick));
-        let description = match &self.coach.orb.card {
-            Some(Card::Describe(what)) => Some(what.clone()),
-            _ => None,
+        let tour = self.coach.orb.orientation.target();
+        let explaining = tour.is_some() && self.orb_touring();
+        let active = self.coach.orb.expanded
+            && !self.coach.orb.settings
+            && !self.coach.orb.menu
+            && !self.orb_in_index();
+        let description = if !active {
+            None
+        } else if tour.is_some() {
+            tour
+        } else {
+            match &self.coach.orb.card {
+                Some(Card::Describe(what)) => Some(what.clone()),
+                _ => None,
+            }
         };
+        let show_primary =
+            active && (self.orb_guiding() && !self.coach.welcome || self.editor.is_some());
+        let light = self.coach.orb.light.clone();
+        let fallback = self.modal_tooltip.clone();
         let repeat_origin = self.coach.orb.repeat_origin.clone();
         let entries = self.coach.orb.targets.clone();
         let picked_at = self.coach.orb.picked_at;
         let anchor = self.coach.orb.anchor.clone();
         let mut orb = self.orb_sphere(p, w, cx).into_any_element();
-        let mut panel = if moving {
-            None
-        } else {
-            self.orb_panel(p, w, cx).map(IntoElement::into_any_element)
-        };
+        let mut panel = self.orb_panel(p, w, cx).map(IntoElement::into_any_element);
         let mut layer = div().absolute().inset_0();
         if pick {
             layer = layer.child(self.orb_pick_shield(cx));
@@ -557,14 +726,33 @@ impl Studio {
         layer = layer.child(
             canvas(
                 move |_, w, cx| {
-                    let mut avoid = entries.obstacles(description.as_ref(), picked_at, pick);
+                    let selected = description.or_else(|| {
+                        if show_primary && !pick {
+                            entries.priority()
+                        } else {
+                            None
+                        }
+                    });
+                    let mut avoid = entries.obstacles(selected.as_ref(), picked_at, pick);
+                    if explaining {
+                        // Keep Next within reach. Unrelated rows, transient notices
+                        // and buttons elsewhere should not push a tour across the window.
+                        avoid.truncate(1);
+                    }
                     let hovered = if pick {
-                        entries.hit(w.mouse_position()).map(|hit| hit.bounds)
+                        entries
+                            .hit(w.mouse_position())
+                            .map(|hit| (hit.what, hit.bounds))
                     } else {
-                        description
-                            .as_ref()
-                            .and_then(|sub| entries.bounds_of(sub, picked_at))
+                        selected.and_then(|subject| {
+                            Some((subject.clone(), entries.bounds_of(&subject, picked_at)?))
+                        })
                     };
+                    if moving {
+                        avoid.clear();
+                    }
+                    // With no active task, keep the card clear of the form's
+                    // commit control even when another reading area is closer.
                     let home = drag
                         .filter(|d| d.moved)
                         .map_or_else(|| placement::orb(viewport, saved), |d| d.location);
@@ -584,6 +772,9 @@ impl Studio {
                         }
                         let (ball, origin) = placement::place(viewport, home, measured, &avoid);
                         let origin = w.pixel_snap_point(origin);
+                        if pick || Bounds::new(origin, measured).contains(&w.mouse_position()) {
+                            w.set_tooltip(fallback.clone());
+                        }
                         card.prepaint_at(origin, w, cx);
                         #[cfg(feature = "capture")]
                         gpui_liquid_glass::capture::record(
@@ -596,17 +787,24 @@ impl Studio {
                         home
                     };
                     let at = w.pixel_snap_point(at);
+                    if Bounds::new(at, size(px(ORB), px(ORB))).contains(&w.mouse_position()) {
+                        w.set_tooltip(fallback);
+                    }
                     anchor.set(at);
                     orb.prepaint_as_root(at, max, w, cx);
                     #[cfg(feature = "capture")]
                     {
                         let frames = [Bounds::new(at, size(px(ORB), px(ORB)))];
                         gpui_liquid_glass::capture::record("coach-open", &frames, cx);
+                        if let Some(b) = entries.bounds_of(&Subject::Control("import".into()), None)
+                        {
+                            gpui_liquid_glass::capture::record("orb-file-picker", &[b], cx);
+                        }
                         if let Some(b) = entries.bounds_of(&Subject::Reading, None) {
                             gpui_liquid_glass::capture::record("orb-reading", &[b], cx);
                         }
-                        if let Some(b) = hovered {
-                            gpui_liquid_glass::capture::record("orb-highlight", &[b], cx);
+                        if let Some((_, b)) = &hovered {
+                            gpui_liquid_glass::capture::record("orb-highlight", &[*b], cx);
                         }
                     }
                     (orb, panel, hovered)
@@ -618,18 +816,7 @@ impl Studio {
                     if let Some(at) = repeat_origin.get() {
                         guard_repeat_click(w, at, repeat_origin);
                     }
-                    if let Some(b) = hovered {
-                        let r = px(7.).min(b.size.height * 0.35);
-                        let b = b.dilate(px(1.));
-                        w.paint_quad(
-                            fill(b, tint(teal(p), if pick { 23 } else { 12 })).corner_radii(r),
-                        );
-                        w.paint_quad(
-                            outline(b, rgb(teal(p)), BorderStyle::Solid)
-                                .border_widths(px(1.6))
-                                .corner_radii(r),
-                        );
-                    }
+                    light.paint(hovered, p, w, cx);
                     if let Some(mut card) = panel {
                         card.paint(w, cx)
                     }

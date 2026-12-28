@@ -11,6 +11,7 @@ use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Subject {
+    Region(&'static str),
     Page(Page),
     Metric(Page, usize),
     Year(String, usize),
@@ -58,11 +59,20 @@ impl Targets {
                 let b = h.bounds.size;
                 let simple = matches!(h.what, Subject::Control(_) | Subject::Page(_));
                 (
+                    matches!(h.what, Subject::Region(_)),
                     (b.width.as_f32() * b.height.as_f32()).round() as u64,
                     simple,
                 )
             })
             .cloned()
+    }
+    pub fn priority(&self) -> Option<Subject> {
+        let hits = self.0.borrow();
+        hits.iter()
+            .rev()
+            .find(|h| h.priority && !matches!(h.what, Subject::Reading))
+            .or_else(|| hits.iter().rev().find(|h| h.priority))
+            .map(|h| h.what.clone())
     }
     pub fn obstacles(
         &self,
@@ -78,6 +88,11 @@ impl Targets {
             hits.iter()
                 .rev()
                 .find(|t| t.priority && !picking)
+                .or_else(|| {
+                    hits.iter()
+                        .rev()
+                        .find(|t| matches!(t.what, Subject::Reading) && !t.priority && !picking)
+                })
                 .map(|t| t.bounds)
         };
         if let Some(bounds) = target {
@@ -146,22 +161,44 @@ impl Targets {
 }
 
 impl Studio {
+    pub(crate) fn orb_region<T: Styled + ParentElement>(&self, child: T, id: &'static str) -> T {
+        if self.orb_inspecting() || self.orb_touring() || cfg!(feature = "capture") {
+            self.orb_mark(child, Subject::Region(id))
+        } else {
+            child
+        }
+    }
     pub(crate) fn orb_inspecting(&self) -> bool {
         matches!(self.coach.orb.card, Some(Card::Pick | Card::Describe(_)))
     }
     pub(crate) fn orb_mark<T: ParentElement + Styled>(&self, control: T, subject: Subject) -> T {
-        if self.editor.is_some() != matches!(subject, Subject::Field(_)) {
+        if !self
+            .coach
+            .orb
+            .scope
+            .is_some_and(|scene| scene.allows(&subject))
+            || !self.orb_available()
+        {
             return control;
         }
         let focused = match &subject {
             Subject::Control(id) => self.coach_target() == Some(id.as_str()),
             Subject::Page(page) => self.coach_points_to(*page),
+            Subject::Field(key) => self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.coach_index().is_some_and(|i| e.form.orb_key(i) == *key)),
             _ => false,
         };
         self.orb_register(control, subject, focused)
     }
+    // A placement-only exclusion, e.g. the submit button in a live dialog.
+    // Never turn it into a suggestion or change any of its hit behaviour.
+    pub(crate) fn orb_exclusion<T: ParentElement + Styled>(&self, control: T) -> T {
+        self.orb_register(control, Subject::Reading, false)
+    }
     pub(crate) fn orb_reading_target<T: ParentElement + Styled>(&self, control: T) -> T {
-        if self.editor.is_some() {
+        if !self.orb_on_page() {
             return control;
         }
         self.orb_register(control, Subject::Reading, true)
@@ -188,6 +225,8 @@ impl Studio {
     pub(super) fn orb_describe(&self, what: &Subject) -> Option<Answer> {
         let pair = match what {
             Subject::Reading | Subject::Feedback => return None,
+            Subject::Region(id)=>orientation::region_info(id)?,
+
             Subject::Field(id) => self.editor.as_ref()?.orb_explain(id)?,
             Subject::Column(key, row) => {
                 if row.is_some_and(|at| self.grid.items.visible.get(at.slot)!=Some(&at.record)) { return None }
@@ -224,9 +263,6 @@ impl Studio {
     }
 
     fn orb_control_info(&self, key: &str) -> Answer {
-        if key == "coach-source" {
-            return Answer { title:"打开练习 CSV".into(),body:"读取当前课程的 18 条模拟资料。先预览字段和正文，点「确认导入」才会写入这个练习项目。".into(),next:None };
-        }
         let id = if key == "empty-import-sheet" {
             "import-sheet"
         } else {
@@ -243,8 +279,6 @@ impl Studio {
                 .any(|f| f["error"].is_string())
             {
                 Task::RepairImport
-            } else if self.lesson_needs_mapping() {
-                Task::Mapping
             } else {
                 Task::ConfirmImport
             }),
@@ -289,7 +323,7 @@ impl Studio {
     }
 }
 
-fn page_hint(page: Page) -> &'static str {
+pub(super) fn page_hint(page: Page) -> &'static str {
     match page {
         Page::Projects => "创建、打开或备份项目。每个项目独立保存语料、词表、工作流和运行记录。",
         Page::Overview => "检查当前项目的资料、最近运行和分析进度，从上一次工作的位置继续。",

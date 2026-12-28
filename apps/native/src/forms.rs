@@ -224,6 +224,10 @@ struct CoachTarget {
 }
 
 impl CoachTarget {
+    fn visible(&self, form: &Form, chooser_open: bool) -> bool {
+        !chooser_open && form.visible(self.index)
+    }
+
     fn offset(
         current: Pixels,
         maximum: Pixels,
@@ -238,52 +242,40 @@ impl CoachTarget {
         (current + viewport.top() + inset - row.top()).clamp(-maximum, px(0.))
     }
 
-    fn mark(&self, content: Div, key: &str, scroll: &ScrollHandle, p: Palette) -> Stateful<Div> {
-        let marked = col()
-            .flex_shrink_0()
-            .mx(px(-10.))
-            .px(px(9.))
-            .py(px(7.))
-            .rounded(p.radius(8., 14.))
-            .border_1()
-            .border_color(tint(p.blue, 180))
-            .bg(tint(p.blue, 18))
-            .gap(px(6.))
-            .child(content)
-            .when_some(self.hint.clone(), |d, hint| {
-                d.child(text(hint, 13., p.blue).line_height(px(19.)).flex_shrink_0())
-            });
-        let row = col()
-            .flex_shrink_0()
-            .pt(px(5.))
-            .child(probe(marked, format!("form-coach-{key}")));
+    fn locate(&self, row: Div, _key: &str, scroll: &ScrollHandle) -> Div {
+        // Measure the original field without wrapping it or changing its
+        // layout. All visible guidance belongs to the floating assistant.
+        #[cfg(not(feature = "capture"))]
         if !self.pending.get() {
-            return row.id("form-coach");
+            return row;
         }
-        // The scroll view's only direct child is the stack. Measure the
-        // descendant after layout, including wrapped text and table rows.
-        // Apply once at the end of this update, even without a display tick.
+        #[cfg(feature = "capture")]
+        let id = format!("form-coach-{_key}");
         let scroll = scroll.clone();
         let pending = self.pending.clone();
-        row.on_children_prepainted(move |bounds, w, cx| {
-            let Some(&target) = bounds.first() else {
-                return;
-            };
-            let viewport = scroll.bounds();
-            if viewport.size.height <= px(0.) || !pending.replace(false) {
-                return;
-            }
-            let offset = scroll.offset();
-            let y = Self::offset(offset.y, scroll.max_offset().y, viewport, target);
-            if offset.y != y {
-                let scroll = scroll.clone();
-                w.defer(cx, move |w, _| {
-                    scroll.set_offset(point(offset.x, y));
-                    w.refresh();
-                });
-            }
-        })
-        .id("form-coach")
+        row.relative().child(
+            canvas(
+                move |target, w, cx| {
+                    #[cfg(feature = "capture")]
+                    gpui_liquid_glass::capture::record(&id, &[target], cx);
+                    let viewport = scroll.bounds();
+                    if viewport.size.height <= px(0.) || !pending.replace(false) {
+                        return;
+                    }
+                    let offset = scroll.offset();
+                    let y = Self::offset(offset.y, scroll.max_offset().y, viewport, target);
+                    if offset.y != y {
+                        w.defer(cx, move |w, _| {
+                            scroll.set_offset(point(offset.x, y));
+                            w.refresh();
+                        });
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
     }
 }
 
@@ -414,7 +406,8 @@ impl Editor {
         let index = target.requested;
         let item = &mut self.form.fields[index];
         if item.key != key {
-            self.error = Some("这个参数由组合表格管理，请在高亮位置手动填写。".into());
+            target.hint = Some("这个参数由组合表格管理，请在对应字段手动填写。".into());
+            cx.notify();
             return;
         }
         if index != target.index {
@@ -448,7 +441,8 @@ impl Editor {
                 before
             }
             _ => {
-                self.error = Some("这个字段需要手动填写，请核对选项。".into());
+                target.hint = Some("这个字段需要手动填写，请核对选项。".into());
+                cx.notify();
                 return;
             }
         };
@@ -726,17 +720,15 @@ impl Editor {
                         .when(matches!(item.kind, Kind::Flag), |d| d.pl(px(35.))),
                 )
             }
-            let content = self.form.orb_mark_field(i, content, studio);
             if let Some(target) = self.coach.as_ref().filter(|t| t.index == i) {
-                body = body.child(target.mark(content, &item.key, &self.scroll, p));
-            } else {
-                body = body.child(content);
+                content = target.locate(content, &item.key, &self.scroll);
             }
+            body = body.child(self.form.orb_mark_field(i, content, studio));
         }
         let edit = matches!(&self.form.intent, Intent::Edit(_));
         let height = self.node_height.unwrap_or_else(|| {
             self.preferred_height() + if self.error.is_some() { 48. } else { 0. }
-        }) + if self.coach.is_some() { 21. } else { 0. };
+        });
         let sheet = col()
             .id("form")
             .track_focus(&self.focus)
@@ -829,8 +821,10 @@ impl Editor {
                         )
                     })
                     .child(
-                        button("form-commit", Icon::Check, self.form.confirm, true, cx)
-                            .on_click(cx.listener(|this, _, w, cx| this.commit_form(w, cx))),
+                        studio.orb_exclusion(
+                            button("form-commit", Icon::Check, self.form.confirm, true, cx)
+                                .on_click(cx.listener(|this, _, w, cx| this.commit_form(w, cx))),
+                        ),
                     ),
             )
             .tab_group()
@@ -966,24 +960,41 @@ fn document_fields(value: &Value) -> Vec<&str> {
     keys
 }
 
-#[cfg(feature = "capture")]
 impl Editor {
+    fn visible_target(&self) -> Option<&CoachTarget> {
+        self.coach
+            .as_ref()
+            .filter(|target| target.visible(&self.form, self.chooser.is_some()))
+    }
+
+    pub(crate) fn coach_index(&self) -> Option<usize> {
+        Some(self.visible_target()?.index)
+    }
+
+    pub(crate) fn coach_suggest(&mut self, hint: String) {
+        if let Some(target) = self.coach.as_mut().filter(|t| t.index == t.requested) {
+            target.hint = Some(hint);
+        }
+    }
     pub(crate) fn coach_hint(&self) -> Option<&str> {
-        self.coach.as_ref()?.hint.as_deref()
+        self.visible_target()?.hint.as_deref()
     }
     /// Read back the active, focused control after the normal reveal path.
     /// The second value distinguishes a prerequisite from the requested item.
     pub(crate) fn coach_destination(&self, w: &Window, cx: &App) -> Option<(&Item, bool)> {
-        let target = self.coach.as_ref()?;
+        let target = self.visible_target()?;
         let i = target.index;
         let focused = match &self.controls[i] {
             Control::Line(input) => input.focus_handle(cx).is_focused(w),
             Control::Multi(input, _) => input.focus_handle(cx).is_focused(w),
             Control::Other | Control::Table(_) => self.focus.is_focused(w),
         };
-        (focused && self.form.visible(i)).then_some((&self.form.fields[i], target.requested != i))
+        focused.then_some((&self.form.fields[i], target.requested != i))
     }
+}
 
+#[cfg(feature = "capture")]
+impl Editor {
     pub(crate) fn choice_count(&self) -> Option<usize> {
         self.chooser.as_ref()?.count()
     }

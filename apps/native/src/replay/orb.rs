@@ -287,7 +287,8 @@ impl Host {
         self.orb_click("orb-open-page", cx)?;
         self.ready(cx).await?;
         let selected = self.update(cx, |s, _, _| s.grid.items.selected)?;
-        self.orb_click("coach-open", cx)?;
+        self.visible_target("coach-panel", 0, cx)
+            .context("navigation dismissed the assistant")?;
         self.orb_click("orb-pick", cx)?;
         self.frame("orb-point-table", cx).await?;
         ensure!(

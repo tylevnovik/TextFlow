@@ -36,15 +36,15 @@ macro_rules! tasks {
 tasks! {
     Projects {
         Practice("从空白开始练习", "操作精灵 教学 新手 入门 自己动手 引导 模拟数据 F2",
-            "在「全部项目」点「从空白练习」，选择练习主题，创建独立空白项目，再跟随步骤导入模拟资料。");
+            "点精灵球里的「从空白项目练习」，选主题后点「开始练习」，在空白项目导入模拟资料。");
         NewProject("新建项目", "空白 创建 自己的数据 开始 Ctrl+N new project",
             "按 Ctrl+N，输入名称，点「创建项目」进入空语料库。需要预设时勾选「加入基础工作流和内置词表」。");
         PaperLesson("参考流程 · 论文词频", "示例 教学 WoS 文档频次",
-            "在论文示例上点「查看参考」，先「读原文」再「运行示例」，比较词频和文档频次。");
+            "在论文项目卡片点「进入」。打开概览的精灵球，先点「原文」，再点「运行」，比较词频和文档频次。");
         PatentLesson("参考流程 · 专利共现", "示例 教学 IncoPat 专利 词对 窗口",
-            "在专利示例上点「查看参考」，读原文后运行示例，查一对词，观察窗口大小怎样影响共现。");
+            "在专利项目卡片点「进入」。打开概览的精灵球，先看原文再运行，观察窗口大小怎样影响词对共现。");
         MixedLesson("参考流程 · 机构关键词", "示例 教学 论文 专利 融合 机构 分析",
-            "在融合示例上点「查看参考」，运行示例后按机构和年份查词，对照论文和专利的原文。");
+            "在融合项目卡片点「进入」。打开概览的精灵球，点「运行」后按机构和年份查词，对照论文和专利的原文。");
         FromTemplate("从模板创建项目", "复用 配置 预设 template",
             "点「从模板创建」，选模板后点「下一步」，命名并创建。新项目复用配置，语料和历史为空。");
         SaveTemplate("把当前项目保存为模板", "复用 导入配置 词表 流程 template",
@@ -64,7 +64,7 @@ tasks! {
         DeleteProject("确认是否删除当前项目", "移除 整个项目 删除本地项目 清空",
             "建议先导出备份。点当前卡片的「删除项目」，核对项目名称后再决定，确认会永久删除项目及其数据。");
         OpenProject("选择已有项目并打开", "切换项目 最近项目 打开项目 进入项目",
-            "在「全部项目」核对项目名和文档数，再点「进入」。教学示例点「查看参考」打开概览。");
+            "在「全部项目」核对项目名和文档数，点相应项目的「进入」打开概览。");
     }
     Overview {
         ProjectInfo("查看项目详情", "编号 保存位置 文档数量 目标 路径",
@@ -82,13 +82,13 @@ tasks! {
         MissingSource("筛选来源缺失的文档", "期刊 来源字段 补齐 元数据",
             "在「字段完整度」点有缺失的「来源」，到语料库查看记录，双击文档可补填来源。");
         LessonResult("回看当前参考流程结果", "教学 示例 目标表 查看结果",
-            "完成教学项目的「运行示例」后，回到概览，点「看」开头的结果链接，继续查看本课的目标表。");
+            "运行参考项目后，回到概览，打开精灵球点「结果」，查看本课的目标表。");
         ReadTutorial("选读参考项目原文", "读原文 模拟语料 教学 示例",
-            "打开参考项目，在概览点「读原文」，核对模拟资料里的词句，按 Esc 回到概览。");
+            "进入参考项目，在概览打开精灵球点「原文」，核对模拟资料里的词句，按 Esc 返回。");
         TuneTutorial("调整参考流程参数", "改参数 示例 教学 试一试",
-            "在参考项目概览点「改参数」，按提示只改指定参数，应用修改后再次运行示例。");
+            "在参考项目概览打开精灵球，点「调参」。只改一个参数，应用修改后再次运行。");
         CompareTutorial("查看参考项目两次运行的变化", "看变化 示例 对比参数 教学",
-            "在参考项目中运行示例两次，点概览的「看变化」，核对参数和目标结果的变化。");
+            "运行参考项目两次后，在概览打开精灵球，点「对比」核对参数和目标结果的变化。");
     }
     Corpus {
         ImportCorpus("导入语料", "选择文件 数据 导入文本 批量 CSV TSV TXT Excel XLS XLSX JSON JSONL Ctrl+I",
@@ -146,7 +146,7 @@ tasks! {
         DropFiles("拖入语料文件", "导入 拖放 拖拽 文件 拖到这里",
             "在项目语料库把本地文件拖进内容区，松开后检查预览、字段和正文，再确认导入。");
         ConfirmImport("确认导入预览中的文件", "确认导入 追加写入 预览完成",
-            "检查预览、目标项目和正文，点「确认导入」写入语料。教学项目点「导入到示例」后再确认。");
+            "检查预览、目标项目和正文，点「确认导入」写入语料。教学项目点「确认导入」后再确认。");
         CancelImport("取消导入预览", "返回语料库 退出预览 放弃导入",
             "预览时点「返回语料库」，放弃本次预览和未保存的映射改动，保留原文件和项目语料。");
         SearchCorpus("搜索语料库中的记录", "筛选 查找 Ctrl+F 文档标题 机构 年份",
@@ -887,12 +887,12 @@ impl Task {
                 Some("请在「全部项目」重新打开要查看的项目。")
             }
             LessonResult if !s.teaching_project() || run_count == 0 => {
-                Some("先在「全部项目」点「查看参考」，运行示例。")
+                Some("在「全部项目」进入带模拟数据的项目，点「运行流程」生成结果。")
             }
             ReadTutorial | TuneTutorial | CompareTutorial => {
                 let project = s.project()?;
                 let Some(lesson) = overview::tutorial::project(project) else {
-                    return Some("先在「全部项目」点「查看参考」，打开原始教学示例。");
+                    return Some("在「全部项目」的模拟数据项目卡片点「进入」，打开原始教学示例。");
                 };
                 match self {
                     ReadTutorial if no_docs => {
@@ -1714,9 +1714,7 @@ impl Task {
                 }
                 cx.notify();
             }
-            ConfirmImport if s.teaching_project() || s.lesson_needs_mapping() => {
-                s.confirm_import(w, cx)
-            }
+            ConfirmImport if s.teaching_project() => s.confirm_import(w, cx),
             ConfirmImport | CancelImport => {
                 s.show(preview_decision(s, self == ConfirmImport), w, cx)
             }
@@ -2597,7 +2595,7 @@ mod tests {
         assert_eq!(Task::Practice.lesson(), None);
         for reference in [Task::PaperLesson, Task::PatentLesson, Task::MixedLesson] {
             assert!(reference.title().starts_with("参考流程"));
-            assert!(reference.how().contains("查看参考"));
+            assert!(reference.how().contains("进入"));
         }
     }
 

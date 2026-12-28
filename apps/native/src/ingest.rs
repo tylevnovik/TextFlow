@@ -7,11 +7,6 @@ pub(super) use options::source_detail;
 
 impl Studio {
     pub(crate) fn confirm_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.lesson_needs_mapping() {
-            self.map_form(w, cx);
-            self.coach_field("body", w, cx);
-            return;
-        }
         let mut payload = match self.import.confirmation() {
             Ok(payload) => payload,
             Err(err) => {
@@ -52,7 +47,6 @@ impl Studio {
         self.send(Op::InspectSources, request, w, cx);
     }
     pub fn map_form(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let lesson = self.lesson_needs_mapping();
         let draft = &self.import.template;
         let build = &draft["text_build"];
         let available = rows(&self.import.preview["samples"])
@@ -65,13 +59,9 @@ impl Studio {
             Item::line("body", "正文列与拼接顺序", field_list(draft))
                 .multi(98.)
                 .required()
-                .hint(if lesson {
-                    "第一行填「标题」，第二行填「摘要」，再点「更新预览」。"
-                } else {
-                    "每行填写一个原始列名，或填写映射后的字段名，如 title、raw_text。只填一行即使用单一字段。"
-                }),
+                .hint("每行填写一个原始列名，或填写映射后的字段名，如 title、raw_text。只填一行即使用单一字段。"),
             Item::line("delimiter", "字段分隔符", field(build,"delimiter").replace('\n',"\\n").replace('\t',"\\t"))
-                .hint(if lesson { "本课用 \\n 让标题和摘要分行。" } else { "输入 \\n 换行，\\t 制表，留空则直接拼接。" }),
+                .hint("输入 \\n 换行，\\t 制表，留空则直接拼接。"),
             Item::flag("skip_empty", "跳过空字段", build["skip_empty"] != false),
         ];
         for (i, rule) in mapping_slots(draft).into_iter().enumerate() {
@@ -90,11 +80,7 @@ impl Studio {
                 "extra_metadata" => "扩展元数据",
                 _ => results::column_name(target),
             };
-            let mut source = Item::pick(&format!("source-{i}"), title, current, options);
-            if lesson && let Some(name) = crate::coach::lesson_column(target) {
-                source = source.hint(format!("本课选「{name}」列。"));
-            }
-            form.push(source);
+            form.push(Item::pick(&format!("source-{i}"), title, current, options));
             let aliases = display(&rule["aliases"]);
             form.push(
                 Item::flag(
@@ -111,11 +97,9 @@ impl Studio {
         }
         self.show(
             Form::new("字段映射与正文", form)
-                .detail(if lesson {
-                    "本课还会核对编号、标题、年份和机构。更新预览不会写入项目。"
-                } else {
-                    "从文件列中选择每项元数据的来源。改选列名后清除该项的预设别名，避免误匹配。"
-                })
+                .detail(
+                    "从文件列中选择每项元数据的来源。改选列名后清除该项的预设别名，避免误匹配。",
+                )
                 .commit("更新预览", |s, v, w, cx| {
                     s.import.template = revise(&s.import.template, &v)?;
                     s.inspect(w, cx);
@@ -310,12 +294,6 @@ impl Studio {
                 "修正读取",
                 Icon::Settings,
             )
-        } else if self.lesson_needs_mapping() {
-            (
-                "练习需要把标题和摘要拼成正文。先调整映射，再确认导入。".to_owned(),
-                "先设置正文",
-                Icon::Settings,
-            )
         } else {
             (
                 format!(
@@ -323,11 +301,7 @@ impl Studio {
                     samples.len(),
                     count(n as usize)
                 ),
-                if self.teaching_project() {
-                    "导入到示例"
-                } else {
-                    "确认导入"
-                },
+                "确认导入",
                 Icon::Import,
             )
         };
@@ -492,7 +466,8 @@ impl Studio {
                             .on_click(
                                 cx.listener(|s, _, w, cx| s.save_import_config(false, w, cx)),
                             ),
-                    ),
+                    )
+                    .map(|d| self.orb_region(d.relative(), "import-source")),
             )
             .child(
                 row()
@@ -519,7 +494,8 @@ impl Studio {
                                         })),
                                 ),
                         )
-                    }),
+                    })
+                    .map(|d| self.orb_region(d.relative(), "import-reading")),
             )
             .when(
                 !short
@@ -548,7 +524,10 @@ impl Studio {
                     )
                 },
             )
-            .child(scroll("import-preview", &self.aux, examples))
+            .child(self.orb_region(
+                scroll("import-preview", &self.aux, examples),
+                "import-fields",
+            ))
             .child(
                 row()
                     .flex_shrink_0()
@@ -576,7 +555,8 @@ impl Studio {
                                         }
                                     })),
                             ),
-                    ),
+                    )
+                    .map(|d| self.orb_region(d.relative(), "import-confirm-zone")),
             )
     }
 }

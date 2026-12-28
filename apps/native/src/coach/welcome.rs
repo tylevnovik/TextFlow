@@ -1,107 +1,68 @@
+//! Course selection, the step list, and assistant preferences are all
+//! ordinary, bounded card contents. No desktop route is dedicated to them.
 use super::*;
-use gpui_liquid_glass::{ActionButton, ButtonStyle, Form as GlassForm, Timeline};
+use gpui_liquid_glass::{ActionButton, ButtonStyle, ListRow};
 use overview::tutorial::probe;
 
 impl Studio {
-    // A first visit and a return from another page share one course picker.
-    // No example documents or graph are added until the learner asks.
-    pub(crate) fn welcome_screen(&self, width: f32, p: Palette, cx: &Context<Self>) -> Div {
-        let small = width < 890. || self.height < 615.;
-        let wide = width >= 980. && self.height >= 646.;
-        let chosen = self.coach.course.min(COURSES.len() - 1);
-        let item = &COURSES[chosen];
+    pub(super) fn courses_body(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let index = self.coach.course.min(COURSES.len() - 1);
+        let item = &COURSES[index];
+        let busy = !self.coach_can_act();
         let labels = Tabs::icon_labels(
             "coach-courses",
             p,
             COURSES
                 .iter()
                 .enumerate()
-                .map(|(i, c)| (c.icon, c.name, chosen == i, i)),
-            self.busy.is_some(),
+                .map(|(i, c)| (c.icon, c.name, index == i, i)),
+            busy,
             cx.listener(|s, i: &usize, _, cx| {
                 s.coach.course = *i;
+                s.coach.message.clear();
                 cx.notify()
             }),
         );
-        let tabs = div().w_full().flex_shrink_0().child(labels);
-        let mut path = Timeline::new(p).date_width(23.);
-        for (i, (title, detail)) in [
-            ("先试一次导入", "从 18 条模拟资料里选择标题和摘要。"),
-            ("编排工作流", "建短语表、添加节点、接好输入输出。"),
-            ("找到原文证据", "选中结果行，查看它来自哪篇文档。"),
-            ("对比并导出", item.change),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            path.push(
-                format!("{:02}", i + 1),
-                if i == 0 { p.blue } else { teal(p) },
-                col()
-                    .child(bold(title, 14., ink(p)).line_height(px(23.)))
-                    .child(text(detail, 12.5, muted(p)).line_height(px(20.))),
-            );
-        }
-        let can_start = self.busy.is_none()
-            && !self.graph.dirty
-            && !self.import.active
-            && self.analysis.quick.is_none();
-        let has_context = self.prefs.welcome_seen;
-        let intro = col()
-            .flex_1()
-            .min_w_0()
-            .gap(px(if small { 10. } else { 17. }))
+        let sub = if self.coach.message.is_empty() {
+            format!(
+                "{} · 从空项目开始，导入 18 篇模拟资料。{}",
+                item.topic, item.change
+            )
+        } else {
+            self.coach.message.clone()
+        };
+        let explanation = self.orb_copy(
+            item.question.to_string(),
+            sub,
+            !self.coach.message.is_empty(),
+            p,
+        );
+        col()
+            .w_full()
+            .gap(px(11.))
+            .child(div().w_full().flex_shrink_0().child(labels))
+            .child(explanation)
             .child(
                 row()
                     .gap(px(7.))
-                    .child(icon(Icon::Sparkles, 16., p.blue))
-                    .child(bold("操作精灵", 14., p.blue))
-                    .child(tiny("·   从空白开始", p)),
-            )
-            .child(
-                bold("亲手做一次文本分析", if small { 26. } else { 32. }, ink(p))
-                    .line_height(px(if small { 36. } else { 44. })),
-            )
-            .child(
-                text(
-                    "每次从空项目开始。可以自己做，也可以让精灵演示。",
-                    14.,
-                    muted(p),
-                )
-                .line_height(px(23.))
-                .max_w(px(428.)),
-            )
-            .child(tabs)
-            .child(
-                col()
-                    .gap(px(4.))
-                    .child(
-                        row().gap(px(7.)).child(badge(item.topic, teal(p))).child(
-                            bold(item.question, if small { 15. } else { 16. }, ink(p))
-                                .line_height(px(25.)),
-                        ),
-                    )
-                    .child(
-                        text(
-                            if wide {
-                                match chosen {
-                                    0 => "从市民出行调查中，找出常被提到的词。",
-                                    1 => "用专利摘要里的词对，观察技术之间的联系。",
-                                    _ => "按机构和年份，汇总每篇文档的关键词。",
+                    .w_full()
+                    .justify_between()
+                    .child(probe(
+                        "coach-blank",
+                        ActionButton::new(
+                            "coach-blank",
+                            "新建空白项目",
+                            cx.listener(|s, _, w, cx| {
+                                if s.coach_can_act() {
+                                    s.new_project("", w, cx)
                                 }
-                            } else {
-                                item.change
-                            },
-                            13.,
-                            muted(p),
+                            }),
                         )
-                        .line_height(px(21.)),
-                    ),
-            )
-            .child(
-                row()
-                    .gap(px(10.))
-                    .mt(px(if small { 1. } else { 6. }))
+                        .small()
+                        .icon(Icon::Plus)
+                        .style(ButtonStyle::Tinted)
+                        .disabled(busy),
+                    ))
                     .child(probe(
                         "coach-start",
                         ActionButton::new(
@@ -109,104 +70,102 @@ impl Studio {
                             "开始练习",
                             cx.listener(|s, _, w, cx| s.start_lesson(w, cx)),
                         )
+                        .small()
                         .icon(Icon::Play)
-                        .style(ButtonStyle::Prominent)
-                        .disabled(!can_start)
+                        .style(ButtonStyle::Filled)
+                        .disabled(busy)
                         .busy(self.coach.creating.is_some()),
-                    ))
-                    .child(probe(
-                        "coach-blank",
-                        ActionButton::new(
-                            "coach-blank",
-                            "新建空白项目",
-                            cx.listener(|s, _, w, cx| s.new_project("", w, cx)),
-                        )
-                        .icon(Icon::Plus)
-                        .style(ButtonStyle::Tinted)
-                        .disabled(!can_start),
                     )),
             )
-            .when(!can_start && self.busy.is_none(), |d| {
-                d.child(text(
-                    "请先返回工作区，处理当前导入、临时统计或工作流草稿。",
-                    12.5,
-                    p.amber,
-                ))
-            })
-            .when_some(self.error.as_ref(), |d, e| {
-                d.child(text(clip(e, 94), 12.5, p.minus).line_height(px(18.)))
-            });
-        let form = GlassForm::new(p);
-        let body = form
-            .card()
+            .child(
+                row().justify_center().w_full().child(probe(
+                    "coach-reference",
+                    link(
+                        "coach-reference",
+                        if !self.prefs.welcome_seen
+                            && self.teaching_project()
+                            && self.page == Page::Projects
+                        {
+                            "打开现有参考项目"
+                        } else {
+                            "收起，继续工作"
+                        },
+                        p,
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.leave_welcome(w, cx))),
+                )),
+            )
+    }
+
+    pub(super) fn step_list(&self, book: &Bookmark, p: Palette, cx: &Context<Self>) -> Div {
+        let mut list = col().w_full().gap(px(2.));
+        for i in 0..book.len() {
+            let stage = book.step(i);
+            let label = format!("{:02}   {}", i + 1, stage.title());
+            let mut tile = ListRow::new(("walk-step", i), label);
+            if i <= book.index {
+                if i == book.index {
+                    tile = tile.icon(Icon::Locate, p.blue);
+                }
+                tile = tile.on_select(cx.listener(move |s, _, w, cx| {
+                    if !s.coach_can_act() {
+                        return;
+                    }
+                    if let Some(b) = &mut s.coach.book
+                        && i <= b.index
+                    {
+                        b.index = i;
+                        s.coach.witnessed = false;
+                        s.coach.pause();
+                        s.coach.orb.menu = false;
+                        s.coach.message.clear();
+                        s.coach_store(cx);
+                        s.coach_locate(w, cx);
+                    }
+                }));
+            }
+            list = list.child(probe(
+                format!("coach-step-{i}"),
+                div()
+                    .w_full()
+                    .opacity(if i > book.index { 0.5 } else { 1. })
+                    .child(tile),
+            ));
+        }
+        div()
             .relative()
-            .overflow_hidden()
-            .gap(px(if wide { 44. } else { 12. }))
-            .p(px(if wide {
-                34.
-            } else if small {
-                20.
-            } else {
-                29.
-            }))
-            .shadow(p.floating_shadow(true))
-            .when(wide, |d| d.flex_row().items_center())
-            .child(intro)
-            .when(wide, |d| {
-                d.child(
-                    col()
-                        .w(px(306.))
-                        .flex_shrink_0()
-                        .gap(px(19.))
-                        .pl(px(24.))
-                        .border_l_1()
-                        .border_color(p.stroke())
-                        .child(bold("这次会学到", 15., ink(p)))
-                        .child(path.build()),
-                )
-            });
-        col().size_full().items_center().justify_center().child(
-            col()
-                .w(px((width - 54.).min(if wide { 920. } else { 640. })))
-                .gap(px(if small { 12. } else { 22. }))
-                .child(
-                    row()
-                        .gap(px(11.))
-                        .px(px(2.))
-                        .child(brand_mark(if small { 34. } else { 40. }))
-                        .child(bold("TextFlow", 22., ink(p)))
-                        .child(text("Studio", 17., muted(p)))
-                        .child(gap())
-                        .child(probe(
-                            "coach-reference",
-                            button(
-                                "coach-reference",
-                                if has_context {
-                                    Icon::ArrowLeft
-                                } else {
-                                    Icon::BookOpen
-                                },
-                                if has_context {
-                                    "返回工作区"
-                                } else {
-                                    "查看参考项目"
-                                },
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(|s, _, w, cx| s.leave_welcome(w, cx))),
-                        )),
-                )
-                .child(body)
-                .child(
-                    row()
-                        .px(px(3.))
-                        .gap(px(8.))
-                        .child(icon(Icon::TextSearch, 15., muted(p)))
-                        .child(tiny("按 F2 找操作，按 F1 看使用指南", p))
-                        .child(gap())
-                        .child(tiny("本地练习   ·   可随时继续", p)),
-                ),
-        )
+            .w_full()
+            .max_h(px((self.height - 215.).clamp(115., 315.)))
+            .child(
+                div()
+                    .id("orb-step-list")
+                    .w_full()
+                    .max_h(px((self.height - 215.).clamp(115., 315.)))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.coach.orb.scroll)
+                    .pr(px(8.))
+                    .child(list),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Scrollbar::vertical(&self.coach.orb.scroll)),
+            )
+    }
+    pub(super) fn assistant_preferences(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let manual = self.prefs.manual_introductions;
+        col().w_full().gap(px(10.))
+            .child(text("展开精灵时，第一次进入新页面可逐项了解控件。已经看过的页面可点「认识本页」重看。",13.,ink(p)).line_height(px(20.)))
+            .child(Tabs::labels("intro-mode",p,[("首次自动介绍",!manual,false),("只手动查看",manual,true)],false,
+                cx.listener(|s,value:&bool,_,cx|{s.prefs.manual_introductions = *value;s.save_preferences(cx);cx.notify();})))
+            .child(hairline(p))
+            .child(row().w_full().gap(px(6.))
+                .child(tiny("可按 F2 重新显示",p)).child(gap())
+                .child(probe("orb-hide-ball",button("orb-hide-ball",Icon::EyeOff,"隐藏精灵球",false,cx)
+                    .on_click(cx.listener(|s,_,w,cx|{
+                        s.prefs.orb_hidden=true;
+                        s.orb_close(w,cx);
+                    })))))
     }
 }

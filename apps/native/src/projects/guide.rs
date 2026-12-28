@@ -4,8 +4,10 @@ use model::Summary;
 pub(super) fn matches(pr: &Summary, q: &str) -> bool {
     q.is_empty()
         || pr.name.to_lowercase().contains(q)
-        || pr.description.to_lowercase().contains(q)
-        || tutorial::summary(pr).is_some_and(|t| t.question.contains(q))
+        || overview::project_notes(&pr.description)
+            .to_lowercase()
+            .contains(q)
+        || (overview::SAMPLE_SOURCE.contains(q) && tutorial::summary(pr).is_some())
 }
 
 pub(super) fn grouped(projects: &[Summary], q: &str) -> bool {
@@ -180,5 +182,19 @@ mod tests {
             );
             assert_eq!(visible_target(&projects, "个人", "", false, target), target);
         }
+    }
+
+    #[test]
+    fn project_search_uses_project_metadata_without_injected_questions() {
+        let sample = project("project-1e552b90d841");
+        assert!(super::matches(&sample, "模拟数据"));
+        assert!(!super::matches(&sample, "哪些高频词"));
+        let mut regular = project("我的论文");
+        regular.description = "分析 WoS 文献".into();
+        assert!(super::matches(&regular, "wos"));
+        assert!(!super::matches(&regular, "模拟数据"));
+        regular.description = "大家在谈论哪些出行问题？ 练习使用模拟数据，可以自由修改。".into();
+        assert!(super::matches(&regular, "模拟数据"));
+        assert!(!super::matches(&regular, "练习"));
     }
 }

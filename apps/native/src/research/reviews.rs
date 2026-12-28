@@ -257,9 +257,30 @@ impl Studio {
             return div();
         };
         if pr.review_tasks.is_empty() {
-            return col().flex_1().items_center().justify_center()
-                .child(div().child(blank(Icon::ClipboardCheck,"没有待复核的建议","在结果中选中词项、机构或聚类，点击「提交复核」。这里会保留建议、处理决定和写回记录。",p)))
-                .child(button("review-results",Icon::ChartColumn,"查看分析结果",false,cx).on_click(cx.listener(|s,_,w,cx|s.go(Page::Results,w,cx))));
+            return col()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .child(div().child(blank(
+                    Icon::ClipboardCheck,
+                    "没有待复核的建议",
+                    "复核队列保存修改建议、处理决定和写回记录。",
+                    p,
+                )))
+                .child(
+                    self.orb_region(
+                        button(
+                            "review-results",
+                            Icon::ChartColumn,
+                            "查看分析结果",
+                            false,
+                            cx,
+                        )
+                        .relative()
+                        .on_click(cx.listener(|s, _, w, cx| s.go(Page::Results, w, cx))),
+                        "reviews-start",
+                    ),
+                );
         }
         let wide = self.panel_width > 806.;
         let toolbar = row()
@@ -294,7 +315,7 @@ impl Studio {
             .min_h_0()
             .p(px(if wide { 19. } else { 13. }))
             .gap(px(13.))
-            .child(toolbar);
+            .child(self.orb_region(toolbar.relative(), "reviews-filter"));
         let cols = Self::review_columns(wide);
         body = body.child(self.grid_view(cols, p, cx));
         if let Some(r) = self.selected().as_deref() {
@@ -353,7 +374,8 @@ impl Studio {
                     )
                     .when(!field(r, "description").is_empty(), |d| {
                         d.child(tiny(field(r, "description").to_owned(), p))
-                    }),
+                    })
+                    .map(|d| self.orb_region(d.relative(), "reviews-detail")),
             );
         }
         body

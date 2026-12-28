@@ -406,7 +406,15 @@ impl Studio {
         let mut body = col()
             .p(px(padding))
             .gap(px(if small { 7. } else { 12. }))
-            .child(self.monitor.reading.cards(p, width - padding * 2.))
+            .child(
+                self.orb_region(
+                    self.monitor
+                        .reading
+                        .cards(p, width - padding * 2.)
+                        .relative(),
+                    "monitor-readings",
+                ),
+            )
             .child(
                 row()
                     .gap(px(5.))
@@ -485,9 +493,12 @@ impl Studio {
                     .line_height(px(18.)),
                 );
             }
-            body = body.child(job);
+            body = body.child(self.orb_region(job.relative(), "monitor-job"));
         }
-        body = body.child(self.budget_card(panel, p, small, cx));
+        body = body.child(self.orb_region(
+            self.budget_card(panel, p, small, cx).relative(),
+            "monitor-reserve",
+        ));
         let fallback = |s: String| {
             paper(p)
                 .p(px(15.))
@@ -502,7 +513,7 @@ impl Studio {
                 Err(e) => fallback(format!("{e:#}")),
             },
         };
-        body = body.child(workload);
+        body = body.child(self.orb_region(workload.relative(), "monitor-forecast"));
         let sheet = col()
             .id("resource-sheet")
             .role(Role::Dialog)

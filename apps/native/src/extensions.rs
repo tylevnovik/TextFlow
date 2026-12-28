@@ -115,7 +115,8 @@ impl Studio {
                     .child(form.section("表格插件"))
                     .child(badge("Wasm", teal(p)))
                     .child(gap())
-                    .child(self.setting_control("install-wasm", install, p)),
+                    .child(self.setting_control("install-wasm", install, p))
+                    .map(|d| self.orb_region(d.relative(), "plugins-install")),
             )
             .child(form.hint("在工作流的“分析”中添加插件，连接输入表与导出节点。使用本机计算。"));
         if self.ws.wasm_plugins.is_empty() {
@@ -132,7 +133,8 @@ impl Studio {
                 form.actions()
                     .gap(px(8.))
                     .child(tiny("用词频表算出每个词的占比。", p))
-                    .child(self.setting_control("inspect-example", inspect, p)),
+                    .child(self.setting_control("inspect-example", inspect, p))
+                    .map(|d| self.orb_region(d.relative(), "plugins-example")),
             );
         }
         for (i, entry) in self.ws.wasm_plugins.iter().enumerate() {
@@ -178,7 +180,8 @@ impl Studio {
                                 cx,
                             )
                         }),
-                    )),
+                    ))
+                    .when(i == 0, |d| self.orb_region(d.relative(), "plugins-entry")),
             );
         }
         card

@@ -85,6 +85,13 @@ impl Host {
             let count = self.update(cx, |s, _, _| s.graph.draft.nodes.len())?;
             capture::checked_click(self.h, "add-node", 0, (12., 12.), cx)?;
             self.ready(cx).await?;
+            self.follow_visit(cx).await?;
+            ensure!(
+                self.update(cx, |s, w, cx| s.orb_current_help(w, cx).is_some_and(
+                    |hint| hint.contains("节点库") && !hint.contains("加号")
+                ))?,
+                "an open node library should explain the actual choice"
+            );
             self.manual_pick(
                 "kind",
                 |key, _| key == *kind,
@@ -94,6 +101,7 @@ impl Host {
             .await
             .with_context(|| format!("picking {kind}"))?;
             self.submit(cx).await?;
+            self.follow_visit(cx).await?;
             ensure!(
                 self.update(cx, |s, _, _| {
                     let draft = &s.graph.draft;
@@ -170,7 +178,14 @@ impl Host {
                 .with_context(|| format!("missing downstream node {to}"))?;
             capture::checked_click(self.h, "connect", 0, (12., 12.), cx)?;
             self.ready(cx).await?;
+            self.follow_visit(cx).await?;
             let target = format!(" → {name} · ");
+            ensure!(
+                self.update(cx, |s, w, cx| s.orb_current_help(w, cx).is_some_and(
+                    |hint| hint.contains("连接") && !hint.contains("点连线")
+                ))?,
+                "an open port chooser should explain its destination"
+            );
             self.manual_pick(
                 "pair",
                 |_, label| label.contains(&target),
@@ -180,6 +195,7 @@ impl Host {
             .await
             .with_context(|| format!("choosing {from} → {to}"))?;
             self.submit(cx).await?;
+            self.follow_visit(cx).await?;
             ensure!(
                 self.update(cx, |s, _, _| {
                     let draft = &s.graph.draft;
@@ -216,6 +232,7 @@ impl Host {
         node.config[key] = json!(target);
         self.key("enter", cx)?;
         self.ready(cx).await?;
+        self.follow_visit(cx).await?;
         let increment = target > original;
         let button = format!("form-{}-{key}", if increment { "add" } else { "sub" });
         for delta in 1..=original.abs_diff(target) {

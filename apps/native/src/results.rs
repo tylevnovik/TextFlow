@@ -649,6 +649,7 @@ impl Studio {
                 )))
                 .child(
                     button("open-workflow", Icon::Workflow, "查看工作流", false, cx)
+                        .map(|b| self.orb_region(b.relative(), "results-workflow"))
                         .on_click(cx.listener(|s, _, w, cx| s.go(Page::Workflow, w, cx))),
                 );
         }
@@ -787,7 +788,7 @@ impl Studio {
             .when_some(quick, |body, meta| {
                 body.child(self.quick_banner(meta, p, cx))
             })
-            .child(bar);
+            .child(self.orb_region(bar.relative(), "results-toolbar"));
         let indices = &self.grid.items.visible;
         if subset {
             body = body.child(
@@ -839,13 +840,15 @@ impl Studio {
             } else {
                 (self.chart_space() * 0.295 - reserve).clamp(148., 320.)
             };
-            body = body.child(self.coach_frame("select-chart", self.chart(h, p, cx), p));
+            let chart = self.coach_frame("select-chart", self.chart(h, p, cx), p);
             if self.chart_alone() {
-                return body;
+                return body.child(self.orb_region(chart.relative(), "results-view"));
             }
+            body = body.child(chart);
         }
         let columns = self.result_columns();
-        body = body.child(self.grid_view(columns, p, cx));
+        body =
+            body.child(self.orb_region(self.grid_view(columns, p, cx).relative(), "results-view"));
         if self.height > 620. && quick.is_none() {
             let stamp = pr
                 .latest()
@@ -903,13 +906,17 @@ impl Studio {
         }) else {
             return;
         };
-        let run_id = field(run, "run_id").to_owned();
         let files = rows(&project.results["report_files"]);
+        let regenerate = !history && self.lesson_export_defaults();
+        self.show(Self::export_options(run, files, history, regenerate), w, cx)
+    }
+
+    fn export_options(run: &Value, files: &[Value], history: bool, regenerate: bool) -> Form {
+        let run_id = field(run, "run_id").to_owned();
         let rebuild = history || files.is_empty();
-        let practice = !history && self.lesson_export_defaults();
         let reported = |ext: &str| {
             rebuild
-                || practice
+                || regenerate
                 || files
                     .iter()
                     .any(|f| f.as_str().is_some_and(|v| v.ends_with(ext)))
@@ -923,10 +930,12 @@ impl Studio {
         let mut fields: Vec<Item> = formats
             .into_iter()
             .map(|(k, label, on)| {
-                let choice=Item::flag(k,label,on);
-                if k=="html"{
+                let choice = Item::flag(k, label, on);
+                if k == "html" {
                     choice.hint("HTML 用于预览，默认每表展示前 12 行。要查看整张表，请同时选择 CSV 或 Excel。")
-                }else{choice}
+                } else {
+                    choice
+                }
             })
             .collect();
         let (title, hint) = if rebuild {
@@ -944,26 +953,41 @@ impl Studio {
             )
         } else {
             fields.push(
-                Item::flag("from_snapshot", "从已保存的数据表重新生成", practice).hint(
+                Item::flag("from_snapshot", "从已保存的数据表重新生成", regenerate).hint(
                     "勾选后可补齐格式，重新绘图。需要导出完整规则记录时，请从运行记录中导出。",
                 ),
             );
             (
                 "导出本次运行",
-                if practice {
-                    "练习已选好四种格式。保留「从已保存的数据表重新生成」可补齐图表和报告。"
-                } else {
-                    "默认复制本次输出，缺少 Excel 时自动生成。"
-                },
+                "未勾选重新生成时，复制本次输出，缺少 Excel 时自动生成。",
             )
         };
-        self.show(Form::new(title,fields).detail(format!("{}   ·   {}\n{}保存到项目的 exports 目录。",field(run,"workflow_name"),timestamp(field(run,"started_at")),hint))
-            .commit("开始导出",move|s,v,w,cx|{
-                let enabled=formats.iter().filter_map(|(key,_,_)|(v[key]==true).then_some(*key)).collect::<Vec<_>>();
-                anyhow::ensure!(!enabled.is_empty(),"请选择至少一种格式");
-                s.send(Op::ExportProject,json!({"formats":enabled,"run_id":run_id,"from_snapshot":rebuild||v["from_snapshot"]==true,"include_audit":v["include_audit"]==true}),w,cx);
+        Form::new(title, fields)
+            .detail(format!(
+                "{}   ·   {}\n{}保存到项目的 exports 目录。",
+                field(run, "workflow_name"),
+                timestamp(field(run, "started_at")),
+                hint
+            ))
+            .commit("开始导出", move |s, v, w, cx| {
+                let enabled = formats
+                    .iter()
+                    .filter_map(|(key, _, _)| (v[key] == true).then_some(*key))
+                    .collect::<Vec<_>>();
+                anyhow::ensure!(!enabled.is_empty(), "请选择至少一种格式");
+                s.send(
+                    Op::ExportProject,
+                    json!({
+                        "formats":enabled,
+                        "run_id":run_id,
+                        "from_snapshot":rebuild || v["from_snapshot"] == true,
+                        "include_audit":v["include_audit"] == true,
+                    }),
+                    w,
+                    cx,
+                );
                 Ok(())
-            }),w,cx)
+            })
     }
 
     pub fn export_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1034,8 +1058,34 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::result_name;
+    use super::{Studio, result_name};
     use serde_json::json;
+
+    #[test]
+    fn export_prefill_changes_only_the_checked_options() {
+        let run = json!({"workflow_name":"词频","run_id":"r1"});
+        let files = [json!("output.csv")];
+        let plain = Studio::export_options(&run, &files, false, false);
+        let filled = Studio::export_options(&run, &files, false, true);
+        assert_eq!(plain.title, filled.title);
+        assert_eq!(plain.detail, filled.detail);
+        assert_eq!(plain.confirm, filled.confirm);
+        assert_eq!(plain.fields.len(), 5);
+        assert_eq!(plain.fields.len(), filled.fields.len());
+        for (a, b) in plain.fields.iter().zip(&filled.fields) {
+            assert_eq!((&a.key, &a.label, &a.hint), (&b.key, &b.label, &b.hint));
+            assert_eq!(a.value == "true", matches!(a.key.as_str(), "xlsx" | "csv"));
+            assert_eq!(b.value, "true");
+        }
+        let history = Studio::export_options(&run, &files, true, false);
+        assert!(
+            history
+                .fields
+                .iter()
+                .any(|f| f.key == "include_audit" && f.value == "false")
+        );
+        assert!(!history.fields.iter().any(|f| f.key == "from_snapshot"));
+    }
 
     #[test]
     fn branch_labels_prefer_custom_titles_then_the_published_method() {

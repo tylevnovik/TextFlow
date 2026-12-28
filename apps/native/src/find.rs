@@ -3,6 +3,7 @@
 use super::*;
 #[cfg(feature = "capture")]
 mod audit;
+mod card;
 mod intent;
 mod orb;
 use gpui_liquid_glass::{
@@ -62,6 +63,20 @@ impl Entry {
             needle: format!("{title} {group} {hint} {aliases}").to_lowercase(),
             normalized: title.to_lowercase(),
         }
+    }
+
+    // A prerequisite can change while the non-modal index is open. Do not
+    // navigate using a different field or prerequisite than the one shown.
+    fn matches_field(&self, form: &Form) -> bool {
+        let Target::Field(key) = &self.target else {
+            return false;
+        };
+        form.field_options().into_iter().any(|field| {
+            field.key == key
+                && field.title == self.title
+                && field.group == self.group
+                && field.hint == self.hint
+        })
     }
 }
 fn index(s: &Studio) -> Vec<Entry> {
@@ -433,6 +448,9 @@ fn guided_matches(entries: &[Entry], q: &str, coach: bool) -> Vec<usize> {
 pub struct Finder {
     coach: bool,
     form_title: Option<String>,
+    opened_on: Page,
+    workspace: std::sync::Weak<Workspace>,
+    revision: u64,
     focus: FocusHandle,
     section: Section,
     pub(super) input: Entity<InputState>,
@@ -444,14 +462,56 @@ pub struct Finder {
     previous: Option<FocusHandle>,
 }
 
+impl Finder {
+    pub(crate) fn in_orb(&self) -> bool {
+        self.coach || self.form_title.is_some()
+    }
+
+    fn ticket(&self) -> (u64, u64) {
+        (self.input.entity_id().as_u64(), self.revision)
+    }
+
+    fn refresh(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.visible = guided_matches(&self.entries, &self.query, self.in_orb());
+        self.active = 0;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    }
+
+    // Unlike Ctrl+P, the assistant leaves the page interactive. A click
+    // queued before a project, sheet or modal change must not reach it.
+    fn current(&self, s: &Studio) -> bool {
+        if !self.in_orb() {
+            return true;
+        }
+        s.index_available()
+            && self.opened_on == s.page
+            && self
+                .workspace
+                .upgrade()
+                .is_some_and(|ws| std::sync::Arc::ptr_eq(&ws, &s.ws))
+            && match (&self.form_title, &s.editor) {
+                (Some(title), Some(editor)) => {
+                    *title == editor.form.title && editor.form.searchable()
+                }
+                (None, None) => self.coach,
+                _ => false,
+            }
+    }
+}
+
 impl Studio {
+    fn index_available(&self) -> bool {
+        self.ready
+            && self.busy.is_none()
+            && self.guide.is_none()
+            && !self.confirm.active()
+            && self.monitor.panel.is_none()
+            && !self.chooser_active()
+    }
+
     pub(super) fn find_fields(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.find.is_some()
-            || self.guide.is_some()
-            || self.confirm.active()
-            || self.monitor.panel.is_some()
-            || self.chooser_active()
-        {
+        if self.find.is_some() || !self.index_available() {
             return;
         }
         let Some(editor) = self.editor.as_ref().filter(|e| e.form.searchable()) else {
@@ -467,7 +527,6 @@ impl Studio {
         self.find_mode(false, w, cx)
     }
     pub(crate) fn coach_index(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.coach.pause();
         self.find_mode(true, w, cx)
     }
     pub(crate) fn more_lessons(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -475,13 +534,18 @@ impl Studio {
         self.filter_tasks(Section::Courses, w, cx);
     }
     fn filter_tasks(&mut self, section: Section, w: &mut Window, cx: &mut Context<Self>) {
+        if !self
+            .find
+            .as_ref()
+            .is_some_and(|f| f.coach && f.current(self))
+        {
+            return;
+        }
         let entries = guide_entries(self, section);
-        if let Some(f) = self.find.as_mut().filter(|f| f.coach) {
+        if let Some(f) = self.find.as_mut() {
             f.section = section;
             f.entries = entries;
-            f.visible = guided_matches(&f.entries, &f.query, true);
-            f.active = 0;
-            f.scroll.scroll_to_item(0, ScrollStrategy::Top);
+            f.refresh();
             f.input.update(cx, |v, cx| v.focus(w, cx));
             cx.notify();
         }
@@ -493,6 +557,7 @@ impl Studio {
             || self.confirm.active()
             || self.find.is_some()
             || self.guide.is_some()
+            || (coach && !self.index_available())
         {
             return;
         }
@@ -513,9 +578,9 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let placeholder = if form_title.is_some() {
-            "搜索字段名称、分组或用途"
+            "搜索字段、分组或用途"
         } else if coach {
-            "想做什么？试试“导入语料”“共现窗口”或“导出”"
+            "搜索操作、节点、参数或练习"
         } else {
             "查找页面、操作、结果、词表或节点"
         };
@@ -529,24 +594,31 @@ impl Studio {
             let value = input.read(cx).value();
             if value.as_str() != f.query {
                 f.query = value.to_string();
-                f.visible = guided_matches(&f.entries, &f.query, f.coach || f.form_title.is_some());
-                f.active = 0;
-                f.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                f.refresh();
                 cx.notify();
             }
         })
         .detach();
         cx.subscribe_in(&input, w, |s, input, event, w, cx| {
-            if matches!(event, InputEvent::PressEnter { .. })
-                && let Some(f) = s.find.as_ref().filter(|f| &f.input == input)
+            if matches!(
+                event,
+                InputEvent::PressEnter {
+                    secondary: false,
+                    shift: false
+                }
+            ) && let Some(f) = s.find.as_ref().filter(|f| &f.input == input)
+                && (!f.in_orb() || input.focus_handle(cx).is_focused(w))
             {
                 s.find_pick(f.active, w, cx);
             }
         })
         .detach();
-        self.find = Some(Finder {
+        let finder = Finder {
             coach,
             form_title,
+            opened_on: self.page,
+            workspace: std::sync::Arc::downgrade(&self.ws),
+            revision: 0,
             focus: cx.focus_handle(),
             section: Section::All,
             query: String::new(),
@@ -556,13 +628,22 @@ impl Studio {
             active: 0,
             scroll: Default::default(),
             previous,
-        });
+        };
+        let in_orb = finder.in_orb();
+        self.find = Some(finder);
+        if in_orb {
+            self.orb_enter_index(w, cx);
+        }
         input.update(cx, |v, cx| v.focus(w, cx));
         cx.notify();
     }
-    fn close_finder(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let handle = self.find.take().and_then(|f| f.previous);
-        w.focus(handle.as_ref().unwrap_or(&self.focus), cx);
+    pub(crate) fn close_finder(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(f) = self.find.take() else { return };
+        if f.current(self)
+            && (!f.in_orb() || f.input.focus_handle(cx).is_focused(w) || w.focused(cx).is_none())
+        {
+            w.focus(f.previous.as_ref().unwrap_or(&self.focus), cx);
+        }
         cx.notify();
     }
     pub(super) fn finder_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
@@ -575,7 +656,10 @@ impl Studio {
             w.prevent_default();
             return;
         }
-        let action = if k == "p" && ctrl || k == "f2" && (f.coach || f.form_title.is_some()) {
+        if f.in_orb() && !matches!(k, "escape" | "f2") && !f.input.focus_handle(cx).is_focused(w) {
+            return;
+        }
+        let action = if k == "p" && ctrl || k == "f2" && f.in_orb() {
             Some(SuggestionAction::Dismiss)
         } else if k == "tab" {
             Autocomplete::key(
@@ -609,13 +693,20 @@ impl Studio {
         w.prevent_default();
     }
     fn find_pick(&mut self, at: usize, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut target) = self
+        let Some(entry) = self
             .find
             .as_ref()
-            .and_then(|f| f.visible.get(at).map(|&i| f.entries[i].target.clone()))
+            .filter(|f| f.current(self))
+            .and_then(|f| f.visible.get(at).and_then(|&i| f.entries.get(i)))
         else {
             return;
         };
+        if let Some(editor) = &self.editor
+            && !entry.matches_field(&editor.form)
+        {
+            return;
+        }
+        let mut target = entry.target.clone();
         if let Target::Coach(coach::Goal::Parameter(kind, key, requested)) = &mut target
             && let Some(f) = &self.find
             && let Some((_, value)) = intent::setting(&f.query)
@@ -673,139 +764,161 @@ impl Studio {
     }
 }
 impl Finder {
-    pub fn render(&self, w: &Window, p: Palette, cx: &Context<Studio>) -> Div {
-        let width = 610f32.min(f32::from(w.viewport_size().width) - 58.);
-        let fields = self.form_title.is_some();
-        let extra = if self.coach {
-            88.
-        } else if fields {
-            44.
-        } else {
-            0.
-        };
-        let courses_only = self.coach && self.section == Section::Courses;
-        let row_height = if fields || courses_only { 66. } else { 52. };
-        let slots = (((f32::from(w.viewport_size().height) - 188. - extra) / row_height).floor()
-            as usize)
-            .clamp(2, 9);
+    fn result_list(&self, p: Palette, cx: &Context<Studio>, row_height: f32, slots: usize) -> Div {
         let n = self.visible.len();
-        let body = if n == 0 {
-            col().h(px(184.)).child(blank(
-                Icon::TextSearch,
-                "没有匹配项",
-                if fields {
-                    "试试字段名或分组名，清空搜索可查看全部字段。"
-                } else {
-                    "可以试试“词频”“机构”或“导入”。"
-                },
-                p,
-            ))
-        } else {
-            let list = uniform_list(
-                "find-objects",
-                n,
-                cx.processor(move |s, range: Range<usize>, _, cx| {
-                    range
-                        .filter_map(|pos| {
-                            let f = s.find.as_ref()?;
-                            let i = *f.visible.get(pos)?;
-                            let item = f.entries.get(i)?;
-                            let selected = pos == f.active;
-                            let color = match item.page {
-                                Page::Dictionary | Page::Corpus => teal(p),
-                                Page::Workflow | Page::History => {
-                                    if p.dark {
-                                        0xb7a4ff
-                                    } else {
-                                        0x7655c9
-                                    }
-                                }
-                                _ => brand(p),
-                            };
-                            let course = if let Target::Course(track) = &item.target {
-                                Some(*track)
-                            } else {
-                                None
-                            };
-                            let group = if fields || courses_only {
-                                if fields {
-                                    item.group.clone()
+        let ticket = self.ticket();
+        let embedded = self.in_orb();
+        let fields = self.form_title.is_some();
+        let detailed = fields || matches!(self.section, Section::Courses | Section::Parameters);
+        if n == 0 {
+            let hint = if fields {
+                "换个字段名，或清空搜索查看全部字段。"
+            } else if embedded && self.section != Section::All {
+                "切到「全部」或清空搜索再试。"
+            } else {
+                "可以试试“词频”“机构”或“导入”。"
+            };
+            if embedded {
+                return col()
+                    .w_full()
+                    .h(px(94.))
+                    .justify_center()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(bold("没有匹配项", 14., p.ink))
+                    .child(tiny(hint, p));
+            }
+            return col()
+                .h(px(184.))
+                .child(blank(Icon::TextSearch, "没有匹配项", hint, p));
+        }
+        let list = uniform_list(
+            "find-objects",
+            n,
+            cx.processor(move |s, range: Range<usize>, _, cx| {
+                range
+                    .filter_map(|pos| {
+                        let f = s.find.as_ref().filter(|f| f.ticket() == ticket)?;
+                        let i = *f.visible.get(pos)?;
+                        let item = f.entries.get(i)?;
+                        let selected = pos == f.active;
+                        let color = match item.page {
+                            Page::Dictionary | Page::Corpus => teal(p),
+                            Page::Workflow | Page::History => {
+                                if p.dark {
+                                    0xb7a4ff
                                 } else {
-                                    item.hint.clone()
+                                    0x7655c9
                                 }
-                            } else if item.hint.is_empty() {
-                                item.group.clone()
-                            } else {
-                                format!("{}  ·  {}", item.group, item.hint)
-                            };
-                            let icon = match &item.target {
-                                Target::Field(_) => Icon::TextSearch,
-                                Target::Course(_) | Target::Resume => Icon::GraduationCap,
-                                _ => item.page.glyph(),
-                            };
-                            let mut line = ListRow::new(("quick-find", i), item.title.clone())
-                                .icon(icon, color)
-                                .detail(group)
-                                .checked(selected)
-                                .on_select(cx.listener(move |s, _, w, cx| {
-                                    if s.find.as_ref().and_then(|f| f.visible.get(pos)) == Some(&i)
-                                    {
-                                        s.find_pick(pos, w, cx)
-                                    }
-                                }));
-                            if fields {
-                                line = line.subtitle(clip(&item.hint, 24));
-                            } else if courses_only && let Some(track) = course {
-                                line = line.subtitle(clip(track.how(), 30));
                             }
-                            let long = course
-                                .map_or_else(|| item.hint.clone(), |track| track.how().to_string());
-                            let label = format!("{}，{}，{}", item.group, item.title, long);
-                            let outer = row().w_full().h(px(row_height)).px(px(10.));
-                            #[cfg(feature = "capture")]
-                            let outer = if let Target::Field(key) = &item.target {
-                                let id = format!("find-field-{key}");
-                                outer.on_children_prepainted(move |bounds, _, cx| {
-                                    gpui_liquid_glass::capture::record(&id, &bounds, cx)
-                                })
-                            } else {
-                                outer
+                            _ => brand(p),
+                        };
+                        let glyph = match &item.target {
+                            Target::Field(_) => Icon::TextSearch,
+                            Target::Course(_) | Target::Resume => Icon::GraduationCap,
+                            _ => item.page.glyph(),
+                        };
+                        let group = if item.hint.is_empty() {
+                            item.group.clone()
+                        } else {
+                            format!("{}  ·  {}", item.group, item.hint)
+                        };
+                        let long = match &item.target {
+                            Target::Course(track) => track.how(),
+                            _ => item.hint.as_str(),
+                        };
+                        let label = format!("{}，{}，{}", item.group, item.title, long);
+                        let mut line = ListRow::new(("quick-find", i), item.title.clone())
+                            .checked(selected)
+                            .on_select(cx.listener(move |s, _, w, cx| {
+                                if s.find.as_ref().is_some_and(|f| {
+                                    f.ticket() == ticket && f.visible.get(pos) == Some(&i)
+                                }) {
+                                    s.find_pick(pos, w, cx);
+                                }
+                            }));
+                        line = if !embedded {
+                            line.icon(glyph, color).detail(group)
+                        } else if detailed {
+                            let note = match &item.target {
+                                Target::Course(_) => format!("{} · {long}", item.hint),
+                                _ => group,
                             };
-                            Some(
-                                outer.child(
-                                    div()
-                                        .id(("find-list-row", i))
-                                        .w_full()
-                                        .rounded(p.radius(9., 19.))
-                                        .when(selected, |d| {
-                                            d.bg(tint(p.blue, if p.dark { 52 } else { 23 }))
-                                        })
-                                        .tooltip(move |w, cx| {
-                                            Tooltip::new(label.clone()).build(w, cx)
-                                        })
-                                        .on_mouse_down(MouseButton::Left, |_, w, _| {
-                                            w.prevent_default()
-                                        })
-                                        .child(line),
-                                ),
-                            )
-                        })
-                        .collect()
-                }),
+                            line.icon(glyph, color).subtitle(clip(&note, 13))
+                        } else {
+                            let detail = match &item.target {
+                                Target::Coach(
+                                    coach::Goal::Action(_) | coach::Goal::Parameter(..),
+                                ) => &item.hint,
+                                _ => &item.group,
+                            };
+                            line.detail(clip(detail, 4))
+                        };
+                        let outer = row().w_full().h(px(row_height)).px(px(if embedded {
+                            0.
+                        } else {
+                            10.
+                        }));
+                        #[cfg(feature = "capture")]
+                        let outer = {
+                            let field_id = match &item.target {
+                                Target::Field(key) => Some(format!("find-field-{key}")),
+                                _ => None,
+                            };
+                            outer.on_children_prepainted(move |bounds, _, cx| {
+                                if let Some(id) = &field_id {
+                                    gpui_liquid_glass::capture::record(id, &bounds, cx);
+                                }
+                                if embedded {
+                                    gpui_liquid_glass::capture::record(
+                                        &format!("orb-index-row-{pos}"),
+                                        &bounds,
+                                        cx,
+                                    );
+                                }
+                            })
+                        };
+                        Some(
+                            outer.child(
+                                div()
+                                    .id(("find-list-row", i))
+                                    .w_full()
+                                    .rounded(p.radius(9., 19.))
+                                    .when(selected, |d| {
+                                        d.bg(tint(p.blue, if p.dark { 52 } else { 23 }))
+                                    })
+                                    .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx))
+                                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                                    .child(line),
+                            ),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+        col()
+            .relative()
+            .h(px((n.min(slots) as f32) * row_height))
+            .child(list)
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(Scrollbar::vertical(&self.scroll)),
             )
-            .track_scroll(&self.scroll)
-            .size_full();
-            col()
-                .relative()
-                .h(px((n.min(slots) as f32) * row_height))
-                .child(list)
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(Scrollbar::vertical(&self.scroll)),
-                )
-        };
+    }
+
+    pub fn render(&self, w: &Window, p: Palette, cx: &Context<Studio>) -> Div {
+        if self.in_orb() {
+            return self.orb_body(w, p, cx);
+        }
+        let width = 610f32.min(f32::from(w.viewport_size().width) - 58.);
+        let slots =
+            (((f32::from(w.viewport_size().height) - 188.) / 52.).floor() as usize).clamp(2, 9);
+        let n = self.visible.len();
+        let body = self.result_list(p, cx, 52., slots);
         let header = row().p(px(15.)).gap(px(9.));
         #[cfg(feature = "capture")]
         let header = header.on_children_prepainted(|bounds, _, cx| {
@@ -814,53 +927,19 @@ impl Finder {
         let panel = col()
             .id("find-sheet")
             .role(Role::Dialog)
-            .aria_label(if fields {
-                "定位字段"
-            } else if self.coach {
-                "操作精灵"
-            } else {
-                "全局查找"
-            })
+            .aria_label("全局查找")
             .w(px(width))
             .glass_surface(p, Glass::Frosted, p.radius(13., 26.), rgb(p.sheet))
             .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
             .shadow(p.floating_shadow(true))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when_some(self.form_title.clone(), |panel, title| {
-                panel.child(
-                    row()
-                        .pt(px(15.))
-                        .px(px(20.))
-                        .gap(px(9.))
-                        .child(icon(Icon::TextSearch, 18., p.blue))
-                        .child(heading("定位字段", p))
-                        .child(gap())
-                        .child(tiny(title, p).min_w_0().max_w(px(width * 0.6))),
-                )
-            })
-            .when(self.coach, |panel| {
-                panel.child(
-                    row()
-                        .pt(px(15.))
-                        .px(px(20.))
-                        .gap(px(9.))
-                        .child(icon(Icon::Sparkles, 18., p.blue))
-                        .child(heading("操作精灵", p))
-                        .child(gap())
-                        .child(tiny("先看步骤，再决定是否让精灵操作", p)),
-                )
-            })
             .child(
                 header
                     .child(
                         div().flex_1().child(
                             search_field(p, &self.input)
                                 .cleanable(false)
-                                .aria_label(if fields {
-                                    "搜索当前表单字段"
-                                } else {
-                                    "查找项目与操作"
-                                })
+                                .aria_label("查找项目与操作")
                                 .h(px(40.))
                                 .text_size(px(15.)),
                         ),
@@ -870,27 +949,6 @@ impl Finder {
                             .on_click(cx.listener(|s, _, w, cx| s.close_finder(w, cx))),
                     ),
             )
-            .when(self.coach, |panel| {
-                panel.child(
-                    div().px(px(15.)).pb(px(9.)).child(Tabs::icon_labels(
-                        "coach-search-scope",
-                        p,
-                        [
-                            (Icon::LayoutGrid, "全部", Section::All),
-                            (Icon::MapPin, "当前页", Section::Current),
-                            (Icon::Workflow, "添加节点", Section::Nodes),
-                            (Icon::Settings, "节点参数", Section::Parameters),
-                            (Icon::GraduationCap, "跟着做", Section::Courses),
-                        ]
-                        .into_iter()
-                        .map(|(glyph, title, section)| {
-                            (glyph, title, section == self.section, section)
-                        }),
-                        false,
-                        cx.listener(|s, section: &Section, w, cx| s.filter_tasks(*section, w, cx)),
-                    )),
-                )
-            })
             .child(body)
             .child(
                 row()
@@ -899,26 +957,7 @@ impl Finder {
                     .gap(px(12.))
                     .child(tiny(format!("{n} 项"), p))
                     .child(gap())
-                    .when(self.coach, |d| {
-                        d.child(
-                            link("coach-search-home", "从空白练习", p).on_click(cx.listener(
-                                |s, _, w, cx| {
-                                    s.close_finder(w, cx);
-                                    s.coach_home(w, cx)
-                                },
-                            )),
-                        )
-                    })
-                    .child(tiny(
-                        if fields {
-                            "↑ ↓ 选择      Enter 定位      Esc 返回表单"
-                        } else if self.coach {
-                            "↑ ↓ 选择      Enter 看步骤      Esc 关闭"
-                        } else {
-                            "↑ ↓ 选择      Enter 打开      Esc 关闭"
-                        },
-                        p,
-                    )),
+                    .child(tiny("↑ ↓ 选择      Enter 打开      Esc 关闭", p)),
             )
             .tab_group()
             .focus_trap("find-sheet", &self.focus);
@@ -944,6 +983,27 @@ impl Finder {
 #[cfg(test)]
 mod tests {
     use super::{Entry, Form, Item, Page, Target, field_entries, guided_matches, matches};
+
+    #[test]
+    fn a_stale_field_cannot_jump_to_a_changed_prerequisite_or_a_different_label() {
+        let mut form = Form::new(
+            "导入",
+            vec![
+                Item::flag("show", "显示设置", false),
+                Item::line("value", "名称", ""),
+            ],
+        )
+        .show_fields_when(|items, key| key != "value" || items[0].value == "true");
+        let entries = field_entries(&form, Page::Corpus);
+        assert!(entries[1].matches_field(&form));
+        form.fields[0].value = "true".into();
+        assert!(!entries[1].matches_field(&form));
+        let current = field_entries(&form, Page::Corpus);
+        form.fields[1].value = "编辑中".into();
+        assert!(current[1].matches_field(&form));
+        form.fields[1].label = "位置".into();
+        assert!(!current[1].matches_field(&form));
+    }
 
     #[test]
     fn field_search_scopes_duplicate_mapping_labels_without_indexing_drafts() {

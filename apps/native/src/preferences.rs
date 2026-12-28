@@ -10,6 +10,14 @@ pub struct Preferences {
     pub compact: bool,
     pub nav_width: f32,
     pub welcome_seen: bool,
+    /// This preference never goes in a project. Only stable interface IDs
+    /// are recorded, without field values, project IDs or imported text.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub introductions: std::collections::BTreeSet<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub manual_introductions: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub orb_hidden: bool,
     /// Logical position within the draggable area, independent of window size and DPI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orb_position: Option<[f32; 2]>,

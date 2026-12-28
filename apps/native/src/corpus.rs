@@ -61,7 +61,6 @@ impl Studio {
     }
     pub fn accepts_files(&self) -> bool {
         self.has_file_drop_zone()
-            && !self.coach.welcome
             && self.monitor.panel.is_none()
             && self.editor.is_none()
             && self.find.is_none()
@@ -83,28 +82,35 @@ impl Studio {
         }
     }
     fn preview_files(&mut self, paths: Vec<PathBuf>, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(pr) = self.project() else { return };
+        if let Err(error) = self.preview_sources(paths, pr.import_template.clone(), w, cx) {
+            self.notice.attention(error.to_string());
+            cx.notify();
+        }
+    }
+    pub(crate) fn preview_sources(
+        &mut self,
+        paths: Vec<PathBuf>,
+        template: Value,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         if self.busy.is_some()
             || self.editor.is_some()
             || self.confirm.active()
             || self.import.active
         {
-            self.notice.attention("请完成当前操作后再导入");
-            cx.notify();
-            return;
+            anyhow::bail!("请完成当前操作后再导入");
         }
-        let Some(pr) = self.project() else { return };
-        if let Err(e) = textflow_core::ingest::validate_sources(&paths) {
-            self.notice.attention(e.to_string());
-            cx.notify();
-            return;
-        }
+        textflow_core::ingest::validate_sources(&paths)?;
         self.import = Import {
             paths,
-            template: pr.import_template.clone(),
+            template,
             scope: self.import.scope.clone(),
             ..Default::default()
         };
         self.inspect(w, cx);
+        Ok(())
     }
 }
 use anyhow::ensure;
@@ -494,7 +500,9 @@ impl Studio {
             .flex_1()
             .p(px(if wide { 20. } else { 13. }))
             .gap(px(12.))
-            .when(!self.ws.corpus.is_empty(), |d| d.child(bar));
+            .when(!self.ws.corpus.is_empty(), |d| {
+                d.child(self.orb_region(bar.relative(), "corpus-toolbar"))
+            });
         if let Some(last) = self.last_import.as_ref() {
             let n = last["skipped_rows"].as_u64().unwrap_or_default();
             body = body.child(
@@ -528,20 +536,25 @@ impl Studio {
             );
         }
         if self.ws.corpus.is_empty() {
-            return body.child(self.first_import(p, cx));
+            return body
+                .child(self.orb_region(self.first_import(p, cx).relative(), "corpus-empty"));
         }
         let detail = self.grid.detail && selected.is_some();
         let cols = Self::corpus_columns(detail, wide);
         let table = self.grid_view(cols, p, cx);
-        let preview = selected.map(|doc| self.document_preview(doc, p, cx));
         body = body.child(
             row()
                 .flex_1()
                 .min_h_0()
                 .gap(px(13.))
                 .items_stretch()
-                .child(table)
-                .when(detail, |d| d.children(preview)),
+                .child(self.orb_region(table.relative(), "corpus-table"))
+                .when_some(selected.filter(|_| detail), |d, doc| {
+                    d.child(self.orb_region(
+                        self.document_preview(doc, p, cx).relative(),
+                        "corpus-detail",
+                    ))
+                }),
         );
         body.child(
             row()
@@ -699,7 +712,6 @@ impl Studio {
 impl Studio {
     fn first_import(&self, p: Palette, cx: &Context<Self>) -> Div {
         let tight = self.height < 590.;
-        let training = self.coach.import_lesson(self.pid());
         let page = |left: f32, top: f32, color: u32| {
             col()
                 .absolute()
@@ -773,28 +785,16 @@ impl Studio {
             .child(illustration)
             .child(
                 self.orb_mark(
-                    bold(
-                        if training.is_some() {
-                            "从一份 CSV 开始"
-                        } else {
-                            "拖放文件到这里"
-                        },
-                        22.,
-                        ink(p),
-                    )
-                    .line_height(px(32.))
-                    .relative(),
+                    bold("拖放文件到这里", 22., ink(p))
+                        .line_height(px(32.))
+                        .relative(),
                     coach::Subject::Reading,
                 ),
             )
             .child(
                 self.orb_mark(
                     text(
-                        if training.is_some() {
-                            "当前项目为空。打开练习文件，先核对资料和字段。"
-                        } else {
-                            "支持 TXT、CSV、TSV、Excel、JSON 和 JSONL，可同时导入多份文件。"
-                        },
+                        "支持 TXT、CSV、TSV、Excel、JSON 和 JSONL，可同时导入多份文件。",
                         14.,
                         muted(p),
                     )
@@ -810,42 +810,10 @@ impl Studio {
                     .flex_shrink_0()
                     .mt(px(6.))
                     .gap(px(12.))
-                    .when(self.can_use_my_files(), |d| {
-                        d.child(overview::tutorial::probe(
-                            "coach-personal",
-                            button(
-                                "coach-personal",
-                                Icon::WandSparkles,
-                                "引导我分析",
-                                false,
-                                cx,
-                            )
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.coach_choose_path(coach::Track::Personal, w, cx)
-                            })),
-                        ))
-                    })
-                    .when_some(training, |d, c| {
-                        d.child(overview::tutorial::probe(
-                            "coach-source",
-                            button("coach-source", Icon::FileText, "打开练习 CSV", true, cx)
-                                .guided(self, p)
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.coach.pause();
-                                    s.coach_preview(c, w, cx)
-                                })),
-                        ))
-                    })
                     .child(
-                        button(
-                            "import",
-                            Icon::FolderOpen,
-                            "选择文件",
-                            training.is_none(),
-                            cx,
-                        )
-                        .guided(self, p)
-                        .on_click(cx.listener(|s, _, w, cx| s.pick_corpus(w, cx))),
+                        button("import", Icon::FolderOpen, "选择文件", true, cx)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| s.pick_corpus(w, cx))),
                     )
                     .child(
                         button("new-document", Icon::Plus, "新建文档", false, cx)

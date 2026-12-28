@@ -1,5 +1,5 @@
-//! Guided questions for the three bundled teaching projects. Everything
-//! presented as evidence comes from the open corpus or an archived run.
+//! Reference-project actions invoked by the assistant. The project overview
+//! stays the same as for any other project.
 use super::*;
 use std::sync::{
     Arc,
@@ -104,18 +104,21 @@ pub(crate) fn project(pr: &Project) -> Option<&'static Lesson> {
     )
 }
 
+// Match exactly the excerpt shown in the document window. Keep the lookup
+// bounded even when a reference project has grown into a much larger corpus.
+fn anchor_index(corpus: &[Value], anchor: &str) -> Option<usize> {
+    corpus
+        .iter()
+        .take(12)
+        .position(|doc| clip(field(doc, "raw_text"), 1600).contains(anchor))
+}
+
 fn examples<'a>(corpus: &'a [Value], anchor: &str) -> Vec<&'a Value> {
     // Read from the live project, including edited documents. Rotate across
     // source profiles before using another document from the same profile.
     let mut selected = vec![];
     let mut rest = vec![];
-    // Prefer a passage that illustrates the exercise. Don't search a whole
-    // edited corpus for a word that may no longer occur in it.
-    let start = corpus
-        .iter()
-        .take(12)
-        .position(|d| clip(field(d, "raw_text"), 1600).contains(anchor))
-        .unwrap_or(0);
+    let start = anchor_index(corpus, anchor).unwrap_or(0);
     let (head, tail) = corpus.split_at(start);
     for doc in tail.iter().chain(head) {
         if field(doc, "raw_text").trim().is_empty() {
@@ -138,6 +141,36 @@ fn examples<'a>(corpus: &'a [Value], anchor: &str) -> Vec<&'a Value> {
 }
 
 impl Lesson {
+    pub(crate) fn read_hint(&self, studio: &Studio) -> String {
+        let tip = if anchor_index(&studio.ws.corpus, self.anchor).is_some() {
+            self.read
+        } else {
+            self.look
+        };
+        let sample = if studio
+            .graph
+            .draft
+            .nodes
+            .iter()
+            .any(|node| node.node_type == "sample_corpus" && !node.bypassed())
+        {
+            "流程会抽样，选读的原文未必入选。"
+        } else {
+            ""
+        };
+        format!("{}{tip}{sample}", self.question)
+    }
+
+    pub(crate) fn change_hint(&self, studio: &Studio) -> String {
+        let Some((_, label, value, trial)) = self.target(studio) else {
+            return "先在工作流中核对分析节点及其上游连接。".into();
+        };
+        format!(
+            "只把「{label}」从 {value} 改为 {trial}。点「应用修改」后按 F5 再运行。{}",
+            self.change
+        )
+    }
+
     pub(crate) fn can_compare(&self, project: &Project) -> bool {
         self.pair(
             &project.run_history,
@@ -426,12 +459,23 @@ impl Snapshot<'_> {
 }
 
 pub(crate) fn probe(id: impl Into<String>, control: impl IntoElement) -> Div {
+    probe_alias(id, None, control)
+}
+
+pub(crate) fn probe_alias(
+    id: impl Into<String>,
+    _alias: Option<String>,
+    control: impl IntoElement,
+) -> Div {
     let _id = id.into();
     let d = div().flex_shrink_0().child(control);
     #[cfg(feature = "capture")]
     let d = d.on_children_prepainted(move |bounds, _, cx| {
         if let Some(b) = bounds.first() {
             gpui_liquid_glass::capture::record(&_id, &[*b], cx);
+            if let Some(alias) = &_alias {
+                gpui_liquid_glass::capture::record(alias, &[*b], cx);
+            }
         }
     });
     d
@@ -487,25 +531,7 @@ impl Studio {
             self.go(Page::Corpus, w, cx);
             return;
         }
-        let mut detail = if fields[0].value.contains(lesson.anchor) {
-            lesson.read.to_owned()
-        } else {
-            format!("先看原文，运行后从表格里选一行核对。{}", lesson.look)
-        };
-        if self
-            .graph
-            .draft
-            .nodes
-            .iter()
-            .any(|node| node.node_type == "sample_corpus" && !node.bypassed())
-        {
-            detail.push_str("流程会抽样，选读的原文未必入选。");
-        }
-        self.show(
-            Form::new("原文选读 · 教学模拟", fields).detail(detail),
-            w,
-            cx,
-        );
+        self.show(Form::new("文档原文 · 模拟数据", fields), w, cx);
     }
 
     pub(crate) fn tune_tutorial(
@@ -514,17 +540,21 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((id, label, value, trial)) = lesson.target(self) else {
+        let Some((id, label, previous, trial)) = lesson.target(self) else {
             self.go(Page::Workflow, w, cx);
             return;
         };
         self.graph.center(&id);
         self.edit_node(w, cx);
-        if let Some(editor) = self.editor.as_mut() {
-            editor.form.detail = format!(
-                "只把「{label}」从 {value} 改为 {trial}。点“应用修改”，回到概览再运行。{}",
+        if self.coach_field(lesson.parameter, w, cx)
+            && let Some(e) = self.editor.as_mut()
+        {
+            // Use the same real field and scroll logic as a direct lookup.
+            // The trial is a suggestion only. Keep the draft unchanged.
+            e.coach_suggest(format!(
+                "试着把「{label}」从 {previous} 改为 {trial}，再点「应用修改」。{}",
                 lesson.change
-            );
+            ));
         }
     }
 
@@ -579,152 +609,7 @@ impl Studio {
         })
         .detach();
     }
-
-    pub(super) fn tutorial_cover(
-        &self,
-        lesson: &'static Lesson,
-        p: Palette,
-        cx: &Context<Self>,
-    ) -> Div {
-        let narrow = self.panel_width < 745.;
-        let project = self.project().expect("overview requires a project");
-        let result = lesson.key(project);
-        let table = results::result_name(lesson.result);
-        let example = result.and_then(|k| {
-            let row = rows(&project.results[k])
-                .iter()
-                .find_map(|r| lesson.example(r))?;
-            let label = project
-                .latest()
-                .and_then(|run| run["processed_document_count"].as_u64())
-                .map_or_else(|| "最近结果".to_owned(), |n| format!("最近处理 {n} 篇"));
-            Some(format!("{label} · {row}"))
-        });
-        let can_compare = lesson.can_compare(project);
-        let mut actions = row()
-            .gap(px(if narrow { 6. } else { 10. }))
-            .w_full()
-            .flex_shrink_0();
-        if !self.ws.corpus.is_empty() {
-            actions = actions.child(probe(
-                "tutorial-read",
-                button("tutorial-read", Icon::BookOpen, "读原文", false, cx)
-                    .guided(self, p)
-                    .on_click(cx.listener(move |s, _, w, cx| s.read_tutorial(lesson, w, cx))),
-            ));
-            if !self.graph.draft.nodes.is_empty() {
-                actions = actions.child(probe(
-                    "tutorial-run",
-                    button(
-                        "tutorial-run",
-                        Icon::Play,
-                        if project.latest().is_none() {
-                            "运行示例"
-                        } else {
-                            "再次运行"
-                        },
-                        true,
-                        cx,
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| s.run(w, cx))),
-                ));
-            }
-        }
-        if result.is_some() {
-            actions = actions.child(probe(
-                "tutorial-results",
-                link("tutorial-results", format!("看{table}"), p)
-                    .guided(self, p)
-                    .child(icon(Icon::ArrowRight, 14., brand(p)))
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.open_tutorial_result(w, cx);
-                    })),
-            ));
-        } else {
-            let text = if self.ws.corpus.is_empty() {
-                "请先导入语料".to_owned()
-            } else if self.graph.draft.nodes.is_empty() {
-                "请先选择工作流".to_owned()
-            } else if project.latest().is_some() {
-                format!("最近一次没有「{table}」结果")
-            } else {
-                format!("运行后查看「{table}」")
-            };
-            actions = actions.child(tiny(text, p).min_w_0());
-        }
-        let mut lower = row().gap(px(5.)).w_full();
-        if let Some((_, label, value, trial)) = lesson.target(self) {
-            let hint = if self.graph.dirty {
-                format!("草稿中「{label}」为 {value}，运行时会保存修改")
-            } else if project.latest().is_none() && !self.ws.corpus.is_empty() {
-                "先读原文，按 Esc 返回，再按当前设置运行示例".to_owned()
-            } else if can_compare {
-                format!("点“看变化”对照两次结果。当前{label}为 {value}")
-            } else {
-                format!("点“改参数”，把{label}从 {value} 改到 {trial}，再运行")
-            };
-            lower = lower.child(tiny(hint, p).min_w_0().flex_1()).child(probe(
-                "tutorial-parameter",
-                link("tutorial-parameter", "改参数", p)
-                    .guided(self, p)
-                    .on_click(cx.listener(move |s, _, w, cx| s.tune_tutorial(lesson, w, cx))),
-            ));
-        } else {
-            lower = lower
-                .child(tiny("请先检查原流程中的分析节点", p).min_w_0().flex_1())
-                .child(
-                    link("tutorial-flow", "查看工作流", p)
-                        .on_click(cx.listener(|s, _, w, cx| s.go(Page::Workflow, w, cx))),
-                );
-        }
-        if can_compare {
-            lower = lower.child(probe(
-                "tutorial-compare",
-                link("tutorial-compare", "看变化", p)
-                    .guided(self, p)
-                    .on_click(cx.listener(move |s, _, w, cx| s.compare_tutorial(lesson, w, cx))),
-            ));
-        }
-        col()
-            .w_full()
-            .min_w_0()
-            .flex_shrink_0()
-            .rounded(px(17.))
-            .bg(if p.dark {
-                gradient(0x202f46, 0x193d4b, 102.)
-            } else {
-                gradient(0xf1f6ff, 0xdff4f7, 102.)
-            })
-            .px(px(if narrow { 14. } else { 20. }))
-            .py(px(10.))
-            .gap(px(5.))
-            .child(
-                row()
-                    .gap(px(8.))
-                    .child(
-                        bold("教学模拟 · 虚构记录", 12., teal(p))
-                            .whitespace_nowrap()
-                            .flex_shrink_0(),
-                    )
-                    .child(tiny(project.name.clone(), p).min_w_0().flex_1())
-                    .child(
-                        mini("project-brief", Icon::ArrowUpRight, "项目详情", p)
-                            .guided(self, p)
-                            .on_click(cx.listener(|s, _, w, cx| s.project_info(w, cx))),
-                    ),
-            )
-            .child(
-                bold(lesson.question, if narrow { 17. } else { 20. }, ink(p)).line_height(px(26.)),
-            )
-            .child(text(lesson.look, 13., muted(p)).line_height(px(19.)))
-            .when_some(example, |d, example| {
-                d.child(bold(example, 13., teal(p)).truncate())
-            })
-            .child(actions)
-            .child(lower)
-    }
 }
-
 #[cfg(test)]
 mod tests {
     use super::{LESSONS, examples, identify};
@@ -856,6 +741,20 @@ mod tests {
         assert_eq!(
             examples(&corpus, "c"),
             vec![&corpus[3], &corpus[4], &corpus[1]]
+        );
+    }
+
+    #[test]
+    fn reading_hint_only_names_a_term_within_the_displayed_excerpt() {
+        let mut docs = vec![json!({"raw_text":"普通记录"}); 13];
+        docs[0] = json!({"raw_text":format!("{}轨道交通","文".repeat(1600))});
+        docs[12] = json!({"raw_text":"轨道交通"});
+        assert_eq!(super::anchor_index(&docs, "轨道交通"), None);
+        docs[11] = json!({"raw_text":"轨道交通"});
+        assert_eq!(super::anchor_index(&docs, "轨道交通"), Some(11));
+        assert_eq!(
+            examples(&docs, "轨道交通").first().copied(),
+            Some(&docs[11])
         );
     }
 

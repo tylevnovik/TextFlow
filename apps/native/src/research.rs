@@ -155,6 +155,10 @@ impl Studio {
             tabs.item(
                 active,
                 self.coach_frame(target, row(), p)
+                    // The tabs rail measures its direct children by index.
+                    .when(active, |d| {
+                        self.orb_region(d.relative(), "history-sections")
+                    })
                     .id(("history-tab", i))
                     .h(px(32.))
                     .px(px(if wide { 16. } else { 11. }))
@@ -200,6 +204,7 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.compare_form(w, cx))),
                 ))
             });
+        let actions = self.orb_region(actions.relative(), "history-selector");
         let bar = if wide {
             row().gap(px(8.)).child(tabs).child(gap()).child(actions)
         } else {
@@ -248,6 +253,7 @@ impl Studio {
                     .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.activate_row(w, cx))),
             );
+        let tools = self.orb_region(tools.relative(), "history-tools");
         let columns = self.run_columns(wide);
         let mut body = col()
             .flex_1()
@@ -528,9 +534,6 @@ impl Studio {
     }
     pub fn compare_detail(&mut self, v: Value, w: &mut Window, cx: &mut Context<Self>) {
         let mut fields = Vec::new();
-        if let Some(summary) = self.lesson_comparison(&v) {
-            fields.push(Item::note("这次改动的影响", summary));
-        }
         let identities = Item::note(
             "运行编号 · 基准 → 对照",
             format!(

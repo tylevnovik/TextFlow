@@ -1,4 +1,8 @@
+mod aurora;
+
 fn main() {
+    println!("cargo:rerun-if-changed=aurora.rs");
+    aurora::bake();
     println!("cargo:rerun-if-changed=assets/textflow.svg");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         #[cfg(windows)]

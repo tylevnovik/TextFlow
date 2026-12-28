@@ -84,6 +84,29 @@ impl Step {
     }
 }
 
+/// Used only while the actual parameter sheet is open. Avoid asking
+/// someone to open a node a second time or silently prefilling the trial.
+pub(crate) fn tuning_in_editor(
+    course: usize,
+    kind: &str,
+) -> Option<(&'static str, &'static str, String)> {
+    let c = COURSES.get(course).filter(|c| c.tune == kind)?;
+    let effect = match c.parameter {
+        "min_term_frequency" => "词频是这个词在全部文档中出现的总次数。低于门槛的词将被过滤。",
+        "cooccurrence_window" => "窗口越窄，两个词要靠得越近才会算作一次共现。",
+        "top_k_per_doc" => "这个数决定每篇保留多少个关键词。降低它会去掉排名靠后的词。",
+        _ => return None,
+    };
+    Some((
+        c.parameter,
+        c.param_label,
+        format!(
+            "{effect}把「{}」设为 {}，再点「应用修改」。其他参数保持原值。",
+            c.param_label, c.trial
+        ),
+    ))
+}
+
 pub(crate) fn tune_target(course: usize) -> (&'static str, &'static str) {
     COURSES
         .get(course)
@@ -363,7 +386,13 @@ impl Course {
         }
     }
 
-    fn hint(&self, flow: &Workflow, ws: &Workspace, step: Step) -> Result<Option<String>> {
+    fn hint(
+        &self,
+        flow: &Workflow,
+        ws: &Workspace,
+        step: Step,
+        sheet: Option<&str>,
+    ) -> Result<Option<String>> {
         for group in [Step::Sources, Step::Prepare, Step::Analyze] {
             let mut missing = vec![];
             for &kind in self.group(group) {
@@ -372,6 +401,12 @@ impl Course {
                 }
             }
             if let Some(next) = missing.first() {
+                if sheet.is_some() {
+                    return Ok(Some(format!(
+                        "在「节点库」选「{}」，自定义名称可留空。点「添加」后，在画布上找到它。",
+                        next.title
+                    )));
+                }
                 return Ok(Some(format!(
                     "还需添加 {} 个节点。点列表下方的加号，在节点库选「{}」，点「添加」。",
                     missing.len(),
@@ -408,6 +443,22 @@ impl Course {
                     clip(&b.label, 10),
                     dest.label
                 )));
+            }
+            if let Some(start) = sheet {
+                return Ok(Some(if start == from {
+                    format!(
+                        "在「输出 → 下游输入」选择「{} → {} · {}」，再点「连接」。",
+                        output.label,
+                        clip(&b.label, 10),
+                        dest.label
+                    )
+                } else {
+                    format!(
+                        "这次要从「{}」接到「{}」。当前起点不同，按 Esc 返回，选好起点再点连线。",
+                        clip(&a.label, 10),
+                        clip(&b.label, 10)
+                    )
+                }));
             }
             return Ok(Some(format!(
                 "还差 {} 条连线。选“{}”点连线，选“{} → {} · {}”，点“连接”。",
@@ -510,10 +561,17 @@ pub(crate) fn status(s: &Studio, course: usize, step: Step) -> Result<bool> {
         .complete(&s.graph.draft, &s.ws, step)
 }
 
+pub(crate) fn picker_hint(s: &Studio, course: usize, step: Step) -> Option<String> {
+    COURSES
+        .get(course)?
+        .hint(&s.graph.draft, &s.ws, step, Some(&s.graph.selected))
+        .unwrap_or_else(|e| Some(clip(&e.to_string(), 60)))
+}
+
 pub(crate) fn next_hint(s: &Studio, course: usize, step: Step) -> Option<String> {
     COURSES
         .get(course)?
-        .hint(&s.graph.draft, &s.ws, step)
+        .hint(&s.graph.draft, &s.ws, step, None)
         .unwrap_or_else(|e| Some(clip(&e.to_string(), 60)))
 }
 
@@ -685,13 +743,28 @@ mod tests {
     }
 
     #[test]
+    fn tuning_inside_the_editor_explains_the_open_parameter() {
+        for (i, c) in COURSES.iter().enumerate() {
+            let (key, label, advice) = super::tuning_in_editor(i, c.tune).unwrap();
+            assert_eq!(key, c.parameter);
+            assert_eq!(label, c.param_label);
+            assert!(
+                !advice.contains("双击")
+                    && advice.contains(&c.trial.to_string())
+                    && advice.contains("应用修改")
+            );
+            assert!(super::tuning_in_editor(i, "corpus_input").is_none());
+        }
+    }
+
+    #[test]
     fn manual_hints_follow_actual_nodes_ports_values_and_undo() -> Result<()> {
         let ws = workspace();
         let mut graph = blank();
         let course = &COURSES[0];
         let hint = |graph: &Graph, step| {
             course
-                .hint(&graph.draft, &ws, step)
+                .hint(&graph.draft, &ws, step, None)
                 .unwrap()
                 .unwrap_or_default()
         };

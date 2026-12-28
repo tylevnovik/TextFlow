@@ -146,6 +146,7 @@ impl Host {
         }
         self.key("ctrl-e", cx)?;
         self.ready(cx).await?;
+        self.follow_visit(cx).await?;
         let first = self.update(cx, |s, _, _| s.coach_instruction())?;
         match lesson {
             Lesson::Transport => ensure!(

@@ -321,7 +321,7 @@ impl Studio {
             .min_h_0()
             .p(px(if wide { 19. } else { 12. }))
             .gap(px(if high { 12. } else { 7. }))
-            .child(title);
+            .child(self.orb_region(title.relative(), "compare-sources"));
         if high {
             let mut bands = row().flex_shrink_0().gap(px(6.));
             for filter in [
@@ -371,9 +371,9 @@ impl Studio {
                         })),
                 );
             }
-            body = body.child(bands);
+            body = body.child(self.orb_region(bands.relative(), "compare-changes"));
         }
-        body.child(options)
+        body.child(self.orb_region(options.relative(), "compare-tools"))
             .child(self.grid_view(self.count_columns(),p,cx))
             .child(tiny(format!("{metric}差值 = 右表 − 左表。单侧缺失可能由筛选条件造成，差值留空。导出仅包含当前列表。"),p).flex_shrink_0())
     }

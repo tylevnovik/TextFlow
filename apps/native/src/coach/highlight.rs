@@ -1,22 +1,6 @@
-//! The real control owns its highlight. A library focus ring follows scrolling,
-//! reflow and fractional DPI without a separate hit target or captured coordinates.
+//! Controls provide semantic targets. All light and motion are painted by
+//! the single floating layer, without altering a control's style or layout.
 use super::*;
-use gpui_liquid_glass::components::focus_ring;
-
-// GPUI paints a host's inset shadows before its children. As in the glass
-// Picker trigger, place the decoration above the control's opaque feedback.
-// Keeping it inside the bounds avoids clipping at the edges of a toolbar.
-fn with_coach_ring<T: Styled + ParentElement>(mut control: T, p: Palette) -> T {
-    let mut ring = div()
-        .absolute()
-        .inset_0()
-        .rounded(p.radius(5., 16.))
-        .shadow(focus_ring(teal(p)));
-    ring.style()
-        .corner_radii
-        .refine(&control.style().corner_radii);
-    control.child(ring)
-}
 
 impl Goal {
     pub(super) fn target(&self, s: &Studio) -> Option<&'static str> {
@@ -42,7 +26,7 @@ impl Goal {
             }
             Self::Action(a) if a.dictionary().is_some() => return a.dictionary(),
             Self::Action(a) => match a {
-                Practice => "practice",
+                Practice => return None,
                 PaperLesson => s.project_guide_target("tutorial-open-1"),
                 PatentLesson => s.project_guide_target("tutorial-open-2"),
                 MixedLesson => s.project_guide_target("tutorial-open-3"),
@@ -72,7 +56,7 @@ impl Goal {
                 Migrate => "migrate-project",
                 ProjectInfo => "project-brief",
                 EditProject => "edit-project",
-                LessonResult => "tutorial-results",
+                LessonResult => return None,
                 ImportCorpus => "import",
                 SourceProfile => "source-profile",
                 PreviewFile => "source-file",
@@ -173,9 +157,9 @@ impl Goal {
                 ReserveMemory | ResetReserve => "settings-monitor",
                 PluginToggle => "plugin-info",
                 CompareSources => "table-left",
-                ReadTutorial => "tutorial-read",
-                TuneTutorial => "tutorial-parameter",
-                CompareTutorial => "tutorial-compare",
+                ReadTutorial => return None,
+                TuneTutorial => return None,
+                CompareTutorial => return None,
                 ConfirmImport | Reinspect | RepairImport if a.blocked(s).is_none() => {
                     "confirm-import"
                 }
@@ -286,11 +270,8 @@ impl Studio {
         }
         None
     }
-    pub(crate) fn coach_frame(&self, id: &str, d: Div, p: Palette) -> Div {
+    pub(crate) fn coach_frame(&self, id: &str, d: Div, _p: Palette) -> Div {
         self.orb_mark(d, Subject::Control(id.to_string().into()))
-            .when(self.coach_target() == Some(id), |row| {
-                with_coach_ring(row, p)
-            })
     }
     pub(crate) fn coach_points_to(&self, page: Page) -> bool {
         if !self.coach.visible() || self.busy.is_some() || self.page == page {
@@ -330,7 +311,8 @@ impl Studio {
             Stage::Workshop(route, index) => {
                 return Goal::Action(route.steps()[index].action(self)).target(self);
             }
-            Stage::Preview => "coach-source",
+            // The practice CSV opens from the orb, never the file chooser.
+            Stage::Preview => return None,
             Stage::Map => "mapping",
             Stage::Import => "confirm-import",
             Stage::Table => "new-sheet",
@@ -371,10 +353,10 @@ impl Studio {
 }
 
 pub(crate) trait GuidedControl {
-    fn guided(self, studio: &Studio, p: Palette) -> Self;
+    fn guided(self, studio: &Studio, _p: Palette) -> Self;
 }
 impl GuidedControl for Stateful<Div> {
-    fn guided(self, studio: &Studio, p: Palette) -> Self {
+    fn guided(self, studio: &Studio, _p: Palette) -> Self {
         let Some(ElementId::Name(name)) = Element::id(&self) else {
             return self;
         };
@@ -383,12 +365,6 @@ impl GuidedControl for Stateful<Div> {
         } else {
             name
         };
-        let target = studio.coach_target() == Some(id.as_str());
-        let control = studio.orb_mark(self, Subject::Control(id));
-        if target {
-            with_coach_ring(control, p)
-        } else {
-            control
-        }
+        studio.orb_mark(self, Subject::Control(id))
     }
 }

@@ -27,10 +27,15 @@ impl Host {
             capture::resize(self.h, (1280., 800.), cx).await?;
             capture::checked_click(self.h, "destinations", 0, (24., 18.), cx)?;
             self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.page == Page::Projects)?,
+                "could not open the ordinary projects page"
+            );
             if number == 1 {
                 self.frame("tutorial-projects", cx).await?;
                 capture::resize(self.h, (724., 501.), cx).await?;
                 self.frame("compact-tutorial-projects", cx).await?;
+                self.tutorial_new_project(cx).await?;
                 capture::resize(self.h, (1280., 800.), cx).await?;
             }
             capture::checked_click(
@@ -48,36 +53,30 @@ impl Host {
                         .and_then(overview::tutorial::project)
                         .is_some_and(|t| t.number == number)
                     && !s.graph.dirty)?,
-                "sample {number} did not open on its guide"
+                "sample {number} did not open on its overview"
             );
+            self.coach_collapsed(cx)?;
+            capture::checked_click(self.h, "coach-open", 0, (24., 24.), cx)?;
+            self.frame(&format!("tutorial-{number}-assistant"), cx)
+                .await?;
             capture::resize(self.h, (724., 501.), cx).await?;
             self.frame(&format!("compact-tutorial-{number}"), cx)
                 .await?;
-            if number == 1 {
-                capture::checked_click(self.h, "tutorial-create-project", 0, (24., 18.), cx)?;
-                self.frame("compact-tutorial-create-project", cx).await?;
-                ensure!(
-                    self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
-                        .form
-                        .title
-                        == "新建项目"
-                        && e.line_input("name").is_some()))?,
-                    "the teaching project did not offer a separate blank project"
-                );
-                self.key("escape", cx)?;
-                self.ready(cx).await?;
-                ensure!(
-                    self.update(cx, |s, _, _| s.editor.is_none() && s.page == Page::Overview)?,
-                    "cancelling blank project creation did not return to the lesson"
-                );
-            }
-            capture::checked_click(self.h, "tutorial-read", 0, (40., 18.), cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .orb_reference_hint()
+                    .is_some_and(|h| !h.is_empty()))?,
+                "sample {number} has no initial advice on the assistant card"
+            );
+            self.coach_card_button("tutorial-read", cx)?;
             self.frame(&format!("compact-tutorial-{number}-texts"), cx)
                 .await?;
+            self.visible_target("coach-panel", 0, cx)?;
             ensure!(
                 self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| {
                     let fields = &e.form.fields;
-                    fields.len() == 3
+                    e.form.title == "文档原文 · 模拟数据"
+                        && fields.len() == 3
                         && fields[0].value.contains(anchor)
                         && fields.iter().all(|item| {
                             !item.value.is_empty()
@@ -94,23 +93,29 @@ impl Host {
             );
             self.key("escape", cx)?;
             self.ready(cx).await?;
-            capture::checked_click(self.h, "tutorial-run", 0, (50., 18.), cx)?;
+            self.coach_card_button("tutorial-run", cx)?;
             self.frame(&format!("compact-tutorial-{number}-table"), cx)
                 .await?;
             let (before, docs) = self.tutorial_table(key, cx)?;
             self.tutorial_evidence(number, from, cx).await?;
-            capture::checked_click(self.h, "tutorial-back", 0, (24., 18.), cx)?;
+            self.tutorial_overview(cx).await?;
             self.frame(&format!("compact-tutorial-{number}-finished"), cx)
                 .await?;
-            capture::checked_click(self.h, "tutorial-results", 0, (36., 16.), cx)?;
+            self.coach_card_button("tutorial-results", cx)?;
             self.ready(cx).await?;
             ensure!(
                 self.tutorial_table(key, cx)? == (before, docs),
                 "sample {number} reopened a different table"
             );
-            capture::checked_click(self.h, "destinations", 1, (24., 18.), cx)?;
-            self.ready(cx).await?;
-            capture::checked_click(self.h, "tutorial-parameter", 0, (32., 16.), cx)?;
+            self.tutorial_overview(cx).await?;
+            let suggested = format!("从 {from} 改为 {to}");
+            ensure!(
+                self.update(cx, |s, _, _| s.orb_reference_hint().is_some_and(
+                    |hint| hint.contains(&suggested) && hint.contains("应用修改")
+                ))?,
+                "sample {number} did not show the parameter change on the assistant card"
+            );
+            self.coach_card_button("tutorial-parameter", cx)?;
             self.frame(&format!("compact-tutorial-{number}-settings"), cx)
                 .await?;
             ensure!(
@@ -122,20 +127,24 @@ impl Host {
                         .as_str()
                         .parse::<usize>()
                         == Ok(from))
-                    && e.form.detail.contains(&format!("从 {from} 改为 {to}"))
-                    && e.form.detail.contains("应用修改")))?,
+                    && !e.form.detail.contains(&suggested)
+                    && e.coach_hint().is_some_and(|hint| hint.contains(&suggested))))?,
                 "sample {number} did not expose the suggested parameter"
             );
             // Stay at the minimum window size. A field may exist in the form
             // yet be inaccessible under a toolbar or outside the viewport.
             let node = self.update(cx, |s, _, _| s.graph.selected.clone())?;
-            capture::checked_click(
-                self.h,
-                &format!("form-input-{parameter}"),
-                0,
-                (24., 16.),
-                cx,
-            )?;
+            let card = self.visible_target("coach-panel", 0, cx)?;
+            let orb = self.visible_target("coach-open", 0, cx)?;
+            let input = format!("form-input-{parameter}");
+            for id in [input.as_str(), "form-submit"] {
+                let target = self.visible_target(id, 0, cx)?.center();
+                ensure!(
+                    !card.contains(&target) && !orb.contains(&target),
+                    "sample {number}: assistant is covering {id}"
+                );
+            }
+            capture::checked_click(self.h, &input, 0, (24., 16.), cx)?;
             self.key(
                 if cfg!(target_os = "macos") {
                     "cmd-a"
@@ -158,6 +167,10 @@ impl Host {
             ensure!(
                 self.update(cx, |s, _, _| s.page == Page::Overview
                     && s.graph.dirty
+                    && s.ws
+                        .workflow()
+                        .and_then(|flow| flow.node(&node))
+                        .is_some_and(|n| n.config[parameter] == from)
                     && s.graph
                         .draft
                         .node(&node)
@@ -167,7 +180,7 @@ impl Host {
             if number == 2 {
                 self.key("f5", cx)?;
             } else {
-                capture::checked_click(self.h, "tutorial-run", 0, (50., 18.), cx)?;
+                self.coach_card_button("tutorial-run", cx)?;
             }
             self.ready(cx).await?;
             let (after, repeated_docs) = self.tutorial_table(key, cx)?;
@@ -176,7 +189,7 @@ impl Host {
                 "sample {number}: {parameter} {from} → {to} disagrees with the guide, got {before} → {after} {key} rows, {docs} → {repeated_docs} documents"
             );
             self.tutorial_evidence(number, to, cx).await?;
-            capture::checked_click(self.h, "destinations", 1, (24., 18.), cx)?;
+            self.tutorial_overview(cx).await?;
             self.frame(&format!("compact-tutorial-{number}-updated"), cx)
                 .await?;
             if number == 1 {
@@ -185,7 +198,7 @@ impl Host {
                 capture::resize(self.h, (724., 501.), cx).await?;
             }
             self.ready(cx).await?;
-            capture::checked_click(self.h, "tutorial-compare", 0, (32., 16.), cx)?;
+            self.coach_card_button("tutorial-compare", cx)?;
             // The archived workflows are verified on a background thread,
             // independently of the result table's normal loading indicator.
             let change = format!("{from} → {to}");
@@ -205,10 +218,13 @@ impl Host {
                 format!("compact-tutorial-{number}-comparison")
             };
             self.frame(&frame, cx).await?;
+            self.visible_target("coach-panel", 0, cx)?;
             self.update(cx, |s, _, _| -> Result<()> {
                 let form = &s.editor.as_ref().context("missing comparison")?.form;
                 ensure!(
-                    s.project().is_some_and(|p| p.run_history.len() == 2)
+                    s.project().is_some_and(|p| p.run_history.len() == 2
+                        && p.run_history[0]["workflow_hash"] != p.run_history[1]["workflow_hash"]
+                        && p.run_history[0]["run_id"] != p.run_history[1]["run_id"])
                         && !s.graph.dirty
                         && form.detail.contains(&change)
                         && form.fields.len() == 2
@@ -224,12 +240,65 @@ impl Host {
                 "{number},{key},{parameter},{from},{to},{docs},{before},{after}\n"
             ));
             self.key("escape", cx)?;
+            self.ready(cx).await?;
+            self.coach_card_button("coach-hide", cx)?;
+            self.ready(cx).await?;
+            self.coach_collapsed(cx)?;
         }
         fs::write(self.output.join("tutorial-runs.csv"), report)?;
         Ok(())
     }
 
+    async fn tutorial_new_project(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (project, last) = self.update(cx, |s, _, cx| -> Result<_> {
+            let last = cx
+                .global::<capture::Preview>()
+                .rects
+                .get("page-bar")
+                .and_then(|buttons| buttons.len().checked_sub(1))
+                .context("missing project actions")?;
+            Ok((s.pid().to_owned(), last))
+        })??;
+        capture::checked_click(self.h, "page-bar", last, (24., 18.), cx)?;
+        self.frame("compact-tutorial-create-project", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                .form
+                .title
+                == "新建项目"
+                && e.line_input("name").is_some()
+                && e.form
+                    .fields
+                    .iter()
+                    .any(|f| f.key == "starter" && f.value == "false")))?,
+            "the projects page did not offer a blank project"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_none()
+                && s.page == Page::Projects
+                && s.pid() == project)?,
+            "cancelling project creation changed the current project"
+        );
+        Ok(())
+    }
+
+    async fn tutorial_overview(&self, cx: &mut AsyncApp) -> Result<()> {
+        // On the compact rail the second item is the ordinary overview.
+        capture::checked_click(self.h, "destinations", 1, (24., 18.), cx)?;
+        self.ready(cx).await?;
+        self.visible_target("coach-panel", 0, cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| s.page == Page::Overview
+                && s.orb_reference_hint().is_some())?,
+            "overview navigation did not restore the reference actions on the open card"
+        );
+        Ok(())
+    }
+
     fn tutorial_table(&self, key: &str, cx: &mut AsyncApp) -> Result<(usize, u64)> {
+        self.visible_target("coach-panel", 0, cx)?;
         self.update(cx, |s, _, _| {
             let p = s.project().context("missing teaching project")?;
             let run = p.latest().context("missing tutorial run")?;
@@ -257,30 +326,43 @@ impl Host {
         value: usize,
         cx: &mut AsyncApp,
     ) -> Result<()> {
-        ensure!(
-            self.update(cx, |s, _, _| (0..s.record_count()).any(|i| {
-                let cell = |name| s.cell(i, name);
-                match number {
-                    1 => cell("term") == "circular" && cell("tf") == 360 && cell("df") == 180,
-                    2 => {
-                        cell("term_a") == "维修"
-                            && cell("term_b") == "网络"
-                            && cell("cooccurrence_count") == if value == 6 { 307 } else { 227 }
+        let example = self
+            .update(cx, |s, _, _| {
+                (0..s.record_count()).find(|&i| {
+                    let cell = |name| s.cell(i, name);
+                    match number {
+                        1 => cell("term") == "circular" && cell("tf") == 360 && cell("df") == 180,
+                        2 => {
+                            cell("term_a") == "维修"
+                                && cell("term_b") == "网络"
+                                && cell("cooccurrence_count") == if value == 6 { 307 } else { 227 }
+                        }
+                        _ => {
+                            cell("institution") == "North Teaching Lab"
+                                && cell("year") == 2015
+                                && cell("keyword") == "north"
+                                && cell("cooccurrence_count") == if value == 6 { 3 } else { 1 }
+                        }
                     }
-                    _ => {
-                        cell("institution") == "North Teaching Lab"
-                            && cell("year") == 2015
-                            && cell("keyword") == "north"
-                            && cell("cooccurrence_count") == if value == 6 { 3 } else { 1 }
-                    }
-                }
-            }))?,
-            "sample {number}: the guide's worked example is missing for parameter {value}"
-        );
+                })
+            })?
+            .with_context(|| format!("sample {number}: missing example for parameter {value}"))?;
         if number == 3 {
             // The institution-level table does not promise token-level evidence.
             return Ok(());
         }
+        // Read the exact worked example, not whichever row the grid selected by default.
+        let position = self
+            .update(cx, |s, _, _| s.grid.items.position(example))?
+            .context("the worked example is not reachable in the result grid")?;
+        self.key("home", cx)?;
+        for _ in 0..position {
+            self.key("down", cx)?;
+        }
+        ensure!(
+            self.update(cx, |s, _, _| s.grid.items.selected == Some(example))?,
+            "sample {number} could not select the worked example"
+        );
         self.key("ctrl-e", cx)?;
         self.frame(&format!("compact-tutorial-{number}-evidence-{value}"), cx)
             .await?;

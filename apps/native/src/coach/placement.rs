@@ -7,6 +7,17 @@ const GAP: f32 = 10.;
 const EDGE: f32 = 14.;
 const TOP: f32 = 78.;
 
+/// Give tall work areas (especially compact tables and canvases) a full
+/// side of the window. When there is no legible side column the normal
+/// placement solver can still put a full-size card above or below the target.
+pub(super) fn beside(viewport: Size<Pixels>, target: Bounds<Pixels>) -> Option<f32> {
+    if target.size.height < viewport.height * 0.5 {
+        return None;
+    }
+    let free = target.left().max(viewport.width - target.right()).as_f32() - EDGE - GAP;
+    (222.0..328.0).contains(&free).then(|| free.floor())
+}
+
 fn diameter() -> Size<Pixels> {
     size(px(ORB), px(ORB))
 }
@@ -150,12 +161,20 @@ pub(super) fn place(
     let tight = extent(viewport.width) < panel.width + px(ORB + GAP + 2. * EDGE)
         && extent(viewport.height) < panel.height + px(ORB + GAP + TOP + EDGE);
     let balls = limits(viewport, diameter(), tight);
-    let cards = limits(viewport, panel, tight);
+    let mut cards = limits(viewport, panel, tight);
     let mut best = (at, cards.origin);
     let has_target = avoid.first().is_some_and(|b| !b.is_empty());
+    // A wide form field can leave just enough room above it at minimum
+    // window height. Let the card slide there without moving the ball into
+    // the title bar. Prefer the regular inset whenever the target fits.
+    let inset = cards.top();
+    if has_target && viewport.height < px(620.) && !tight {
+        cards = Bounds::from_corners(point(cards.left(), px(9.).min(inset)), cards.bottom_right());
+    }
     let mut least = (
         f32::INFINITY,
         f32::INFINITY,
+        true,
         true,
         true,
         f64::INFINITY,
@@ -208,6 +227,7 @@ pub(super) fn place(
                 let score = (
                     overlap(ball.dilate(px(GAP - 0.5)), card),
                     target,
+                    origin.y < inset,
                     // Ordinary questions can change the card height by several
                     // lines. Only a live target justifies moving the orb.
                     !has_target && (pos - at).magnitude() > 0.5,
@@ -215,7 +235,7 @@ pub(super) fn place(
                     (pos - at).magnitude(),
                     text,
                 );
-                if score == (0., 0., false, false, 0., 0.) {
+                if score == (0., 0., false, false, false, 0., 0.) {
                     return (pos, origin);
                 }
                 if score < least {
@@ -231,7 +251,8 @@ pub(super) fn place(
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, DEFAULT, Pixels, clear_orb, diameter, drag, orb, place, point, px, relative, size,
+        Bounds, DEFAULT, Pixels, beside, clear_orb, diameter, drag, orb, place, point, px,
+        relative, size,
     };
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
@@ -318,6 +339,17 @@ mod tests {
     }
 
     #[test]
+    fn compact_mapping_exposes_the_entire_first_input() {
+        let window = size(px(724.), px(501.));
+        let field = rect(80., 216., 563., 149.);
+        let panel = size(px(328.), px(192.));
+        let (ball, card) = place(window, orb(window, None), panel, &[field.dilate(px(9.))]);
+        assert!(!field.intersects(&Bounds::new(card, panel)));
+        assert!(!field.intersects(&Bounds::new(ball, diameter())));
+        assert!(card.y >= px(8.));
+    }
+
+    #[test]
     fn changing_query_length_does_not_relocate_the_orb() {
         let window = size(px(724.), px(501.));
         let at = orb(window, None);
@@ -368,5 +400,15 @@ mod tests {
         let invalid = point(px(f32::NAN), px(f32::INFINITY));
         assert_eq!(drag(window, invalid, true), orb(window, None));
         assert_eq!(orb(window, Some([f32::NAN, 1.])), orb(window, None));
+    }
+
+    #[test]
+    fn tall_regions_leave_a_readable_side_column_or_keep_the_regular_card() {
+        let v = size(px(724.), px(501.));
+        assert_eq!(beside(v, rect(249., 73., 466., 419.)), Some(225.));
+        assert_eq!(beside(v, rect(91., 132., 329., 304.)), Some(280.));
+        assert_eq!(beside(v, rect(249., 73., 466., 35.)), None);
+        assert_eq!(beside(v, rect(20., 85., 690., 370.)), None);
+        assert_eq!(beside(v, rect(500., 85., 200., 370.)), None);
     }
 }

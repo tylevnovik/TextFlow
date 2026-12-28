@@ -1,7 +1,6 @@
 //! Settings and models are laid out in nested cards. Track the actual control
 //! instead of estimating positions from tabs, plugins or wrapped hints.
 use super::*;
-use gpui_liquid_glass::components::focus_ring;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy)]
@@ -123,7 +122,7 @@ impl Studio {
         &self,
         id: &'static str,
         control: impl IntoElement,
-        p: Palette,
+        _p: Palette,
     ) -> Div {
         let container = self.orb_mark(
             col().relative().flex_shrink_0().child(control),
@@ -136,41 +135,35 @@ impl Studio {
         let locator = self.coach.setting.clone();
         let models = self.page == Page::Models;
         let rim = px(4.);
-        container
-            .rounded(p.radius(8., 17.))
-            .m(-rim)
-            .p(rim)
-            .bg(tint(teal(p), 16))
-            .shadow(focus_ring(teal(p)))
-            .on_children_prepainted(move |bounds, w, cx| {
-                let Some(&row) = bounds.first() else { return };
-                #[cfg(feature = "capture")]
-                {
-                    let page = if models { "model" } else { "setting" };
-                    gpui_liquid_glass::capture::record(&format!("coach-{page}-{id}"), &[row], cx);
-                }
-                if models && id == "reload-models" {
-                    // The refresh button belongs to the fixed page toolbar.
-                    return;
-                }
-                let offset = scroll.offset();
-                let viewport = scroll.bounds();
-                let maximum = scroll.max_offset().y;
-                if let Some(y) = locator.reveal(id, viewport, row.dilate(rim), offset.y, maximum) {
-                    let scroll = scroll.clone();
-                    let locator = locator.clone();
-                    w.defer(cx, move |w, _| {
-                        if locator.requested(id)
-                            && scroll.bounds() == viewport
-                            && scroll.max_offset().y == maximum
-                            && scroll.offset() == offset
-                        {
-                            scroll.set_offset(point(offset.x, y));
-                            w.refresh();
-                        }
-                    });
-                }
-            })
+        container.on_children_prepainted(move |bounds, w, cx| {
+            let Some(&row) = bounds.first() else { return };
+            #[cfg(feature = "capture")]
+            {
+                let page = if models { "model" } else { "setting" };
+                gpui_liquid_glass::capture::record(&format!("coach-{page}-{id}"), &[row], cx);
+            }
+            if models && id == "reload-models" {
+                // The refresh button belongs to the fixed page toolbar.
+                return;
+            }
+            let offset = scroll.offset();
+            let viewport = scroll.bounds();
+            let maximum = scroll.max_offset().y;
+            if let Some(y) = locator.reveal(id, viewport, row.dilate(rim), offset.y, maximum) {
+                let scroll = scroll.clone();
+                let locator = locator.clone();
+                w.defer(cx, move |w, _| {
+                    if locator.requested(id)
+                        && scroll.bounds() == viewport
+                        && scroll.max_offset().y == maximum
+                        && scroll.offset() == offset
+                    {
+                        scroll.set_offset(point(offset.x, y));
+                        w.refresh();
+                    }
+                });
+            }
+        })
     }
 }
 

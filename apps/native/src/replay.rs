@@ -2,6 +2,7 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use gpui_liquid_glass::capture;
+mod assistant_layers;
 mod coach;
 mod coach_manual;
 mod coach_paths;
@@ -9,10 +10,12 @@ mod coach_search;
 mod coach_tools;
 mod exercise;
 mod extensions;
+mod introduction;
 mod modals;
 mod models;
 mod node_edit;
 mod orb;
+mod page_tours;
 mod pickers;
 mod semantic;
 mod tutorial;
@@ -45,7 +48,15 @@ pub fn requested() -> bool {
     let coach_manual = source.as_deref() == Some(std::ffi::OsStr::new("--coach-manual"));
     let coach_index = source.as_deref() == Some(std::ffi::OsStr::new("--coach-index"));
     let orb = source.as_deref() == Some(std::ffi::OsStr::new("--orb"));
+    let first_course = source.as_deref() == Some(std::ffi::OsStr::new("--first-course"));
+    let introduction = source.as_deref() == Some(std::ffi::OsStr::new("--introduction"));
+    let page_tours = source.as_deref() == Some(std::ffi::OsStr::new("--page-tours"));
+    let layers = source.as_deref() == Some(std::ffi::OsStr::new("--assistant-layers"));
     let interactive = orb
+        || introduction
+        || first_course
+        || page_tours
+        || layers
         || coach
         || coach_tools
         || coach_paths
@@ -89,6 +100,42 @@ pub fn requested() -> bool {
         async move |h, view, cx| {
             let host = Host { h, view, output };
             host.ready(cx).await?;
+            if first_course {
+                host.first_course(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "First course and all automatic introductions complete",
+                )?;
+                return Ok(());
+            }
+            if introduction {
+                host.introduction(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI introductions complete",
+                )?;
+                return Ok(());
+            }
+            // The independent introduction scenario covers automatic tours.
+            // Exercise the same user preference to keep other paths manual.
+            if host.update(cx, |s, _, _| s.orb_touring())? {
+                host.frame("first-introduction", cx).await?;
+                capture::checked_click(host.h, "tour-stop", 0, (24., 9.), cx)?;
+                host.ready(cx).await?;
+            }
+            if layers {
+                host.assistant_layers(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI assistant layers complete",
+                )?;
+                return Ok(());
+            }
+            if page_tours {
+                host.page_tours(cx).await?;
+                fs::write(host.output.join("verified.txt"), "GPUI page tours complete")?;
+                return Ok(());
+            }
             if orb {
                 host.orb(cx).await?;
                 fs::write(host.output.join("verified.txt"), "GPUI orb replay complete")?;
@@ -160,7 +207,7 @@ pub fn requested() -> bool {
             }
             if interactive || host.update(cx, |s, _, _| s.coach.welcome)? {
                 // The existing replays begin in the first teaching project.
-                // Take the reference path through the actual welcome screen.
+                // Use the reference action in the floating course card.
                 host.open_reference(cx).await?;
             }
             if modals || exercise {

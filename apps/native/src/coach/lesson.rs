@@ -200,7 +200,11 @@ impl Stage {
     pub(super) fn finding(self, s: &Studio, c: usize) -> Option<String> {
         Some(match self {
             Preview if !s.coach_imported(c) => {
-                "仅打开了预览。看看「导入后」的正文有没有保留标题。".into()
+                if s.lesson_needs_mapping() {
+                    "这是预览。粗体标题只标识文档。请看「正文来源」，点「下一步」把标题和摘要都放进正文。".into()
+                } else {
+                    "预览中的正文已包含标题和摘要。请再核对首条记录的顺序。".into()
+                }
             }
             Map if !s.coach_imported(c) => {
                 "标题在前，摘要在后，中间换行。对照左右两栏，确认年份和机构仍单独保存。".into()
@@ -314,7 +318,7 @@ impl Stage {
             Evidence => format!("{} 选中这一行按 Ctrl+E，检查词在什么上下文出现。", readout::explain(s,c)),
             Rerun => format!("点「保存并运行」或按 F5。{}", COURSES[c].change),
             Compare => "点「对比」，基准选练习的第一次运行，对照选本次运行，再点「对比」。变化量为本次减去基准。".into(),
-            Export => "点「导出结果」，保留 XLSX、CSV、PNG、HTML 和「从已保存的数据表重新生成」，点「开始导出」。".into(),
+            Export => "点「导出结果」，保留 XLSX、CSV、PNG 和 HTML。若显示「从已保存的数据表重新生成」则勾选，再点「开始导出」。".into(),
             Complete => format!("{} 项目已保留。按 F2 可继续学其他操作，或新建自己的空白项目。",readout::difference(s,c).unwrap_or_default()),
         }
     }

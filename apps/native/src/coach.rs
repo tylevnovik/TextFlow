@@ -7,9 +7,13 @@ use std::time::Duration;
 
 mod answers;
 mod assist;
+mod beacon;
+mod chrome;
 mod inspect;
 mod orb;
+mod orientation;
 mod placement;
+mod reference;
 mod sphere;
 pub(crate) use inspect::Subject;
 mod highlight;
@@ -28,7 +32,6 @@ mod welcome;
 mod workshops;
 pub(crate) use assist::Goal;
 pub(crate) use highlight::GuidedControl;
-pub(crate) use import::lesson_column;
 use lesson::Bookmark;
 pub(crate) use prefill::Prefill;
 pub(crate) use tracks::{CourseHistory, Track, read_histories};
@@ -53,6 +56,7 @@ pub(crate) struct Coach {
     playing: bool,
     generation: u64,
     message: String,
+    comparison: Option<String>,
 }
 
 impl Coach {
@@ -146,8 +150,18 @@ impl Studio {
                     .recent_projects
                     .iter()
                     .all(|p| overview::tutorial::summary(p).is_some() && p.run_count == 0);
-            let showing = book.as_ref().is_some_and(|b| !b.closed);
+            let mut orb = std::mem::take(&mut self.coach.orb);
+            let first_load = orb.scope.is_none();
+            // Window furniture survives project activation and workspace refresh.
+            // A stored lesson may reopen on launch, never against an explicit close.
+            let showing = book.as_ref().is_some_and(|b| !b.closed)
+                && (first_load || orb.expanded || starting.is_some());
+            orb.expanded |= (welcome || showing) && !self.prefs.orb_hidden;
+            if changed {
+                orb.rebind();
+            }
             self.coach = Coach {
+                orb,
                 showing,
                 welcome,
                 project: pid,
@@ -156,6 +170,9 @@ impl Studio {
                 ..Default::default()
             };
             self.coach.personal = personal::Personal::bind(self);
+            if welcome && first_load {
+                self.page = Page::Projects;
+            }
             if op == Op::CreateProject || starting.is_some() {
                 self.prefs.welcome_seen = true;
                 self.coach_store(cx);
@@ -190,31 +207,46 @@ impl Studio {
             return;
         }
         self.coach.pause();
+        self.orb_follow();
+        self.coach.orb.expanded = true;
+        self.coach.orb.orientation.interrupt();
         self.coach.welcome = true;
         self.coach.course = self.coach.book.as_ref().map_or(0, |b| b.course);
         w.focus(&self.focus, cx);
         cx.notify()
     }
-    pub(crate) fn leave_welcome(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn leave_welcome(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let show_reference =
+            !self.prefs.welcome_seen && self.teaching_project() && self.page == Page::Projects;
+        if show_reference {
+            // Choosing a project is navigation. Keep the card on the new page.
+            self.go(Page::Overview, w, cx);
+        } else {
+            self.orb_close(w, cx);
+        }
+    }
+    pub(crate) fn coach_leave_courses(&mut self, cx: &mut Context<Self>) {
+        if !self.coach.welcome {
+            return;
+        }
         self.coach.welcome = false;
-        self.prefs.welcome_seen = true;
-        self.save_preferences(cx);
-        w.focus(&self.focus, cx);
-        cx.notify()
+        if !self.prefs.welcome_seen {
+            self.prefs.welcome_seen = true;
+            self.save_preferences(cx);
+        }
     }
     fn start_lesson(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy.is_some() || !self.coach.welcome {
+        if !self.coach_can_act() || !self.coach.welcome {
             return;
         }
         if self.analysis.quick.is_some() {
-            self.notice
-                .attention("请先按需导出临时统计，点「返回语料库」后再开始练习。");
+            self.coach.message = "请先按需导出临时统计，点「返回语料库」后再开始练习。".into();
             cx.notify();
             return;
         }
         if self.import.active || self.graph.dirty {
-            self.notice
-                .attention("请先确认或取消导入预览，保存或撤销工作流修改，再开始练习。");
+            self.coach.message =
+                "请先确认或取消导入预览，保存或撤销工作流修改，再开始练习。".into();
             cx.notify();
             return;
         }
@@ -232,7 +264,7 @@ impl Studio {
             Op::CreateProject,
             json!({
                 "empty":true,"name":name,
-                "description":format!("{} 练习使用模拟数据，可以自由修改。",course.question)
+                "description":"模拟数据 · 虚构记录"
             }),
             w,
             cx,
@@ -244,17 +276,20 @@ impl Studio {
     pub(crate) fn coach_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.orb_toggle(w, cx);
     }
-    fn coach_hide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn coach_hide(&mut self, cx: &mut Context<Self>) {
+        self.coach.welcome = false;
+        self.prefs.welcome_seen = true;
         self.orb_follow();
+        self.coach.orb.expanded = false;
+        self.coach.orb.orientation.interrupt();
         self.coach.pause();
         self.coach.showing = false;
         self.coach.goal = None;
         self.coach.message.clear();
         if let Some(b) = &mut self.coach.book {
             b.closed = true;
-            self.coach_store(cx);
         }
-        w.focus(&self.focus, cx);
+        self.coach_store(cx);
         cx.notify()
     }
     pub(crate) fn coach_resume(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -262,6 +297,8 @@ impl Studio {
         self.coach.cancel();
         self.coach.goal = None;
         self.coach.showing = true;
+        self.coach.orb.expanded = true;
+        self.coach.orb.orientation.interrupt();
         self.coach.welcome = false;
         self.coach.message.clear();
         if let Some(b) = &mut self.coach.book {
@@ -285,6 +322,9 @@ impl Studio {
     }
     pub(crate) fn coach_observe(&mut self, op: Op, v: &Value) {
         self.workshop_observe(op, v);
+        if matches!(op, Op::RunWorkflow | Op::CompareRuns) {
+            self.coach.comparison = None;
+        }
         self.coach.personal.observe(op, v, &self.ws);
         if op == Op::RunWorkflow
             && self.coach.lesson()
@@ -320,6 +360,9 @@ impl Studio {
                 let counts = &v["matched_rows"];
                 e.counts = counts["left"].as_u64().zip(counts["right"].as_u64());
             }
+            // Wait for the matched keyword rows from this very comparison,
+            // even when the underlying lesson immediately advances to export.
+            self.coach.comparison = self.lesson_comparison(v);
         } else if op == Op::ExportProject && b.formats.observe(v, &run) {
             b.exported = run;
         } else if op == Op::ExportProject && b.stage() == Stage::Export {
@@ -423,8 +466,8 @@ impl Studio {
         if !self.coach.visible() || !self.coach_can_act() {
             return;
         }
-        // The initiator lives in a floating layer. A confirmation or editor
-        // temporarily removes it, so return focus to the durable workbench.
+        // A command may open a new dialog. Let the dialog install its own
+        // focus while leaving the floating card visible and non-modal.
         w.focus(&self.focus, cx);
         self.coach.message.clear();
         if let Some(goal) = self.coach.goal.clone() {
@@ -438,7 +481,7 @@ impl Studio {
         };
         let (stage, c, ready) = (b.stage(), b.course, b.ready(self));
         if stage == Stage::Complete {
-            self.coach_hide(w, cx);
+            self.coach_home(w, cx);
             return;
         }
         self.coach.pending = Some(stage);
@@ -452,8 +495,7 @@ impl Studio {
     }
     fn coach_problem(&mut self, message: String, cx: &mut Context<Self>) {
         self.coach.cancel();
-        self.coach.message = message.clone();
-        self.notice.attention(message);
+        self.coach.message = message;
         cx.notify()
     }
 }

@@ -6,6 +6,10 @@ param(
     [switch]$TutorialOnly,
     [switch]$CoachOnly,
     [switch]$OrbOnly,
+    [switch]$IntroductionOnly,
+    [switch]$FirstCourseOnly,
+    [switch]$PageToursOnly,
+    [switch]$AssistantLayersOnly,
     [switch]$CoachToolsOnly,
     [switch]$CoachPathsOnly,
     [switch]$CoachLabsOnly,
@@ -44,7 +48,7 @@ try {
         $build += @('-p','textflow-infer')
         & (Join-Path $PSScriptRoot 'prepare-native.ps1')
     }
-    $coreReplay = $OrbOnly -or $RoutesOnly -or $TutorialOnly -or $CoachOnly -or $CoachToolsOnly -or $CoachPathsOnly -or
+    $coreReplay = $FirstCourseOnly -or $AssistantLayersOnly -or $PageToursOnly -or $IntroductionOnly -or $OrbOnly -or $RoutesOnly -or $TutorialOnly -or $CoachOnly -or $CoachToolsOnly -or $CoachPathsOnly -or
         $CoachSearchOnly -or $CoachManualExtraOnly -or $CoachManualOnly -or $CoachIndexOnly -or $NodesOnly -or $PickersOnly -or $ModalsOnly
     if (-not $coreReplay) { & (Join-Path $PSScriptRoot 'prepare-test-plugin.ps1') -ApplicationRoot $ApplicationRoot }
     & cargo @build
@@ -68,7 +72,7 @@ try {
         $program = Join-Path $smoke 'replay.exe'
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     }
-    $scenario = if ($OrbOnly) { '--orb' } elseif ($CoachManualExtraOnly) { '--coach-manual-extra' } elseif ($CoachManualOnly) { '--coach-manual' } elseif ($CoachIndexOnly) { '--coach-index' } elseif ($CoachSearchOnly) { '--coach-search' } elseif ($CoachLabsOnly) { '--coach-labs' } elseif ($CoachPathsOnly) { '--coach-paths' } elseif ($CoachToolsOnly) { '--coach-tools' } elseif ($CoachOnly) { '--coach' } elseif ($TutorialOnly) { '--tutorial' } elseif ($NodesOnly) { '--nodes' } elseif ($ModalsOnly) { '--modals' } elseif ($PickersOnly) { '--pickers' } elseif ($RoutesOnly) { '--branches' } elseif ($ExtensionsOnly) { '--extensions' } elseif ($ModelsOnly) { '--models' } elseif ($SemanticOnly) { '--semantic' } else { '--exercise' }
+    $scenario = if ($FirstCourseOnly) { '--first-course' } elseif ($AssistantLayersOnly) { '--assistant-layers' } elseif ($PageToursOnly) { '--page-tours' } elseif ($IntroductionOnly) { '--introduction' } elseif ($OrbOnly) { '--orb' } elseif ($CoachManualExtraOnly) { '--coach-manual-extra' } elseif ($CoachManualOnly) { '--coach-manual' } elseif ($CoachIndexOnly) { '--coach-index' } elseif ($CoachSearchOnly) { '--coach-search' } elseif ($CoachLabsOnly) { '--coach-labs' } elseif ($CoachPathsOnly) { '--coach-paths' } elseif ($CoachToolsOnly) { '--coach-tools' } elseif ($CoachOnly) { '--coach' } elseif ($TutorialOnly) { '--tutorial' } elseif ($NodesOnly) { '--nodes' } elseif ($ModalsOnly) { '--modals' } elseif ($PickersOnly) { '--pickers' } elseif ($RoutesOnly) { '--branches' } elseif ($ExtensionsOnly) { '--extensions' } elseif ($ModelsOnly) { '--models' } elseif ($SemanticOnly) { '--semantic' } else { '--exercise' }
     $run = Start-Process -FilePath $program -WorkingDirectory $smoke -WindowStyle Hidden -PassThru -Wait -ArgumentList @(
         '--verify', ('"' + $frames + '"'), $scenario
     ) -RedirectStandardOutput (Join-Path $smoke 'replay.log') -RedirectStandardError (Join-Path $smoke 'replay.err')

@@ -110,7 +110,7 @@ pub struct Studio {
     pub(super) engine: Option<Engine>,
     pub error: Option<String>,
     pub focus: FocusHandle,
-    modal_tooltip: AnyTooltip,
+    pub(crate) modal_tooltip: AnyTooltip,
     pub notice: Notice,
     pub confirm: Dialog<Confirm>,
     pub editor: Option<Editor>,
@@ -744,7 +744,6 @@ impl Studio {
     }
 
     pub fn go(&mut self, page: Page, w: &mut Window, cx: &mut Context<Studio>) {
-        self.coach.welcome = false;
         let dest = if self.project().is_none()
             && !matches!(page, Page::Projects | Page::Models | Page::Settings)
         {
@@ -760,6 +759,9 @@ impl Studio {
             if let Some(engine) = &self.engine {
                 let _ = engine.submit(Op::ClearQuick, json!({}));
             }
+        }
+        if dest != self.page {
+            self.coach_leave_courses(cx);
         }
         self.page = dest;
         for h in [&self.scroll, &self.aux, &self.inspector] {
@@ -821,6 +823,9 @@ impl Studio {
         cx.notify()
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if self.orb_keys_owned(w, cx) && (!self.orb_on_page() || self.orb_input_focused(w, cx)) {
+            return;
+        }
         if self.confirm.active() {
             if let Some(yes) = self.confirm.key(e, w, cx) {
                 self.answer(yes, w, cx)
@@ -841,16 +846,6 @@ impl Studio {
                 self.dismiss(w, cx)
             } else if k == "enter" && ctrl && !e.is_held {
                 self.commit_form(w, cx)
-            }
-            return;
-        }
-        if self.coach.welcome {
-            if !e.is_held {
-                if k == "escape" {
-                    self.leave_welcome(w, cx)
-                } else if ctrl && k == "n" {
-                    self.new_project("", w, cx)
-                }
             }
             return;
         }
@@ -1015,10 +1010,6 @@ impl Studio {
                     .aria_label(label)
                     .w_full()
                     .map(|d| self.orb_mark(d, coach::Subject::Page(page)))
-                    .when(self.coach_points_to(page), |d| {
-                        d.rounded(px(13.))
-                            .shadow(gpui_liquid_glass::components::focus_ring(teal(p)))
-                    })
                     .h(px(if self.height < 540. {
                         30.
                     } else if self.height < 620. {
@@ -1129,9 +1120,6 @@ impl Studio {
                     .hover(move |s| s.bg(tint(p.muted, 19)))
                     .when(self.page == Page::Settings, |d| d.bg(tint(p.blue, 26)))
                     .map(|d| self.orb_mark(d, coach::Subject::Page(Page::Settings)))
-                    .when(self.coach_points_to(Page::Settings), |d| {
-                        d.shadow(gpui_liquid_glass::components::focus_ring(teal(p)))
-                    })
                     .child(icon(Icon::Settings, 17., ink(p)))
                     .when(!compact, |d| {
                         d.px(px(12.))
@@ -1281,18 +1269,7 @@ impl Studio {
                         .guided(self, p)
                         .on_click(cx.listener(|s, _, w, cx| s.edit_project(w, cx))),
                 )
-                .when_else(
-                    self.teaching_project(),
-                    |d| {
-                        d.child(overview::tutorial::probe(
-                            "tutorial-create-project",
-                            button("create", Icon::Plus, "新建项目", false, cx)
-                                .guided(self, p)
-                                .on_click(cx.listener(|s, _, w, cx| s.new_project("", w, cx))),
-                        ))
-                    },
-                    |d| d.child(import(self.ws.corpus.is_empty())),
-                )
+                .child(import(self.ws.corpus.is_empty()))
                 .when(!self.ws.corpus.is_empty(), |d| d.child(run())),
             Page::Corpus if self.import.active => bar.child(
                 row()
@@ -1451,13 +1428,6 @@ impl Studio {
                     ),
             ),
             Page::Results if self.project().and_then(Project::latest).is_some() => bar
-                .when(self.teaching_project(), |d| {
-                    d.child(overview::tutorial::probe(
-                        "tutorial-back",
-                        button("tutorial-back", Icon::ArrowLeft, "返回练习", false, cx)
-                            .on_click(cx.listener(|s, _, w, cx| s.go(Page::Overview, w, cx))),
-                    ))
-                })
                 .when(self.can_compare_counts(), |d| {
                     d.child(
                         row()
@@ -1716,28 +1686,27 @@ impl Render for Studio {
                         ))),
                 )
             })
-            .when_else(
-                self.coach.welcome,
-                |root| root.child(self.welcome_screen(width, p, cx)),
-                |root| {
-                    root.child(
-                        row()
-                            .size_full()
-                            .p(px(edge))
-                            .gap(px(edge))
-                            .child(
-                                self.rail(nav, p, cx)
-                                    .capture_any_mouse_down(cx.listener(takeover)),
-                            )
-                            .child(body),
+            .child(
+                row()
+                    .size_full()
+                    .p(px(edge))
+                    .gap(px(edge))
+                    .child(
+                        self.orb_region(
+                            self.rail(nav, p, cx)
+                                .capture_any_mouse_down(cx.listener(takeover)),
+                            "navigation",
+                        ),
                     )
-                },
+                    .child(body),
             )
             .when_some(editor, add_modal)
             .children(notice)
-            .children(orb)
             .when_some(
-                self.find.as_ref().map(|find| find.render(w, p, cx)),
+                self.find
+                    .as_ref()
+                    .filter(|find| !find.in_orb())
+                    .map(|find| find.render(w, p, cx)),
                 add_modal,
             )
             .when_some(
@@ -1746,6 +1715,14 @@ impl Render for Studio {
             )
             .when_some(self.monitor_view(w, p, cx), add_modal)
             .when_some(confirm, add_modal)
+            // A picker can defer a second overlay of its own. Queue the assistant
+            // last in that round too. Only the actual card and ball occlude input.
+            .when_some(orb, |root, layer| {
+                let priority = gpui_liquid_glass::gpui::base::TOP_PRIORITY + 2;
+                root.child(
+                    deferred(deferred(layer).with_priority(priority)).with_priority(priority),
+                )
+            })
     }
 }
 

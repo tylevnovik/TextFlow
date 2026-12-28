@@ -50,15 +50,24 @@ impl Example {
             && draft.confirmation().is_ok()
     }
 
-    fn mapped(&self, draft: &Import) -> bool {
-        if !self.preview(draft) {
-            return false;
-        }
+    fn mapping_issue(&self, draft: &Import) -> Option<&'static str> {
         let examples = rows(&draft.preview["samples"][0]["examples"]);
-        examples.len() == 3
-            && examples.iter().zip(&self.records).all(|(row, expected)| {
-                rows(&row["missing"]).is_empty() && matches_record(&row["mapped"], expected)
-            })
+        if examples.len() != 3 {
+            return Some("请核对读取设置，重新预览本课 CSV。");
+        }
+        for (row, expected) in examples.iter().zip(&self.records) {
+            if !rows(&row["missing"]).is_empty() {
+                return Some("预览中有必填列缺失。请在「字段映射与正文」核对标为必填的列。");
+            }
+            if let Some(issue) = record_issue(&row["mapped"], expected) {
+                return Some(issue);
+            }
+        }
+        None
+    }
+
+    fn mapped(&self, draft: &Import) -> bool {
+        self.preview(draft) && self.mapping_issue(draft).is_none()
     }
 
     fn imported(&self, sources: &[Value], docs: &[Value]) -> bool {
@@ -68,19 +77,28 @@ impl Example {
             && docs
                 .iter()
                 .zip(&self.records)
-                .all(|(doc, expected)| matches_record(doc, expected))
+                .all(|(doc, expected)| record_issue(doc, expected).is_none())
     }
 }
 
-fn matches_record(doc: &Value, [id, title, summary, year, institution]: &[&str; 5]) -> bool {
-    doc["doc_id"] == *id
-        && doc["title"] == *title
-        && doc["year"].as_u64() == year.parse().ok()
-        && doc["institution"] == *institution
-        && field(doc, "raw_text")
-            .strip_prefix(*title)
-            .and_then(|rest| rest.strip_suffix(*summary))
-            .is_some_and(|join| matches!(join, "\n" | "\n\n"))
+fn record_issue(
+    doc: &Value,
+    [id, title, summary, year, institution]: &[&str; 5],
+) -> Option<&'static str> {
+    if doc["doc_id"] != *id
+        || doc["title"] != *title
+        || doc["year"].as_u64() != year.parse().ok()
+        || doc["institution"] != *institution
+    {
+        return Some(
+            "点「字段映射与正文」。文档编号选「编号」，原始正文选「摘要」，标题、年份、机构选同名列。",
+        );
+    }
+    let joined = field(doc, "raw_text")
+        .strip_prefix(*title)
+        .and_then(|rest| rest.strip_suffix(*summary))
+        .is_some_and(|join| matches!(join, "\n" | "\n\n"));
+    (!joined).then_some("点「字段映射与正文」，正文列第一行填「标题」，第二行填「摘要」，分隔符填 \\n，再点「更新预览」。")
 }
 
 fn example(course: usize) -> Option<&'static Example> {
@@ -111,6 +129,21 @@ pub(crate) fn lesson_column(target: &str) -> Option<&'static str> {
         "year" => Some("年份"),
         "institution" => Some("机构"),
         _ => None,
+    }
+}
+
+// Keep guidance out of the ordinary form. The source-* order follows the
+// current template, including user changes and any extra vendor fields.
+fn mapping_hint(template: &Value, key: &str) -> Option<String> {
+    match key {
+        "body" => Some("第一行填「标题」，第二行填「摘要」，再点「更新预览」。".into()),
+        "delimiter" => Some("本课用 \\n 让标题和摘要分行。".into()),
+        _ => {
+            let index = key.strip_prefix("source-")?.parse::<usize>().ok()?;
+            let slots = mapping_slots(template);
+            let name = lesson_column(field(slots.get(index)?, "target_field"))?;
+            Some(format!("本课选「{name}」列。"))
+        }
     }
 }
 
@@ -147,11 +180,51 @@ impl Coach {
 }
 
 impl Studio {
-    // Check the reader digest too. An ordinary file keeps its own mapping.
+    // These checks apply only to the coach's advice and delegated actions.
+    // The regular preview may be confirmed independently of the lesson.
     pub(crate) fn lesson_needs_mapping(&self) -> bool {
         self.coach
             .import_lesson(self.pid())
             .is_some_and(|c| self.coach_preview_ready(c) && !self.coach_map_ready(c))
+    }
+
+    pub(crate) fn coach_mapping_hint(&self, key: &str) -> Option<String> {
+        let c = self.coach.import_lesson(self.pid())?;
+        if !self.coach_preview_ready(c) {
+            return None;
+        }
+        mapping_hint(&self.import.template, key)
+    }
+
+    pub(crate) fn coach_import_issue(&self, course: usize) -> Option<&'static str> {
+        if self.coach.import_lesson(self.pid()) != Some(course) || self.busy.is_some() {
+            return None;
+        }
+        if !self.coach_empty_corpus() {
+            return (!self.coach_imported(course)).then_some(EXISTING_DATA);
+        }
+        let stage = self.coach.book.as_ref()?.stage();
+        if !self.import.active {
+            return (stage != Stage::Preview)
+                .then_some("预览已关闭。在精灵里点「打开练习 CSV」，重新核对字段。");
+        }
+        if self.import.stale {
+            return Some("预览已失效。点「重新预览」核对文件和正文。");
+        }
+        if rows(&self.import.preview["samples"])
+            .iter()
+            .any(|s| s["error"].is_string())
+        {
+            return Some("点「修正读取」检查文件，或点「返回语料库」取消预览后重新选文件。");
+        }
+        let e = example(course)?;
+        if !e.preview(&self.import) {
+            return Some(OTHER_PREVIEW);
+        }
+        if stage == Stage::Preview {
+            return None;
+        }
+        e.mapping_issue(&self.import)
     }
 
     fn coach_empty_corpus(&self) -> bool {
@@ -175,37 +248,38 @@ impl Studio {
         })
     }
 
-    fn coach_import_guard(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.busy.is_some() || self.editor.is_some() || self.confirm.active() {
-            self.notice.attention("请先完成当前操作");
+    fn coach_import_guard(&mut self, course: usize, cx: &mut Context<Self>) -> bool {
+        let reason = if self.coach.import_lesson(self.pid()) != Some(course) {
+            "当前项目或步骤已变化，请重新选择练习。"
+        } else if self.busy.is_some() || self.editor.is_some() || self.confirm.active() {
+            "请先完成当前操作"
         } else if !self.coach_empty_corpus() {
-            self.notice
-                .attention("已保留当前资料。请按 Ctrl+N 新建空项目，再开始练习。");
+            EXISTING_DATA
         } else {
             return true;
-        }
-        cx.notify();
+        };
+        self.coach_problem(reason.into(), cx);
         false
     }
 
-    fn coach_keep_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    fn coach_keep_preview(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
         self.go(Page::Corpus, w, cx);
-        self.notice
-            .attention("已保留当前导入。请手动核对，或点「返回语料库」取消预览后再选本课文件。");
-        cx.notify();
+        let issue = self.coach_import_issue(course).unwrap_or(OTHER_PREVIEW);
+        self.coach_problem(issue.into(), cx);
     }
 
     pub(crate) fn coach_preview(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = example(course) else { return };
-        if !self.coach_import_guard(cx) {
+        if !self.coach_import_guard(course, cx) {
             return;
         }
+        self.coach.message.clear();
         if self.coach_preview_ready(course) {
             self.go(Page::Corpus, w, cx);
             return;
         }
         if self.import.active || !self.import.paths.is_empty() {
-            self.coach_keep_preview(w, cx);
+            self.coach_keep_preview(course, w, cx);
             return;
         }
         let setup = (|| -> anyhow::Result<_> {
@@ -216,30 +290,20 @@ impl Studio {
                 .iter()
                 .find(|p| p["source_profile"] == "generic")
                 .ok_or_else(|| anyhow::anyhow!("未找到通用导入模板"))?;
-            Ok((file, mapped_template(generic, false)?))
+            let template = mapped_template(generic, false)?;
+            self.preview_sources(vec![file], template, w, cx)
         })();
-        match setup {
-            Ok((file, template)) => {
-                self.import = Import {
-                    paths: vec![file],
-                    template,
-                    ..Default::default()
-                };
-                self.inspect(w, cx);
-            }
-            Err(err) => {
-                self.notice.attention(format!("无法打开练习文件 · {err:#}"));
-                cx.notify();
-            }
+        if let Err(err) = setup {
+            self.coach_problem(format!("无法打开练习文件 · {err:#}"), cx);
         }
     }
 
     pub(crate) fn coach_map(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.coach_import_guard(cx) {
+        if !self.coach_import_guard(course, cx) {
             return;
         }
         if !self.coach_preview_ready(course) {
-            self.coach_keep_preview(w, cx);
+            self.coach_keep_preview(course, w, cx);
             return;
         }
         match mapped_template(&self.import.template, true) {
@@ -247,30 +311,70 @@ impl Studio {
                 self.import.template = template;
                 self.inspect(w, cx);
             }
-            Err(err) => {
-                self.notice.attention(format!("请核对字段映射 · {err:#}"));
-                cx.notify();
-            }
+            Err(err) => self.coach_problem(format!("请核对字段映射 · {err:#}"), cx),
         }
     }
 
     pub(crate) fn coach_import(&mut self, course: usize, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.coach_import_guard(cx) {
+        if !self.coach_import_guard(course, cx) {
             return;
         }
         if !self.coach_map_ready(course) {
-            self.coach_keep_preview(w, cx);
+            // The learner may have reopened the file after leaving Map.
+            // Repair only this exercise's preview, never write it in the same action.
+            if self.lesson_needs_mapping() {
+                self.coach_map(course, w, cx);
+            } else {
+                self.coach_keep_preview(course, w, cx);
+            }
             return;
         }
         self.confirm_import(w, cx);
     }
 }
 
+const EXISTING_DATA: &str = "现有资料与练习要求不一致，已保留原项目。请在空白项目重新开始本课。";
+const OTHER_PREVIEW: &str =
+    "当前预览与本课文件不符。请自行处理，或点「返回语料库」取消预览后在精灵里打开练习 CSV。";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::coach::{Bookmark, Goal, tasks::Task};
     use crate::{Op, PathBuf, engine::Session};
+
+    #[test]
+    fn coach_field_advice_follows_the_actual_form_slots() {
+        let template = json!({"field_mappings": [
+            {"target_field":"institution"},
+            {"target_field":"custom"},
+            {"target_field":"raw_text"},
+            {"target_field":"doc_id"}
+        ]});
+        for (key, column) in [
+            ("source-0", "机构"),
+            ("source-2", "摘要"),
+            ("source-3", "编号"),
+        ] {
+            assert!(mapping_hint(&template, key).unwrap().contains(column));
+        }
+        let body = mapping_hint(&template, "body").unwrap();
+        assert!(body.contains("第一行填「标题」") && body.contains("第二行填「摘要」"));
+        assert!(
+            mapping_hint(&template, "delimiter")
+                .unwrap()
+                .contains("\\n")
+        );
+        for key in [
+            "source-1",
+            "source-999",
+            "source-template",
+            "required-0",
+            "name",
+        ] {
+            assert_eq!(mapping_hint(&template, key), None);
+        }
+    }
 
     #[test]
     fn pending_import_survives_hiding_and_task_search_only_in_its_own_lesson() {
@@ -326,19 +430,30 @@ mod tests {
                     |_| {})?;
                 assert!(example.preview(&draft));
                 assert_eq!(example.mapped(&draft), include_title);
+                // Even a summary-only draft is a legitimate manual import.
+                // Only the coach needs the compound body for the lesson.
+                assert_eq!(draft.confirmation()?["import_template"], draft.template);
+                assert_eq!(example.mapping_issue(&draft).is_none(), include_title);
                 assert_eq!(
                     draft.confirmation()?["readers"][0]["sha256"],
                     example.digest
                 );
                 if !include_title {
+                    assert!(example.mapping_issue(&draft).unwrap().contains("标题"));
                     assert_eq!(
                         draft.preview["samples"][0]["examples"][0]["mapped"]["raw_text"],
                         example.records[0][2]
                     );
                 }
             }
-            draft.stale = true;
+            let second = &mut draft.preview["samples"][0]["examples"][1];
+            second["mapped"]["institution"] = json!("其他机构");
+            assert!(draft.confirmation().is_ok());
             assert!(!example.mapped(&draft));
+            assert!(example.mapping_issue(&draft).unwrap().contains("机构"));
+            draft.stale = true;
+            assert!(!example.preview(&draft));
+            assert!(draft.confirmation().is_err());
             draft.stale = false;
             draft.preview["samples"][0]["reader"]["sha256"] = json!("sha256:other");
             assert!(!example.preview(&draft));

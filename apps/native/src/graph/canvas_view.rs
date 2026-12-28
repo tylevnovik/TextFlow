@@ -437,9 +437,15 @@ impl Studio {
             }
         }
         arcs.sort_by_key(|(a, b, _)| a.selected || b.selected);
+        let region = if g.draft.nodes.is_empty() {
+            "workflow-empty"
+        } else {
+            "workflow-canvas"
+        };
         let mut stage = div()
             .id("dag-canvas")
             .relative()
+            .map(|d| self.orb_region(d, region))
             .h_full()
             .flex_1()
             .overflow_hidden()

@@ -666,12 +666,14 @@ impl Studio {
             .child(controls);
         let text_panel=col().gap(px(gap_size)).pb(px(12.))
             .child(col().gap(px(5.))
+            .map(|d| self.orb_region(d.relative(), "reading-full"))
                 .child(row().gap(px(7.)).child(heading(clip(&doc.title,160),p).min_w_0().flex_1())
                     .child(link("evidence-full","查看全文",p).guided(self,p).on_click(cx.listener(|s,_,w,cx|s.evidence_detail(w,cx)))))
                 .child(tiny(format!("{}   ·   {}{}",clip(&doc.id,60),doc.year.map_or("年份未知".to_owned(),|y|format!("{y} 年")),source),p)))
             .child(col().bg(tint(brand(p),if p.dark{26}else{13})).rounded(px(13.))
                 .gap(px(5.)).px(px(15.)).pt(px(9.)).pb(px(16.)).child(guide)
                 .map(|d| self.orb_mark(d.relative(),crate::coach::Subject::Reading))
+            .map(|d| self.orb_region(d.relative(), "reading-hits"))
                 .child(div().w_full().text_color(rgb(ink(p))).text_size(px(15.)).line_height(px(28.))
                    .child(if data.window.is_some(){reader.window_line(reader.offset(),p,55)}else{StyledText::new(near).with_highlights([(start..end,style(p,brand(p)))])})))
             .child(col().gap(px(9.)).px(px(3.))
@@ -690,8 +692,13 @@ impl Studio {
             .p(px(if compact { 12. } else { 19. }))
             .gap(px(9.))
             .when(small, |d| {
-                d.child(row().child(pager).child(gap()).child(tiny(stem, p)))
-                    .child(hairline(p))
+                d.child(
+                    row()
+                        .child(self.orb_region(pager.relative(), "reading-docs"))
+                        .child(gap())
+                        .child(tiny(stem, p)),
+                )
+                .child(hairline(p))
             })
             .child(scroll("evidence-text", &self.inspector, text_panel));
         col()
@@ -699,14 +706,19 @@ impl Studio {
             .min_h_0()
             .p(px(if compact { 12. } else { 20. }))
             .gap(px(gap_size))
-            .child(title)
+            .child(self.orb_region(title.relative(), "reading-target"))
             .child(
                 row()
                     .items_stretch()
                     .flex_1()
                     .min_h_0()
                     .gap(px(14.))
-                    .when(!small, |d| d.child(self.evidence_documents(reader, p, cx)))
+                    .when(!small, |d| {
+                        d.child(self.orb_region(
+                            self.evidence_documents(reader, p, cx).relative(),
+                            "reading-docs",
+                        ))
+                    })
                     .child(right),
             )
             .when(!compact, |d| {
