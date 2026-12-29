@@ -10,6 +10,7 @@ mod coach_search;
 mod coach_tools;
 mod exercise;
 mod extensions;
+mod feedback;
 mod files;
 mod introduction;
 mod modals;
@@ -19,7 +20,9 @@ mod node_library;
 mod orb;
 mod page_tours;
 mod pickers;
+mod ports;
 mod semantic;
+mod topics;
 mod tutorial;
 use std::{fs, time::Duration};
 
@@ -40,6 +43,9 @@ pub fn requested() -> bool {
     let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
     let modals = source.as_deref() == Some(std::ffi::OsStr::new("--modals"));
     let nodes = source.as_deref() == Some(std::ffi::OsStr::new("--nodes"));
+    let ports = source.as_deref() == Some(std::ffi::OsStr::new("--ports"));
+    let feedback = source.as_deref() == Some(std::ffi::OsStr::new("--feedback"));
+    let topics = source.as_deref() == Some(std::ffi::OsStr::new("--topics"));
     let node_library = source.as_deref() == Some(std::ffi::OsStr::new("--node-library"));
     let tutorial = source.as_deref() == Some(std::ffi::OsStr::new("--tutorial"));
     let coach = source.as_deref() == Some(std::ffi::OsStr::new("--coach"));
@@ -79,6 +85,9 @@ pub fn requested() -> bool {
         || pickers
         || modals
         || node_library
+        || ports
+        || feedback
+        || topics
         || nodes;
     let workspace = engine::default_workspace().expect("test workspace");
     assert!(
@@ -128,6 +137,39 @@ pub fn requested() -> bool {
                 host.frame("first-introduction", cx).await?;
                 capture::checked_click(host.h, "tour-stop", 0, (24., 9.), cx)?;
                 host.ready(cx).await?;
+            }
+            if feedback {
+                host.feedback(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI feedback workflow complete",
+                )?;
+                return Ok(());
+            }
+            if ports {
+                host.port_connections(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI port connections complete",
+                )?;
+                return Ok(());
+            }
+            // These scenarios start by choosing a course or a reference.
+            // After stopping the automatic introduction the real launcher
+            // must restore the choices without re-enabling the tour.
+            if host.update(cx, |s, _, _| s.coach.welcome)? {
+                host.assistant_clear(false, &[], cx)?;
+                capture::checked_click(host.h, "coach-open", 0, (24., 24.), cx)?;
+                host.ready(cx).await?;
+                host.assistant_clear(true, &[], cx)?;
+            }
+            if topics {
+                host.topic_history(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI topic history complete",
+                )?;
+                return Ok(());
             }
             if node_library {
                 host.node_library(cx).await?;
@@ -610,6 +652,7 @@ impl Host {
                             && s.project().is_some_and(|p| p.name == "城市与知识流动")
                     })?
                 {
+                    self.saved_network(cx).await?;
                     self.key("ctrl-e", cx)?;
                     self.frame("pair-context", cx).await?;
                     ensure!(

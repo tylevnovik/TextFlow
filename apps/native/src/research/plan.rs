@@ -171,10 +171,28 @@ pub(super) fn timings(trace: &Value) -> Option<String> {
 }
 
 pub(super) fn details(trace: &Value, n: &Value) -> Option<String> {
-    let ops = trace.get("operations")?;
-    let op = ops
-        .get(format!("@{}", field(n, "node_id")))
-        .or_else(|| ops.get(field(n, "node_type")))?;
+    let ops = &trace["operations"];
+    let id = field(n, "node_id");
+    let kind = field(n, "node_type");
+    let op = ops.get(format!("@{id}")).or_else(|| {
+        // Never substitute an unrelated primary stage for a missing older
+        // record of a duplicated node or a second text route.
+        let secondary = trace["analysis_outputs"]
+            .as_object()
+            .is_some_and(|outputs| {
+                outputs.values().any(|v| {
+                    v["node_id"] == id
+                        && ["ordinal", "pass", "route"]
+                            .iter()
+                            .any(|key| v[key].as_u64().is_some_and(|value| value > 1))
+                })
+            });
+        if secondary { None } else { ops.get(kind) }
+    });
+    let Some(op) = op else {
+        return textflow_core::method_note(kind, &Value::Null)
+            .map(|_| "本次运行未记录此分支的计算参数。".to_owned());
+    };
     let mut lines = vec![format!(
         "输入 {} 条，输出 {} 条。",
         display(&op["input_count"]),
@@ -189,45 +207,8 @@ pub(super) fn details(trace: &Value, n: &Value) -> Option<String> {
         }
         lines.push(info);
     }
-    if data["keyword_method"].is_string() {
-        if let (Some(k), Some(total)) = (
-            data["top_k_per_doc"].as_u64(),
-            data["top_k_project"].as_u64(),
-        ) {
-            let project = if data["project_scoring"] == "corpus" {
-                "全项目按完整语料重新计算"
-            } else {
-                "全项目汇总单篇入选词，按覆盖篇数加权"
-            };
-            lines.push(format!("每篇最多 {k} 项。{project}，最多 {total} 项。"));
-        }
-        if let Some(count) = data["fallback_documents"].as_u64() {
-            lines.push(format!(
-                "YAKE 另使用标题和导入关键词。{count} 篇因缺少候选按词频排序。"
-            ));
-        }
-        if let Some(checked) = data["boundaries"]["source_checked_documents"].as_u64() {
-            let b = &data["boundaries"];
-            lines.push(format!(
-                "核对原文间隔 {checked} 篇，断开 {} 处。另有 {} 篇仅依据词项判断。",
-                b["gap_count"], b["token_only_documents"]
-            ));
-        }
-    }
-    if let (Some(metric), Some(min), Some(k)) = (
-        data["similarity_method"].as_str(),
-        data["minimum"].as_f64(),
-        data["limit"].as_u64(),
-    ) {
-        let measure = match metric {
-            "jaccard" => "Jaccard 比较词集交集与并集",
-            "dice" => "Dice 比较两倍交集与两篇的去重词数之和",
-            "cosine" => "余弦比较 TF-IDF 向量方向",
-            _ => metric,
-        };
-        lines.push(format!(
-            "{measure}。保留相似度至少为 {min} 的前 {k} 对文档。"
-        ));
+    if let Some(note) = textflow_core::method_note(field(n, "node_type"), data) {
+        lines.push(note);
     }
     if let Some(algo) = data["algorithm"].as_str() {
         let state = if data["converged"] == true {
@@ -249,9 +230,6 @@ pub(super) fn details(trace: &Value, n: &Value) -> Option<String> {
     }
     if data["shared_group_index"] == true {
         lines.push("分组比较与关键性分析共用分组词频。".into());
-    }
-    if let Some(y) = data["current_year"].as_i64() {
-        lines.push(format!("以 {y} 年为截止年，对比近三年与此前五年。"));
     }
     if let Some(pass) = data["passed"].as_bool() {
         lines.push(format!(
@@ -585,12 +563,47 @@ mod tests {
                 && note.contains("17 项")
                 && !note.contains("YAKE")
         );
+        let mut archived = trace.clone();
+        archived["analysis_outputs"] = json!({"keyword_result__2":{"node_id":"other","ordinal":2}});
+        archived["operations"]
+            .as_object_mut()
+            .unwrap()
+            .remove("@other");
+        let missing = super::details(
+            &archived,
+            &json!({"node_id":"other","node_type":"keyword_extraction"}),
+        )
+        .unwrap();
+        assert!(missing.contains("未记录") && !missing.contains("YAKE"));
         let note = super::details(
             &trace,
             &json!({"node_id":"s","node_type":"similarity_analysis"}),
         )
         .unwrap();
         assert!(note.contains("Dice") && note.contains("0.35") && note.contains("9 对"));
+    }
+
+    #[test]
+    fn changed_audit_parameters_are_shown_in_the_run_inspector() {
+        let trace = json!({"operations":{
+            "technology_indicators":{"details":{"current_year":2026,"recent_years":1,"baseline_years":2}},
+            "cluster_evaluation":{"details":{"metric":"manhattan","dimensions":["x","y"],"silhouette_samples":4}},
+            "keyword_extraction":{"details":{"keyword_method":"yake","source_fields":["filtered_tokens"],"project_scoring":"maximum","fallback_documents":0}},
+            "group_compare":{"details":{"field":"source","groups":1,"baseline_reason":"无基准数据（找不到基准组）","count_unit":"token"}}
+        }});
+        let note =
+            |kind: &str| super::details(&trace, &json!({"node_id":"id","node_type":kind})).unwrap();
+        assert!(note("technology_indicators").contains("2024–2025"));
+        assert!(!note("technology_indicators").contains("近三年"));
+        assert!(note("cluster_evaluation").contains("曼哈顿距离"));
+        let kw = note("keyword_extraction");
+        assert!(
+            kw.contains("最大值")
+                && kw.contains("过滤词项")
+                && !kw.contains("标题")
+                && !kw.contains("关键词字段")
+        );
+        assert!(note("group_compare").contains("无基准数据"));
     }
 
     #[test]

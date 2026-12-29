@@ -1,4 +1,6 @@
 use super::*;
+use textflow_core::figure::{Connection, Network};
+mod visible;
 use gpui_liquid_glass::components::{RankedItem, ranked_bars};
 use std::collections::BTreeMap;
 
@@ -15,12 +17,29 @@ struct Neighborhood {
     best: Vec<Neighbor>,
 }
 
-struct Connection {
-    name: String,
-    quantity: String,
-    tooltip: String,
-    strength: f32,
-    index: usize,
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+pub(crate) enum NetworkOrder {
+    #[default]
+    Count,
+    Score,
+    Table,
+}
+
+impl Neighborhood {
+    fn push(&mut self, hit: Neighbor, table_order: bool) {
+        self.total += 1;
+        let at = if table_order {
+            self.best.len()
+        } else {
+            self.best.partition_point(|v| v.score >= hit.score)
+        };
+        if at < 8 {
+            if self.best.len() == 8 {
+                self.best.pop();
+            }
+            self.best.insert(at, hit);
+        }
+    }
 }
 
 pub(crate) fn pair_key(k: &str) -> bool {
@@ -85,6 +104,8 @@ fn group_name(g: usize, semantic: bool, topic: bool) -> String {
 
 fn score_fields(k: &str) -> Option<(&'static str, &'static str)> {
     Some(match result_base(k) {
+        "institution_keyword_cooccurrence" => ("contribution", "机构与关键词 · 贡献篇数合计"),
+        "institution_topic_cooccurrence" => ("contribution", "机构与主题 · 贡献篇数合计"),
         "semantic_search" => ("score", "检索得分"),
         "semantic_rerank" => ("rerank_logit", "重排模型原分"),
         "semantic_topic_terms" => ("score", "主题词权重"),
@@ -150,11 +171,22 @@ fn score_evidence<'a>(key: &str, get: impl Fn(&'static str) -> &'a Value) -> Str
             if let Some(rank) = get("first_rank").as_u64() {
                 lines.push(format!("初始名次 {rank}"));
             }
+            if let Some(reason) = get("fallback_reason").as_str() {
+                lines.push(reason.into());
+            }
             if get("similarity").is_number() {
                 lines.push(format!("余弦相似度 {}", value("similarity")));
             }
+            if let Some(rank) = get("semantic_rank").as_u64() {
+                lines.push(format!("语义名次 {rank}"));
+            }
             if let Some(rank) = get("lexical_rank").as_u64() {
-                lines.push(format!("BM25 名次 {rank}"));
+                lines.push(format!(
+                    "BM25 名次 {rank} · 得分 {}",
+                    value("lexical_score")
+                ));
+            } else if get("search_method") == "bm25_rrf" {
+                lines.push("本条 BM25 未命中，词项贡献为 0".into());
             }
         }
         "research_novelty" => {
@@ -243,7 +275,8 @@ pub struct Plot {
     ranks: Vec<(String, u64, usize)>,
     title: &'static str,
     years: BTreeMap<String, Vec<(i64, u64, usize)>>,
-    neighbors: BTreeMap<String, Vec<(String, u64, usize)>>,
+    neighbors: BTreeMap<String, Neighborhood>,
+    order: NetworkOrder,
     points: Vec<(f32, f32, usize, usize)>,
     groups: BTreeMap<usize, usize>,
     similar: BTreeMap<String, Neighborhood>,
@@ -288,16 +321,25 @@ fn fields(k: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "metadata_audit_table" => ("field", "", "字段更改"),
         "keyword_cluster_result" => ("topic_label", "", "各聚类词数"),
         "keyword_result" => ("keyword", "", "关键词覆盖文档数"),
-        "institution_keyword_cooccurrence" => {
-            ("institution", "cooccurrence_count", "机构与关键词共现次数")
-        }
-        "institution_topic_cooccurrence" => {
-            ("institution", "cooccurrence_count", "机构与主题共现次数")
-        }
         "selected_feature_terms" => ("selected", "", "特征词筛选"),
         "community_table" => ("community_id", "", "社群成员数"),
         _ => return None,
     })
+}
+
+fn rank_fields(
+    key: &str,
+    unit: Option<&str>,
+) -> Option<(&'static str, &'static str, &'static str)> {
+    match (key, unit) {
+        ("group_compare_table", Some("document")) => {
+            Some(("term", "document_count", "所选分组的含词文档数合计"))
+        }
+        ("keyness_table", Some("document")) => {
+            Some(("term", "comparison_document_count", "比较组中的含词文档数"))
+        }
+        _ => fields(key),
+    }
 }
 
 fn rank_heading(key: &str, fallback: &'static str, trace: Option<&Value>) -> SharedString {
@@ -378,8 +420,22 @@ impl Plot {
                 self.neighbors
                     .get(term)
                     .into_iter()
-                    .flatten()
-                    .map(|(name, n, i)| (*i, format!("{name} · {n}"))),
+                    .flat_map(|n| n.best.iter())
+                    .map(move |hit| {
+                        let key = if hit.center_target {
+                            "term_a"
+                        } else {
+                            "term_b"
+                        };
+                        (
+                            hit.index,
+                            format!(
+                                "{} · {}",
+                                string(cell(hit.index, key)),
+                                display(&json!(hit.score))
+                            ),
+                        )
+                    }),
             );
         }
         if matches!(key, "semantic_projection" | "clustering_result") {
@@ -416,9 +472,21 @@ impl Plot {
         self.points.len().div_ceil(1400).max(1)
     }
 
-    pub fn from_packed(key: &str, indices: &[usize], table: &table::Packed) -> Self {
+    #[cfg(test)]
+    fn from_packed(key: &str, indices: &[usize], table: &table::Packed) -> Self {
+        Self::packed(key, indices, table, NetworkOrder::default())
+    }
+    pub fn packed(
+        key: &str,
+        indices: &[usize],
+        table: &table::Packed,
+        order: NetworkOrder,
+    ) -> Self {
         let key = result_base(key);
-        if let Some((label, measure, title)) = fields(key)
+        let unit = indices
+            .first()
+            .and_then(|&i| table.cell(i, "count_unit").as_str());
+        if let Some((label, measure, title)) = rank_fields(key, unit)
             && !matches!(label, "rule_type" | "selected" | "topic_id" | "cluster_id")
             && let Some((names, codes)) = table.column(label)
             && names.iter().all(Value::is_string)
@@ -469,19 +537,27 @@ impl Plot {
                 ..Default::default()
             };
         }
-        Self::from_cells(key, indices, |i, k| table.cell(i, k))
+        Self::from_cells(key, indices, order, |i, k| table.cell(i, k))
     }
-    pub fn prepare(key: &str, records: &[Value], indices: &[usize]) -> Self {
-        Self::from_cells(key, indices, |i, k| &records[i][k])
+    #[cfg(test)]
+    fn prepare(key: &str, records: &[Value], indices: &[usize]) -> Self {
+        Self::dynamic(key, records, indices, NetworkOrder::default())
+    }
+    pub fn dynamic(key: &str, records: &[Value], indices: &[usize], order: NetworkOrder) -> Self {
+        Self::from_cells(key, indices, order, |i, k| &records[i][k])
     }
     fn from_cells<'a>(
         key: &str,
         indices: &[usize],
+        order: NetworkOrder,
         cell: impl Fn(usize, &str) -> &'a Value,
     ) -> Self {
         let key = result_base(key);
         let mut plot = Self::default();
-        if let Some((label, measure, title)) = fields(key) {
+        let unit = indices
+            .first()
+            .and_then(|&i| cell(i, "count_unit").as_str());
+        if let Some((label, measure, title)) = rank_fields(key, unit) {
             plot.title = title;
             let mut buckets = BTreeMap::new();
             for &i in indices {
@@ -544,23 +620,14 @@ impl Plot {
                     continue;
                 }
                 for (side, name) in ids.into_iter().enumerate() {
-                    let group = map.entry(name).or_default();
-                    group.total += 1;
-                    let list = &mut group.best;
-                    let at = list.partition_point(|hit| hit.score >= score);
-                    if at < 8 {
-                        if list.len() == 8 {
-                            list.pop();
-                        }
-                        list.insert(
-                            at,
-                            Neighbor {
-                                score,
-                                index: i,
-                                center_target: side == 1,
-                            },
-                        );
-                    }
+                    map.entry(name).or_default().push(
+                        Neighbor {
+                            score,
+                            index: i,
+                            center_target: side == 1,
+                        },
+                        false,
+                    );
                 }
             }
             plot.similar = map
@@ -569,6 +636,26 @@ impl Plot {
                 .collect();
         } else if let Some((metric, title)) = score_fields(key) {
             plot.title = title;
+            if metric == "contribution" {
+                let mut sums = BTreeMap::new();
+                for &i in indices {
+                    let name = cell(i, "institution").as_str().unwrap_or_default();
+                    let n = cell(i, metric)
+                        .as_f64()
+                        .or_else(|| cell(i, "cooccurrence_count").as_f64())
+                        .unwrap_or_default();
+                    if !name.is_empty() {
+                        sums.entry(name).or_insert((0., i)).0 += n;
+                    }
+                }
+                plot.scores = sums
+                    .into_iter()
+                    .map(|(name, (n, i))| (name.to_owned(), n, i))
+                    .collect();
+                plot.scores.sort_by(|a, b| b.1.total_cmp(&a.1));
+                plot.scores.truncate(9);
+                return plot;
+            }
             for &i in indices {
                 let Some(score) = cell(i, metric).as_f64().filter(|s| s.is_finite()) else {
                     continue;
@@ -593,35 +680,47 @@ impl Plot {
                 values.sort_by_key(|v| v.0)
             }
         } else if key == "cooccurrence_table" {
-            let mut neighbors = std::collections::HashMap::<&str, Vec<(&str, u64, usize)>>::new();
+            let mut neighbors = std::collections::HashMap::<&str, Neighborhood>::new();
+            // Preserve visible table order on ties. Rows from old tables without
+            // scores stay comparable by count after switching result tables.
+            plot.order = if order == NetworkOrder::Score
+                && !indices
+                    .iter()
+                    .all(|&i| cell(i, "score").as_f64().is_some_and(f64::is_finite))
+            {
+                NetworkOrder::Count
+            } else {
+                order
+            };
             for &i in indices {
-                let (a, b, n) = (
-                    cell(i, "term_a").as_str().unwrap_or_default(),
-                    cell(i, "term_b").as_str().unwrap_or_default(),
-                    cell(i, "cooccurrence_count").as_u64().unwrap_or(0),
-                );
-                if a.is_empty() || b.is_empty() {
+                let ids = ["term_a", "term_b"].map(|k| cell(i, k).as_str().unwrap_or_default());
+                if ids.iter().any(|id| id.is_empty()) || ids[0] == ids[1] {
                     continue;
                 }
-                for (src, dst) in [(a, b), (b, a)] {
-                    let edges = neighbors.entry(src).or_default();
-                    if edges.len() < 10 || edges[9].1 < n {
-                        let at = edges.partition_point(|e| e.1 >= n);
-                        edges.insert(at, (dst, n, i));
-                        edges.truncate(10);
-                    }
+                let score = cell(
+                    i,
+                    if plot.order == NetworkOrder::Score {
+                        "score"
+                    } else {
+                        "cooccurrence_count"
+                    },
+                )
+                .as_f64()
+                .unwrap_or(0.);
+                for (side, term) in ids.into_iter().enumerate() {
+                    neighbors.entry(term).or_default().push(
+                        Neighbor {
+                            score,
+                            index: i,
+                            center_target: side == 1,
+                        },
+                        plot.order == NetworkOrder::Table,
+                    );
                 }
             }
             plot.neighbors = neighbors
                 .into_iter()
-                .map(|(k, v)| {
-                    (
-                        k.to_owned(),
-                        v.into_iter()
-                            .map(|(name, n, i)| (name.to_owned(), n, i))
-                            .collect(),
-                    )
-                })
+                .map(|(k, v)| (k.to_owned(), v))
                 .collect();
         } else if matches!(key, "clustering_result" | "semantic_projection") {
             let semantic = key == "semantic_projection";
@@ -737,96 +836,89 @@ impl Studio {
                         .child(tiny(
                             format!("{} 个点   ·   点击定位", count(plot.points.len())),
                             p,
-                        )),
+                        ))
+                        .child(self.save_chart_button(h, p, cx)),
                 )
                 .child(self.scatter(p, h, cx));
         }
-        if pair_key(key) {
-            let [unit, doc, title] = endpoints(self.analysis.flip);
-            let center = first_text(&[&r[unit], &r[doc]]);
-            let source = identity(&r[unit], &r[doc]);
-            let Some(nodes) = plot.similar.get(center) else {
+        if pair_key(key) || key == "cooccurrence_table" {
+            let Some(graph) = self.network_view(r, h) else {
                 return div();
             };
-            let limit = if h < 199. { 4 } else { 8 };
-            let mut hits = nodes.best.iter().take(limit).copied().collect::<Vec<_>>();
-            if let Some(index) = self.grid.items.selected
-                && !hits.iter().any(|v| v.index == index)
-                && let Some(score) = r["similarity"].as_f64()
-            {
-                if hits.len() == limit {
-                    hits.pop();
-                }
-                hits.push(Neighbor {
-                    score,
-                    index,
-                    center_target: self.analysis.flip,
-                });
-            }
-            let links = hits
-                .iter()
-                .map(|hit| {
-                    let [u, d, t] = endpoints(!hit.center_target);
-                    let target = first_text(&[self.cell(hit.index, u), self.cell(hit.index, d)]);
-                    let full = first_text(&[self.cell(hit.index, t)]);
-                    Connection {
-                        name: edge_caption(target, full),
-                        quantity: format!("{:.3}", hit.score),
-                        tooltip: format!(
-                            "{source}  ↔  {}\n{}\n余弦相似度 {:.6}",
-                            identity(self.cell(hit.index, u), self.cell(hit.index, d)),
-                            clip(full, 72),
-                            hit.score
-                        ),
-                        strength: ((hit.score as f32 + 1.) * 0.5).clamp(0., 1.),
-                        index: hit.index,
-                    }
-                })
-                .collect::<Vec<_>>();
-            let other = if key == "semantic_duplicates" {
-                "疑似重复"
+            let semantic = pair_key(key);
+            let direction = if plot.order == NetworkOrder::Table {
+                "按表序"
             } else {
-                "语义近邻网络"
+                "降序"
             };
-            let caption = edge_caption(center, field(r, title));
+            let info = format!(
+                "{} / {} 条 · {}{direction}",
+                graph.links.len(),
+                count(graph.total),
+                graph.metric
+            );
             return wrap
                 .child(
                     row()
-                        .gap(px(9.))
-                        .child(heading(other, p))
-                        .when(self.panel_width > 500., |d| {
-                            d.child(tiny(
-                                format!(
-                                    "显示 {} / {} 条   ·   余弦相似度",
-                                    links.len(),
-                                    count(nodes.total)
-                                ),
-                                p,
-                            ))
-                        })
+                        .gap(px(7.))
+                        .child(heading(visible::network_title(key), p).min_w_0())
+                        .child(tiny(info, p).min_w_0())
                         .child(gap())
-                        .child(link("flip-pair", "切换中心", p).guided(self, p).on_click(
-                            cx.listener(|s, _, _, cx| {
+                        .when(!semantic, |d| {
+                            d.child(
+                                mini(
+                                    "network-options",
+                                    Icon::SlidersHorizontal,
+                                    "设置关系数量与排序",
+                                    p,
+                                )
+                                .guided(self, p)
+                                .on_click(
+                                    cx.listener(move |s, _, w, cx| s.network_options(h, w, cx)),
+                                ),
+                            )
+                        })
+                        .child(
+                            link(
+                                "flip-pair",
+                                if semantic {
+                                    "切换中心"
+                                } else {
+                                    "切换中心词"
+                                },
+                                p,
+                            )
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, _, cx| {
                                 s.analysis.flip = !s.analysis.flip;
                                 cx.notify();
-                            }),
-                        )),
+                            })),
+                        )
+                        .child(self.save_chart_button(h, p, cx)),
                 )
-                .child(self.network(&caption, &links, p, cx));
+                .child(self.network(&graph.center, &graph.links, p, cx));
         }
         if score_fields(key).is_some() {
+            let title = if key == "semantic_search" {
+                retrieval::label(self.retrieval_score())
+            } else {
+                plot.title
+            };
             let info = row()
-                .child(heading(plot.title, p))
+                .child(heading(title, p))
                 .child(gap())
-                .when(self.panel_width > 485., |d| {
+                .when(self.panel_width > 615., |d| {
                     d.child(tiny("点击图条定位对应记录", p))
+                })
+                .when(!plot.scores.is_empty(), |d| {
+                    d.child(self.save_chart_button(h, p, cx))
                 });
             if plot.scores.is_empty() {
                 return wrap
                     .child(info)
                     .child(tiny("当前筛选范围内没有可比较的分数", p));
             }
-            let limit = (((h - 54.) / 32.) as usize).clamp(1, 9);
+            let limit = visible::score_limit(h);
             let bars = &plot.scores[..limit.min(plot.scores.len())];
             let upper = bars[0].1.max(0.);
             let lower = bars[bars.len() - 1].1.min(0.);
@@ -843,9 +935,13 @@ impl Studio {
                     } else {
                         teal(p)
                     };
-                    let value = format!("{v:.4}");
+                    let value = if key == "semantic_search" {
+                        search_number(*v)
+                    } else {
+                        format!("{v:.4}")
+                    };
                     let evidence = score_evidence(key, |field| self.cell(index, field));
-                    let mut label = format!("{name}\n{} {value}", plot.title);
+                    let mut label = format!("{name}\n{title} {value}");
                     if !evidence.is_empty() {
                         label.push('\n');
                         label.push_str(&evidence);
@@ -937,19 +1033,14 @@ impl Studio {
                     )
                     .when(!info.is_empty(), |d| d.child(tiny(info, p)))
             };
-            let method = match field(r, "similarity_method") {
-                "cosine" => "余弦相似度",
-                "jaccard" => "Jaccard 交并比",
-                "dice" => "Sørensen–Dice 系数",
-                "" => "相似度",
-                m => m,
-            };
+            let method = visible::similarity_method(r);
             return wrap
                 .child(
                     row()
                         .child(heading("相似文档", p))
                         .child(gap())
-                        .child(tiny("选择下方记录，对照两篇文档", p)),
+                        .child(tiny("选择下方记录，对照两篇文档", p))
+                        .child(self.save_chart_button(h, p, cx)),
                 )
                 .child(
                     row()
@@ -991,67 +1082,24 @@ impl Studio {
         }
         if result_base(&self.analysis.key) == "clustering_result" {
             return wrap
-                .child(row().child(heading("文档聚类", p)).child(gap()).child(tiny(
-                    format!("{} 个分组   ·   点击圆点定位文档", plot.groups.len()),
-                    p,
-                )))
-                .child(self.scatter(p, h, cx));
-        }
-        if result_base(&self.analysis.key) == "cooccurrence_table" {
-            let term = field(
-                r,
-                if self.analysis.flip {
-                    "term_b"
-                } else {
-                    "term_a"
-                },
-            );
-            let Some(nodes) = plot.neighbors.get(term) else {
-                return div();
-            };
-            let k = if h < 199. { 4 } else { 8 };
-            let slice = &nodes[..nodes.len().min(k)];
-            let peak = slice.first().map_or(1, |e| e.1.max(1));
-            let links = slice
-                .iter()
-                .map(|(name, n, i)| Connection {
-                    name: name.clone(),
-                    quantity: n.to_string(),
-                    tooltip: format!("{term} × {name}   {n} 次"),
-                    strength: *n as f32 / peak as f32,
-                    index: *i,
-                })
-                .collect::<Vec<_>>();
-            return wrap
                 .child(
                     row()
-                        .gap(px(9.))
-                        .child(heading("共现网络", p))
-                        .child(tiny(format!("最强的 {} 条关系", slice.len()), p))
+                        .child(heading("文档聚类", p))
                         .child(gap())
-                        .child(link("flip-pair", "切换中心词", p).guided(self, p).on_click(
-                            cx.listener(|s, _, _, cx| {
-                                s.analysis.flip = !s.analysis.flip;
-                                cx.notify()
-                            }),
-                        )),
+                        .child(tiny(
+                            format!("{} 个分组   ·   点击圆点定位文档", plot.groups.len()),
+                            p,
+                        ))
+                        .child(self.save_chart_button(h, p, cx)),
                 )
-                .child(self.network(term, &links, p, cx));
+                .child(self.scatter(p, h, cx));
         }
         if result_base(&self.analysis.key) == "term_year_table" {
             let term = field(r, "term");
             let Some(all) = plot.years.get(term) else {
                 return div();
             };
-            let capacity = ((self.panel_width - 88.) / 45.) as usize;
-            let selected = all
-                .iter()
-                .position(|(_, _, i)| Some(*i) == self.grid.items.selected)
-                .unwrap_or(0);
-            let start = selected
-                .saturating_sub(capacity / 2)
-                .min(all.len().saturating_sub(capacity));
-            let bars = &all[start..(start + capacity).min(all.len())];
+            let bars = visible::years(all, self.panel_width, self.grid.items.selected);
             let max = bars.iter().map(|v| v.1).max().unwrap_or(1).max(1);
             return wrap
                 .child(
@@ -1061,7 +1109,8 @@ impl Studio {
                         .child(tiny(
                             format!("显示 {} / {} 个有记录的年份", bars.len(), all.len()),
                             p,
-                        )),
+                        ))
+                        .child(self.save_chart_button(h, p, cx)),
                 )
                 .child(
                     row()
@@ -1102,17 +1151,72 @@ impl Studio {
         if plot.ranks.is_empty() {
             return div();
         }
-        let limit = ((h - 54.) / 36.) as usize;
+        let limit = visible::rank_limit(h);
         let bars = ranked_bars(
             "result-bars",
             p,
             brand(p),
-            plot.ranks
-                .iter()
-                .take(limit)
-                .map(|(label, n, i)| RankedItem::new(format!("r{i}"), label.clone(), *n, *i)),
+            plot.ranks.iter().take(limit).map(|(label, n, i)| {
+                RankedItem::new(
+                    format!("r{i}"),
+                    self.phrase_title(label).unwrap_or(label).to_owned(),
+                    *n,
+                    *i,
+                )
+            }),
             cx.listener(|s, &i: &usize, w, cx| s.select_point(i, w, cx)),
         );
+        let (label, value) = self.rank_detail(key, r);
+        let title = self.rank_title();
+        let hint = if self.panel_width < 620. {
+            "点击定位"
+        } else {
+            "点击图条定位对应记录"
+        };
+        wrap = wrap.child(
+            row()
+                .child(heading(title, p).min_w_0())
+                .child(gap())
+                .when(self.panel_width > 475., |d| {
+                    d.child(tiny(hint, p).flex_shrink_0())
+                })
+                .child(self.save_chart_button(h, p, cx)),
+        );
+        wrap.child(
+            row()
+                .flex_1()
+                .items_stretch()
+                .gap(px(21.))
+                .map(|d| self.orb_mark(d.relative(), crate::coach::Subject::Reading))
+                .child(col().flex_1().child(bars))
+                .child(
+                    col()
+                        .w(relative(0.36))
+                        .rounded(px(12.))
+                        .bg(rgb(wash(p)))
+                        .justify_center()
+                        .px(px(16.))
+                        .gap(px(5.))
+                        .when(h > 185., |d| d.child(tiny("当前选中", p)))
+                        .child(bold(label, 19., ink(p)).truncate())
+                        .child(tiny(value, p).truncate())
+                        .when(key == "frequency_table", |d| {
+                            d.child(tiny(self.frequency_detail(r).1, p).truncate())
+                        }),
+                ),
+        )
+    }
+    fn rank_title(&self) -> SharedString {
+        // The full key identifies the publishing branch, even though both
+        // archived and packed plots aggregate by the base table schema.
+        let trace = self.analysis.quick.as_ref().or_else(|| {
+            self.project()
+                .and_then(Project::latest)
+                .map(|run| &run["execution_plan"])
+        });
+        rank_heading(&self.analysis.key, self.analysis.plot.title, trace)
+    }
+    fn rank_detail(&self, key: &str, r: &Value) -> (String, String) {
         let item = fields(&self.analysis.key).map_or("", |v| v.0);
         let label = if key == "semantic_clusters" {
             format!("组 {}", r["cluster_id"])
@@ -1129,8 +1233,9 @@ impl Studio {
         } else {
             string(&r[item])
         };
+        let label = self.phrase_title(&label).unwrap_or(&label).to_owned();
         let value = match result_base(&self.analysis.key) {
-            "frequency_table" => format!("{} 次   ·   {} 篇文档", r["tf"], r["df"]),
+            "frequency_table" => self.frequency_detail(r).0,
             "term_document_table" => format!(
                 "文档内 {} 次   ·   {}",
                 r["term_count_in_doc"],
@@ -1164,7 +1269,7 @@ impl Studio {
                 field(r, "source_term"),
                 match field(r, "action") {
                     "drop" => "移除",
-                    "replace" => field(r, "target_term"),
+                    "replace" | "protect" => field(r, "target_term"),
                     "keep" => "保留",
                     v => v,
                 }
@@ -1178,44 +1283,7 @@ impl Studio {
                 .ordinal()
                 .map_or_else(String::new, |i| format!("当前行  ·  {}", count(i))),
         };
-        // The full key identifies the publishing branch, even though both
-        // archived and packed plots aggregate by the base table schema.
-        let trace = self.analysis.quick.as_ref().or_else(|| {
-            self.project()
-                .and_then(Project::latest)
-                .map(|run| &run["execution_plan"])
-        });
-        let title = rank_heading(&self.analysis.key, plot.title, trace);
-        let hint = if self.panel_width < 620. {
-            "点击定位"
-        } else {
-            "点击图条定位对应记录"
-        };
-        wrap = wrap.child(
-            row()
-                .child(heading(title, p).min_w_0())
-                .child(gap())
-                .child(tiny(hint, p).flex_shrink_0()),
-        );
-        wrap.child(
-            row()
-                .flex_1()
-                .items_stretch()
-                .gap(px(21.))
-                .child(col().flex_1().child(bars))
-                .child(
-                    col()
-                        .w(relative(0.36))
-                        .rounded(px(12.))
-                        .bg(rgb(wash(p)))
-                        .justify_center()
-                        .px(px(16.))
-                        .gap(px(5.))
-                        .when(h > 185., |d| d.child(tiny("当前选中", p)))
-                        .child(bold(label, 19., ink(p)).truncate())
-                        .child(tiny(value, p).truncate()),
-                ),
-        )
+        (label, value)
     }
     fn scatter(&self, p: Palette, h: f32, cx: &Context<Self>) -> Div {
         let plot = &self.analysis.plot;
@@ -1265,12 +1333,7 @@ impl Studio {
                         .bg(rgb(line(p))),
                 );
         }
-        for &(x, y, g, i) in points
-            .iter()
-            .step_by(step)
-            .filter(|p| Some(p.3) != selected)
-            .chain(points.iter().find(|p| Some(p.3) == selected))
-        {
+        for &(x, y, g, i) in plot.scatter_points(selected) {
             let picked = Some(i) == selected;
             let group = group_name(g, semantic, plot.topic_colors);
             let ident = if semantic {
@@ -1321,7 +1384,7 @@ impl Studio {
                     .on_click(cx.listener(move |s, _, w, cx| s.select_point(i, w, cx))),
             );
         }
-        let shown = (((h - 108.) / 23.).max(1.) as usize).min(8);
+        let shown = visible::group_limit(h);
         let legend = col()
             .w(relative(0.28))
             .gap(px(4.))
@@ -1648,6 +1711,24 @@ mod tests {
     }
 
     #[test]
+    fn institution_charts_sum_fractional_credit_and_accept_legacy_rows() {
+        for key in [
+            "institution_keyword_cooccurrence",
+            "institution_topic_cooccurrence",
+        ] {
+            let rows = vec![
+                serde_json::json!({"institution":"甲","cooccurrence_count":1,"contribution":0.5}),
+                serde_json::json!({"institution":"甲","cooccurrence_count":1,"contribution":0.25}),
+                serde_json::json!({"institution":"乙","cooccurrence_count":1}),
+            ];
+            let chart = super::Plot::prepare(key, &rows, &[0, 1, 2]);
+            assert_eq!(
+                chart.scores,
+                vec![("乙".into(), 1., 2), ("甲".into(), 0.75, 0)]
+            );
+        }
+    }
+    #[test]
     fn packed_ranks_keep_ties_zeros_and_first_visible_record() {
         let records=(0..11000).map(|i|json!({"term":format!("数据{}",i%201),"term_count_in_doc":i%7,"keyword":format!("词{}",i%69),"scope":if i%3==0{"project"}else{"document"}})).collect::<Vec<_>>();
         let packed =
@@ -1723,9 +1804,12 @@ mod tests {
             json!({"term_a":"乙","term_b":"丙","cooccurrence_count":312}),
         ];
         let plot = Plot::prepare("cooccurrence_table", &rows, &[0, 1]);
-        assert_eq!(plot.neighbors["乙"][0], ("丙".to_owned(), 312, 1));
+        assert_eq!(plot.neighbors["乙"].best[0].index, 1);
+        assert_eq!(plot.neighbors["乙"].best[0].score, 312.);
         assert_eq!(
-            Plot::prepare("cooccurrence_table", &rows, &[0]).neighbors["乙"].len(),
+            Plot::prepare("cooccurrence_table", &rows, &[0]).neighbors["乙"]
+                .best
+                .len(),
             1
         );
     }

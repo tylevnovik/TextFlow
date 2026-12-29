@@ -79,6 +79,17 @@ pub(super) fn convert(
             !graph.workflow_id.is_empty() && ids.insert(graph.workflow_id.clone()),
             "工作流编号缺失或重复"
         );
+        for node in graph.nodes.iter().filter(|n| n.early_analysis_input()) {
+            let note = if node.node_type == "institution_topic_analysis" {
+                "保留旧版词项输入 token_corpus_in，直接用上游全部词项拟合主题，平行的关键词聚类不会缩减词表。要改用聚类输入，请在流程副本中重新添加机构主题分析。"
+            } else {
+                "保留旧版关键词表输入 keyword_table_in。聚类使用词项矩阵，提取的前 K 个关键词不限定聚类词表。要明确限制词表，请在流程副本中连接特征词筛选和新版关键词聚类。"
+            };
+            warnings.push(format!(
+                "工作流「{}」的「{}」{}",
+                graph.name, node.label, note
+            ));
+        }
         if let Err(issue) = inspect_workflow(&graph) {
             warnings.push(format!(
                 "工作流「{}」已保留，运行前需调整。{}",

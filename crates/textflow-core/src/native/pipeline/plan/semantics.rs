@@ -14,6 +14,18 @@ fn setting<T: DeserializeOwned>(node: &Node, key: &str, default: T) -> Result<T>
         .context(super::super::check::At(node.node_id.clone()))
 }
 
+fn classifier(node: &Node) -> Result<semantic::Classification> {
+    Ok(semantic::Classification {
+        source: setting(
+            node,
+            "input_source",
+            semantic::ClassificationSource::Original,
+        )?,
+        unit: setting(node, "classification_unit", semantic::Unit::Document)?,
+        min_margin: setting(node, "min_margin", 0.)?,
+    })
+}
+
 /// A single analysis pass owns a single worker configuration. Standalone
 /// classifiers in older projects did not specify an engine and followed the
 /// embedding node if it was in the same pass.
@@ -132,6 +144,14 @@ impl Plan {
                     opts.search = true;
                     plan.query = setting(node, "query", String::new())?.trim().to_owned();
                     opts.hybrid = setting(node, "hybrid", true)?;
+                    if opts.hybrid {
+                        opts.bm25_k1 = setting(node, "bm25_k1", opts.bm25_k1)?;
+                        opts.bm25_b = setting(node, "bm25_b", opts.bm25_b)?;
+                        opts.rrf_constant = setting(node, "rrf_constant", opts.rrf_constant)?;
+                        opts.semantic_weight =
+                            setting(node, "semantic_weight", opts.semantic_weight)?;
+                        opts.lexical_weight = setting(node, "lexical_weight", opts.lexical_weight)?;
+                    }
                     opts.search_limit = setting(node, "search_limit", opts.search_limit)?;
                     opts.search_min_similarity =
                         setting(node, "search_min_similarity", opts.search_min_similarity)?;
@@ -187,6 +207,7 @@ impl Plan {
                 }
                 "semantic_sentiment" => {
                     plan.sentiment = true;
+                    plan.sentiment_options = classifier(node)?;
                     plan.sentiment_min_confidence = setting(node, "min_confidence", 0.)?;
                 }
                 "semantic_ner" => {
@@ -195,6 +216,7 @@ impl Plan {
                     plan.entity_types = setting(node, "entity_types", vec![])?;
                 }
                 "semantic_zero_shot" => {
+                    plan.zero_shot_options = classifier(node)?;
                     plan.zero_shot_min_confidence = setting(node, "min_confidence", 0.)?;
                     plan.labels =
                         crate::model::split_terms(&setting(node, "labels", String::new())?);
@@ -206,6 +228,7 @@ impl Plan {
                     }
                 }
                 "semantic_stance" => {
+                    plan.stance_options = classifier(node)?;
                     plan.stance_min_confidence = setting(node, "min_confidence", 0.)?;
                     plan.stance = setting(node, "claim", String::new())?.trim().to_owned();
                     if plan.stance.is_empty() {
@@ -291,6 +314,11 @@ mod tests {
             ("semantic_duplicates", "duplicate_limit", json!(3)),
             ("semantic_search", "search_limit", json!(6)),
             ("semantic_search", "search_min_similarity", json!(0.75)),
+            ("semantic_search", "bm25_k1", json!(1.9)),
+            ("semantic_search", "bm25_b", json!(0.55)),
+            ("semantic_search", "rrf_constant", json!(3)),
+            ("semantic_search", "semantic_weight", json!(0.5)),
+            ("semantic_search", "lexical_weight", json!(2.5)),
             ("semantic_rerank", "rerank_limit", json!(2)),
             ("semantic_clusters", "cluster_iterations", json!(12)),
             ("semantic_projection", "projection_iterations", json!(37)),
@@ -300,6 +328,15 @@ mod tests {
             ("semantic_sentiment", "min_confidence", json!(0.6)),
             ("semantic_stance", "min_confidence", json!(0.7)),
             ("semantic_zero_shot", "min_confidence", json!(0.8)),
+            ("semantic_sentiment", "input_source", json!("title")),
+            ("semantic_stance", "input_source", json!("body")),
+            ("semantic_stance", "classification_unit", json!("sentence")),
+            ("semantic_stance", "min_margin", json!(0.002)),
+            (
+                "semantic_zero_shot",
+                "classification_unit",
+                json!("paragraph"),
+            ),
         ] {
             let node = old.nodes.iter_mut().find(|n| n.node_type == kind).unwrap();
             assert!(node.config.as_object_mut().unwrap().remove(key).is_some());
@@ -312,6 +349,8 @@ mod tests {
         let a = &p.analysis;
         assert_eq!((a.neighbor_k(), a.duplicate_k(), a.search_k()), (8, 3, 6));
         assert_eq!(a.search_min_similarity, 0.75);
+        assert_eq!((a.bm25_k1, a.bm25_b, a.rrf_constant), (1.9, 0.55, 3));
+        assert_eq!((a.semantic_weight, a.lexical_weight), (0.5, 2.5));
         assert_eq!(p.rerank_limit, 2);
         assert_eq!(
             (
@@ -326,6 +365,17 @@ mod tests {
         assert_eq!(p.sentiment_min_confidence, 0.6);
         assert_eq!(p.stance_min_confidence, 0.7);
         assert_eq!(p.zero_shot_min_confidence, 0.8);
+        assert_eq!(
+            p.sentiment_options.source,
+            semantic::ClassificationSource::Title
+        );
+        assert_eq!(
+            p.stance_options.source,
+            semantic::ClassificationSource::Body
+        );
+        assert_eq!(p.stance_options.unit, semantic::Unit::Sentence);
+        assert_eq!(p.stance_options.min_margin, 0.002);
+        assert_eq!(p.zero_shot_options.unit, semantic::Unit::Paragraph);
         Ok(())
     }
 
@@ -334,6 +384,11 @@ mod tests {
         let original = graph();
         for (kind, key, bad) in [
             ("semantic_search", "search_min_similarity", json!(-1.1)),
+            ("semantic_search", "bm25_k1", json!(101)),
+            ("semantic_search", "bm25_b", json!(1.01)),
+            ("semantic_search", "rrf_constant", json!(1.25)),
+            ("semantic_search", "semantic_weight", json!(-1)),
+            ("semantic_search", "lexical_weight", json!(120)),
             ("semantic_neighbors", "neighbor_limit", json!(-1)),
             ("semantic_duplicates", "duplicate_limit", json!(1.25)),
             ("semantic_rerank", "rerank_limit", json!(257)),
@@ -341,6 +396,13 @@ mod tests {
             ("semantic_clusters", "cluster_iterations", json!(0)),
             ("semantic_projection", "projection_iterations", json!(1001)),
             ("semantic_sentiment", "min_confidence", json!(1.01)),
+            ("semantic_sentiment", "min_margin", json!(-0.1)),
+            ("semantic_stance", "input_source", json!("terms")),
+            (
+                "semantic_zero_shot",
+                "classification_unit",
+                json!("unknown"),
+            ),
             ("semantic_ner", "entity_types", json!(["PER", "PER"])),
             ("semantic_ner", "entity_types", json!("PER")),
             ("semantic_ner", "entity_types", json!(["PERSON"])),

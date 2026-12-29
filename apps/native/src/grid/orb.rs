@@ -130,6 +130,27 @@ fn explain<'a>(
                 _ => meaning.into(),
             }
         }
+        (Source::Results("frequency_table"), "coverage_ratio" | "documents_in_scope")
+            if let (Some(n), Some(d)) = (
+                read(i, "df").as_u64(),
+                read(i, "documents_in_scope").as_u64(),
+            ) && d > 0 =>
+        {
+            format!(
+                "覆盖 {n}/{d} 篇文档，约 {:.2}%。{meaning}",
+                n as f64 * 100. / d as f64
+            )
+        }
+        (Source::Results("frequency_table"), "ratio" | "retained_tokens")
+            if let (Some(n), Some(r)) = (read(i, "tf").as_u64(), read(i, "ratio").as_f64())
+                && let Some(d) = textflow_core::model::retained_tokens(
+                    n,
+                    r,
+                    read(i, "retained_tokens").as_u64(),
+                ) =>
+        {
+            format!("保留词次占比为 {n}/{d}，约 {:.2}%。{meaning}", r * 100.)
+        }
         (Source::Results("frequency_table"), "ratio")
         | (Source::Results("term_year_table"), "ratio_in_year") => {
             if let Some(n) = value.as_f64() {
@@ -180,7 +201,7 @@ fn meaning(source: Source<'_>, key: &str) -> &'static str {
                 "这一侧同一词项在同一篇文档中的次数。两表按词项和文档编号对应，空白表示未匹配。"
             }
             "cooccurrence_table" => {
-                "这一侧的词对共现次数。比较前核对两个分支的窗口大小和保留门槛，空白表示该侧无记录。"
+                "这一侧的词对共现次数。比较前核对两个分支的共现单位、窗口大小和保留门槛，空白表示该侧无记录。"
             }
             _ => "这一侧结果表中该词的总出现次数。空白表示该侧没有此项，可检查两个分支的筛选门槛。",
         },
@@ -235,8 +256,11 @@ fn meaning(source: Source<'_>, key: &str) -> &'static str {
         (_, "tf") => "词频累计该词的每次出现。同一篇里出现三次，词频就增加三次。",
         (_, "df") => "文档频次统计有多少篇文档包含该词。同一篇里出现多次也只计一篇。",
         (_, "avg_per_doc") => "用词频除以文档频次，只对出现过这个词的文档求平均。",
-        (_, "ratio") => {
-            "用该词的词频除以本次统计输入的词项总数。筛选显示行后，各行占比之和可能小于 1。"
+        (_, "ratio" | "retained_tokens") => {
+            "用该词的词频除以本次统计输入的词项总数。上游过滤或聚焦会改变分母，词频表门槛和显示筛选不会改变分母。"
+        }
+        (_, "coverage_ratio" | "documents_in_scope") => {
+            "用含该词的文档数除以这条分支参与统计的文档总数。同一篇里出现多次仍只算一篇。"
         }
         (_, "year") => {
             "该记录对应的年份。比较年份时同时核对各年的文档量，避免把收录量的增长误读为热度变化。"
@@ -261,10 +285,29 @@ fn meaning(source: Source<'_>, key: &str) -> &'static str {
             "这两个词共同组成一对。结合共现窗口和原文判断联系，两个词靠近出现并不代表因果关系。"
         }
         (Results("cooccurrence_table"), "cooccurrence_count") => {
-            "每个滑动窗口内同一词对最多计一次。窗口重叠时，同一篇文档中的词对可能被多次计入。"
+            "每个单位内同一词对最多计一次。滑窗或按句计数时，同一篇可计多次。按 Ctrl+E 逐次复核。"
         }
-        (Results("cooccurrence_table"), "score") => {
-            "共现得分可取次数、对数或保留词对中的占比。请在运行记录里核对本次使用的方法。"
+        (Results("cooccurrence_table"), "document_support") => {
+            "至少一次共现的文档篇数。同一篇有多个命中，也只计一篇。"
+        }
+        (Results("cooccurrence_table"), "count_unit") => {
+            "滑动窗口、句子或整篇文档。同一单位内的词对去重。"
+        }
+        (Results("cooccurrence_table"), "total_units") => {
+            "覆盖全部非空单位，含只有一个词的短尾窗。筛选词对不改变总单位数。"
+        }
+        (Results("cooccurrence_table"), "unit_support_a" | "unit_support_b") => {
+            "包含这个词的单位总数。两词各自的支持数用于计算 PMI、NPMI 和 LLR。"
+        }
+        (Results("cooccurrence_table"), "score" | "score_method") => {
+            "PMI、NPMI 为负表示比独立预期更少同现。LLR 不区分方向。稀有词易得高分，建议同时看覆盖篇数。"
+        }
+        (
+            Results("institution_keyword_cooccurrence" | "institution_topic_cooccurrence"),
+            "contribution",
+        ) => "按所选机构口径分配的贡献。均分时 2 家合著各得 0.5 篇，共现次数仍为实际关联篇数。",
+        (Results("community_table"), "stability_ari") => {
+            "不同随机种子下分区的两两调整兰德指数均值。1 表示一致，约 0 接近随机。只运行一次时为空。"
         }
         (Results("semantic_keywords"), "score") => {
             "候选词与文档的语义相关性。启用 MMR 时，还会考虑与已选词的重复程度，排名可能与这个分数不同。"
@@ -358,6 +401,16 @@ mod tests {
         let row = json!({"ratio":0.125,"ratio_in_year":0.025,"share_percent":12.5});
         let full = detail(Source::Results("frequency_table"), "ratio", &row);
         assert!(full.contains("12.5%") && full.contains("输入的词项总数"));
+        let counts = json!({"tf":17,"df":13,"ratio":17./282.,"documents_in_scope":18});
+        assert!(detail(Source::Results("frequency_table"), "ratio", &counts).contains("17/282"));
+        assert!(
+            detail(
+                Source::Results("frequency_table"),
+                "coverage_ratio",
+                &counts
+            )
+            .contains("13/18")
+        );
         let annual = detail(Source::Results("term_year_table"), "ratio_in_year", &row);
         assert!(annual.contains("2.5%") && annual.contains("当年"));
         let percent = detail(Source::Results("wasm_table"), "share_percent", &row);

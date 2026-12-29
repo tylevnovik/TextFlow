@@ -2,7 +2,7 @@
 //! validates the complete draft before it enters the undo stack.
 use super::*;
 use anyhow::{Context as _, Result};
-use textflow_core::semantic::{Backend, backend_choices, backend_label};
+use textflow_core::semantic::{Backend, ClassificationSource, backend_choices, backend_label};
 use textflow_models::{State, Task as ModelTask};
 use workflow::{Preset, SemanticTemplate};
 
@@ -23,6 +23,11 @@ fn tuning_fields(preset: Preset) -> &'static [(&'static str, &'static str)] {
             ("semantic_search", "search_min_similarity"),
             ("semantic_search", "search_limit"),
             ("semantic_rerank", "rerank_limit"),
+            ("semantic_search", "bm25_k1"),
+            ("semantic_search", "bm25_b"),
+            ("semantic_search", "rrf_constant"),
+            ("semantic_search", "semantic_weight"),
+            ("semantic_search", "lexical_weight"),
         ],
         Preset::Compare => &[
             ("semantic_embedding", "top_k"),
@@ -33,11 +38,24 @@ fn tuning_fields(preset: Preset) -> &'static [(&'static str, &'static str)] {
         ],
         Preset::Read => &[
             ("semantic_sentiment", "min_confidence"),
+            ("semantic_sentiment", "input_source"),
+            ("semantic_sentiment", "classification_unit"),
+            ("semantic_sentiment", "min_margin"),
             ("semantic_ner", "min_confidence"),
             ("semantic_ner", "entity_types"),
         ],
-        Preset::Classify => &[("semantic_zero_shot", "min_confidence")],
-        Preset::Stance => &[("semantic_stance", "min_confidence")],
+        Preset::Classify => &[
+            ("semantic_zero_shot", "min_confidence"),
+            ("semantic_zero_shot", "input_source"),
+            ("semantic_zero_shot", "classification_unit"),
+            ("semantic_zero_shot", "min_margin"),
+        ],
+        Preset::Stance => &[
+            ("semantic_stance", "min_confidence"),
+            ("semantic_stance", "input_source"),
+            ("semantic_stance", "classification_unit"),
+            ("semantic_stance", "min_margin"),
+        ],
         _ => &[],
     }
 }
@@ -50,6 +68,13 @@ fn tuning_key(kind: &str, key: &str) -> String {
     }
 }
 
+fn fusion_parameter(key: &str) -> bool {
+    matches!(
+        key,
+        "bm25_k1" | "bm25_b" | "rrf_constant" | "semantic_weight" | "lexical_weight"
+    )
+}
+
 fn template_field_active(fields: &[Item], key: &str, existing: &[String]) -> bool {
     let get = |name: &str| {
         fields
@@ -58,13 +83,55 @@ fn template_field_active(fields: &[Item], key: &str, existing: &[String]) -> boo
             .map(|item| item.value.as_str())
     };
     match key {
+        name if name.starts_with("input_preview_") => {
+            get("input_source") == name.strip_prefix("input_preview_")
+        }
         "model" | "backend" | "unit" | "top_k" => {
             !existing.iter().any(|id| Some(id.as_str()) == get("source"))
         }
         "rerank_limit" => get("rerank") == Some("true"),
+        key if fusion_parameter(key) => get("hybrid") == Some("true"),
         "mmr_lambda" => get("mmr") == Some("true"),
         _ => true,
     }
+}
+
+// Use the same input selection as Compute. Keep the wizard bounded even
+// when the first imported document is a book, and label this as a sample.
+fn input_previews(doc: Option<&Value>) -> Vec<Item> {
+    let Some(doc) = doc else {
+        return vec![Item::note(
+            "输入预览",
+            "请先导入语料。分类将读取这里选择的文档字段。",
+        )];
+    };
+    let raw = field(doc, "raw_text");
+    let title = field(doc, "title");
+    [
+        ("original", ClassificationSource::Original),
+        ("body", ClassificationSource::Body),
+        ("title", ClassificationSource::Title),
+    ]
+    .into_iter()
+    .map(|(id, source)| {
+        let text = source.input(title, raw);
+        let preview = if text.is_empty() {
+            "输入为空，运行时会跳过本篇。".to_owned()
+        } else {
+            clip(text, 160)
+        };
+        let mut item = Item::note(
+            "语料首篇输入示例",
+            format!(
+                "{} · {}\n{preview}",
+                clip(field(doc, "doc_id"), 24),
+                source.description(title, raw)
+            ),
+        );
+        item.key = format!("input_preview_{id}");
+        item
+    })
+    .collect()
 }
 
 fn backend_field(preset: Preset, existing: bool, preferred: Backend) -> Item {
@@ -235,7 +302,9 @@ impl Studio {
                     })
                     .collect(),
             )
-            .hint(if existing {
+            .hint(if !preset.vectors() {
+                "接入位置决定参与文档。模型读取下方所选字段，不读取过滤词项或文本向量。"
+            } else if existing {
                 "复用已有向量时沿用原节点的参数。选择分词或词项节点即可新建向量。"
             } else if !matches!(
                 first.node_type.as_str(),
@@ -312,10 +381,15 @@ impl Studio {
             Preset::Search => {
                 items.push(
                     Item::line("query", "想找什么内容", "")
+                        .multi(66.)
                         .required()
-                        .hint("例如，哪些研究讨论了储能电池的回收？"),
+                        .hint("例如，哪些研究讨论了储能电池的回收？可每行写一个问题。每个问题生成独立节点，运行后可并排查看前十名。"),
                 );
-                items.push(Item::flag("hybrid", "融合 BM25 词项排序", true));
+                items.push(
+                    Item::flag("hybrid", "融合 BM25 词项排序", true).hint(
+                        "按语义和词项名次加权，可在下方调整。BM25 无命中时回退到余弦相似度。",
+                    ),
+                );
                 items.push(
                     Item::flag(
                         "rerank",
@@ -376,21 +450,33 @@ impl Studio {
             let param = def.parameter(key).context("缺少语义节点参数")?;
             let mut item = commands::schema_field(param, &Value::Null, def);
             item.key = tuning_key(kind, key);
+            if preset == Preset::Read && key == "input_source" {
+                item.label = "情感模型输入".into();
+                item.hint =
+                    "实体识别始终使用导入正文。去标题仅移除首行与标题完全相同的正文前缀。".into();
+            }
             if key == "top_k" && existing {
                 item.label = "新建向量时的候选上限".into();
                 item.hint = "复用已有向量时按原节点的上限计算。".into();
             }
             items.push(item);
+            if key == "input_source" {
+                items.extend(input_previews(self.ws.corpus.first()));
+            }
         }
         items.push(Item::flag(
             "csv",
             "另存这组结果为 CSV",
             preset == Preset::Vectors,
         ));
-        items.push(
-            Item::flag("incremental", "复用未变化的向量", true)
-                .hint("同一工作会话开启增量运行，完整重算可在工作流设置中选择。"),
-        );
+        if preset.vectors() {
+            items.push(
+                Item::flag("incremental", "复用未变化的向量", true)
+                    .hint("同一工作会话开启增量运行，完整重算可在工作流设置中选择。"),
+            );
+        } else {
+            items.push(Item::note("如何复核","运行后在结果表选中一行，按 Ctrl+E 核对原文和分窗。用「试阈值」可基于已存分数预览待确认数量，无需重新推理。"));
+        }
         self.show(
             Form::new(format!("{title} · 设置"), items)
                 .show_fields_when(move |fields, key| template_field_active(fields, key, &reusable))
@@ -420,6 +506,7 @@ impl Studio {
                         let id = tuning_key(kind, key);
                         if (kind == "semantic_rerank" && v["rerank"] != true)
                             || (kind == "semantic_embedding" && reused)
+                            || (fusion_parameter(key) && v["hybrid"] != true)
                         {
                             v.as_object_mut().context("请检查语义参数")?.remove(&id);
                             continue;
@@ -431,6 +518,13 @@ impl Studio {
                         } else {
                             def.value(key, &string(&v[&id]), &param.default_value)?
                         };
+                    }
+                    if preset == Preset::Search {
+                        let mut questions = field(&v, "query").lines().map(str::trim).filter(|s| !s.is_empty());
+                        let first = questions.next().context("请填写检索问题，每行一个。")?.to_owned();
+                        let more = json!(questions.collect::<Vec<_>>());
+                        v["query"] = first.into();
+                        v["additional_queries"] = more;
                     }
                     let template = SemanticTemplate {
                         preset,
@@ -446,11 +540,11 @@ impl Studio {
                     s.graph.start_edit();
                     s.graph.draft = edit.graph;
                     s.graph.draft.meta.insert("source".into(), json!("manual"));
-                    s.graph.incremental = v["incremental"] == true;
+                    if preset.vectors() {
+                        s.graph.incremental = v["incremental"] == true;
+                    }
                     s.graph.traced_from = None;
-                    s.graph.axis = Axis::from_columns(
-                        s.graph.draft.nodes.iter().map(|n| n.position.x).collect(),
-                    );
+                    s.graph.refresh_projection();
                     s.graph.center(&edit.focus);
                     s.graph.tree.scroll_to_bottom();
                     s.notice
@@ -484,7 +578,45 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Backend, Item, Preset, backend_field, template_field_active};
+    use super::{Backend, Item, Preset, backend_field, input_previews, template_field_active};
+    use serde_json::json;
+
+    #[test]
+    fn classification_preview_follows_the_selected_input() {
+        let mut fields = vec![Item::line("input_source", "模型输入", "original")];
+        fields.extend(input_previews(Some(
+            &json!({"doc_id":"E","title":"案例 E","raw_text":"案例 E\n\n我反对。"}),
+        )));
+        assert!(template_field_active(
+            &fields,
+            "input_preview_original",
+            &[]
+        ));
+        assert!(fields[1].value.contains("案例 E\n\n我反对。"));
+        fields[0].value = "body".into();
+        assert!(template_field_active(&fields, "input_preview_body", &[]));
+        assert!(!template_field_active(
+            &fields,
+            "input_preview_original",
+            &[]
+        ));
+        assert!(fields[2].value.ends_with("\n我反对。"));
+        assert!(fields[3].value.ends_with("\n案例 E"));
+    }
+
+    #[test]
+    fn fusion_parameters_only_appear_for_hybrid_retrieval() {
+        let mut fields = [Item::flag("hybrid", "融合", true)];
+        for enabled in [true, false] {
+            fields[0].value = enabled.to_string();
+            for (_, key) in super::tuning_fields(Preset::Search) {
+                if super::fusion_parameter(key) {
+                    assert_eq!(template_field_active(&fields, key, &[]), enabled, "{key}");
+                }
+            }
+            assert!(template_field_active(&fields, "search_min_similarity", &[]));
+        }
+    }
 
     #[test]
     fn new_semantic_plans_use_the_preference_unless_the_preset_excludes_it() {

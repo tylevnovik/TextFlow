@@ -53,6 +53,13 @@ fn visible_target(
 }
 
 impl Studio {
+    pub(crate) fn project_search_missed(&self) -> bool {
+        let q = self.query.trim().to_lowercase();
+        !q.is_empty()
+            && !self.ws.recent_projects.is_empty()
+            && !self.ws.recent_projects.iter().any(|p| matches(p, &q))
+    }
+
     pub(crate) fn project_guide_target(&self, target: &'static str) -> &'static str {
         visible_target(
             &self.ws.recent_projects,

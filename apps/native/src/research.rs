@@ -44,9 +44,13 @@ pub fn review_label(s: &str) -> &str {
         "cluster_rename" => "聚类命名",
         "document_patch" => "文档修订",
         "dictionary_patch" => "词条修订",
+        "semantic_stance" => "立场核定",
+        "semantic_sentiment" => "情感核定",
+        "semantic_zero_shot" => "分类核定",
         _ => s,
     }
 }
+mod comparison;
 mod experiments;
 mod plan;
 mod reviews;
@@ -521,10 +525,20 @@ impl Studio {
                         field(&list[pair[1]], "run_id"),
                         choices,
                     ),
+                    Item::line("top_k", "词频和关键词榜比较前几项（1–100）", "25").required(),
+                    Item::line("term", "核对词项（可选）", "")
+                        .hint("留空时，核对对照表中排名最靠前的共有词。"),
                 ],
             )
-            .detail("变化量按对照值减去基准值计算。")
-            .commit("对比", |s, v, w, cx| {
+            .detail("按基准 → 对照比较。关键词只看项目榜。两轮都做了主题建模时，自动对齐主题并核对年度篇数。")
+            .commit("对比", |s, mut v, w, cx| {
+                let k = field(&v, "top_k")
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|k| (1..=100).contains(k))
+                    .ok_or_else(|| anyhow::anyhow!("比较范围应为 1 至 100 项"))?;
+                v["top_k"] = k.into();
                 anyhow::ensure!(
                     v["left_run_id"] != v["right_run_id"],
                     "请选择两次不同的运行"
@@ -537,7 +551,7 @@ impl Studio {
         );
     }
     pub fn compare_detail(&mut self, v: Value, w: &mut Window, cx: &mut Context<Self>) {
-        let mut fields = Vec::new();
+        let mut fields = comparison::fields(&self.ws, &v);
         let identities = Item::note(
             "运行编号 · 基准 → 对照",
             format!(
@@ -574,50 +588,31 @@ impl Studio {
                 "流程版本有变化"
             },
         ));
-        for (key, label) in [("top_term_diff", "高频词"), ("top_keyword_diff", "关键词")] {
-            let diff = &v[key];
-            let describe = |k: &str| {
-                if rows(&diff[k]).is_empty() {
-                    "无".to_owned()
-                } else {
-                    display(&diff[k])
-                }
-            };
-            fields.push(Item::note(
-                label,
-                if diff["available"] == true {
-                    format!(
-                        "新增    {}\n移出    {}",
-                        describe("added"),
-                        describe("removed")
-                    )
-                } else {
-                    "缺少可比的历史数据".to_owned()
-                },
-            ))
-        }
-        if v["cluster_count_diff"]["available"] == true {
-            fields.push(Item::note(
-                "关键词聚类数",
-                formats(&v["cluster_count_diff"]),
-            ))
-        }
         let diffs = rows(&v["artifact_diffs"])
             .iter()
             .map(|d| {
-                format!(
-                    "{}    {} → {}    ({:+})",
-                    field(d, "step"),
-                    d["left_record_count"],
-                    d["right_record_count"],
-                    d["record_count_delta"].as_i64().unwrap_or(0)
-                )
+                let count = |side: &str| {
+                    if d[side].is_null() {
+                        "未生成".into()
+                    } else {
+                        string(&d[format!("{side}_record_count")])
+                    }
+                };
+                let delta = if d["left"].is_object() && d["right"].is_object() {
+                    format!("    ({:+})", d["record_count_delta"].as_i64().unwrap_or(0))
+                } else {
+                    String::new()
+                };
+                let key = field(d, "step");
+                let title = results::result_name(key);
+                format!("{title}    {} → {}{delta}", count("left"), count("right"))
             })
             .collect::<Vec<_>>()
             .join("\n");
         if !diffs.is_empty() {
             fields.push(Item::note("产物记录数", diffs))
         }
+        Self::search_comparison(&mut fields, &v["search_comparison"]);
         fields.push(identities);
         self.show(Form::new("运行对比", fields), w, cx);
         self.explain_run_comparison(&v, w, cx);

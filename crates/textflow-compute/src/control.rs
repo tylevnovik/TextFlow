@@ -36,6 +36,14 @@ impl Metric {
     fn observed(&self, rows: &[Value]) -> Value {
         let key = self.metric_name.trim();
         let value_field = self.metric_field.trim();
+        let overall = rows.iter().find(|r| r["row_type"] == "overall");
+        if let Some(summary) = overall
+            && summary.get("silhouette_score").is_some()
+        {
+            // An evaluation is always wide. A customized long-table mapping
+            // (e.g. row_type = candidate) must not accidentally switch its K.
+            return field(summary, if key.is_empty() { value_field } else { key }).clone();
+        }
         if !key.is_empty() {
             // Long tables identify the row by name. In a wide table the
             // requested name *is* the column, even if "value" also exists.
@@ -50,23 +58,21 @@ impl Metric {
                     value.clone()
                 };
             }
-            let mut first = None;
+            // A wide summary is authoritative, including *missing* fields.
+            // Falling back to another row would gate the whole payload on
+            // the first candidate K, singleton, or per-cluster statistic.
+            if let Some(row) = overall {
+                return field(row, key).clone();
+            }
             for row in rows {
                 let value = field(row, key);
                 if row.get(key).is_some() || !value.is_null() {
-                    if row["row_type"] == "overall" {
-                        return value.clone();
-                    }
-                    first.get_or_insert(value);
+                    return value.clone();
                 }
-            }
-            if let Some(value) = first {
-                return value.clone();
             }
         }
         // Legacy workflows may supply a value field alone.
-        rows.iter()
-            .find(|r| r["row_type"] == "overall")
+        overall
             .or_else(|| rows.first())
             .map_or(Value::Null, |row| field(row, value_field).clone())
     }
@@ -272,6 +278,36 @@ mod tests {
             true,
         )?;
         gate(vec![json!({"value":0.3})], json!({}), json!(0.3), false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn gate_never_borrows_a_group_or_candidate_metric_from_a_wide_table() -> Result<()> {
+        let wide =
+            json!({"row_type":"overall","silhouette_score":null,"iterations":2,"value":0.95});
+        let group = json!({"row_type":"cluster","cluster_share":0.8,"silhouette_score":1.0});
+        let other = json!({"row_type":"candidate","stability_ari":1.0,"iterations":7});
+        let rows = vec![group, other, wide];
+        for name in ["cluster_share", "silhouette_score", "stability_ari"] {
+            gate(
+                rows.clone(),
+                json!({"metric_name":name}),
+                Value::Null,
+                false,
+            )?;
+        }
+        gate(
+            rows.clone(),
+            json!({"metric_name":"iterations","threshold":3}),
+            json!(2),
+            false,
+        )?;
+        gate(
+            rows,
+            json!({"metric_name":"candidate","metric_name_field":"row_type","metric_field":"iterations","threshold":3}),
+            Value::Null,
+            false,
+        )?;
         Ok(())
     }
 

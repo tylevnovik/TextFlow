@@ -14,7 +14,7 @@ use std::ops::Add;
 
 /// Same range that activates the raw tokenizer in crate::validate.
 pub fn has_cjk(text: &str) -> bool {
-    !text.is_ascii() && text.chars().any(|c| ('一'..='鿿').contains(&c))
+    crate::prepare::has_han(text)
 }
 
 fn selected(stage: Stage, doc: &Document) -> &[String] {
@@ -258,7 +258,9 @@ fn route(input: InputSize, o: &Options, threads: u64, overlap: bool) -> Work {
         0
     };
     let hits = if o.audit && filter {
-        let rules = input.rules > 0 || (input.cjk && o.filter_by_pos);
+        let rules = input.rules > 0
+            || (input.cjk && o.filter_by_pos)
+            || (raw && (o.english_lemma || (input.cjk && o.protect_negations)));
         let builtins = raw
             && (o.convert_traditional_to_simplified
                 || o.normalize_numbers

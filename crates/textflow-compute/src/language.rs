@@ -53,6 +53,7 @@ impl Options {
 #[derive(Default)]
 pub(super) struct Sources {
     text: Vec<String>,
+    field_breaks: HashMap<usize, serde_json::Value>,
     fields: BTreeMap<String, Vec<String>>,
     ordered: bool,
 }
@@ -66,11 +67,22 @@ impl Sources {
             .chain(options.analysis_passes.iter().map(|p| &p.options))
             .filter_map(|o| o.semantic.as_deref())
             .peekable();
-        if plans.peek().is_some() || options.uses_rankers() {
+        if plans.peek().is_some() || options.uses_rankers() || options.needs_sentence_boundaries() {
             data.text = docs
                 .iter()
                 .map(|row| row.raw_text.clone().unwrap_or_default())
                 .collect();
+        }
+        if options.uses_rankers() {
+            for (index, doc) in docs.iter().enumerate() {
+                let offsets = &doc.metadata["extra_metadata"]["_body_breaks"];
+                if offsets
+                    .as_array()
+                    .is_some_and(|offsets| !offsets.is_empty())
+                {
+                    data.field_breaks.insert(index, offsets.clone());
+                }
+            }
         }
         for plan in plans {
             if let Some(r) = &plan.research {
@@ -104,6 +116,18 @@ impl Sources {
             .get(i)
             .map(String::as_str)
             .filter(|text| self.ordered && !text.is_empty())
+    }
+
+    pub(super) fn keyword_context(&self, i: usize) -> Option<std::borrow::Cow<'_, str>> {
+        let text = self.raw_text(i)?;
+        Some(match self.field_breaks.get(&i) {
+            Some(offsets) => crate::keyword_context(text, offsets),
+            None => text.into(),
+        })
+    }
+
+    pub(super) fn multiple_fields(&self, i: usize) -> bool {
+        self.field_breaks.contains_key(&i)
     }
 
     pub(super) fn project(

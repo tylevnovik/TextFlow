@@ -1,6 +1,6 @@
 # 教学项目的制作和校验
 
-在操作精灵里点“从空白项目练习”选课。点“开始练习”后亲自给项目起名，备注留空，不勾选基础工作流。创建后进入语料库，点“导入语料”，在“示例数据”里选本课 CSV 并点“打开”。整套[18 步练习](tutorial-samples.md)都使用普通表单和工作流画布。按 Esc 退出会保留当前项目、表单和进度。
+在操作精灵里点“从空白项目练习”选课。点“手动搭建”后亲自给项目起名，备注留空，不勾选基础工作流。创建后进入语料库，点“导入语料”，在“示例数据”里选本课 CSV 并点“打开”。整套[18 步练习](tutorial-samples.md)都使用普通表单和工作流画布。按 Esc 退出会保留当前项目、表单和进度。
 
 另有三个参考项目，分别用于论文关键词与主题、专利技术与网络、论文专利融合。按 Ctrl+1 到“全部项目”，找到示例后点“进入”。参考项目已备好工作流，首次运行后才有结果。在“项目概览”的精灵卡片里可点“原文”“运行”“调参”“结果”和“对比”。
 
@@ -10,6 +10,7 @@
 
 开发启动、测试和安装包使用同一份 [resources](../resources/) 快照。准备资源时无需下载语料或读入开发者工作区。
 
+- `coach/short.csv` 含三条模拟短评，列为 id、title、text。短练习用 text 作为正文，默认快速统计的“换乘”应出现 3 次，涉及 2 篇。
 - `coach/transport.csv`、`coach/patents.csv`、`coach/institutions.csv` 各含 18 行模拟资料，列为编号、标题、摘要、年份、机构。保持 UTF-8 和 LF。`tools/native-dist/src/resources.rs` 校验文件大小、行数和 SHA-256。修改练习数据后，还需核对首篇证据、参数变化和真实回放结果，再更新校验值。
 - `native-catalog.json` 保存内置节点、端口和导入方案。`dictionaries/manifest.json` 保存词典来源和许可信息。
 - `bundled_sample_workspace/bundled_workspace.json` 指定 `generated-teaching`、修订号、项目顺序与 `sqlite-delta-v1`。

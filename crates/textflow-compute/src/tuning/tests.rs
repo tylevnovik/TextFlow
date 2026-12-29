@@ -51,6 +51,13 @@ fn frequency_view_orders_and_thresholds_do_not_filter_other_tables() -> Result<(
     );
     assert_eq!((freq[0].tf, freq[0].df), (5, 4));
     assert_eq!(freq[0].ratio, 5. / 20.);
+    assert_eq!(freq.iter().map(|r| r.tf).sum::<usize>(), 9);
+    assert!(
+        freq.iter()
+            .all(|r| r.retained_tokens == 20 && r.documents_in_scope == 4)
+    );
+    assert_eq!(freq[0].coverage_ratio, 1.);
+    assert_eq!(freq[1].coverage_ratio, 0.5);
     let avg = run(&docs, json!({"tuning":{"frequency_sort":"average"}}))?;
     assert_eq!(
         avg.tables
@@ -505,6 +512,209 @@ fn evaluation_samples_real_points_and_keeps_model_coordinates_immutable() -> Res
         samples.push(actual);
     }
     assert_ne!(samples[0], samples[1]);
+    Ok(())
+}
+
+#[test]
+fn evaluation_cannot_gate_on_trivial_partitions_and_reports_actual_replicates() -> Result<()> {
+    let key = "cluster_evaluation_table";
+    for (words, k) in [(["x", "x", "x"], 2), (["x", "y", "z"], 3)] {
+        let docs = documents(&words.map(|word| (2020, word)));
+        for (metric, op, threshold) in [
+            ("davies_bouldin_score", "lte", 0.1),
+            ("silhouette_score", "gte", 0.0),
+            ("stability_ari", "gte", 0.8),
+        ] {
+            let report = run(
+                &docs,
+                json!({
+                    "document_clusters":true,"cluster_evaluation":true,"cluster_k":k,
+                    "tuning":{"evaluation_space":"tfidf","evaluation_distance":"cosine","stability_runs":3,"evaluation_k_values":"2-3"},
+                    "table_steps":[{"inputs":{"metric_table_in":key,"payload_in":"clustering_result"},
+                    "action":{"step":"result_gate","config":{"metric_name":metric,"operator":op,"threshold":threshold}}}]
+                }),
+            )?;
+            let tables = &report.tables.extra;
+            let details = &report.operations["cluster_evaluation"].details;
+            let total = &tables[key][0];
+            assert!(total[metric].is_null());
+            assert_eq!(total["sample_count"], 0);
+            assert_eq!(total["stability_runs"], 0);
+            assert_eq!(details["requested_stability_runs"], 3);
+            assert_eq!(details["stability_runs"], 0);
+            assert_eq!(details["stability_total_runs"], if k == 2 { 0 } else { 3 });
+            if k == 3 {
+                let other = tables[key].last().unwrap();
+                assert_eq!(other["row_type"], "candidate");
+                assert_eq!(other["requested_k"], 2);
+                assert!(other[metric].is_number());
+            }
+            assert!(tables["result_gate_summary"][0]["observed_value"].is_null());
+            assert_eq!(tables["result_gate_summary"][0]["passed"], false);
+            assert_eq!(tables["blocked_table"].len(), 3);
+            assert!(tables["passed_table"].is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn evaluation_separates_empty_inputs_from_valid_zero_scores_and_preserves_weights() -> Result<()> {
+    let evaluate = |words: &[(i64, &str)], weight: &str, space: &str| {
+        run(
+            &documents(words),
+            json!({
+                "document_clusters":true,"cluster_evaluation":true,"cluster_k":2,"feature_term_count":2,
+                "tuning":{"evaluation_space":space,"evaluation_distance":"cosine","document_weight":weight,
+                "evaluation_seed":901,"stability_runs":3,"evaluation_k_values":"2-3"}
+            }),
+        )
+    };
+    let key = "cluster_evaluation_table";
+    let empty = evaluate(&[(2020, ""); 3], "tfidf", "tfidf")?;
+    let inactive = &empty.operations["cluster_evaluation"].details;
+    assert!(empty.tables.extra[key].is_empty());
+    assert_eq!(inactive["population"], 0);
+    assert_eq!(inactive["excluded_empty"], 3);
+    assert_eq!(inactive["requested_stability_runs"], 3);
+    assert_eq!(inactive["stability_runs"], 0);
+    assert_eq!(inactive["stability_total_runs"], 0);
+    assert_eq!(inactive["evaluated_ks"], json!([]));
+    assert!(!empty.clusters.documents.as_ref().unwrap().converged);
+    let notes = crate::exchange::analysis_report(&empty, "复核")?
+        .notes
+        .join(" ");
+    assert!(notes.contains("没有有效文档") && notes.contains("未执行稳定性复算"));
+    assert!(!notes.contains("已收敛") && !notes.contains("散点图"));
+    let docs =
+        ["alpha", "alpha", "beta", "beta", "orange", "purple", "red"].map(|word| (2020, word));
+    let branch = run(
+        &documents(&docs),
+        json!({
+            "document_clusters":true,"cluster_evaluation":true,"cluster_k":2,"feature_term_count":2,
+            "branches":{"keyword_cluster_k":2,"similarity_feature_count":1},
+            "tuning":{"evaluation_space":"tfidf","silhouette_samples":1}
+        }),
+    )?;
+    let independent = &branch.operations["cluster_evaluation"].details;
+    assert_eq!(independent["active_features"], 5);
+    assert_eq!(independent["population"], 7);
+    assert_eq!(independent["sampled_clusters"], 1);
+    assert_eq!(branch.tables.extra[key][0]["evaluation_dimensions"], 5);
+    assert_eq!(branch.tables.extra[key][0]["sample_count"], 1);
+    let mut hashes = std::collections::HashSet::new();
+    for space in ["tfidf", "projection"] {
+        for (weight, label) in [
+            ("binary", "词项出现与否"),
+            ("sqrt", "TF-IDF 平方根"),
+            ("tfidf", "TF-IDF"),
+        ] {
+            let report = evaluate(&docs, weight, space)?;
+            assert!(hashes.insert(report.input_sha256.clone()));
+            let details = &report.operations["cluster_evaluation"].details;
+            assert_eq!(details["matrix_width"], 5);
+            assert_eq!(details["active_features"], 2);
+            assert_eq!(details["population"], 4);
+            assert_eq!(details["excluded_empty"], 3);
+            assert_eq!(details["stability_runs"], 3);
+            assert_eq!(details["stability_total_runs"], 6);
+            assert_eq!(details["evaluated_ks"], json!([3]));
+            let total = &report.tables.extra[key][0];
+            assert_eq!(total["evaluation_dimensions"], 2);
+            assert_eq!(total["silhouette_score"], 1.);
+            assert_eq!(total["davies_bouldin_score"], 0.);
+            assert_eq!(total["stability_ari"], 1.);
+            let fit = report.clusters.documents.as_ref().unwrap();
+            assert_eq!(total["iterations"], fit.iterations);
+            assert_eq!(total["converged"], fit.converged);
+            let notes = crate::exchange::analysis_report(&report, "复核")?
+                .notes
+                .join(" ");
+            for term in [
+                label,
+                "余弦距离",
+                "2 个词项",
+                "筛选前 5 个",
+                "排除 3 篇",
+                "实际复算 3 次",
+                "含候选共 6 次",
+                "种子 901",
+            ] {
+                assert!(notes.contains(term), "{term}: {notes}");
+            }
+            if weight != "tfidf" {
+                assert!(!notes.contains("TF-IDF 特征空间"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn evaluation_reproduces_the_projection_rank_reversal_and_refits_only_on_request() -> Result<()> {
+    let docs = [
+        ("solar wind energy", 5),
+        ("rail road traffic", 4),
+        ("lithium battery power", 3),
+        ("plant forest soil", 3),
+        ("language machine learning", 3),
+    ]
+    .into_iter()
+    .flat_map(|(body, n)| {
+        ["design", "testing", "review", "evidence", "survey"]
+            .into_iter()
+            .take(n)
+            .map(move |suffix| format!("{body} {suffix}"))
+    })
+    .enumerate()
+    .map(|(i, text)| json!({"doc_id":format!("D{}",i+1),"raw_text":text}))
+    .collect::<Vec<_>>();
+    let eval = |space: &str, metric: &str, stability: usize| -> Result<Report> {
+        analyze(serde_json::from_value(
+            json!({"stage":"raw","documents":docs,"options":{
+            "cluster_k":3,"cluster_evaluation":true,"document_clusters":true,"include_tokens":true,
+            "tuning":{"evaluation_space":space,"evaluation_distance":metric,"evaluation_k_values":"3,4,5",
+                "stability_runs":stability,"evaluation_seed":8}}}),
+        )?)
+    };
+    let table = "cluster_evaluation_table";
+    let xy = eval("projection", "euclidean", 0)?;
+    let main = &xy.tables.extra[table];
+    assert_eq!(main.len(), 6);
+    assert_eq!(main[0]["silhouette_score"], 0.963182);
+    assert_eq!(main[1]["silhouette_score"], 0.946842);
+    assert_eq!(main[2]["silhouette_score"], 0.946138);
+    assert_eq!(main[3]["silhouette_score"], 0.979835);
+    assert_eq!(main[4]["silhouette_score"], 0.593343);
+    assert_eq!(main[5]["silhouette_score"], 0.972775);
+    assert_eq!(
+        main.iter().filter(|r| r["row_type"] == "overall").count(),
+        1
+    );
+    for (metric, scores) in [
+        ("euclidean", [0.296168, 0.389215, 0.498786]),
+        ("cosine", [0.452745, 0.586851, 0.746062]),
+    ] {
+        let report = eval("tfidf", metric, 4)?;
+        let rows = &report.tables.extra[table];
+        assert_eq!(rows, &eval("tfidf", metric, 4)?.tables.extra[table]);
+        assert_eq!(
+            json!(xy.tables.clustering_result),
+            json!(report.tables.clustering_result)
+        );
+        for (ii, j) in [0, 4, 5].into_iter().enumerate() {
+            assert_eq!(rows[j]["requested_k"], ii + 3);
+            assert_eq!(rows[j]["silhouette_score"], scores[ii]);
+            assert!(rows[j]["stability_ari"].is_number());
+            assert_eq!(rows[j]["sample_count"], 18);
+            assert!(rows[j]["weakest_doc_id"].is_string());
+        }
+        let details = &report.operations["cluster_evaluation"].details;
+        assert_eq!(details["space"], "tfidf");
+        assert_eq!(details["stability_trials"].as_array().unwrap().len(), 12);
+        assert_eq!(details["stability_trials"][0]["seed"], 8);
+        assert_eq!(details["stability_trials"][3]["seed"], 11);
+    }
     Ok(())
 }
 

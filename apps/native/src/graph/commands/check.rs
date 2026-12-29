@@ -22,12 +22,32 @@ impl Studio {
                         detail.push(Item::note("已定位节点", n.label.clone()));
                     }
                 }
-                self.show(
-                    Form::new("工作流需要调整", detail)
-                        .detail("原生引擎检查未通过。修改仍保留在工作区，可继续编辑或保存草稿。"),
-                    w,
-                    cx,
-                );
+                let repair = self
+                    .graph
+                    .draft
+                    .tokenizer_repair(&self.ws, self.graph.insertion_position());
+                if let Some((_, route, target)) = &repair {
+                    let label = self
+                        .graph
+                        .draft
+                        .node(target)
+                        .map_or("分析", |n| n.label.as_str());
+                    detail.push(Item::note("可修复的连接",format!("「{label}」需要词项，还没有接到切词结果。{}并补齐连线，保留其余连接和参数。按 Ctrl+Z 可撤销。",bridge_label(&self.graph.draft,route))));
+                }
+                let mut form = Form::new("工作流需要调整", detail)
+                    .detail("原生引擎检查未通过。修改仍保留在工作区，可继续编辑或保存草稿。");
+                if let Some((next, _, target)) = repair {
+                    let original = self.graph.draft.clone();
+                    form = form.commit("修复切词路径", move |s, _, _, _| {
+                        coach::editable(s)?;
+                        ensure!(s.graph.draft == original, "流程已更改，请重新检查");
+                        s.graph.install_connection(next.clone(), &target);
+                        s.notice
+                            .done("已修复切词路径。请按 Ctrl+K 重新检查，Ctrl+Z 撤销");
+                        Ok(())
+                    });
+                }
+                self.show(form, w, cx);
                 return false;
             }
             Ok(plan) => plan,
@@ -182,6 +202,10 @@ impl Studio {
             &format!("输入语料  ·  {}", input.label),
             coverage,
         )];
+        let differences = quick_draft::parameter_changes(&self.graph.draft, &self.ws);
+        if !differences.is_empty() {
+            items.push(Item::note("与新节点默认参数的差异", differences));
+        }
         let mut blocked = false;
         if input.matched > 0 {
             match self.live_budget() {

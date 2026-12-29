@@ -173,6 +173,16 @@ impl Plan {
             let key = self.result_key(node, analysis_outputs(&node.node_type)[0]);
             let mut info = json!({"route":self.stream_of(node)});
             if node.node_type == "cooccurrence_analysis" {
+                info["cooccurrence_unit"] = node
+                    .config
+                    .get("cooccurrence_unit")
+                    .cloned()
+                    .unwrap_or_else(|| json!("window"));
+                info["cross_sentence"] = node
+                    .config
+                    .get("cross_sentence")
+                    .cloned()
+                    .unwrap_or_else(|| json!(true));
                 info["window"] = node
                     .config
                     .get("cooccurrence_window")

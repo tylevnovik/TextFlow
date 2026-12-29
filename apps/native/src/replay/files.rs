@@ -43,8 +43,206 @@ impl Host {
             self.file_import(&root, prefix, cx).await?;
             self.file_save(&root, prefix, cx).await?;
             self.file_cancel(&root, prefix, cx).await?;
+            self.import_policies(&root, prefix, cx).await?;
+            self.reader_settings(&root, prefix, cx).await?;
         }
         Ok(())
+    }
+
+    async fn reader_settings(&self, root: &Path, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.key("ctrl-n", cx)?;
+        self.ready(cx).await?;
+        self.file_input("form-input-name", &format!("{prefix}读取设置验证"), cx)
+            .await?;
+        self.file_click("form-submit", cx).await?;
+        let text = root.join("退款.txt");
+        let nested = root.join("嵌套.json");
+        let book = root.join("门店.xlsx");
+        fs::write(
+            &text,
+            "充电很快，值得推荐。\n续航太差，不推荐。\n\n服务态度好。\n待机很短。\n",
+        )?;
+        fs::write(
+            &nested,
+            r#"{"total":2,"data":{"items":[{"id":"0001","text":"到站后步行五分钟。","year":2025},{"id":"0002","text":"最后一班地铁还没到。","year":2026}]}}"#,
+        )?;
+        fs::write(
+            &book,
+            include_bytes!("../../../../fixtures/reader-stores.xlsx"),
+        )?;
+        for (mode, path) in [("txt", text), ("json", nested), ("xlsx", book)] {
+            self.update(cx, |s, w, cx| {
+                s.preview_sources(
+                    vec![path],
+                    s.project().unwrap().import_template.clone(),
+                    w,
+                    cx,
+                )
+            })??;
+            self.frame(&format!("{prefix}reader-{mode}"), cx).await?;
+            self.file_click("source-options", cx).await?;
+            match mode {
+                "txt" => {
+                    self.manual_pick(
+                        "text_unit",
+                        |id, _| id == "line",
+                        Some(&format!("{prefix}reader-lines")),
+                        cx,
+                    )
+                    .await?;
+                }
+                "json" => {
+                    self.file_input("form-input-json_path", "data.items", cx)
+                        .await?;
+                }
+                _ => {
+                    self.manual_pick("worksheet", |id, _| id == "回访问卷", None, cx)
+                        .await?;
+                    self.file_input("form-input-header_row", "2", cx).await?;
+                }
+            }
+            self.frame(&format!("{prefix}reader-{mode}-settings"), cx)
+                .await?;
+            self.submit(cx).await?;
+            if mode == "xlsx" {
+                self.frame(&format!("{prefix}reader-codes"), cx).await?;
+                self.file_click("import-suggest", cx).await?;
+                self.file_click("source-options", cx).await?;
+                self.file_click("form-switch-raw_numbers", cx).await?;
+                self.submit(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.import.preview["samples"][0]["examples"][0]
+                        ["mapped"]["doc_id"]
+                        == "1")?,
+                    "raw number override did not read stored ID"
+                );
+                self.file_click("source-options", cx).await?;
+                self.file_click("form-switch-raw_numbers", cx).await?;
+                self.submit(cx).await?;
+            }
+            self.frame(&format!("{prefix}reader-{mode}-preview"), cx)
+                .await?;
+            self.file_click("confirm-import", cx).await?;
+            if mode != "txt" {
+                ensure!(
+                    self.update(cx, |s, _, _| s.confirm.active())?,
+                    "missing append confirmation for {mode}"
+                );
+                capture::checked_click(self.h, "dialog-actions", 1, (30., 20.), cx)?;
+                self.file_idle(cx).await?;
+            }
+            self.frame(&format!("{prefix}reader-{mode}-accepted"), cx)
+                .await?;
+            self.update(cx, |s, _, _| -> Result<()> {
+                let rows = &s.ws.corpus;
+                ensure!(!s.import.active, "{mode} import blocked");
+                match mode {
+                    "txt" => {
+                        ensure!(
+                            rows.len() == 4
+                                && rows.iter().all(|d| d["title"] == "退款"
+                                    && !field(d, "raw_text").contains("退款")),
+                            "TXT split/file title affected content"
+                        )
+                    }
+                    "json" => ensure!(
+                        rows.len() == 6 && rows[4]["doc_id"] == "0001" && rows[5]["year"] == 2026,
+                        "JSON wrapper imported instead of rows"
+                    ),
+                    _ => ensure!(
+                        rows.len() == 9
+                            && rows[6]["doc_id"] == "00001"
+                            && rows[6]["year"] == 2025
+                            && rows[8]["institution"] == "北门店",
+                        "Excel ID, year or store lost"
+                    ),
+                }
+                Ok(())
+            })??;
+        }
+        Ok(())
+    }
+
+    async fn import_policies(&self, root: &Path, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+        use textflow_core::ingest::DedupMode;
+        self.key("ctrl-n", cx)?;
+        self.ready(cx).await?;
+        self.file_input("form-input-name", &format!("{prefix}独立答卷"), cx)
+            .await?;
+        self.file_click("form-submit", cx).await?;
+        let regular = root.join("已映射.csv");
+        let survey = root.join("问卷.csv");
+        fs::write(
+            &regular,
+            "id,title,text\nb1,路线,公交\nb2,线路,地铁\nb3,换乘,小路\nb4,出发,单车\n",
+        )?;
+        fs::write(
+            &survey,
+            "编号,评价内容,提交时间,门店\nA1,满意,2023,一店\nA2,满意,2024,二店\nA3,满意,2025,三店\nA4,满意,2025,二店\nA5,不满意,2025,三店\nA6,不满意,2025,三店\n",
+        )?;
+        self.update(cx, |s, w, cx| {
+            s.preview_sources(
+                vec![regular, survey],
+                s.project().unwrap().import_template.clone(),
+                w,
+                cx,
+            )
+        })??;
+        self.frame(&format!("{prefix}import-suggestion"), cx)
+            .await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.file == 1
+                && s.import.blocked_file() == Some(1)
+                && s.import.plan(0)["kept"] == 4)?,
+            "Unmapped file not flagged"
+        );
+        self.file_click("confirm-import", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.active
+                && s.ws.corpus.is_empty()
+                && s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title.starts_with("选择正文列")))?,
+            "Invalid mixed import reached the corpus"
+        );
+        self.frame(&format!("{prefix}import-choose-body"), cx)
+            .await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.file_click("import-suggest", cx).await?;
+        self.frame(&format!("{prefix}import-by-text"), cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.plan(0)["kept"] == 4
+                && s.import.plan(1)["kept"] == 2
+                && s.import.blocked_file().is_none())?,
+            "Correcting a file changed the valid mapping"
+        );
+        // Click the middle segment in the actual GPUI layout.
+        self.file_click("import-dedupe", cx).await?;
+        self.frame(&format!("{prefix}import-by-id"), cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.mode() == DedupMode::Id
+                && s.import.plan(1)["kept"] == 6)?,
+            "Survey IDs should keep all six rows"
+        );
+        let orb = self.visible_target("coach-open", 0, cx)?;
+        for id in ["import-dedupe", "confirm-import", "source-options"] {
+            ensure!(
+                !self.visible_target(id, 0, cx)?.intersects(&orb),
+                "Assistant overlaps {id}"
+            );
+        }
+        self.file_click("confirm-import", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.import.active
+                && s.ws.corpus.len() == 10
+                && s.ws.corpus[5]["doc_id"] == "A2"
+                && s.ws.corpus[5]["year"] == 2024
+                && s.ws.corpus[5]["institution"] == "二店"
+                && s.ws.corpus[5]["raw_text"] == "满意")?,
+            "Survey metadata or rows lost"
+        );
+        self.frame(&format!("{prefix}import-preserved"), cx).await
     }
 
     // Host::ready waits for the analysis engine. Directory reads have their
@@ -452,7 +650,25 @@ impl Host {
         self.file_at(root, cx)?;
         self.file_click("file-new-folder", cx).await?;
         self.file_input("file-new-folder-name", "NUL", cx).await?;
+        self.frame(&format!("{prefix}files-reserved-input"), cx)
+            .await?;
+        let orb = self.visible_target("coach-open", 0, cx)?;
+        for id in ["file-accept", "file-cancel", "file-new-folder-name"] {
+            ensure!(
+                !self.visible_target(id, 0, cx)?.intersects(&orb),
+                "Assistant overlaps {id} while creating a folder"
+            );
+        }
         self.file_click("file-accept", cx).await?;
+        self.frame(&format!("{prefix}files-reserved-error"), cx)
+            .await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .files
+                .as_ref()
+                .is_some_and(|b| b.problem().is_some()))?,
+            "reserved folder name should show an actionable error"
+        );
         self.visible_target("file-error", 0, cx)?;
         self.file_click("file-cancel", cx).await?;
         self.file_at(root, cx)?;

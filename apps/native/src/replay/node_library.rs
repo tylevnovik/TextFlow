@@ -150,6 +150,7 @@ impl Host {
         self.library_groups(&empty, cx).await?;
         self.library_walk(&empty, cx).await?;
         self.library_field_focus(&empty, cx).await?;
+        self.library_avoidance(&empty, cx).await?;
         self.library_search(&empty, cx).await?;
         self.library_keyboard(&empty, cx).await?;
         capture::resize(self.h, DESKTOP, cx).await?;
@@ -498,9 +499,8 @@ impl Host {
         );
         self.library_key("escape", cx).await?;
         ensure!(self.library_state(cx)?.home());
-        // The description stays on top until the user closes it. On the
-        // smallest display it can cover the rename affordance in the preview.
         self.library_frame("compact-node-library-help", cx).await?;
+        self.assistant_clear(true, &[("node-rename", 0), ("form-submit", 0)], cx)?;
         self.coach_card_button("coach-hide", cx)?;
         self.library_frame("compact-node-library-help-closed", cx)
             .await?;
@@ -514,6 +514,44 @@ impl Host {
             "closing field help took the search caret"
         );
         self.library_unchanged(saved, cx)
+    }
+
+    async fn library_avoidance(&self, saved: &Workflow, cx: &mut AsyncApp) -> Result<()> {
+        self.library_key("escape", cx).await?;
+        for dimensions in [
+            DESKTOP,
+            (1024., 720.),
+            (960., 640.),
+            (900., 620.),
+            (800., 600.),
+            (768., 540.),
+            (720., 500.),
+            SMALL,
+        ] {
+            capture::resize(self.h, dimensions, cx).await?;
+            self.library_open(cx).await?;
+            self.library_text("node-search", "统一写法", cx).await?;
+            ensure!(self.library_state(cx)?.selected == "normalize_text");
+            let controls = [
+                ("node-search", 0),
+                ("node-rename", 0),
+                ("node-example", 0),
+                ("form-submit", 0),
+            ];
+            self.assistant_clear(false, &controls, cx)?;
+            self.library_click("coach-open", cx).await?;
+            self.library_frame(&format!("node-library-help-{}", dimensions.0), cx)
+                .await?;
+            self.assistant_clear(true, &controls, cx)?;
+            // A visible button is not sufficient. Its click must land on
+            // the editor and create exactly the selected node.
+            self.library_click("form-submit", cx).await?;
+            self.library_added(saved, "normalize_text", cx)?;
+            self.library_click("coach-hide", cx).await?;
+            self.library_key("ctrl-z", cx).await?;
+            self.library_unchanged(saved, cx)?;
+        }
+        self.library_open(cx).await
     }
 
     async fn library_search(&self, saved: &Workflow, cx: &mut AsyncApp) -> Result<()> {

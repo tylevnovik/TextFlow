@@ -12,6 +12,22 @@ impl Drop for ResetClock {
 }
 
 impl Host {
+    fn picker_navigation(&self, cx: &mut AsyncApp) -> Result<()> {
+        let ball = self.visible_target("coach-open", 0, cx)?;
+        let (_, link) = self
+            .update(cx, |s, _, _| {
+                s.orb_control_sample(|what| {
+                    matches!(what, crate::coach::Subject::Page(Page::Experiments))
+                })
+            })?
+            .context("missing experiments navigation link")?;
+        ensure!(
+            !ball.intersects(&link),
+            "the assistant blocks navigation: {ball:?} vs {link:?}"
+        );
+        Ok(())
+    }
+
     pub(super) async fn pickers(&self, cx: &mut AsyncApp) -> Result<()> {
         let _clock = ResetClock;
         let start = Instant::now();
@@ -52,6 +68,7 @@ impl Host {
         })??;
         at(1000);
         self.frame("closed", cx).await?;
+        self.picker_navigation(cx)?;
         self.click("corpus-view", 0, cx)?;
         self.sample_opening("opening", Some(index), |ms| at(1000 + ms), cx)?;
         self.key("escape", cx)?;
@@ -77,6 +94,7 @@ impl Host {
         })?;
         capture::resize(self.h, (760., 548.), cx).await?;
         self.frame("compact", cx).await?;
+        self.picker_navigation(cx)?;
         self.click("corpus-view", 0, cx)?;
         self.frame("compact-open", cx).await?;
         self.key("end", cx)?;

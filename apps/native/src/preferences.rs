@@ -48,6 +48,10 @@ pub struct Preferences {
         skip_serializing_if = "std::collections::BTreeMap::is_empty"
     )]
     pub lessons: std::collections::BTreeMap<String, coach::CourseHistory>,
+    /// Warm-ups are ordinary blank projects. Rebuild the next instruction
+    /// from the live data without persisting any text or temporary statistics.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub short_lessons: std::collections::BTreeSet<String>,
     // Older preferences used a reference boolean or numbered engine
     // selector. Preserve only the acknowledgement across unrelated edits.
     #[serde(rename = "execution", skip_serializing)]

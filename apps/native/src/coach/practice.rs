@@ -19,6 +19,7 @@ enum PracticeOp {
     Row(usize),
     Checked,
     Finish,
+    RepairMapping,
     Waiting,
     Problem,
 }
@@ -37,6 +38,7 @@ pub(super) struct Prompt {
 
 #[derive(Default)]
 pub(super) struct Session {
+    observed: usize,
     checked: bool,
     chosen: Option<&'static str>,
     read_document: bool,
@@ -47,6 +49,28 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// Approximate gestures measured on the three ordinary manual paths.
+    /// For a resumed graph use the remaining nodes or edges as an upper
+    /// estimate, even where the user made progress outside of practice.
+    fn actions_left(&self, course: usize, stage: usize, graph: Option<(usize, usize)>) -> usize {
+        const ESTIMATES: [[usize; lesson::PATH.len() - 1]; 3] = [
+            [4, 14, 1, 6, 3, 8, 18, 6, 28, 1, 3, 1, 1, 1, 5, 1, 4, 7],
+            [4, 14, 1, 6, 3, 8, 18, 7, 28, 1, 3, 1, 1, 1, 5, 1, 4, 7],
+            [4, 14, 1, 6, 3, 8, 18, 10, 32, 1, 3, 1, 3, 4, 5, 1, 4, 7],
+        ];
+        let count = ESTIMATES
+            .get(course)
+            .and_then(|c| c.get(stage))
+            .copied()
+            .unwrap_or(1);
+        let estimate = count.saturating_sub(self.observed);
+        if let Some((next, total)) = graph.filter(|(next, total)| *next > 0 && next <= total) {
+            return estimate
+                .min((count * (total + 1 - next)).div_ceil(total))
+                .max(1);
+        }
+        estimate.max(1)
+    }
     pub(super) fn advance(&mut self) {
         *self = Self {
             serial: self.serial.wrapping_add(1),
@@ -253,6 +277,7 @@ impl Studio {
         if self.coach.active_stage() != Some(p.stage) {
             return;
         }
+        self.coach.practice.observed += 1;
         use PracticeOp::*;
         match p.action {
             ChooseNode(kind)
@@ -283,5 +308,20 @@ impl Studio {
     #[cfg(feature = "capture")]
     pub(crate) fn practice_target(&self) -> Option<Subject> {
         self.practice_prompt()?.target
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Session;
+    #[test]
+    fn stage_estimate_resets_and_respects_resumed_connections() {
+        let mut session = Session::default();
+        assert_eq!(session.actions_left(0, 8, None), 28);
+        session.observed = 7;
+        assert_eq!(session.actions_left(0, 8, None), 21);
+        assert_eq!(session.actions_left(0, 8, Some((7, 7))), 4);
+        session.advance();
+        assert_eq!(session.actions_left(2, 8, None), 32);
     }
 }

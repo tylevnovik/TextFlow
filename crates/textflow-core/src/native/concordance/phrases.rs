@@ -42,7 +42,11 @@ pub(super) fn tokens_only(plan: &Value, key: &str) -> bool {
         return false;
     };
     if result_base(key) == "keyword_result" {
-        owner["boundaries"]["source_checked_documents"] == 0
+        if owner["field_boundaries"] == "separate" {
+            owner["boundaries"]["method"] == "single_tokens"
+        } else {
+            owner["boundaries"]["source_checked_documents"] == 0
+        }
     } else {
         owner["analysis"]["keywords"]["content_embedding"]["boundaries"]["method"]
             == "token_sequence"
@@ -76,7 +80,7 @@ impl Keyword {
         if !matches!(kind, "keyword_result" | "semantic_keywords")
             || target.second.is_some()
             || basis.focus.is_some()
-            || basis.window.is_some()
+            || basis.count_unit.is_some()
         {
             return None;
         }

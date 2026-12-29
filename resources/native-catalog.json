@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "product_version": "0.4.4",
+  "product_version": "0.4.5",
   "builtin_samples_revision": 8,
   "node_definitions": [
     {
@@ -271,6 +271,23 @@
           "description": ""
         },
         {
+          "param_id": "edge_source",
+          "label": "边权来源",
+          "kind": "enum",
+          "default_value": "count",
+          "description": "先按原始次数筛选。分值模式忽略非正分值，按强度保留前若干条边。开启无权网络后按次数筛选并统一为 1。",
+          "options": [
+            {
+              "value": "count",
+              "label": "共现次数"
+            },
+            {
+              "value": "score",
+              "label": "关系分值（仅正值）"
+            }
+          ]
+        },
+        {
           "param_id": "binary_edges",
           "label": "使用无权网络",
           "kind": "boolean",
@@ -314,6 +331,11 @@
             "label": "最大边数",
             "step": 1,
             "min": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "edge_source",
+            "label": "边权来源"
           },
           {
             "widget": "switch",
@@ -505,7 +527,7 @@
       "type": "cluster_evaluation",
       "title": "聚类评估",
       "category": "analysis",
-      "description": "基于现有聚类结果计算轮廓系数、Davies-Bouldin 指标和簇规模分布。",
+      "description": "用原始文档向量或二维投影比较分组。查看各组的轮廓系数、边界文档和换种子后的稳定性。",
       "inputs": [
         {
           "port_id": "document_cluster_table_in",
@@ -523,11 +545,28 @@
       ],
       "params": [
         {
+          "param_id": "evaluation_space",
+          "label": "评估空间",
+          "kind": "enum",
+          "default_value": "projection",
+          "description": "原向量沿用文档聚类的词项和权重。二维投影用于核对图形，两者的分数不能直接比较。",
+          "options": [
+            {
+              "value": "tfidf",
+              "label": "原聚类向量 · 使用拟合时的权重"
+            },
+            {
+              "value": "projection",
+              "label": "二维投影 · 与图中的坐标一致"
+            }
+          ]
+        },
+        {
           "param_id": "evaluation_distance",
-          "label": "二维距离",
+          "label": "评估距离",
           "kind": "enum",
           "default_value": "euclidean",
-          "description": "按图中二维坐标评估轮廓系数和 Davies–Bouldin 指数。",
+          "description": "球面 K 均值按方向分组，可用原向量的余弦距离核对。二维图会损失信息，得分排序可能改变。",
           "options": [
             {
               "value": "euclidean",
@@ -535,7 +574,11 @@
             },
             {
               "value": "manhattan",
-              "label": "曼哈顿距离 · 横纵差之和"
+              "label": "曼哈顿距离 · 各维绝对差之和"
+            },
+            {
+              "value": "cosine",
+              "label": "余弦距离 · 1 减余弦相似度"
             }
           ]
         },
@@ -544,14 +587,35 @@
           "label": "轮廓系数抽样篇数",
           "kind": "number",
           "default_value": 0,
-          "description": "0 表示全量。正数按输入顺序等距抽样，每个样本仍与全体文档比较。"
+          "description": "0 表示全量。正数按输入顺序等距抽样，每个样本仍与全部有效文档比较。请核对抽到的组数，缺组时调高篇数。"
         },
         {
           "param_id": "cluster_breakdown",
           "label": "输出各组明细",
           "kind": "boolean",
           "default_value": true,
-          "description": "关闭后只保留总体评估。"
+          "description": "显示每组的真实均值、抽样篇数和轮廓系数最低的文档。未抽到的组留空。"
+        },
+        {
+          "param_id": "evaluation_k_values",
+          "label": "对照其他 K 值",
+          "kind": "string",
+          "default_value": "",
+          "description": "留空只看当前分组。可填 3,4,5 或 2-6，范围 2 至 32。每个候选 K 都会重新拟合，阈值判定只看当前分组的总体指标。"
+        },
+        {
+          "param_id": "stability_runs",
+          "label": "每个 K 额外复算次数",
+          "kind": "number",
+          "default_value": 0,
+          "description": "0 关闭，最多 32 次。按种子选择首个中心，ARI 与同一 K 的确定性分组对照，1 表示一致。只有一组或每组仅一篇时跳过复算。"
+        },
+        {
+          "param_id": "evaluation_seed",
+          "label": "稳定性起始种子",
+          "kind": "number",
+          "default_value": 42,
+          "description": "各轮从这个种子依次加 1。只影响稳定性复算。"
         }
       ],
       "runtime": {
@@ -579,8 +643,13 @@
         "layout": [
           {
             "widget": "select",
+            "config_key": "evaluation_space",
+            "label": "评估空间"
+          },
+          {
+            "widget": "select",
             "config_key": "evaluation_distance",
-            "label": "二维距离"
+            "label": "评估距离"
           },
           {
             "widget": "number",
@@ -593,6 +662,27 @@
             "widget": "switch",
             "config_key": "cluster_breakdown",
             "label": "输出各组明细"
+          },
+          {
+            "widget": "text",
+            "config_key": "evaluation_k_values",
+            "label": "对照其他 K 值"
+          },
+          {
+            "widget": "number",
+            "config_key": "stability_runs",
+            "label": "每个 K 额外复算次数",
+            "min": 0,
+            "max": 32,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "evaluation_seed",
+            "label": "稳定性起始种子",
+            "min": 0,
+            "max": 4294967295,
+            "step": 1
           }
         ]
       }
@@ -637,6 +727,10 @@
             {
               "value": "label_propagation",
               "label": "标签传播"
+            },
+            {
+              "value": "leiden",
+              "label": "Leiden · 多层模块度优化"
             }
           ]
         },
@@ -646,6 +740,27 @@
           "kind": "number",
           "default_value": 1,
           "description": "只显示含有足够词项的社区，社区编号保持不变。"
+        },
+        {
+          "param_id": "leiden_resolution",
+          "label": "Leiden 分辨率",
+          "kind": "number",
+          "default_value": 1,
+          "description": "仅 Leiden 生效。数值越大，倾向于划分更小的社区。"
+        },
+        {
+          "param_id": "leiden_seed",
+          "label": "Leiden 随机种子",
+          "kind": "number",
+          "default_value": 42,
+          "description": "第一轮的随机种子，每次重复加 1。"
+        },
+        {
+          "param_id": "leiden_restarts",
+          "label": "Leiden 重复次数",
+          "kind": "number",
+          "default_value": 3,
+          "description": "比较多次独立运行，保留模块度最高的结果，并报告分区稳定性。"
         }
       ],
       "runtime": {
@@ -681,6 +796,29 @@
             "config_key": "community_min_size",
             "label": "最小社区规模",
             "min": 1,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "leiden_resolution",
+            "label": "Leiden 分辨率",
+            "min": 0.01,
+            "max": 100,
+            "step": 0.01
+          },
+          {
+            "widget": "number",
+            "config_key": "leiden_seed",
+            "label": "Leiden 随机种子",
+            "min": 0,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "leiden_restarts",
+            "label": "Leiden 重复次数",
+            "min": 1,
+            "max": 20,
             "step": 1
           }
         ]
@@ -862,7 +1000,7 @@
       "type": "cooccurrence_analysis",
       "title": "共现分析",
       "category": "analysis",
-      "description": "统计词项在窗口内的共现关系。",
+      "description": "按滑动窗口、句子或文档统计词对，分别查看共现次数、覆盖篇数和关联强度。",
       "inputs": [
         {
           "port_id": "token_corpus_in",
@@ -880,25 +1018,60 @@
       ],
       "params": [
         {
+          "param_id": "cooccurrence_unit",
+          "label": "共现单位",
+          "kind": "enum",
+          "default_value": "window",
+          "description": "同一单位内相同词对只计一次。滑窗逐词开始，尾部保留短窗，一篇可计多次。",
+          "options": [
+            {
+              "value": "window",
+              "label": "滑动窗口"
+            },
+            {
+              "value": "sentence",
+              "label": "句子"
+            },
+            {
+              "value": "document",
+              "label": "文档"
+            }
+          ]
+        },
+        {
           "param_id": "cooccurrence_window",
           "label": "共现窗口",
           "kind": "number",
           "default_value": 5,
-          "description": ""
+          "description": "仅滑窗生效，按词数计。宽度 1 无法容纳两个不同词，建议至少 2。"
+        },
+        {
+          "param_id": "cross_sentence",
+          "label": "允许窗口跨句",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "只影响滑动窗口。关闭后按句末标点或换行划界，保留词序。"
         },
         {
           "param_id": "min_cooccurrence",
           "label": "最小共现次数",
           "kind": "number",
           "default_value": 2,
-          "description": ""
+          "description": "按所选单位计数。单篇或小样本可先设为 1。"
+        },
+        {
+          "param_id": "pair_min_docs",
+          "label": "词对最少覆盖篇数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "同一篇内重复共现只计为一篇，独立于最小共现次数。"
         },
         {
           "param_id": "cooccurrence_score",
           "label": "关系分值",
           "kind": "enum",
           "default_value": "log_count",
-          "description": "分值列用于比较关联强弱。网络构建仍按共现次数计算。",
+          "description": "PMI 和 NPMI 可为负，LLR 衡量偏离独立的程度。稀有词易得高分，可提高最少覆盖篇数。",
           "options": [
             {
               "value": "log_count",
@@ -911,6 +1084,18 @@
             {
               "value": "share",
               "label": "保留词对中的占比"
+            },
+            {
+              "value": "pmi",
+              "label": "PMI · 点互信息（以 2 为底）"
+            },
+            {
+              "value": "npmi",
+              "label": "NPMI · 归一化点互信息"
+            },
+            {
+              "value": "llr",
+              "label": "LLR · 对数似然比 G²"
             }
           ]
         },
@@ -919,7 +1104,7 @@
           "label": "最多保留词对",
           "kind": "number",
           "default_value": 0,
-          "description": "截取共现次数最高的词对，0 表示不限。仅保留的词对进入下游网络。"
+          "description": "按分值从高到低保留，0 为不限。占比以保留词对总次数为分母，只有保留的词对进入网络。"
         }
       ],
       "runtime": {
@@ -946,6 +1131,11 @@
         "schema_version": "1.0",
         "layout": [
           {
+            "widget": "select",
+            "config_key": "cooccurrence_unit",
+            "label": "共现单位"
+          },
+          {
             "widget": "number",
             "config_key": "cooccurrence_window",
             "label": "共现窗口",
@@ -954,11 +1144,23 @@
             "max": 128
           },
           {
+            "widget": "switch",
+            "config_key": "cross_sentence",
+            "label": "允许窗口跨句"
+          },
+          {
             "widget": "number",
             "config_key": "min_cooccurrence",
             "label": "最小共现次数",
             "step": 1,
             "min": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "pair_min_docs",
+            "label": "词对最少覆盖篇数",
+            "min": 1,
+            "step": 1
           },
           {
             "widget": "select",
@@ -2070,11 +2272,28 @@
           "description": "达到收敛条件时提前结束。"
         },
         {
+          "param_id": "path_distance",
+          "label": "路径距离",
+          "kind": "enum",
+          "default_value": "raw",
+          "description": "边权代表联系强度时，倒数让强联系更近，同时用于介数和接近中心性。原始模式的接近中心性沿用边数。",
+          "options": [
+            {
+              "value": "raw",
+              "label": "原始边权 · 成本"
+            },
+            {
+              "value": "inverse",
+              "label": "边权倒数 · 强度"
+            }
+          ]
+        },
+        {
           "param_id": "unweighted_paths",
           "label": "介数只计算边数",
           "kind": "boolean",
           "default_value": false,
-          "description": "开启后每条边距离为 1。关闭时沿用边权作为路径长度。接近中心性始终按边数计算。"
+          "description": "优先于路径距离设置。开启后介数和接近中心性都使用边数。"
         }
       ],
       "runtime": {
@@ -2115,6 +2334,11 @@
             "min": 1,
             "step": 1,
             "max": 2000
+          },
+          {
+            "widget": "select",
+            "config_key": "path_distance",
+            "label": "路径距离"
           },
           {
             "widget": "switch",
@@ -2175,7 +2399,7 @@
       "type": "group_compare",
       "title": "分组比较",
       "category": "analysis",
-      "description": "按指定分组字段比较词项在不同群组中的频次、文档覆盖和归一化占比。",
+      "description": "比较各组词频、覆盖篇数和每万差值。单侧出现或缺少基准组会标明原因。",
       "inputs": [
         {
           "port_id": "token_corpus_in",
@@ -2197,28 +2421,80 @@
           "label": "分组字段",
           "kind": "string",
           "default_value": "institution",
-          "description": ""
+          "description": "选择机构、年份或其他用于分组的字段。没有分组值的文档会跳过。"
         },
         {
           "param_id": "baseline_group",
           "label": "基准分组",
           "kind": "string",
           "default_value": "",
-          "description": ""
+          "description": "选择基准组。留空时仍可查看各组的次数和频率，不能计算组间差值或比值。"
         },
         {
           "param_id": "comparison_groups_text",
           "label": "对比分组",
           "kind": "string",
           "default_value": "",
-          "description": ""
+          "description": "多个组用逗号或换行分隔，留空选全部。基准组另列供核对。"
         },
         {
           "param_id": "min_frequency",
           "label": "最小词频",
           "kind": "number",
           "default_value": 1,
-          "description": ""
+          "description": "按两组中该词的原始次数之和筛选，统计文档有无时也使用原始词次。"
+        },
+        {
+          "param_id": "count_unit",
+          "label": "计数单位",
+          "kind": "enum",
+          "default_value": "token",
+          "description": "词次按组内总词数归一化。文档有无按组内篇数归一化，适合避免长文多次重复同一词的影响。",
+          "options": [
+            {
+              "value": "token",
+              "label": "词次 · 每次出现都计"
+            },
+            {
+              "value": "document",
+              "label": "文档有无 · 每篇最多一次"
+            }
+          ]
+        },
+        {
+          "param_id": "min_documents",
+          "label": "最少覆盖篇数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "两组中含该词的文档数之和。基准组自身只计一次。"
+        },
+        {
+          "param_id": "smoothing",
+          "label": "平滑比值",
+          "kind": "enum",
+          "default_value": "none",
+          "description": "原始比值始终保留。选择平滑后另列比值，频率按 (命中数 + α) / (总数 + 2α) 计算，不补缺失组。",
+          "options": [
+            {
+              "value": "none",
+              "label": "不平滑 · 基准为零时留空"
+            },
+            {
+              "value": "jeffreys",
+              "label": "Jeffreys · α = 0.5"
+            },
+            {
+              "value": "laplace",
+              "label": "Laplace · α = 1"
+            }
+          ]
+        },
+        {
+          "param_id": "min_rate_difference",
+          "label": "每万差值下限",
+          "kind": "number",
+          "default_value": 0,
+          "description": "按每万词次或每万篇频率之差的绝对值筛选。0 表示不筛选。只想看明显差异可先试 10。"
         }
       ],
       "runtime": {
@@ -2265,6 +2541,31 @@
             "label": "最小词频",
             "step": 1,
             "min": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "count_unit",
+            "label": "计数单位"
+          },
+          {
+            "widget": "number",
+            "config_key": "min_documents",
+            "label": "最少覆盖篇数",
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "smoothing",
+            "label": "平滑比值"
+          },
+          {
+            "widget": "number",
+            "config_key": "min_rate_difference",
+            "label": "每万差值下限",
+            "step": 0.01,
+            "min": 0,
+            "max": 10000
           }
         ]
       }
@@ -2303,6 +2604,45 @@
           "kind": "number",
           "default_value": 1,
           "description": "按入选该关键词的文档数筛选，重复出现不重复计数。"
+        },
+        {
+          "param_id": "institution_keyword_counting",
+          "label": "一篇含多家机构时",
+          "kind": "enum",
+          "default_value": "whole",
+          "description": "拆分后先合并别名并在篇内去重，再给每家计贡献。分数计数时每篇贡献合计为 1。",
+          "options": [
+            {
+              "value": "whole",
+              "label": "保留整格（旧流程）"
+            },
+            {
+              "value": "first",
+              "label": "只计首家"
+            },
+            {
+              "value": "full",
+              "label": "每家各计 1 篇"
+            },
+            {
+              "value": "fractional",
+              "label": "每家均分 1 篇"
+            }
+          ]
+        },
+        {
+          "param_id": "institution_keyword_delimiters",
+          "label": "机构分隔符",
+          "kind": "string",
+          "default_value": ";；|、",
+          "description": "每个字符均为分隔符。默认不含逗号，可按数据增减。保留整格时忽略。"
+        },
+        {
+          "param_id": "institution_keyword_aliases",
+          "label": "机构别名",
+          "kind": "string",
+          "default_value": "",
+          "description": "每行填写 别名=标准名，如 北大=北京大学。拆分后按完整名称匹配，保留整格时忽略。"
         }
       ],
       "runtime": {
@@ -2339,6 +2679,21 @@
             "label": "最少关联篇数",
             "min": 1,
             "step": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "institution_keyword_counting",
+            "label": "一篇含多家机构时"
+          },
+          {
+            "widget": "text",
+            "config_key": "institution_keyword_delimiters",
+            "label": "机构分隔符"
+          },
+          {
+            "widget": "textarea",
+            "config_key": "institution_keyword_aliases",
+            "label": "机构别名"
           }
         ]
       }
@@ -2347,12 +2702,17 @@
       "type": "institution_topic_analysis",
       "title": "机构主题分析",
       "category": "analysis",
-      "description": "分析机构与主题的关系分布。",
+      "description": "选择一种输入。连接关键词聚类时拟合主题模型，连接文档聚类时直接按文档分组统计机构。后者沿用上游聚类参数。",
       "inputs": [
         {
           "port_id": "keyword_cluster_table_in",
           "port_type": "KeywordClusterTable",
-          "label": "主题输入"
+          "label": "关键词聚类 · 主题建模"
+        },
+        {
+          "port_id": "document_cluster_table_in",
+          "port_type": "DocumentClusterTable",
+          "label": "文档聚类 · 直接汇总"
         }
       ],
       "outputs": [
@@ -2404,6 +2764,45 @@
           "kind": "number",
           "default_value": 1,
           "description": "过滤文档数量不足的机构与主题组合。"
+        },
+        {
+          "param_id": "institution_topic_counting",
+          "label": "一篇含多家机构时",
+          "kind": "enum",
+          "default_value": "whole",
+          "description": "拆分后先合并别名并在篇内去重，再给每家计贡献。分数计数时每篇贡献合计为 1。",
+          "options": [
+            {
+              "value": "whole",
+              "label": "保留整格（旧流程）"
+            },
+            {
+              "value": "first",
+              "label": "只计首家"
+            },
+            {
+              "value": "full",
+              "label": "每家各计 1 篇"
+            },
+            {
+              "value": "fractional",
+              "label": "每家均分 1 篇"
+            }
+          ]
+        },
+        {
+          "param_id": "institution_topic_delimiters",
+          "label": "机构分隔符",
+          "kind": "string",
+          "default_value": ";；|、",
+          "description": "每个字符均为分隔符。默认不含逗号，可按数据增减。保留整格时忽略。"
+        },
+        {
+          "param_id": "institution_topic_aliases",
+          "label": "机构别名",
+          "kind": "string",
+          "default_value": "",
+          "description": "每行填写 别名=标准名，如 北大=北京大学。拆分后按完整名称匹配，保留整格时忽略。"
         }
       ],
       "runtime": {
@@ -2453,6 +2852,21 @@
             "label": "最少关联篇数",
             "min": 1,
             "step": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "institution_topic_counting",
+            "label": "一篇含多家机构时"
+          },
+          {
+            "widget": "text",
+            "config_key": "institution_topic_delimiters",
+            "label": "机构分隔符"
+          },
+          {
+            "widget": "textarea",
+            "config_key": "institution_topic_aliases",
+            "label": "机构别名"
           }
         ]
       }
@@ -2564,7 +2978,7 @@
       "type": "keyness_analysis",
       "title": "关键性分析",
       "category": "analysis",
-      "description": "计算目标分组相对基准分组的 LLR 和相对比率，识别区分性词项。",
+      "description": "用对数似然比 G² 找差异词。查看每万差值判断方向，用校正后的 p 值辅助筛选。",
       "inputs": [
         {
           "port_id": "token_corpus_in",
@@ -2586,28 +3000,108 @@
           "label": "分组字段",
           "kind": "string",
           "default_value": "institution",
-          "description": ""
+          "description": "选择机构、年份或其他用于分组的字段。没有分组值的文档会跳过。"
         },
         {
           "param_id": "baseline_group",
           "label": "基准分组",
           "kind": "string",
           "default_value": "",
-          "description": ""
+          "description": "选择基准组。基准缺失时无法计算比值和差值。"
         },
         {
           "param_id": "comparison_group",
           "label": "目标分组",
           "kind": "string",
           "default_value": "",
-          "description": ""
+          "description": "请选择与基准组不同的组。每万差值为正，表示该词在比较组更常见。"
         },
         {
           "param_id": "min_frequency",
           "label": "最小词频",
           "kind": "number",
           "default_value": 2,
-          "description": ""
+          "description": "按两组中该词的原始次数之和筛选，统计文档有无时也使用原始词次。"
+        },
+        {
+          "param_id": "count_unit",
+          "label": "计数单位",
+          "kind": "enum",
+          "default_value": "token",
+          "description": "词次按组内总词数归一化。文档有无按组内篇数归一化，适合避免长文多次重复同一词的影响。",
+          "options": [
+            {
+              "value": "token",
+              "label": "词次 · 每次出现都计"
+            },
+            {
+              "value": "document",
+              "label": "文档有无 · 每篇最多一次"
+            }
+          ]
+        },
+        {
+          "param_id": "min_documents",
+          "label": "最少覆盖篇数",
+          "kind": "number",
+          "default_value": 1,
+          "description": "两组中含该词的文档数之和。基准组自身只计一次。"
+        },
+        {
+          "param_id": "smoothing",
+          "label": "平滑比值",
+          "kind": "enum",
+          "default_value": "none",
+          "description": "原始比值始终保留。选择平滑后另列比值，频率按 (命中数 + α) / (总数 + 2α) 计算，不补缺失组。",
+          "options": [
+            {
+              "value": "none",
+              "label": "不平滑 · 基准为零时留空"
+            },
+            {
+              "value": "jeffreys",
+              "label": "Jeffreys · α = 0.5"
+            },
+            {
+              "value": "laplace",
+              "label": "Laplace · α = 1"
+            }
+          ]
+        },
+        {
+          "param_id": "min_rate_difference",
+          "label": "每万差值下限",
+          "kind": "number",
+          "default_value": 0,
+          "description": "按每万词次或每万篇频率之差的绝对值筛选。0 表示不筛选。只想看明显差异可先试 10。"
+        },
+        {
+          "param_id": "p_adjustment",
+          "label": "多重检验校正",
+          "kind": "enum",
+          "default_value": "bh",
+          "description": "按同一对分组、通过词频和覆盖门槛且可检验的全部词校正，再筛选差值和显著性。",
+          "options": [
+            {
+              "value": "bh",
+              "label": "BH · 控制错误发现率"
+            },
+            {
+              "value": "bonferroni",
+              "label": "Bonferroni · 控制家族错误率"
+            },
+            {
+              "value": "none",
+              "label": "不校正 · 使用原始 p 值"
+            }
+          ]
+        },
+        {
+          "param_id": "significance_level",
+          "label": "显著性水平",
+          "kind": "number",
+          "default_value": 0,
+          "description": "0 保留全部。填 0.05 仅保留按所选方式计算后 p 值不超过 0.05 的词。低频词的近似检验需谨慎。"
         }
       ],
       "runtime": {
@@ -2654,6 +3148,44 @@
             "label": "最小词频",
             "step": 1,
             "min": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "count_unit",
+            "label": "计数单位"
+          },
+          {
+            "widget": "number",
+            "config_key": "min_documents",
+            "label": "最少覆盖篇数",
+            "step": 1,
+            "min": 1
+          },
+          {
+            "widget": "select",
+            "config_key": "smoothing",
+            "label": "平滑比值"
+          },
+          {
+            "widget": "number",
+            "config_key": "min_rate_difference",
+            "label": "每万差值下限",
+            "step": 0.01,
+            "min": 0,
+            "max": 10000
+          },
+          {
+            "widget": "select",
+            "config_key": "p_adjustment",
+            "label": "多重检验校正"
+          },
+          {
+            "widget": "number",
+            "config_key": "significance_level",
+            "label": "显著性水平",
+            "step": 0.01,
+            "min": 0,
+            "max": 1
           }
         ]
       }
@@ -4866,10 +5398,10 @@
         },
         {
           "param_id": "threshold_emerging_growth",
-          "label": "新兴-增长率阈值",
+          "label": "新兴-总量增长倍数阈值",
           "kind": "number",
           "default_value": 1.5,
-          "description": "请输入大于 0 的数。"
+          "description": "填写大于 0 的倍数。采用 (近期总词次 + 1) / (对照总词次 + 1)，年均次数比只供参考。"
         },
         {
           "param_id": "threshold_disruptive",
@@ -4887,10 +5419,10 @@
         },
         {
           "param_id": "threshold_declining_growth",
-          "label": "衰退-增长率阈值",
+          "label": "衰退-总量增长倍数阈值",
           "kind": "number",
           "default_value": 0.75,
-          "description": "请输入大于 0 的数。"
+          "description": "填写大于 0 的倍数。采用 (近期总词次 + 1) / (对照总词次 + 1)，年均次数比只供参考。"
         },
         {
           "param_id": "threshold_declining_maturity",
@@ -4932,7 +5464,7 @@
           {
             "widget": "number",
             "config_key": "threshold_emerging_growth",
-            "label": "新兴-增长率阈值",
+            "label": "新兴-总量增长倍数阈值",
             "step": 0.01
           },
           {
@@ -4950,7 +5482,7 @@
           {
             "widget": "number",
             "config_key": "threshold_declining_growth",
-            "label": "衰退-增长率阈值",
+            "label": "衰退-总量增长倍数阈值",
             "step": 0.01
           },
           {
@@ -5007,7 +5539,7 @@
           "label": "对照窗口年数",
           "kind": "number",
           "default_value": 5,
-          "description": "取紧邻近期窗口之前的年份。增长率比较两个窗口的总次数。"
+          "description": "取紧邻近期窗口之前的年份。增长倍数比较两个窗口各加 1 的总词次，年均次数比按各自窗口年数折算。"
         }
       ],
       "runtime": {
@@ -5230,7 +5762,7 @@
       "type": "tokenize",
       "title": "切词",
       "category": "process",
-      "description": "执行中英文切词，并尽量保留短语。",
+      "description": "中文分词并保留 Unicode 单词，可选短语边界、英文词形还原和中文短评否定搭配。",
       "inputs": [
         {
           "port_id": "corpus_in",
@@ -5251,7 +5783,7 @@
           "label": "语言模式",
           "kind": "enum",
           "default_value": "mixed",
-          "description": "",
+          "description": "自动与混合保留 Unicode 单词。中文保留汉字和数字，英文保留拉丁字母单词和数字。短语词典优先。",
           "options": [
             {
               "value": "auto",
@@ -5267,7 +5799,7 @@
             },
             {
               "value": "mixed",
-              "label": "中英混合"
+              "label": "多语混合"
             }
           ]
         },
@@ -5311,7 +5843,49 @@
           "label": "保留领域短语",
           "kind": "boolean",
           "default_value": true,
-          "description": ""
+          "description": "先保留较长的词典短语，再对其余文本切词。"
+        },
+        {
+          "param_id": "phrase_matching",
+          "label": "短语匹配与兼容",
+          "kind": "enum",
+          "default_value": "word",
+          "description": "按词界匹配可保留“维护AI系统”中的 AI，跳过 rail 内的 ai。旧版兼容会沿用子串匹配、中英文切词和旧日期及短语合并规则。",
+          "options": [
+            {
+              "value": "word",
+              "label": "按词界匹配（推荐）"
+            },
+            {
+              "value": "substring",
+              "label": "允许词内子串"
+            },
+            {
+              "value": "legacy",
+              "label": "旧版兼容（0.4.4）"
+            }
+          ]
+        },
+        {
+          "param_id": "protect_negations",
+          "label": "保留短评否定搭配",
+          "kind": "boolean",
+          "default_value": false,
+          "description": "词典短语优先。将“不满意”“不太好”“没问题”等连续搭配保留为一个词，可查规则命中。建议在过滤节点将最小词长调为 1。"
+        },
+        {
+          "param_id": "english_lemma",
+          "label": "英文词形还原（规则）",
+          "kind": "boolean",
+          "default_value": false,
+          "description": "尝试将 studies、running 等还原为 study、run。仅处理纯英文字母，歧义词可加入例外。"
+        },
+        {
+          "param_id": "lemma_exceptions_text",
+          "label": "保留原词形和专名",
+          "kind": "string",
+          "default_value": "",
+          "description": "用空格、逗号或换行分隔，例如 Windows、James。忽略大小写，若要保留大小写还需关闭上游小写转换并勾选保留英文大小写。"
         },
         {
           "param_id": "split_hyphenated_terms",
@@ -5425,6 +5999,26 @@
             "label": "保留领域短语"
           },
           {
+            "widget": "select",
+            "config_key": "phrase_matching",
+            "label": "短语匹配与兼容"
+          },
+          {
+            "widget": "switch",
+            "config_key": "protect_negations",
+            "label": "保留短评否定搭配"
+          },
+          {
+            "widget": "switch",
+            "config_key": "english_lemma",
+            "label": "英文词形还原（规则）"
+          },
+          {
+            "widget": "textarea",
+            "config_key": "lemma_exceptions_text",
+            "label": "保留原词形和专名"
+          },
+          {
             "widget": "switch",
             "config_key": "split_hyphenated_terms",
             "label": "拆分连字符"
@@ -5484,7 +6078,7 @@
       "type": "topic_modeling",
       "title": "主题建模",
       "category": "analysis",
-      "description": "使用 NMF 或 LDA 对语料做轻量主题建模，输出主题词项、文档主题和主题摘要。",
+      "description": "用 NMF 或 LDA 提取主题、代表文档与边界样本，检查代表词一致性、多样性和跨种子稳定性。",
       "inputs": [
         {
           "port_id": "token_corpus_in",
@@ -5542,7 +6136,7 @@
           "label": "每主题词项数",
           "kind": "number",
           "default_value": 5,
-          "description": ""
+          "description": "每个主题展示多少个代表词。只有一个词时无法计算一致性。"
         },
         {
           "param_id": "topic_seed",
@@ -5564,6 +6158,27 @@
           "kind": "number",
           "default_value": 20,
           "description": "轮数越多越耗时。可用不同种子检查主题是否稳定。"
+        },
+        {
+          "param_id": "topic_quality_terms",
+          "label": "评估时每主题最多取词数",
+          "kind": "number",
+          "default_value": 10,
+          "description": "评估取每主题已输出的前几个词，计算文档共现 NPMI、多样性和跨种子重合度。用词太少时一致性留空。"
+        },
+        {
+          "param_id": "topic_stability_runs",
+          "label": "更换种子复算次数",
+          "kind": "number",
+          "default_value": 0,
+          "description": "0 只运行一次。建议先试 3 次，种子逐次加 1，按代表词重合度配对。复算不改主结果，次数越多越慢。"
+        },
+        {
+          "param_id": "topic_label_rules",
+          "label": "重命名与锁定主题",
+          "kind": "string",
+          "default_value": "",
+          "description": "每行一条。按表中编号重命名用 #0=城市出行。跨次锁定名称用 城市出行=地铁|公交，按评估词重合度匹配，不改变模型。"
         }
       ],
       "runtime": {
@@ -5632,6 +6247,27 @@
             "min": 1,
             "step": 1,
             "max": 500
+          },
+          {
+            "widget": "number",
+            "config_key": "topic_quality_terms",
+            "label": "评估时每主题最多取词数",
+            "min": 2,
+            "max": 32,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "topic_stability_runs",
+            "label": "更换种子复算次数",
+            "min": 0,
+            "max": 20,
+            "step": 1
+          },
+          {
+            "widget": "textarea",
+            "config_key": "topic_label_rules",
+            "label": "重命名与锁定主题"
           }
         ]
       }

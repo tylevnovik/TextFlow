@@ -138,14 +138,45 @@ impl Form {
             "textrank" | "positionrank" | "topicrank" | "multipartiterank"
         );
         match (panel.kind.as_str(), key) {
-            ("corpus_input", "selected_doc_ids") => equals("mode", "selected_documents"),
+            ("corpus_input", "selected_doc_ids" | "preserve_selection_order") => {
+                equals("mode", "selected_documents")
+            }
             (
                 "corpus_input",
                 "year_from" | "year_to" | "source_values" | "institution_values"
                 | "category_values",
             ) => equals("mode", "filtered_subset"),
             ("tokenize", "ngram_min" | "ngram_max") => equals("enable_ngrams", "true"),
+            ("cooccurrence_analysis", "cooccurrence_window" | "cross_sentence") => {
+                equals("cooccurrence_unit", "window")
+            }
+            ("community_detection", "leiden_seed" | "leiden_resolution" | "leiden_restarts") => {
+                equals("community_method", "leiden")
+            }
+            ("build_network", "edge_source") => equals("binary_edges", "false"),
+            ("graph_metrics", "path_distance") => equals("unweighted_paths", "false"),
+            (
+                "institution_keyword_analysis",
+                "institution_keyword_aliases" | "institution_keyword_delimiters",
+            ) => require(
+                get("institution_keyword_counting") != "whole",
+                "institution_keyword_counting",
+                "full",
+            ),
+            (
+                "institution_topic_analysis",
+                "institution_topic_aliases" | "institution_topic_delimiters",
+            ) => require(
+                get("institution_topic_counting") != "whole",
+                "institution_topic_counting",
+                "full",
+            ),
+            ("tokenize", "lemma_exceptions_text") => equals("english_lemma", "true"),
             ("semantic_keywords", "mmr_lambda") => equals("mmr", "true"),
+            (
+                "semantic_search",
+                "bm25_k1" | "bm25_b" | "rrf_constant" | "semantic_weight" | "lexical_weight",
+            ) => equals("hybrid", "true"),
             ("normalize_text", "regex_rule_priority") => equals("apply_regex_rules", "true"),
             ("normalize_text", "normalization_order") if get("normalize_numbers") != "true" => {
                 Requires("normalize_numbers", "true")
@@ -281,7 +312,7 @@ impl Form {
         }
         Some(match (panel.kind.as_str(), self.fields[i].key.as_str()) {
             ("tokenize", "use_custom_lexicon") => "词典与短语",
-            ("tokenize", "split_hyphenated_terms") => "英文处理",
+            ("tokenize", "english_lemma") => "英文处理",
             ("tokenize", "keep_original_order") => "词序与组合词",
             ("keyword_extraction", "top_k_project") => "项目汇总",
             ("keyword_extraction", "yake_include_title") => "YAKE 候选短语",
@@ -573,6 +604,76 @@ mod tests {
         let w = Step::new(None, &json!(0));
         assert_eq!(w.adjust("rank_window", "0", 10), "11");
         assert_eq!(w.adjust("rank_window", "11", -10), "0");
+    }
+    #[test]
+    fn pair_and_network_settings_hide_only_inactive_controls() {
+        for (kind, key, on, off, dependent) in [
+            (
+                "cooccurrence_analysis",
+                "cooccurrence_unit",
+                "window",
+                "sentence",
+                "cooccurrence_window",
+            ),
+            (
+                "cooccurrence_analysis",
+                "cooccurrence_unit",
+                "window",
+                "document",
+                "cross_sentence",
+            ),
+            (
+                "build_network",
+                "binary_edges",
+                "false",
+                "true",
+                "edge_source",
+            ),
+            (
+                "graph_metrics",
+                "unweighted_paths",
+                "false",
+                "true",
+                "path_distance",
+            ),
+            (
+                "community_detection",
+                "community_method",
+                "leiden",
+                "label_propagation",
+                "leiden_restarts",
+            ),
+            (
+                "institution_keyword_analysis",
+                "institution_keyword_counting",
+                "full",
+                "whole",
+                "institution_keyword_aliases",
+            ),
+            (
+                "institution_topic_analysis",
+                "institution_topic_counting",
+                "fractional",
+                "whole",
+                "institution_topic_delimiters",
+            ),
+        ] {
+            let mut form = Form::new(
+                "",
+                vec![
+                    Item::note("", ""),
+                    Item::note("", ""),
+                    Item::line(key, "", on),
+                    Item::line(dependent, "", "11"),
+                ],
+            )
+            .node(kind, false, 4, vec![]);
+            assert!(form.active(3), "{kind}/{dependent}");
+            form.fields[2].value = off.into();
+            assert!(!form.active(3), "{kind}/{dependent}");
+            form.fields[2].value = on.into();
+            assert_eq!(form.fields[3].value, "11");
+        }
     }
     #[test]
     fn switching_algorithms_preserves_other_parameter_drafts() {

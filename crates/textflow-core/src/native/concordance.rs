@@ -6,6 +6,7 @@ mod keyword_tests;
 mod phrases;
 pub(crate) mod prefixes;
 mod windows;
+mod yake;
 use super::store;
 use crate::{
     model::{field, rows},
@@ -18,7 +19,7 @@ use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, fs, io::Read};
-use textflow_compute::Document;
+use textflow_compute::{Document, tuning::PairUnit};
 pub(crate) use windows::Basis;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -79,16 +80,23 @@ pub struct Concordance {
     pub documents: Vec<Passage>,
     pub occurrences: usize,
     pub window: Option<usize>,
+    pub count_unit: Option<PairUnit>,
+    pub cross_sentence: bool,
     pub focused: bool,
     pub result_key: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Default)]
 pub struct Passage {
     pub id: String,
     pub title: String,
     pub year: Option<i64>,
     pub source: String,
+    /// Field within this document that contributed the selected candidate.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub keyword_source: String,
+    #[serde(skip)]
+    columns: Vec<yake::Column>,
     pub original: String,
     pub tokens: Vec<String>,
     pub positions: Vec<usize>,
@@ -96,14 +104,22 @@ pub struct Passage {
     /// render like several adjacent tokens, even within one document.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     widths: Vec<u8>,
+    /// Actual ends of sliding windows (short tails included), sentences
+    /// and documents. Parallel to positions for co-occurrence results only.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unit_ends: Vec<usize>,
     #[serde(skip)]
     marks: SourceMarks,
 }
 
 impl Passage {
     /// Exclusive token end for a hit starting at the given token offset.
-    /// Co-occurrence windows still use the separate Concordance::window.
     pub fn hit_end(&self, at: usize) -> usize {
+        if !self.unit_ends.is_empty()
+            && let Ok(i) = self.positions.binary_search(&at)
+        {
+            return self.unit_ends[i];
+        }
         let width = if self.widths.is_empty() {
             1
         } else {
@@ -139,8 +155,8 @@ where
     let mut documents = vec![];
     let mut accepted = HashMap::<String, bool>::new();
     ensure!(
-        basis.window.is_none() || target.second.is_some(),
-        "窗口语境需要两个不同的词项"
+        basis.count_unit.is_none() || target.second.is_some(),
+        "共现语境需要两个不同的词项"
     );
     let phrase = phrases::Keyword::for_target(&basis, &target);
     let mut occurrences = 0;
@@ -149,9 +165,31 @@ where
         if target.document.as_deref().is_some_and(|only| id != only) {
             continue;
         }
+        if let (Some(selected), Some(query)) = (&basis.yake, &phrase) {
+            let Some(fields) = selected.get(id) else {
+                continue;
+            };
+            let doc = raw.get(id).context("候选来源与原文快照不匹配")?;
+            for passage in yake::metadata(doc, id, fields, query)? {
+                occurrences += passage.positions.len();
+                documents.push(passage);
+            }
+            if !fields.split('+').any(|s| s == "filtered_tokens") {
+                continue;
+            }
+        }
         let (mut positions, widths) = if let Some(query) = &phrase {
-            let source = raw.get(id).and_then(|doc| doc.raw_text.as_deref());
-            query.hits(row.as_ref(), source.filter(|_| !basis.tokens_only))?
+            let source = raw.get(id).filter(|_| !basis.tokens_only).and_then(|doc| {
+                Some(textflow_compute::keyword_context(
+                    doc.raw_text.as_deref()?,
+                    &doc.metadata["extra_metadata"]["_body_breaks"],
+                ))
+            });
+            if basis.yake.is_some() {
+                yake::body_hits(query, row.as_ref(), source.as_deref(), basis.tokens_only)?
+            } else {
+                query.hits(row.as_ref(), source.as_deref())?
+            }
         } else {
             let mut first = false;
             let mut second = false;
@@ -175,7 +213,13 @@ where
             continue;
         }
         let mut tokens: Vec<String> = row.into();
-        if let Some(vocabulary) = &basis.focus {
+        let mut unit_ends = Vec::new();
+        if basis.count_unit.is_some()
+            && let Some(b) = target.second.as_deref()
+        {
+            let source = raw.get(id).and_then(|d| d.raw_text.as_deref());
+            (positions, unit_ends) = basis.pair_hits(&mut tokens, source, &target.term, b)?;
+        } else if let Some(vocabulary) = &basis.focus {
             tokens.retain(|s| {
                 if let Some(yes) = accepted.get(s) {
                     return *yes;
@@ -184,16 +228,11 @@ where
                 accepted.insert(s.clone(), yes);
                 yes
             });
-            if basis.window.is_none() {
-                positions = tokens
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, t)| (t == &target.term).then_some(i))
-                    .collect();
-            }
-        }
-        if let (Some(width), Some(b)) = (basis.window, target.second.as_deref()) {
-            positions = windows::starts(&tokens, &target.term, b, width)
+            positions = tokens
+                .iter()
+                .enumerate()
+                .filter_map(|(i, t)| (t == &target.term).then_some(i))
+                .collect();
         }
         if positions.is_empty() {
             continue;
@@ -202,8 +241,15 @@ where
             .remove(id)
             .context("分词结果与原文快照无法一一对应，请检查运行记录")?;
         occurrences += positions.len();
+        let (keyword_source, columns) = if basis.yake.is_some() {
+            yake::body(&doc)
+        } else {
+            Default::default()
+        };
         documents.push(Passage {
             id: id.to_owned(),
+            keyword_source,
+            columns,
             title: doc
                 .title
                 .filter(|t| !t.trim().is_empty())
@@ -213,6 +259,7 @@ where
             original: doc.raw_text.context("原文快照没有保存正文")?,
             positions,
             widths,
+            unit_ends,
             marks: Default::default(),
             tokens,
         });
@@ -222,13 +269,14 @@ where
             .len()
             .cmp(&a.positions.len())
             .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| a.keyword_source.cmp(&b.keyword_source))
     });
     basis.verify(occurrences)?;
     // Do the source lookup once on the worker. Moving between hits or
     // drawing a frame only touches the bounded excerpt.
     let locate = |doc: &mut Passage| {
         doc.marks = match &phrase {
-            Some(query) => SourceMarks::keyword(&doc.original, &doc.positions, query),
+            Some(query) => SourceMarks::keyword(&doc.original, &doc.positions, query, &doc.columns),
             None => SourceMarks::build(&doc.original, &doc.tokens, &target),
         }
     };
@@ -240,6 +288,8 @@ where
     }
     Ok(Concordance {
         window: basis.window,
+        count_unit: basis.count_unit,
+        cross_sentence: basis.cross_sentence,
         focused: basis.focus.is_some(),
         result_key: basis.key,
         handle: store::id("context"),
@@ -276,9 +326,14 @@ pub(crate) fn saved(source: &ProjectSource, p: &Value, target: Target) -> Result
     let basis = Basis::archived(source, run, p)?;
     let dir = store::child(&store::child(root, "runs")?, id)?;
     let path = store::child(&dir, "corpus_snapshot.json")?;
-    let originals: Vec<Document> =
-        serde_json::from_slice(&fs::read(path).context("找不到原文快照，请检查运行目录")?)
-            .context("无法读取原文快照")?;
+    let originals = {
+        let bytes = fs::read(path).context("找不到原文快照，请检查运行目录")?;
+        if basis.yake.is_some() {
+            yake::originals(&bytes)?
+        } else {
+            serde_json::from_slice(&bytes).context("无法读取原文快照")?
+        }
+    };
     let mut words: Vec<Words> = windows::archive_table(source, run, &expected)?;
     prefixes::apply(&dir, &run["execution_plan"], key, &expected, &mut words)?;
     collect(
@@ -292,6 +347,21 @@ pub(crate) fn saved(source: &ProjectSource, p: &Value, target: Target) -> Result
 // Export all matches without building a second in-memory table. The view owns
 // the immutable data. A background worker can only upgrade its current handle.
 impl Concordance {
+    pub fn unit_label(&self) -> &'static str {
+        match self.count_unit {
+            Some(PairUnit::Window) if !self.cross_sentence => "句内滑窗",
+            Some(PairUnit::Window) => "滑动窗口",
+            Some(PairUnit::Sentence) => "句子",
+            Some(PairUnit::Document) => "文档",
+            None => "",
+        }
+    }
+    pub fn unit_description(&self) -> String {
+        match self.window {
+            Some(width) => format!("{} · 宽度 {width}", self.unit_label()),
+            None => self.unit_label().to_owned(),
+        }
+    }
     pub(crate) fn export(&self, source: &ProjectSource) -> Result<Value> {
         use std::io::Write;
         ensure!(!self.documents.is_empty(), "没有可导出的命中");
@@ -302,7 +372,8 @@ impl Concordance {
             let mut file = fs::File::create_new(stage.join(file_name))?;
             file.write_all(&[0xef, 0xbb, 0xbf])?;
             let mut csv = csv::Writer::from_writer(file);
-            csv.write_record([
+            let fields = !self.documents[0].keyword_source.is_empty();
+            let mut headers = vec![
                 "来源",
                 "文档编号",
                 "标题",
@@ -310,13 +381,15 @@ impl Concordance {
                 "数据源",
                 "检索词",
                 "同篇词",
-                if self.window.is_some() {
+                if self.count_unit.is_some() {
                     "起始词序"
                 } else {
                     "词序"
                 },
                 "前文",
-                if self.window.is_some() {
+                if self.count_unit.is_some() && self.window.is_none() {
+                    "单位词项"
+                } else if self.count_unit.is_some() {
                     "窗口词项"
                 } else {
                     "命中"
@@ -332,25 +405,32 @@ impl Concordance {
                 ) {
                     "命中词项 JSON"
                 } else {
-                    "窗口词项 JSON"
+                    if self.count_unit.is_some() && self.window.is_none() {
+                        "单位词项 JSON"
+                    } else {
+                        "窗口词项 JSON"
+                    }
                 },
-            ])?;
+                "共现单位",
+            ];
+            if fields {
+                headers.extend(["候选来源", "来源原文片段"]);
+            }
+            csv.write_record(headers)?;
             for doc in &self.documents {
                 let year = doc.year.map(|v| v.to_string()).unwrap_or_default();
-                for &i in &doc.positions {
+                for (occurrence, &i) in doc.positions.iter().enumerate() {
                     let pre = doc.tokens[i.saturating_sub(8)..i].join(" ");
-                    let end = self
-                        .window
-                        .map_or_else(|| doc.hit_end(i), |n| (i + n).min(doc.tokens.len()));
+                    let end = doc.hit_end(i);
                     let post = doc.tokens[end..(end + 8).min(doc.tokens.len())].join(" ");
-                    let hit = if self.window.is_none() && end > i + 1 {
+                    let hit = if self.count_unit.is_none() && end > i + 1 {
                         self.target.term.clone()
                     } else {
                         doc.tokens[i..end].join(" ")
                     };
                     let width = self.window.map(|n| n.to_string()).unwrap_or_default();
                     let last = end.to_string();
-                    let tokens = if self.window.is_some() || !doc.widths.is_empty() {
+                    let tokens = if self.count_unit.is_some() || !doc.widths.is_empty() {
                         serde_json::to_string(&doc.tokens[i..end])?
                     } else {
                         String::new()
@@ -373,8 +453,15 @@ impl Concordance {
                         &width,
                         &last,
                         &tokens,
+                        self.unit_label(),
                     ] {
                         csv.write_field(textflow_files::spreadsheet_text(value).as_bytes())?;
+                    }
+                    if fields {
+                        let snippet = doc.snippet(occurrence, None, 240);
+                        for value in [doc.source_at(occurrence), &snippet.text] {
+                            csv.write_field(textflow_files::spreadsheet_text(value).as_bytes())?;
+                        }
                     }
                     csv.write_record(None::<&[u8]>)?;
                 }

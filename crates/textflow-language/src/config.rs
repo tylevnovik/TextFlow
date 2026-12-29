@@ -92,6 +92,63 @@ pub enum TextSource {
     Terms,
 }
 
+/// A classifier sees the imported document, independently of the token
+/// stream or embedding source. Body only removes an exact opening title line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClassificationSource {
+    #[default]
+    Original,
+    Body,
+    Title,
+}
+
+impl ClassificationSource {
+    pub fn input<'a>(self, title: &'a str, raw: &'a str) -> &'a str {
+        match self {
+            Self::Original => raw,
+            Self::Title => title,
+            Self::Body => raw
+                .strip_prefix(title.trim())
+                .filter(|_| !title.trim().is_empty())
+                .and_then(|rest| {
+                    rest.strip_prefix("\r\n")
+                        .or_else(|| rest.strip_prefix('\n'))
+                })
+                .map(str::trim_start)
+                .unwrap_or(raw),
+        }
+    }
+
+    pub fn description(self, title: &str, raw: &str) -> &'static str {
+        let has_title = Self::Body.input(title, raw) != raw;
+        match self {
+            Self::Original if has_title => "导入正文 · 首行包含标题",
+            Self::Original => "导入正文",
+            Self::Body if has_title => "正文 · 已移除同名标题行",
+            Self::Body => "正文 · 未匹配同名标题行，保留全文",
+            Self::Title => "仅标题",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Classification {
+    pub source: ClassificationSource,
+    pub unit: Unit,
+    pub min_margin: f32,
+}
+
+pub fn classification_column(key: &str) -> Option<&'static str> {
+    match key {
+        "semantic_sentiment" => Some("sentiment"),
+        "semantic_stance" => Some("stance"),
+        "semantic_zero_shot" => Some("label"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Embedding {
@@ -160,6 +217,12 @@ pub struct Plan {
     pub zero_shot_min_confidence: f32,
     #[serde(skip_serializing_if = "is_default")]
     pub stance_min_confidence: f32,
+    #[serde(skip_serializing_if = "is_default")]
+    pub stance_options: Classification,
+    #[serde(skip_serializing_if = "is_default")]
+    pub sentiment_options: Classification,
+    #[serde(skip_serializing_if = "is_default")]
+    pub zero_shot_options: Classification,
 }
 impl Default for Plan {
     fn default() -> Self {
@@ -182,6 +245,9 @@ impl Default for Plan {
             entity_types: Vec::new(),
             zero_shot_min_confidence: 0.,
             stance_min_confidence: 0.,
+            stance_options: Default::default(),
+            sentiment_options: Default::default(),
+            zero_shot_options: Default::default(),
         }
     }
 }
@@ -306,9 +372,28 @@ impl Plan {
             self.ner || self.entity_types.is_empty(),
             "设置实体类型前请启用实体识别"
         );
+        for (name, active, settings) in [
+            ("情感分析", self.sentiment, self.sentiment_options),
+            (
+                "零样本分类",
+                !self.labels.is_empty(),
+                self.zero_shot_options,
+            ),
+            ("立场识别", !self.stance.is_empty(), self.stance_options),
+        ] {
+            ensure!(
+                (0.0..=1.0).contains(&settings.min_margin),
+                "{name}的最低分差须在 0 至 1 之间"
+            );
+            ensure!(
+                active || is_default(&settings),
+                "设置分类输入或分差前请启用{name}"
+            );
+        }
         ensure!(
-            self.zero_shot_min_confidence == 0. || self.labels.iter().all(|s| s.trim() != "待确认"),
-            "启用分类置信阈值时，「待确认」用于标记低置信度结果，请更换同名候选类别"
+            (self.zero_shot_min_confidence == 0. && self.zero_shot_options.min_margin == 0.)
+                || self.labels.iter().all(|s| s.trim() != "待确认"),
+            "启用分类阈值时，「待确认」用于标记低置信度结果，请更换同名候选类别"
         );
         validate_entity_types(&self.entity_types)
     }

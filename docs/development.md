@@ -28,7 +28,7 @@ bun run dev
 | `bun run test:tools` | 第三方清单、独立推理计时、语义与插件验收工具、Wiki 转换 |
 | `cargo test --locked --manifest-path plugins/rust/Cargo.toml` | 插件 SDK 和示例 |
 | `cargo test --locked -p gpui-liquid-glass --lib` | 组件库与长菜单回归 |
-| `cargo run --locked -p textflow-dist -- resources` | 校验三份精灵练习 CSV，从公共模板与分项目增量恢复三个参考项目并核对内容 |
+| `cargo run --locked -p textflow-dist -- resources` | 校验三份完整练习 CSV 和一份短练习 CSV，从公共模板与分项目增量恢复三个参考项目并核对内容 |
 | `bun run test:workflows` | 项目、迁移、三条教学流程、节点连接、增量、Wasm、重放和语义任务 |
 | `bun run smoke:desktop:real` | 需要图形桌面，执行窗口操作、工作流及项目读写对照 |
 
@@ -56,10 +56,13 @@ bun run dev
 | `-IntroductionOnly` | 首次认识“全部项目”后，选择新建普通空项目，拖入“阅读笔记.csv”。检查项目名、空语料库、18 条预览和正文映射，确认介绍不会提交数据。小窗口重看介绍、关闭自动介绍并手动打开“认识本页”。核对 `introduction.csv` 和 `intro-`、`compact-intro-` 截图 |
 | `-PageToursOnly` | 关闭自动介绍，在未运行的参考项目中分别以 1280×800 和 724×501 逐页点“认识本页”。逐站测量 11 个主页面的高亮区域、精灵卡和球的位置。再打开新建项目、两级复核和两级对照实验表单，逐个认识字段后取消。核对输入框、按钮全部露出，介绍期间未提交表单，工作区和草稿未改动。查看 `page-tours.csv` 和文件名含 `page-tour-`、`form-tour-` 的原生截图 |
 | `-AssistantLayersOnly` | 在两种窗口尺寸下打开表单、全局查找、指南、资源监控、确认框和下拉菜单。核对悬浮球与卡片的位置、拖动时没有误点底层按钮、查找字段保留草稿、隐藏球后 F2 能找回。检查 `layers.csv` 和 `layers-`、`compact-layers-` 截图 |
-| `-FirstCourseOnly` | 保留“首次自动介绍”，看完项目页后切换三门课，确认浏览课程不会创建项目。点“开始练习”，自行命名并创建普通空项目，逐项完成“城市交通”，期间检查页面介绍不会打断练习。完成后按 Ctrl+N 检查普通介绍恢复，取消新建后仍保留两次运行。核对 `introduction.csv`、`coach-manual.csv`、`manual-targets.jsonl` 和 `first-choose-course` 截图 |
+| `-FirstCourseOnly` | 保留“首次自动介绍”，看完项目页后切换三门课，确认浏览课程不会创建项目。点“手动搭建”，自行命名并创建普通空项目，逐项完成“城市交通”，期间检查页面介绍不会打断练习。完成后按 Ctrl+N 检查普通介绍恢复，取消新建后仍保留两次运行。核对 `introduction.csv`、`coach-manual.csv`、`manual-targets.jsonl` 和 `first-choose-course` 截图 |
 | `-OrbOnly` | 在真实窗口用悬浮球提问、查找、定位和代开设置。检查点选说明与连续点击不会操作底层控件，表单草稿和焦点保留，表格、页面和工作流说明对应实际所指元素。查看 `orb-` 和 `compact-orb-` 截图，覆盖浅色、深色、玻璃和纯色 |
 | `-NodeLibraryOnly` | 在两种窗口尺寸检查“常用”6 项和 8 个用途分组、跨组搜索、空结果、改名、左右切组和上下浏览。分别用按钮、Enter、Ctrl+Enter 添加节点，核对撤销和重做。切换 RTen 与并行 RTen，检查新方案和新节点读取默认值，已有流程保持不变。这组不执行模型推理。查看 `node-library.jsonl` 和 `node-library-common-tokenize`、`compact-node-library-search-preview`、`compact-node-library-enter`、`compact-node-library-ctrl-enter`、`node-library-complete` 截图 |
-| `-NodesOnly` | 打开已存模板与目录中的每个节点，验证原样应用、分页表单、有效参数、默认值、项目候选和小地图。查 `node-editors.csv` 及两种尺寸的 `controls-`、`compact-`、`map-` 截图。回放逐项检查表单焦点和目标可见性，定位结果写入 `node-coach.csv`。当前默认目录预期为直接 230、依赖 16、组合 8、只读 3，合计 257 项，不应出现“未找到” |
+| `-NodesOnly` | 打开已存模板与目录中的每个节点，验证原样应用、分页表单、有效参数、默认值、项目候选和小地图。查 `node-editors.csv` 及两种尺寸的 `controls-`、`compact-`、`map-` 截图。回放逐项检查表单焦点和目标可见性，定位结果写入 `node-coach.csv`。直接、依赖、组合、只读的总项数应与当次内置及动态节点的全部参数相符，不应出现“未找到” |
+| `-PortsOnly` | 点选端口，核对两组输入输出、条件路由的五个输出、反向发起连线、说明、取消、撤销、缩放和保存重开。撤销第二条连接，再用原菜单恢复，对照四个端点标识。查 `paired`、`menu`、`five-outputs`、`bridge`。 |
+| `-FeedbackOnly` | 向空项目拖入合成门店评价 `fixtures/feedback.csv`。从 9 行中导入 7 篇，筛出城东 3 篇，在快速统计和点选端口搭出的工作流中分别核对“充电”出现 2 次、涉及 2 篇。检查精灵让开重试按钮，并通过 F2 从三篇试切转为七篇统计、恢复单字评价、继续调整。 |
+| `-TopicsOnly` | 运行 NMF 和 LDA，核对主题质量、代表与边界文档、逐年分布和历史比较。查 `topic-`、`compact-topic-years`。 |
 | `-CoachOnly` | 三套示例各做 18 步，再核对完成状态。从普通新建项目开始，进入“导入语料 → 示例数据”，选择对应的 CSV 并打开，手填正文列。检查点错位置和无关快捷键不会跳步，取消关闭和升级确认会保留当前步骤，撤销节点后能继续，恢复已导出的练习不会再次写文件，核对 18 篇资料、两次运行、对比和四种格式的导出。同时回放已有短语被改写和停用两种情况，确认回看完成记录时不会锁住已改动的项目。查看 `coach-steps.csv` 和 `coach-`、`compact-coach-` 截图 |
 | `-CoachToolsOnly` | 检查拖动精灵球时主页面保持原位，练习时自动滚动到目标，按 Esc 或点“退出练习”后仍保留表单内容和进度。退出后测试表单内 F2 找字段、切换项目和继续练习。核对 `coach-placement.csv`、`coach-playback.csv`、`coach-playback-steps.csv` 和 `coach-resumed` 截图 |
 | `-CoachPathsOnly` | 将 `fixtures/native-smoke.csv` 复制为“自选语料.csv”模拟拖入。走个人资料 14 步，核对首行词频及语境、取消导出和只导出 CSV。再做历史产物、快速统计和项目停用词三个工坊。查 `coach-paths.json` 中四条进度和 `paths-`、`paths-compact-` 截图。这组回放仅覆盖八个工坊中的三项 |
@@ -67,7 +70,7 @@ bun run dev
 | `-FilesOnly` | 在两种窗口尺寸下选择本地文件、搜索、多选、进入文件夹、重试错误路径、创建目录、保存、取消和确认覆盖。通过 F2 打开文件窗口的“认识本页”，分别检查打开、另存、创建目录和选目录的提示。用“指着问”点已启用的按钮和文件行，断言没有打开文件、更改选择或执行写入。检查 `files-` 和 `compact-files-` 截图 |
 | `-CoachManualOnly` | 用 1280×800 窗口完成“城市交通”，并抽查小窗口。使用与普通项目相同的表单。手动输入项目名和正文列，从应用内文件浏览器打开语料，选择短语词表、节点和下游端口，勾选导出格式。查看 `coach-manual.csv`。按 `manual-targets.jsonl` 里的步骤、点击序号、命中区域和截图逐次核对。再隐藏精灵，重建一个普通空项目，按同一顺序点击，通过滚轮查找屏外的控件。核对 `manual-independent.csv` 中的 18 处对照结果 |
 | `-CoachManualExtraOnly` | 用 724×501 窗口完成“电池专利”，用 1280×800 窗口完成“机构研究”并抽查小窗口。核对共现窗口、每文档关键词数和逐篇原文。查看 `coach-manual-extra.csv`、`manual-targets.jsonl` 和 `manual-patents-`、`manual-institutions-` 截图。另两个 `*-independent.csv` 分别记录这两课隐藏精灵后的逐步对照 |
-| `-CoachIndexOnly` | 独立运行，在宽窗口对全部 216 项操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将 63 种节点各添加到草稿一次并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
+| `-CoachIndexOnly` | 独立运行，在宽窗口对全部操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将 63 种节点各添加到草稿一次并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
 | `-CoachSearchOnly` | 可独立运行。检查 `coach-index.json`，按操作或课程全名、“添加＋节点名”、“节点名 字段名”搜索时，目标都应排第一（`rank` 为 1）。参数另验“节点 ID 字段 ID”。回放取消删除和追加导入、保护练习草稿、中文提问、设置及依赖字段定位、撤销重做。核对数字、开关和下拉选项的定位、预填、取消及应用。查看 `verified.txt`、`search-` 和 `compact-search-` 截图 |
 | `-TutorialOnly` | 进入三个参考项目，核对首篇原文、教程给出的数字和目标表。在小窗口用键盘分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
 | `-PickersOnly` | 逐帧检查语料库长菜单、取消、重开、鼠标、减少动画和键盘操作。175% 缩放下对照 `positions.csv` 和 `opening-040.png`。小窗口选择末项时，用 `last-positions.csv` 检查文字跟随展开边缘的轨迹 |
@@ -160,6 +163,9 @@ $app = 'D:\build\target\native-stage-xxxxxxxxxx\studio'
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -PickersOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -ModalsOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -NodesOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -PortsOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -FeedbackOnly
+./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -TopicsOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -NodeLibraryOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -IntroductionOnly
 ./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -PageToursOnly
@@ -190,3 +196,49 @@ $app = 'D:\build\target\native-stage-xxxxxxxxxx\studio'
 维护[文档索引](README.md)及各主题的 Markdown 源文件。桌面 F1 帮助会在编译时嵌入用户手册，打包工具也会整理离线副本。`WORKFLOW-PARAMETERS.md` 随两种程序分发，Studio 另附 `START.md` 和 `TUTORIAL-SAMPLES.md`，分别来自 `docs/native-start.md` 和 `docs/tutorial-samples.md`。验收时会检查相互链接，并直接从 `COMPUTE.md` 读取词频示例，核对按文档数筛选不会删掉另一张表的词项。变更用户手册后需要重新构建并执行 `bun run test:package`。
 
 `bun run wiki` 在本地生成 `out-wiki`。用 `bun test ./scripts/tests/wiki.test.mjs` 检查链接、页面冲突和手工编辑保护。推送文档到 `main` 后，[同步工作流](../.github/workflows/wiki-sync.yml)会更新 [GitHub Wiki](https://github.com/tylevnovik/TextFlow/wiki)。它只清理能确认由工具生成且未经人工编辑的旧页。同步遇到同名手写页面时会停止，请先对照源文件和 Wiki 历史保留需要的修改。
+
+## 新手操作与导入回放
+
+工作流和回放都使用独立项目。请同时运行 `./scripts/smoke-native.ps1 -PortsOnly`，分别核对两端点选、双表连接、路由的五个输出、非法端口、撤销、重做、保存与重新打开。使用 `-FilesOnly` 时会读取合成的 `fixtures/reader-stores.xlsx`，第二张表含三行资料，首列为带补零格式的整数。回放检查读取设置的切换与入库值。
+
+### 从一句问题到第一张能解释的表
+
+新增短练习文件为 `resources/coach/short.csv`，构建时核对文件清单、长度、摘要、表头和行数。原生回放用隔离工作区中的实际控件、表单和结果。
+
+| 回放 | 核验点 |
+| --- | --- |
+| `-IntroductionOnly` | 项目搜索命中与空搜恢复，短练习的空项目、预览、统计、命中原文和退出后保留结果。覆盖 1280×800 和 724×501。 |
+| `-FirstCourseOnly` | 手动搭建完整课程。核对两次正式运行，取消新建后转入个人练习，检查原项目未变，个人项目为空。 |
+| `-CoachSearchOnly` | 原问题、对应术语及其他说法的 F1 首篇、F2 首选与候选数、精灵回答，口语触发快速统计、实际导出，以及转为草稿时预览和取消。见 `beginner-questions.json`。 |
+| `-CoachToolsOnly` | 粘贴含末尾换行的正文列，暂停后只提交部分映射，再确认修复并建词表。 |
+| `-CoachPathsOnly` | 提前保存两个输入节点、继续补至 7 和 9 个节点，筛选非首词后核对次数、篇数与原文，导出实际 CSV。 |
+
+完整手动搭建的校验仍走原有的三套课程与独立操作回放。
+
+### 小窗口里的操作精灵
+
+使用 `scripts/smoke-native.ps1` 分别运行下列模式。验证程序在同一帧比对真实控件、卡片和小球的边界，随后通过 GPUI 派发输入事件。尺寸为逻辑像素。
+
+| 模式 | 核对内容 |
+| --- | --- |
+| `-NodeLibraryOnly` | 从 720 × 500 到 1280 × 800，搜索“统一写法”、重新展开卡片、点击“添加到画布”。检查草稿只增加一个规范化节点，撤销后恢复原图。 |
+| `-ModelsOnly` | 用 `-ApplicationRoot` 指向含内置模型的 Studio，覆盖 11 种尺寸。每次点 BGE 中文 INT8 的“校验”后检查验证状态，刷新后再测下一个尺寸。未提供内置模型时检查详情、导入和下载入口的边界，无须下载。 |
+| `-IntroductionOnly` | 在 724 × 501、800 × 600 和 1050 × 670 核对焦点输入框及“更新预览”，退出后检查预览与模板未改变。 |
+| `-CoachPathsOnly` | 在紧凑图表中核对数值、选中项和图表切换，点击第二根图条后检查返回表格的记录及数字列，再按 Ctrl+F 检查搜索框焦点与位置。 |
+| `-AssistantLayersOnly`、`-OrbOnly` | 检查主动拖动、收放、弹窗层级、点选说明和偏好设置。 |
+
+### 导入语料前先核对记录数
+
+运行 `bun run test:workflows` 覆盖问卷三种策略、缺少正文、混合表、超出前三行的有效记录、编号冲突和事务回滚。运行 `./scripts/smoke-native.ps1 -FilesOnly` 可在普通及紧凑窗口复现混合导入，验证无法直接提交零行文件，使用建议后能切换到按编号去重并保留每份答卷。
+
+### 从快速统计转入工作流
+
+在备好原生资源的工作区执行 `bun run test:workflows`。其中的 `quick_draft_reopens_with_the_same_order_rules_and_actual_results` 在临时项目中从 7 篇选取 3 篇，保存、重启并运行转换出的流程，核对文档顺序、原流程及八张输出表。「充电」应为 2 次，覆盖 2 篇。两张机构表中的贡献应为对应篇数的一半。
+
+`bun run smoke:desktop:real` 的原生 GPUI 回放覆盖试切后统计全部、隐藏并恢复关键词设置、继续调整、取消转换、三种返回路径、排序、新草稿、Ctrl+K 和撤销。可检查 `compact-quick-trial.png`、`compact-quick-draft.png` 和 `quick-draft-check.png`。
+
+### 立场、情感与零样本分类的输入、证据和人工核定
+
+- 单元测试覆盖模型输入切换、中文和混合字符的分窗、超长窗口重试、分差阈值、归档定位、旧版分数、重复送审、跨节点及跨运行隔离、人工更正、重新打开与 CSV 防公式处理。
+- 在独立测试目录中设置 TEXTFLOW_NATIVE_RESOURCES、TEXTFLOW_INFER_BIN 和 TEXTFLOW_TEST_CLASSIFIER_SOURCE，分别指向资源目录、已编译的推理程序和获准的 minilm-xnli FP32 离线模型目录。不要使用个人模型库。运行 `cargo test --locked -p textflow-core --test semantic_workflow classification_review_real_model_archive_and_reopen -- --ignored --nocapture` 即可复测 12 条停车意见、长文尾句、8 条重复送审、重新打开和复核 CSV。
+- 带随包模型运行标准 GPUI 语义回放时，也会验证分类输入、紧凑窗口、分窗证据、两次送审、核定和实际导出内容。

@@ -97,7 +97,16 @@ fn metadata_and_title_still_rank_without_a_term_matrix() -> Result<()> {
     q.documents[0].metadata = json!({"keyword_field":"solar energy"});
     q.options.keyword_method = KeywordMethod::Auto;
     let r = analyze(q)?;
-    assert_eq!(&*r.tables.keyword_result[0].keyword, "delta solar energy");
+    let rows = &r.tables.keyword_result;
+    assert!(
+        rows.iter()
+            .any(|r| r.keyword.as_ref() == "delta" && r.source_fields == "title")
+    );
+    assert!(
+        rows.iter()
+            .any(|r| r.keyword.as_ref() == "solar energy" && r.source_fields == "keyword_field")
+    );
+    assert!(!rows.iter().any(|r| r.keyword.contains("delta solar")));
     assert_eq!(
         r.operations["keyword_extraction"].details["keyword_method"],
         "yake"
@@ -108,6 +117,135 @@ fn metadata_and_title_still_rank_without_a_term_matrix() -> Result<()> {
         1
     );
     assert!(empty.tables.keyword_result.is_empty());
+    Ok(())
+}
+
+#[test]
+fn title_and_imported_keywords_are_independent_sources_even_after_auto_selection() -> Result<()> {
+    for method in [KeywordMethod::Yake, KeywordMethod::Auto] {
+        for (title, keywords) in [(true, true), (false, true), (true, false), (false, false)] {
+            let mut q = input("solar battery storage");
+            q.documents[0].title = Some("Sentinel".into());
+            q.documents[0].metadata = json!({"keyword_field":"Hydrology"});
+            q.options.keyword_method = method;
+            q.options.tuning.yake_include_title = title;
+            q.options.tuning.yake_include_keywords = keywords;
+            q.options.preview_stages = true;
+            let report = analyze(q)?;
+            let rows = &report.tables.keyword_result;
+            let op = &report.operations["keyword_extraction"];
+            assert_eq!(op.details["field_boundaries"], "separate");
+            assert_eq!(
+                op.details["source_document_counts"],
+                json!({
+                    "title":usize::from(title),"filtered_tokens":1,"keyword_field":usize::from(keywords)
+                })
+            );
+            assert_eq!(op.samples[0]["title"].is_string(), title);
+            assert_eq!(op.samples[0]["keyword_field"].is_string(), keywords);
+            assert_eq!(
+                op.samples[0]["filtered_tokens"],
+                json!(["solar", "battery", "storage"])
+            );
+            assert_eq!(rows.iter().any(|r| r.keyword.as_ref() == "sentinel"), title);
+            assert_eq!(
+                rows.iter().any(|r| r.keyword.as_ref() == "hydrology"),
+                keywords
+            );
+            for row in rows {
+                match row.keyword.as_ref() {
+                    "sentinel" => assert_eq!(row.source_fields, "title"),
+                    "hydrology" => assert_eq!(row.source_fields, "keyword_field"),
+                    word => {
+                        assert!("solar battery storage".contains(word), "{row:?}");
+                        assert_eq!(row.source_fields, "filtered_tokens");
+                    }
+                }
+            }
+            if !title && !keywords {
+                assert_eq!(rows[0].keyword.as_ref(), "solar battery storage");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn title_origin_and_multi_column_body_boundaries_survive_space_delimiters() -> Result<()> {
+    for (origin, include) in [
+        ("field", true),
+        ("edited", true),
+        ("filename", false),
+        ("", false),
+    ] {
+        let mut q = input("solar battery storage demand");
+        q.documents[0].raw_text = Some("solar battery storage demand".into());
+        q.documents[0].title = Some("feedback".into());
+        q.documents[0].metadata = json!({"extra_metadata":{
+            "_title_origin":origin, "_source_file_name":"feedback.csv",
+            "_body_fields":["abstract","notes"],"_body_breaks":[14]
+        }});
+        let r = analyze(q)?;
+        let rows = &r.tables.keyword_result;
+        assert_eq!(
+            rows.iter().any(|r| r.keyword.as_ref() == "feedback"),
+            include
+        );
+        assert!(!rows.iter().any(|r| r.keyword.contains("battery storage")));
+        assert!(rows.iter().any(|r| r.keyword.as_ref() == "solar battery"));
+        assert!(rows.iter().any(|r| r.keyword.as_ref() == "storage demand"));
+        assert_eq!(
+            r.operations["keyword_extraction"].details["boundaries"]["gap_count"],
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn supporting_fields_union_without_counting_a_document_more_than_once() -> Result<()> {
+    let mut q = input("solar energy");
+    q.documents[0].title = Some("solar energy".into());
+    q.documents.push(Document {
+        doc_id: "other".into(),
+        filtered_tokens: Some(Vec::new()),
+        metadata: json!({"keyword_field":"solar energy"}),
+        ..Default::default()
+    });
+    q.options.tuning.project_min_docs = 2;
+    let report = analyze(q)?;
+    let rows = &report.tables.keyword_result;
+    let first = rows
+        .iter()
+        .find(|r| r.keyword.as_ref() == "solar energy" && r.doc_id.as_deref() == Some("D"))
+        .unwrap();
+    let project = rows
+        .iter()
+        .find(|r| r.keyword.as_ref() == "solar energy" && r.scope == "project")
+        .unwrap();
+    assert_eq!(first.source_fields, "title+filtered_tokens");
+    assert_eq!(project.source_fields, "title+filtered_tokens+keyword_field");
+    assert_eq!(project.document_count, Some(2));
+    Ok(())
+}
+
+#[test]
+fn unknown_replacements_cannot_bridge_a_known_column_break() -> Result<()> {
+    let mut q = input("photovoltaic storage");
+    q.documents[0].raw_text = Some("sun battery".to_owned());
+    q.documents[0].metadata = json!({"extra_metadata":{"_body_breaks":[4]}});
+    let report = analyze(q)?;
+    assert!(
+        report
+            .tables
+            .keyword_result
+            .iter()
+            .all(|row| !row.keyword.contains(' '))
+    );
+    assert_eq!(
+        report.operations["keyword_extraction"].details["boundaries"]["gap_count"],
+        1
+    );
     Ok(())
 }
 #[test]

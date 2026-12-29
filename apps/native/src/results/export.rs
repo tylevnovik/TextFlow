@@ -1,0 +1,678 @@
+//! Preview table coverage and privacy before asking the worker to publish.
+use super::*;
+use textflow_core::export::{
+    Inventory, QuickScope, Table, chart_limit, check_current_png, is_audit, png_only, quick_scope,
+    quick_tables,
+};
+
+const FORMATS: [(&str, &str); 5] = [
+    ("xlsx", "Excel 工作簿  ·  XLSX"),
+    ("csv", "独立数据表  ·  CSV"),
+    ("png", "批量报告图  ·  PNG"),
+    ("html", "分析报告  ·  HTML"),
+    ("json", "统计数据  ·  JSON"),
+];
+
+fn value<'a>(items: &'a [Item], key: &str) -> &'a str {
+    items.iter().find(|i| i.key == key).map_or("", |i| &i.value)
+}
+
+fn checked(items: &[Item]) -> Vec<&'static str> {
+    FORMATS
+        .iter()
+        .filter_map(|(key, _)| (value(items, key) == "true").then_some(*key))
+        .collect()
+}
+
+fn enabled(v: &Value) -> anyhow::Result<Vec<&'static str>> {
+    let result = FORMATS
+        .iter()
+        .filter_map(|(key, _)| (v[key] == true).then_some(*key))
+        .collect::<Vec<_>>();
+    anyhow::ensure!(!result.is_empty(), "请至少选择一种格式");
+    Ok(result)
+}
+
+fn estimate(tables: &[&Table], formats: &[&str]) -> String {
+    if formats.is_empty() {
+        return "请选择至少一种格式".into();
+    }
+    let images = if formats.contains(&"png") {
+        tables.iter().map(|t| chart_limit(&t.key)).sum::<usize>()
+    } else {
+        0
+    };
+    let count = formats
+        .iter()
+        .map(|ext| match *ext {
+            "csv" => tables.len(),
+            "png" => images,
+            _ => 1,
+        })
+        .sum::<usize>();
+    if count == 0 {
+        "无适用的 PNG，请选其他格式".into()
+    } else if images > 0 {
+        format!("预计至多 {count} 个文件")
+    } else if formats.contains(&"png") {
+        format!("预计 {count} 个文件，无适用的 PNG")
+    } else {
+        format!("预计 {count} 个文件")
+    }
+}
+
+fn list<'a>(tables: impl IntoIterator<Item = &'a Table>) -> String {
+    let cells = tables
+        .into_iter()
+        .map(|t| format!("{} {} 行", t.label, t.rows))
+        .collect::<Vec<_>>();
+    if cells.is_empty() {
+        "无".into()
+    } else {
+        cells.join("、")
+    }
+}
+
+fn breakdown(all: &[Table], selected: &[&Table], formats: &[&str]) -> String {
+    let images_only = png_only(formats);
+    let candidates = selected
+        .iter()
+        .copied()
+        .filter(|t| !images_only || chart_limit(&t.key) > 0)
+        .collect::<Vec<_>>();
+    let excluded = all
+        .iter()
+        .filter(|t| !candidates.iter().any(|s| s.key == t.key));
+    let mut lines = vec![
+        format!(
+            "{} · {}",
+            if images_only {
+                "可出报告图"
+            } else {
+                "包含"
+            },
+            list(candidates.iter().copied())
+        ),
+        format!("排除 · {}", list(excluded)),
+    ];
+    if formats.contains(&"html") {
+        lines.push("HTML 每表预览前 12 行。内嵌图按所选整表统计，预览外的逐篇标签用行号或通用名称代替。请核对项目名和汇总标签。".into());
+    }
+    if images_only {
+        lines.push("只保存 PNG 图片，数据不足时跳过。需要表格请勾选 CSV 或 Excel。".into());
+    } else if formats.contains(&"png") {
+        lines.push(format!(
+            "可出报告图 · {}。数据不足时跳过，不采用屏幕上的中心词和筛选。",
+            list(selected.iter().copied().filter(|t| chart_limit(&t.key) > 0))
+        ));
+    }
+    if formats.contains(&"png") {
+        lines.push("批量 PNG 按所选整表作图，图中可能含预览外的文档编号、标题或机构名。".into());
+    }
+    if candidates.iter().any(|t| is_classification(&t.key)) {
+        lines.push(CLASSIFICATION_NOTE.into());
+    }
+    lines.push(
+        "使用完整结果，不应用搜索、筛选、排序或显示行数限制。文件放在项目的 exports 目录。".into(),
+    );
+    lines.join("\n")
+}
+
+const CLASSIFICATION_NOTE: &str =
+    "分类表保留模型原始判断，不应用“只看待确认”。人工改判和理由请用“导出复核”。";
+
+fn is_classification(key: &str) -> bool {
+    textflow_core::semantic::classification_column(textflow_core::result_base(key)).is_some()
+}
+
+fn quick_preview(
+    items: &[Item],
+    active: &str,
+    counts: &Value,
+    all: &[Table],
+    keywords: u64,
+    documents: u64,
+) -> (String, String) {
+    let scope = match quick_scope(value(items, "scope"), active) {
+        Ok(v) => v,
+        Err(e) => return (e.to_string(), String::new()),
+    };
+    let tables = quick_tables(counts, keywords, scope);
+    let selected = tables.iter().collect::<Vec<_>>();
+    let formats = checked(items);
+    let mut details = breakdown(all, &selected, &formats);
+    if let QuickScope::Current(key) = scope
+        && let Err(error) = check_current_png(&formats, key)
+    {
+        return (error.to_string(), details);
+    }
+    let warning = match scope {
+        _ if png_only(&formats) => "仅保存报告图。分享前请检查图中文字和数据。".into(),
+        QuickScope::Full => format!(
+            "逐篇分词 {} 行，规则命中 {} 行。{}，分享前核对明细。",
+            counts["filtered_documents"].as_u64().unwrap_or_default(),
+            counts["audit_table"].as_u64().unwrap_or_default(),
+            if formats.contains(&"json") {
+                "JSON 含完整参数，可能含机构别名、词形例外和原文样本"
+            } else {
+                "保留参数请勾选 JSON"
+            },
+        ),
+        QuickScope::Summary => {
+            let excluded = counts["keyword_result"]
+                .as_u64()
+                .unwrap_or_default()
+                .saturating_sub(keywords);
+            if excluded > 0 && keywords > 0 {
+                details.push_str(&format!(
+                    "\n关键词仅保留项目汇总，排除逐篇关键词 {excluded} 行。"
+                ));
+            }
+            "排除逐篇记录和机构明细。分享前仍请检查敏感词。".into()
+        }
+        QuickScope::Current("term_document_table") => {
+            "含文档编号、标题和来源，分享前请核对。".into()
+        }
+        QuickScope::Current("filtered_documents") => {
+            "逐篇词项可能还原原文片段，分享前请核对。".into()
+        }
+        QuickScope::Current("audit_table") => "规则命中记录可能含原文片段，分享前请核对。".into(),
+        QuickScope::Current("keyword_result") => "含逐篇关键词和文档编号，分享前请核对。".into(),
+        QuickScope::Current(k) if !QuickScope::Summary.includes(k) => {
+            "可能含文档信息或机构名，分享前请核对。".into()
+        }
+        QuickScope::Current(_) => "不含逐篇记录或规则命中，分享前仍请检查敏感词。".into(),
+    };
+    let size = if png_only(&formats) {
+        "仅报告图".into()
+    } else if matches!(scope, QuickScope::Current(_)) {
+        list(selected.iter().copied())
+    } else {
+        format!("{} 张表", tables.len())
+    };
+    let files = estimate(&selected, &formats);
+    (
+        format!("快速统计 · {documents} 篇 · {size} · {files}\n{warning}"),
+        details,
+    )
+}
+
+struct ProjectPreview {
+    inventory: Inventory,
+    active: String,
+    rebuild: bool,
+    run: String,
+}
+
+impl ProjectPreview {
+    fn render(&self, items: &[Item]) -> (String, String) {
+        let scope = value(items, "scope");
+        let only = scope == "current";
+        let formats = checked(items);
+        let audit = !only && value(items, "include_audit") == "true";
+        let active = self.inventory.tables.iter().find(|t| t.key == self.active);
+        let origin = self.inventory.needs_rebuild(&formats, &self.active);
+        let automatic = scope == "include" && origin;
+        let regenerate = self.rebuild
+            || only
+            || (scope == "include"
+                && (automatic || audit || value(items, "from_snapshot") == "true"));
+        let current = active.map_or_else(
+            || self.run.clone(),
+            |t| format!("当前表 · {} {} 行", t.label, t.rows),
+        );
+        if scope != "original"
+            && let Err(error) = check_current_png(&formats, &self.active)
+        {
+            return (error.to_string(), current);
+        }
+        if regenerate {
+            let tables = match self.inventory.select(&self.active, only, audit) {
+                Ok(tables) => tables,
+                Err(e) => return (e.to_string(), current),
+            };
+            let mut details = breakdown(&self.inventory.tables, &tables, &formats);
+            if formats.contains(&"html") {
+                details.push_str("\n重建 HTML 会保留整次运行的方法说明，即使仅选当前表。请核对检索词、分组名和自定义名称。");
+            }
+            let operation = if only {
+                "仅当前表"
+            } else if automatic && active.is_some() {
+                "自动重建，含当前表"
+            } else {
+                "从运行记录重建"
+            };
+            let warning = if png_only(&formats) && active.is_some() {
+                "仅保存报告图，当前表无法出图时会停止导出。"
+            } else if tables.iter().any(|t| is_audit(&t.key)) {
+                "含逐篇词项或规则明细，分享前请核对原文。"
+            } else {
+                "部分表可能含标题、原文片段或机构名。"
+            };
+            let size = if png_only(&formats) {
+                "仅图片".into()
+            } else {
+                format!("{} 张表", tables.len())
+            };
+            return (
+                format!(
+                    "{current} · {operation} · {size} · {}\n{warning}",
+                    estimate(&tables, &formats)
+                ),
+                format!("{}\n{details}", self.run),
+            );
+        }
+        let mut lines = vec![self.run.clone()];
+        if self
+            .inventory
+            .tables
+            .iter()
+            .any(|t| is_classification(&t.key))
+        {
+            lines.push(CLASSIFICATION_NOTE.into());
+        }
+        let mut missing = vec![];
+        let mut unknown = false;
+        let mut total = 0;
+        for ext in &formats {
+            let files = self.inventory.published_files(ext);
+            total += files;
+            let label = ext.to_uppercase();
+            if files == 0 {
+                missing.push(label.clone());
+                lines.push(format!("{label} · 无已保存文件"));
+                continue;
+            }
+            let Some(keys) = self.inventory.published_keys(ext) else {
+                unknown = true;
+                lines.push(format!(
+                    "{label} · 旧记录没有表清单，无法核对包含或排除的表。"
+                ));
+                continue;
+            };
+            if !self.active.is_empty() && !keys.contains(&self.active) {
+                missing.push(label.clone());
+            }
+            let selected = self
+                .inventory
+                .tables
+                .iter()
+                .filter(|t| keys.contains(&t.key))
+                .collect::<Vec<_>>();
+            lines.push(format!(
+                "{label} · {files} 个文件 · {}\n排除 · {}",
+                list(selected),
+                list(
+                    self.inventory
+                        .tables
+                        .iter()
+                        .filter(|t| !keys.contains(&t.key))
+                )
+            ));
+        }
+        let warning = if formats.is_empty() {
+            "请至少选择一种格式。".to_owned()
+        } else if !missing.is_empty() {
+            let issue = if self.active.is_empty() {
+                "没有原文件"
+            } else {
+                "缺少当前表或相应文件"
+            };
+            format!("注意，{} {issue}。", missing.join("、"))
+        } else if unknown {
+            "旧记录无法核对是否包含当前表，建议重建。".to_owned()
+        } else {
+            "请核对表清单及逐篇内容后再分享。".to_owned()
+        };
+        lines.push("原样复制所选格式，保留原格式设置。HTML 为预览，PNG 为已生成的报告图。".into());
+        if formats.contains(&"html") {
+            lines.push("原 HTML 可能在图中保留预览外的文档编号和标题。需要隐藏这些标签时，请从运行记录重建。".into());
+        }
+        if formats.contains(&"png") {
+            lines.push("原 PNG 可能含文档编号、标题或机构名，请核对后再分享。".into());
+        }
+        (
+            format!("{current} · 按原流程复制 {total} 个文件\n{warning}"),
+            lines.join("\n"),
+        )
+    }
+}
+
+impl Studio {
+    pub(super) fn quick_export_options(meta: &Value, current: &str) -> Form {
+        let counts = meta["result_counts"].clone();
+        let keywords = meta["project_keyword_count"].as_u64().unwrap_or_default();
+        let documents = meta["document_count"].as_u64().unwrap_or_default();
+        let input = meta["input_sha256"].clone();
+        let all = quick_tables(&counts, keywords, QuickScope::Full);
+        let mut choices = vec![];
+        if let Some(t) = all.iter().find(|t| t.key == current) {
+            choices.push(("current".to_owned(), format!("仅当前表 · {}", t.label)));
+        }
+        if !quick_tables(&counts, keywords, QuickScope::Summary).is_empty() {
+            choices.push(("summary".into(), "汇总 · 不含逐篇记录".into()));
+        }
+        choices.push(("full".into(), "完整复核 · 含明细".into()));
+        let mut fields = vec![Item::pick(
+            "scope",
+            "导出范围",
+            choices[0].0.clone(),
+            choices,
+        )];
+        for (key, label) in FORMATS {
+            fields.push(Item::flag(key, label, key == "csv"));
+        }
+        let active = current.to_owned();
+        let key = active.clone();
+        Form::new("导出快速统计", fields)
+            .choice_preview("非空表与行数", move |items| {
+                quick_preview(items, &active, &counts, &all, keywords, documents)
+            })
+            .commit("开始导出", move |s, v, w, cx| {
+                let formats = enabled(&v)?;
+                if v["scope"] == "current" {
+                    check_current_png(&formats, &key)?;
+                }
+                s.send(
+                    Op::ExportQuick,
+                    json!({"input_sha256":input, "scope":v["scope"],
+                        "current_table":key, "formats":formats}),
+                    w,
+                    cx,
+                );
+                Ok(())
+            })
+    }
+
+    pub(super) fn export_options(
+        run: &Value,
+        files: &[Value],
+        history: bool,
+        current: &str,
+    ) -> Form {
+        let run_id = field(run, "run_id").to_owned();
+        let inventory = Inventory::read(run);
+        let rebuild = history || files.is_empty();
+        let active = inventory.tables.iter().find(|t| t.key == current);
+        let mut fields = vec![];
+        if active.is_some() || !rebuild {
+            let mut choices = vec![(
+                "include".into(),
+                if active.is_some() {
+                    "包含当前表 · 自动补齐".into()
+                } else {
+                    "自动补齐所选格式".into()
+                },
+            )];
+            if active.is_some() {
+                choices.push(("current".into(), "仅当前表".into()));
+            }
+            if !rebuild {
+                choices.push(("original".into(), "严格复制原流程输出".into()));
+            }
+            fields.push(Item::pick("scope", "导出范围", "include", choices));
+        }
+        for (key, label) in FORMATS.into_iter().take(4) {
+            let on = key == "xlsx"
+                || rebuild
+                || inventory.published_files(key) > 0
+                || files
+                    .iter()
+                    .any(|f| f.as_str().is_some_and(|p| p.ends_with(&format!(".{key}"))));
+            fields.push(Item::flag(key, label, on));
+        }
+        if !rebuild {
+            fields.push(
+                Item::flag("from_snapshot", "始终从已保存的数据表重新生成", false).hint(
+                    "自动补齐只在缺表或缺格式时重建。勾选后每次都用默认格式重建，保留原文件。",
+                ),
+            );
+        }
+        fields.push(
+            Item::flag(
+                "include_audit",
+                if active.is_some_and(|t| is_audit(&t.key)) {
+                    "除当前表外，另加其余审计记录和逐篇词项"
+                } else {
+                    "重建时包含规则命中、元数据修改和逐篇词项"
+                },
+                false,
+            )
+            .hint("勾选会从运行记录重建。当前表若为明细表，已自动包含。"),
+        );
+        let current = current.to_owned();
+        let preview = ProjectPreview {
+            inventory,
+            active: current.clone(),
+            rebuild,
+            run: format!(
+                "{} · {}",
+                field(run, "workflow_name"),
+                timestamp(field(run, "started_at"))
+            ),
+        };
+        Form::new(
+            if history {
+                "导出所选运行"
+            } else {
+                "导出本次运行"
+            },
+            fields,
+        )
+        .show_fields_when(|items, k| {
+            !matches!(k, "from_snapshot" | "include_audit")
+                || !matches!(value(items, "scope"), "current" | "original")
+        })
+        .choice_preview("将包含和排除的表", move |items| {
+            preview.render(items)
+        })
+        .commit("开始导出", move |s, v, w, cx| {
+            let formats = enabled(&v)?;
+            let scope = if v["scope"] == "current" {
+                "current"
+            } else if rebuild {
+                "rebuild"
+            } else {
+                field(&v, "scope")
+            };
+            if scope != "original" {
+                check_current_png(&formats, &current)?;
+            }
+            let from_snapshot = rebuild
+                || scope == "current"
+                || (scope == "include"
+                    && (v["from_snapshot"] == true || v["include_audit"] == true));
+            s.send(
+                Op::ExportProject,
+                json!({
+                    "formats":formats,"run_id":run_id,"scope":scope,"current_table":current,
+                    "from_snapshot":from_snapshot,"include_audit":v["include_audit"]==true
+                }),
+                w,
+                cx,
+            );
+            Ok(())
+        })
+    }
+}
+
+pub(super) fn receipt(export: &Value) -> Option<Item> {
+    if export["chart_export"] == true {
+        return Some(Item::note(
+            "已保存当前图",
+            "PNG 和 SVG 保存当前视图。JSON 还记录筛选条件、图表数据和来源，可能含图中省略的文档编号、标题或机构名。分享前请核对。",
+        ));
+    }
+    if export["review_export"] == true {
+        return Some(Item::note(
+            "已导出人工复核",
+            format!(
+                "{} 行。文件可能包含原文片段和人工判断，分享前请核对。",
+                export["rows"]
+            ),
+        ));
+    }
+    let images_only = !rows(&export["files"]).is_empty()
+        && rows(&export["files"]).iter().all(|f| f["format"] == "png");
+    let labels = |tables: &Value| {
+        rows(tables)
+            .iter()
+            .map(|t| {
+                if images_only {
+                    field(t, "label").to_owned()
+                } else {
+                    format!("{} {} 行", field(t, "label"), t["rows"])
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("、")
+    };
+    if !rows(&export["tables"]).is_empty() {
+        if images_only {
+            return Some(Item::note(
+                "已生成报告图 · 仅 PNG",
+                labels(&export["tables"]),
+            ));
+        }
+        let scope = match field(export, "quick_scope") {
+            "summary" => "快速统计汇总",
+            "current" => "快速统计当前表",
+            "full" => "完整复核 · 含明细",
+            _ if export["scope"] == "current" => "从运行记录重建当前表",
+            _ => "从运行记录重建",
+        };
+        return Some(Item::note(scope, labels(&export["tables"])));
+    }
+    let copied = export["published"].as_object()?;
+    let active = field(export, "current_table");
+    let output = copied
+        .iter()
+        .map(|(ext, tables)| {
+            let description = if !tables.is_array() {
+                "旧记录无法核对表清单".to_owned()
+            } else if !active.is_empty() && !rows(tables).iter().any(|t| t["key"] == active) {
+                format!("未包含当前表。{}", labels(tables))
+            } else {
+                labels(tables)
+            };
+            format!("{} · {description}", ext.to_uppercase())
+        })
+        .collect::<Vec<_>>();
+    (!output.is_empty()).then(|| Item::note("已复制原流程输出", output.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Form, Studio, checked, receipt, value};
+    use serde_json::json;
+
+    fn set(form: &mut Form, key: &str, text: &str) {
+        let item = form.fields.iter_mut().find(|i| i.key == key).unwrap();
+        item.value = text.into();
+        form.refresh_preview();
+    }
+
+    #[test]
+    fn quick_preview_updates_the_exact_counts_of_tables_before_export() {
+        let meta = json!({"document_count":13,"project_keyword_count":7,"result_counts":{
+            "frequency_table":98,"keyword_result":65,"audit_table":66,"filtered_documents":13}});
+        let mut form = Studio::quick_export_options(&meta, "frequency_table");
+        assert_eq!(checked(&form.fields), ["csv"]);
+        assert_eq!(value(&form.fields, "scope"), "current");
+        assert!(form.detail.contains("预计 1 个文件"));
+        set(&mut form, "scope", "summary");
+        assert!(form.detail.contains("2 张表") && form.detail.contains("预计 2 个文件"));
+        let preview = &form.fields.last().unwrap().value;
+        assert!(preview.contains("项目关键词 7 行") && !preview.contains("关键词 65 行"));
+        assert!(
+            preview.contains("排除 · 规则命中 66 行") && preview.contains("排除逐篇关键词 58 行")
+        );
+        set(&mut form, "scope", "full");
+        for format in ["xlsx", "png", "html", "json"] {
+            set(&mut form, format, "true");
+        }
+        assert!(form.detail.contains("逐篇分词") && form.detail.contains("预计至多 10 个文件"));
+        assert!(form.detail.contains("机构别名") && form.detail.contains("原文样本"));
+        let details = &form.fields.last().unwrap().value;
+        assert!(details.contains("内嵌图按所选整表") && details.contains("预览外的文档编号"));
+        assert!(form.fields.last().unwrap().value.contains("关键词 65 行"));
+        set(&mut form, "scope", "current");
+        set(&mut form, "png", "false");
+        assert!(form.detail.contains("预计 4 个文件"));
+    }
+
+    #[test]
+    fn current_project_preview_distinguishes_an_extra_csv_from_the_original_workbook() {
+        let run = json!({"run_id":"r","artifacts":[
+            {"kind":"table","result_key":"frequency_table","row_count":8},
+            {"kind":"table","result_key":"semantic_stance","row_count":12},
+            {"kind":"table","result_key":"filtered_documents","row_count":12},
+            {"kind":"export","output_files":["words.csv","stance.csv"],"output_keys":["frequency_table","semantic_stance"]},
+            {"kind":"export","output_files":["tables.xlsx"],"output_keys":["frequency_table"]}]});
+        let mut form =
+            Studio::export_options(&run, &[json!("words.csv")], false, "semantic_stance");
+        assert!(form.detail.contains("自动重建") && form.detail.contains("立场识别 12 行"));
+        assert!(form.fields.last().unwrap().value.contains("人工改判"));
+        assert!(
+            form.fields
+                .last()
+                .unwrap()
+                .value
+                .contains("排除 · 过滤后词项 12 行")
+        );
+        set(&mut form, "scope", "original");
+        assert!(form.detail.contains("XLSX 缺少当前表"));
+        set(&mut form, "scope", "include");
+        set(&mut form, "xlsx", "false");
+        assert!(form.detail.contains("复制 2 个文件"));
+        set(&mut form, "scope", "current");
+        assert!(form.detail.contains("预计 1 个文件") && form.detail.contains("仅当前表"));
+        assert!(
+            form.fields
+                .last()
+                .unwrap()
+                .value
+                .contains("包含 · 立场识别 12 行")
+        );
+        let copied = json!({"current_table":"semantic_stance","published":{"xlsx":[{"key":"frequency_table","label":"词频","rows":8}]}});
+        assert!(receipt(&copied).unwrap().value.contains("未包含当前表"));
+        set(&mut form, "html", "true");
+        let details = &form.fields.last().unwrap().value;
+        assert!(details.contains("整次运行的方法说明") && details.contains("逐篇标签"));
+        set(&mut form, "scope", "original");
+        let details = &form.fields.last().unwrap().value;
+        assert!(details.contains("原 HTML") && !details.contains("逐篇标签"));
+        let chart = receipt(&json!({"chart_export":true})).unwrap();
+        assert!(chart.value.contains("图中省略的文档编号"));
+    }
+
+    #[test]
+    fn png_only_cannot_silently_switch_to_another_table() {
+        let run = json!({"run_id":"r","artifacts":[
+            {"kind":"table","result_key":"frequency_table","row_count":7},
+            {"kind":"table","result_key":"term_document_table","row_count":80},
+            {"kind":"export","output_files":["frequency.png"],"output_keys":["frequency_table"]}]});
+        let mut form = Studio::export_options(
+            &run,
+            &[json!("frequency.png")],
+            false,
+            "term_document_table",
+        );
+        set(&mut form, "xlsx", "false");
+        assert!(form.detail.contains("当前表没有对应的 PNG"));
+        set(&mut form, "scope", "original");
+        assert!(form.detail.contains("PNG 缺少当前表"));
+        let meta = json!({"document_count":24,"result_counts":{"frequency_table":7,"term_document_table":80}});
+        let mut quick = Studio::quick_export_options(&meta, "term_document_table");
+        set(&mut quick, "png", "true");
+        set(&mut quick, "csv", "false");
+        assert!(quick.detail.contains("当前表没有对应的 PNG"));
+        set(&mut quick, "scope", "full");
+        let preview = &quick.fields.last().unwrap().value;
+        assert!(preview.contains("可出报告图 · 词频 7 行") && preview.contains("排除 · "));
+        assert!(!preview.contains("包含 · "));
+        let data = json!({"tables":[{"key":"frequency_table","label":"词频","rows":7}],
+            "files":[{"format":"png","chart_table":"frequency_table"}]});
+        assert_eq!(receipt(&data).unwrap().value, "词频");
+    }
+}

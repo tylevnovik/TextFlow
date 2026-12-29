@@ -264,12 +264,24 @@ impl Walk<'_> {
                 ensure!(
                     e.form.title == "导出本次运行"
                         && e.form.confirm == "开始导出"
-                        && e.form.fields.len() == FLAGS.len()
+                        && e.form
+                            .fields
+                            .iter()
+                            .any(|i| i.key == "scope" && i.value == "include")
+                        && e.form
+                            .fields
+                            .iter()
+                            .any(|i| i.label == "将包含和排除的表" && i.value.contains("行"))
                         && s.export.is_none(),
                     "missing ordinary export form or files were generated prematurely"
                 );
                 for (i, (key, label)) in FLAGS.into_iter().enumerate() {
-                    let item = &e.form.fields[i];
+                    let item = e
+                        .form
+                        .fields
+                        .iter()
+                        .find(|item| item.key == key)
+                        .context("missing export choice")?;
                     ensure!(
                         item.key == key
                             && item.label.contains(label)

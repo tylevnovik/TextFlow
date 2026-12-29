@@ -1,6 +1,6 @@
 {
   "name": "textflow-studio",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Native Rust desktop workbench for text preprocessing, text mining and local NLP. Build reproducible visual workflows, run batch analyses from the CLI, and use bundled models for offline semantic analysis.",
   "repository": "github:tylevnovik/TextFlow",
   "private": true,

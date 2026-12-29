@@ -225,7 +225,10 @@ impl Host {
             ensure!(
                 self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| {
                     e.form.title == "对比两次运行"
-                        && e.form.fields.len() == 2
+                        && e.form.fields.len() == 4
+                        && e.form.fields[2].key == "top_k"
+                        && e.form.fields[2].value == "25"
+                        && e.form.fields[3].key == "term"
                         && e.form.fields[0].key == "left_run_id"
                         && e.form.fields[1].key == "right_run_id"
                         && s.reference_note().is_none()
@@ -265,6 +268,7 @@ impl Host {
                         && form.title == "运行对比"
                         && form.fields.iter().any(|f|f.label == "执行统计")
                         && form.fields.iter().any(|f|f.label == "产物记录数")
+                        && form.fields.iter().any(|f| f.label.starts_with("节点与输入变化")&&f.value.contains(&change))
                         && !form.detail.contains(&change)
                         && s.reference_note().is_some_and(|note|
                             note.contains(&change) && [before, after].into_iter().all(|count|

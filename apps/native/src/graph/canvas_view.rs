@@ -1,10 +1,12 @@
 use super::*;
 use std::collections::HashMap;
+mod sockets;
 
 #[derive(Clone, Copy)]
 struct Tile {
     x: f32,
     y: f32,
+    height: f32,
     color: u32,
     selected: bool,
     dim: bool,
@@ -51,8 +53,8 @@ impl Studio {
             .left(px(t.x))
             .top(px(t.y))
             .w(px(WIDTH * z))
-            .h(px(HEIGHT * z))
-            .gap(px(6. * z))
+            .h(px(t.height * z))
+            .gap(px(2. * z))
             .rounded(px(13. * z))
             .justify_center()
             .px(px(11. * z))
@@ -75,6 +77,9 @@ impl Studio {
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     w.focus(&s.focus, cx);
+                    if s.graph.wire.take().is_some() {
+                        s.notice.clear();
+                    }
                     s.graph.selected = id.clone();
                     s.graph.reveal_selected();
                     if e.click_count == 2 {
@@ -91,8 +96,6 @@ impl Studio {
                     cx.notify()
                 }),
             );
-        // Keep the tile and its two port markers in the canvas's existing
-        // absolute coordinate space. A side can represent multiple ports.
         if self.orb_inspecting() {
             tile = self.orb_mark(tile, crate::coach::Subject::Node(n.node_id.clone()));
         } else if t.selected {
@@ -175,16 +178,18 @@ impl Studio {
                 format!("{} 入    {} 出", n.inputs.len(), n.outputs.len())
             };
             tile = tile
+                .pb(px((t.height - 54.) * z))
                 .child(
                     row()
                         .gap(px(7. * z))
-                        .child(tag_icon(glyph, t.color, 25. * z))
+                        .child(tag_icon(glyph, t.color, 22. * z))
                         .child(
                             bold(
                                 n.label.clone(),
                                 (14. * z).max(11.5),
                                 if off { p.faint } else { ink(p) },
                             )
+                            .line_height(px(22. * z))
                             .truncate(),
                         ),
                 )
@@ -196,35 +201,28 @@ impl Studio {
                             "completed" => teal(p),
                             _ => t.color,
                         })))
-                        .child(text(status.to_owned(), (11.5 * z).max(10.), muted(p)).truncate())
+                        .child(
+                            text(status.to_owned(), (11.5 * z).max(10.), muted(p))
+                                .line_height(px(16. * z))
+                                .truncate(),
+                        )
                         .child(gap())
-                        .child(text(hint, (10.5 * z).max(9.5), muted(p)).truncate()),
+                        .child(
+                            text(hint, (10.5 * z).max(9.5), muted(p))
+                                .line_height(px(16. * z))
+                                .truncate(),
+                        ),
                 );
-            for right in [false, true] {
-                if if right {
-                    !n.outputs.is_empty()
-                } else {
-                    !n.inputs.is_empty()
-                } {
-                    tile = tile.child(
-                        div()
-                            .absolute()
-                            .top(px(HEIGHT * z / 2. - 4.5 * z))
-                            .size(px(9. * z))
-                            .rounded_full()
-                            .border(px((1.5 * z).max(1.)))
-                            .border_color(rgb(t.color))
-                            .bg(rgb(area(p)))
-                            .when(right, |d| d.right(px(-5.2 * z)))
-                            .when(!right, |d| d.left(px(-5.2 * z)))
-                            .when(self.orb_inspecting(), |d| {
-                                self.orb_mark(
-                                    d,
-                                    crate::coach::Subject::Ports(n.node_id.clone(), right),
-                                )
-                            }),
-                    );
-                }
+            if !n.inputs.is_empty() || !n.outputs.is_empty() {
+                tile = tile.child(
+                    div()
+                        .absolute()
+                        .top(px(50. * z))
+                        .left(px(7. * z))
+                        .right(px(7. * z))
+                        .h(px(1.))
+                        .bg(tint(line(p), 180)),
+                );
             }
         }
         tile
@@ -244,7 +242,7 @@ impl Studio {
             self.graph.drag,
             Some(Drag::Navigator { .. } | Drag::Panel { .. })
         );
-        let mut wires = std::collections::BTreeSet::new();
+        let mut wires = Vec::new();
         let indices = self
             .graph
             .draft
@@ -256,12 +254,16 @@ impl Studio {
         for link in &self.graph.draft.edges {
             if let (Some(&a), Some(&b)) = (indices.get(&link.from_node), indices.get(&link.to_node))
             {
-                wires.insert((a, b));
+                let nodes = &self.graph.draft.nodes;
+                let from = ports::anchor(&nodes[a], true, &link.from_port).unwrap_or(26.);
+                let to = ports::anchor(&nodes[b], false, &link.to_port).unwrap_or(26.);
+                wires.push((a, b, from, to));
             }
         }
         div()
             .id("minimap")
             .absolute()
+            .map(|d| self.orb_mark(d, crate::coach::Subject::Action))
             .occlude()
             .aria_label("工作流导航图，拖动蓝框平移视野，拖动顶端横条移动导航图")
             .right(px(right))
@@ -325,16 +327,15 @@ impl Studio {
                     move |b, _, w, _| {
                         bounds.set(b);
                         let dim = if p.dark { 73 } else { 52 };
-                        let (tw, th) =
-                            ((WIDTH * mini.z - 0.75).max(1.5), (HEIGHT * mini.z).max(1.8));
+                        let tw = (WIDTH * mini.z - 0.75).max(1.5);
                         let mut paths = PathBuilder::stroke(px(0.85));
-                        for (src, dst) in wires {
+                        for (src, dst, from, to) in wires {
                             let (a, b1) = (tiles[src], tiles[dst]);
                             if a.dim || b1.dim {
                                 continue;
                             }
-                            let start = b.origin + coord(a.x + tw, a.y + th / 2.);
-                            let end = b.origin + coord(b1.x, b1.y + th / 2.);
+                            let start = b.origin + coord(a.x + tw, a.y + from * mini.z);
+                            let end = b.origin + coord(b1.x, b1.y + to * mini.z);
                             let mid = (start.x + end.x) * 0.5;
                             paths.move_to(start);
                             paths.cubic_bezier_to(end, point(mid, start.y), point(mid, end.y));
@@ -345,6 +346,7 @@ impl Studio {
                         let thumb = rect(b.origin, MAP_W / 2. - 16., 4., 30., 3.);
                         w.paint_quad(fill(thumb, tint(muted(p), 128)).corner_radii(px(1.5)));
                         for t in tiles {
+                            let th = (t.height * mini.z).max(1.8);
                             let alpha = if t.selected {
                                 255
                             } else if t.dim {
@@ -403,40 +405,64 @@ impl Studio {
         let tile = |n: &Node, c: Camera| {
             let (x, y) = c.project(Position {
                 x: g.axis.map(n.position.x),
-                y: n.position.y,
+                y: g.visual_y(n),
             });
             Tile {
                 x,
                 y,
+                height: node_height(n),
                 color: self.class(n, p).1,
                 selected: n.node_id == g.selected,
-                dim: trace.is_some_and(|path| !path.includes(&n.node_id)),
+                dim: g.wire.is_none() && trace.is_some_and(|path| !path.includes(&n.node_id)),
             }
         };
         let positions = g
             .draft
             .nodes
             .iter()
-            .map(|n| (n.node_id.as_str(), tile(n, camera)))
+            .map(|n| (n.node_id.as_str(), (tile(n, camera), n)))
             .collect::<HashMap<_, _>>();
         let mut arcs = vec![];
-        let mut seen = std::collections::HashSet::new();
+        let mut links = HashMap::new();
+        let mut missing = 0;
         for e in &g.draft.edges {
-            let (Some(&a), Some(&b)) = (
+            let (Some(&(a, source)), Some(&(b, target))) = (
                 positions.get(e.from_node.as_str()),
                 positions.get(e.to_node.as_str()),
             ) else {
+                missing += 1;
                 continue;
             };
-            if !seen.insert((&e.from_node, &e.to_node)) {
-                continue;
-            }
+            *links
+                .entry((&e.from_node, true, &e.from_port))
+                .or_insert(0usize) += 1;
+            *links
+                .entry((&e.to_node, false, &e.to_port))
+                .or_insert(0usize) += 1;
+            let from = ports::anchor(source, true, &e.from_port);
+            let to = ports::anchor(target, false, &e.to_port);
+            let broken = from.is_none() || to.is_none();
+            missing += usize::from(broken);
             let direction = trace.and_then(|path| path.direction(&e.from_node, &e.to_node));
-            if trace.is_none() || direction.is_some() {
-                arcs.push((a, b, direction));
+            if trace.is_none() || direction.is_some() || g.wire.is_some() {
+                arcs.push((
+                    a,
+                    b,
+                    from.unwrap_or(26.),
+                    to.unwrap_or(26.),
+                    direction,
+                    broken,
+                ));
             }
         }
-        arcs.sort_by_key(|(a, b, _)| a.selected || b.selected);
+        arcs.sort_by_key(|(a, b, ..)| a.selected || b.selected);
+        let preview = g.wire.as_ref().and_then(|wire| {
+            let start = &wire.start;
+            let (tile, node) = positions.get(start.node.as_str())?;
+            let y = tile.y + ports::anchor(node, start.output, &start.id)? * z;
+            let x = tile.x + if start.output { WIDTH * z } else { 0. };
+            Some((coord(x, y), wire.cursor, start.output))
+        });
         let region = if g.draft.nodes.is_empty() {
             "workflow-empty"
         } else {
@@ -467,6 +493,10 @@ impl Studio {
                 }),
             )
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if let Some(wire) = &mut s.graph.wire {
+                    wire.cursor = e.position;
+                    cx.notify();
+                }
                 if s.graph.drag.is_none() {
                     return;
                 }
@@ -482,7 +512,11 @@ impl Studio {
                 cx.listener(|s, e: &MouseUpEvent, _, cx| {
                     if s.graph.drag.is_some() {
                         s.graph.follow(e.position);
+                        let connecting = s.graph.wire.is_some();
                         s.graph.release(false);
+                        if connecting && s.graph.wire.is_none() {
+                            s.notice.clear();
+                        }
                         cx.notify()
                     }
                 }),
@@ -535,13 +569,13 @@ impl Studio {
                             }
                             y += step;
                         }
-                        for (a, target, direction) in arcs {
+                        for (a, target, start, finish, direction, broken) in arcs {
                             let from = a.x + WIDTH * z;
                             let to = target.x;
-                            let y = a.y + HEIGHT * z * 0.5;
-                            let end = target.y + HEIGHT * z * 0.5;
-                            let arm = ((to - from).abs() * 0.48).max(34. * z).min(154. * z);
-                            let on = a.selected || target.selected || direction.is_some();
+                            let y = a.y + start * z;
+                            let end = target.y + finish * z;
+                            let arm = ports::arm(to - from, z);
+                            let on = broken || a.selected || target.selected || direction.is_some();
                             let mut path = PathBuilder::stroke(px(
                                 if on { 2.35 } else { 1.12 } * z.clamp(0.52, 1.3)
                             ));
@@ -551,7 +585,9 @@ impl Studio {
                                 b.origin + coord(from + arm, y),
                                 b.origin + coord(to - arm, end),
                             );
-                            let tone = if target.selected
+                            let tone = if broken {
+                                p.minus
+                            } else if target.selected
                                 || direction == Some(workflow::Direction::Upstream)
                             {
                                 teal(p)
@@ -589,6 +625,25 @@ impl Studio {
                                 }
                             }
                         }
+                        if let Some((anchor, cursor, output)) = preview
+                            && b.contains(&cursor)
+                        {
+                            let anchor = b.origin + anchor;
+                            let (from, to) = if output {
+                                (anchor, cursor)
+                            } else {
+                                (cursor, anchor)
+                            };
+                            if f32::from(to.x - from.x).hypot(f32::from(to.y - from.y)) > 7. {
+                                let arm = coord(ports::arm(f32::from(to.x - from.x), z), 0.);
+                                let mut path = PathBuilder::stroke(px(2.));
+                                path.move_to(from);
+                                path.cubic_bezier_to(to, from + arm, to - arm);
+                                if let Ok(line) = path.build() {
+                                    w.paint_path(line, tint(brand(p), 194));
+                                }
+                            }
+                        }
                     },
                 )
                 .absolute()
@@ -596,17 +651,34 @@ impl Studio {
                 .size_full(),
             );
         for (i, n) in g.draft.nodes.iter().enumerate() {
-            let Some(t) = positions.get(n.node_id.as_str()).copied() else {
+            let Some((t, _)) = positions.get(n.node_id.as_str()).copied() else {
                 continue;
             };
-            if t.x + WIDTH * z < -2.
-                || t.y + HEIGHT * z < -2.
-                || t.x > g.width + 2.
+            if t.x + WIDTH * z < -10. * z
+                || t.y + t.height * z < -2.
+                || t.x > g.width + 10. * z
                 || t.y > g.height + 2.
             {
                 continue;
             }
             stage = stage.child(self.node_tile(n, t, i, p, cx));
+            if z >= 0.115 {
+                for output in [false, true] {
+                    for (index, port) in ports::side(n, output).iter().enumerate() {
+                        let linked = links
+                            .get(&(&n.node_id, output, &port.port_id))
+                            .copied()
+                            .unwrap_or_default();
+                        let pin = sockets::Pin {
+                            node: n,
+                            output,
+                            index,
+                            linked,
+                        };
+                        stage = stage.child(self.socket_row(pin, t, p, cx));
+                    }
+                }
+            }
         }
         if g.draft.nodes.is_empty() {
             stage = stage.child(blank(
@@ -631,8 +703,18 @@ impl Studio {
                 .rounded(px(8.))
                 .gap(px(6.))
                 .bg(tint(area(p), 230))
-                .when(trace.is_none(), |d| d.child(tiny(stats, p)))
-                .when_some(trace, |d, path| {
+                .max_w(px((g.width - 28.).max(110.)))
+                .overflow_hidden()
+                .when_some(g.wire.as_ref(), |d, wire| {
+                    d.child(bold(wire.prompt(&g.draft, g.width < 560.), 12., brand(p)).truncate())
+                })
+                .when(g.wire.is_none() && trace.is_none(), |d| {
+                    d.child(tiny(stats, p))
+                })
+                .when(g.wire.is_none() && missing > 0, |d| {
+                    d.child(badge(format!("{missing} 条缺端口"), p.minus))
+                })
+                .when_some(trace.filter(|_| g.wire.is_none()), |d, path| {
                     let name = g.draft.node(&g.selected).map_or_else(String::new, |node| {
                         clip(&node.label, if g.width > 640. { 18 } else { 8 })
                     });
@@ -643,8 +725,12 @@ impl Studio {
                         .child(bold(format!("下游 {}", path.downstream()), 12., brand(p)))
                         .when(g.width > 520., |r| r.child(tiny("  Esc 退出高亮", p)))
                 })
-                .when(g.dirty, |d| d.child(badge("未保存", p.amber)))
-                .when(g.incremental, |d| d.child(badge("增量", teal(p)))),
+                .when(g.dirty && g.wire.is_none(), |d| {
+                    d.child(badge("未保存", p.amber))
+                })
+                .when(g.incremental && g.wire.is_none(), |d| {
+                    d.child(badge("增量", teal(p)))
+                }),
         );
         stage = stage.child(
             row()
@@ -658,16 +744,22 @@ impl Studio {
                 .bg(tint(area(p), 228))
                 .child(icon(Icon::Mouse, 13., muted(p)))
                 .child(tiny(
-                    if trace.is_some() {
+                    if g.wire.is_some() {
+                        if g.width > 540. {
+                            "拖动画布寻找另一端 · 点空白处取消"
+                        } else {
+                            "点空白处取消"
+                        }
+                    } else if trace.is_some() {
                         if g.width > 520. {
                             "点节点切换路径  ·  统计包括旁路和未执行的连接"
                         } else {
                             "点节点切换  ·  Esc 退出高亮"
                         }
                     } else if g.width > 520. {
-                        "拖动平移  ·  滚轮缩放  ·  双击编辑  ·  F 高亮路径"
+                        "点两端连线  ·  滚轮缩放  ·  双击编辑  ·  F 高亮路径"
                     } else {
-                        "滚轮缩放  ·  双击编辑"
+                        "点两端连线  ·  滚轮缩放"
                     },
                     p,
                 )),

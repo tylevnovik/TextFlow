@@ -76,8 +76,19 @@ fn documents(
             options.keyword_method,
             KeywordMethod::Yake | KeywordMethod::Auto
         );
+    let with_fields = (options.keywords || options.institution_keywords)
+        && options.keyword_method != KeywordMethod::Tfidf;
     let mut stmt = tx.prepare(
-        "SELECT d.doc_id,d.title,d.year,d.source,d.raw_text,d.institution,CASE WHEN ?2 THEN d.keyword_field END
+        "SELECT d.doc_id,d.title,d.year,d.source,d.raw_text,d.institution,CASE WHEN ?2 THEN d.keyword_field END,
+            CASE WHEN ?3 THEN json_object(
+                '_title_origin',json_extract(d.extra_metadata_json,'$._title_origin'),
+                '_source_file_name',json_extract(d.extra_metadata_json,'$._source_file_name'),
+                '_title_field',json_extract(d.extra_metadata_json,'$._title_field'),
+                '_keyword_field',json_extract(d.extra_metadata_json,'$._keyword_field'),
+                '_body_fields',json_extract(d.extra_metadata_json,'$._body_fields'),
+                '_body_delimiter',json_extract(d.extra_metadata_json,'$._body_delimiter'),
+                '_body_breaks',json_extract(d.extra_metadata_json,'$._body_breaks')
+            ) END
         FROM json_each(?1) selection JOIN corpus_documents d ON d.doc_id=selection.value
         ORDER BY selection.key",
     )?;
@@ -88,23 +99,29 @@ fn documents(
     let mut input_bytes = 0u64;
     let mut docs = Vec::new();
     for row in stmt.query_map(
-        rusqlite::params![selection.to_string(), with_keywords],
+        rusqlite::params![selection.to_string(), with_keywords, with_fields],
         |r| {
-            Ok(Document {
-                doc_id: r.get(0)?,
-                title: r.get(1)?,
-                year: r.get(2)?,
-                source: r.get(3)?,
-                raw_text: r.get(4)?,
-                institution: r.get(5)?,
-                metadata: r
-                    .get::<_, Option<String>>(6)?
-                    .map_or(Value::Null, |value| json!({"keyword_field":value})),
-                ..Default::default()
-            })
+            Ok((
+                Document {
+                    doc_id: r.get(0)?,
+                    title: r.get(1)?,
+                    year: r.get(2)?,
+                    source: r.get(3)?,
+                    raw_text: r.get(4)?,
+                    institution: r.get(5)?,
+                    metadata: r
+                        .get::<_, Option<String>>(6)?
+                        .map_or(Value::Null, |value| json!({"keyword_field":value})),
+                    ..Default::default()
+                },
+                r.get::<_, Option<String>>(7)?,
+            ))
         },
     )? {
-        let doc = row?;
+        let (mut doc, extra) = row?;
+        if let Some(extra) = extra {
+            doc.metadata["extra_metadata"] = serde_json::from_str(&extra)?;
+        }
         if let Some(c) = control
             && docs.len().is_multiple_of(256)
         {
@@ -216,12 +233,14 @@ fn source_stamp(docs: &[Document]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     for d in docs {
+        let provenance = d.metadata.get("extra_metadata").map(Value::to_string);
         for s in [
             Some(d.doc_id.as_str()),
             d.title.as_deref(),
             d.source.as_deref(),
             d.raw_text.as_deref(),
             d.metadata["keyword_field"].as_str(),
+            provenance.as_deref(),
         ] {
             let len = s.map_or(u64::MAX, |s| s.len() as u64);
             hash.update(len.to_le_bytes());
@@ -309,8 +328,27 @@ impl QuickResult {
         )
     }
 
+    fn table_keys(&self) -> impl Iterator<Item = &str> {
+        let tables = &self.report.tables;
+        RESULT_KEYS
+            .into_iter()
+            .chain(tables.extra.keys().copied())
+            .chain(tables.instances.keys().map(String::as_str))
+    }
     pub fn preview(&self) -> Result<Value> {
         let mut meta = exchange::summarize(&self.report);
+        if !self.report.stage_previews.is_empty() {
+            meta["stage_previews"] = json!(self.report.stage_previews);
+        }
+        for (op, run) in &self.report.operations {
+            meta["operations"][op] = json!({"method":run.method, "details":run.details});
+        }
+        if let Some(run) = self.report.operations.get("keyword_extraction")
+            && !run.samples.is_empty()
+        {
+            meta["keyword_sources"] = json!(run.samples);
+        }
+        meta["project_keyword_count"] = self.project_keyword_count().into();
         for (op, label) in [
             ("keyword_extraction", "keyword_label"),
             ("similarity_analysis", "similarity_label"),
@@ -321,12 +359,20 @@ impl QuickResult {
         }
         meta["result_counts"] = json!({});
         meta["results"] = json!({});
-        for key in RESULT_KEYS {
+        for key in self.table_keys() {
             let (count, rows) = self.report.tables.view(key, 50)?;
             meta["result_counts"][key] = count.into();
             meta["results"][key] = Value::Array(rows);
         }
         Ok(meta)
+    }
+    fn project_keyword_count(&self) -> u64 {
+        self.report
+            .tables
+            .keyword_result
+            .iter()
+            .filter(|r| r.scope == "project")
+            .count() as u64
     }
     fn check(&self, p: &Value) -> Result<()> {
         ensure!(
@@ -339,7 +385,7 @@ impl QuickResult {
     pub fn packed(&self, p: &Value) -> Result<Option<crate::table::Packed>> {
         self.check(p)?;
         let key = field(p, "key");
-        if !RESULT_KEYS.contains(&key) {
+        if !self.table_keys().any(|k| k == key) {
             return Ok(None);
         }
         let sheets = exchange::sheets(&self.report.tables)?;
@@ -370,14 +416,40 @@ impl QuickResult {
     ) -> Result<Value> {
         self.check(p)?;
         ensure!(src.matches(&self.project_id), "当前项目已经切换");
+        if let Some(view) = p.get("current_chart") {
+            return crate::native::current_chart::quick(src, &self.report, view, control, emit);
+        }
+        // Pre-selection callers requested the full lossless package. A new
+        // request must supply both fields, so a typo cannot broaden its scope.
+        let legacy = p.get("formats").is_none()
+            && p.get("scope").is_none()
+            && p.get("current_table").is_none();
+        let (scope_name, formats) = if legacy {
+            ("full", vec!["csv", "xlsx", "html", "png", "json"])
+        } else {
+            (field(p, "scope"), crate::export::parse_formats(p, true)?)
+        };
+        let scope = crate::export::quick_scope(scope_name, field(p, "current_table"))?;
+        if let crate::export::QuickScope::Current(key) = scope {
+            crate::export::check_current_png(&formats, key)?;
+        }
         let control = &control.clone().guard_memory();
         control.start();
         emit(Progress {
             progress: 0.05,
-            message: "导出快速统计、图表和报告".into(),
+            message: "按所选范围导出快速统计".into(),
             detail: None,
         });
         control.check()?;
+        let mut counts = json!({});
+        for key in self.table_keys() {
+            counts[key] = self.report.tables.view(key, 0)?.0.into();
+        }
+        let tables = crate::export::quick_tables(&counts, self.project_keyword_count(), scope);
+        ensure!(
+            legacy || !tables.is_empty(),
+            "所选范围没有记录，请选择其他表或范围"
+        );
         let root = src.root();
         let parent = root.join("exports");
         if !parent.exists() {
@@ -387,23 +459,46 @@ impl QuickResult {
             parent.canonicalize()?.parent() == Some(&root.canonicalize()?),
             "项目导出目录不在项目内"
         );
-        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let out = parent.join(format!(
             "快速统计-{stamp}-{}",
             &self.report.input_sha256[..8]
         ));
-        let files = exchange::export_cancellable(
+        let manifest = root.join("project.json");
+        let title = if formats.contains(&"html") && manifest.is_file() {
+            let project = crate::repository::file(&manifest)?;
+            ensure!(src.matches(field(&project, "id")), "当前项目已经切换");
+            format!("{} · 快速统计", field(&project, "name"))
+        } else {
+            "快速统计".to_owned()
+        };
+        let files = exchange::export_selected_files(
             &self.report,
             &out,
-            textflow_files::Formats::all(),
+            exchange::ExportSelection {
+                title: &title,
+                scope,
+                formats: crate::export::formats(&formats),
+                json: formats.contains(&"json"),
+            },
             control,
         )?
         .into_iter()
-        .map(|path| json!({"path":path,"format":path.extension()}))
+        .map(|file| json!({"path":file.path,"format":file.path.extension().and_then(|e|e.to_str()),"chart_table":file.chart_table}))
         .collect::<Vec<_>>();
-        Ok(json!({"export_dir":out,"files":files}))
+        let tables = crate::export::delivered(&tables, &files);
+        let missing = formats
+            .into_iter()
+            .filter(|fmt| !files.iter().any(|f| f["format"] == *fmt))
+            .collect::<Vec<_>>();
+        Ok(
+            json!({"export_dir":out,"files":files,"missing_formats":missing,"tables":tables,"quick_scope":scope_name}),
+        )
     }
 }
+
+#[cfg(test)]
+mod export_tests;
 
 #[cfg(test)]
 mod tests {
@@ -419,6 +514,7 @@ mod tests {
         db.execute_batch("CREATE TABLE corpus_documents(doc_id TEXT PRIMARY KEY,title TEXT,year INTEGER,source TEXT,raw_text TEXT,institution TEXT);
             INSERT INTO corpus_documents VALUES ('A','A',2020,NULL,'the red river','甲'), ('B','B',NULL,NULL,'the red road','乙'), ('C','C',2021,NULL,'the lake',NULL);
             ALTER TABLE corpus_documents ADD COLUMN keyword_field TEXT;
+            ALTER TABLE corpus_documents ADD COLUMN extra_metadata_json TEXT DEFAULT '{}';
             UPDATE corpus_documents SET keyword_field='hydrology' WHERE doc_id='A';
             CREATE TABLE dictionary_collections(kind TEXT,collection_order INTEGER);
             CREATE TABLE dictionary_tables(table_id TEXT, kind TEXT,enabled INTEGER,table_order INTEGER);
@@ -448,6 +544,20 @@ mod tests {
         let preview = result.preview().unwrap();
         assert_eq!(preview["document_count"], 2);
         assert_eq!(preview["enabled_rules"], 1);
+        assert_eq!(preview["preparation"]["stopwords"], 2);
+        assert!(preview.get("stage_previews").is_none());
+        let mut trial = payload.clone();
+        trial["options"]["preview_stages"] = true.into();
+        let sample = QuickResult::run(&src, &trial, &Default::default(), |_| {})
+            .unwrap()
+            .preview()
+            .unwrap();
+        assert_eq!(sample["stage_previews"][0]["raw_text"], "the red road");
+        assert_eq!(
+            sample["stage_previews"][0]["filtered_tokens"],
+            json!(["red", "road"])
+        );
+        assert_eq!(sample["stage_previews"][0]["preparation"]["stopwords"], 1);
         let mut custom = payload.clone();
         custom["options"]["keyword_method"] = json!("yake");
         custom["options"]["keywords"] = json!(true);
@@ -536,6 +646,30 @@ mod tests {
         );
         payload["doc_ids"] = json!(["missing"]);
         assert!(QuickResult::run(&src, &payload, &Default::default(), |_| {}).is_err());
+        fs::write(
+            root.join("project.json"),
+            br#"{"id":"p","name":"test","run_history":[]}"#,
+        )
+        .unwrap();
+        let total = &preview["result_counts"]["frequency_table"];
+        payload["current_chart"] = json!({"key":"frequency_table","title":"高频词","query":"red","sort":null,"sort_label":"原顺序",
+            "visible":1,"loaded":total,"total":total,"selected":0,"selection":"red",
+            "plot":{"kind":"bars","vertical":false,"metric":"词频","bars":[{"name":"red","quantity":"2","value":2,"index":0}]}});
+        let image = result
+            .export(&src, &payload, &Default::default(), &mut |_| {})
+            .unwrap();
+        assert_eq!(image["chart_export"], true);
+        let meta: Value =
+            serde_json::from_slice(&fs::read(field(&image["files"][2], "path")).unwrap()).unwrap();
+        assert_eq!(meta["source"]["quick"], true);
+        assert_eq!(meta["source"]["input_sha256"], preview["input_sha256"]);
+        assert!(image["run_id"].is_null());
+        payload["input_sha256"] = "stale".into();
+        assert!(
+            result
+                .export(&src, &payload, &Default::default(), &mut |_| {})
+                .is_err()
+        );
     }
 }
 #[cfg(test)]

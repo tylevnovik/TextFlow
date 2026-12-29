@@ -17,6 +17,7 @@ use std::{
 };
 
 type Available<'a> = dyn Fn() -> Result<Option<u64>> + Sync + 'a;
+pub(crate) const PREVIEW_CELL_CHARS: usize = 90;
 
 /// With no live reading keep the existing high-DPI fallback. One slot is
 /// always allowed to probe a cache hit, which needs no raster allocation.
@@ -231,8 +232,13 @@ impl Report<'_> {
             files.push(OutputFile::binary(path, ticket));
         }
         if formats.html || formats.png {
+            let mut sources = vec![];
             let charts = if formats.png || options.include_charts {
-                charts::configured(&self.sheets, cache, options.charts)?
+                charts::configured_with_sources(&self.sheets, cache, options, formats, |key| {
+                    if formats.png {
+                        sources.push(key.to_owned());
+                    }
+                })?
             } else {
                 vec![]
             };
@@ -250,20 +256,34 @@ impl Report<'_> {
                     options.preview_rows,
                     cache,
                 )?;
-                files.push(OutputFile { path, ticket });
+                files.push(OutputFile {
+                    path,
+                    ticket,
+                    chart_table: None,
+                });
             }
             if formats.png {
-                let (png, n) = Self::png_files(dir, &charts, dpi, cache, available, &|| {
+                let (mut png, n) = Self::png_files(dir, &charts, dpi, cache, available, &|| {
                     for sheet in &self.sheets {
                         sheet.checkpoint()?;
                     }
                     Ok(())
                 })?;
                 hits.fetch_add(n, Ordering::Relaxed);
+                Self::bind_chart_sources(&mut png, sources)?;
                 files.extend(png);
             }
         }
         Ok((files, hits.into_inner()))
+    }
+    // png_files preserves chart order across parallel batches. A single
+    // source may produce zero, one, or several differently named images.
+    fn bind_chart_sources(png: &mut [OutputFile], sources: Vec<String>) -> Result<()> {
+        ensure!(png.len() == sources.len(), "图表与数据表清单不一致");
+        for (file, key) in png.iter_mut().zip(sources) {
+            file.chart_table = Some(key);
+        }
+        Ok(())
     }
     fn png_files(
         dir: &Path,
@@ -368,9 +388,12 @@ impl Report<'_> {
         };
         let mut file = BufWriter::new(crate::LimitedCopy::new(header, limit));
         if !charts.is_empty() {
-            write!(file, "<div class=\"plots\">")?;
+            write!(
+                file,
+                "<p>图表按所选表的完整范围统计。超出预览的逐篇标签以行号或通用名称代替。词项、机构和类别等汇总标签可能含个人信息。</p><div class=\"plots\">"
+            )?;
             for chart in charts {
-                write!(file, "<figure>{}</figure>", chart.svg)?;
+                write!(file, "<figure>{}</figure>", chart.embedded())?;
             }
             write!(file, "</div>")?;
         }
@@ -402,7 +425,7 @@ impl Report<'_> {
                     } else {
                         value_text(cell)
                     };
-                    write!(file, "<td>{}</td>", escape(&clip(&v, 90)))?;
+                    write!(file, "<td>{}</td>", escape(&clip(&v, PREVIEW_CELL_CHARS)))?;
                 }
                 write!(file, "</tr>")?;
             }

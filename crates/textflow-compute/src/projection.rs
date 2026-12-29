@@ -77,15 +77,12 @@ impl Execution<'_> {
             frequency: options.frequency,
             by_document: options.term_document,
             by_year: options.term_year,
-            cooccurrence: options
-                .cooccurrence
-                .then_some((options.cooccurrence_window, options.min_cooccurrence)),
+            // Pair support and term margins now share a dedicated sweep.
+            cooccurrence: None,
         };
         let focus_request = options.focus.as_ref().map(|f| f.split(&mut count_request));
-        let raw_counts = count_request.frequency
-            || count_request.by_document
-            || count_request.by_year
-            || count_request.cooccurrence.is_some();
+        let raw_counts =
+            count_request.frequency || count_request.by_document || count_request.by_year;
         let counts = || {
             shared_statistics(
                 docs.iter()
@@ -206,13 +203,32 @@ impl Execution<'_> {
                         vector_run(name, tables.keyword_result.len(), details),
                     );
                 }
-                if options.institution_keywords
-                    && let Some(run) = operations.get_mut("keyword_extraction")
-                {
-                    run.details["institution_keyword_by_year"] =
-                        options.tuning.institution_keyword_by_year.into();
-                    run.details["institution_keyword_min_count"] =
-                        options.tuning.institution_keyword_min_count.into();
+                if options.institution_keywords {
+                    let mut settings = serde_json::json!({
+                        "institution_keyword_counting":options.tuning.institution_keyword_counting,
+                        "institution_keyword_delimiters":options.tuning.institution_keyword_delimiters,
+                        "institution_keyword_aliases":options.tuning.institution_keyword_aliases,
+                        "institution_keyword_by_year":options.tuning.institution_keyword_by_year,
+                        "institution_keyword_min_count":options.tuning.institution_keyword_min_count
+                    });
+                    if let Some(run) = operations.get_mut("keyword_extraction") {
+                        for (key, value) in settings.as_object().unwrap() {
+                            run.details[key] = value.clone();
+                        }
+                    }
+                    settings["timing_scope"] = "vectors".into();
+                    operations.insert(
+                        "institution_keyword_analysis".into(),
+                        vector_run(
+                            if options.tuning.institution_keyword_by_year {
+                                "按机构、关键词与年份汇总"
+                            } else {
+                                "按机构、关键词跨年汇总"
+                            },
+                            tables.institution_keyword_cooccurrence.len(),
+                            settings,
+                        ),
+                    );
                 }
             }
             if options.similarity {
@@ -242,6 +258,24 @@ impl Execution<'_> {
                     vector_run(method, tables.similarity_table.len(), details),
                 );
             }
+            if options.institution_topics && options.institution_topic_k.is_none() {
+                let details = serde_json::json!({
+                    "timing_scope":"vectors",
+                    "institution_topic_by_year":options.tuning.institution_topic_by_year,
+                    "institution_topic_min_count":options.tuning.institution_topic_min_count,
+                    "institution_topic_counting":options.tuning.institution_topic_counting,
+                    "institution_topic_delimiters":options.tuning.institution_topic_delimiters,
+                    "institution_topic_aliases":options.tuning.institution_topic_aliases,
+                });
+                operations.insert(
+                    "institution_topic_analysis".into(),
+                    vector_run(
+                        "文档聚类 · 机构与主题汇总",
+                        tables.institution_topic_cooccurrence.len(),
+                        details,
+                    ),
+                );
+            }
             if clusters.documents.is_some() {
                 batches.push("spherical_document_clusters");
             }
@@ -250,16 +284,6 @@ impl Execution<'_> {
             }
         }
         if options.cluster_evaluation {
-            progress(0.73, "评估聚类的分离度");
-            control.check()?;
-            evaluation::run(
-                &mut tables,
-                &mut operations,
-                options.preview_stages,
-                &options.tuning,
-                control,
-            );
-            control.check()?;
             batches.push("cluster_evaluation");
         }
         if options.group_compare.is_some() || options.keyness.is_some() {
@@ -274,6 +298,7 @@ impl Execution<'_> {
             let start = Instant::now();
             statistics = Some(
                 if options.include_tokens
+                    || options.cooccurrence
                     || options.semantic.is_some()
                     || options.focus.is_some()
                     || options.preview_stages
@@ -309,13 +334,10 @@ impl Execution<'_> {
             if req.by_year {
                 all.2 = output.rows.2;
             }
-            if req.cooccurrence.is_some() {
-                all.3 = output.rows.3;
-            }
             batches.push("focus_terms");
         }
-        if let Some((mut freq, mut by_doc, mut years, mut pairs)) = statistics {
-            use crate::tuning::{FrequencySort, PairScore};
+        if let Some((mut freq, mut by_doc, mut years, _)) = statistics {
+            use crate::tuning::FrequencySort;
             use std::collections::HashMap;
             let cfg = &options.tuning;
             if cfg.frequency_min_tf > 1 || cfg.frequency_min_df > 1 {
@@ -359,14 +381,6 @@ impl Execution<'_> {
                     *seen <= cfg.annual_term_limit
                 });
             }
-            if cfg.pair_limit > 0 {
-                pairs.truncate(cfg.pair_limit);
-            }
-            let total = if cfg.cooccurrence_score == PairScore::Share {
-                pairs.iter().map(|(_, _, n)| *n as f64).sum::<f64>().max(1.)
-            } else {
-                1.
-            };
             batches.push("token_statistics");
             tables.frequency_table = freq
                 .into_iter()
@@ -379,6 +393,9 @@ impl Execution<'_> {
                     last_year,
                     ratio: tf as f64 / frequency_total.max(1) as f64,
                     avg_per_doc: tf as f64 / df as f64,
+                    retained_tokens: frequency_total,
+                    documents_in_scope: docs.len(),
+                    coverage_ratio: df as f64 / docs.len().max(1) as f64,
                 })
                 .collect();
             if cfg.frequency_sort != FrequencySort::Total {
@@ -415,21 +432,21 @@ impl Execution<'_> {
                     ratio_in_year: tf as f64 / size as f64,
                 })
                 .collect();
-            tables.cooccurrence_table = pairs
-                .into_iter()
-                .map(|(term_a, term_b, n)| Cooccurrence {
-                    term_a,
-                    term_b,
-                    cooccurrence_count: n,
-                    score: match cfg.cooccurrence_score {
-                        PairScore::LogCount => {
-                            (((n as f64 + 1.).ln() * 10_000.).round_ties_even()) / 10_000.
-                        }
-                        PairScore::Count => n as f64,
-                        PairScore::Share => n as f64 / total,
-                    },
-                })
-                .collect();
+        }
+        if options.cooccurrence {
+            progress(0.86, "汇总词对、覆盖篇数和关联强度");
+            let info = associations::project(docs, sources, options, &mut tables, control)?;
+            if info.details["focused"] == true
+                && let Some(run) = operations.get_mut("focused_statistics")
+            {
+                run.output_count += info.output_count;
+                run.duration_ms += info.duration_ms;
+            }
+            statistics_ms += info.duration_ms;
+            operations.insert("cooccurrence_analysis".into(), info);
+            if !batches.contains(&"token_statistics") {
+                batches.push("token_statistics");
+            }
         }
         if let Some(network) = &options.network {
             progress(0.88, "分析网络与社群");

@@ -1,4 +1,6 @@
 //! Same input port, independent analysis nodes, one archived Studio run.
+#[path = "keyword_workflow/sources.rs"]
+mod sources;
 use anyhow::{Context, Result};
 use serde_json::json;
 use std::{fs, path::Path};

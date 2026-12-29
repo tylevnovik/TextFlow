@@ -3,6 +3,8 @@
 #![forbid(unsafe_code)]
 mod cancellation;
 pub use cancellation::{RunControl, Stopped};
+mod associations;
+pub use associations::sentence_segments;
 mod contrast;
 mod control;
 mod language;
@@ -10,7 +12,7 @@ pub mod resources;
 pub use textflow_language as semantic;
 pub use textflow_wasm as wasm;
 mod plugins;
-pub use contrast::Comparison;
+pub use contrast::{Comparison, CountUnit, PAdjustment, Smoothing};
 pub use control::{Condition, Operator, TableStep, Transform};
 mod corpus;
 mod evaluation;
@@ -21,13 +23,16 @@ pub use corpus::branches::{
 pub mod exchange;
 mod features;
 pub use features::topics::{Algorithm, TopicModel};
+pub use features::yake::yake_field_tokens;
 mod focus;
 pub use focus::{Candidates, Focus, FocusVocabulary, Projection};
 mod incremental;
+mod institutions;
 mod session;
 use session::Cache;
 pub use session::RuleSession;
 mod snapshot;
+mod stability;
 pub use snapshot::{Snapshot, SnapshotCache};
 mod model;
 pub mod tuning;
@@ -35,11 +40,13 @@ pub use incremental::{Reuse, RowCache};
 pub use tuning::AnalysisTuning;
 mod technology;
 pub use technology::{Technology, Thresholds};
+mod topic_matching;
+pub use topic_matching::match_topics;
 mod network;
 pub use network::{Backbone, Community, Network};
 mod passes;
 mod prepare;
-pub use prepare::ProgramCache;
+pub use prepare::{PhrasePreview, ProgramCache, phrase_key, preview_phrase};
 mod projection;
 mod routes;
 pub use model::*;
@@ -65,6 +72,10 @@ pub fn validate_options(o: &Options) -> Result<()> {
         plan.validate()?;
     }
     o.tuning.validate()?;
+    ensure!(
+        !o.needs_sentence_boundaries() || o.keep_original_order,
+        "按句共现或限制窗口跨句时，请在分词中保留原词序"
+    );
     contrast::validate(o)?;
     routes::validate(o)?;
     passes::validate(o)?;
@@ -116,7 +127,12 @@ pub fn validate_options(o: &Options) -> Result<()> {
     if let Some(spec) = o.topic_model {
         spec.validate()?;
     }
-    if let Some(k) = o.institution_topic_k {
+    if o.institution_topic_from_tokens() {
+        ensure!(
+            o.institution_topics && matches!(o.institution_topic_k, Some(1..=32)),
+            "旧版词项输入需要启用机构主题分析并设置 1 至 32 个主题"
+        );
+    } else if let Some(k) = o.institution_topic_k {
         ensure!(
             o.institution_topics && o.keyword_clusters && (1..=32).contains(&k),
             "机构主题分析需要关键词聚类输入和 1 至 32 个主题"
@@ -176,7 +192,7 @@ fn validate(input: &Query) -> Result<bool> {
             input.stage
         );
         if !cjk && let Some(raw) = &d.raw_text {
-            cjk = raw.chars().any(|c| ('一'..='鿿').contains(&c));
+            cjk = prepare::has_han(raw);
         }
     }
     Ok(cjk)
@@ -411,9 +427,14 @@ fn run_impl(
     if let Some(shared) = shared {
         shared.retain(&before);
     }
-    if stage != Stage::Filtered {
-        before.filter(&options);
-    }
+    let preparation = if stage != Stage::Filtered {
+        before.filter(&options)
+    } else {
+        Preparation {
+            empty_documents: before.docs.iter().filter(|d| d.tokens.is_empty()).count(),
+            ..Default::default()
+        }
+    };
     let enabled_rules = before.enabled;
     let mut docs = before.docs;
     match stage {
@@ -427,10 +448,21 @@ fn run_impl(
         }
         batches.push("filter");
     }
+    let phrase_labels = prepare::phrase_labels(&options, &rules, &docs);
     drop(rules);
+    // Auto can resolve to TF-IDF once we know the retained token count.
+    // In that case there is no need to realign a large corpus to raw text.
+    let phrase_rankers = std::iter::once(&options)
+        .chain(options.analysis_passes.iter().map(|p| &p.options))
+        .any(|o| {
+            o.resolved_keywords(&docs)
+                .is_some_and(|m| m != KeywordMethod::Tfidf)
+        });
     if options.uses_rankers() {
-        features::align_keywords(&mut docs, &sources, control)?;
-        if !options.uses_models() {
+        if phrase_rankers {
+            features::align_keywords(&mut docs, &sources, control)?;
+        }
+        if !options.uses_models() && !options.needs_sentence_boundaries() {
             // Lexical projections only need the compact gap flags.
             sources = language::Sources::default();
         }
@@ -440,13 +472,7 @@ fn run_impl(
     let token_count = docs.iter().map(|row| row.tokens.len()).sum::<usize>();
     if options.uses_models()
         || token_count >= 16_384
-        || (document_count >= 4
-            && std::iter::once(&options)
-                .chain(options.analysis_passes.iter().map(|p| &p.options))
-                .any(|o| {
-                    o.resolved_keywords(&docs)
-                        .is_some_and(|m| m != KeywordMethod::Tfidf)
-                }))
+        || (document_count >= 4 && phrase_rankers)
         || ((options.similarity || !options.analysis_passes.is_empty()) && document_count >= 512)
     {
         parallelism = runtime::threads();
@@ -527,6 +553,8 @@ fn run_impl(
         options,
         document_count,
         token_count,
+        preparation,
+        phrase_labels,
         enabled_rules,
         batches,
         clusters,

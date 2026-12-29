@@ -15,6 +15,17 @@ fn trim(text: &str, start: usize, end: usize) -> Option<Range<usize>> {
     (!trimmed.is_empty()).then_some(from..from + trimmed.len())
 }
 
+fn boundary(unit: Unit, ch: char, next: Option<char>) -> bool {
+    unit != Unit::Document
+        && (matches!(ch, '\n' | '\r')
+            || unit == Unit::Sentence
+                && (matches!(ch, '。' | '！' | '？' | '!' | '?' | '；' | ';')
+                    || ch == '.' && next.is_none_or(char::is_whitespace)))
+}
+fn trailer(ch: char) -> bool {
+    matches!(ch, '”' | '’' | '"' | '!' | '?' | '！' | '？' | '。')
+}
+
 /// Visit one unit at a time. The caller can reject the very next unit before
 /// copying or tokenizing it, even when a single document has millions of lines.
 pub fn units(
@@ -41,17 +52,10 @@ pub fn units(
     let mut it = text.char_indices().peekable();
     while let Some((i, c)) = it.next() {
         checkpoint(i)?;
-        let br = matches!(c, '\n' | '\r')
-            || unit == Unit::Sentence
-                && (matches!(c, '。' | '！' | '？' | '!' | '?' | '；' | ';')
-                    || c == '.' && it.peek().is_none_or(|(_, v)| v.is_whitespace()));
-        if br {
+        if boundary(unit, c, it.peek().map(|(_, ch)| *ch)) {
             let mut end = i + c.len_utf8();
             if unit == Unit::Sentence {
-                while let Some(&(j, k)) = it
-                    .peek()
-                    .filter(|(_, k)| matches!(k, '”' | '’' | '"' | '!' | '?' | '！' | '？' | '。'))
-                {
+                while let Some(&(j, k)) = it.peek().filter(|(_, k)| trailer(*k)) {
                     end = j + k.len_utf8();
                     checkpoint(end)?;
                     it.next();
@@ -93,6 +97,31 @@ fn window(text: &str, max: usize, cursor: &mut usize) -> Option<Range<usize>> {
     trim(text, start, end)
 }
 
+// Bound lookahead even for a single very long sentence. Tokenizer retries
+// below only split this slice, so cannot join two different sentences.
+fn unit_window(text: &str, max: usize, cursor: &mut usize, unit: Unit) -> Option<Range<usize>> {
+    if unit != Unit::Document {
+        let start = *cursor;
+        let mut chars = text[start..].char_indices().peekable();
+        for i in 0..max {
+            let Some((offset, ch)) = chars.next() else {
+                break;
+            };
+            if boundary(unit, ch, chars.peek().map(|(_, c)| *c)) {
+                let mut end = offset + ch.len_utf8();
+                if unit == Unit::Sentence {
+                    for (j, c) in chars.take(max - i - 1).take_while(|(_, c)| trailer(*c)) {
+                        end = j + c.len_utf8();
+                    }
+                }
+                *cursor = start + end;
+                return trim(text, start, *cursor);
+            }
+        }
+    }
+    window(text, max, cursor)
+}
+
 type Piece = (usize, Range<usize>);
 
 /// Generate the initial windows in input order. Only tokenizer overflows
@@ -100,6 +129,7 @@ type Piece = (usize, Range<usize>);
 /// preserving the exact ordered batches required by dynamic quantization.
 pub struct WindowBatches<'a> {
     length: usize,
+    unit: Unit,
     batch: usize,
     index: usize,
     cursor: usize,
@@ -115,6 +145,7 @@ impl<'a> WindowBatches<'a> {
         debug_assert!(length > 0 && batch > 0);
         Ok(Self {
             length,
+            unit: Unit::Document,
             batch,
             index: 0,
             cursor: 0,
@@ -124,6 +155,11 @@ impl<'a> WindowBatches<'a> {
             retries: VecDeque::new(),
             memory: budget.reserve("超长窗口重试", 0)?,
         })
+    }
+
+    pub fn by_unit(mut self, unit: Unit) -> Self {
+        self.unit = unit;
+        self
     }
 
     pub fn next<'s>(
@@ -140,7 +176,7 @@ impl<'a> WindowBatches<'a> {
             let source = text(self.index);
             while self.cursor < source.len() && part.len() < self.batch {
                 let start = self.cursor;
-                if let Some(range) = window(source, self.length, &mut self.cursor) {
+                if let Some(range) = unit_window(source, self.length, &mut self.cursor, self.unit) {
                     part.push((self.index, range));
                 }
                 scanned += self.cursor - start;

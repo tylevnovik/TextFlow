@@ -74,8 +74,7 @@ pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
                 let y = hit.y - (bounds.y() + h * 0.5 - 200.) * rate;
                 let _ = write!(
                     body,
-                    r#"<g><title>{} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="600" fill="{color}">{}</text></g>"#,
-                    escape(term),
+                    r#"<g><title>{0} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="600" fill="{color}">{0}</text></g>"#,
                     escape(&clip(term, 36))
                 );
                 placed.push(hit);
@@ -91,6 +90,7 @@ pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
         return Ok(None);
     }
     Ok(Some(Chart {
+        html_svg: None,
         key: "keyword_wordcloud".into(),
         svg: frame(
             "关键词云",
@@ -114,21 +114,25 @@ pub(super) fn projects(
         };
         if row["scope"] == "project" {
             if let Some(score) = row["score"].as_f64().filter(|v| v.is_finite() && *v > 0.) {
-                terms.push((label.to_string(), score));
+                let rank = row["rank"].as_u64().filter(|&r| r > 0).unwrap_or(u64::MAX);
+                terms.push((label.to_string(), score, rank));
             }
         } else {
             *coverage.entry(label.to_string()).or_default() += 1;
         }
     }
-    terms.sort_by(|a, b| b.1.total_cmp(&a.1));
+    // Rounded scores can tie. Use the saved project rank for ties, keeping
+    // the original order for old files with no rank.
+    terms.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.2.cmp(&b.2)));
     if !terms.is_empty() {
         // The project-level score is distinct from the document count.
         let ranks = terms
             .iter()
             .take(options.top_n)
-            .map(|(s, v)| (s.clone(), (v * 1e6).round() as u64))
+            .map(|(s, v, _)| (s.clone(), (v * 1e6).round() as u64))
             .collect::<Vec<_>>();
         out.push(Chart {
+            html_svg: None,
             key: "project_keywords".into(),
             svg: super::bars("项目关键词", "按综合得分降序", &ranks, PALETTE[1], true),
         });
@@ -136,6 +140,7 @@ pub(super) fn projects(
         let mut list = coverage.into_iter().collect::<Vec<_>>();
         list.sort_by_key(|x| Reverse(x.1));
         out.push(Chart {
+            html_svg: None,
             key: "project_keywords".into(),
             svg: ranking(
                 "关键词覆盖",
@@ -146,7 +151,11 @@ pub(super) fn projects(
             ),
         });
     }
-    terms.truncate(options.wordcloud_limit);
+    let terms = terms
+        .into_iter()
+        .take(options.wordcloud_limit)
+        .map(|(term, score, _)| (term, score))
+        .collect::<Vec<_>>();
     let layout = match cache {
         Some(cache) => cache.layout(&terms, || cloud(&terms))?,
         None => cloud(&terms)?,
@@ -159,6 +168,32 @@ pub(super) fn projects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rounded_project_scores_respect_stored_rank_independent_of_doc_rows() -> Result<()> {
+        let rows = [
+            serde_json::json!({"scope":"project","rank":2,"keyword":"second","score":1.0}),
+            serde_json::json!({"scope":"doc","rank":1,"keyword":"document","score":4.0}),
+            serde_json::json!({"scope":"project","rank":1,"keyword":"first","score":1.0}),
+        ];
+        let sheet = Sheet::json("keyword_result", "关键词", &rows)?;
+        let mut charts = vec![];
+        projects(
+            &sheet,
+            &mut charts,
+            None,
+            crate::ChartOptions {
+                top_n: 1,
+                ..Default::default()
+            },
+        )?;
+        let svg = &charts[0].svg;
+        assert!(
+            svg.contains("<title>first</title>")
+                && !svg.contains("second")
+                && !svg.contains("document")
+        );
+        Ok(())
+    }
     #[test]
     fn packing_keeps_space_for_each_word() {
         let mut placed = vec![];

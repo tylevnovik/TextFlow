@@ -130,6 +130,7 @@ pub struct Studio {
     pub import: Import,
     pub dict: dictionary::DictionaryState,
     pub analysis: results::Analysis,
+    pub(crate) quick_session: results::QuickSession,
     pub history: research::History,
     pub models: models::Center,
     pub monitor: monitor::Monitor,
@@ -196,6 +197,7 @@ impl Studio {
             import: Import::default(),
             dict: Default::default(),
             analysis: Default::default(),
+            quick_session: Default::default(),
             history: Default::default(),
             models: Default::default(),
             monitor: monitor::Monitor::new(cx),
@@ -295,6 +297,7 @@ impl Studio {
         if changed {
             self.dict = Default::default();
             self.analysis = Default::default();
+            self.quick_session = Default::default();
             self.history = Default::default();
             self.import = Default::default();
             self.export = None;
@@ -480,6 +483,7 @@ impl Studio {
         cx.notify();
     }
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.quick_session.pending = Value::Null;
         self.practice_failed(&message);
         self.coach.cancel();
         self.monitor.finish();
@@ -498,6 +502,7 @@ impl Studio {
         }
         let v = reply.value;
         if v["stopped"] == true && op.stoppable() {
+            self.quick_session.pending = Value::Null;
             self.coach.cancel();
             self.run_after_save = None;
             if op == Op::InspectSources && !self.import.active {
@@ -529,6 +534,22 @@ impl Studio {
             } else {
                 "插件已停用，使用该插件的流程需重新启用后运行"
             }),
+            Op::ListReviewTasks if v["classification_view"].is_string() => {
+                self.review_reply(v, w, cx)
+            }
+            Op::CreateReviewTask if v["classification_queue"] == true => {
+                self.review_queue_reply(&v, w, cx)
+            }
+            Op::CreateReviewTask | Op::ResolveReviewTask
+                if textflow_core::semantic::classification_column(field(
+                    &v["task"],
+                    "review_type",
+                ))
+                .is_some() =>
+            {
+                self.notice
+                    .done("人工核定已单独保存。可在复核队列查看记录或导出复核表。");
+            }
             Op::CreateReviewTask => {
                 self.history.open_only = false;
                 self.go(Page::Reviews, w, cx);
@@ -586,17 +607,32 @@ impl Studio {
                     .file
                     .min(rows(&v["samples"]).len().saturating_sub(1));
                 self.import.preview = v;
+                if !self.import.active
+                    && let Some(i) = self.import.blocked_file()
+                {
+                    self.import.select_file(i);
+                }
                 reset(&self.aux);
                 self.import.active = true;
                 self.go(Page::Corpus, w, cx);
             }
             Op::ImportProjectFiles => {
-                self.import = Default::default();
-                self.notice.done(format!(
-                    "已导入 {} 篇，跳过 {} 行",
-                    v["imported_documents"], v["skipped_rows"]
-                ));
-                self.last_import = Some(v);
+                if v["imported_documents"] == 0 {
+                    self.notice
+                        .attention("没有记录入库，请在预览里检查正文列和去重方式。");
+                } else {
+                    self.import = Default::default();
+                    let message = format!(
+                        "已导入 {} 篇，跳过 {} 行",
+                        v["imported_documents"], v["skipped_rows"]
+                    );
+                    if v["skipped_rows"] == 0 {
+                        self.notice.done(message);
+                    } else {
+                        self.notice.attention(message);
+                    }
+                    self.last_import = Some(v);
+                }
                 self.go(Page::Corpus, w, cx);
             }
             Op::DeleteCorpusView => {
@@ -645,6 +681,9 @@ impl Studio {
             Op::RunWorkflow | Op::RunExperimentMatrix => {
                 self.dict.loaded = Default::default();
                 self.notice.done("运行完成，结果已保存");
+                if op == Op::RunWorkflow {
+                    self.focus_classifier_output();
+                }
                 self.go(Page::Results, w, cx);
             }
             Op::ExportQuick | Op::ExportProject | Op::ExportConcordance | Op::ExportCounts => {
@@ -759,13 +798,28 @@ impl Studio {
         self.analysis.loading = None;
         self.analysis.evidence = None;
         self.analysis.comparison = None;
+        let restore = self
+            .analysis
+            .quick
+            .as_ref()
+            .filter(|_| dest == Page::Corpus)
+            .map(|m| {
+                (
+                    field(m, "return_query").to_owned(),
+                    serde_json::from_value(m["return_sort"].clone()).unwrap_or_default(),
+                )
+            });
         if dest != Page::Results && self.analysis.quick.is_some() {
+            self.quick_session.indices = Vec::new();
             self.analysis.sync(&self.ws, Op::LoadWorkspace);
             if let Some(engine) = &self.engine {
                 let _ = engine.submit(Op::ClearQuick, json!({}));
             }
         }
         if dest != self.page {
+            if self.page == Page::Workflow {
+                self.graph.cancel_gesture();
+            }
             self.coach_leave_courses(cx);
         }
         self.page = dest;
@@ -773,7 +827,15 @@ impl Studio {
             reset(h)
         }
         self.grid.reset();
-        self.clear_query(w, cx);
+        if let Some((query, sort)) = restore {
+            self.grid.items.sort = sort;
+            self.query = query.clone();
+            self.search
+                .update(cx, |input, cx| input.set_value(query, w, cx));
+            self.rebuild_grid(cx);
+        } else {
+            self.clear_query(w, cx);
+        }
         if let Some(panel) = &mut self.monitor.panel {
             // The opener may have disappeared with the old page.
             panel.previous = None;
@@ -850,6 +912,9 @@ impl Studio {
         }
         let k = e.keystroke.key.as_str();
         let ctrl = e.keystroke.modifiers.control || e.keystroke.modifiers.platform;
+        if self.page == Page::Workflow && (ctrl || k == "f5") {
+            self.graph.cancel_drag();
+        }
         if self.editor.is_some() {
             if k == "escape" {
                 self.dismiss(w, cx)

@@ -10,7 +10,10 @@ mod commands;
 mod labels;
 mod navigator;
 mod orb;
+mod ports;
+mod quick_draft;
 mod semantic;
+mod spacing;
 
 /// Project bindings are inspectable metadata. An older workflow may carry
 /// a different value, in which case keep the original editor available.
@@ -45,16 +48,22 @@ impl Studio {
     /// Statistics. This keeps display labels independent of wire values.
     pub(super) fn method_picker(&self, kind: &str, key: &str) -> Option<Item> {
         let def = self.ws.definition(kind)?;
-        Some(commands::schema_field(
-            def.parameter(key)?,
-            &Value::Null,
-            def,
-        ))
+        let param = def.parameter(key)?;
+        Some(commands::schema_field(param, &param.default_value, def))
     }
 }
 
-const WIDTH: f32 = 168.;
-const HEIGHT: f32 = 75.;
+// One coordinate system for the camera, the minimap, hit testing and wires.
+// Additional sockets increase height only, preserving saved top-left positions.
+const WIDTH: f32 = 186.;
+const HEIGHT: f32 = 82.;
+const ROW: f32 = 23.;
+fn card_height(inputs: usize, outputs: usize) -> f32 {
+    HEIGHT + ROW * inputs.max(outputs).saturating_sub(1) as f32
+}
+fn node_height(n: &Node) -> f32 {
+    card_height(n.inputs.len(), n.outputs.len())
+}
 const SX: f32 = 0.51;
 const SY: f32 = 0.38;
 const MAP_W: f32 = 164.;
@@ -152,11 +161,16 @@ pub struct Graph {
     pub selected: String,
     camera: Camera,
     axis: Axis,
+    row_shifts: std::collections::HashMap<String, f32>,
     width: f32,
     height: f32,
     drag: Option<Drag>,
+    wire: Option<ports::Wire>,
     pub(crate) undo: Vec<Workflow>,
     pub(crate) redo: Vec<Workflow>,
+    /// Dirty drafts that preceded a quick conversion. Only the ancestry of
+    /// the currently selected (possibly undone) draft is saved as copies.
+    prior_drafts: std::collections::HashMap<String, Workflow>,
     bounds: Rc<Cell<Bounds<Pixels>>>,
     mini_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) map_hidden: bool,
@@ -201,8 +215,11 @@ impl Graph {
         self.dirty = false;
         self.saving = false;
         self.drag = None;
+        self.wire = None;
         self.undo.clear();
         self.redo.clear();
+        self.prior_drafts.clear();
+        self.refresh_projection();
         if reset || self.draft.node(&self.selected).is_none() {
             self.selected = self
                 .draft
@@ -210,7 +227,6 @@ impl Graph {
                 .first()
                 .map(|n| n.node_id.clone())
                 .unwrap_or_default();
-            self.axis = Axis::from_columns(self.draft.nodes.iter().map(|n| n.position.x).collect());
             self.pending_camera = true;
             self.traced_from = None;
             self.tree.set_offset(point(px(0.), px(0.)));
@@ -240,24 +256,33 @@ impl Graph {
                 .map(|n| n.position)
                 .unwrap_or_default();
             // Frame the two input nodes together where space permits.
+            let top = self
+                .draft
+                .nodes
+                .first()
+                .map_or(0., |n| self.visual_y(n) * SY);
+            let bottom = top + self.draft.nodes.first().map_or(HEIGHT, node_height);
             let (lo, hi) = self
                 .draft
                 .nodes
                 .iter()
                 .filter(|n| (n.position.x - anchor.x).abs() < 20.)
-                .fold((anchor.y, anchor.y), |(lo, hi), n| {
-                    (lo.min(n.position.y), hi.max(n.position.y))
+                .fold((top, bottom), |(lo, hi), n| {
+                    (
+                        lo.min(self.visual_y(n) * SY),
+                        hi.max(self.visual_y(n) * SY + node_height(n)),
+                    )
                 });
             let available = self.height - self.bottom_inset() - 66.;
-            let span = (hi - lo) * SY + HEIGHT;
-            let (start, z) = if span * 0.72 <= available {
+            let span = hi - lo;
+            let (center, z) = if span * 0.72 <= available {
                 ((hi + lo) * 0.5, z.min(available / span))
             } else {
-                (anchor.y, z)
+                ((top + bottom) * 0.5, z)
             };
             self.camera = Camera {
                 x: 26. - self.axis.map(anchor.x) * SX * z,
-                y: self.center_y() - (start * SY + HEIGHT / 2.) * z,
+                y: self.center_y() - center * z,
                 z,
             };
             self.pending_camera = false;
@@ -273,10 +298,10 @@ impl Graph {
             if let Some(n) = self.draft.node(&self.selected) {
                 let z = self.camera.z;
                 let x = self.camera.x + self.axis.map(n.position.x) * SX * z;
-                let y = self.camera.y + n.position.y * SY * z;
+                let y = self.camera.y + self.visual_y(n) * SY * z;
                 let prev = y - self.center_y() + center;
-                let bottom = self.height - self.bottom_inset() - HEIGHT * z - 6.;
-                if prev >= 0. && prev + HEIGHT * z <= old_height && bottom >= 52. {
+                let bottom = self.height - self.bottom_inset() - node_height(n) * z - 6.;
+                if prev >= 0. && prev + node_height(n) * z <= old_height && bottom >= 52. {
                     self.camera.y += y.clamp(52., bottom) - y;
                 }
                 if x >= 0. && x + WIDTH * z <= old_width && x + WIDTH * z > self.width - 12. {
@@ -312,9 +337,9 @@ impl Graph {
         }
         for n in &self.draft.nodes {
             x1 = x1.min(self.axis.map(n.position.x) * SX);
-            y1 = y1.min(n.position.y * SY);
+            y1 = y1.min(self.visual_y(n) * SY);
             x2 = x2.max(self.axis.map(n.position.x) * SX + WIDTH);
-            y2 = y2.max(n.position.y * SY + HEIGHT);
+            y2 = y2.max(self.visual_y(n) * SY + node_height(n));
         }
         let z = ((width - 2. * pad) / (x2 - x1))
             .min((height - 2. * pad) / (y2 - y1))
@@ -352,6 +377,7 @@ impl Graph {
         }
     }
     fn toggle_trace(&mut self) {
+        self.wire = None;
         self.reveal_selected();
         if self.drag.is_some() {
             return;
@@ -377,7 +403,7 @@ impl Graph {
             let z = self.camera.z.max(0.84);
             self.camera = Camera {
                 x: self.width / 2. - z * (self.axis.map(n.position.x) * SX + WIDTH / 2.),
-                y: self.center_y() - z * (n.position.y * SY + HEIGHT / 2.),
+                y: self.center_y() - z * (self.visual_y(n) * SY + node_height(n) / 2.),
                 z,
             };
         }
@@ -388,7 +414,17 @@ impl Graph {
     pub(crate) fn reset_zoom(&mut self) {
         self.zoom(1. / self.camera.z);
     }
+    /// Temporary pointer state must not enter a snapshot or survive a page
+    /// transition where mouse-up will go to another view.
+    pub(crate) fn cancel_gesture(&mut self) {
+        self.cancel_drag();
+        self.wire = None;
+    }
+    pub(crate) fn cancel_drag(&mut self) {
+        self.release(true);
+    }
     pub(crate) fn start_edit(&mut self) {
+        self.cancel_gesture();
         if self.undo.len() >= 32 {
             self.undo.remove(0);
         }
@@ -397,17 +433,42 @@ impl Graph {
         self.dirty = true;
         self.draft.meta.insert("source".into(), json!("manual"));
     }
-    pub(super) fn select_documents(&mut self, ids: Option<Vec<String>>) -> anyhow::Result<()> {
-        let (id, config) = self.draft.corpus_scope_edit(ids)?;
-        if self.draft.node(&id).is_some_and(|n| n.config != config) {
+    pub(super) fn select_documents(
+        &mut self,
+        ws: &Workspace,
+        ids: Option<Vec<String>>,
+        ordered: bool,
+    ) -> anyhow::Result<()> {
+        let mut candidate = self.draft.clone();
+        if !candidate
+            .nodes
+            .iter()
+            .any(|n| n.node_type == "corpus_input")
+        {
+            let def = ws
+                .definition("corpus_input")
+                .ok_or_else(|| anyhow::anyhow!("语料输入节点不可用，请检查节点目录"))?;
+            let pos = self.insertion_position();
+            candidate.add_for_corpus(def, pos, &ws.corpus);
+        }
+        let (id, mut config) = candidate.corpus_scope_edit(ids)?;
+        if ordered && config["mode"] == "selected_documents" {
+            config["preserve_selection_order"] = true.into();
+        } else if let Some(map) = config.as_object_mut() {
+            map.remove("preserve_selection_order");
+        }
+        candidate.node_mut(&id).expect("selected input").config = config;
+        if self.draft != candidate {
             self.start_edit();
-            self.draft.node_mut(&id).expect("selected input").config = config;
+            self.draft.nodes = candidate.nodes;
+            self.refresh_projection();
         }
         self.tree_hidden = false;
         self.center(&id);
         Ok(())
     }
     pub fn history(&mut self, forward: bool) {
+        self.cancel_gesture();
         let fit = self.fit_workflow();
         let refit = (self.camera.z - fit.z).abs() < 0.0001
             && (self.camera.x - fit.x).abs() < 0.5
@@ -420,7 +481,7 @@ impl Graph {
         if let Some(last) = from.pop() {
             to.push(std::mem::replace(&mut self.draft, last));
             self.dirty = self.draft != self.saved;
-            self.axis = Axis::from_columns(self.draft.nodes.iter().map(|n| n.position.x).collect());
+            self.refresh_projection();
             if refit {
                 self.camera = self.fit_workflow();
             }
@@ -437,6 +498,7 @@ impl Graph {
     pub fn remove(&mut self, id: &str) {
         self.start_edit();
         self.draft.remove(id);
+        self.space_rows();
         self.selected = self
             .draft
             .nodes
@@ -473,6 +535,12 @@ impl Graph {
             }) => {
                 let d = at - *start;
                 if let Some(node) = self.draft.node_mut(id) {
+                    // Auto-arrange produces fractional coordinates. A simple
+                    // click, even after a round trip, must leave them intact.
+                    if f32::from(d.x).hypot(f32::from(d.y)) < 3. {
+                        node.position = *original;
+                        return;
+                    }
                     node.position = Position {
                         x: self
                             .axis
@@ -493,32 +561,85 @@ impl Graph {
                 self.camera = old
             }
             Some(Drag::Panel { old, .. }) if cancel => self.map_offset = old,
+            // A click cancels, but users can pan to a remote port mid-connection.
+            Some(Drag::Canvas { old, .. })
+                if (old.x - self.camera.x).hypot(old.y - self.camera.y) < 3. =>
+            {
+                self.wire = None;
+            }
             Some(Drag::Node { original, id, .. }) => {
                 if let Some(n) = self.draft.node_mut(&id) {
                     let pos = std::mem::replace(&mut n.position, original);
                     if !cancel && pos != original {
                         self.start_edit();
-                        self.draft.node_mut(&id).unwrap().position = pos;
+                        // Commit where the card was actually dropped. A click or
+                        // a cancelled gesture never bakes a display offset into storage.
+                        let shift = self.row_shifts.get(&id).copied().unwrap_or_default();
+                        self.draft.node_mut(&id).unwrap().position = Position {
+                            x: pos.x,
+                            y: pos.y + shift,
+                        };
+                        self.space_rows();
                     }
                 }
             }
             _ => {}
         }
     }
-    fn new_location(&self) -> Position {
+    fn install_connection(&mut self, candidate: Workflow, consumer: &str) {
+        self.start_edit();
+        let inserted = self.draft.nodes.len() != candidate.nodes.len();
+        self.draft.nodes = candidate.nodes;
+        self.draft.edges = candidate.edges;
+        if inserted {
+            self.refresh_projection();
+        }
+        // Leave both sockets under the pointer on consecutive direct connections.
+        self.selected = consumer.to_owned();
+        self.reveal_selected();
+        if !self.draft.node(consumer).is_some_and(|n| {
+            let x = self.camera.x + self.axis.map(n.position.x) * SX * self.camera.z;
+            let y = self.camera.y + self.visual_y(n) * SY * self.camera.z;
+            x > 0. && x < self.width && y > 0. && y < self.height
+        }) {
+            self.center(consumer);
+        }
+    }
+    fn insertion_position(&self) -> Position {
+        if self.camera.z > 0. {
+            self.new_location(HEIGHT)
+        } else {
+            let y = self
+                .draft
+                .nodes
+                .iter()
+                .map(|n| self.visual_y(n) + (node_height(n) + 24.) / SY)
+                .fold(0., f32::max);
+            Position { x: 0., y }
+        }
+    }
+    fn new_location(&self, height: f32) -> Position {
         let mut position = self.camera.inverse(
             self.width / 2. - WIDTH * self.camera.z / 2.,
             self.height * 0.4,
         );
         position.x = self.axis.unmap(position.x);
         for _ in 0..=self.draft.nodes.len() {
-            if !self.draft.nodes.iter().any(|n| {
-                (self.axis.map(n.position.x) - self.axis.map(position.x)).abs() * SX < WIDTH + 18.
-                    && (n.position.y - position.y).abs() * SY < HEIGHT + 18.
-            }) {
-                break;
-            }
-            position.y += (HEIGHT + 24.) / SY;
+            let next = self
+                .draft
+                .nodes
+                .iter()
+                .filter(|n| {
+                    let dy = (position.y - self.visual_y(n)) * SY;
+                    (self.axis.map(n.position.x) - self.axis.map(position.x)).abs() * SX
+                        < WIDTH + 22.
+                        && dy < node_height(n) + 18.
+                        && dy > -height - 18.
+                })
+                .map(|n| self.visual_y(n) + (node_height(n) + 24.) / SY)
+                .max_by(f32::total_cmp);
+            let Some(y) = next else { break };
+            position.y = y;
         }
         position
     }
@@ -529,8 +650,10 @@ impl Studio {
         if !self.graph.dirty || self.busy.is_some() {
             return;
         }
+        self.graph.cancel_gesture();
         if let Some(project) = self.project() {
-            let data = project.workflow_patch(&self.graph.draft);
+            let mut data = project.workflow_patch(&self.graph.draft);
+            self.graph.include_prior_drafts(&mut data);
             self.graph.saving = true;
             self.send(Op::SaveProject, data, w, cx);
         }
@@ -553,6 +676,10 @@ impl Studio {
         }
         let g = &mut self.graph;
         match key {
+            "escape" if g.drag.is_none() && g.wire.is_some() => {
+                g.wire = None;
+                self.notice.clear();
+            }
             "escape" if g.drag.is_none() && g.traced_from.is_some() => g.toggle_trace(),
             "f" => g.toggle_trace(),
             "l" => self.arrange_nodes(cx),
@@ -799,11 +926,13 @@ impl Studio {
                 "connect",
                 mini("connect", Icon::Link2, "从选中节点连线", p)
                     .guided(self, p)
+                    .map(|r| self.orb_mark(r, crate::coach::Subject::Action))
                     .on_click(cx.listener(|s, _, w, cx| s.link_node(w, cx))),
             ))
             .child(
                 mini("unlink", Icon::Unlink, "查看和断开连接", p)
                     .guided(self, p)
+                    .map(|r| self.orb_mark(r, crate::coach::Subject::Action))
                     .on_click(cx.listener(|s, _, w, cx| s.unlink_node(w, cx))),
             )
             .child(
@@ -1075,6 +1204,9 @@ impl Graph {
     pub fn tracing(&self) -> bool {
         self.traced_from.is_some()
     }
+    pub fn pending_link(&self) -> Option<usize> {
+        self.wire.as_ref().map(|w| w.targets.len())
+    }
     pub fn probe(&self) -> (Bounds<Pixels>, Bounds<Pixels>, Point<Pixels>, [f32; 3]) {
         let c = self.camera;
         let b = self.bounds.get();
@@ -1084,9 +1216,10 @@ impl Graph {
             .map(|n| {
                 let (x, y) = c.project(Position {
                     x: self.axis.map(n.position.x),
-                    y: n.position.y,
+                    y: self.visual_y(n),
                 });
-                b.origin + point(px(x + WIDTH * c.z / 2.), px(y + HEIGHT * c.z / 2.))
+                // The header is draggable at every zoom, even on a tall multi-port node.
+                b.origin + point(px(x + WIDTH * c.z / 2.), px(y + 27. * c.z))
             })
             .unwrap_or(b.center());
         (b, self.mini_bounds.get(), center, [c.x, c.y, c.z])
@@ -1095,7 +1228,56 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
-    use super::{Camera, Graph, HEIGHT, Node, Position, Workflow};
+    use super::{Camera, Drag, Graph, HEIGHT, Node, Position, Workflow};
+    use crate::gpui::{point, px};
+
+    #[test]
+    fn click_jitter_and_undo_during_drag_do_not_persist_temporary_positions() {
+        let mut g = Graph::default();
+        let flow = Workflow {
+            nodes: vec![Node {
+                node_id: "a".into(),
+                position: Position {
+                    x: 588.62744,
+                    y: 121.625,
+                },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        g.load(Some(&flow), true);
+        g.layout(1068., 744.);
+        let start = point(px(120.), px(128.));
+        let begin = |g: &mut Graph| {
+            g.drag = Some(Drag::Node {
+                start,
+                id: "a".into(),
+                original: g.draft.nodes[0].position,
+            });
+        };
+        let moved = point(px(146.), px(200.));
+        for at in [start, point(px(121.), px(130.))] {
+            begin(&mut g);
+            g.follow(moved);
+            g.follow(at);
+            g.release(false);
+            assert_eq!(g.draft, flow);
+            assert!(!g.dirty && g.undo.is_empty());
+        }
+        begin(&mut g);
+        g.follow(moved);
+        g.release(false);
+        let committed = g.draft.clone();
+        assert_ne!(committed, flow);
+        begin(&mut g);
+        g.follow(moved);
+        g.history(false);
+        g.release(false);
+        assert_eq!(g.draft, flow);
+        assert!(!g.dirty && g.drag.is_none());
+        g.history(true);
+        assert_eq!(g.draft, committed);
+    }
     #[test]
     fn scrolling_to_another_node_does_not_select_or_edit_it() {
         let mut g = Graph::default();

@@ -1,9 +1,20 @@
 //! Read-only guidance for the ordinary file picker, mapping form and import preview.
 use super::{Coach, Stage, Track};
-use crate::{Studio, Value, corpus::Import, field, rows};
+use crate::{
+    Context, Op, Question, Studio, Value, Window, corpus::Import, field, json, rows, shell::Confirm,
+};
 use sha2::{Digest, Sha256};
 use std::{fmt::Write as _, sync::LazyLock};
 use textflow_core::ingest::mapping_slots;
+
+pub(super) fn matches_field(key: &str, actual: &str, expected: &str) -> bool {
+    use textflow_core::ingest::selected_fields;
+    if key == "body" {
+        selected_fields(actual) == selected_fields(expected)
+    } else {
+        actual.replace("\r\n", "\n") == expected
+    }
+}
 
 struct Example {
     filename: &'static str,
@@ -11,12 +22,17 @@ struct Example {
     records: Vec<[&'static str; 5]>,
 }
 
+pub(super) fn fixture_digest(csv: &[u8]) -> String {
+    let mut digest = String::from("sha256:");
+    for b in Sha256::digest(csv) {
+        write!(digest, "{b:02x}").unwrap();
+    }
+    digest
+}
+
 impl Example {
     fn new(filename: &'static str, csv: &'static [u8]) -> Self {
-        let mut digest = String::from("sha256:");
-        for b in Sha256::digest(csv) {
-            write!(digest, "{b:02x}").unwrap();
-        }
+        let digest = fixture_digest(csv);
         // Only the three fixed, reviewed fixtures use this simple layout.
         // Never read or parse a selected file on the window thread.
         let records = std::str::from_utf8(csv)
@@ -78,6 +94,50 @@ impl Example {
                 .zip(&self.records)
                 .all(|(doc, expected)| record_issue(doc, expected).is_none())
     }
+
+    // Only offer remapping when the whole original file is still present, in
+    // order. The worker also checks every previously mapped value under lock.
+    fn missing(&self, sources: &[Value], docs: &[Value]) -> Option<String> {
+        let [source] = sources else {
+            return None;
+        };
+        if source["sha256"] != self.digest
+            || docs.len() != self.records.len()
+            || source["row_count"] != docs.len()
+        {
+            return None;
+        }
+        let mut mismatch = [false; 5];
+        for (i, (doc, record)) in docs.iter().zip(&self.records).enumerate() {
+            let [id, title, summary, year, institution] = *record;
+            let extra = &doc["extra_metadata"];
+            if extra["_source_row_index"] != i + 1
+                || extra["_source_relative_path"] != source["relative_path"]
+            {
+                return None;
+            }
+            mismatch[0] |= doc["doc_id"] != id;
+            mismatch[1] |= doc["title"] != title;
+            mismatch[2] |= !field(doc, "raw_text")
+                .strip_prefix(title)
+                .and_then(|rest| rest.strip_suffix(summary))
+                .is_some_and(|join| matches!(join, "\n" | "\n\n"));
+            mismatch[3] |= doc["year"].as_u64() != year.parse().ok();
+            mismatch[4] |= doc["institution"] != institution;
+        }
+        let fields = ["编号", "标题", "正文拼接", "年份", "机构"]
+            .into_iter()
+            .zip(mismatch)
+            .filter_map(|(label, missing)| missing.then_some(label))
+            .collect::<Vec<_>>();
+        (!fields.is_empty()).then(|| {
+            format!(
+                "已导入 {} 篇，{}与课程要求不符。可按原文件修复，保留项目，不会重复导入。",
+                docs.len(),
+                fields.join("、")
+            )
+        })
+    }
 }
 
 fn record_issue(
@@ -98,6 +158,22 @@ fn record_issue(
         .and_then(|rest| rest.strip_suffix(*summary))
         .is_some_and(|join| matches!(join, "\n" | "\n\n"));
     (!joined).then_some("点「字段映射与正文」，正文列第一行填「标题」，第二行填「摘要」，分隔符填 \\n，再点「更新预览」。")
+}
+
+fn repair_template(template: &Value) -> anyhow::Result<Value> {
+    let mut form = json!({});
+    for (i, rule) in mapping_slots(template).iter().enumerate() {
+        form[format!("source-{i}")] = rule["source_field"].clone();
+        form[format!("required-{i}")] = (rule["required"] == true).into();
+    }
+    for (key, value) in mapping_fields(template) {
+        form[key.as_str()] = if key == "skip_empty" {
+            true.into()
+        } else {
+            value.into()
+        };
+    }
+    textflow_core::ingest::revise(template, &form)
 }
 
 fn example(course: usize) -> Option<&'static Example> {
@@ -247,6 +323,57 @@ impl Studio {
             example(course).is_some_and(|e| e.imported(&p.source_files, &self.ws.corpus))
         })
     }
+
+    pub(super) fn coach_repair_issue(&self, course: usize) -> Option<String> {
+        let project = self.project()?;
+        if self.busy.is_some()
+            || self.import.active
+            || self.graph.dirty
+            || self.coach.import_lesson(self.pid()) != Some(course)
+            || !project.run_history.is_empty()
+            || !project.corpus_views.is_empty()
+            || !project.review_tasks.is_empty()
+            || !project.experiment_specs.is_empty()
+            || project
+                .workflow_definitions
+                .iter()
+                .any(|flow| !flow.nodes.is_empty())
+        {
+            return None;
+        }
+        example(course)?.missing(&project.source_files, &self.ws.corpus)
+    }
+
+    pub(super) fn confirm_coach_repair(
+        &mut self,
+        course: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(issue) = self.coach_repair_issue(course) else {
+            return;
+        };
+        if !self.practice_locked() {
+            return;
+        }
+        let Some(project) = self.project() else {
+            return;
+        };
+        let Ok(template) = repair_template(&project.import_template) else {
+            self.practice_failed("导入模板不完整，请退出后核对项目的字段映射。");
+            cx.notify();
+            return;
+        };
+        let command = json!({"project_id":project.id, "remap_source":{
+            "sha256":project.source_files[0]["sha256"],
+            "previous_template":project.import_template,
+            "template":template
+        }});
+        self.ask(
+            Question::new("修复现有练习资料？", format!("{issue} 将按「编号」更新文档编号，映射标题、年份、机构，用标题和摘要构造正文。若待修复的字段已改过，将保留改动并取消本次修复。"), "修复并继续"),
+            Confirm::Submit(Op::UpdateCorpusDocument, command), w, cx
+        );
+    }
 }
 
 const EXISTING_DATA: &str = "现有资料与练习要求不一致，已保留原项目。请在空白项目重新开始本课。";
@@ -258,6 +385,37 @@ mod tests {
     use crate::coach::{Bookmark, Goal, tasks::Task};
     use crate::{Config, Op, PathBuf, engine::Session, json};
     use textflow_core::ingest::revise;
+
+    #[test]
+    fn practice_compares_the_fields_the_reader_will_use() {
+        for value in ["标题\n摘要\n", "\r\n标题\r\n摘要\r\n", " 标题 \n \n摘要 \n"] {
+            assert!(matches_field("body", value, "标题\n摘要"));
+        }
+        for other in ["摘要\n标题", "标题", "标题\n摘要\n年份"] {
+            assert!(!matches_field("body", other, "标题\n摘要"));
+        }
+        assert!(!matches_field("delimiter", "\\n ", "\\n"));
+    }
+
+    #[test]
+    fn only_an_intact_course_import_can_offer_repair_and_lists_exact_mismatches() {
+        let ex = Example::new(
+            "one.csv",
+            "编号,标题,摘要,年份,机构\nT1,标题,内容,2026,机构\n".as_bytes(),
+        );
+        let mut source = json!({"sha256":ex.digest,"relative_path":"saved","row_count":1});
+        let one = json!({"doc_id":"auto","title":"one","raw_text":"标题\n内容","year":null,"institution":"机构","extra_metadata":{"_source_row_index":1,"_source_relative_path":"saved"}});
+        let docs = [one];
+        let missing = ex.missing(std::slice::from_ref(&source), &docs).unwrap();
+        assert!(
+            missing.contains("编号、标题、年份")
+                && !missing.contains("正文拼接")
+                && !missing.contains("机构")
+        );
+        assert_eq!(ex.missing(std::slice::from_ref(&source), &[]), None);
+        source["sha256"] = json!("other");
+        assert_eq!(ex.missing(&[source], &docs), None);
+    }
 
     // Reproduce a complete form submission in tests, including untouched
     // optional columns. Production guidance can only read the current form.

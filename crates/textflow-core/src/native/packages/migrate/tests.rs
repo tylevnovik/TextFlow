@@ -77,11 +77,32 @@ fn preserves_early_graph_and_validates_exact_port_and_producer() -> Result<()> {
     let migrated = &manifest["workflow_definitions"][0];
     assert_eq!(migrated["edges"], graph["edges"]);
     assert_eq!(migrated["nodes"][4]["inputs"], graph["nodes"][4]["inputs"]);
+    assert_eq!(migrated["nodes"][5]["inputs"], graph["nodes"][5]["inputs"]);
+    assert!(warnings.iter().any(|w| w.contains("token_corpus_in")));
+    assert!(warnings.iter().any(|w| w.contains("keyword_table_in")));
+    assert!(!warnings.iter().any(|w| w.contains("运行前需调整")));
     assert_eq!(migrated["nodes"][3]["config"]["keyword_method"], "auto");
     assert_eq!(migrated["meta"]["template_id"], "standard_analysis");
     assert_eq!(migrated["meta"]["execution_profile"], "rust-v1");
     let mut g: Workflow = serde_json::from_value(migrated.clone())?;
     inspect_workflow(&g).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    // Neither early branch requires the other. Dropping the keyword
+    // extraction and clustering path must leave runnable token topics.
+    let mut standalone = g.clone();
+    standalone.remove("keyword_clustering");
+    standalone.remove("keyword_extraction");
+    inspect_workflow(&standalone).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    let mut keywords = g.clone();
+    keywords.remove("institution_topic_analysis");
+    inspect_workflow(&keywords).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    // A valid producer ID with an unrelated output is not a token stream.
+    let mut audit = standalone.nodes[2].outputs[0].clone();
+    audit.port_id = "audit_table".into();
+    standalone.nodes[2].outputs.push(audit);
+    standalone.edges.last_mut().unwrap().from_port = "audit_table".into();
+    let issue = inspect_workflow(&standalone).unwrap_err();
+    assert_eq!(issue.node_id.as_deref(), Some("institution_topic_analysis"));
+    assert!(issue.message.contains("词项"));
     g.nodes[4].inputs[0].port_type = "Unknown".into();
     assert!(inspect_workflow(&g).is_err());
     g.nodes[4].inputs[0].port_type = "KeywordTable".into();

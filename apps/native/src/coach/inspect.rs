@@ -21,7 +21,10 @@ pub(crate) enum Subject {
     Field(String),
     Node(String),
     NodeParams(String),
-    Ports(String, bool),
+    Port(String, bool, String),
+    // Passive bounds for placement, never an explanation or a lesson target.
+    Action,
+    Number,
     Reading,
     Feedback,
 }
@@ -53,7 +56,10 @@ impl Targets {
             .iter()
             .rev()
             .filter(|h| {
-                !matches!(h.what, Subject::Reading | Subject::Feedback) && h.bounds.contains(&pos)
+                !matches!(
+                    h.what,
+                    Subject::Action | Subject::Number | Subject::Reading | Subject::Feedback
+                ) && h.bounds.contains(&pos)
             })
             .min_by_key(|h| {
                 let b = h.bounds.size;
@@ -79,9 +85,9 @@ impl Targets {
         selected: Option<&Subject>,
         picked_at: Option<Point<Pixels>>,
         picking: bool,
-    ) -> Vec<Bounds<Pixels>> {
+        focused: Option<&str>,
+    ) -> placement::Obstacles {
         let hits = self.0.borrow();
-        let mut avoid = Vec::new();
         let target = if let Some(what) = selected {
             self.bounds_of(what, picked_at)
         } else {
@@ -95,19 +101,108 @@ impl Targets {
                 })
                 .map(|t| t.bounds)
         };
-        if let Some(bounds) = target {
-            avoid.push(bounds.dilate(px(9.)));
-        } else {
-            // Keep the first slot for the single hard target.
-            avoid.push(Bounds::default());
-        }
+        let mut avoid = placement::Obstacles {
+            target: target.map(|b| b.dilate(px(placement::HIGHLIGHT_PADDING))),
+            ..Default::default()
+        };
         for t in &*hits {
+            if matches!(&t.what, Subject::Page(_) | Subject::Control(_))
+                && t.bounds.size.height <= px(44.)
+            {
+                avoid.controls.push(t.bounds.dilate(px(3.)));
+            }
+            match &t.what {
+                Subject::Port(..) if picking => {
+                    // The picker also accepts a click on the name. Keep both
+                    // the name and its circle free of the floating launcher.
+                    avoid.actions.push(t.bounds);
+                    continue;
+                }
+                Subject::Action => {
+                    avoid.actions.push(t.bounds);
+                    continue;
+                }
+                // When numeric columns occupy the right half of the grid,
+                // the compact quick-statistics toolbar is one of the few
+                // remaining slots. Keep all of its real actions clickable.
+                Subject::Control(id)
+                    if matches!(
+                        id.as_str(),
+                        "quick-adjust"
+                            | "quick-draft"
+                            | "quick-details"
+                            | "quick-trace"
+                            | "quick-keep-one"
+                            | "quick-all"
+                            | "import-suggest"
+                            | "row-details"
+                            | "chart-switch"
+                            | "columns"
+                            | "read-evidence"
+                            | "load-all"
+                            | "review-result"
+                            | "copy-result"
+                    ) =>
+                {
+                    avoid.actions.push(t.bounds);
+                    continue;
+                }
+                // A file dialog can fill the entire compact window. Its two
+                // large browsing regions are safe resting places, but the
+                // buttons and inputs around them must stay clickable, even
+                // when the user previously parked the orb over the footer.
+                Subject::Control(id)
+                    if matches!(
+                        id.as_str(),
+                        "file-accept"
+                            | "file-cancel"
+                            | "file-name"
+                            | "file-new-folder-name"
+                            | "file-new-folder"
+                            | "file-search"
+                            | "file-address"
+                            | "file-back"
+                            | "file-up"
+                            | "file-go"
+                            | "file-refresh"
+                            | "file-retry"
+                            | "file-close"
+                    ) =>
+                {
+                    avoid.actions.push(t.bounds);
+                    continue;
+                }
+                Subject::Reading => {
+                    avoid.content.push(t.bounds);
+                    continue;
+                }
+                Subject::Number => {
+                    // A virtualized grid exposes only its visible cells. Merge
+                    // them per column so placement cost stays independent of
+                    // how many rows fit on the display.
+                    if let Some(column) = avoid
+                        .numbers
+                        .iter_mut()
+                        .find(|b| b.left() == t.bounds.left() && b.right() == t.bounds.right())
+                    {
+                        *column = column.union(&t.bounds);
+                    } else {
+                        avoid.numbers.push(t.bounds);
+                    }
+                    continue;
+                }
+                Subject::Field(key) if focused == Some(key.as_str()) => {
+                    avoid.content.push(t.bounds);
+                    continue;
+                }
+                _ => {}
+            }
             // The monitor and guide live in the navigation rail. When space
             // is tight, a card may cover the rail before a document action
             // or its preview. A selected rail item still wins as the target.
             let in_document = match &t.what {
                 Subject::Control(id) => !matches!(id.as_str(), "resource-open" | "guide-open"),
-                Subject::Reading | Subject::Ranking(..) => true,
+                Subject::Ranking(..) => true,
                 Subject::Field(_) => t.priority,
                 // A temporary notice spans the whole bottom strip. It cannot
                 // displace an open tutorial card onto the user's next action.
@@ -115,7 +210,7 @@ impl Targets {
                 _ => false,
             };
             if Some(&t.what) == selected || in_document {
-                avoid.push(t.bounds.dilate(px(5.)));
+                avoid.other.push(t.bounds.dilate(px(5.)));
             }
         }
         avoid
@@ -162,6 +257,14 @@ impl Targets {
 }
 
 impl Studio {
+    #[cfg(feature = "capture")]
+    pub(crate) fn orb_control_bounds(&self, key: &'static str) -> Option<Bounds<Pixels>> {
+        self.coach
+            .orb
+            .targets
+            .bounds_of(&Subject::Control(key.into()), None)
+    }
+
     pub(crate) fn orb_region<T: Styled + ParentElement>(&self, child: T, id: &'static str) -> T {
         if self.orb_inspecting() || self.orb_touring() || cfg!(feature = "capture") {
             self.orb_mark(child, Subject::Region(id))
@@ -171,6 +274,12 @@ impl Studio {
     }
     pub(crate) fn orb_inspecting(&self) -> bool {
         matches!(self.coach.orb.card, Some(Card::Pick | Card::Describe(_)))
+    }
+    pub(crate) fn orb_picking(&self) -> bool {
+        matches!(self.coach.orb.card, Some(Card::Pick))
+    }
+    pub(crate) fn orb_focused_key(&self) -> Option<&str> {
+        self.coach.orb.focused_field.as_deref()
     }
     pub(crate) fn orb_mark<T: ParentElement + Styled>(&self, control: T, subject: Subject) -> T {
         // A passive measurement for the independent replay. No assistant,
@@ -218,7 +327,7 @@ impl Studio {
         if self.practice_locked() {
             self.orb_register(control, Subject::Control("form-commit".into()), true)
         } else {
-            self.orb_exclusion(control)
+            self.orb_register(control.relative(), Subject::Action, false)
         }
     }
 
@@ -252,7 +361,7 @@ impl Studio {
 
     pub(super) fn orb_describe(&self, what: &Subject) -> Option<Answer> {
         let pair = match what {
-            Subject::Reading | Subject::Feedback => return None,
+            Subject::Action | Subject::Number | Subject::Reading | Subject::Feedback => return None,
             Subject::Region(id)=>orientation::region_info(id)?,
 
             Subject::Field(id) => self.editor.as_ref()?.orb_explain(id)?,
@@ -262,7 +371,7 @@ impl Studio {
             },
             Subject::Node(id) => self.orb_node_explanation(id)?,
             Subject::NodeParams(id) => self.orb_params_explanation(id)?,
-            Subject::Ports(id, output) => self.orb_ports_explanation(id, *output)?,
+            Subject::Port(id, output, port_id) => self.orb_port_explanation(id, *output, port_id)?,
             Subject::Page(page) => (page.label().into(), page_hint(*page).into()),
             Subject::Metric(page, n) => {
                 let (title,detail)=match page {
@@ -301,10 +410,43 @@ impl Studio {
         } else {
             key
         };
+        let import_help = match id {
+            "import-dedupe" => Some((
+                "切换去重方式",
+                "每个数字是该方式预计导入的总行数。问卷可选「保留独立行」，同一编号只留一份时选「按编号去重」。",
+            )),
+            "import-review" => Some((
+                "核对导入结果",
+                "按原始字段分组查看每份文件的保留数量、跳过原因和编号冲突。可选择整批的去重方式。",
+            )),
+            "import-suggest" => Some((
+                "使用建议",
+                "采用卡片中的正文列和元数据匹配，更新当前文件的预览。确认导入前仍可调整。",
+            )),
+            "exclude-source" => Some((
+                "移出本批",
+                "移除当前文件后重新核对其余文件。原始文件会保留。",
+            )),
+            "confirm-import" if !self.import.stale && self.import.blocked_file().is_some() => {
+                Some((
+                    "先处理没有有效记录的文件",
+                    "按提示调整读取设置、正文列或去重方式。若有多份文件，也可以将当前文件移出本批。",
+                ))
+            }
+            _ => None,
+        };
+        if let Some((title, body)) = import_help {
+            return Answer {
+                title: title.into(),
+                body: body.into(),
+                next: None,
+            };
+        }
         // Keep reverse lookup and forward highlighting on a single source of
         // truth. A row with multiple possible meanings must not guess a write.
         let special = match id {
             "corpus-view" => Some(Task::ChooseView),
+            "copy-result" => Some(Task::CopyRow),
             "confirm-import" => Some(if self.import.stale {
                 Task::Reinspect
             } else if rows(&self.import.preview["samples"])
@@ -378,14 +520,14 @@ pub(super) fn page_hint(page: Page) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bounds, Page, Pixels, Subject, Targets, page_hint, point, px, size};
+    use super::{Bounds, Page, Pixels, Subject, Targets, page_hint, placement, point, px, size};
     fn rect(x: f32, side: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(x)), size(px(side), px(side)))
     }
     #[test]
     fn prefer_local_controls_and_discard_stale_frames() {
         let hits = Targets::default();
-        let tiny = Subject::Ports("id".into(), true);
+        let tiny = Subject::Port("id".into(), true, "table".into());
         hits.record(tiny.clone(), false, rect(10., 12.));
         hits.record(Subject::Node("id".into()), false, rect(0., 65.));
         hits.record(Subject::Reading, false, rect(10., 8.));
@@ -411,8 +553,9 @@ mod tests {
         let pointer = point(px(17.), px(37.));
         assert_eq!(hits.bounds_of(&node, Some(pointer)), Some(rect(10., 60.)));
         assert_eq!(
-            hits.obstacles(Some(&node), Some(pointer), false)[0],
-            rect(10., 60.).dilate(px(9.))
+            hits.obstacles(Some(&node), Some(pointer), false, None)
+                .target,
+            Some(rect(10., 60.).dilate(px(9.)))
         );
     }
     #[test]
@@ -420,9 +563,83 @@ mod tests {
         let t = Targets::default();
         let secondary = rect(100., 35.);
         t.record(Subject::Control("source-options".into()), false, secondary);
-        let avoid = t.obstacles(None, None, false);
-        assert!(avoid[0].is_empty());
-        assert!(avoid[1..].iter().any(|b| b.contains(&secondary.center())));
+        let avoid = t.obstacles(None, None, false, None);
+        assert!(avoid.target.is_none());
+        assert!(avoid.other.iter().any(|b| b.contains(&secondary.center())));
+    }
+    #[test]
+    fn compact_quick_controls_take_priority_over_numeric_columns() {
+        let hits = Targets::default();
+        let area =
+            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let actions = [
+            ("quick-adjust", area(459., 91., 68., 28.)),
+            ("quick-draft", area(533., 91., 90., 28.)),
+            ("quick-details", area(630., 91., 65., 28.)),
+            ("quick-keep-one", area(609., 132., 88., 28.)),
+        ];
+        for (id, b) in actions {
+            hits.record(Subject::Control(id.into()), false, b);
+        }
+        hits.record(Subject::Number, false, area(285., 208., 420., 287.));
+        hits.record(
+            Subject::Control("row-details".into()),
+            false,
+            area(665., 166., 33., 28.),
+        );
+        hits.record(
+            Subject::Control("navigation".into()),
+            false,
+            area(12., 285., 49., 38.),
+        );
+        let avoid = hits.obstacles(None, None, false, None);
+        assert_eq!(avoid.actions.len(), actions.len() + 1);
+        let screen = size(px(724.), px(501.));
+        for start in [point(px(465.), px(108.)), placement::orb(screen, None)] {
+            assert!(avoid.obstructed(start));
+            assert!(!avoid.obstructed(placement::clear_orb(screen, start, &avoid)));
+        }
+    }
+    #[test]
+    fn file_footer_stays_clickable_even_when_the_saved_orb_covers_create() {
+        let hits = Targets::default();
+        let button = Bounds::new(point(px(634.), px(435.)), size(px(53.), px(30.)));
+        let input = Bounds::new(point(px(99.), px(432.)), size(px(463.), px(35.)));
+        let list = Bounds::new(point(px(169.), px(134.)), size(px(534.), px(284.)));
+        hits.record(Subject::Control("file-list".into()), false, list);
+        hits.record(
+            Subject::Control("file-new-folder-name".into()),
+            false,
+            input,
+        );
+        hits.record(Subject::Control("file-accept".into()), false, button);
+        let avoid = hits.obstacles(None, None, false, None);
+        assert_eq!(avoid.actions, [input, button]);
+        assert!(avoid.target.is_none());
+        let screen = size(px(724.), px(501.));
+        let saved = placement::orb(screen, Some([1., 1.]));
+        assert!(avoid.obstructed(saved));
+        assert!(!avoid.obstructed(placement::clear_orb(screen, saved, &avoid)));
+    }
+    #[test]
+    fn passive_controls_and_numbers_follow_the_live_frame_only() {
+        let hits = Targets::default();
+        let action = rect(21., 20.);
+        let first = rect(60., 11.);
+        let second = Bounds::new(point(first.left(), px(90.)), first.size);
+        hits.record(Subject::Action, false, action);
+        hits.record(Subject::Number, false, first);
+        hits.record(Subject::Number, false, second);
+        hits.record(Subject::Field("body".into()), false, rect(150., 66.));
+        let avoid = hits.obstacles(None, None, false, Some("body"));
+        assert_eq!(avoid.actions, [action]);
+        assert_eq!(avoid.content, [rect(150., 66.)]);
+        assert_eq!(avoid.numbers, [first.union(&second)]);
+        assert!(avoid.target.is_none());
+        assert!(hits.hit(action.center()).is_none() && hits.hit(first.center()).is_none());
+        hits.reset();
+        let empty = hits.obstacles(None, None, false, None);
+        assert!(empty.actions.is_empty() && empty.content.is_empty() && empty.numbers.is_empty());
     }
     #[test]
     fn prioritize_the_work_area_until_the_user_points_to_the_sidebar() {
@@ -435,11 +652,11 @@ mod tests {
             false,
             rect(300., 30.),
         );
-        let avoid = hits.obstacles(None, None, false);
-        assert_eq!(avoid.len(), 2);
-        assert!(avoid[1].contains(&rect(300., 30.).center()));
-        let aimed = hits.obstacles(Some(&monitor), None, false);
-        assert!(aimed[0].contains(&rect(42., 32.).center()));
+        let avoid = hits.obstacles(None, None, false, None);
+        assert_eq!(avoid.other.len(), 1);
+        assert!(avoid.other[0].contains(&rect(300., 30.).center()));
+        let aimed = hits.obstacles(Some(&monitor), None, false, None);
+        assert!(aimed.target.unwrap().contains(&rect(42., 32.).center()));
     }
     #[test]
     fn transient_feedback_never_displaces_a_guided_target_or_intercepts_inspection() {
@@ -447,12 +664,13 @@ mod tests {
         let strip = rect(250., 120.);
         hits.record(Subject::Feedback, false, strip);
         assert!(hits.hit(strip.center()).is_none());
-        assert_eq!(hits.obstacles(None, None, false).len(), 2);
+        assert_eq!(hits.obstacles(None, None, false, None).other.len(), 1);
         hits.record(Subject::Control("mapping".into()), true, rect(110., 30.));
         hits.record(Subject::Reading, false, rect(160., 40.));
         assert!(
             !hits
-                .obstacles(None, None, false)
+                .obstacles(None, None, false, None)
+                .other
                 .iter()
                 .any(|r| r.contains(&strip.center()))
         );
@@ -463,9 +681,9 @@ mod tests {
         t.record(Subject::Reading, false, rect(60., 10.));
         t.record(Subject::Control("run".into()), true, rect(10., 20.));
         assert_eq!(
-            t.obstacles(None, None, false)[0],
-            rect(10., 20.).dilate(px(9.))
+            t.obstacles(None, None, false, None).target,
+            Some(rect(10., 20.).dilate(px(9.)))
         );
-        assert!(t.obstacles(None, None, true)[0].is_empty());
+        assert!(t.obstacles(None, None, true, None).target.is_none());
     }
 }

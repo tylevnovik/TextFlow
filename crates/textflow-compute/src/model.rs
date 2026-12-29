@@ -33,6 +33,51 @@ pub struct Document {
     pub metadata: serde_json::Value,
 }
 
+/// A display label generated at import is never an analytical title. Older
+/// projects have no explicit origin. In that case only an exact match with
+/// the recorded source stem is treated as a generated title.
+pub fn title_from_filename(title: &str, extra: &serde_json::Value) -> bool {
+    match extra["_title_origin"].as_str() {
+        Some("filename") => true,
+        Some("field" | "edited") => false,
+        _ => extra["_source_file_name"]
+            .as_str()
+            .and_then(|name| std::path::Path::new(name).file_stem())
+            .is_some_and(|stem| stem == title),
+    }
+}
+
+/// Recover hard field boundaries for source alignment without changing the
+/// saved original, the token stream, or the text seen by semantic models.
+pub fn keyword_context<'a>(text: &'a str, breaks: &serde_json::Value) -> std::borrow::Cow<'a, str> {
+    let Some(offsets) = breaks.as_array().filter(|v| !v.is_empty()) else {
+        return text.into();
+    };
+    let mut context = String::with_capacity(text.len().saturating_add(offsets.len()));
+    let mut start = 0;
+    for pos in offsets
+        .iter()
+        .filter_map(|v| usize::try_from(v.as_u64()?).ok())
+    {
+        if pos > start && pos < text.len() && text.is_char_boundary(pos) {
+            context.push_str(&text[start..pos]);
+            context.push('\n');
+            start = pos;
+        }
+    }
+    context.push_str(&text[start..]);
+    context.into()
+}
+
+impl Document {
+    pub(crate) fn synthetic_title(&self) -> bool {
+        title_from_filename(
+            self.title.as_deref().unwrap_or_default(),
+            &self.metadata["extra_metadata"],
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -93,6 +138,16 @@ pub enum TokenizerBackend {
     Default,
     JiebaExact,
     Character,
+}
+/// Explicit compatibility profile for saved tokenizers from Studio 0.4.4.
+/// New substring users can still use Unicode words and canonical phrase keys.
+#[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PhraseMatching {
+    #[default]
+    Word,
+    Substring,
+    Legacy,
 }
 #[derive(Clone, Copy, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -189,6 +244,14 @@ pub struct Options {
     pub use_custom_lexicon: bool,
     pub use_phrase_lexicon: bool,
     pub preserve_domain_phrases: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub phrase_matching: PhraseMatching,
+    #[serde(skip_serializing_if = "is_default")]
+    pub english_lemma: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lemma_exceptions_text: String,
+    #[serde(skip_serializing_if = "is_default")]
+    pub protect_negations: bool,
     pub split_hyphenated_terms: bool,
     pub split_slash_terms: bool,
     pub normalize_camel_case: bool,
@@ -278,6 +341,18 @@ pub struct Options {
 pub struct VectorBranches {
     pub keyword_cluster_k: usize,
     pub similarity_feature_count: Option<usize>,
+    /// First-generation v2 workflows linked institution topics directly
+    /// to their token stream, independently of keyword clustering.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub institution_topic_from_tokens: bool,
+}
+
+impl Options {
+    pub(crate) fn institution_topic_from_tokens(&self) -> bool {
+        self.branches
+            .as_ref()
+            .is_some_and(|b| b.institution_topic_from_tokens)
+    }
 }
 
 impl Default for Options {
@@ -309,6 +384,10 @@ impl Default for Options {
             use_custom_lexicon: true,
             use_phrase_lexicon: true,
             preserve_domain_phrases: true,
+            phrase_matching: PhraseMatching::Word,
+            english_lemma: false,
+            lemma_exceptions_text: String::new(),
+            protect_negations: false,
             split_hyphenated_terms: true,
             split_slash_terms: false,
             normalize_camel_case: true,
@@ -435,6 +514,9 @@ pub struct Report {
     pub options: Options,
     pub document_count: usize,
     pub token_count: usize,
+    pub preparation: Preparation,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub phrase_labels: std::collections::BTreeMap<String, String>,
     pub enabled_rules: usize,
     pub batches: Vec<&'static str>,
     pub clusters: Clusters,
@@ -455,6 +537,56 @@ pub struct Report {
     pub keyword_prefixes: std::collections::BTreeMap<String, Vec<usize>>,
     pub duration_ms: f64,
     pub tables: Tables,
+}
+
+/// First rejecting step wins. Language exclusions count unmatched runs,
+/// unrecognized counts individual symbols, all other drops count tokens.
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Preparation {
+    pub empty_documents: usize,
+    pub input_documents: usize,
+    pub clean_documents: usize,
+    pub normalized_documents: usize,
+    pub tokenized_documents: usize,
+    pub tokenized_terms: usize,
+    pub dictionary_documents: usize,
+    pub dictionary_terms: usize,
+    pub unrecognized: usize,
+    pub language: usize,
+    pub before_filter_length: usize,
+    pub exclusion: usize,
+    pub stopwords: usize,
+    pub min_length: usize,
+    pub max_length: usize,
+    pub numeric: usize,
+    pub min_tf: usize,
+    pub min_df: usize,
+    pub pos: usize,
+}
+
+impl std::ops::AddAssign for Preparation {
+    fn add_assign(&mut self, rhs: Self) {
+        self.empty_documents += rhs.empty_documents;
+        self.input_documents += rhs.input_documents;
+        self.clean_documents += rhs.clean_documents;
+        self.normalized_documents += rhs.normalized_documents;
+        self.tokenized_documents += rhs.tokenized_documents;
+        self.tokenized_terms += rhs.tokenized_terms;
+        self.dictionary_documents += rhs.dictionary_documents;
+        self.dictionary_terms += rhs.dictionary_terms;
+        self.unrecognized += rhs.unrecognized;
+        self.language += rhs.language;
+        self.before_filter_length += rhs.before_filter_length;
+        self.exclusion += rhs.exclusion;
+        self.stopwords += rhs.stopwords;
+        self.min_length += rhs.min_length;
+        self.max_length += rhs.max_length;
+        self.numeric += rhs.numeric;
+        self.min_tf += rhs.min_tf;
+        self.min_df += rhs.min_df;
+        self.pos += rhs.pos;
+    }
 }
 
 /// Pass the owning operation's details, resolving shared semantic runs first.
@@ -533,6 +665,10 @@ pub struct Frequency {
     pub ratio: f64,
     pub word_length: usize,
     pub avg_per_doc: f64,
+    /// After upstream filtering and focus, before frequency-table thresholds.
+    pub retained_tokens: usize,
+    pub documents_in_scope: usize,
+    pub coverage_ratio: f64,
 }
 #[derive(Debug, Serialize)]
 pub struct TermDoc {
@@ -552,12 +688,18 @@ pub struct TermYear {
     pub df_in_year: usize,
     pub ratio_in_year: f64,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Default)]
 pub struct Cooccurrence {
     pub term_a: Arc<str>,
     pub term_b: Arc<str>,
     pub cooccurrence_count: usize,
+    pub document_support: usize,
+    pub count_unit: &'static str,
     pub score: f64,
+    pub score_method: &'static str,
+    pub unit_support_a: usize,
+    pub unit_support_b: usize,
+    pub total_units: usize,
 }
 #[derive(Debug, Serialize)]
 pub struct Similarity {
@@ -589,6 +731,12 @@ pub struct Keyword {
     pub keyword: Arc<str>,
     pub score: f64,
     pub rank: usize,
+    /// Actual candidate fields, unioned over contributing documents for a
+    /// project result. This never includes a generated display title.
+    pub source_fields: &'static str,
+    /// Number of document top-k lists supporting this aggregate. A corpus
+    /// ranker does not use this aggregation and leaves the value empty.
+    pub document_count: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
@@ -596,6 +744,8 @@ pub struct InstitutionKeyword {
     pub institution: Arc<str>,
     pub keyword: Arc<str>,
     pub cooccurrence_count: usize,
+    pub contribution: f64,
+    pub counting: crate::tuning::InstitutionCounting,
     pub year: Option<i64>,
     pub score: f64,
 }
@@ -645,6 +795,26 @@ pub struct Topic {
     pub document_count: usize,
     pub average_topic_score: f64,
     pub top_terms: String,
+    /// Present on every row of a fitted NMF/LDA model, never on cluster summaries.
+    #[serde(flatten)]
+    pub diagnostics: Option<TopicDiagnostics>,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct TopicDiagnostics {
+    pub topic_coherence_npmi: Option<f64>,
+    pub topic_pair_count: usize,
+    pub topic_term_count: usize,
+    pub topic_exclusivity: Option<f64>,
+    pub topic_diversity: Option<f64>,
+    pub topic_stability: Option<f64>,
+    pub topic_stability_runs: usize,
+    pub topic_matched_runs: usize,
+    pub label_locked: bool,
+    pub label_source: &'static str,
+    pub label_similarity: Option<f64>,
+    pub original_topic_label: Arc<str>,
+    pub topic_year_counts: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -653,6 +823,8 @@ pub struct InstitutionTopic {
     pub topic_id: usize,
     pub topic_label: Arc<str>,
     pub cooccurrence_count: usize,
+    pub contribution: f64,
+    pub counting: crate::tuning::InstitutionCounting,
     pub representative_terms: Vec<Arc<str>>,
     pub year: Option<i64>,
 }

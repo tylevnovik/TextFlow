@@ -140,6 +140,36 @@ impl Compiled {
         let mut entries = HashMap::<Kind, HashMap<Box<str>, usize>>::new();
         let mut single = HashSet::new();
         let mut vocab = HashSet::new();
+        let mut phrase_aliases = HashMap::new();
+        if !filter_only
+            && stage != Stage::Filtered
+            && options.phrase_matching != PhraseMatching::Legacy
+            && options.preserve_domain_phrases
+        {
+            for rule in rules
+                .iter()
+                .filter(|r| r.kind == Kind::PhraseLexicon && enabled(r, options))
+            {
+                let target = phrase_key(&rule.source, rule.target.as_deref());
+                for spelling in [rule.source.as_str(), &target] {
+                    if spelling.contains([' ', '_', '\t', '\r', '\n']) {
+                        phrase_aliases
+                            .entry(phrase_key(spelling, None).to_lowercase())
+                            .or_insert_with(|| target.clone());
+                    }
+                }
+            }
+        }
+        let lemma_exceptions = if raw && options.english_lemma {
+            options
+                .lemma_exceptions_text
+                .split(|c: char| c.is_whitespace() || matches!(c, ',' | '，' | ';' | '；' | '、'))
+                .filter(|s| !s.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut seen = HashSet::with_capacity(if stage == Stage::Filtered {
             0
         } else {
@@ -160,6 +190,17 @@ impl Compiled {
             // must not be discarded as a duplicate of \d.
             let (key, replacement) = if rule.kind == Kind::RegexRules {
                 (Cow::Borrowed(rule.source.as_str()), Cow::Borrowed(target))
+            } else if let Some(canonical) = words::alias(&phrase_aliases, &rule.source)
+                && matches!(
+                    rule.kind,
+                    Kind::Stopwords
+                        | Kind::ExclusionTerms
+                        | Kind::StandardTerms
+                        | Kind::SynonymMap
+                        | Kind::NearSynonymMap
+                )
+            {
+                (lower(canonical), lower(target))
             } else {
                 (lower(&rule.source), lower(target))
             };
@@ -173,10 +214,12 @@ impl Compiled {
                 Kind::PhraseLexicon if raw && options.preserve_domain_phrases => {
                     phrases.push(Phrase {
                         row,
-                        target: if target.is_empty() {
+                        target: if target.is_empty()
+                            && options.phrase_matching == PhraseMatching::Legacy
+                        {
                             rule.source.replace(' ', "_")
                         } else {
-                            target.to_owned()
+                            phrase_key(&rule.source, rule.target.as_deref())
                         },
                         pattern: OnceLock::new(),
                     });
@@ -250,9 +293,11 @@ impl Compiled {
         Ok(Self {
             substitutions,
             entries,
+            enabled_rules: seen.len(),
+            phrase_aliases,
+            lemma_exceptions,
             single: Arc::new(single),
             jieba,
-            enabled_rules: seen.len(),
             phrases,
             index,
         })

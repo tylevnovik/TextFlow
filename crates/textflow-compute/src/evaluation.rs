@@ -1,199 +1,286 @@
-//! Cluster diagnostics use the two plotted coordinates, as in the original
-//! analysis. Never materialize the n by n distance matrix. Independent rows
-//! may be scored in parallel; add results in document order.
-use crate::{AnalysisTuning, StageRun, Tables, tuning::EvaluationDistance};
-use rayon::prelude::*;
+//! Compare the plotted and original feature spaces without changing the
+//! document clustering. Candidate K fits and randomized starts are opt-in.
+mod geometry;
+mod scoring;
+use crate::{
+    AnalysisTuning, ClusterInfo, Options, RunControl, StageRun, Tables,
+    features::spherical::Vectors, stability::adjusted_rand, tuning::EvaluationSpace,
+};
+use anyhow::{Result, ensure};
+use geometry::Point;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Instant};
-use textflow_kernels::runtime;
-
-#[derive(Clone, Copy, Default)]
-struct Point(f64, f64);
-impl Point {
-    fn distance(self, other: Self, metric: EvaluationDistance) -> f64 {
-        let (x, y) = (self.0 - other.0, self.1 - other.1);
-        match metric {
-            EvaluationDistance::Euclidean => (x * x + y * y).sqrt(),
-            EvaluationDistance::Manhattan => x.abs() + y.abs(),
-        }
-    }
-}
-
-#[derive(Default)]
-struct Center {
-    count: usize,
-    mean: Point,
-    spread: f64,
-}
 
 fn six(v: f64) -> f64 {
     (v * 1e6).round_ties_even() / 1e6
 }
-
-#[cfg(test)]
-fn evaluate(points: &[(usize, Point)]) -> Vec<Value> {
-    evaluate_with(points, &Default::default(), &Default::default())
-}
-
-fn evaluate_with(
-    points: &[(usize, Point)],
-    control: &crate::RunControl,
-    cfg: &AnalysisTuning,
-) -> Vec<Value> {
-    if points.is_empty() {
-        return vec![];
-    }
-    let mut groups = BTreeMap::<usize, Center>::new();
-    for &(id, p) in points {
-        let center = groups.entry(id).or_default();
-        center.count += 1;
-        center.mean.0 += p.0;
-        center.mean.1 += p.1;
-    }
-    for c in groups.values_mut() {
-        c.mean.0 /= c.count as f64;
-        c.mean.1 /= c.count as f64;
-    }
-    let labels = groups
-        .keys()
-        .copied()
-        .enumerate()
-        .map(|(i, k)| (k, i))
-        .collect::<BTreeMap<_, _>>();
-    let mut centers = groups.into_values().collect::<Vec<_>>();
-    let rows = points
-        .iter()
-        .map(|&(id, p)| {
-            let k = labels[&id];
-            let c = &mut centers[k];
-            c.spread += p.distance(c.mean, cfg.evaluation_distance) / c.count as f64;
-            (k, p)
-        })
-        .collect::<Vec<_>>();
-    let (n, k) = (rows.len(), centers.len());
-    let mut silhouette = 0.;
-    let mut davies = 0.;
-    if k >= 2 && n > k {
-        let score = |&(own, p): &(usize, Point)| {
-            if control.should_abort_work() {
-                return 0.;
-            }
-            if centers[own].count <= 1 {
-                return 0.;
-            }
-            let mut distances = [0.; 32]; // validated upper bound of the clustering operator
-            for &(j, q) in &rows {
-                distances[j] += p.distance(q, cfg.evaluation_distance);
-            }
-            let a = distances[own] / (centers[own].count - 1) as f64;
-            let b = centers
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| *i != own)
-                .map(|(i, c)| distances[i] / c.count as f64)
-                .fold(f64::INFINITY, f64::min);
-            if a.max(b) == 0. {
-                0.
-            } else {
-                (b - a) / a.max(b)
-            }
-        };
-        let samples = sample_size(n, cfg.silhouette_samples);
-        let at = |i: usize| {
-            score(&rows[((2 * i as u128 + 1) * n as u128 / (2 * samples as u128)) as usize])
-        };
-        silhouette = if n >= 384 && runtime::threads() > 1 {
-            runtime::install(|| (0..samples).into_par_iter().map(at).collect::<Vec<_>>())
-                .into_iter()
-                .sum::<f64>()
-        } else {
-            (0..samples).map(at).sum::<f64>()
-        } / samples as f64;
-        if centers.iter().any(|a| a.spread > 1e-8) {
-            for a in &centers {
-                let worst = centers
-                    .iter()
-                    .map(|b| {
-                        let distance = a.mean.distance(b.mean, cfg.evaluation_distance);
-                        if distance == 0. {
-                            0.
-                        } else {
-                            (a.spread + b.spread) / distance
-                        }
-                    })
-                    .fold(0., f64::max);
-                davies += worst / k as f64;
-            }
-        }
-    }
-    let mut rows = vec![
-        json!({"row_type":"overall","cluster_id":null,"cluster_count":k,"cluster_size":n,
-        "silhouette_score":six(silhouette),"davies_bouldin_score":six(davies)}),
-    ];
-    if !cfg.cluster_breakdown {
-        return rows;
-    }
-    for (id, i) in labels {
-        let c = &centers[i];
-        rows.push(json!({"row_type":"cluster","cluster_id":id,"cluster_size":c.count,"cluster_share":six(c.count as f64/n as f64),
-            "centroid_x":six(c.mean.0),"centroid_y":six(c.mean.1),
-            "silhouette_score":six(silhouette),"davies_bouldin_score":six(davies)}));
-    }
-    rows
-}
-
 fn sample_size(n: usize, limit: usize) -> usize {
     if limit == 0 { n } else { n.min(limit) }
 }
+fn valid_partition(n: usize, groups: usize) -> bool {
+    groups >= 2 && groups < n
+}
+
+/// Every replicate is compared with the deterministic partition of the same
+/// requested K. Empty rows never contribute to either partition.
+fn stability(
+    summary: &mut Value,
+    data: &Vectors,
+    labels: &[usize],
+    reference: &ClusterInfo,
+    cfg: &AnalysisTuning,
+) -> Result<Vec<Value>> {
+    let mut diagnostics = Vec::new();
+    let requested = reference.requested;
+    summary["converged"] = json!(reference.converged);
+    summary["iterations"] = json!(reference.iterations);
+    if !valid_partition(labels.len(), reference.groups) {
+        // Two equally trivial partitions agree perfectly by convention.
+        // That is not evidence for a stable, usable clustering.
+        summary["stability_runs"] = json!(0);
+        if cfg.stability_runs > 0 {
+            summary["stability_ari"] = Value::Null;
+            summary["stability_min_ari"] = Value::Null;
+        }
+        return Ok(diagnostics);
+    }
+    let (mut minimum, mut sum) = (1f64, 0.);
+    for run in 0..cfg.stability_runs {
+        data.control.check()?;
+        let seed = cfg.evaluation_seed.wrapping_add(run as u32);
+        let fit = data.fit_seeded(requested, cfg.document_iterations, seed);
+        data.control.check()?;
+        let other = fit.labels.into_iter().flatten().collect::<Vec<_>>();
+        ensure!(other.len() == labels.len(), "稳定性复算未覆盖相同的文档");
+        let ari = adjusted_rand(labels, &other);
+        minimum = minimum.min(ari);
+        sum += ari;
+        diagnostics.push(
+            json!({"requested_k":requested,"seed":seed,"cluster_count":fit.info.groups,
+            "converged":fit.info.converged,"iterations":fit.info.iterations,"ari":six(ari)}),
+        );
+    }
+    summary["stability_runs"] = json!(diagnostics.len());
+    if !diagnostics.is_empty() {
+        summary["stability_ari"] = json!(six(sum / diagnostics.len() as f64));
+        summary["stability_min_ari"] = json!(six(minimum));
+        summary["evaluation_seed"] = json!(cfg.evaluation_seed);
+    }
+    Ok(diagnostics)
+}
+
 pub(crate) fn run(
     t: &mut Tables,
     ops: &mut BTreeMap<String, StageRun>,
-    preview: bool,
-    cfg: &AnalysisTuning,
-    control: &crate::RunControl,
-) {
+    options: &Options,
+    data: &Vectors,
+    reference: &ClusterInfo,
+    active_features: usize,
+) -> Result<()> {
     let start = Instant::now();
-    let points = t
+    let cfg = &options.tuning;
+    let control = &data.control;
+    let docs = t
         .clustering_result
         .iter()
-        .map(|r| (r.cluster_id, Point(r.x, r.y)))
+        .map(|d| d.doc_id.as_ref())
         .collect::<Vec<_>>();
-    let rows = evaluate_with(&points, control, cfg);
-    let mut op = StageRun::elapsed(
-        start,
-        "二维轮廓系数与 Davies–Bouldin 指数",
-        points.len(),
-        rows.len(),
-    );
-    op.details = json!({"dimensions":["x","y"],"metric":cfg.evaluation_distance, "silhouette_samples":sample_size(points.len(),cfg.silhouette_samples), "cluster_breakdown":cfg.cluster_breakdown,"pair_matrix":false});
-    if preview {
+    let labels = t
+        .clustering_result
+        .iter()
+        .map(|d| d.cluster_id)
+        .collect::<Vec<_>>();
+    let n = docs.len();
+    // group_documents iterates in original document order, excluding zero
+    // rows. Never reconstruct the feature space from displayed labels.
+    let points = match cfg.evaluation_space {
+        EvaluationSpace::Projection => t
+            .clustering_result
+            .iter()
+            .map(|d| Point::Plane(d.x, d.y))
+            .collect::<Vec<_>>(),
+        EvaluationSpace::Tfidf => data
+            .rows
+            .iter()
+            .filter(|r| !r.is_empty())
+            .map(|row| {
+                let norm = row.iter().map(|&(_, v)| v * v).sum::<f64>().sqrt();
+                Point::Vector(row, norm)
+            })
+            .collect::<Vec<_>>(),
+    };
+    let mut rows = scoring::evaluate(&points, &docs, &labels, cfg, control, cfg.cluster_breakdown)?;
+    let mut trials = Vec::new();
+    let candidates = cfg.candidate_ks()?;
+    let dimensions = match cfg.evaluation_space {
+        EvaluationSpace::Projection => 2,
+        EvaluationSpace::Tfidf => active_features,
+    };
+    for row in &mut rows {
+        row["requested_k"] = json!(options.cluster_k);
+    }
+    if let Some(total) = rows.first_mut() {
+        trials = stability(total, data, &labels, reference, cfg)?;
+        for &k in candidates.iter().filter(|&&k| k != options.cluster_k) {
+            control.check()?;
+            let fit = data.fit(k, cfg.document_iterations);
+            control.check()?;
+            let alternate = fit.labels.into_iter().flatten().collect::<Vec<_>>();
+            let mut row = scoring::evaluate(&points, &docs, &alternate, cfg, control, false)?
+                .pop()
+                .expect("nonempty clustering");
+            row["row_type"] = json!("candidate");
+            row["requested_k"] = json!(k);
+            trials.extend(stability(&mut row, data, &alternate, &fit.info, cfg)?);
+            rows.push(row);
+        }
+    }
+    for row in &mut rows {
+        row["evaluation_space"] = json!(cfg.evaluation_space);
+        row["evaluation_distance"] = json!(cfg.evaluation_distance);
+        row["document_weight"] = json!(cfg.document_weight);
+        row["evaluation_dimensions"] = json!(dimensions);
+        if row["row_type"] != "cluster" && row["requested_k"] != row["cluster_count"] {
+            row["evaluation_note"] = json!(format!(
+                "请求 {} 组，实际只分出 {} 组。{}",
+                row["requested_k"],
+                row["cluster_count"],
+                row["evaluation_note"].as_str().unwrap_or_default()
+            ));
+        }
+    }
+    let method = match cfg.evaluation_space {
+        EvaluationSpace::Projection => "二维投影轮廓系数与 Davies–Bouldin 指数",
+        EvaluationSpace::Tfidf => "原聚类向量轮廓系数与 Davies–Bouldin 指数",
+    };
+    let mut op = StageRun::elapsed(start, method, n, rows.len());
+    let primary = rows.first().unwrap_or(&Value::Null);
+    let samples = primary["sample_count"].as_u64().unwrap_or(0);
+    let runs = primary["stability_runs"].as_u64().unwrap_or(0);
+    let evaluated_ks = rows
+        .iter()
+        .filter(|row| row["row_type"] == "candidate")
+        .map(|row| &row["requested_k"])
+        .collect::<Vec<_>>();
+    op.details = json!({
+        "space":cfg.evaluation_space,
+        "dimensions":if cfg.evaluation_space==EvaluationSpace::Projection {json!(["x","y"])} else {json!(dimensions)},
+        "document_weight":cfg.document_weight,"active_features":active_features,"matrix_width":data.width,
+        "metric":cfg.evaluation_distance, "sample_count":samples,"sampled_clusters":primary["sampled_clusters"],
+        "silhouette_samples":samples,"requested_samples":cfg.silhouette_samples,
+        "population":n,"excluded_empty":reference.zero_rows,
+        "cluster_breakdown":cfg.cluster_breakdown,"pair_matrix":false,"requested_k":reference.requested,
+        "cluster_count":reference.groups,"evaluation_note":primary["evaluation_note"],
+        "db_defined":primary["davies_bouldin_score"].is_number(),
+        "candidate_ks":candidates,"evaluated_ks":evaluated_ks,
+        "stability_runs":runs,"requested_stability_runs":cfg.stability_runs,
+        "stability_total_runs":trials.len(),"evaluation_seed":cfg.evaluation_seed,
+        "stability_reference":"deterministic_richest_then_farthest","stability_trials":trials
+    });
+    if options.preview_stages {
         op.samples = rows.iter().take(5).cloned().collect();
     }
     ops.insert("cluster_evaluation".into(), op);
     t.extra.insert("cluster_evaluation_table", rows);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn known_two_group_scores_and_singletons() {
-        let points = [
-            (2, Point(0., 0.)),
-            (2, Point(2., 0.)),
-            (7, Point(10., 0.)),
-            (7, Point(12., 0.)),
-        ];
-        let r = evaluate(&points);
+    fn known_two_group_scores_and_singletons() -> Result<()> {
+        let p = [0., 2., 10., 12.].map(|x| Point::Plane(x, 0.));
+        let evaluate = |n: usize| {
+            scoring::evaluate(
+                &p[..n],
+                &["a", "b", "c", "d"][..n],
+                &[2, 2, 7, 7][..n],
+                &Default::default(),
+                &Default::default(),
+                true,
+            )
+        };
+        let r = evaluate(4)?;
         assert_eq!(r[0]["silhouette_score"], six(1. - 1. / 11. - 1. / 9.));
         assert_eq!(r[0]["davies_bouldin_score"], 0.2);
         assert_eq!(r[1]["centroid_x"], 1.);
         assert_eq!(r[2]["cluster_id"], 7);
-        assert_eq!(evaluate(&points[..2])[0]["silhouette_score"], 0.);
-        assert_eq!(
-            evaluate(&points[..3])[0]["silhouette_score"],
-            six((0.8 + 0.75) / 3.)
+        assert!(evaluate(2)?[0]["silhouette_score"].is_null());
+        assert_eq!(evaluate(3)?[0]["silhouette_score"], six((0.8 + 0.75) / 3.));
+        assert_eq!(evaluate(3)?[1]["silhouette_score"], 0.775);
+        assert_eq!(evaluate(3)?[2]["silhouette_score"], 0.);
+        assert_eq!(r[1]["weakest_doc_id"], "b");
+        assert_eq!(r[1]["nearest_cluster_id"], 7);
+        assert_eq!(r[2]["db_component"], 0.2);
+        assert!(r[2]["davies_bouldin_score"].is_null());
+        assert!(evaluate(0)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn identical_centers_are_undefined_even_if_both_groups_are_compact() -> Result<()> {
+        for xy in [[1., 1., 1., 1.], [0., 2., 1., 1.]] {
+            let points = xy.map(|x| Point::Plane(x, 0.));
+            let rows = scoring::evaluate(
+                &points,
+                &["a", "b", "c", "d"],
+                &[1, 1, 2, 2],
+                &Default::default(),
+                &Default::default(),
+                true,
+            )?;
+            assert!(rows[0]["davies_bouldin_score"].is_null());
+            assert!(rows[0]["silhouette_score"].is_number());
+            assert!(
+                rows[0]["evaluation_note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("重合")
+            );
+            assert!(rows[1]["db_component"].is_null());
+            assert!(rows[2]["db_component"].is_null());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unobserved_cluster_is_unknown_and_ordered_ks_are_unique() -> Result<()> {
+        let p = [0., 2., 10., 12.].map(|x| Point::Plane(x, 0.));
+        let cfg = AnalysisTuning {
+            silhouette_samples: 1,
+            evaluation_k_values: "4,3-5，2".into(),
+            ..Default::default()
+        };
+        assert_eq!(cfg.candidate_ks()?, [4, 3, 5, 2]);
+        let r = scoring::evaluate(
+            &p,
+            &["a", "b", "c", "d"],
+            &[2, 2, 7, 7],
+            &cfg,
+            &Default::default(),
+            true,
+        )?;
+        assert_eq!(r[0]["sampled_clusters"], 1);
+        assert!(
+            r[0]["evaluation_note"]
+                .as_str()
+                .unwrap()
+                .contains("只抽到 1/2 组")
         );
-        assert!(evaluate(&[]).is_empty());
+        assert_eq!(r[1]["sample_count"], 0);
+        assert!(r[1]["silhouette_score"].is_null());
+        assert_eq!(r[2]["sample_count"], 1);
+        for invalid in ["0", "33", "abc", "5-2", "1-1000000000", ","] {
+            assert!(
+                AnalysisTuning {
+                    evaluation_k_values: invalid.into(),
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        Ok(())
     }
 }

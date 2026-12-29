@@ -18,7 +18,7 @@ pub(super) fn hint<'a>(key: &str, description: &'a str) -> &'a str {
         }
         "values_text" => "多个条件值用英文逗号分隔。相等和数值比较使用第一个值。",
         "dedupe_keys_text" => "按这些字段的组合去重。使用英文字段名，多个字段用英文逗号分隔。",
-        "comparison_groups_text" => "多个对比分组用英文逗号分隔。",
+        "comparison_groups_text" => "多个对比分组用逗号或换行分隔。留空选全部，另列基准组供核对。",
         "join_keys_text" => "使用左右两表共有的字段名，多个字段用英文逗号分隔。",
         "review_id" => "关联复核队列中的一项任务。运行时按当时的处理状态判断。",
         "resource_id" => "当前项目词表标识为 project:dictionary_set。可用选择词表节点指定分表。",

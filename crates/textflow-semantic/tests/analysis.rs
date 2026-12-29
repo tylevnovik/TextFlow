@@ -80,6 +80,11 @@ fn accepts_sane_defaults_rejects_invalid_values_and_bad_inputs() {
         "duplicate_limit",
         "search_limit",
         "search_min_similarity",
+        "bm25_k1",
+        "bm25_b",
+        "rrf_constant",
+        "lexical_weight",
+        "semantic_weight",
         "topic_terms",
         "cluster_iterations",
         "projection_iterations",
@@ -102,6 +107,13 @@ fn accepts_sane_defaults_rejects_invalid_values_and_bad_inputs() {
         r#"{"search_limit":257}"#,
         r#"{"search_min_similarity":-1.1}"#,
         r#"{"search_min_similarity":1.1}"#,
+        r#"{"bm25_k1":-0.01}"#,
+        r#"{"bm25_k1":101}"#,
+        r#"{"bm25_b":1.05}"#,
+        r#"{"rrf_constant":1001}"#,
+        r#"{"semantic_weight":-0.05}"#,
+        r#"{"lexical_weight":101}"#,
+        r#"{"hybrid":true,"semantic_weight":0,"lexical_weight":0}"#,
         r#"{"topic_terms":65}"#,
         r#"{"cluster_iterations":0}"#,
         r#"{"cluster_iterations":513}"#,
@@ -302,12 +314,37 @@ fn semantic_search_and_bm25_expose_both_ranks_and_no_match_fallback() {
     assert_eq!(hit["lexical_rank"], 1);
     assert!((hit["score"].as_f64().unwrap() - 1. / 61. - 1. / 62.).abs() < 1e-10);
     assert!((hit["lexical_score"].as_f64().unwrap() - std::f64::consts::LN_2).abs() < 1e-10);
+    assert_eq!(hit["search_method"], "bm25_rrf");
+    assert_eq!(hit["score_label"], "排名融合分（RRF）");
+    assert!(hit["fallback_reason"].is_null());
     let fallback = search(true, &none);
     assert_eq!(fallback.details["search"]["lexical_matches"], 0);
-    assert_eq!(
-        fallback.tables["semantic_search"],
-        dense.tables["semantic_search"]
-    );
+    let fallback_rows = &fallback.tables["semantic_search"];
+    let dense_rows = &dense.tables["semantic_search"];
+    assert_eq!(fallback_rows.len(), dense_rows.len());
+    for (a, b) in fallback_rows.iter().zip(dense_rows) {
+        for key in [
+            "doc_id",
+            "rank",
+            "score",
+            "similarity",
+            "semantic_rank",
+            "lexical_score",
+            "lexical_rank",
+        ] {
+            assert_eq!(a[key], b[key], "{key}");
+        }
+        assert_eq!(a["search_method"], "cosine");
+        assert_eq!(a["score_label"], "余弦相似度");
+        assert!(
+            a["fallback_reason"]
+                .as_str()
+                .unwrap()
+                .contains("BM25 无命中")
+        );
+        assert!(b["fallback_reason"].is_null());
+        assert!(a["semantic_contribution"].is_null());
+    }
     let o = Options {
         search: true,
         ..Options::default()
@@ -327,6 +364,83 @@ fn semantic_search_and_bm25_expose_both_ranks_and_no_match_fallback() {
     ] {
         assert!(analyze(&docs, &o, q, &BTreeMap::new(), &|| Ok(()), &mut |_, _| {}).is_err());
     }
+}
+
+#[test]
+fn bm25_controls_and_weighted_rrf_preserve_raw_scores_and_explain_the_order() -> Result<()> {
+    let first = words("cell");
+    let second = words("cell cell storage storage storage storage");
+    let docs = [doc("A", &[1., 0.], &first), doc("B", &[0., 1.], &second)];
+    let opts = Options {
+        search: true,
+        hybrid: true,
+        ..Options::default()
+    };
+    let search = |o: Options| {
+        analyze(
+            &docs,
+            &o,
+            Some(Query {
+                text: "cell",
+                vector: &[1., 0.],
+                tokens: &first,
+            }),
+            &BTreeMap::new(),
+            &|| Ok(()),
+            &mut |_, _| {},
+        )
+    };
+    let baseline = search(opts.clone())?;
+    let top = &baseline.tables["semantic_search"][0];
+    assert_eq!(top["doc_id"], "A");
+    assert_eq!(top["score"], 2. / 61.);
+    let audit = &baseline.details["search"];
+    assert_eq!(audit["query"], "cell");
+    assert_eq!(audit["method"], "bm25_rrf");
+    assert_eq!(audit["rrf_constant"], 60);
+    let tuned = Options {
+        bm25_k1: 2.,
+        bm25_b: 0.,
+        rrf_constant: 2,
+        semantic_weight: 0.25,
+        lexical_weight: 1.5,
+        ..opts.clone()
+    };
+    let output = search(tuned.clone())?;
+    let top = &output.tables["semantic_search"][0];
+    assert_eq!(top["doc_id"], "B");
+    assert_eq!(top["lexical_rank"], 1);
+    assert_eq!(top["semantic_rank"], 2);
+    assert_eq!(top["similarity"], 0.);
+    let idf = (3_f64 / 2.5).ln();
+    assert!((top["lexical_score"].as_f64().unwrap() - idf * 1.5).abs() < 1e-12);
+    assert_eq!(top["semantic_contribution"], 0.25 / 4.);
+    assert_eq!(top["lexical_contribution"], 1.5 / 3.);
+    assert_eq!(top["score"], 0.25 / 4. + 1.5 / 3.);
+    for key in ["rrf_constant", "semantic_weight", "lexical_weight"] {
+        assert_eq!(top[key], output.details["search"][key]);
+    }
+    let presence = search(Options {
+        bm25_k1: 0.,
+        semantic_weight: 0.,
+        rrf_constant: 0,
+        ..tuned.clone()
+    })?;
+    let first_two = &presence.tables["semantic_search"];
+    assert_eq!(first_two[0]["doc_id"], "A");
+    assert_eq!(first_two[0]["score"], 1.5);
+    assert_eq!(first_two[0]["lexical_score"], first_two[1]["lexical_score"]);
+    let semantic = search(Options {
+        lexical_weight: 0.,
+        ..tuned
+    })?;
+    assert_eq!(semantic.tables["semantic_search"][0]["doc_id"], "A");
+    assert_eq!(semantic.tables["semantic_search"][1]["lexical_rank"], 1);
+    assert_eq!(
+        semantic.tables["semantic_search"][1]["lexical_contribution"],
+        0.
+    );
+    Ok(())
 }
 
 #[test]

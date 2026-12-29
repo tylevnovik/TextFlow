@@ -65,6 +65,7 @@ impl Shared {
                 prior.id.as_ref() == now.doc_id
                     && prior.year == now.year
                     && prior.title.as_ref() == now.title.as_deref().unwrap_or_default()
+                    && prior.synthetic_title == now.synthetic_title()
                     && prior.keyword_field.as_deref() == now.metadata["keyword_field"].as_str()
                     && prior.source.as_ref() == now.source.as_deref().unwrap_or_default()
                     && prior.institution.as_deref() == now.institution.as_deref()

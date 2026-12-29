@@ -610,10 +610,10 @@ fn sequential_models_are_replaced_and_vector_output_uses_real_dimensions() {
 }
 
 #[test]
-fn synced_estimates_cover_partitioned_cooc_gpu_load_and_exact_local_reduction() {
+fn synced_estimates_cover_pair_support_gpu_load_and_exact_local_reduction() {
     use crate::semantic::semantic::IndexKind;
 
-    // 1. Multi-thread co-occurrence switches from Dense to partitioned when cells > 262_144.
+    // 1. One ordered sparse sweep handles unit and document support at every thread count.
     let cooc = Options {
         cooccurrence: true,
         cooccurrence_window: 12,
@@ -629,16 +629,19 @@ fn synced_estimates_cover_partitioned_cooc_gpu_load_and_exact_local_reduction() 
         tokens: Some(120_000),
         text_bytes: 600_000,
         max_text_bytes: 12_000,
-        sampled_vocabulary: Some(1_000), // cells = 499_500 (> 262_144, <= 2_097_152, <= updates/2)
+        sampled_vocabulary: Some(1_000),
         sampled_bigrams: Some(60_000),
         ..Default::default()
     };
     let est_1t = estimate(input, &cooc, 1).bytes();
     let est_6t = estimate(input, &cooc, 6).bytes();
-    assert!(
-        est_6t > est_1t,
-        "6T partitioned ({est_6t}) should exceed 1T dense ({est_1t})"
-    );
+    assert_eq!(est_1t, est_6t);
+    assert!(est_1t > 499_500 * (80 + std::mem::size_of::<crate::Cooccurrence>() as u64));
+    let mut narrow = cooc.clone();
+    narrow.cooccurrence_window = 2;
+    let adjacencies = estimate(input, &narrow, 1).bytes();
+    narrow.tuning.cooccurrence_unit = crate::tuning::PairUnit::Document;
+    assert!(estimate(input, &narrow, 1).bytes() > adjacencies);
 
     // 2. SpecializedGpu cold-start model allowance covers 2.1x ONNX packing peak for bge-m3.
     let m3_spec = crate::semantic::models::model("bge-m3").expect("bge-m3 catalog entry");

@@ -3,11 +3,49 @@ use super::*;
 use crate::coach::Subject;
 
 impl Host {
+    /// check_target alone checks the viewport. Also check both actual,
+    /// pixel-snapped assistant bounds in the very same rendered frame.
+    pub(super) fn assistant_clear(
+        &self,
+        expanded: bool,
+        controls: &[(&str, usize)],
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        cx.update(|cx| {
+            self.h.update(cx, |_, w, cx| -> Result<()> {
+                cx.global_mut::<capture::Preview>().rects.clear();
+                w.refresh();
+                w.draw(cx).clear(cx);
+                let ball = capture::check_target("coach-open", 0, (51., 51.), w, cx)?;
+                let panel = if expanded {
+                    Some(capture::check_target("coach-panel", 0, (48., 36.), w, cx)?)
+                } else {
+                    ensure!(!cx.global::<capture::Preview>().rects.contains_key("coach-panel"));
+                    None
+                };
+                for &(id, index) in controls {
+                    let control = capture::check_target(id, index, (12., 12.), w, cx)?;
+                    ensure!(
+                        !ball.intersects(&control) && panel.is_none_or(|p| !p.intersects(&control)),
+                        "assistant obscures {id}[{index}] at {:?}: {ball:?}/{panel:?} vs {control:?}",
+                        w.viewport_size()
+                    );
+                }
+                Ok(())
+            })
+        })?
+    }
+
     fn orb_click(&self, name: &str, cx: &mut AsyncApp) -> Result<()> {
         capture::checked_click(self.h, name, 0, (12., 12.), cx)
     }
 
-    async fn ask_orb(&self, question: &str, enter: bool, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn ask_orb(
+        &self,
+        question: &str,
+        enter: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
         self.orb_click("orb-input", cx)?;
         self.update(cx, |s, w, cx| -> Result<()> {
             let input = s.orb_query_input().context("assistant has no input")?;
@@ -43,6 +81,14 @@ impl Host {
         } else {
             bounds.center()
         };
+        if matches!(expected, Subject::Port(..)) {
+            self.frame("orb-port-target", cx).await?;
+            let ball = self.visible_target("coach-open", 0, cx)?;
+            ensure!(
+                !ball.contains(&pos),
+                "ball over target {expected:?} at {pos:?}, ball {ball:?}"
+            );
+        }
         cx.update(|cx| {
             self.h.update(cx, |_, w, cx| {
                 for pointer in [
@@ -55,6 +101,15 @@ impl Host {
                 }
             })
         })?;
+        if matches!(expected, Subject::Port(..)) {
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .orb_readout()
+                    .is_some_and(|(what, _)| what.as_ref() == Some(&expected))
+                    && s.graph.pending_link().is_none())?,
+                "first click missed {expected:?} at {pos:?}"
+            );
+        }
         // Native double clicks arrive as a second down/up pair following
         // the first release. They must not be delivered to the workbench.
         cx.update(|cx| {
@@ -377,7 +432,7 @@ impl Host {
         );
         self.key("escape", cx)?;
         self.key("shift-f1", cx)?;
-        self.inspect_orb(|s| matches!(s, Subject::Ports(_, _)), "orb-port", cx)
+        self.inspect_orb(|s| matches!(s, Subject::Port(_, _, _)), "orb-port", cx)
             .await?;
         self.key("escape", cx)?;
         self.update(cx, |s, w, cx| s.configure(1, 1, w, cx))?;

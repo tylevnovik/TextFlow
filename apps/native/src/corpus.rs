@@ -6,6 +6,7 @@ pub struct Import {
     pub active: bool,
     pub preview: Value,
     pub template: Value,
+    pub file_templates: Vec<Value>,
     pub paths: Vec<PathBuf>,
     pub readers: Vec<Value>,
     pub stale: bool,
@@ -227,19 +228,45 @@ impl Studio {
             .collect::<Vec<_>>()
             .join("\n");
         let name = clip(&self.graph.draft.name, 32);
+        let create = !self
+            .graph
+            .draft
+            .nodes
+            .iter()
+            .any(|n| n.node_type == "corpus_input");
+        if !create && let Err(error) = self.graph.draft.corpus_scope_edit(None) {
+            self.notice.attention(format!("{error:#}"));
+            cx.notify();
+            return;
+        }
+        let action = if create {
+            "添加语料输入并应用"
+        } else {
+            "应用到草稿"
+        };
+        let detail = if create {
+            format!(
+                "「{name}」还没有语料输入。将添加一个语料输入节点并设置范围，可按 Ctrl+Z 一次撤销。"
+            )
+        } else {
+            format!("仅修改「{name}」的语料输入草稿。可按 Ctrl+Z 撤销，保存或运行后写入项目。")
+        };
         let fields=vec![
             Item::note(&format!("当前列表   ·   {} / {} 篇",count(visible.len()),count(ws.corpus.len())),sample),
             Item::pick("range","语料输入",if filtered{"fixed"}else{"all"},vec![
                 ("fixed".into(),format!("固定当前 {} 篇",count(visible.len()))),
                 ("all".into(),format!("全部文档（现有 {} 篇）",count(ws.corpus.len())))
-            ]).hint("固定范围按文档编号保存，后续导入不自动加入。全部文档会随项目更新。两种范围均按项目顺序读取。")
+            ]).hint("固定范围按文档编号保存，后续导入不自动加入。全部文档会随项目更新，按项目顺序读取。"),
+            Item::flag("ordered","固定范围时保留当前列表顺序",self.grid.items.sort.is_some())
+                .hint("关闭时按项目顺序读取。")
         ];
         self.show(
             Form::new("设置工作流输入", fields)
-                .detail(format!(
-                    "仅修改「{name}」的语料输入草稿。可按 Ctrl+Z 撤销，保存或运行后写入项目。"
-                ))
-                .commit("应用到草稿", move |s, v, w, cx| {
+                .detail(detail)
+                .show_fields_when(|items, key| {
+                    key != "ordered" || items.iter().any(|f| f.key == "range" && f.value == "fixed")
+                })
+                .commit(action, move |s, v, w, cx| {
                     ensure!(
                         std::sync::Arc::ptr_eq(&s.ws, &ws) && s.busy.is_none(),
                         "项目已经更新，请重新选择"
@@ -258,7 +285,7 @@ impl Studio {
                     } else {
                         "输入范围为项目全部文档，按 Ctrl+K 检查".to_owned()
                     };
-                    s.graph.select_documents(ids)?;
+                    s.graph.select_documents(&ws, ids, v["ordered"] == true)?;
                     s.go(Page::Workflow, w, cx);
                     s.notice.done(message);
                     Ok(())
@@ -376,12 +403,13 @@ impl Studio {
                 Item::note(
                     field(f, "name"),
                     format!(
-                        "{} 篇文档 · {} · {}\n{}{}",
+                        "{} 篇文档 · {} · {}\n{}{}{}",
                         string(&f["row_count"]),
                         field(f, "source_type").to_uppercase(),
                         timestamp(field(f, "imported_at")),
                         field(f, "relative_path"),
-                        ingest::source_detail(f)
+                        ingest::source_detail(f),
+                        ingest::source_summary(f)
                     ),
                 )
             })
@@ -402,7 +430,29 @@ impl Studio {
                 "可直接新建文档，也可从本地文件导入。",
             ))
         }
-        self.show(Form::new("语料资源", fields), w, cx);
+        let receipt = Self::import_receipt(Form::new("语料资源", fields), &pr.source_files);
+        self.show(receipt, w, cx);
+    }
+
+    fn import_receipt(form: Form, sources: &[Value]) -> Form {
+        if !sources.iter().any(|s| s["decision_log"].is_string()) {
+            return form;
+        }
+        // The directory is fixed relative to the open project. Never use
+        // arbitrary paths from an imported package as a shell destination.
+        form.commit("打开记录文件夹", |s, _, _, cx| {
+            let Some(project) = s.ws.recent_projects.iter().find(|p| p.id == s.pid()) else {
+                anyhow::bail!("请重新打开项目后再查看记录")
+            };
+            let dir = project.path.join("metadata");
+            ensure!(
+                dir.is_dir()
+                    && dir.canonicalize()?.parent() == Some(project.path.canonicalize()?.as_path()),
+                "找不到项目记录文件夹"
+            );
+            cx.open_with_system(&dir);
+            Ok(())
+        })
     }
 
     pub(crate) fn corpus_columns(detail: bool, wide: bool) -> grid::Columns {
@@ -510,6 +560,12 @@ impl Studio {
             });
         if let Some(last) = self.last_import.as_ref() {
             let n = last["skipped_rows"].as_u64().unwrap_or_default();
+            let renamed = last["renamed_rows"].as_u64().unwrap_or_default();
+            let suffix = if renamed > 0 {
+                format!("，另存编号 {renamed} 条")
+            } else {
+                String::new()
+            };
             body = body.child(
                 row()
                     .flex_shrink_0()
@@ -517,13 +573,23 @@ impl Studio {
                     .rounded(px(9.))
                     .px(px(10.))
                     .gap(px(9.))
-                    .child(icon(Icon::CircleCheck, 16., teal(p)))
-                    .child(tiny(
-                        format!("已导入 {} 篇文档，跳过 {n} 行", last["imported_documents"]),
-                        p,
-                    ))
-                    .child(gap())
-                    .when(n > 0, |d| {
+                    .child(if n > 0 {
+                        icon(Icon::TriangleAlert, 16., p.amber)
+                    } else {
+                        icon(Icon::CircleCheck, 16., teal(p))
+                    })
+                    .child(
+                        tiny(
+                            format!(
+                                "已导入 {} 篇文档，跳过 {n} 行{suffix}",
+                                last["imported_documents"]
+                            ),
+                            p,
+                        )
+                        .min_w_0()
+                        .flex_1(),
+                    )
+                    .when(n > 0 || renamed > 0, |d| {
                         d.child(
                             link("skipped", "查看原因", p)
                                 .guided(self, p)
@@ -684,28 +750,31 @@ impl Studio {
 
     pub(crate) fn skipped(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(v) = self.last_import.as_ref() {
-            let fields = rows(&v["validation_issues"])
-                .iter()
+            let mut fields = ingest::conflicts(v)
                 .map(|issue| {
-                    let reason = match field(issue, "reason") {
-                        "duplicate_raw_text" => "正文重复",
-                        "duplicate_doc_id" => "文档编号重复",
-                        "missing_required_fields" => "缺少必填字段",
-                        "empty_raw_text" => "正文为空",
-                        other => other,
-                    };
                     Item::note(
-                        &format!("第 {} 行 · {reason}", issue["row"]),
-                        format!(
-                            "{}  {}",
-                            field(issue, "file"),
-                            display(&issue["missing_fields"])
-                        ),
+                        if issue["new_doc_id"].is_string() {
+                            "另存编号"
+                        } else {
+                            "已跳过"
+                        },
+                        ingest::issue_text(issue),
                     )
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            for source in rows(&v["source_files"]) {
+                if let Some(path) = source["decision_log"].as_str() {
+                    fields.push(Item::note(
+                        &format!("完整记录 · {}", field(source, "name")),
+                        path,
+                    ));
+                }
+            }
             self.show(
-                Form::new("跳过的记录", fields).detail("显示前 10 条校验信息。"),
+                Self::import_receipt(
+                    Form::new("导入记录", fields).detail("跳过与改号各显示前 10 条。打开记录文件夹，在文本编辑器中按下面的文件名查看逐行明细。"),
+                    rows(&v["source_files"]),
+                ),
                 w,
                 cx,
             );

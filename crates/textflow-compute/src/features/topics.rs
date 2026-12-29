@@ -2,11 +2,14 @@
 //! never attach labels from an unrelated clustering by numeric cluster ID.
 mod lda;
 mod nmf;
+mod quality;
 mod sparse;
+pub(crate) use quality::validate_labels;
 #[cfg(test)]
 mod tests;
 
 use super::Matrix;
+use crate::institutions::{Affiliations, Contribution};
 use crate::{
     AnalysisTuning, InstitutionTopic, Options, StageRun, Tables, Topic, prepare::Prepared,
 };
@@ -96,12 +99,21 @@ struct Fit {
     iterations: usize,
     converged: Option<bool>,
 }
+#[derive(Clone, Copy)]
+struct Assignment {
+    id: usize,
+    score: f64,
+    share: f64,
+    second: Option<usize>,
+    margin: Option<f64>,
+}
 struct Model {
     spec: TopicModel,
     training: Training,
     terms: Vec<Vec<(Arc<str>, f64)>>,
     labels: Vec<Arc<str>>,
-    assignment: Vec<Option<(usize, f64)>>,
+    assignment: Vec<Option<Assignment>>,
+    ranked: Vec<Vec<usize>>,
     details: serde_json::Value,
 }
 fn round(v: f64) -> f64 {
@@ -122,6 +134,7 @@ impl Model {
             training,
             terms: vec![],
             labels: vec![],
+            ranked: vec![],
             assignment: vec![None; x.len()],
             details: json!({
                 "groups":k,"features":x.width,"requested":spec.topic_model_k,
@@ -167,6 +180,11 @@ impl Model {
                 scores.truncate(limit);
             }
             scores.sort_unstable_by(order);
+            // Keep the original column IDs. A displayed space may stand for a
+            // protected phrase separator, and cannot identify a matrix column.
+            model
+                .ranked
+                .push(scores.iter().take(32).map(|&(i, _)| i).collect());
             let top = scores
                 .into_iter()
                 .map(|(i, &weight)| {
@@ -202,16 +220,26 @@ impl Model {
                 }
             }
             if slots[best] > 0. && !model.terms[best].is_empty() {
-                *row = Some((best, slots[best]))
+                let sum = slots.iter().sum::<f64>();
+                let second = (0..k)
+                    .filter(|&i| i != best && !model.terms[i].is_empty())
+                    .max_by(|&i, &j| slots[i].total_cmp(&slots[j]).then_with(|| j.cmp(&i)));
+                *row = Some(Assignment {
+                    id: best,
+                    score: slots[best],
+                    share: slots[best] / sum,
+                    second,
+                    margin: second.map(|i| (slots[best] - slots[i]) / sum),
+                })
             }
         }
         Ok(model)
     }
     fn summary(&self) -> Vec<Topic> {
         let mut counts = vec![(0usize, 0.); self.labels.len()];
-        for &(t, v) in self.assignment.iter().flatten() {
-            counts[t].0 += 1;
-            counts[t].1 += v;
+        for row in self.assignment.iter().flatten() {
+            counts[row.id].0 += 1;
+            counts[row.id].1 += row.score;
         }
         counts
             .into_iter()
@@ -222,6 +250,7 @@ impl Model {
                 topic_algorithm: self.spec.topic_algorithm.name(),
                 document_count: n,
                 average_topic_score: round(total / n.max(1) as f64),
+                diagnostics: None,
                 top_terms: self.terms[t]
                     .iter()
                     .take(self.spec.top_terms_per_topic)
@@ -231,48 +260,37 @@ impl Model {
             })
             .collect()
     }
-    fn publish(&self, docs: &[Prepared], t: &mut Tables) {
-        let name = self.spec.topic_algorithm.name();
-        let mut terms = vec![];
-        for (id, rows) in self.terms.iter().enumerate() {
-            for (rank, (term, weight)) in
-                rows.iter().take(self.spec.top_terms_per_topic).enumerate()
-            {
-                terms.push(json!({"topic_id":id,"topic_label":self.labels[id],"term":term,"weight":round(*weight),"rank":rank+1,"topic_algorithm":name}));
-            }
-        }
-        let documents=docs.iter().zip(&self.assignment).filter_map(|(d,assignment)|{
-            let (id,score)=(*assignment)?;
-            Some(json!({"doc_id":d.id,"title":d.title,"year":d.year,"source":d.source,"institution":d.institution,
-             "topic_id":id,"topic_label":self.labels[id],"topic_score":round(score),"topic_algorithm":name}))
-        }).collect();
-        t.extra.insert("topic_term_table", terms);
-        t.extra.insert("document_topic_table", documents);
-        t.topic_summary_table = self.summary();
-    }
     fn institutions(
         &self,
         docs: &[Prepared],
-        by_year: bool,
-        min_count: usize,
+        cfg: &AnalysisTuning,
+        mut affiliations: Affiliations,
     ) -> Vec<InstitutionTopic> {
-        let mut totals = IndexMap::<(Arc<str>, usize, Option<i64>), usize>::new();
+        let mut totals = IndexMap::<(Arc<str>, usize, Option<i64>), Contribution>::new();
         for (doc, &assignment) in docs.iter().zip(&self.assignment) {
-            if let (Some(org), Some((id, _))) = (&doc.institution, assignment)
+            if let (Some(org), Some(Assignment { id, .. })) = (&doc.institution, assignment)
                 && !org.trim().is_empty()
             {
-                let year = if by_year { doc.year } else { None };
-                *totals.entry((org.clone(), id, year)).or_default() += 1;
+                let year = if cfg.institution_topic_by_year {
+                    doc.year
+                } else {
+                    None
+                };
+                affiliations.credit(org, |name, credit| {
+                    totals.entry((name, id, year)).or_default().add(credit);
+                });
             }
         }
         totals
             .into_iter()
-            .filter(|(_, count)| *count >= min_count)
+            .filter(|(_, count)| count.documents >= cfg.institution_topic_min_count)
             .map(|((institution, id, year), n)| InstitutionTopic {
                 institution,
                 topic_id: id,
                 topic_label: self.labels[id].clone(),
-                cooccurrence_count: n,
+                cooccurrence_count: n.documents,
+                contribution: n.credit,
+                counting: cfg.institution_topic_counting,
                 year,
                 representative_terms: self.terms[id]
                     .iter()
@@ -296,7 +314,7 @@ pub(super) fn analyze(
         let start = Instant::now();
         let training = Training::new(spec.topic_algorithm, &options.tuning);
         let model = Model::fit(matrix, spec, training, None)?;
-        model.publish(docs, t);
+        let quality = model.publish(matrix, docs, &options.tuning, t)?;
         let mut info = StageRun::elapsed(
             start,
             spec.topic_algorithm.method(),
@@ -304,6 +322,7 @@ pub(super) fn analyze(
             model.labels.len(),
         );
         info.details = model.details.clone();
+        info.details["topic_quality"] = quality;
         ops.insert("topic_modeling".into(), info);
         fitted = Some(model);
     }
@@ -311,11 +330,16 @@ pub(super) fn analyze(
         && let Some(k) = options.institution_topic_k
     {
         let start = Instant::now();
-        let selected = t
-            .keyword_cluster_result
-            .iter()
-            .map(|row| row.term.as_str())
-            .collect::<HashSet<_>>();
+        // An early token input is an independent full-vocabulary branch.
+        // Never use an unrelated keyword table just because it is present
+        // in this pass. An empty connected table still means zero terms.
+        let from_tokens = options.institution_topic_from_tokens();
+        let selected = (!from_tokens).then(|| {
+            t.keyword_cluster_result
+                .iter()
+                .map(|row| row.term.as_str())
+                .collect::<HashSet<_>>()
+        });
         // This node has its own algorithm and k, but does not inherit the
         // neighbouring topic node's seed or iteration budget. Keep the matrix
         // identical whether that sibling was requested or not: projecting
@@ -326,8 +350,10 @@ pub(super) fn analyze(
             ..Default::default()
         };
         let training = Training::new(spec.topic_algorithm, &AnalysisTuning::default());
-        let full = selected.len() == matrix.terms.len()
-            && matrix.terms.iter().all(|&term| selected.contains(term));
+        let full = selected.as_ref().is_none_or(|terms| {
+            terms.len() == matrix.terms.len()
+                && matrix.terms.iter().all(|&term| terms.contains(term))
+        });
         let shared = full
             && fitted
                 .as_ref()
@@ -337,7 +363,7 @@ pub(super) fn analyze(
                 matrix,
                 spec,
                 training,
-                (!full).then_some(&selected),
+                selected.as_ref().filter(|_| !full),
             )?);
         }
         let model = fitted.as_ref().unwrap();
@@ -346,7 +372,11 @@ pub(super) fn analyze(
         }
         let by_year = options.tuning.institution_topic_by_year;
         let min_count = options.tuning.institution_topic_min_count;
-        t.institution_topic_cooccurrence = model.institutions(docs, by_year, min_count);
+        t.institution_topic_cooccurrence = model.institutions(
+            docs,
+            &options.tuning,
+            Affiliations::topics(&options.tuning)?,
+        );
         let mut info = StageRun::elapsed(
             start,
             match (spec.topic_algorithm, by_year) {
@@ -359,8 +389,19 @@ pub(super) fn analyze(
             t.institution_topic_cooccurrence.len(),
         );
         info.details = model.details.clone();
+        info.details["input_port"] = if from_tokens {
+            "token_corpus_in"
+        } else {
+            "keyword_cluster_table_in"
+        }
+        .into();
         info.details["reused"] = shared.into();
         info.details["full_vocabulary"] = full.into();
+        info.details["institution_topic_counting"] =
+            json!(options.tuning.institution_topic_counting);
+        info.details["institution_topic_delimiters"] =
+            json!(options.tuning.institution_topic_delimiters);
+        info.details["institution_topic_aliases"] = json!(options.tuning.institution_topic_aliases);
         info.details["institution_topic_by_year"] = by_year.into();
         info.details["institution_topic_min_count"] = min_count.into();
         ops.insert("institution_topic_analysis".into(), info);

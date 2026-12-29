@@ -9,6 +9,49 @@ use std::{
     time::Instant,
 };
 
+mod keyness;
+use keyness::Test;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CountUnit {
+    #[default]
+    Token,
+    Document,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Smoothing {
+    #[default]
+    None,
+    Jeffreys,
+    Laplace,
+}
+
+impl Smoothing {
+    fn alpha(self) -> Option<f64> {
+        match self {
+            Self::None => None,
+            Self::Jeffreys => Some(0.5),
+            Self::Laplace => Some(1.),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PAdjustment {
+    #[default]
+    Bh,
+    Bonferroni,
+    None,
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Comparison {
@@ -19,6 +62,18 @@ pub struct Comparison {
     pub comparison_groups_text: String,
     pub min_frequency: Option<usize>,
     pub focused: bool,
+    #[serde(skip_serializing_if = "is_default")]
+    pub count_unit: CountUnit,
+    #[serde(skip_serializing_if = "is_default")]
+    pub smoothing: Smoothing,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_documents: Option<usize>,
+    #[serde(skip_serializing_if = "is_default")]
+    pub min_rate_difference: f64,
+    #[serde(skip_serializing_if = "is_default")]
+    pub p_adjustment: PAdjustment,
+    #[serde(skip_serializing_if = "is_default")]
+    pub significance_level: f64,
 }
 impl Comparison {
     fn field(&self) -> &str {
@@ -27,7 +82,10 @@ impl Comparison {
             s => s,
         }
     }
-    fn groups<'a>(&'a self, index: &'a Index<'_>) -> BTreeSet<&'a str> {
+    pub(crate) fn selected(&self, keyness: bool) -> BTreeSet<&str> {
+        if keyness {
+            return BTreeSet::from([self.comparison_group.trim()]);
+        }
         let mut active = self
             .comparison_groups
             .iter()
@@ -42,20 +100,30 @@ impl Comparison {
                     .filter(|s| !s.is_empty()),
             );
         }
-        // Only an empty selection means all groups. Filtering or renaming
-        // groups must never broaden an explicit selection to the full corpus.
-        if active.is_empty() {
-            active.extend(index.keys().copied());
-        } else {
-            active.insert(self.baseline_group.trim());
-            active.retain(|field| index.contains_key(*field));
-        }
         active
+    }
+    fn minimum(&self, keyness: bool) -> usize {
+        self.min_frequency.unwrap_or(if keyness { 2 } else { 1 })
     }
 }
 
 pub(super) fn validate(o: &Options) -> Result<()> {
+    if let Some(cfg) = &o.group_compare {
+        ensure!(
+            cfg.significance_level == 0. && cfg.p_adjustment == PAdjustment::default(),
+            "分组比较不进行显著性检验，请在关键性分析中设置校正方式与显著性水平"
+        );
+    }
     for cfg in [&o.group_compare, &o.keyness].into_iter().flatten() {
+        ensure!(cfg.min_documents != Some(0), "最少覆盖篇数必须为正数");
+        ensure!(
+            (0.0..=10_000.0).contains(&cfg.min_rate_difference),
+            "每万单位的最小绝对差须在 0 至 10000 之间"
+        );
+        ensure!(
+            (0.0..=1.0).contains(&cfg.significance_level),
+            "显著性水平须在 0 至 1 之间，填 0 不筛选"
+        );
         ensure!(cfg.min_frequency != Some(0), "分组最低词频必须为正数");
         ensure!(
             !cfg.focused || o.focus.is_some(),
@@ -66,24 +134,9 @@ pub(super) fn validate(o: &Options) -> Result<()> {
 }
 
 fn six(v: f64) -> f64 {
-    (v * 1e6).round_ties_even() / 1e6
-}
-
-fn likelihood(a: usize, total_a: usize, b: usize, total_b: usize) -> f64 {
-    fn xlnx(n: usize) -> f64 {
-        if n == 0 {
-            0.
-        } else {
-            n as f64 * (n as f64).ln()
-        }
-    }
-    let (c, d) = (total_a - a, total_b - b);
-    let value = xlnx(a) + xlnx(b) + xlnx(c) + xlnx(d) + xlnx(total_a + total_b)
-        - xlnx(total_a)
-        - xlnx(total_b)
-        - xlnx(a + b)
-        - xlnx(c + d);
-    (2. * value).max(0.)
+    let rounded = (v * 1e6).round_ties_even() / 1e6;
+    // Very small negative differences must not disable packed result tables.
+    if rounded == 0. { 0. } else { rounded }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -95,6 +148,7 @@ struct Count {
 
 #[derive(Default)]
 struct Group<'a> {
+    documents: usize,
     total: usize,
     terms: HashMap<&'a str, Count>,
 }
@@ -102,8 +156,11 @@ impl Group<'_> {
     fn count(&self, k: &str) -> Count {
         self.terms.get(k).copied().unwrap_or_default()
     }
-    fn relative(&self, n: usize) -> f64 {
-        n as f64 / self.total.max(1) as f64
+    fn cells(&self, c: Count, unit: CountUnit) -> (usize, usize) {
+        match unit {
+            CountUnit::Token => (c.tf, self.total),
+            CountUnit::Document => (c.df, self.documents),
+        }
     }
 }
 type Index<'a> = BTreeMap<&'a str, Group<'a>>;
@@ -119,6 +176,7 @@ fn build_index<'a>(
             continue;
         }
         let group = groups.entry(label.as_str()).or_insert_with(Group::default);
+        group.documents += 1;
         let mut visit = |token: &'a str| {
             let s = token.trim();
             if s.is_empty() {
@@ -142,74 +200,268 @@ fn build_index<'a>(
             }
         }
     }
-    groups.retain(|_, g| g.total > 0);
     groups
 }
 
-fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Vec<Value> {
+#[derive(Default)]
+struct Projection {
+    rows: Vec<Value>,
+    tests: usize,
+    sparse: usize,
+    candidates: usize,
+    missing: Vec<String>,
+    empty: Vec<String>,
+}
+
+struct Estimate<'a> {
+    term: &'a str,
+    x: Count,
+    y: Count,
+    p: f64,
+    q: Option<f64>,
+    ratio: Option<f64>,
+    difference: Option<f64>,
+    smoothed: Option<f64>,
+    test: Option<Test>,
+}
+
+/// An absent denominator is different from a term with zero occurrences.
+/// Preserve raw counts and use a null result for an undefined quantity.
+fn base_status(name: &str, base: &Group<'_>) -> (&'static str, &'static str) {
+    if name.is_empty() {
+        ("baseline_unspecified", "无基准数据（未指定基准组）")
+    } else if base.documents == 0 {
+        ("baseline_missing", "无基准数据（找不到基准组）")
+    } else if base.total == 0 {
+        ("baseline_empty", "无基准数据（基准组没有可用词项）")
+    } else {
+        ("available", "基准组有可用词项")
+    }
+}
+
+fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Projection {
     let name = cfg.baseline_group.trim();
     let empty = Group::default();
     let base = index.get(name).unwrap_or(&empty);
-    let mut rows = Vec::new();
-    let chosen = if keyness {
-        if base.total == 0 {
-            return rows;
-        }
-        BTreeSet::from([cfg.comparison_group.trim()])
+    let mut out = Projection::default();
+    let mut chosen = cfg.selected(keyness);
+    // Never broaden an explicit selection when a group was filtered out.
+    if chosen.is_empty() {
+        chosen.extend(index.keys().copied());
+    } else if !keyness && base.total > 0 {
+        chosen.insert(name);
+    }
+    // Both tables preserve their legacy keys, with the same adjacent
+    // order of counts, denominators and rates in CSV, XLSX and HTML.
+    let (group_key, tf_key, df_key, tokens_key, documents_key, rate_key, ratio_key) = if keyness {
+        (
+            "comparison_group",
+            "comparison_term_count",
+            "comparison_document_count",
+            "comparison_total_terms",
+            "comparison_total_documents",
+            "comparison_normalized_frequency",
+            "relative_ratio",
+        )
     } else {
-        cfg.groups(index)
+        (
+            "group_value",
+            "term_count",
+            "document_count",
+            "total_terms",
+            "group_total_documents",
+            "normalized_frequency",
+            "ratio_vs_baseline",
+        )
     };
-    let minimum = cfg.min_frequency.unwrap_or(if keyness { 2 } else { 1 });
     for label in chosen {
         let Some(group) = index.get(label) else {
+            out.missing.push(label.to_string());
             continue;
         };
-        // Only the union of the two vocabularies can pass the frequency floor.
+        if group.total == 0 {
+            out.empty.push(label.to_string());
+            continue;
+        }
+        let self_row = name == label;
+        let comparable = base.total > 0 && !(keyness && self_row);
         let terms = group
             .terms
             .keys()
             .chain(base.terms.keys().filter(|&s| !group.terms.contains_key(s)));
-        let mut order = terms
+        let mut estimates = terms
             .filter_map(|&term| {
                 let (x, y) = (group.count(term), base.count(term));
-                if x.tf + y.tf < minimum {
+                // Count each document and occurrence only once on self rows.
+                let extra = if self_row { Count::default() } else { y };
+                if x.tf + extra.tf < cfg.minimum(keyness)
+                    || x.df + extra.df < cfg.min_documents.unwrap_or(1)
+                {
                     return None;
                 }
-                let (p, q) = (group.relative(x.tf), base.relative(y.tf));
-                let ratio = six((p + 1e-9) / (q + 1e-9));
-                let llr = if keyness {
-                    six(likelihood(x.tf, group.total, y.tf, base.total))
+                let (a, n) = group.cells(x, cfg.count_unit);
+                let (b, m) = base.cells(y, cfg.count_unit);
+                let p = a as f64 / n as f64;
+                let q = if comparable {
+                    Some(b as f64 / m as f64)
                 } else {
-                    0.
+                    None
                 };
-                Some((term, x, y, p, q, ratio, llr))
+                let ratio = q.filter(|&q| q > 0.).map(|q| p / q);
+                // Use the common denominator so an exactly-on-threshold rate
+                // difference is not lost when subtracting similar fractions.
+                let difference = q.map(|_| {
+                    let (a, n, b, m) = (a as f64, n as f64, b as f64, m as f64);
+                    (a * m - b * n) * 10_000. / (n * m)
+                });
+                let smoothed = cfg.smoothing.alpha().filter(|_| comparable).map(|alpha| {
+                    let rate = |hits: usize, total: usize| {
+                        (hits as f64 + alpha) / (total as f64 + 2. * alpha)
+                    };
+                    rate(a, n) / rate(b, m)
+                });
+                let test = (keyness && comparable).then(|| Test::new(a, n, b, m));
+                Some(Estimate {
+                    term,
+                    x,
+                    y,
+                    p,
+                    q,
+                    ratio,
+                    difference,
+                    smoothed,
+                    test,
+                })
             })
             .collect::<Vec<_>>();
+        out.candidates += estimates.len();
         if keyness {
-            order.sort_unstable_by(|a, b| {
-                b.6.total_cmp(&a.6)
-                    .then_with(|| b.5.total_cmp(&a.5))
-                    .then_with(|| a.0.cmp(b.0))
+            out.tests += keyness::adjust(
+                estimates.iter_mut().filter_map(|e| e.test.as_mut()),
+                cfg.p_adjustment,
+            );
+            out.sparse += estimates
+                .iter()
+                .filter(|e| {
+                    e.test
+                        .as_ref()
+                        .is_some_and(|t| t.p.is_some() && t.expected_min < 5.)
+                })
+                .count();
+        }
+        estimates.retain(|e| {
+            (cfg.min_rate_difference == 0.
+                || e.difference
+                    .is_some_and(|d| d.abs() >= cfg.min_rate_difference))
+                && (cfg.significance_level == 0.
+                    || e.test
+                        .as_ref()
+                        .and_then(|t| t.adjusted)
+                        .is_some_and(|p| p <= cfg.significance_level))
+        });
+        if keyness && comparable {
+            // G² is meaningful even if the raw ratio is undefined. Both
+            // directions of a one-sided occurrence can be highly distinctive.
+            estimates.sort_unstable_by(|a, b| {
+                let score = |e: &Estimate<'_>| e.test.as_ref().map_or(0., |t| six(t.g2));
+                score(b)
+                    .total_cmp(&score(a))
+                    .then_with(|| {
+                        b.difference
+                            .unwrap_or_default()
+                            .abs()
+                            .total_cmp(&a.difference.unwrap_or_default().abs())
+                    })
+                    .then_with(|| a.term.cmp(b.term))
             });
         } else {
-            order.sort_unstable_by(|a, b| b.1.tf.cmp(&a.1.tf).then_with(|| a.0.cmp(b.0)));
+            estimates.sort_unstable_by(|a, b| b.p.total_cmp(&a.p).then_with(|| a.term.cmp(b.term)));
         }
-        for (term, x, y, p, q, ratio, llr) in order {
-            let row = if keyness {
-                json!({"group_field":cfg.field(),"comparison_group":label,"baseline_group":name,
-                    "term":term,"comparison_term_count":x.tf,"baseline_term_count":y.tf,"comparison_document_count":x.df,
-                    "baseline_document_count":y.df,"comparison_normalized_frequency":six(p),"baseline_normalized_frequency":six(q),
-                    "relative_ratio":ratio,"llr":llr})
+        for e in estimates {
+            let (x, y) = (e.x, e.y);
+            let (status, reason) = if base.total == 0 {
+                base_status(name, base)
+            } else if keyness && self_row {
+                ("same_group", "比较组与基准组相同，无法检验")
+            } else if self_row {
+                ("baseline_self", "基准组自身")
+            } else if y.tf == 0 {
+                ("comparison_only", "仅比较组出现")
+            } else if x.tf == 0 {
+                ("baseline_only", "仅基准组出现")
             } else {
-                json!({"group_field":cfg.field(),"group_value":label,"baseline_group":name,"term":term,
-                    "term_count":x.tf,"document_count":x.df,"total_terms":group.total,"normalized_frequency":six(p),
-                    "baseline_term_count":y.tf,"baseline_document_count":y.df,"baseline_total_terms":base.total,
-                    "baseline_normalized_frequency":six(q),"ratio_vs_baseline":ratio})
+                ("both", "两组均出现")
             };
-            rows.push(row);
+            let mut row = json!({
+                "term":e.term, (group_key):label, "baseline_group":name,
+                "comparison_reason":reason, (ratio_key):e.ratio.map(six),
+                "difference_per_10000":e.difference.map(six),
+                "comparison_per_10000":six(e.p*10_000.), "baseline_per_10000":e.q.map(|q|six(q*10_000.)),
+                (tf_key):x.tf, (tokens_key):group.total,
+                "baseline_term_count":(base.total>0).then_some(y.tf), "baseline_total_terms":base.total,
+                (df_key):x.df, (documents_key):group.documents,
+                "baseline_document_count":(base.total>0).then_some(y.df), "baseline_total_documents":base.documents,
+                (rate_key):six(e.p), "baseline_normalized_frequency":e.q.map(six),
+                "group_field":cfg.field(), "count_unit":cfg.count_unit,
+                "ratio_status":status, "smoothing":cfg.smoothing,
+            });
+            if let Some(alpha) = cfg.smoothing.alpha() {
+                row["smoothing_alpha"] = alpha.into();
+                row["smoothed_ratio"] = json!(e.smoothed.map(six));
+            }
+            if keyness {
+                let test = e.test.as_ref();
+                row["llr"] = json!(test.map(|t| six(t.g2)));
+                row["p_value"] = json!(test.and_then(|t| t.p));
+                row["adjusted_p_value"] = json!(test.and_then(|t| t.adjusted));
+                row["p_adjustment"] = json!(cfg.p_adjustment);
+                row["test_count"] = out.tests.into();
+                row["expected_min"] = json!(test.map(|t| six(t.expected_min)));
+                row["test_note"] = test.map_or("未检验", Test::note).into();
+            }
+            out.rows.push(row);
         }
     }
-    rows
+    out
+}
+
+impl Projection {
+    fn details(
+        &self,
+        index: &Index<'_>,
+        cfg: &Comparison,
+        keyness: bool,
+        documents: usize,
+    ) -> Value {
+        let name = cfg.baseline_group.trim();
+        let empty = Group::default();
+        let base = index.get(name).unwrap_or(&empty);
+        let (status, reason) = base_status(name, base);
+        let mut data = json!({
+            "node_type": if keyness {"keyness_analysis"} else {"group_compare"},
+            "field":cfg.field(), "groups":index.values().filter(|g|g.total>0).count(),
+            "missing_group_documents":documents.saturating_sub(index.values().map(|g|g.documents).sum()),
+            "baseline_group":name,"baseline_status":status,"baseline_reason":reason,
+            "baseline_total_terms":base.total, "baseline_total_documents":base.documents,
+            "comparison_groups":cfg.selected(keyness), "missing_groups":self.missing, "empty_groups":self.empty,
+            "min_frequency":cfg.minimum(keyness), "min_documents":cfg.min_documents.unwrap_or(1),
+            "count_unit":cfg.count_unit, "smoothing":cfg.smoothing, "smoothing_alpha":cfg.smoothing.alpha(),
+            "min_rate_difference":cfg.min_rate_difference, "candidate_count":self.candidates,
+            "retained_count":self.rows.len(), "focused":cfg.focused,
+        });
+        if keyness {
+            let target = cfg.comparison_group.trim();
+            let comparison = index.get(target).unwrap_or(&empty);
+            data["comparison_group"] = target.into();
+            data["comparison_total_terms"] = comparison.total.into();
+            data["comparison_total_documents"] = comparison.documents.into();
+            data["p_adjustment"] = json!(cfg.p_adjustment);
+            data["significance_level"] = cfg.significance_level.into();
+            data["test_count"] = self.tests.into();
+            data["sparse_count"] = self.sparse.into();
+        }
+        data
+    }
 }
 
 /// Only copy the requested metadata before raw documents move into the
@@ -280,12 +532,18 @@ impl Labels {
             let shared = readers.len() > 1;
             for (i, (key, table, method, cfg)) in readers.into_iter().enumerate() {
                 let start = Instant::now();
-                let rows = project(&idx, cfg.as_ref().unwrap(), key == "keyness_analysis");
+                let cfg = cfg.as_ref().unwrap();
+                let keyness = key == "keyness_analysis";
+                let projection = project(&idx, cfg, keyness);
+                let details = projection.details(&idx, cfg, keyness, docs.len());
+                let rows = projection.rows;
                 let mut op = StageRun::elapsed(start, method, docs.len(), rows.len());
                 if i == 0 {
                     op.duration_ms += scan_ms;
                 }
-                op.details = json!({"field":field,"groups":idx.len(),"shared_group_index":shared,"scan_ms":scan_ms,"focused":focused});
+                op.details = details;
+                op.details["shared_group_index"] = shared.into();
+                op.details["scan_ms"] = scan_ms.into();
                 if o.preview_stages {
                     op.samples = rows.iter().take(5).cloned().collect();
                 }

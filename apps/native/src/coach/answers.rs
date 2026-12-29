@@ -206,6 +206,11 @@ fn question(text: &str) -> Option<Question> {
 /// command search, field targeting and confirmation keep their normal paths.
 pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
     use Question::*;
+    if s.editor.is_none()
+        && let Some(topic) = super::language::topic(query)
+    {
+        return Some(plain_help(s, topic));
+    }
     let intent = question(query)?;
     if let Some(editor) = &s.editor
         && matches!(intent, Here | Next | Control | Catalog)
@@ -257,6 +262,61 @@ pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
         Personal => own_data(s),
         Help(task) => help(s, task),
     })
+}
+
+pub(super) fn plain_help(s: &Studio, topic: super::language::Topic) -> Answer {
+    use super::language::Topic;
+    if topic == Topic::Missing {
+        return skipped(s);
+    }
+    if topic == Topic::Body {
+        return mapping(s);
+    }
+    if topic == Topic::Export {
+        return export(s);
+    }
+    let goal = topic.on(s);
+    let title = goal.title(s);
+    let mut body = topic.reference().1.to_owned();
+    let mut next = goal;
+    if let Goal::Action(task) = next
+        && let Some(reason) = task.blocked(s)
+    {
+        let fallback = match topic {
+            Topic::Duplicates if !s.import.active => Some(import_task(s)),
+            Topic::Context | Topic::Stance if !s.result_choices().is_empty() => {
+                Some(Task::ChooseResult)
+            }
+            Topic::Draft | Topic::Context | Topic::Frequency if !s.ws.corpus.is_empty() => {
+                Some(Task::Quick)
+            }
+            Topic::Repeat if !s.graph.draft.nodes.is_empty() => Some(Task::Check),
+            Topic::Filter | Topic::Draft | Topic::Context | Topic::Frequency | Topic::Trial
+                if s.ws.corpus.is_empty() =>
+            {
+                Some(import_task(s))
+            }
+            _ => None,
+        };
+        if let Some(task) = fallback.filter(|t| t.blocked(s).is_none()) {
+            next = Goal::Action(task);
+        } else {
+            body = format!("{reason}{body}");
+            return Answer::new(title, body);
+        }
+    }
+    if s.analysis.quick.is_some() && matches!(next, Goal::Add(_) | Goal::Parameter(..)) {
+        body.push_str("当前是快速统计，请先核对统计参数再决定是否转为流程。");
+        return Answer::new(title, body).suggest(s, Task::QuickDetails);
+    }
+    if s.project().is_none() && !matches!(next, Goal::Action(_)) {
+        return Answer::new(title, body).suggest(s, Task::NewProject);
+    }
+    Answer {
+        title,
+        body,
+        next: Some(next),
+    }
 }
 
 fn environment(s: &Studio) -> Answer {
@@ -578,9 +638,24 @@ fn skipped(s: &Studio) -> Answer {
         .as_ref()
         .filter(|v| v["project_id"] == s.pid());
     let count = info.and_then(|v| v["skipped_rows"].as_u64());
-    let message = count.map_or(String::new(), |n| format!("最近一次导入跳过 {n} 行。"));
-    Answer::new("为什么少了文档",format!("{message}缺少必填字段、空正文、正文重复或文档编号重复都会跳过。点击「查看原因」核对文件和行号。"))
-        .suggest(s,if count.is_some_and(|n|n>0){Task::Skipped}else{Task::HowImport})
+    let (message, task) = if s.import.active {
+        (
+            "先看预览的可导入行数，点「字段映射与正文」检查正文列。".to_owned(),
+            Task::Mapping,
+        )
+    } else if let Some(n) = count.filter(|n| *n > 0) {
+        (
+            format!("最近一次导入跳过 {n} 行。点「查看原因」核对文件和行号。"),
+            Task::Skipped,
+        )
+    } else {
+        (
+            "这里还没有跳过记录。导入时请先核对预览的正文来源和可导入行数。".to_owned(),
+            Task::HowImport,
+        )
+    };
+    Answer::new("为什么少了文档",format!("{message}缺必填值或正文为空总会跳过。默认「按正文去重」也跳过正文或编号重复的行。「按编号去重」只查编号，缺号自动生成。「保留独立行」保留有效行，重复编号加 ~2 等后缀。预览下方可比较三种方式的入库数。"))
+        .suggest(s,task)
 }
 
 fn dictionary(s: &Studio) -> Answer {
@@ -939,7 +1014,7 @@ fn export(s: &Studio) -> Answer {
         )
     } else {
         (
-            "「导出结果」使用最近一次正式运行。选 CSV 或 Excel 看全表，文件写入项目的 exports 目录。要补齐格式可勾选从保存的表重新生成。",
+            "正式运行已保存在「运行记录」。如需另存文件，点「导出结果」，选 CSV 或 Excel，文件写入项目的 exports 目录。",
             Task::Export,
         )
     };

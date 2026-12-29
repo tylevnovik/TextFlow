@@ -1,4 +1,5 @@
 use super::*;
+mod preview;
 mod targets;
 
 pub struct DictionaryState {
@@ -64,10 +65,11 @@ impl Studio {
         let audit = self
             .project()
             .is_some_and(|p| p.result_counts.get(&key).copied().unwrap_or(0) > 0)
-            && !matches!(self.dict.kind.as_str(), "custom_lexicon" | "phrase_lexicon");
+            && self.dict.kind != "custom_lexicon";
         self.send(
             Op::LoadTable,
-            json!({"kind":self.dict.kind,"table_id":self.dict.table,"with_audit":audit,"audit_route":self.dict.audit_route}),
+            json!({"kind":self.dict.kind,"table_id":self.dict.table,"with_audit":audit,"audit_route":self.dict.audit_route,
+                "with_phrase_preview":self.dict.kind=="phrase_lexicon" || needs_target(&self.dict.kind)}),
             w,
             cx,
         )
@@ -87,6 +89,8 @@ pub fn dictionary_label(kind: &str) -> &str {
         "standard_terms" => "标准词",
         "regex_rules" | "regex_rule" => "正则规则",
         "pos_filter" => "中文词性过滤",
+        "english_lemma" => "英文词形还原",
+        "review_negation" => "短评否定搭配",
         "number_normalization" => "数字归一",
         "time_normalization" => "时间归一",
         "traditional_to_simplified" => "繁简转换",
@@ -208,11 +212,16 @@ impl Studio {
             )
             .required(),
         ];
-        if needs_target(&kind) || kind == "regex_rules" || !item["target"].is_null() {
+        if needs_target(&kind)
+            || matches!(kind.as_str(), "regex_rules" | "phrase_lexicon")
+            || !item["target"].is_null()
+        {
             let goal = Item::line(
                 "target",
                 if kind == "regex_rules" {
                     "替换为（留空删除）"
+                } else if kind == "phrase_lexicon" {
+                    "统计用词（可留空，自动保留整条短语）"
                 } else {
                     "目标词"
                 },
@@ -227,18 +236,21 @@ impl Studio {
         fields.push(Item::line("notes", "备注", string(&item["notes"])).multi(72.));
         fields.push(Item::flag("enabled", "启用词条", item["enabled"] != false));
         self.show(
-            Form::new(if edit { "编辑词条" } else { "添加词条" }, fields)
-                .detail(descr)
-                .commit("保存词条", move |s, v, w, cx| {
-                    s.send(
-                        Op::EditTable,
-                        json!({"kind":kind,"table_id":target,"entry_id":item["id"],
+            self.entry_preview(
+                Form::new(if edit { "编辑词条" } else { "添加词条" }, fields),
+                false,
+            )
+            .detail(descr)
+            .commit("保存词条", move |s, v, w, cx| {
+                s.send(
+                    Op::EditTable,
+                    json!({"kind":kind,"table_id":target,"entry_id":item["id"],
                     "operation":if edit{"update"}else{"append"},"entries":[v]}),
-                        w,
-                        cx,
-                    );
-                    Ok(())
-                }),
+                    w,
+                    cx,
+                );
+                Ok(())
+            }),
             w,
             cx,
         )
@@ -251,14 +263,19 @@ impl Studio {
         let id = sheet.id.clone();
         let kind = self.dict.kind.clone();
         self.show(
-            Form::new(
-                "批量添加词条",
-                vec![
-                    Item::line("rows", "每行一个词条", "")
-                        .multi(215.)
-                        .required()
-                        .hint("可从表格复制两列，或用 => 分隔原词和目标词。短语内部可保留空格。"),
-                ],
+            self.entry_preview(
+                Form::new(
+                    "批量添加词条",
+                    vec![
+                        Item::line("rows", "每行一个词条", "")
+                            .multi(215.)
+                            .required()
+                            .hint(
+                                "可从表格复制两列，或用 => 分隔原词和目标词。短语内部可保留空格。",
+                            ),
+                    ],
+                ),
+                true,
             )
             .detail(format!("{}  /  {}", dictionary_label(&kind), sheet.name))
             .commit("批量添加", move |s, v, w, cx| {
@@ -328,7 +345,7 @@ impl Studio {
             ("enabled", "状态", 14.),
             ("notes", "备注", 18.),
         ]);
-        if !matches!(self.dict.kind.as_str(), "custom_lexicon" | "phrase_lexicon") {
+        if self.dict.kind != "custom_lexicon" {
             cols.insert(3, ("last_hits".into(), "上次命中".into(), 16.));
         }
         cols
@@ -359,7 +376,9 @@ impl Studio {
         let Some(sheet) = collection.tables.iter().find(|t| self.dict.table == t.id) else {
             let kind = dictionary_label(&self.dict.kind);
             let hint = match self.dict.kind.as_str() {
-                "phrase_lexicon" => "把需要完整保留的短语写入词表，分词时按一个词处理。",
+                "phrase_lexicon" => {
+                    "分词时保留整条短语。新流程按词界匹配，AI 不会拆开 train。旧流程可在切词节点切换模式。"
+                }
                 "stopwords" => {
                     "把无需统计的词写入停用词表。要让分词保留完整词组，请选「短语保护」。"
                 }
@@ -530,7 +549,7 @@ impl Studio {
         if let Some(run) = pr.latest()
             && let names = rows(&run["execution_plan"]["route_names"])
             && names.len() > 1
-            && !matches!(self.dict.kind.as_str(), "custom_lexicon" | "phrase_lexicon")
+            && self.dict.kind != "custom_lexicon"
         {
             let choices = names
                 .iter()

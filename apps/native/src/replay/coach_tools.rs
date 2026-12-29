@@ -30,6 +30,7 @@ impl CoachPosition {
 impl Host {
     pub(super) async fn coach_tools(&self, cx: &mut AsyncApp) -> Result<()> {
         capture::resize(self.h, (1280., 800.), cx).await?;
+        self.repair_partial_mapping(cx).await?;
         self.practice_start("城市交通词频与原文核对", cx).await?;
         self.coach_step(1, cx).await?;
         let lesson = self.update(cx, |s, _, _| s.pid().to_owned())?;
@@ -172,6 +173,76 @@ impl Host {
             self.frame("coach-playback-export", cx).await?;
         }
         Ok(())
+    }
+
+    // Paste a two-line body with a final newline, leave before mapping
+    // metadata, import through the ordinary form, then resume in place.
+    async fn repair_partial_mapping(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.practice_start("部分映射修复练习", cx).await?;
+        let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
+        self.practice_step(1, cx).await?;
+        self.practice_press(cx).await?;
+        self.enter("body", "标题\n摘要\n", cx)?;
+        self.frame("repair-trailing-newline", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .practice_target()
+                .is_some_and(|t| t != Subject::Control("form-input-body".into())))?,
+            "the trailing newline still blocks the next mapping"
+        );
+        self.coach_card_button("practice-exit", cx)?;
+        self.submit(cx).await?;
+        capture::checked_click(self.h, "confirm-import", 0, (34., 16.), cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.ws.corpus.len() == 18
+                && !s.coach_imported(0))?,
+            "partial handoff must have 18 imported documents with incomplete metadata"
+        );
+        self.resume_tool_practice(2, cx).await?;
+        self.frame("repair-detected", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_caption().is_some_and(|t| [
+                "编号", "标题", "年份", "机构"
+            ]
+            .iter()
+            .all(|word| t.contains(word))
+                && !t.contains("正文拼接")))?,
+            "does not identify exactly which fields are still missing"
+        );
+        self.coach_card_button("practice-repair", cx)?;
+        self.frame("repair-confirm", cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.confirm.active() && !s.coach_imported(0))?);
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.practice_locked() && !s.coach_imported(0))?);
+        self.coach_card_button("practice-repair", cx)?;
+        self.ready(cx).await?;
+        capture::checked_click(self.h, "dialog-actions", 1, (30., 20.), cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.confirm.active() && s.coach_imported(0))?,
+            "confirmed source mapping did not produce the full example"
+        );
+        self.coach_step(4, cx).await?;
+        self.frame("repair-recovered", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.pid() == project
+                && s.coach_imported(0)
+                && s.ws.corpus.len() == 18
+                && s.project().is_some_and(
+                    |p| p.source_files.len() == 1 && p.run_history.is_empty()
+                ))?,
+            "repair duplicated input, changed projects or lost the exercise"
+        );
+        self.practice_step(4, cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.coach_has_table(0) && s.pid() == project)?);
+        self.coach_card_button("practice-exit", cx)?;
+        self.ready(cx).await?;
+        capture::checked_click(self.h, "coach-open", 0, (26., 26.), cx)?;
+        self.ready(cx).await?;
+        self.coach_card_button("coach-home", cx)?;
+        self.ready(cx).await
     }
 
     async fn handoff_mapping(&self, cx: &mut AsyncApp) -> Result<()> {

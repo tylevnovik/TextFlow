@@ -35,6 +35,9 @@ pub struct SemanticTemplate {
     pub unit: String,
     pub preset: Preset,
     pub query: String,
+    /// Each extra question becomes an ordinary search (and optional rerank)
+    /// node. Existing single-query templates keep their literal query text.
+    pub additional_queries: Vec<String>,
     pub labels: String,
     pub claim: String,
     pub kind_field: String,
@@ -44,6 +47,11 @@ pub struct SemanticTemplate {
     pub top_k: usize,
     pub search_min_similarity: f64,
     pub search_limit: usize,
+    pub bm25_k1: f64,
+    pub bm25_b: f64,
+    pub rrf_constant: usize,
+    pub semantic_weight: f64,
+    pub lexical_weight: f64,
     pub rerank_limit: usize,
     pub min_similarity: f64,
     pub neighbor_limit: usize,
@@ -60,6 +68,9 @@ pub struct SemanticTemplate {
     pub entity_types: Vec<String>,
     pub zero_shot_min_confidence: f64,
     pub stance_min_confidence: f64,
+    pub input_source: crate::semantic::ClassificationSource,
+    pub classification_unit: crate::semantic::Unit,
+    pub min_margin: f64,
     pub keyword_method: KeywordMethod,
     pub keyword_k: usize,
     pub candidate_limit: usize,
@@ -78,6 +89,7 @@ impl Default for SemanticTemplate {
             unit: "document".into(),
             preset: Preset::Map,
             query: String::new(),
+            additional_queries: vec![],
             labels: String::new(),
             claim: String::new(),
             kind_field: "source".into(),
@@ -87,6 +99,11 @@ impl Default for SemanticTemplate {
             top_k: defaults.top_k,
             search_min_similarity: defaults.search_min_similarity.into(),
             search_limit: defaults.search_limit,
+            bm25_k1: defaults.bm25_k1,
+            bm25_b: defaults.bm25_b,
+            rrf_constant: defaults.rrf_constant,
+            semantic_weight: defaults.semantic_weight,
+            lexical_weight: defaults.lexical_weight,
             rerank_limit: 0,
             min_similarity: defaults.min_similarity.into(),
             neighbor_limit: defaults.neighbor_limit,
@@ -103,6 +120,9 @@ impl Default for SemanticTemplate {
             entity_types: vec![],
             zero_shot_min_confidence: 0.,
             stance_min_confidence: 0.,
+            input_source: Default::default(),
+            classification_unit: Default::default(),
+            min_margin: 0.,
             keyword_method: defaults.keyword_method,
             keyword_k: defaults.keyword_k,
             candidate_limit: defaults.candidate_limit,
@@ -263,11 +283,34 @@ impl SemanticTemplate {
                     json!({"projection":self.projection,"projection_iterations":self.projection_iterations}),
                 ),
             ],
-            Search => vec![(
-                "semantic_search",
-                json!({"query":self.query.trim(),"hybrid":self.hybrid,
-                    "search_min_similarity":self.search_min_similarity,"search_limit":self.search_limit}),
-            )],
+            Search => {
+                ensure!(
+                    !self.hybrid || self.semantic_weight + self.lexical_weight > 0.,
+                    "开启融合时，语义和 BM25 排名权重至少有一个须大于 0。"
+                );
+                let mut searches = Vec::new();
+                for (index, query) in std::iter::once(&self.query)
+                    .chain(&self.additional_queries)
+                    .enumerate()
+                {
+                    let query = query.trim();
+                    ensure!(
+                        (1..=384).contains(&query.chars().count()),
+                        "第 {} 个检索问题需填写 1 至 384 字",
+                        index + 1
+                    );
+                    searches.push((
+                        "semantic_search",
+                        json!({
+                            "query":query,"hybrid":self.hybrid,
+                            "search_min_similarity":self.search_min_similarity,"search_limit":self.search_limit,
+                            "bm25_k1":self.bm25_k1,"bm25_b":self.bm25_b,"rrf_constant":self.rrf_constant,
+                            "semantic_weight":self.semantic_weight,"lexical_weight":self.lexical_weight
+                        }),
+                    ));
+                }
+                searches
+            }
             Compare => vec![
                 (
                     "semantic_neighbors",
@@ -313,16 +356,21 @@ impl SemanticTemplate {
             if !self.preset.vectors() {
                 config["backend"] = json!(self.backend);
             }
+            if crate::semantic::classification_column(kind).is_some() {
+                config["input_source"] = json!(self.input_source);
+                config["classification_unit"] = json!(self.classification_unit);
+                config["min_margin"] = json!(self.min_margin);
+            }
             added.push(append(&mut graph, ws, kind, &parent, config)?);
-        }
-        if self.preset == Search && self.rerank {
-            added.push(append(
-                &mut graph,
-                ws,
-                "semantic_rerank",
-                added.last().unwrap(),
-                json!({"rerank_limit":self.rerank_limit}),
-            )?);
+            if kind == "semantic_search" && self.rerank {
+                added.push(append(
+                    &mut graph,
+                    ws,
+                    "semantic_rerank",
+                    added.last().unwrap(),
+                    json!({"rerank_limit":self.rerank_limit}),
+                )?);
+            }
         }
         if self.csv {
             // Place the output beyond the deepest analysis in this branch,

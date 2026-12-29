@@ -185,7 +185,13 @@ impl Packed {
             && let Some(col) = self.columns.iter().find(|c| &c.name == key)
         {
             let ranks = col.ranks();
+            let null_code = super::nulls_last(key)
+                .then(|| col.values.iter().position(Value::is_null).map(|i| i as u32))
+                .flatten();
             let rank = |&i: &usize| {
+                if Some(col.codes[i]) == null_code {
+                    return u32::MAX;
+                }
                 let order = ranks[col.codes[i] as usize];
                 if *rev { !order } else { order }
             };
@@ -299,6 +305,25 @@ mod tests {
             packed.select(&mut b, query, limit);
             assert_eq!(a.selected, b.selected);
             assert!(a.visible == b.visible, "sort {col} and search {query}");
+        }
+    }
+
+    #[test]
+    fn undefined_comparisons_remain_last_in_both_sort_directions() {
+        let records = vec![
+            json!({"relative_ratio":null}),
+            json!({"relative_ratio":0}),
+            json!({"relative_ratio":2}),
+        ];
+        let packed = Packed::decode(&serde_json::to_vec(&records).unwrap(), records.len()).unwrap();
+        let (mut a, mut b) = (Selection::default(), Selection::default());
+        for expected in [[2, 1, 0], [1, 2, 0]] {
+            a.sort_by("relative_ratio");
+            b.sort_by("relative_ratio");
+            a.rebuild(&records, "", &[], |_| true);
+            packed.select(&mut b, "", None);
+            assert_eq!(a.visible, expected);
+            assert_eq!(b.visible, expected);
         }
     }
 

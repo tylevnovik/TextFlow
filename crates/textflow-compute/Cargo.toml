@@ -16,6 +16,7 @@ regex = "1"
 fancy-regex = { version = "=0.22.0", default-features = false, features = ["std", "unicode", "perf"] }
 rayon = "1"
 jieba-rs = "0.12.1"
+libm = "0.2.16"
 zhhz = "=0.8.2"
 indexmap = "2"
 foldhash = "0.2"

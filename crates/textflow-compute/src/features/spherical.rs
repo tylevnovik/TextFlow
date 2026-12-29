@@ -5,15 +5,15 @@ use crate::ClusterInfo;
 use rayon::prelude::*;
 use textflow_kernels::runtime;
 
-pub(super) type Row = Vec<(usize, f64)>;
+pub(crate) type Row = Vec<(usize, f64)>;
 
-pub(super) struct Vectors {
+pub(crate) struct Vectors {
     pub control: crate::RunControl,
     pub rows: Vec<Row>,
     pub width: usize,
 }
 
-pub(super) struct Partition {
+pub(crate) struct Partition {
     pub labels: Vec<Option<usize>>,
     pub centers: Vec<Row>,
     pub cosine: Vec<f64>,
@@ -130,19 +130,43 @@ impl Vectors {
     }
 
     pub fn fit(&self, requested: usize, max_iterations: usize) -> Partition {
+        self.fit_from(requested, max_iterations, None)
+    }
+
+    /// For stability diagnostics only, vary the first nonempty direction.
+    /// All later seeding, convergence, weighting and tie handling are shared.
+    pub fn fit_seeded(&self, requested: usize, max_iterations: usize, seed: u32) -> Partition {
+        let count = self.rows.iter().filter(|r| !r.is_empty()).count();
+        // SplitMix64, with the modulo taken before casting on 32-bit hosts.
+        let mut x = (seed as u64).wrapping_add(0x9e3779b97f4a7c15);
+        x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+        let target = ((x ^ (x >> 31)) % count.max(1) as u64) as usize;
+        let first = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.is_empty())
+            .nth(target)
+            .map(|(i, _)| i);
+        self.fit_from(requested, max_iterations, first)
+    }
+
+    fn fit_from(&self, requested: usize, max_iterations: usize, seed: Option<usize>) -> Partition {
         let n = self.rows.len();
         let mut labels = vec![None; n];
         let mut cosine = vec![-1.; n];
         let mut scratch = vec![0.; self.width];
         // Choose the richest row, then the farthest remaining direction.
         // Identical inputs must never produce arbitrary extra classes.
-        let mut first = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| !r.is_empty())
-            .max_by_key(|(i, r)| (r.len(), std::cmp::Reverse(*i)))
-            .map(|(i, _)| i);
+        let mut first = seed.or_else(|| {
+            self.rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| !r.is_empty())
+                .max_by_key(|(i, r)| (r.len(), std::cmp::Reverse(*i)))
+                .map(|(i, _)| i)
+        });
         let mut groups = 0;
         while let Some(seed) = first {
             self.offer(
@@ -217,7 +241,9 @@ impl Vectors {
             groups: centers.len(),
             zero_rows: labels.iter().filter(|g| g.is_none()).count(),
             iterations,
-            converged,
+            // The empty assignment is a fixed point only inside the fit
+            // loop. There was no model fit to report as having converged.
+            converged: groups > 0 && converged,
         };
         Partition {
             labels,

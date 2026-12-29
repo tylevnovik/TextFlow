@@ -163,6 +163,9 @@ impl ProjectSource {
     }
 
     pub fn sheet(&self, kind: &str, id: &str) -> Result<Value> {
+        self.sheet_for_view(kind, id, false)
+    }
+    pub(crate) fn sheet_for_view(&self, kind: &str, id: &str, with_phrases: bool) -> Result<Value> {
         let mut db = self.db()?;
         let tx = db.transaction()?;
         let mut sheet=tx.query_row(
@@ -177,6 +180,9 @@ impl ProjectSource {
             "tags":json_cell(r.get(3)?,json!([])),"enabled":r.get::<_,bool>(4)?,"hits":r.get::<_,i64>(5)?,"notes":cell(r,6)?
         })))?.collect::<rusqlite::Result<Vec<_>>>()?;
         sheet["entries"] = Value::Array(entries);
+        if with_phrases {
+            sheet["phrase_preview"] = phrase_preview(&tx)?;
+        }
         Ok(sheet)
     }
     /// A chart may opportunistically fetch a small analytical table. Both
@@ -257,7 +263,7 @@ impl ProjectSource {
 
 pub(crate) fn corpus(db: &Connection) -> Result<Vec<Value>> {
     let mut result = Vec::new();
-    scan_corpus(db, "", [], |row| {
+    scan_corpus(db, "", false, [], |row| {
         result.push(row);
         Ok(())
     })?;
@@ -270,13 +276,21 @@ pub(crate) fn corpus(db: &Connection) -> Result<Vec<Value>> {
 pub(crate) fn scan_corpus(
     db: &Connection,
     predicate: &str,
+    selection_order: bool,
     values: impl rusqlite::Params,
     mut visit: impl FnMut(Value) -> Result<()>,
 ) -> Result<()> {
+    // Project order is part of existing workflows. Only an explicitly
+    // ordered selection (e.g. a converted quick preview) overrides it.
+    let order = if selection_order {
+        "scope_order"
+    } else {
+        "row_order,doc_id"
+    };
     let mut q = db.prepare(&format!(
         "SELECT doc_id,id,source_profile,language,title,raw_text,year,source,author,institution,
             country_or_region,category_or_tag,keyword_field,status,raw_hash,extra_metadata_json
-            FROM corpus_documents {predicate} ORDER BY row_order,doc_id",
+            FROM corpus_documents {predicate} ORDER BY {order}",
     ))?;
     let keys = q.column_names().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut items = q.query(values)?;
@@ -295,6 +309,59 @@ pub(crate) fn scan_corpus(
         visit(Value::Object(map))?;
     }
     Ok(())
+}
+
+/// The editor can show a potential merge before saving without loading any
+/// additional dictionaries on the UI thread. This index never enters exports.
+fn phrase_preview(db: &Connection) -> Result<Value> {
+    let mut context = json!({"keys":{},"truncated":false});
+    let mut tables = db.prepare(
+        "SELECT table_id, kind FROM dictionary_tables WHERE enabled=1
+        AND kind IN ('phrase_lexicon','synonym_map','near_synonym_map','standard_terms')
+        ORDER BY kind != 'phrase_lexicon', table_order, table_id",
+    )?;
+    let mut entries = db.prepare(
+        "SELECT source, coalesce(target_json,'null') FROM dictionary_entries
+        WHERE enabled=1 AND table_id=?1 AND kind=?2 AND
+        ((?2='phrase_lexicon' AND (instr(source,' ')>0 OR instr(source,'_')>0))
+          OR instr(target_json,' ')>0 OR instr(target_json,'_')>0)
+        ORDER BY entry_order",
+    )?;
+    let mut cursor = tables.query([])?;
+    let mut bytes = 0;
+    while let Some(table) = cursor.next()? {
+        let (id, kind) = (table.get_ref(0)?.as_str()?, table.get_ref(1)?.as_str()?);
+        let mut query = entries.query(params![id, kind])?;
+        while let Some(row) = query.next()? {
+            let source = row.get_ref(0)?.as_str()?;
+            let raw = row.get_ref(1)?.as_str()?;
+            bytes += source.len() + raw.len() + 128;
+            if bytes > 4 * 1024 * 1024 {
+                context["truncated"] = true.into();
+                return Ok(context);
+            }
+            let target = serde_json::from_str::<String>(raw).unwrap_or_default();
+            let phrase = kind == "phrase_lexicon";
+            let key = textflow_compute::phrase_key(if phrase { source } else { &target }, None)
+                .to_lowercase();
+            if !key.contains('_') {
+                continue;
+            }
+            let entry = &mut context["keys"][&key];
+            if phrase {
+                if entry["token"].is_null() {
+                    entry["token"] = textflow_compute::phrase_key(source, Some(&target)).into();
+                    entry["phrase"] = source.into();
+                }
+            } else {
+                entry["mappings"] = (entry["mappings"].as_u64().unwrap_or(0) + 1).into();
+                if entry["example"].is_null() {
+                    entry["example"] = source.into();
+                }
+            }
+        }
+    }
+    Ok(context)
 }
 
 fn sheet_meta(r: &Row<'_>) -> rusqlite::Result<Value> {
@@ -393,6 +460,30 @@ mod tests {
     use super::*;
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write;
+
+    #[test]
+    fn merge_preview_only_counts_enabled_phrases_and_aliases() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(r#"
+            CREATE TABLE dictionary_tables(table_id TEXT, kind TEXT, enabled INT, table_order INT);
+            CREATE TABLE dictionary_entries(table_id TEXT, kind TEXT, source TEXT, target_json TEXT, enabled INT, entry_order INT);
+            INSERT INTO dictionary_tables VALUES('p','phrase_lexicon',1,1),('s','synonym_map',1,2),('d','synonym_map',0,3);
+            INSERT INTO dictionary_entries VALUES
+                ('p','phrase_lexicon','large language model',NULL,1,1),
+                ('s','synonym_map','llm','"large language model"',1,1),
+                ('s','synonym_map','l.l.m.','"large_language_model"',1,2),
+                ('s','synonym_map','lm','"large_language_model"',0,3),
+                ('d','synonym_map','disabled','"large language model"',1,1);
+        "#)?;
+        let ctx = phrase_preview(&db)?;
+        assert_eq!(
+            ctx["keys"]["large_language_model"],
+            json!({
+                "phrase":"large language model","token":"large_language_model","mappings":2,"example":"llm"
+            })
+        );
+        Ok(())
+    }
 
     #[test]
     fn inflate_result_and_report_invalid_data() {

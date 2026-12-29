@@ -1,0 +1,250 @@
+//! Export inventory shared by Studio's live preview and the worker. It contains
+//! names/counts only, never rows, samples, or mutable project state.
+use crate::model::{field, rows};
+use anyhow::{Result, ensure};
+use serde::Serialize;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+pub use textflow_compute::exchange::QuickScope;
+use textflow_compute::{exchange, result_base};
+
+pub(crate) fn parse_formats(p: &Value, allow_json: bool) -> Result<Vec<&str>> {
+    let selected = rows(&p["formats"]);
+    let formats = selected
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    ensure!(
+        !formats.is_empty()
+            && selected.len() == formats.len()
+            && formats
+                .iter()
+                .all(|s| matches!(*s, "csv" | "xlsx" | "png" | "html")
+                    || (allow_json && *s == "json")),
+        "请至少选择一种有效格式"
+    );
+    Ok(formats)
+}
+
+pub(crate) fn formats(names: &[&str]) -> textflow_files::Formats {
+    textflow_files::Formats {
+        csv: names.contains(&"csv"),
+        xlsx: names.contains(&"xlsx"),
+        html: names.contains(&"html"),
+        png: names.contains(&"png"),
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Table {
+    pub key: String,
+    pub label: String,
+    pub rows: u64,
+}
+
+pub fn is_audit(key: &str) -> bool {
+    matches!(
+        result_base(key),
+        "audit_table" | "metadata_audit_table" | "filtered_documents"
+    )
+}
+
+pub fn table_label(run: &Value, key: &str) -> String {
+    let base = result_base(key);
+    let title = exchange::table_label(base);
+    let metadata = &run["execution_plan"]["analysis_outputs"][key];
+    if let Some(number) = metadata["ordinal"].as_u64().filter(|n| *n > 1) {
+        let label = field(metadata, "label");
+        if exchange::is_default_branch_label(base, label, number) {
+            format!("{title} · {number}")
+        } else {
+            format!("{title} · {number} {label}")
+        }
+    } else {
+        // Very old manifests do not record a branch ordinal or title. Keep
+        // the unique stored key instead of inventing a branch description.
+        exchange::table_label(key).to_owned()
+    }
+}
+
+pub fn quick_scope<'a>(name: &str, current: &'a str) -> Result<QuickScope<'a>> {
+    match name {
+        "current" if !current.is_empty() => Ok(QuickScope::Current(current)),
+        "summary" => Ok(QuickScope::Summary),
+        "full" => Ok(QuickScope::Full),
+        _ => anyhow::bail!("请选择有效的统计表和导出范围"),
+    }
+}
+
+/// Keep the usual order, then include additional analyses in this run.
+pub fn quick_result_keys(counts: &Value) -> impl Iterator<Item = &str> {
+    let extra = counts
+        .as_object()
+        .into_iter()
+        .flat_map(|map| map.keys())
+        .map(String::as_str)
+        .filter(|key| !crate::QUICK_TABLES.contains(key));
+    crate::QUICK_TABLES
+        .into_iter()
+        .chain(extra)
+        .filter(|key| counts[*key].as_u64().is_some_and(|n| n > 0))
+}
+
+pub fn quick_tables(counts: &Value, project_keywords: u64, scope: QuickScope<'_>) -> Vec<Table> {
+    quick_result_keys(counts)
+        .filter(|key| scope.includes(key))
+        .filter_map(|key| {
+            let (label, rows) = if scope == QuickScope::Summary && key == "keyword_result" {
+                ("项目关键词", project_keywords)
+            } else {
+                (exchange::table_label(key), counts[key].as_u64()?)
+            };
+            (rows > 0).then(|| Table {
+                key: key.into(),
+                label: label.into(),
+                rows,
+            })
+        })
+        .collect()
+}
+
+/// Maximum number of report images. The renderer can skip tables with
+/// missing values, zero scores, or otherwise insufficient chart data.
+pub fn chart_limit(key: &str) -> usize {
+    match result_base(key) {
+        "keyword_result" => 2,
+        "institution_topic_cooccurrence"
+        | "keyword_cluster_result"
+        | "technology_classification_table"
+        | "frequency_table"
+        | "cooccurrence_table"
+        | "topic_summary_table"
+        | "clustering_result" => 1,
+        base if base.starts_with("semantic_") || base.starts_with("research_") => 1,
+        _ => 0,
+    }
+}
+
+pub fn png_only(formats: &[&str]) -> bool {
+    !formats.is_empty() && formats.iter().all(|&ext| ext == "png")
+}
+
+/// Check before dispatching and again on the worker. A supported table may
+/// still have no usable data, so staging checks the rendered images too.
+pub fn check_current_png(formats: &[&str], current: &str) -> Result<()> {
+    ensure!(
+        !png_only(formats) || current.is_empty() || chart_limit(current) > 0,
+        "当前表没有对应的 PNG 报告图。请勾选 CSV、Excel 或 HTML 保存当前表。"
+    );
+    Ok(())
+}
+
+/// A picture does not imply that the other selected tables were delivered.
+pub(crate) fn delivered<'a>(
+    tables: impl IntoIterator<Item = &'a Table>,
+    files: &[Value],
+) -> Vec<&'a Table> {
+    let mut tables = tables.into_iter().collect::<Vec<_>>();
+    if files.iter().all(|file| file["format"] == "png") {
+        tables.retain(|t| files.iter().any(|file| file["chart_table"] == t.key));
+    }
+    tables
+}
+
+#[derive(Default)]
+struct Published {
+    files: usize,
+    incomplete: bool,
+    keys: BTreeSet<String>,
+}
+
+pub struct Inventory {
+    pub tables: Vec<Table>,
+    published: BTreeMap<String, Published>,
+}
+
+impl Inventory {
+    pub fn read(run: &Value) -> Self {
+        let mut published = BTreeMap::<String, Published>::new();
+        let mut tables = Vec::new();
+        for a in rows(&run["artifacts"]) {
+            match field(a, "kind") {
+                "table" => {
+                    let key = field(a, "result_key");
+                    let count = a["row_count"].as_u64().unwrap_or_default();
+                    if count > 0 {
+                        tables.push(Table {
+                            key: key.into(),
+                            label: table_label(run, key),
+                            rows: count,
+                        });
+                    }
+                }
+                "export" => {
+                    let files = rows(&a["output_files"]);
+                    if files.is_empty() {
+                        continue;
+                    }
+                    let format = a["output_format"]
+                        .as_str()
+                        .or_else(|| files.first()?.as_str()?.rsplit_once('.').map(|v| v.1));
+                    if let Some(ext) = format {
+                        let p = published.entry(ext.to_owned()).or_default();
+                        p.files += files.len();
+                        p.incomplete |= !a["output_keys"].is_array();
+                        p.keys.extend(
+                            rows(&a["output_keys"])
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Self { tables, published }
+    }
+
+    pub fn published_files(&self, ext: &str) -> usize {
+        self.published.get(ext).map_or(0, |p| p.files)
+    }
+
+    /// Missing per-sink metadata in an old snapshot is unknown coverage.
+    /// Never infer the contents of an Excel workbook from a CSV filename.
+    pub fn published_keys(&self, ext: &str) -> Option<&BTreeSet<String>> {
+        self.published
+            .get(ext)
+            .filter(|p| !p.incomplete)
+            .map(|p| &p.keys)
+    }
+
+    pub fn needs_rebuild(&self, formats: &[&str], current: &str) -> bool {
+        formats.iter().any(|&ext| {
+            self.published_files(ext) == 0
+                || (!current.is_empty()
+                    && (ext != "png" || chart_limit(current) > 0)
+                    && !self
+                        .published_keys(ext)
+                        .is_some_and(|keys| keys.contains(current)))
+        })
+    }
+
+    pub fn select(&self, current: &str, only: bool, audit: bool) -> Result<Vec<&Table>> {
+        ensure!(!only || !current.is_empty(), "请先选择要导出的结果表");
+        let selected: Vec<_> = self
+            .tables
+            .iter()
+            .filter(|t| t.key == current || (!only && (audit || !is_audit(&t.key))))
+            .collect();
+        ensure!(
+            current.is_empty() || selected.iter().filter(|t| t.key == current).count() == 1,
+            "本次运行无法唯一确定当前表，请刷新后重新选择"
+        );
+        ensure!(
+            !selected.is_empty(),
+            "所选范围内没有非空数据表，请检查运行记录或选择其他范围"
+        );
+        Ok(selected)
+    }
+}

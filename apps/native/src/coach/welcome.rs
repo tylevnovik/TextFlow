@@ -25,7 +25,7 @@ impl Studio {
         );
         let sub = if self.coach.message.is_empty() {
             format!(
-                "{} · 从空项目开始，用 18 篇资料做一遍。只点亮起的位置，按 Esc 可退出，进度会保留。",
+                "{} · 短练习用三句交通短评看词频和原句。手动搭建从空项目开始，18 篇资料分 18 阶段，按 Esc 可暂停。",
                 item.topic
             )
         } else {
@@ -48,52 +48,63 @@ impl Studio {
                     .w_full()
                     .justify_between()
                     .child(probe(
-                        "coach-blank",
+                        "coach-short",
                         ActionButton::new(
-                            "coach-blank",
-                            "新建空白项目",
+                            "coach-short",
+                            "三句短练习",
                             cx.listener(|s, _, w, cx| {
-                                if s.coach_can_act() {
-                                    s.new_project("", w, cx)
-                                }
+                                s.request_lesson_project(short::Launch::Short, w, cx)
                             }),
                         )
                         .small()
-                        .icon(Icon::Plus)
-                        .style(ButtonStyle::Tinted)
+                        .icon(Icon::Play)
+                        .style(ButtonStyle::Filled)
                         .disabled(busy),
                     ))
                     .child(probe(
                         "coach-start",
                         ActionButton::new(
                             "coach-start",
-                            "开始练习",
+                            "手动搭建",
                             cx.listener(|s, _, w, cx| s.start_lesson(w, cx)),
                         )
                         .small()
                         .icon(Icon::Play)
-                        .style(ButtonStyle::Filled)
+                        .style(ButtonStyle::Tinted)
                         .disabled(busy)
                         .busy(self.coach.creating.is_some()),
                     )),
             )
             .child(
-                row().justify_center().w_full().child(probe(
-                    "coach-reference",
-                    link(
+                row()
+                    .justify_between()
+                    .w_full()
+                    .child(probe(
+                        "coach-blank",
+                        link("coach-blank", "新建空白项目", p).on_click(cx.listener(
+                            |s, _, w, cx| {
+                                if s.coach_can_act() {
+                                    s.new_project("", w, cx);
+                                }
+                            },
+                        )),
+                    ))
+                    .child(probe(
                         "coach-reference",
-                        if !self.prefs.welcome_seen
-                            && self.teaching_project()
-                            && self.page == Page::Projects
-                        {
-                            "打开现有参考项目"
-                        } else {
-                            "收起，继续工作"
-                        },
-                        p,
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| s.leave_welcome(w, cx))),
-                )),
+                        link(
+                            "coach-reference",
+                            if !self.prefs.welcome_seen
+                                && self.teaching_project()
+                                && self.page == Page::Projects
+                            {
+                                "查看已搭好的参考项目"
+                            } else {
+                                "收起，继续工作"
+                            },
+                            p,
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| s.leave_welcome(w, cx))),
+                    )),
             )
     }
 

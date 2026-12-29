@@ -2,6 +2,55 @@ use super::*;
 use capture::Pointer;
 
 impl Host {
+    pub(super) async fn saved_network(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (center, neighbors, run) = self.update(cx, |s, _, _| {
+            let center = s
+                .selected()
+                .map(|r| string(&r[if s.analysis.flip { "term_b" } else { "term_a" }]))
+                .unwrap_or_default();
+            let neighbors = s.chart_choices().map(|(i, _)| i).collect::<Vec<_>>();
+            let run = s
+                .project()
+                .and_then(Project::latest)
+                .map(|v| string(&v["run_id"]))
+                .unwrap_or_default();
+            (center, neighbors, run)
+        })?;
+        ensure!(
+            !center.is_empty() && !neighbors.is_empty() && !run.is_empty(),
+            "missing chart source"
+        );
+        self.click("save-current-chart", 0, cx)?;
+        self.frame("network-saved", cx).await?;
+        let reply = self
+            .update(cx, |s, _, _| s.export.clone())?
+            .context("missing current chart receipt")?;
+        ensure!(
+            reply["chart_export"] == true && reply["run_id"] == run,
+            "report export substituted for the current chart"
+        );
+        let dir = PathBuf::from(field(&reply, "export_dir"));
+        let data: Value = serde_json::from_slice(&fs::read(dir.join("当前图.json"))?)?;
+        let graph = &data["view"]["plot"];
+        let limit = graph["limit"].as_u64().context("missing graph capacity")? as usize;
+        let saved = rows(&graph["links"])
+            .iter()
+            .map(|v| v["index"].as_u64().map(|x| x as usize))
+            .collect::<Option<Vec<_>>>();
+        ensure!(
+            graph["kind"] == "network"
+                && graph["center"] == center
+                && data["source"]["run_id"] == run
+                && saved.as_deref() == Some(&neighbors[..limit.min(neighbors.len())])
+                && fs::read_to_string(dir.join("当前图.svg"))?.contains(&center)
+                && fs::read(dir.join("当前图.png"))?.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "saved network missed the center, current order, or visible links"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        Ok(())
+    }
+
     pub(super) fn gesture(
         &self,
         start: Point<Pixels>,
@@ -155,6 +204,47 @@ impl Host {
             "corpus query did not filter records"
         );
         self.click("quick", 0, cx)?;
+        self.enter("keyword_method", "yake", cx)?;
+        self.enter("yake_include_title", "true", cx)?;
+        self.enter("yake_include_keywords", "true", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| {
+                let editor = s.editor.as_ref().unwrap();
+                editor.scroll_to(330.);
+                let keys = editor.visible_keys();
+                [
+                    "yake_include_title",
+                    "yake_include_keywords",
+                    "yake_max_words",
+                    "_kw_body",
+                    "_kw_title",
+                    "_kw_keywords",
+                    "top_k_per_doc",
+                    "top_k_project",
+                    "project_scoring",
+                    "project_min_docs",
+                ]
+                .iter()
+                .all(|key| keys.contains(key))
+                    && !keys.contains(&"rank_window")
+            })?,
+            "YAKE quick form is missing its active inputs or source preview"
+        );
+        self.frame("quick-yake-sources", cx).await?;
+        self.enter("yake_include_title", "false", cx)?;
+        self.enter("yake_include_keywords", "false", cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| {
+                let editor = s.editor.as_ref().unwrap();
+                editor.scroll_to(0.);
+                let keys = editor.visible_keys();
+                keys.contains(&"_kw_body")
+                    && !keys.contains(&"_kw_title")
+                    && !keys.contains(&"_kw_keywords")
+            })?,
+            "YAKE preview kept disabled sources"
+        );
         self.enter("keyword_method", "positionrank", cx)?;
         self.enter("similarity_method", "dice", cx)?;
         self.enter("min_similarity", "0.01", cx)?;
@@ -243,17 +333,106 @@ impl Host {
         capture::resize(self.h, (724., 501.), cx).await?;
         self.frame("compact-quick", cx).await?;
         self.click("quick-actions", 1, cx)?;
+        self.frame("compact-quick-export-form", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                .form
+                .title
+                == "导出快速统计"
+                && e.form.detail.contains("预计 1 个文件")
+                && e.form
+                    .fields
+                    .iter()
+                    .any(|f| f.key == "scope" && f.value == "current")))?,
+            "quick export must preview the scope before writing"
+        );
+        self.submit(cx).await?;
+        self.frame("quick-export-current", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.export.as_ref().is_some_and(|e| rows(
+                &e["files"]
+            )
+            .len()
+                == 1
+                && e["tables"][0]["rows"].as_u64().is_some_and(|n| n > 50)
+                && PathBuf::from(field(e, "export_dir"))
+                    .join("term_document_table.csv")
+                    .is_file()))?,
+            "quick export did not restrict output to the complete current table"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.click("quick-actions", 1, cx)?;
+        self.ready(cx).await?;
+        self.enter("scope", "full", cx)?;
+        for key in ["xlsx", "html", "png", "json"] {
+            self.enter(key, "true", cx)?;
+        }
+        self.frame("quick-export-form", cx).await?;
+        self.submit(cx).await?;
         self.frame("quick-export", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.export.as_ref().is_some_and(|e| {
-                PathBuf::from(field(e, "export_dir"))
-                    .join("report.json")
-                    .is_file()
+                let dir = PathBuf::from(field(e, "export_dir"));
+                [
+                    "report.json",
+                    "audit_table.csv",
+                    "filtered_documents.csv",
+                    "tables.xlsx",
+                    "report.html",
+                ]
+                .iter()
+                .all(|p| dir.join(p).is_file())
             }))?,
             "missing native report"
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
+        self.click("quick-resume", 0, cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                .form
+                .fields
+                .iter()
+                .any(|f| f.key == "keyword_method" && f.value == "positionrank")))?,
+            "quick adjustment lost the keyword method"
+        );
+        self.enter("min_term_frequency", "2", cx)?;
+        if count > 3 {
+            self.enter("preview_three", "true", cx)?;
+            self.submit(cx).await?;
+            self.frame("compact-quick-trial", cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.analysis.quick.as_ref().is_some_and(
+                    |m| m["document_count"] == 3
+                        && rows(&m["all_doc_ids"]).len() == count
+                        && rows(&m["doc_ids"]) == &rows(&m["all_doc_ids"])[..3]
+                        && rows(&m["stage_previews"]).len() == 3
+                ) && s
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.confirm == "统计全部"))?,
+                "trial did not keep a separate full selection"
+            );
+        }
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.analysis.quick.as_ref().is_some_and(
+                |m| m["options"]["min_term_frequency"] == 2
+                    && m["document_count"] == count
+                    && m["form_values"]["preview_three"] == false
+            ))?,
+            "quick adjustment read result rows instead of the original corpus"
+        );
+        self.click("quick-resume", 1, cx)?;
+        self.frame("compact-quick-draft", cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.analysis.quick.is_some() && !s.graph.dirty)?,
+            "cancelling conversion changed the graph or lost the temporary result"
+        );
         self.click("quick-actions", 0, cx)?;
         self.ready(cx).await?;
         ensure!(
@@ -303,6 +482,155 @@ impl Host {
         );
         capture::resize(self.h, (1280., 800.), cx).await?;
         self.ready(cx).await?;
+        self.quick_returns(&original, cx).await?;
+        Ok(())
+    }
+    async fn quick_returns(&self, original: &Workflow, cx: &mut AsyncApp) -> Result<()> {
+        self.click("destinations", 3, cx)?;
+        self.ready(cx).await?;
+        self.update(cx, |s, w, cx| {
+            s.search
+                .update(cx, |input, cx| input.set_value("数据", w, cx))
+        })?;
+        self.ready(cx).await?;
+        self.update(cx, |s, _, cx| s.sort_grid_column("doc_id", cx))?;
+        self.ready(cx).await?;
+        let (indices, sort, ids) = self.update(cx, |s, _, _| {
+            (
+                s.grid.items.visible.clone(),
+                s.grid.items.sort.clone(),
+                s.grid
+                    .items
+                    .visible
+                    .iter()
+                    .map(|&i| s.ws.corpus[i]["doc_id"].clone())
+                    .collect::<Vec<_>>(),
+            )
+        })?;
+        ensure!(
+            sort.is_some() && !indices.is_empty() && indices.len() < 18,
+            "missing sorted corpus fixture"
+        );
+        for exit in ["sidebar", "shortcut", "draft"] {
+            self.click("quick", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                    .form
+                    .fields
+                    .iter()
+                    .any(|f| f.key == "min_term_frequency" && f.value == "2")))?,
+                "{exit} lost the last successful settings"
+            );
+            if exit == "sidebar" {
+                // Edit before hiding, so retaining only previously submitted
+                // settings would lose the new value on the next run.
+                self.enter("rank_window", "7", cx)?;
+                self.enter("keywords", "false", cx)?;
+            } else if exit == "shortcut" {
+                self.enter("keywords", "true", cx)?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| {
+                        ["yake_include_title", "yake_include_keywords"]
+                            .iter()
+                            .all(|&key| {
+                                e.form
+                                    .fields
+                                    .iter()
+                                    .any(|f| f.key == key && f.value == "false")
+                            })
+                    }))?,
+                    "keyword source choices were lost across the trial and full retry"
+                );
+            }
+            self.submit(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .analysis
+                    .quick
+                    .as_ref()
+                    .is_some_and(|m| rows(&m["doc_ids"]) == ids))?,
+                "{exit} lost document order"
+            );
+            ensure!(
+                self.update(cx, |s, _, _| s.analysis.quick.as_ref().is_some_and(|m| {
+                    if exit == "sidebar" {
+                        m["options"]["keywords"] == false
+                            && m["form_values"].get("rank_window").is_none()
+                            && m.get("inactive_controls").is_none()
+                    } else {
+                        m["options"]["keyword_method"] == "positionrank"
+                            && m["options"]["tuning"]["rank_window"] == 7
+                    }
+                }))?,
+                "{exit} leaked or discarded the hidden keyword controls"
+            );
+            match exit {
+                "sidebar" => self.click("destinations", 3, cx)?,
+                "shortcut" => self.key("ctrl-3", cx)?,
+                _ => {
+                    self.click("quick-resume", 1, cx)?;
+                    self.submit(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.page == Page::Workflow
+                            && s.graph.dirty
+                            && s.graph.draft.workflow_id != original.workflow_id
+                            && s.graph
+                                .draft
+                                .nodes
+                                .iter()
+                                .any(|n| n.node_type == "corpus_input"
+                                    && rows(&n.config["selected_doc_ids"]) == ids)
+                            && s.graph
+                                .draft
+                                .nodes
+                                .iter()
+                                .any(|n| n.node_type == "keyword_extraction"
+                                    && n.config["keyword_method"] == "positionrank"
+                                    && n.config["rank_window"] == 7)
+                            && s.graph
+                                .draft
+                                .nodes
+                                .iter()
+                                .any(|n| n.node_type == "filter_terms"
+                                    && n.config["min_term_frequency"] == 2))?,
+                        "quick conversion did not make a separate scoped draft"
+                    );
+                    self.key("ctrl-k", cx)?;
+                    self.frame("quick-draft-check", cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                            .form
+                            .fields
+                            .iter()
+                            .any(|f| f.value.contains(&format!("{} / 18 篇", indices.len())))
+                            && e.form
+                                .fields
+                                .iter()
+                                .any(|f| f.label.contains("差异") && f.value.contains("1 → 2"))))?,
+                        "draft check omitted the filter or differences"
+                    );
+                    self.key("escape", cx)?;
+                    self.ready(cx).await?;
+                    self.key("ctrl-z", cx)?;
+                    self.ready(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| !s.graph.dirty && &s.graph.draft == original)?,
+                        "quick conversion did not undo atomically"
+                    );
+                    break;
+                }
+            }
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.page == Page::Corpus
+                    && s.query == "数据"
+                    && s.grid.items.sort == sort
+                    && s.grid.items.visible == indices
+                    && s.analysis.quick.is_none())?,
+                "{exit} did not restore query, order and scope"
+            );
+        }
         Ok(())
     }
     pub(super) async fn audit_views(&self, cx: &mut AsyncApp) -> Result<()> {

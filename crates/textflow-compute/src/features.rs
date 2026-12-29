@@ -4,9 +4,9 @@ mod groups;
 mod keywords;
 mod rankers;
 pub(crate) use rankers::align_keywords;
-mod spherical;
+pub(crate) mod spherical;
 pub(crate) mod topics;
-mod yake;
+pub(crate) mod yake;
 use crate::{
     Clusters, FeatureTerm, KeywordMethod, Options, Similarity, SimilarityMethod, Tables,
     prepare::Prepared, tuning::FeatureRanking,
@@ -34,10 +34,7 @@ impl Options {
                 .chain(self.analysis_passes.iter().map(|pass| &pass.options))
                 .any(|o| {
                     (o.keywords || o.institution_keywords)
-                        && !matches!(
-                            o.keyword_method,
-                            KeywordMethod::Tfidf | KeywordMethod::Yake | KeywordMethod::Auto
-                        )
+                        && o.keyword_method != KeywordMethod::Tfidf
                 })
     }
     pub(crate) fn uses_vectors(&self) -> bool {
@@ -222,6 +219,14 @@ impl<'a> Matrix<'a> {
                 .collect();
         }
     }
+    // The original CLI mask projects every document analysis onto the top
+    // terms. Workflow feature selectors belong to independent branches.
+    fn document_dimensions(&self, options: &Options) -> usize {
+        options
+            .feature_term_count
+            .filter(|&n| options.branches.is_none() && n < self.terms.len())
+            .unwrap_or(self.terms.len())
+    }
     fn rank(&mut self, options: &Options) -> Option<Ranking> {
         if !self.needs_ranking(options) {
             return None;
@@ -234,8 +239,8 @@ impl<'a> Matrix<'a> {
             options.tuning.feature_ranking
         };
         let ordered = self.ranking(options.branches.is_some(), mode);
-        let cap = options.feature_term_count.unwrap_or(self.terms.len());
-        if options.branches.is_none() && cap < self.terms.len() {
+        let cap = self.document_dimensions(options);
+        if cap < self.terms.len() {
             let ranked = &ordered.ranked;
             // Keep full-space weights for keyword ranking. Cosines are computed
             // in the selected subspace, so normalize the projected rows again.
@@ -441,7 +446,7 @@ pub(crate) fn project(
     if matrix.terms.is_empty() && !options.uses_clustering() && options.topic_model.is_none() {
         return Ok(());
     }
-    projections(
+    let evaluation = projections(
         (matrix, mask.as_deref()),
         docs,
         options,
@@ -451,6 +456,21 @@ pub(crate) fn project(
         keywords == Some(KeywordMethod::Tfidf),
     )?;
     control.check()?;
+    if let Some(data) = evaluation {
+        progress(0.73, "评估聚类分离度与稳定性");
+        crate::evaluation::run(
+            tables,
+            operations,
+            options,
+            &data,
+            clusters
+                .documents
+                .as_ref()
+                .expect("document fit for evaluation"),
+            matrix.document_dimensions(options),
+        )?;
+        control.check()?;
+    }
     if options.topic_model.is_some() || options.institution_topic_k.is_some() {
         progress(0.74, "拟合主题模型与机构分布");
         matrix.control.check()?;
@@ -467,7 +487,8 @@ fn projections(
     clusters: &mut Clusters,
     progress: &mut impl FnMut(f32, &'static str),
     tfidf_keywords: bool,
-) -> Result<()> {
+) -> Result<Option<spherical::Vectors>> {
+    let mut evaluation = None;
     let need_docs = options.document_clusters
         || (options.institution_topics && options.institution_topic_k.is_none());
     // No vocabulary means no comparison. In a nonempty vocabulary keep
@@ -524,11 +545,14 @@ fn projections(
         });
         tables.similarity_table = similarity?;
         (clusters.terms, tables.keyword_cluster_result) = terms;
-        clusters.documents = documents.0;
+        if let Some((info, vectors)) = documents.0 {
+            clusters.documents = Some(info);
+            evaluation = vectors;
+        }
         tables.clustering_result = documents.1.clustering_result;
         tables.topic_summary_table = documents.1.topic_summary_table;
         tables.institution_topic_cooccurrence = documents.1.institution_topic_cooccurrence;
-        return Ok(());
+        return Ok(evaluation);
     }
     if tfidf_keywords {
         matrix.keywords(docs, options, tables);
@@ -541,12 +565,14 @@ fn projections(
     if need_docs {
         progress(0.66, "按文档聚类，汇总机构与主题");
         matrix.control.check()?;
-        clusters.documents = Some(matrix.group_documents(docs, options, tables));
+        let (info, vectors) = matrix.group_documents(docs, options, tables);
+        clusters.documents = Some(info);
+        evaluation = vectors;
     }
     if options.keyword_clusters {
         progress(0.72, "按文档分布对特征词聚类");
         matrix.control.check()?;
         clusters.terms = Some(matrix.group_terms(options, selected, tables));
     }
-    Ok(())
+    Ok(evaluation)
 }

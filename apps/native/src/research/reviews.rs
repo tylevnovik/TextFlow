@@ -59,6 +59,14 @@ fn proposal(kind: &str, mut v: Value) -> anyhow::Result<Value> {
 }
 fn change_summary(kind: &str, patch: &Value) -> String {
     match kind {
+        "semantic_stance" | "semantic_sentiment" | "semantic_zero_shot" => format!(
+            "{} · 模型首选 {} {:.4} · 分差 {:.4} · {}",
+            field(patch, "doc_id"),
+            field(patch, "model_label"),
+            patch["model_score"].as_f64().unwrap_or_default(),
+            patch["score_margin"].as_f64().unwrap_or_default(),
+            field(patch, "claim")
+        ),
         "dictionary_patch"
             if field(patch, "target_term").is_empty() && patch.get("source_term").is_some() =>
         {
@@ -95,6 +103,10 @@ fn change_summary(kind: &str, patch: &Value) -> String {
 
 impl Studio {
     pub fn new_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_classification() {
+            self.submit_classification(w, cx);
+            return;
+        }
         let from_result = self.page == Page::Results;
         let result = if from_result {
             self.selected().as_deref().cloned().unwrap_or_default()
@@ -122,7 +134,7 @@ impl Studio {
                     Item::line("reason", "修订依据（可选）", "").multi(82.),
                 ],
             )
-            .detail("先记录待核实的修改，复核通过后再写回项目。")
+            .detail("先记录修改建议，复核通过后再写回。要核定立场、情感或分类，请在对应结果表选中一行后提交复核。")
             .commit("填写建议", move |s, v, w, cx| {
                 s.propose_review(field(&v, "kind"), field(&v, "reason"), &result, w, cx);
                 Ok(())
@@ -221,6 +233,10 @@ impl Studio {
         }),w,cx)
     }
     pub fn resolve(&mut self, accept: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if accept && self.classification_selected() {
+            self.show_classification(w, cx);
+            return;
+        }
         let active = self.selected();
         let Some(r) = active.as_deref().filter(|t| t["status"] == "open") else {
             return;
@@ -320,6 +336,7 @@ impl Studio {
         body = body.child(self.grid_view(cols, p, cx));
         if let Some(r) = self.selected().as_deref() {
             let open = r["status"] == "open";
+            let classification = self.classification_selected();
             let rejected = r["resolution"]["decision"] == "reject";
             body = body.child(
                 paper(p)
@@ -340,7 +357,26 @@ impl Studio {
                                 .truncate(),
                             )
                             .child(gap())
-                            .when(open, |d| {
+                            .when(classification, |d| {
+                                d.child(
+                                    button(
+                                        "review-classification",
+                                        Icon::BookOpen,
+                                        if open {
+                                            "查看原文并核定"
+                                        } else {
+                                            "核定记录与更正"
+                                        },
+                                        true,
+                                        cx,
+                                    )
+                                    .guided(self, p)
+                                    .on_click(
+                                        cx.listener(|s, _, w, cx| s.show_classification(w, cx)),
+                                    ),
+                                )
+                            })
+                            .when(open && !classification, |d| {
                                 d.child(
                                     button("reject-review", Icon::X, "不采纳", false, cx)
                                         .guided(self, p)
@@ -356,7 +392,7 @@ impl Studio {
                                         ),
                                 )
                             })
-                            .when(!open, |d| {
+                            .when(!open && !classification, |d| {
                                 d.child(badge(
                                     if rejected { "未采纳" } else { "已应用" },
                                     if rejected { muted(p) } else { teal(p) },
@@ -365,8 +401,17 @@ impl Studio {
                     )
                     .child(
                         text(
-                            change_summary(field(r, "review_type"), &r["payload"])
-                                .replace('\n', " "),
+                            if classification && !open {
+                                format!(
+                                    "模型首选 {} · 人工核定 {} · {}",
+                                    field(&r["payload"], "model_label"),
+                                    field(&r["resolution"], "human_label"),
+                                    clip(field(&r["resolution"], "reason"), 80)
+                                )
+                            } else {
+                                change_summary(field(r, "review_type"), &r["payload"])
+                                    .replace('\n', " ")
+                            },
                             13.,
                             ink(p),
                         )

@@ -1,4 +1,4 @@
-//! Match the dense, partitioned and sparse window paths in textflow-kernels.
+//! Budget the pair support sweep and the shared term statistics separately.
 use super::{Corpus, Parts, Work, ratio, rows, sum};
 use crate::{Candidates, Cooccurrence, Frequency, Options, Projection, TermDoc, TermYear};
 
@@ -21,69 +21,54 @@ fn focused(o: &Options, projection: Projection, vocab: u64) -> u64 {
 }
 
 /// Distinct pairs surviving the threshold, and transient bytes for counting.
-fn pairs(c: Corpus, o: &Options, threads: u64) -> (u64, u64) {
+fn pairs(c: Corpus, o: &Options) -> (u64, u64) {
     let vocab = focused(o, Projection::CooccurrenceAnalysis, c.vocab);
-    let width = o.cooccurrence_window.min(128) as u64;
     let min = o.min_cooccurrence.max(1) as u64;
-    if !o.cooccurrence || width < 2 || vocab < 2 || min > c.tokens {
+    if !o.cooccurrence || vocab < 2 || min > c.tokens || o.tuning.pair_min_docs as u64 > c.docs {
         return (0, 0);
     }
-    // A pair at distance j is visited once, even if it contributes to
-    // several windows. No update crosses the end of a document.
-    let updates = sum((1..width).map(|j| {
-        c.tokens
-            .saturating_sub(c.docs.saturating_mul(j))
-            .max(c.longest.saturating_sub(j))
-    }));
-    if updates == 0 {
-        return (0, 0);
-    }
+    let window = o.tuning.cooccurrence_unit == crate::tuning::PairUnit::Window;
+    let width = o.cooccurrence_window.min(128) as u64;
     let cells = triangle(vocab);
-    // Adjacent pairs are a bounded proxy for the repetition of other
-    // distances. Raw text has no such evidence before tokenization.
-    let distinct = c
-        .bigrams
-        .map_or_else(|| ratio(updates, 3, 5), |n| ratio(updates, n, c.adjacent()))
-        .min(cells);
-    // Keep single encounters close enough to cover 'min' windows, plus a
-    // fraction of more distant pairs likely to repeat elsewhere.
-    let retained = ratio(
-        distinct,
-        width.saturating_sub(min).max(1),
-        width.saturating_sub(1).max(min),
-    );
-    let dense_limit = if threads > 1 { 262_144 } else { 2_097_152 };
-    let index = if cells <= dense_limit && cells <= updates / 2 {
-        let copies = if c.tokens >= 16_384 {
-            threads
-                .min(c.docs)
-                .min(c.tokens / 8192)
-                .min(2_097_152 / cells)
-        } else {
-            1
-        };
-        // Dense counters plus the first-occurrence list.
-        sum([cells * 8 * copies, updates.min(distinct * copies) * 16])
-    } else if vocab <= 65_536 && (131_072..=6_291_456).contains(&updates) && threads > 1 {
-        // 12-byte changes and 128 bins with one temporary map per worker.
-        let workers = threads.min(c.docs).min(updates / 65_536);
-        sum([updates * 24, updates.div_ceil(128) * workers * 24])
-    } else {
-        let reserved = updates
+    let distinct = if window {
+        if width < 2 {
+            return (0, 0);
+        }
+        let updates = sum((1..width).map(|j| {
+            c.tokens
+                .saturating_sub(c.docs.saturating_mul(j))
+                .max(c.longest.saturating_sub(j))
+        }));
+        c.bigrams
+            .map_or_else(|| ratio(updates, 3, 5), |n| ratio(updates, n, c.adjacent()))
             .min(cells)
-            .min(2_097_152)
-            .min(vocab.saturating_mul(96));
-        // The sparse IndexMap stores one hash, a pair of IDs, the count
-        // and a slot in the separate index. For supplied streams the entry
-        // reservation is known more closely than for unsplit text.
-        reserved
-            .max(distinct)
-            .saturating_mul(if c.bigrams.is_some() { 40 } else { 48 })
+    } else {
+        // No sentence lengths before alignment. A whole document can contain
+        // a dense vocabulary even when adjacent bigrams are very repetitive.
+        let longest = c.longest.min(vocab);
+        ratio(c.tokens, longest.saturating_sub(1), 2).min(cells)
     };
-    (
-        retained,
-        sum([c.tokens.saturating_mul(8), c.docs.saturating_mul(8), index]),
-    )
+    if distinct == 0 {
+        return (0, 0);
+    }
+    let retained = if window {
+        ratio(
+            distinct,
+            width.saturating_sub(min).max(1),
+            width.saturating_sub(1).max(min),
+        )
+    } else {
+        distinct
+    };
+    // An ordered sparse map stores two term IDs, hits, document support
+    // and most recent document ID for every candidate before filtering.
+    let index = sum([
+        distinct.saturating_mul(80),
+        vocab.saturating_mul(72),
+        c.longest
+            .saturating_mul(if o.tuning.requires_sentences() { 40 } else { 8 }),
+    ]);
+    (retained, index)
 }
 
 fn graph(o: &Options, pairs: u64, c: Corpus, threads: u64, overlap: bool) -> Work {
@@ -108,7 +93,7 @@ fn graph(o: &Options, pairs: u64, c: Corpus, threads: u64, overlap: bool) -> Wor
             let active = threads.min(chunks);
             sum([
                 nodes.saturating_mul(8 * chunks),
-                nodes.saturating_mul(48 * active),
+                nodes.saturating_mul(88 * active),
                 edges.min(nodes).saturating_mul(16 * active),
             ])
         } else {
@@ -132,6 +117,10 @@ fn graph(o: &Options, pairs: u64, c: Corpus, threads: u64, overlap: bool) -> Wor
                 sum([edges.saturating_mul(192), nodes.saturating_mul(72)])
             }
             Some(crate::Community::LabelPropagation) => nodes.saturating_mul(48),
+            Some(crate::Community::Leiden) => sum([
+                edges.saturating_mul(224),
+                nodes.saturating_mul(256 + 8 * (o.tuning.leiden_restarts as u64)),
+            ]),
             None => 0,
         };
         let operators = [centrality, search, community];
@@ -149,15 +138,30 @@ fn graph(o: &Options, pairs: u64, c: Corpus, threads: u64, overlap: bool) -> Wor
     if o.technology.is_some() {
         kept = sum([kept, c.vocab.saturating_mul(1152)]);
     }
-    for comparison in [&o.group_compare, &o.keyness].into_iter().flatten() {
-        // The input summary lacks metadata cardinalities. Use configured
-        // groups where present; otherwise assume a small number of groups.
-        let groups = (comparison.comparison_groups.len() as u64)
-            .max(2)
-            .min(c.docs);
+    for (analysis, keyness) in [(&o.group_compare, false), (&o.keyness, true)] {
+        let Some(comparison) = analysis else { continue };
+        // The estimate has no metadata distribution. Use explicit selections
+        // (including legacy comma-delimited groups), or the old two-group
+        // assumption. A baseline-only term can produce a row in every group.
+        let mut labels = comparison.selected(keyness);
+        if !comparison.baseline_group.trim().is_empty() {
+            labels.insert(comparison.baseline_group.trim());
+        }
+        let groups = (labels.len() as u64).max(2).min(c.docs);
         let entries = c.nonzero.min(c.vocab.saturating_mul(groups));
-        kept = sum([kept, entries.saturating_mul(800)]);
-        scratch = scratch.max(entries.saturating_mul(80));
+        let rows = if keyness {
+            c.vocab
+        } else {
+            c.vocab.saturating_mul(groups)
+        };
+        // Dynamic JSON keys and values include both sets of denominators,
+        // effect diagnostics and, for keyness, test statistics and p-values.
+        let bytes = if keyness { 3200 } else { 2400 };
+        kept = sum([kept, rows.saturating_mul(bytes)]);
+        scratch = scratch.max(sum([
+            entries.saturating_mul(80),
+            c.vocab.saturating_mul(224),
+        ]));
     }
     Work::new(
         Parts {
@@ -172,7 +176,7 @@ fn graph(o: &Options, pairs: u64, c: Corpus, threads: u64, overlap: bool) -> Wor
 }
 
 pub(super) fn analyze(c: Corpus, o: &Options, threads: u64, overlap: bool) -> Work {
-    let (pair_count, space) = pairs(c, o, threads);
+    let (pair_count, space) = pairs(c, o);
     let later = graph(o, pair_count, c, threads, overlap);
     if !o.uses_counts() || c.tokens == 0 {
         return later;
@@ -221,7 +225,7 @@ pub(super) fn analyze(c: Corpus, o: &Options, threads: u64, overlap: bool) -> Wo
     let conversion = documents
         .saturating_mul(32)
         .max(pair_count.saturating_mul(40));
-    let scratch = conversion.max(indexing.saturating_sub(kept));
+    let scratch = conversion.max(indexing.saturating_sub(kept)).max(space);
     Work::new(
         Parts {
             counts: kept,

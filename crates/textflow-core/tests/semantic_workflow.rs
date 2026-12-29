@@ -48,6 +48,71 @@ fn starter(ws: &Workspace) -> Workflow {
 
 #[test]
 #[ignore = "requires the sealed native workflow catalog"]
+fn fixed_queries_roundtrip_with_distinct_search_and_rerank_nodes() -> Result<()> {
+    let (_dir, _config, mut engine, ws) = setup()?;
+    let original = starter(&ws);
+    let mut template = SemanticTemplate {
+        source: original.nodes[0].node_id.clone(),
+        preset: Preset::Search,
+        query: "怎样减少地铁通勤时间？".into(),
+        additional_queries: vec!["工作路上如何省时".into()],
+        hybrid: true,
+        bm25_k1: 2.2,
+        bm25_b: 0.8,
+        rrf_constant: 25,
+        semantic_weight: 2.5,
+        lexical_weight: 0.5,
+        rerank: true,
+        csv: true,
+        ..Default::default()
+    };
+    let edit = template.apply(&original, &ws)?;
+    let project = ws.current_project.as_ref().unwrap();
+    let saved = call(
+        &mut engine,
+        SaveProject,
+        project.workflow_patch(&edit.graph),
+    )?
+    .workspace
+    .unwrap();
+    let graph = saved.current_project.as_ref().unwrap().workflow().unwrap();
+    let search = graph
+        .nodes
+        .iter()
+        .filter(|n| n.node_type == "semantic_search")
+        .collect::<Vec<_>>();
+    assert_eq!(search.len(), 2);
+    assert_eq!(search[0].config["query"], template.query);
+    assert_eq!(search[1].config["query"], template.additional_queries[0]);
+    assert_ne!(search[0].position.y, search[1].position.y);
+    for node in search {
+        assert_eq!(node.config["bm25_k1"], 2.2);
+        assert_eq!(node.config["bm25_b"], 0.8);
+        assert_eq!(node.config["rrf_constant"], 25);
+        assert_eq!(node.config["semantic_weight"], 2.5);
+        assert_eq!(node.config["lexical_weight"], 0.5);
+        assert!(graph.edges.iter().any(|edge| {
+            edge.from_node == node.node_id
+                && graph
+                    .node(&edge.to_node)
+                    .is_some_and(|n| n.node_type == "semantic_rerank")
+        }));
+    }
+    let inspection = inspect_workflow(graph).unwrap();
+    assert_eq!(inspection.models, edit.models);
+    template.additional_queries[0] = "a".repeat(385);
+    assert!(template.apply(&original, &ws).is_err());
+    template.additional_queries.clear();
+    template.semantic_weight = 0.;
+    template.lexical_weight = 0.;
+    assert!(template.apply(&original, &ws).is_err());
+    template.hybrid = false;
+    assert!(template.apply(&original, &ws).is_ok());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the sealed native workflow catalog"]
 fn semantic_presets_compile_without_any_model_or_network() -> Result<()> {
     let (_dir, config, mut engine, ws) = setup()?;
     let original = starter(&ws);
@@ -83,6 +148,9 @@ fn semantic_presets_compile_without_any_model_or_network() -> Result<()> {
             ner_min_confidence: 0.67,
             zero_shot_min_confidence: 0.68,
             stance_min_confidence: 0.69,
+            input_source: semantic::ClassificationSource::Body,
+            classification_unit: semantic::Unit::Sentence,
+            min_margin: 0.02,
             query: "城市蓄水".into(),
             claim: "地铁适合长距离通勤".into(),
             labels: "储水，轨道交通，健康".into(),
@@ -104,6 +172,11 @@ fn semantic_presets_compile_without_any_model_or_network() -> Result<()> {
         assert_eq!(inspect_workflow(&g).unwrap().models, edit.models);
         for node in &g.nodes {
             let cfg = &node.config;
+            if semantic::classification_column(&node.node_type).is_some() {
+                assert_eq!(cfg["input_source"], "body");
+                assert_eq!(cfg["classification_unit"], "sentence");
+                assert_eq!(cfg["min_margin"], 0.02);
+            }
             match node.node_type.as_str() {
                 "semantic_embedding" => assert_eq!(cfg["top_k"], 20),
                 "semantic_neighbors" => assert_eq!(cfg["neighbor_limit"], 11),
@@ -205,6 +278,149 @@ fn semantic_presets_compile_without_any_model_or_network() -> Result<()> {
         ensure!(error.contains(expected), "{error}");
     }
     assert!(!config.workspace.join("models/bge-small-zh-v1.5").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires native resources, a local minilm-xnli fixture and textflow-infer"]
+fn classification_review_real_model_archive_and_reopen() -> Result<()> {
+    let Some(source) = env::var_os("TEXTFLOW_TEST_CLASSIFIER_SOURCE").filter(|s| !s.is_empty())
+    else {
+        eprintln!("Skipped the optional offline minilm-xnli test.");
+        return Ok(());
+    };
+    let (_dir, config, mut engine, ws) = setup()?;
+    let model = textflow_models::model("minilm-xnli")?;
+    call(
+        &mut engine,
+        InstallModel,
+        json!({"source":"offline","model_id":model.id,"path":std::path::PathBuf::from(source),"fingerprint":model.fingerprint(),"root":ws.model_root}),
+    )?;
+    let project = ws.current_project.as_ref().unwrap();
+    let initial = starter(&ws);
+    let edit = SemanticTemplate {
+        source: initial.nodes[0].node_id.clone(),
+        preset: Preset::Stance,
+        claim: "应当取消停车收费。".into(),
+        input_source: semantic::ClassificationSource::Body,
+        stance_min_confidence: 0.8,
+        ..Default::default()
+    }
+    .apply(&initial, &ws)?;
+    let mut graph = edit.graph;
+    call(&mut engine, SaveProject, project.workflow_patch(&graph))?;
+    let mut add = |title: &str, text: &str| -> Result<()> {
+        call(
+            &mut engine,
+            UpdateCorpusDocument,
+            json!({"project_id":project.id,
+            "document":{"title":title,"raw_text":format!("{title}\n\n{text}")}}),
+        )?;
+        Ok(())
+    };
+    for (i, text) in [
+        "我支持取消停车收费，停车应当免费。",
+        "我反对取消停车收费，停车不应当免费。",
+        "今天下午三点，市民在广场开会。",
+        "他支持取消停车收费，但我不支持。",
+        "我强烈反对取消停车收费。",
+        "并不是说我反对取消停车收费，我是赞成的。",
+        "为什么又涨价？这服务真是好极了。",
+        "我爱这家店，真心推荐，服务特别好！",
+        "我讨厌这家店，服务糟糕透了，再也不来了。",
+        "这家店位于地铁站旁边，营业时间为九点到十八点。",
+        "我不支持取消停车收费。",
+        "I do not support abolishing parking fees.",
+    ]
+    .iter()
+    .enumerate()
+    {
+        add(&format!("案例 {}", char::from(b'A' + i as u8)), text)?;
+    }
+    let run = json!({"project_id":project.id,"execution_mode":"auto"});
+    let first = call(&mut engine, RunWorkflow, run.clone())?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    let rows = first.results["semantic_stance"]
+        .as_array()
+        .context("missing stance")?;
+    let e = rows
+        .iter()
+        .find(|r| r["title"] == "案例 E")
+        .context("missing E")?;
+    assert_eq!(e["stance"], "待确认");
+    assert_eq!(e["model_label"], "支持");
+    assert!(e["score_margin"].as_f64().unwrap() < 0.002);
+    let target = json!({"run_id":first.latest().unwrap()["run_id"],"result_key":"semantic_stance","doc_id":e["doc_id"]});
+    let queue = json!({"project_id":project.id,"task":{"selection":"pending","target_ref":target,"review_type":"semantic_stance"}});
+    assert_eq!(
+        call(&mut engine, CreateReviewTask, queue.clone())?.value["added"],
+        8
+    );
+    let second = call(&mut engine, CreateReviewTask, queue)?;
+    assert_eq!(second.value["duplicates"], 8);
+    let tasks = second
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap()
+        .review_tasks;
+    assert_eq!(tasks.len(), 8);
+    let task = tasks
+        .iter()
+        .find(|q| q["target_ref"] == target)
+        .context("missing queued document")?;
+    call(
+        &mut engine,
+        ResolveReviewTask,
+        json!({"project_id":project.id,"review_id":task["review_id"],
+        "resolution":{"decision":"resolve","human_label":"反对","reason":"明确写出强烈反对。"}}),
+    )?;
+    let tail = "我完全赞同，应当取消停车收费。";
+    let context="公示材料列出会场地址、联系人、日期与讨论流程。现场分发纸质资料，每份材料均有编号。工作人员负责现场签到和记录。".repeat(14);
+    call(
+        &mut engine,
+        UpdateCorpusDocument,
+        json!({"project_id":project.id,"document":{"doc_id":e["doc_id"],
+        "raw_text":format!("案例 E\n\n{context}{tail}")}}),
+    )?;
+    graph.node_mut(&edit.focus).unwrap().config["classification_unit"] = "sentence".into();
+    call(&mut engine, SaveProject, project.workflow_patch(&graph))?;
+    let rerun = call(&mut engine, RunWorkflow, run)?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    drop(engine);
+    let mut engine = Session::new(config);
+    call(&mut engine, LoadWorkspace, json!({}))?;
+    call(&mut engine, OpenProject, json!({"project_id":project.id}))?;
+    let mut detail =
+        json!({"project_id":project.id,"classification_view":"detail","target_ref":target});
+    let original = call(&mut engine, ListReviewTasks, detail.clone())?.value;
+    assert_eq!(original["windows"][0]["text"], "我强烈反对取消停车收费。");
+    assert_eq!(original["task"]["resolution"]["human_label"], "反对");
+    detail["target_ref"]["run_id"] = rerun.latest().unwrap()["run_id"].clone();
+    let changed = call(&mut engine, ListReviewTasks, detail)?.value;
+    assert!(changed["task"].is_null());
+    let windows = changed["windows"].as_array().unwrap();
+    assert!(windows.len() > 3);
+    assert_eq!(windows.last().unwrap()["text"], tail);
+    assert_eq!(windows.last().unwrap()["label"], "支持");
+    let receipt = call(
+        &mut engine,
+        ExportProject,
+        json!({"project_id":project.id,"human_review":true,"target_ref":target}),
+    )?
+    .value;
+    let csv = std::fs::read_to_string(field(&receipt["files"][0], "path"))?;
+    assert!(
+        csv.contains("明确写出强烈反对。")
+            && csv.contains("model_label")
+            && csv.contains("human_label")
+    );
     Ok(())
 }
 
@@ -311,6 +527,7 @@ fn semantic_saved_graph_uses_host_model_and_incremental_cache() -> Result<()> {
         full.results["semantic_search"],
         hot.results["semantic_search"]
     );
+    saved_query_variants(&mut engine, &ws, &flow, full.latest().unwrap())?;
     let keyword_run = saved_keyword_variants(&mut engine, &ws, &flow)?;
     call(
         &mut engine,
@@ -468,6 +685,77 @@ fn saved_engine_switch_does_not_reuse_another_engines_vectors() -> Result<()> {
         assert_eq!(hit["batches"][1]["inferred"], 1);
         assert_eq!(hit["batches"][1]["engine"], kernel);
     }
+    Ok(())
+}
+
+/// Edit one query, add another, and compare the stored per-query methods.
+fn saved_query_variants(
+    engine: &mut Session,
+    ws: &Workspace,
+    graph: &Workflow,
+    previous: &Value,
+) -> Result<()> {
+    let project = ws.current_project.as_ref().unwrap();
+    let source = graph
+        .nodes
+        .iter()
+        .find(|n| n.node_type == "semantic_embedding")
+        .unwrap();
+    let mut graph = SemanticTemplate {
+        preset: Preset::Search,
+        source: source.node_id.clone(),
+        query: "低碳城市与绿色生态环境".into(),
+        hybrid: true,
+        rrf_constant: 25,
+        semantic_weight: 2.5,
+        lexical_weight: 0.5,
+        ..Default::default()
+    }
+    .apply(graph, ws)?
+    .graph;
+    graph
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_type == "semantic_search")
+        .unwrap()
+        .config["query"] = json!("zxqvn987654");
+    call(engine, SaveProject, project.workflow_patch(&graph))?;
+    let saved = call(
+        engine,
+        RunWorkflow,
+        json!({"project_id":project.id,"execution_mode":"auto","run_mode":"incremental"}),
+    )?
+    .workspace
+    .unwrap()
+    .current_project
+    .unwrap();
+    let latest = saved.latest().unwrap();
+    let trace = &latest["execution_plan"];
+    let fallback = &saved.results["semantic_search"][0];
+    let fused = &saved.results["semantic_search__2"][0];
+    assert_eq!(fallback["search_method"], "cosine");
+    assert!(fallback["fallback_reason"].is_string());
+    assert_eq!(fused["search_method"], "bm25_rrf");
+    assert_eq!(fused["rrf_constant"], 25);
+    assert_eq!(fused["semantic_weight"], 2.5);
+    for key in ["semantic_search", "semantic_search__2"] {
+        let audit = textflow_core::retrieval::audit(trace, key);
+        assert_eq!(audit["method"], saved.results[key][0]["search_method"]);
+        assert_eq!(audit["query"], saved.results[key][0]["query"]);
+    }
+    let compared = call(engine, CompareRuns, json!({"project_id":project.id,"left_run_id":previous["run_id"],"right_run_id":latest["run_id"]}))?.value;
+    let queries = compared["search_comparison"].as_array().unwrap();
+    assert_eq!(queries.len(), 2);
+    assert_eq!(queries[0]["left"]["query"], "城市公共交通");
+    assert_eq!(queries[0]["right"]["query"], "zxqvn987654");
+    assert_eq!(queries[0]["right"]["hits"][0], *fallback);
+    assert_eq!(queries[1]["right"]["hits"][0], *fused);
+    let export = call(engine,ExportProject,json!({"project_id":project.id,"from_snapshot":true,"run_id":latest["run_id"],"formats":["csv","html"]}))?.value;
+    let folder = Path::new(field(&export, "export_dir"));
+    let html = std::fs::read_to_string(folder.join("report.html"))?;
+    assert!(html.contains("回退") && html.contains("语义权重 2.5"));
+    let csv = std::fs::read_to_string(folder.join("semantic_search.csv"))?;
+    assert!(csv.contains("fallback_reason") && csv.contains("余弦相似度"));
     Ok(())
 }
 

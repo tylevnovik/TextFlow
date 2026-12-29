@@ -107,6 +107,9 @@ fn target(text: &str) -> Option<Target> {
     {
         return Some(Target::Course(Track::Personal));
     }
+    if let Some(topic) = crate::coach::language::topic(q) {
+        return Some(Target::Coach(topic.goal()));
+    }
     let task = if backend_setting(q) {
         Task::InferenceBackend
     } else if (any(&["标题", "题名"])
@@ -253,6 +256,17 @@ pub(super) fn promote(entries: &[Entry], q: &str, mut found: Vec<usize>) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::{Entry, Goal, Target, Task, Track, promote, setting, target};
+    #[test]
+    fn beginner_queries_promote_the_intended_typed_action_over_other_candidates() {
+        for (topic, question) in crate::coach::language::cases() {
+            let wrong = Target::Coach(Goal::Action(Task::NewProject));
+            let expected = Target::Coach(topic.goal());
+            let entries = [wrong, expected.clone()]
+                .map(|t| Entry::new(t, crate::Page::Corpus, "操作", "候选", "", ""));
+            let ranked = promote(&entries, question, vec![0]);
+            assert_eq!(entries[ranked[0]].target, expected, "{question}");
+        }
+    }
     #[test]
     fn questions_use_the_existing_catalog_and_require_specific_intents() {
         for (query, t) in [

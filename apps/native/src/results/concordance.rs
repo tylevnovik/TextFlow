@@ -15,20 +15,17 @@ impl Reader {
         self.current().positions[self.occurrence]
     }
     fn end(&self, at: usize) -> usize {
-        self.data.window.map_or_else(
-            || self.current().hit_end(at),
-            |width| (at + width).min(self.current().tokens.len()),
-        )
+        self.current().hit_end(at)
     }
     fn word(&self, at: usize) -> &str {
-        if self.data.window.is_none() && self.end(at) > at + 1 {
+        if self.data.count_unit.is_none() && self.end(at) > at + 1 {
             &self.data.target.term
         } else {
             &self.current().tokens[at]
         }
     }
     fn index_label(&self, at: usize) -> String {
-        if self.data.window.is_some() || self.end(at) > at + 1 {
+        if self.data.count_unit.is_some() || self.end(at) > at + 1 {
             format!("{}–{}", count(at + 1), count(self.end(at)))
         } else {
             count(at + 1)
@@ -37,7 +34,30 @@ impl Reader {
     fn window_line(&self, at: usize, p: Palette, cap: usize) -> StyledText {
         let mut text = String::new();
         let mut colors = Vec::new();
-        for t in &self.current().tokens[at..self.end(at)] {
+        let tokens = &self.current().tokens[at..self.end(at)];
+        let (left, right) = if tokens.len() > 64 {
+            let a = tokens
+                .iter()
+                .position(|t| t == &self.data.target.term)
+                .unwrap_or(0);
+            let b = tokens
+                .iter()
+                .position(|t| self.data.target.second.as_ref() == Some(t))
+                .unwrap_or(0);
+            (a.min(b), a.max(b))
+        } else {
+            (0, 0)
+        };
+        let mut omitted = false;
+        for (i, t) in tokens.iter().enumerate() {
+            if tokens.len() > 64 && i.abs_diff(left) > 8 && i.abs_diff(right) > 8 {
+                if !omitted {
+                    text.push_str(" …");
+                }
+                omitted = true;
+                continue;
+            }
+            omitted = false;
             if !text.is_empty() {
                 text.push_str("    ");
             }
@@ -87,10 +107,11 @@ impl Reader {
     }
     fn citation(&self) -> String {
         let d = self.current();
-        if let Some(width) = self.data.window {
+        if self.data.count_unit.is_some() {
+            let scope = self.data.unit_description();
             let i = self.offset();
             return format!(
-                "{}  ·  {}  ·  {}  ·  {}\n{}  ·  窗口宽度 {width}  ·  词序 {}\n{}",
+                "{}  ·  {}  ·  {}  ·  {}\n{}  ·  {scope}  ·  词序 {}\n{}",
                 d.title,
                 d.id,
                 self.data.run_id.as_deref().unwrap_or("快速统计"),
@@ -149,6 +170,10 @@ impl Studio {
         Some(target)
     }
     pub fn open_evidence(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.is_classification() {
+            self.show_classification(w, cx);
+            return;
+        }
         let left = self
             .grid
             .items
@@ -243,11 +268,22 @@ impl Studio {
             let doc = reader.current();
             self.show(
                 Form::new(
-                    "原始文档",
+                    if doc.keyword_source.is_empty() {
+                        "原始文档"
+                    } else {
+                        "候选来源"
+                    },
                     vec![
                         Item::note("标题", &doc.title),
                         Item::note("文档编号", &doc.id),
-                        Item::note("正文", &doc.original),
+                        Item::note(
+                            if doc.keyword_source.is_empty() {
+                                "正文"
+                            } else {
+                                doc.source_at(reader.occurrence)
+                            },
+                            doc.original_at(reader.occurrence),
+                        ),
                     ],
                 ),
                 w,
@@ -295,7 +331,15 @@ impl Studio {
                         let view = s.analysis.evidence.as_ref()?;
                         let doc = view.data.documents.get(i)?;
                         let selected = view.doc == i;
-                        let title = clip(&doc.title, 120);
+                        let title = if doc.keyword_source.is_empty() {
+                            clip(&doc.title, 120)
+                        } else {
+                            format!(
+                                "{} · {}",
+                                clip(&doc.keyword_source, 30),
+                                clip(&doc.title, 90)
+                            )
+                        };
                         Some(
                             div().w_full().h(px(69.)).pb(px(4.)).child(
                                 col()
@@ -389,8 +433,10 @@ impl Studio {
                     .px(px(3.))
                     .pb(px(4.))
                     .child(bold(
-                        if reader.data.window.is_some() {
-                            "命中窗口"
+                        if reader.data.count_unit.is_some() {
+                            "共现单位"
+                        } else if !doc.keyword_source.is_empty() {
+                            "本字段命中"
                         } else {
                             "本篇命中"
                         },
@@ -412,7 +458,7 @@ impl Studio {
                         teal(p)
                     };
                 let selected = i == reader.occurrence;
-                if reader.data.window.is_some() {
+                if reader.data.count_unit.is_some() {
                     return tap(("window-line", i))
                         .w_full()
                         .h(px(32.))
@@ -513,7 +559,7 @@ impl Studio {
                     span,
                     style(
                         p,
-                        if data.window.is_none() || second {
+                        if data.count_unit.is_none() || second {
                             teal(p)
                         } else {
                             brand(p)
@@ -536,13 +582,22 @@ impl Studio {
         } else {
             "快速统计"
         };
-        let subtitle = if let Some(width) = data.window {
+        let field_hit = !doc.keyword_source.is_empty();
+        let subtitle = if field_hit {
+            "按单篇入选的实际来源逐字段核对。词序从 1 开始，同一篇可有多个来源。".to_owned()
+        } else if data.count_unit.is_some() {
             format!(
-                "{} · 窗口宽度 {width}，每个同时包含两词的窗口计一次，文末保留短窗口。",
+                "{} · {}，同一单位内两词同时出现只计一次。{}",
                 if data.focused {
                     "聚焦词项"
                 } else {
                     "过滤后词项"
+                },
+                data.unit_description(),
+                if data.window.is_some() {
+                    "尾部保留短窗口。"
+                } else {
+                    "长文本显示两词附近片段，导出保留完整词项。"
                 }
             )
         } else if data.target.second.is_some() {
@@ -554,7 +609,9 @@ impl Studio {
         } else {
             "按过滤后的完整词项匹配。词序从 1 开始，原文保留导入时的写法。".to_owned()
         };
-        let source = if doc.source.trim().is_empty() {
+        let source = if field_hit {
+            format!("   ·   {}", clip(doc.source_at(reader.occurrence), 76))
+        } else if doc.source.trim().is_empty() {
             String::new()
         } else {
             format!("   ·   {}", clip(&doc.source, 76))
@@ -572,8 +629,8 @@ impl Studio {
                             .gap(px(8.))
                             .child(
                                 bold(
-                                    if data.window.is_some() {
-                                        "共现窗口"
+                                    if data.count_unit.is_some() {
+                                        "共现语境"
                                     } else {
                                         "词项语境"
                                     },
@@ -589,8 +646,9 @@ impl Studio {
             .child(
                 bold(
                     format!(
-                        "{} 篇   ·   {} 次",
+                        "{} {}   ·   {} 次",
                         count(data.documents.len()),
+                        if field_hit { "个来源" } else { "篇" },
                         count(data.occurrences)
                     ),
                     13.,
@@ -602,26 +660,45 @@ impl Studio {
             .flex_shrink_0()
             .gap(px(7.))
             .child(
-                mini("evidence-doc-up", Icon::ArrowUp, "上一篇文档", p)
-                    .guided(self, p)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.evidence_key("up", false, w, cx);
-                    })),
+                mini(
+                    "evidence-doc-up",
+                    Icon::ArrowUp,
+                    if field_hit {
+                        "上一个来源"
+                    } else {
+                        "上一篇文档"
+                    },
+                    p,
+                )
+                .guided(self, p)
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.evidence_key("up", false, w, cx);
+                })),
             )
             .child(tiny(
                 format!(
-                    "文档 {} / {}",
+                    "{} {} / {}",
+                    if field_hit { "来源" } else { "文档" },
                     count(reader.doc + 1),
                     count(data.documents.len())
                 ),
                 p,
             ))
             .child(
-                mini("evidence-doc-down", Icon::ArrowDown, "下一篇文档", p)
-                    .guided(self, p)
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        s.evidence_key("down", false, w, cx);
-                    })),
+                mini(
+                    "evidence-doc-down",
+                    Icon::ArrowDown,
+                    if field_hit {
+                        "下一个来源"
+                    } else {
+                        "下一篇文档"
+                    },
+                    p,
+                )
+                .guided(self, p)
+                .on_click(cx.listener(|s, _, w, cx| {
+                    s.evidence_key("down", false, w, cx);
+                })),
             );
         let controls = row()
             .gap(px(6.))
@@ -653,8 +730,11 @@ impl Studio {
             .gap(px(6.))
             .flex_shrink_0()
             .child(bold(
-                data.window
-                    .map_or_else(|| "分词上下文".to_owned(), |w| format!("窗口宽度 {w}")),
+                if data.count_unit.is_some() {
+                    data.unit_description()
+                } else {
+                    "分词上下文".to_owned()
+                },
                 13.,
                 brand(p),
             ))
@@ -675,7 +755,7 @@ impl Studio {
                 .map(|d| self.orb_mark(d.relative(),crate::coach::Subject::Reading))
             .map(|d| self.orb_region(d.relative(), "reading-hits"))
                 .child(div().w_full().text_color(rgb(ink(p))).text_size(px(15.)).line_height(px(28.))
-                   .child(if data.window.is_some(){reader.window_line(reader.offset(),p,55)}else{StyledText::new(near).with_highlights([(start..end,style(p,brand(p)))])})))
+                   .child(if data.count_unit.is_some(){reader.window_line(reader.offset(),p,55)}else{StyledText::new(near).with_highlights([(start..end,style(p,brand(p)))])})))
             .child(col().gap(px(9.)).px(px(3.))
                 .child(row().gap(px(8.)).child(dot(teal(p))).child(bold("原文片段",13.,ink(p)))
                     .when(found,|d|d.child(tiny(explanation,p))))

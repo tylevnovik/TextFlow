@@ -1,7 +1,8 @@
+pub mod figure;
 mod keywords;
 mod matrix;
 mod semantic;
-use crate::{ChartOptions, Sheet, value_text};
+use crate::{ChartOptions, ExportOptions, Formats, Sheet, value_text};
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
 use std::{
@@ -45,6 +46,15 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
 pub(crate) struct Chart {
     pub key: String,
     pub svg: String,
+    // Only needed for simultaneous PNG and HTML. A separate PNG may show
+    // individual document labels beyond the HTML table preview.
+    html_svg: Option<String>,
+}
+
+impl Chart {
+    pub(crate) fn embedded(&self) -> &str {
+        self.html_svg.as_deref().unwrap_or(&self.svg)
+    }
 }
 
 fn frame(title: &str, subtitle: &str, body: &str) -> String {
@@ -114,7 +124,7 @@ fn bars(title: &str, unit: &str, items: &[(String, u64)], color: &str, scores: b
 <rect x="{x}" y="{top}" height="{height}" rx="6" width="{track}" fill="#EFF4FA"/>
 <rect x="{x}" y="{top}" height="{height}" rx="6" width="{width:.2}" fill="{color}"/>
 <text x="1154" y="8" font-size="21" text-anchor="end">{n}</text></g>"##,
-            escape(name),
+            escape(&label),
             i + 1,
             escape(&label)
         );
@@ -192,6 +202,7 @@ fn scatter(sheet: &Sheet<'_>) -> Result<Option<String>> {
     )))
 }
 
+#[cfg(test)]
 pub(crate) fn build(
     sheets: &[Sheet<'_>],
     cache: Option<&crate::ExportCache>,
@@ -199,10 +210,35 @@ pub(crate) fn build(
     configured(sheets, cache, ChartOptions::default())
 }
 
+#[cfg(test)]
 pub(crate) fn configured(
     sheets: &[Sheet<'_>],
     cache: Option<&crate::ExportCache>,
     options: ChartOptions,
+) -> Result<Vec<Chart>> {
+    configured_with_sources(
+        sheets,
+        cache,
+        ExportOptions {
+            charts: options,
+            ..Default::default()
+        },
+        Formats {
+            png: true,
+            ..Default::default()
+        },
+        |_| {},
+    )
+}
+
+/// Record the source key for each chart that actually rendered. Some
+/// tables yield no chart and a keyword table can produce two images.
+pub(crate) fn configured_with_sources(
+    sheets: &[Sheet<'_>],
+    cache: Option<&crate::ExportCache>,
+    options: ExportOptions,
+    formats: Formats,
+    mut record: impl FnMut(&str),
 ) -> Result<Vec<Chart>> {
     let mut out = Vec::new();
     for s in sheets.iter().filter(|s| s.count > 0) {
@@ -212,17 +248,33 @@ pub(crate) fn configured(
             .filter(|(_, n)| !n.starts_with(['0', '+']) && n.parse::<usize>().is_ok_and(|i| i > 1))
             .map_or((s.key, None), |(base, n)| (base, Some(n)));
         let start = out.len();
-        render_sheet(s, base, &mut out, cache, options)?;
+        if base.starts_with("semantic_") || base.starts_with("research_") {
+            let preview = (formats.html && options.include_charts).then_some(options.preview_rows);
+            out.extend(semantic::render(
+                s,
+                base,
+                options.charts.top_n,
+                preview,
+                formats.png,
+            )?);
+        } else {
+            render_sheet(s, base, &mut out, cache, options.charts)?;
+        }
+        for _ in &out[start..] {
+            record(s.key);
+        }
         if let Some(index) = index {
             let caption = escape(&clip(s.label, 44));
             for chart in &mut out[start..] {
                 chart.key.push_str("__");
                 chart.key.push_str(index);
-                chart.svg = chart.svg.replacen(
-                    ">TextFlow Studio</text>",
-                    &format!(">TextFlow Studio · {caption}</text>"),
-                    1,
-                );
+                for svg in std::iter::once(&mut chart.svg).chain(chart.html_svg.iter_mut()) {
+                    *svg = svg.replacen(
+                        ">TextFlow Studio</text>",
+                        &format!(">TextFlow Studio · {caption}</text>"),
+                        1,
+                    );
+                }
             }
         }
     }
@@ -236,10 +288,6 @@ fn render_sheet(
     options: ChartOptions,
 ) -> Result<()> {
     let top_n = options.top_n;
-    if base.starts_with("semantic_") || base.starts_with("research_") {
-        out.extend(semantic::render(s, base, top_n)?);
-        return Ok(());
-    }
     let (key, title, unit, field, metric, color) = match base {
         "keyword_result" => {
             keywords::projects(s, out, cache, options)?;
@@ -279,6 +327,7 @@ fn render_sheet(
             let mut ranks = counts.into_iter().collect::<Vec<_>>();
             ranks.sort_by_key(|r| std::cmp::Reverse(r.1));
             out.push(Chart {
+                html_svg: None,
                 key: id.into(),
                 svg: ranking(name, caption, &ranks, PALETTE[2], top_n),
             });
@@ -288,7 +337,19 @@ fn render_sheet(
         "cooccurrence_table" => (
             "cooccurrence",
             "高频共现词对",
-            "窗口内共现 · 次",
+            match s
+                .chart_rows
+                .clone()
+                .next()
+                .map(|i| s.row(i))
+                .transpose()?
+                .as_ref()
+                .and_then(|row| row["count_unit"].as_str())
+            {
+                Some("document") => "同篇共现 · 篇",
+                Some("sentence") => "同句共现 · 句",
+                _ => "窗口内共现 · 次",
+            },
             "term_a",
             "cooccurrence_count",
             1,
@@ -304,6 +365,7 @@ fn render_sheet(
         "clustering_result" => {
             if let Some(svg) = scatter(s)? {
                 out.push(Chart {
+                    html_svg: None,
                     key: "clusters".into(),
                     svg,
                 });
@@ -334,6 +396,7 @@ fn render_sheet(
     }
     if !records.is_empty() {
         out.push(Chart {
+            html_svg: None,
             key: key.into(),
             svg: ranking(title, unit, &records, PALETTE[color], top_n),
         });

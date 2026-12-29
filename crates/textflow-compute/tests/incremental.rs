@@ -26,6 +26,8 @@ fn check(v: &Value, cache: &mut Memory, hits: usize) -> textflow_compute::Report
     .unwrap();
     assert_eq!(a.input_sha256, b.input_sha256);
     assert_eq!(a.enabled_rules, b.enabled_rules);
+    assert_eq!(a.preparation, b.preparation);
+    assert_eq!(a.phrase_labels, b.phrase_labels);
     assert_eq!(a.stage_previews, b.stage_previews);
     assert_eq!(
         serde_json::to_value(a.tables).unwrap(),
@@ -33,6 +35,28 @@ fn check(v: &Value, cache: &mut Memory, hits: usize) -> textflow_compute::Report
     );
     assert_eq!(b.reuse.as_ref().unwrap().hits, hits);
     b
+}
+
+#[test]
+fn trial_drop_reasons_are_rebuilt_on_a_threshold_only_cache_hit() {
+    let mut cache = Memory::default();
+    let mut q = json!({
+        "documents":[{"doc_id":"a","raw_text":"贵 the 🚢"},{"doc_id":"b","raw_text":"train AI"}],
+        "rules":[{"kind":"phrase_lexicon","id":"p","source":"AI"},{"kind":"stopwords","id":"s","source":"the"}],
+        "options":{"tokenizer_backend":"character","preview_stages":true}
+    });
+    let fresh = check(&q, &mut cache, 0);
+    assert_eq!(fresh.preparation.min_length, 1);
+    assert_eq!(fresh.preparation.stopwords, 1);
+    assert_eq!(fresh.preparation.unrecognized, 1);
+    q["options"]["min_token_length"] = 1.into();
+    let kept = check(&q, &mut cache, 2);
+    assert_eq!(kept.preparation.min_length, 0);
+    assert_eq!(kept.preparation.stopwords, 1);
+    assert_eq!(kept.stage_previews[0]["filtered_tokens"], json!(["贵"]));
+    q["options"]["phrase_matching"] = "legacy".into();
+    let old = check(&q, &mut cache, 0);
+    assert_eq!(old.tables.audit_table.len(), 3);
 }
 
 #[test]
@@ -115,14 +139,54 @@ fn keyword_method_and_metadata_changes_reuse_tokens_but_rerank_keywords() {
     data["options"]["keyword_method"] = "yake".into();
     let second = check(&data, &mut cache, 1);
     assert_ne!(first.input_sha256, second.input_sha256);
-    assert_eq!(
-        &*second.tables.keyword_result[0].keyword,
-        "alpha beta gamma"
+    assert_eq!(&*second.tables.keyword_result[0].keyword, "alpha beta");
+    assert!(
+        second
+            .tables
+            .keyword_result
+            .iter()
+            .any(|r| r.keyword.as_ref() == "gamma" && r.source_fields == "keyword_field")
+    );
+    assert!(
+        !second
+            .tables
+            .keyword_result
+            .iter()
+            .any(|r| r.keyword.contains("beta gamma"))
     );
     data["documents"][0]["metadata"]["keyword_field"] = "delta".into();
     let third = check(&data, &mut cache, 1);
-    assert_eq!(&*third.tables.keyword_result[0].keyword, "alpha beta delta");
+    assert_eq!(&*third.tables.keyword_result[0].keyword, "alpha beta");
+    assert!(
+        third
+            .tables
+            .keyword_result
+            .iter()
+            .any(|r| r.keyword.as_ref() == "delta" && r.source_fields == "keyword_field")
+    );
+    assert!(
+        !third
+            .tables
+            .keyword_result
+            .iter()
+            .any(|r| r.keyword.contains("gamma") || r.keyword.contains("beta delta"))
+    );
     assert_ne!(second.input_sha256, third.input_sha256);
+    data["documents"][0]["title"] = "feedback".into();
+    data["documents"][0]["metadata"]["extra_metadata"] = json!({"_title_origin":"filename"});
+    let renamed = check(&data, &mut cache, 1);
+    assert_eq!(
+        json!(renamed.tables.keyword_result),
+        json!(third.tables.keyword_result)
+    );
+    data["documents"][0]["metadata"]["extra_metadata"]["_title_origin"] = json!("field");
+    let real = check(&data, &mut cache, 1);
+    assert!(
+        real.tables
+            .keyword_result
+            .iter()
+            .any(|r| r.keyword.as_ref() == "feedback" && r.source_fields == "title")
+    );
 }
 
 #[test]

@@ -119,6 +119,18 @@ pub struct Options {
     pub search_limit: usize,
     #[serde(skip_serializing_if = "no_search_filter")]
     pub search_min_similarity: f32,
+    /// Lexical scoring and weighted reciprocal rank fusion. Keep old requests
+    /// byte-for-byte stable when the original constants are in use.
+    #[serde(skip_serializing_if = "rank::default_k1")]
+    pub bm25_k1: f64,
+    #[serde(skip_serializing_if = "rank::default_b")]
+    pub bm25_b: f64,
+    #[serde(skip_serializing_if = "rank::default_rrf")]
+    pub rrf_constant: usize,
+    #[serde(skip_serializing_if = "rank::default_weight")]
+    pub semantic_weight: f64,
+    #[serde(skip_serializing_if = "rank::default_weight")]
+    pub lexical_weight: f64,
     #[serde(skip_serializing_if = "default_iterations")]
     pub cluster_iterations: usize,
     /// Zero uses the original per-method, size-dependent iteration policy.
@@ -155,6 +167,11 @@ impl Default for Options {
             duplicate_limit: 0,
             search_limit: 0,
             search_min_similarity: -1.,
+            bm25_k1: rank::K1,
+            bm25_b: rank::B,
+            rrf_constant: rank::RRF,
+            semantic_weight: 1.,
+            lexical_weight: 1.,
             cluster_iterations: cluster::DEFAULT_ITERATIONS,
             projection_iterations: 0,
             topic_terms: 0,
@@ -206,6 +223,7 @@ impl Options {
                 && (-1.0..=1.0).contains(&self.search_min_similarity),
             "语义相似度、检索和重复阈值须在 -1 至 1 之间"
         );
+        self.validate_fusion()?;
         ensure!(
             (1..=128).contains(&self.cluster_k),
             "语义聚类数须在 1 至 128 之间"

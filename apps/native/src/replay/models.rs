@@ -2,6 +2,56 @@ use super::*;
 use textflow_models::{BUNDLED_DIR, State, model};
 
 impl Host {
+    async fn model_action_clearance(&self, bundled: bool, cx: &mut AsyncApp) -> Result<()> {
+        let small = model("bge-small-zh-v1.5-int8")?;
+        let mut controls = vec![("model-actions", 0), ("model-actions", 1)];
+        if !bundled {
+            controls.push(("model-actions", 2));
+        } else if self.update(cx, |s, _, _| s.models.verified(&small.id))? {
+            self.key("f5", cx)?;
+            self.ready(cx).await?;
+        }
+        for dimensions in [
+            (724., 501.),
+            (720., 500.),
+            (760., 548.),
+            (800., 600.),
+            (960., 540.),
+            (980., 560.),
+            (1024., 640.),
+            (1024., 768.),
+            (1280., 720.),
+            (1440., 900.),
+            (1280., 800.),
+        ] {
+            capture::resize(self.h, dimensions, cx).await?;
+            self.ready(cx).await?;
+            self.assistant_clear(false, &controls, cx)?;
+            if bundled {
+                ensure!(!self.update(cx, |s, _, _| s.models.verified(&small.id))?);
+                capture::checked_click(self.h, "model-actions", 1, (12., 12.), cx)?;
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.models.verified(&small.id)
+                        && s.notice.failure().is_none())?,
+                    "verification click did not reach the model at {dimensions:?}"
+                );
+                self.assistant_clear(false, &controls, cx)?;
+                self.key("f5", cx)?;
+                self.ready(cx).await?;
+            }
+            if dimensions.0 == 724. || dimensions.0 == 980. {
+                capture::checked_click(self.h, "coach-open", 0, (24., 24.), cx)?;
+                self.frame(&format!("model-help-{}", dimensions.0), cx)
+                    .await?;
+                self.assistant_clear(true, &controls, cx)?;
+                self.coach_card_button("coach-hide", cx)?;
+                self.ready(cx).await?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn models(&self, cx: &mut AsyncApp) -> Result<()> {
         let small = model("bge-small-zh-v1.5-int8")?;
         capture::resize(self.h, (1280., 800.), cx).await?;
@@ -14,6 +64,7 @@ impl Host {
             "model center did not open"
         );
         let bundled = self.update(cx, |s, _, _| s.bundled_model(&small.id))?;
+        self.model_action_clearance(bundled, cx).await?;
         if bundled {
             ensure!(
                 self.update(cx, |s, _, cx| s.model_state(&small.id) == State::Ready

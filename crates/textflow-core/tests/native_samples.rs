@@ -6,6 +6,9 @@ use textflow_core::{
     model::{field, rows},
 };
 
+#[path = "native_samples/ingest.rs"]
+mod ingest;
+
 fn sandbox() -> Result<(tempfile::TempDir, Session)> {
     let temp = tempfile::tempdir()?;
     let ws = temp.path().join("workspace");
@@ -766,6 +769,8 @@ fn text_routes_share_only_safe_work_and_keep_their_own_sources() -> Result<()> {
             let keys = source.headers()?.clone();
             let term = keys.iter().position(|s| s == "term").unwrap();
             let delta = keys.iter().position(|s| s == "count_delta").unwrap();
+            let filter = keys.iter().position(|s| s == "filter_scope").unwrap();
+            let sort = keys.iter().position(|s| s == "sort_by").unwrap();
             let exported = source.records().collect::<Result<Vec<_>, _>>()?;
             assert_eq!(exported.len(), scope.visible.len());
             for (row, i) in exported.iter().zip(scope.visible) {
@@ -775,9 +780,29 @@ fn text_routes_share_only_safe_work_and_keep_their_own_sources() -> Result<()> {
                     textflow_files::spreadsheet_text(comparison.cell(i, "term").as_str().unwrap())
                 );
                 assert!(row[delta].is_empty());
+                assert_eq!(&row[filter], "仅左表");
+                assert_eq!(&row[sort], "left_count");
             }
             drop(comparison);
             assert!(session.execute(ExportCounts, &export, |_| {}).is_err());
+        } else if key == "cooccurrence_table" {
+            let export =
+                json!({"project_id":id,"handle":reply.value["handle"],"scope":"all","sort":null});
+            let response = session.execute(ExportCounts, &export, |_| {})?.value;
+            let mut source = csv::Reader::from_path(field(&response["files"][0], "path"))?;
+            let keys = source.headers()?.clone();
+            let row = source.records().next().unwrap()?;
+            let details: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(field(&response["files"][1], "path"))?)?;
+            for (side, k) in [("left", key), ("right", other.as_str())] {
+                let basis = &latest["execution_plan"]["count_inputs"][k];
+                assert_eq!(details[side]["input"], *basis);
+                let column = keys
+                    .iter()
+                    .position(|s| s == format!("{side}_window"))
+                    .unwrap();
+                assert_eq!(row.get(column).unwrap(), basis["window"].to_string());
+            }
         }
     }
     for (run, other) in [
@@ -1129,6 +1154,26 @@ fn identical_incremental_runs_publish_independent_artifacts_and_link_the_computa
         assert_eq!(rows_now, counts);
         assert_eq!(t["io"]["reused_files"], rows(&output["report_files"]).len());
         assert_eq!(again["comparison_snapshot"], first["comparison_snapshot"]);
+        let comparison = s.call(
+            CompareRuns,
+            &json!({"project_id":id,"left_run_id":source,"right_run_id":current}),
+            |_| {},
+        )?;
+        let topics = &comparison["topic_comparison"][0];
+        assert_eq!(topics["available"], true, "{topics}");
+        assert_eq!(topics["matched"], topics["left"]["topic_count"]);
+        assert_eq!(
+            topics["right"]["document_count"],
+            counts["document_topic_table"]
+        );
+        assert!(rows(&topics["pairs"]).iter().all(|pair| {
+            pair["similarity"] == 1.0 && rows(&pair["years"]).iter().all(|year| year["delta"] == 0)
+        }));
+        assert!(
+            rows(&topics["pairs"])
+                .iter()
+                .any(|pair| !rows(&pair["years"]).is_empty())
+        );
         assert_ne!(
             again["artifacts"][0]["artifact_id"],
             first["artifacts"][0]["artifact_id"]
@@ -1252,6 +1297,72 @@ fn checked_file_options_cannot_silently_change_the_import() -> Result<()> {
     assert_eq!(record["sha256"], updated["samples"][1]["reader"]["sha256"]);
     assert_ne!(record["sha256"], preview["samples"][1]["reader"]["sha256"]);
     assert_eq!(std::fs::read_dir(&dir)?.count(), 2);
+    Ok(())
+}
+#[test]
+#[ignore = "Runs the bundled native teaching projects"]
+fn selected_text_units_and_nested_records_reopen_with_their_exact_sources() -> Result<()> {
+    let (dir, mut session) = sandbox()?;
+    session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    let saved = session
+        .execute(CreateProject, &json!({"name":"读取单位"}), |_| {})?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    let txt = dir.path().join("退款.txt");
+    let wrapped = dir.path().join("外层.json");
+    let contents = "充电很快，值得推荐。\r\n续航太差，不推荐。\r\n\r\n服务态度好。\r\n待机很短。";
+    std::fs::write(&txt, contents)?;
+    std::fs::write(
+        &wrapped,
+        r#"{"total":2,"data":{"items":[{"id":"0001","text":"到站后步行五分钟。","year":2025},{"id":"0002","text":"最后一班地铁还没到。","year":2026}]}}"#,
+    )?;
+    let mut req = json!({
+        "project_id":saved.id, "import_template":saved.import_template,
+        "file_paths":[txt,wrapped], "interactive":true,
+        "readers":[{"path":txt},{"path":wrapped}]
+    });
+    let preview = session.execute(InspectSources, &req, |_| {})?.value;
+    let first = &preview["samples"][0]["examples"][0];
+    assert_eq!(first["mapped"]["title"], "退款");
+    assert_eq!(first["mapped"]["raw_text"], contents);
+    assert_eq!(first["text_sources"], json!(["raw_text"]));
+    assert_eq!(
+        preview["samples"][1]["record_paths"],
+        json!([["data.items", 2]])
+    );
+    req["readers"][1]["options"] = json!({"json_path":"data.items"});
+    req["readers"][0]["options"] = json!({"text_unit":"paragraph","filename_as_title":true});
+    let paired = session.execute(InspectSources, &req, |_| {})?.value;
+    assert_eq!(paired["samples"][0]["count"], 2);
+    assert_eq!(
+        paired["samples"][0]["examples"][0]["text_sources"],
+        json!(["title", "raw_text"])
+    );
+    req["readers"][0]["options"] = json!({"text_unit":"line"});
+    let preview = session.execute(InspectSources, &req, |_| {})?.value;
+    let samples = &preview["samples"];
+    assert_eq!(samples[0]["count"], 4);
+    assert_eq!(samples[1]["count"], 2);
+    req["readers"] = json!([samples[0]["reader"], samples[1]["reader"]]);
+    req["previewed"] = true.into();
+    let done = session.execute(ImportProjectFiles, &req, |_| {})?;
+    assert_eq!(done.value["imported_documents"], 6);
+    let ws = session
+        .execute(OpenProject, &json!({"project_id":saved.id}), |_| {})?
+        .workspace
+        .unwrap();
+    assert_eq!(ws.corpus.len(), 6);
+    for (i, line) in contents.lines().filter(|line| !line.is_empty()).enumerate() {
+        assert_eq!(ws.corpus[i]["raw_text"], line);
+        assert_eq!(ws.corpus[i]["title"], "退款");
+    }
+    assert_eq!(ws.corpus[4]["doc_id"], "0001");
+    assert_eq!(ws.corpus[5]["year"], 2026);
+    let pr = ws.current_project.unwrap();
+    assert_eq!(pr.source_files[0]["reader"]["text_unit"], "line");
+    assert_eq!(pr.source_files[1]["reader"]["json_path"], "data.items");
     Ok(())
 }
 #[test]

@@ -4,6 +4,155 @@ use std::fs;
 use tempfile::tempdir;
 
 #[test]
+fn txt_units_round_trip_and_dont_leak_the_source_name() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("退款.txt");
+    let input = "第一条\r\n第二条\r\n \t\r\n第三条\r\n第四条\r\n";
+    fs::write(&path, input)?;
+    let original = read(&path, 1)?;
+    assert_eq!(original.fields, ["file_name", "raw_text"]);
+    assert_eq!(original.rows[0][1], input);
+    for (unit, sep, expected) in [
+        (
+            TextUnit::Line,
+            None,
+            vec!["第一条", "第二条", "第三条", "第四条"],
+        ),
+        (
+            TextUnit::Paragraph,
+            None,
+            vec!["第一条\r\n第二条", "第三条\r\n第四条"],
+        ),
+        (
+            TextUnit::Separator,
+            Some(" \t"),
+            vec!["第一条\r\n第二条", "第三条\r\n第四条"],
+        ),
+    ] {
+        let mut r = FileReader::new(ReadOptions {
+            text_unit: unit,
+            text_separator: sep.map(str::to_owned),
+            ..Default::default()
+        });
+        let sample = r.read(&path, 1)?;
+        assert_eq!(sample.count, expected.len());
+        assert_eq!(sample.rows[0][1], expected[0]);
+        let mut copy = FileReader::new(serde_json::from_value(serde_json::to_value(&r.options)?)?);
+        let mut entries = vec![];
+        let count = copy.visit(&path, |t| {
+            entries.extend(t.rows.iter().map(|r| r[1].as_str().unwrap().to_owned()));
+            Ok(())
+        })?;
+        assert_eq!(count, expected.len());
+        assert_eq!(entries, expected);
+    }
+    let mut explicit = FileReader::new(ReadOptions {
+        filename_as_title: true,
+        ..Default::default()
+    });
+    assert_eq!(explicit.read(&path, 1)?.fields, ["title", "raw_text"]);
+    fs::write(&path, "字\n".repeat(1100))?;
+    explicit.options.text_unit = TextUnit::Line;
+    let mut chunks = vec![];
+    assert_eq!(
+        explicit.visit(&path, |t| {
+            chunks.push(t.rows.len());
+            Ok(())
+        })?,
+        1100
+    );
+    assert_eq!(chunks, [512, 512, 76]);
+    explicit.options.text_unit = TextUnit::Separator;
+    assert!(explicit.read(&path, 0).is_err());
+    Ok(())
+}
+
+#[test]
+fn json_paths_are_suggestions_until_selected_and_preserve_metadata() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("list.json");
+    let content = json!({"data":{"items":[{"id":"001","text":"甲","tags":["x","y"]},{"id":"002","text":"乙"}]},"total":2,"a.b/~":[{"text":"丙"}]});
+    fs::write(&path, content.to_string())?;
+    let mut r = FileReader::default();
+    assert_eq!(r.read(&path, 3)?.count, 1);
+    assert_eq!(
+        r.record_paths,
+        vec![("data.items".into(), 2), ("/a.b~1~0".into(), 1)]
+    );
+    for access in ["data.items", "$.data.items", "/data/items"] {
+        r.options.json_path = Some(access.into());
+        let t = r.read(&path, 1)?;
+        assert_eq!(t.count, 2);
+        assert_eq!(t.record(&t.rows[0]), content["data"]["items"][0]);
+        assert_eq!(r.visit(&path, |_| Ok(()))?, 2);
+    }
+    r.options.json_path = Some("/a.b~1~0".into());
+    assert_eq!(r.read(&path, 1)?.rows[0][0], "丙");
+    for bad in ["total", "data.missing"] {
+        r.options.json_path = Some(bad.into());
+        assert!(r.read(&path, 1).is_err());
+        assert!(!r.record_paths.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn excel_code_masks_are_scoped_to_numbers_and_have_an_auditable_override() -> Result<()> {
+    use rust_xlsxwriter::{Format, Workbook};
+    let dir = tempdir()?;
+    let path = dir.path().join("survey.xlsx");
+    let mut book = Workbook::new();
+    book.add_worksheet().set_name("说明")?;
+    let sheet = book.add_worksheet().set_name("问卷")?;
+    let mask = Format::new().set_num_format("00000");
+    sheet
+        .write_string(1, 2, "编号")?
+        .write_string(1, 3, "星级")?
+        .write_string(1, 4, "日期")?;
+    sheet
+        .write_number_with_format(2, 2, 1., &mask)?
+        .write_number(2, 3, 4.)?
+        .write_number_with_format(2, 4, 45658., &Format::new().set_num_format("yyyy-mm-dd"))?;
+    sheet
+        .write_string(3, 2, "00001")?
+        .write_number(4, 2, 1.)?
+        .write_number_with_format(5, 2, 123456., &mask)?;
+    book.save(&path)?;
+    let mut r = FileReader::new(ReadOptions {
+        worksheet: Some("问卷".into()),
+        header_row: Some(2),
+        ..Default::default()
+    });
+    let t = r.read(&path, 10)?;
+    assert_eq!(
+        t.rows[0],
+        vec![json!("00001"), json!(4), json!("2025-01-01")]
+    );
+    assert_eq!(t.rows[1][0], "00001");
+    assert_eq!(t.rows[2][0], 1);
+    assert_eq!(t.rows[3][0], "123456");
+    assert!(r.format_examples[0].contains("存储值 1"));
+    assert!(r.format_examples[0].contains("00001"));
+    r.options.raw_numbers = true;
+    assert_eq!(r.read(&path, 1)?.rows[0][0], 1);
+    r.options.code_widths.insert("编号".into(), 7);
+    let mut preview = vec![];
+    r.visit(&path, |t| {
+        preview.extend(t.rows.clone());
+        Ok(())
+    })?;
+    assert_eq!(
+        preview[0],
+        vec![json!("0000001"), json!(4), json!("2025-01-01")]
+    );
+    assert_eq!(preview[1][0], "00001");
+    assert_eq!(preview[2][0], "0000001");
+    r.options.code_widths.insert("未知".into(), 1);
+    assert!(r.read(&path, 1).is_err());
+    Ok(())
+}
+
+#[test]
 fn gb18030_and_quoted_csv_preview_replays_exactly() -> Result<()> {
     let dir = tempdir()?;
     let file = dir.path().join("旧表.csv");

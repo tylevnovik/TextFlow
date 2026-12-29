@@ -125,6 +125,15 @@ impl Studio {
             .as_ref()
             .map_or(lesson::PATH.len() - 1, Bookmark::display_count);
         let name = COURSES.get(prompt.course).map_or("示例", |c| c.name);
+        let graph = if let Stage::Graph(step) = prompt.stage {
+            path::progress(self, prompt.course, step)
+        } else {
+            None
+        };
+        let left = self
+            .coach
+            .practice
+            .actions_left(prompt.course, current - 1, graph);
         col()
             .w_full()
             .min_w_0()
@@ -142,7 +151,7 @@ impl Studio {
                         if creating {
                             "新建项目".into()
                         } else {
-                            format!("{current} / {total}")
+                            format!("{current}/{total} 阶段 · 约余 {left} 次")
                         },
                         12.,
                         muted(p),
@@ -170,6 +179,15 @@ impl Studio {
                 prompt.action == PracticeOp::Problem,
                 p,
             ))
+            .when(prompt.action == PracticeOp::RepairMapping, |d| {
+                let course = prompt.course;
+                d.child(probe(
+                    "practice-repair",
+                    button("practice-repair", Icon::Check, "核对并修复映射", true, cx).on_click(
+                        cx.listener(move |s, _, w, cx| s.confirm_coach_repair(course, w, cx)),
+                    ),
+                ))
+            })
     }
 }
 

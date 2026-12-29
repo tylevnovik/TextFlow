@@ -7,6 +7,8 @@ use textflow_core::engine::{Action, Action::*, Config, Reply, Session};
 
 #[path = "standalone/empty.rs"]
 mod empty;
+#[path = "standalone/quick.rs"]
+mod quick;
 
 fn execute(session: &mut Session, action: Action, p: Value) -> Result<Reply> {
     session
@@ -500,6 +502,20 @@ fn native_project_lifecycle() -> Result<()> {
     )?
     .value;
     assert_eq!(exported["missing_formats"], json!([]));
+    let original = fs::read_to_string(
+        Path::new(exported["export_dir"].as_str().unwrap()).join("report.html"),
+    )?;
+    let recorded = &latest["execution_plan"]["report_notes"];
+    assert_eq!(latest["execution_plan"]["project_name"], first.name);
+    assert!(recorded.as_array().is_some_and(|items| !items.is_empty()));
+    assert!(
+        latest["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "export")
+            .all(|a| a["output_keys"].is_array() && a["output_format"].is_string())
+    );
     assert!(
         exported["files"]
             .as_array()
@@ -616,6 +632,45 @@ fn native_project_lifecycle() -> Result<()> {
     )?
     .value;
     assert_eq!(diff["top_term_diff"]["available"], true);
+    assert_eq!(diff["frequency_comparison"]["right"]["source"], "完整归档");
+    assert!(
+        diff["workflow_changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|change| change["node_id"] == "node-filter-terms"
+                && change["key"] == "min_token_length"
+                && change["right"] == 3)
+    );
+    assert_eq!(diff["keyword_comparison"]["left"]["source"], "完整归档");
+    assert_eq!(a["comparison_snapshot"]["keyword_scope"], "project");
+    for (side, record) in [("left", a), ("right", b)] {
+        let archive = record["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["result_key"] == "keyword_result")
+            .context("missing keywords")?;
+        let saved = call(
+            LoadArtifactPayload,
+            json!({"project_id":id,"artifact_id":archive["artifact_id"]}),
+        )?
+        .value;
+        let mut project = saved
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["scope"] == "project")
+            .collect::<Vec<_>>();
+        project.sort_by_key(|v| v["rank"].as_u64());
+        assert_eq!(diff["keyword_comparison"][side]["total"], project.len());
+        let top = project
+            .iter()
+            .take(25)
+            .map(|v| &v["keyword"])
+            .collect::<Vec<_>>();
+        assert_eq!(record["comparison_snapshot"]["keyword_result"], json!(top));
+    }
     assert!(
         !diff["top_term_diff"]["removed"]
             .as_array()
@@ -824,9 +879,35 @@ fn native_project_lifecycle() -> Result<()> {
     assert!(!old.join("audit_table.csv").exists());
     assert!(!old.join("filtered_documents.csv").exists());
     assert!(old.join("tables.xlsx").is_file());
-    assert!(
-        fs::read_to_string(old.join("report.html"))?.contains(latest["run_id"].as_str().unwrap())
-    );
+    let rebuilt = fs::read_to_string(old.join("report.html"))?;
+    for note in recorded.as_array().unwrap() {
+        let escaped = note
+            .as_str()
+            .unwrap()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&#39;");
+        assert!(
+            original.contains(&escaped) && rebuilt.contains(&escaped),
+            "method note missing from HTML: {escaped}"
+        );
+    }
+    for marker in [
+        &first.name[..],
+        latest["run_id"].as_str().unwrap(),
+        latest["run_scope_summary"].as_str().unwrap(),
+        "NMF",
+        "球面 K 均值",
+        "收敛",
+    ] {
+        assert!(
+            original.contains(marker) && rebuilt.contains(marker),
+            "missing report detail {marker}"
+        );
+    }
+    assert!(rebuilt.contains("重建时间") && !original.contains("重建时间"));
     let old_csv = fs::read_to_string(old.join("frequency_table.csv"))?;
     assert!(
         old_csv

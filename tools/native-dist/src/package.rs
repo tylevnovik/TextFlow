@@ -158,6 +158,9 @@ fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
     let mut names = BTreeMap::from([
         ("compute.md", "COMPUTE.md"),
         ("workflow-parameters.md", "WORKFLOW-PARAMETERS.md"),
+        ("word-analysis.md", "WORD-ANALYSIS.md"),
+        ("cluster-topics.md", "CLUSTER-TOPICS.md"),
+        ("model-review.md", "MODEL-REVIEW.md"),
         ("cpu-inference.md", "CPU-INFERENCE.md"),
         ("native-engine.md", "ENGINE.md"),
         ("resources.md", "RESOURCES.md"),
@@ -176,6 +179,7 @@ fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
     ]);
     if desktop {
         names.insert("native-start.md", "START.md");
+        names.insert("first-analysis.md", "FIRST-ANALYSIS.md");
         names.insert("tutorial-samples.md", "TUTORIAL-SAMPLES.md");
     }
     let link = Regex::new(r"\[([^\]\n]+)\]\(([^)\n#]+)(#[^)\n]*)?\)")?;
@@ -457,7 +461,12 @@ mod tests {
         archive(&app, &zip)?;
         let unpacked = tmp.path().join("便携版");
         unpack(&zip, &unpacked)?;
-        for file in ["transport.csv", "patents.csv", "institutions.csv"] {
+        for file in [
+            "transport.csv",
+            "patents.csv",
+            "institutions.csv",
+            "short.csv",
+        ] {
             let rel = Path::new("resources/coach").join(file);
             assert_eq!(
                 fs::read(unpacked.join(&rel))?,

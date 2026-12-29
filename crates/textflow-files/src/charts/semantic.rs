@@ -8,6 +8,36 @@ use super::{Chart, PALETTE, Result, Sheet, clip, escape, frame, ranking, value_t
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write as _};
 
+// Only restrict individual records. Aggregates such as a topic name can be
+// shared by many rows, so they keep their labels and their original grouping.
+#[derive(Clone, Copy)]
+enum DocumentLabels {
+    Original,
+    Preview(usize),
+}
+
+impl DocumentLabels {
+    fn hidden(self, row: usize) -> bool {
+        matches!(self, Self::Preview(limit) if row >= limit)
+    }
+
+    // Short IDs keep the tail and SVG folds whitespace. Bound the source
+    // first, so neither can expose a suffix omitted by the HTML cell.
+    fn text(self, value: &str) -> &str {
+        if let Self::Preview(_) = self
+            && let Some((end, _)) = value.char_indices().nth(crate::report::PREVIEW_CELL_CHARS)
+        {
+            &value[..end]
+        } else {
+            value
+        }
+    }
+
+    fn row_label(row: usize) -> String {
+        format!("原表第 {} 行", row + 1)
+    }
+}
+
 fn first<'a>(row: &'a Value, fields: &[&str]) -> &'a str {
     fields
         .iter()
@@ -47,7 +77,7 @@ fn score_caption(name: &str) -> String {
     escape(&plain)
 }
 
-fn score_name(key: &str, row: &Value) -> String {
+fn score_name(key: &str, row: &Value, labels: DocumentLabels) -> String {
     let topic = || {
         row["topic_id"]
             .as_i64()
@@ -59,8 +89,8 @@ fn score_name(key: &str, row: &Value) -> String {
         }
         "research_transfer" | "research_routes" => format!(
             "{} → {}",
-            geometry::short_id(first(row, &["source_doc_id"])),
-            geometry::short_id(first(row, &["target_doc_id"]))
+            geometry::short_id(labels.text(first(row, &["source_doc_id"]))),
+            geometry::short_id(labels.text(first(row, &["target_doc_id"])))
         ),
         "research_disciplines" | "research_institutions" => format!(
             "{}  ·  {}",
@@ -76,8 +106,8 @@ fn score_name(key: &str, row: &Value) -> String {
         "research_emerging" => format!("{}  ·  {} 年", topic(), row["year"]),
         "research_gaps" => topic(),
         _ => {
-            let id = first(row, &["unit_id", "doc_id"]);
-            let title = first(row, &["title", "snippet"]);
+            let id = labels.text(first(row, &["unit_id", "doc_id"]));
+            let title = labels.text(first(row, &["title", "snippet"]));
             if title.is_empty() || title == id {
                 id.to_owned()
             } else {
@@ -94,6 +124,7 @@ fn signed(
     subtitle: &str,
     metric: &str,
     top_n: usize,
+    labels: DocumentLabels,
 ) -> Result<Option<String>> {
     let mut best: Vec<(String, f64)> = Vec::new();
     for i in 0..sheet.count {
@@ -103,7 +134,12 @@ fn signed(
         };
         let at = best.partition_point(|v| v.1 >= value);
         if at < top_n {
-            best.insert(at, (score_name(key, &row), value));
+            let name = if labels.hidden(i) {
+                DocumentLabels::row_label(i)
+            } else {
+                score_name(key, &row, labels)
+            };
+            best.insert(at, (name, value));
             best.truncate(top_n);
         }
     }
@@ -128,8 +164,10 @@ fn signed(
         let x = map(value);
         let (left, width) = (x.min(zero), (x - zero).abs());
         let color = if value < 0. { "#C55167" } else { PALETTE[0] };
-        let number = if value.abs() >= 1000. {
+        let number = if value.abs() >= 1000. || (value != 0. && value.abs() < 0.0001) {
             format!("{value:.3e}")
+        } else if key == "semantic_search" {
+            format!("{value:.5}")
         } else {
             format!("{value:.4}")
         };
@@ -157,8 +195,9 @@ fn counts(
     unit: &str,
     field: &str,
     top_n: usize,
+    labels: DocumentLabels,
 ) -> Result<Option<String>> {
-    let mut totals = BTreeMap::<String, u64>::new();
+    let mut totals = BTreeMap::<String, (u64, usize)>::new();
     for i in 0..sheet.count {
         let row = sheet.row(i)?;
         let label = value_text(&row[field]);
@@ -176,23 +215,112 @@ fn counts(
         } else {
             1
         };
-        let item = totals.entry(label).or_default();
+        // Use real document IDs for totals and tie-breaking. Substitute the
+        // first source row only for display, after all windows were grouped.
+        let (item, _) = totals.entry(label).or_insert((0, i));
         *item = item.saturating_add(count);
     }
     if totals.is_empty() {
         return Ok(None);
     }
-    let mut ranks: Vec<_> = totals.into_iter().collect();
+    let mut ranks: Vec<_> = totals
+        .into_iter()
+        .map(|(name, (total, row))| {
+            let label = if labels.hidden(row) {
+                DocumentLabels::row_label(row)
+            } else {
+                name
+            };
+            (label, total)
+        })
+        .collect();
     ranks.sort_by_key(|r| std::cmp::Reverse(r.1));
     Ok(Some(ranking(title, unit, &ranks, PALETTE[1], top_n)))
 }
 
-pub(super) fn render(sheet: &Sheet<'_>, key: &str, top_n: usize) -> Result<Option<Chart>> {
-    let count = |title: &str, unit: &str, f: &str| counts(sheet, key, title, unit, f, top_n);
-    let score = |title: &str, unit: &str, f: &str| signed(sheet, key, title, unit, f, top_n);
+fn search_caption(row: &Value, rerank: bool, top_n: usize) -> String {
+    let fallback = row["search_method"] == "cosine"
+        && row["hybrid_requested"] == true
+        && row["lexical_matches"] == 0;
+    let method = match row["search_method"].as_str() {
+        Some("bm25_rrf") => "排名融合分（RRF）",
+        Some("cosine") if fallback => "BM25 无命中，回退到余弦相似度",
+        Some("cosine") => "余弦相似度",
+        _ => "检索分（方法未记录）",
+    };
+    let query = row["query"]
+        .as_str()
+        .map_or_else(String::new, |q| format!("{} · ", escape(&clip(q, 10))));
+    if rerank {
+        let initial = if fallback {
+            " · 初排回退到余弦"
+        } else {
+            ""
+        };
+        format!("{query}重排模型原分{initial} · 前 {top_n} 项")
+    } else {
+        format!("{query}{method} · 前 {top_n} 项")
+    }
+}
+
+pub(super) fn render(
+    sheet: &Sheet<'_>,
+    key: &str,
+    top_n: usize,
+    preview: Option<usize>,
+    png: bool,
+) -> Result<Option<Chart>> {
+    let individual = matches!(
+        key,
+        "semantic_projection"
+            | "semantic_neighbors"
+            | "semantic_duplicates"
+            | "semantic_embedding"
+            | "semantic_search"
+            | "semantic_rerank"
+            | "research_novelty"
+            | "research_transfer"
+            | "research_routes"
+            | "research_convergence"
+    );
+    let limited = preview.filter(|_| individual).map(DocumentLabels::Preview);
+    let labels = if png {
+        DocumentLabels::Original
+    } else {
+        limited.unwrap_or(DocumentLabels::Original)
+    };
+    let Some(svg) = render_svg(sheet, key, top_n, labels)? else {
+        return Ok(None);
+    };
+    let html_svg = if png && let Some(labels) = limited {
+        // A failed second read must not fall back to the unrestricted PNG.
+        Some(
+            render_svg(sheet, key, top_n, labels)?
+                .ok_or_else(|| anyhow::anyhow!("未能生成 HTML 预览图"))?,
+        )
+    } else {
+        None
+    };
+    Ok(Some(Chart {
+        key: key.to_owned(),
+        svg,
+        html_svg,
+    }))
+}
+
+fn render_svg(
+    sheet: &Sheet<'_>,
+    key: &str,
+    top_n: usize,
+    labels: DocumentLabels,
+) -> Result<Option<String>> {
+    let count =
+        |title: &str, unit: &str, f: &str| counts(sheet, key, title, unit, f, top_n, labels);
+    let score =
+        |title: &str, unit: &str, f: &str| signed(sheet, key, title, unit, f, top_n, labels);
     let svg = match key {
-        "semantic_projection" => geometry::scatter(sheet)?,
-        "semantic_neighbors" | "semantic_duplicates" => geometry::network(sheet, key)?,
+        "semantic_projection" => geometry::scatter(sheet, labels)?,
+        "semantic_neighbors" | "semantic_duplicates" => geometry::network(sheet, key, labels)?,
         "semantic_embedding" => count(
             "模型词元量",
             &format!("各文档全部推理窗口合计 · 前 {top_n} 项"),
@@ -225,12 +353,18 @@ pub(super) fn render(sheet: &Sheet<'_>, key: &str, top_n: usize) -> Result<Optio
             &format!("各类实体出现次数 · 前 {top_n} 项"),
             "entity_type",
         )?,
-        "semantic_search" => score("语义检索", &format!("检索得分 · 前 {top_n} 项"), "score")?,
-        "semantic_rerank" => score(
-            "相关性重排",
-            &format!("重排模型原分 · 前 {top_n} 项"),
-            "rerank_logit",
-        )?,
+        "semantic_search" | "semantic_rerank" => {
+            if sheet.count == 0 {
+                return Ok(None);
+            }
+            let rerank = key == "semantic_rerank";
+            let caption = search_caption(sheet.row(0)?.as_ref(), rerank, top_n);
+            if rerank {
+                score("相关性重排", &caption, "rerank_logit")?
+            } else {
+                score("语义检索", &caption, "score")?
+            }
+        }
         "semantic_topic_terms" => score(
             "主题代表词",
             &format!("类别词权重 · 前 {top_n} 项"),
@@ -275,8 +409,5 @@ pub(super) fn render(sheet: &Sheet<'_>, key: &str, top_n: usize) -> Result<Optio
         )?,
         _ => None,
     };
-    Ok(svg.map(|svg| Chart {
-        key: key.to_owned(),
-        svg,
-    }))
+    Ok(svg)
 }

@@ -32,7 +32,7 @@ fn main() -> Result<()> {
         Some("resources") if args.len() == 1 => {
             let files = resources::validate(&root.join("resources"))?;
             println!(
-                "Verified {} files, including three practice CSVs, three teaching projects and the native node catalog.",
+                "Verified {} files, including four practice CSVs, three teaching projects and the native node catalog.",
                 files.len()
             );
         }

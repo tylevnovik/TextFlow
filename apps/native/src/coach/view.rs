@@ -19,9 +19,24 @@ impl Studio {
 
     pub(super) fn coach_details(&self) -> (String, String, String, bool) {
         let mut details = if let Some(goal) = &self.coach.goal {
+            let mut explanation = goal.how(self);
+            if let Some(topic) = self.coach.question {
+                let answer = answers::plain_help(self, topic);
+                let requested = topic.on(self);
+                if &requested == goal || answer.next.as_ref() == Some(goal) {
+                    let title = goal.title(self);
+                    explanation = if &requested != goal {
+                        format!("先做「{title}」。{}", answer.body)
+                    } else if matches!(goal, Goal::Parameter(..) | Goal::Add(_)) {
+                        format!("{} {explanation}", answer.body)
+                    } else {
+                        answer.body
+                    };
+                }
+            }
             (
                 goal.title(self),
-                goal.how(self),
+                explanation,
                 goal.action_label(self).to_owned(),
                 false,
             )
@@ -32,7 +47,7 @@ impl Studio {
             let label = match stage {
                 Stage::Complete => "完成",
                 _ if ready => "下一步",
-                Stage::Personal(step) => step.action_label(),
+                Stage::Personal(step) => step.available_label(self),
                 Stage::Workshop(..) => "帮我做",
                 _ => "查看提示",
             };
@@ -124,6 +139,19 @@ impl Studio {
         // Fit complete text lines and leave the actions and input fixed.
         let max = if self.intro_column().is_some() {
             166.
+        } else if self.page == Page::Results && self.height < 620. && self.orb_guiding() {
+            // Leave a top dock above compact charts and numeric columns.
+            66.
+        } else if self.editor.is_some()
+            && (self.coach.orb.focused_field.is_some()
+                || matches!(self.coach.orb.card, Some(Card::Describe(Subject::Field(_)))))
+            && !self.coach.orb.scope.is_some_and(|s| s.id == "add-node")
+        {
+            // Reserve a third of the window for field help, including the
+            // fixed controls. Grow by one full line at a time so a resize
+            // cannot suddenly put a long explanation over the field label.
+            let text_room = self.height / 3. - 103. - 26.;
+            26. + (text_room / 20.).floor().clamp(3., 8.) * 20.
         } else {
             match (self.height < 570., self.editor.is_some()) {
                 (true, true) => 146.,
@@ -231,6 +259,20 @@ impl Studio {
             .gap(px(11.))
             .child(self.orb_copy(title, details, !self.coach.message.is_empty(), p))
             .child(actions);
+        if complete
+            && self
+                .coach
+                .book
+                .as_ref()
+                .is_some_and(|b| b.track == Track::Example)
+        {
+            body = body.child(probe(
+                "coach-own",
+                link("coach-own", "换成我的文件，在新项目里跟着做", p).on_click(cx.listener(
+                    |s, _, w, cx| s.request_lesson_project(short::Launch::Personal, w, cx),
+                )),
+            ));
+        }
         if let Some(book) = self.coach.book.as_ref().filter(|_| self.coach.lesson()) {
             body = body.child(
                 ProgressView::new(
@@ -282,6 +324,9 @@ impl Studio {
         let mut body = col().w_full().min_w_0().gap(px(11.));
         let mut actions = row().w_full().gap(px(6.)).flex_shrink_0();
         let editing = self.editor.is_some();
+        if matches!(card, Card::Home) && !editing && !self.orb_blocked() && self.short_active() {
+            return self.short_body(p, cx);
+        }
         let busy = self.busy.is_some() || self.orb_blocked();
         let hint = match card {
             Card::Describe(what) => self.orb_describe(what),
@@ -368,7 +413,10 @@ impl Studio {
         }
         if !controlled {
             actions = actions.child(self.orb_pick_button(cx)).child(gap());
-            if editing && !self.chooser_active() {
+            if editing
+                && !self.chooser_active()
+                && self.editor.as_ref().is_some_and(|e| e.form.searchable())
+            {
                 let field = match card {
                     Card::Describe(Subject::Field(key)) if !key.starts_with('@') => {
                         Some(key.clone())
@@ -398,7 +446,7 @@ impl Studio {
                         }
                     })),
                 ));
-            } else if editing {
+            } else if editing && self.chooser_active() {
                 actions = actions.child(tiny("按 Esc 返回候选列表", p));
             } else if let Card::Describe(what @ Subject::Column(_, row)) = card {
                 let target = what.clone();
@@ -467,7 +515,7 @@ impl Studio {
                     .disabled(busy),
                 ));
             } else if let Card::Describe(
-                Subject::Node(id) | Subject::NodeParams(id) | Subject::Ports(id, _),
+                Subject::Node(id) | Subject::NodeParams(id) | Subject::Port(id, _, _),
             ) = card
             {
                 let id = id.clone();
@@ -565,6 +613,9 @@ impl Studio {
                 275.
             } else if let Some(column) = self.intro_column() {
                 column
+            } else if self.compact && orb.scope.is_some_and(|s| s.id == "add-node") {
+                // Leave the preview column intact even with search focused.
+                296.
             } else if self.compact {
                 328.
             } else {

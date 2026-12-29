@@ -2,13 +2,16 @@
 //! uses the same predicate against the transaction's fresh project data.
 use crate::model::{field, rows};
 use anyhow::{Context, Result, ensure};
+use indexmap::IndexSet;
 use serde_json::Value;
-use std::collections::HashSet;
 
 #[derive(Debug)]
 pub(in crate::native::pipeline) enum Selection {
     All,
-    Ids(HashSet<String>),
+    Ids {
+        ids: IndexSet<String>,
+        ordered: bool,
+    },
     Subset {
         start: Option<i64>,
         end: Option<i64>,
@@ -32,7 +35,7 @@ impl Selection {
         match field(cfg, "mode") {
             "all_documents" | "" => Ok(Self::All),
             "selected_documents" => {
-                let ids: HashSet<_> = rows(&cfg["selected_doc_ids"])
+                let ids: IndexSet<_> = rows(&cfg["selected_doc_ids"])
                     .iter()
                     .filter_map(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
@@ -42,7 +45,10 @@ impl Selection {
                     !ids.is_empty(),
                     "手动选择范围为空，请填写文档编号或改为全部文档"
                 );
-                Ok(Self::Ids(ids))
+                Ok(Self::Ids {
+                    ids,
+                    ordered: cfg["preserve_selection_order"] == true,
+                })
             }
             "filtered_subset" => {
                 let year = |k: &str| -> Result<Option<i64>> {
@@ -80,7 +86,8 @@ impl Selection {
     pub(super) fn label(&self) -> &'static str {
         match self {
             Self::All => "项目全部语料",
-            Self::Ids(_) => "手动选择",
+            Self::Ids { ordered: true, .. } => "手动选择 · 按选中顺序读取",
+            Self::Ids { .. } => "手动选择",
             Self::Subset { .. } => "条件筛选",
         }
     }
@@ -98,9 +105,19 @@ impl Selection {
         let mut params = Vec::<Param>::new();
         match self {
             Self::All => {}
-            Self::Ids(ids) => {
+            Self::Ids { ids, ordered } => {
+                let ids = serde_json::to_string(&ids.iter().collect::<Vec<_>>())?;
+                if *ordered {
+                    return crate::repository::scan_corpus(
+                        db,
+                        "JOIN (SELECT key AS scope_order,value AS scope_id FROM json_each(?)) ON doc_id=scope_id",
+                        true,
+                        [ids],
+                        visit,
+                    );
+                }
                 conditions.push("doc_id IN (SELECT value FROM json_each(?))".to_string());
-                params.push(serde_json::to_string(ids)?.into());
+                params.push(ids.into());
             }
             Self::Subset { start, end, fields } => {
                 if let Some(v) = start {
@@ -126,18 +143,24 @@ impl Selection {
         } else {
             format!("WHERE {}", conditions.join(" AND "))
         };
-        crate::repository::scan_corpus(db, &predicate, rusqlite::params_from_iter(params), |row| {
-            if self.matches(&row) {
-                visit(row)?
-            }
-            Ok(())
-        })
+        crate::repository::scan_corpus(
+            db,
+            &predicate,
+            false,
+            rusqlite::params_from_iter(params),
+            |row| {
+                if self.matches(&row) {
+                    visit(row)?
+                }
+                Ok(())
+            },
+        )
     }
 
     pub(in crate::native::pipeline) fn matches(&self, d: &Value) -> bool {
         match self {
             Self::All => true,
-            Self::Ids(ids) => ids.contains(field(d, "doc_id")),
+            Self::Ids { ids, .. } => ids.contains(field(d, "doc_id")),
             Self::Subset { start, end, fields } => {
                 let year = d["year"].as_i64();
                 if start.is_some_and(|v| year.is_none_or(|y| y < v))
@@ -171,7 +194,18 @@ impl Selection {
             } else {
                 p.unknown_years += 1;
             }
-            if p.examples.len() < 3 {
+            if let Self::Ids { ids, ordered: true } = self {
+                let id = field(doc, "doc_id");
+                let rank = ids.get_index_of(id);
+                let at = p
+                    .examples
+                    .partition_point(|(v, _)| ids.get_index_of(v) < rank);
+                if at < 3 {
+                    p.examples
+                        .insert(at, (id.to_owned(), field(doc, "title").to_owned()));
+                    p.examples.truncate(3);
+                }
+            } else if p.examples.len() < 3 {
                 p.examples
                     .push((field(doc, "doc_id").into(), field(doc, "title").into()));
             }

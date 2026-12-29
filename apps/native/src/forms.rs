@@ -51,9 +51,12 @@ fn probe_pair(view: Div, ids: [String; 2], studio: &Studio) -> Div {
 use anyhow::{Result, ensure};
 use std::{cell::Cell, rc::Rc};
 
-type Commit = Box<dyn Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>) -> Result<()>>;
+type Commit =
+    Box<dyn Fn(&mut Studio, Value, &Editor, &mut Window, &mut Context<Studio>) -> Result<()>>;
 type Forecast = Box<dyn Fn(&Value) -> Result<textflow_core::resources::Forecast>>;
 type FieldVisibility = Box<dyn Fn(&[Item], &str) -> bool>;
+type LiveHint = (&'static str, Box<dyn Fn(&Value) -> String>);
+type ChoicePreview = Box<dyn Fn(&[Item]) -> (String, String)>;
 pub type Card = (&'static str, &'static str, &'static str, Icon);
 
 pub enum Intent {
@@ -83,6 +86,7 @@ pub struct Item {
     pub kind: Kind,
     pub hint: String,
     choice_hint: Option<fn(&str) -> &'static str>,
+    paired_rows: Option<Rc<[[String; 2]]>>,
     expandable: bool,
     pub required: bool,
 }
@@ -102,6 +106,7 @@ impl Item {
             kind: Kind::Line,
             hint: String::new(),
             choice_hint: None,
+            paired_rows: None,
             expandable: false,
             required: false,
         }
@@ -111,6 +116,50 @@ impl Item {
             kind: Kind::Info,
             ..Self::line("", label, value)
         }
+    }
+    /// Keep matched rows aligned at both dialog sizes, even when one side
+    /// wraps. The standard copy button produces two tab-separated columns.
+    pub fn paired_note(label: &str, rows: Vec<[String; 2]>) -> Self {
+        let value = rows
+            .iter()
+            .map(|pair| {
+                pair.each_ref()
+                    .map(|cell| cell.replace(['\r', '\n', '\t'], " "))
+                    .join("\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        Self {
+            paired_rows: Some(rows.into()),
+            ..Self::note(label, value)
+        }
+    }
+
+    fn note_body(&self, p: Palette) -> Div {
+        let Some(rows) = &self.paired_rows else {
+            return text(self.value.clone(), 13.5, ink(p)).line_height(px(22.));
+        };
+        let mut body = col().gap(px(5.));
+        for (i, pair) in rows.iter().enumerate() {
+            if i > 0 {
+                body = body.child(hairline(p));
+            }
+            body = body.child(
+                row()
+                    .items_start()
+                    .w_full()
+                    .gap(px(12.))
+                    .children(pair.iter().map(|value| {
+                        let cell = if i == 0 {
+                            bold(value.clone(), 13., p.blue)
+                        } else {
+                            text(value.clone(), 13., ink(p))
+                        };
+                        cell.flex_1().min_w_0().line_height(px(19.))
+                    })),
+            );
+        }
+        body
     }
     pub fn flag(key: &str, label: &str, value: bool) -> Self {
         Self {
@@ -173,6 +222,9 @@ pub struct Form {
     node: Option<node::Panel>,
     library: Option<Box<library::Library>>,
     field_visibility: Option<FieldVisibility>,
+    live_hint: Option<LiveHint>,
+    choice_preview: Option<(usize, ChoicePreview)>,
+    dismiss_label: &'static str,
 }
 impl Form {
     pub fn new(title: impl Into<String>, fields: Vec<Item>) -> Self {
@@ -186,12 +238,25 @@ impl Form {
             node: None,
             library: None,
             field_visibility: None,
+            live_hint: None,
+            choice_preview: None,
+            dismiss_label: "取消",
         }
     }
     /// A shared rule for rendering and validation. Hidden text inputs keep
     /// their draft so toggling a switch back on does not lose an edit.
     pub fn show_fields_when(mut self, rule: impl Fn(&[Item], &str) -> bool + 'static) -> Self {
         self.field_visibility = Some(Box::new(rule));
+        self
+    }
+    /// A read-only, bounded projection of the current draft. Never edit the
+    /// form or call the workspace worker from a paint callback.
+    pub fn live_hint(
+        mut self,
+        after: &'static str,
+        hint: impl Fn(&Value) -> String + 'static,
+    ) -> Self {
+        self.live_hint = Some((after, Box::new(hint)));
         self
     }
     fn first_actionable(&self) -> Option<usize> {
@@ -203,6 +268,30 @@ impl Form {
     pub fn detail(mut self, s: impl Into<String>) -> Self {
         self.detail = s.into();
         self
+    }
+    pub fn dismiss_label(mut self, label: &'static str) -> Self {
+        self.dismiss_label = label;
+        self
+    }
+    /// Keep a concise summary above the controls and a copyable, scrollable
+    /// breakdown below them. Both reflect the same pending choice.
+    pub fn choice_preview(
+        mut self,
+        label: &str,
+        preview: impl Fn(&[Item]) -> (String, String) + 'static,
+    ) -> Self {
+        let index = self.fields.len();
+        self.fields.push(Item::note(label, ""));
+        self.choice_preview = Some((index, Box::new(preview)));
+        self.refresh_preview();
+        self
+    }
+    pub(crate) fn refresh_preview(&mut self) {
+        if let Some((index, preview)) = &self.choice_preview {
+            let (detail, text) = preview(&self.fields);
+            self.detail = detail;
+            self.fields[*index].value = text;
+        }
     }
     pub fn forecast(
         mut self,
@@ -217,7 +306,22 @@ impl Form {
         cb: impl Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>) -> Result<()> + 'static,
     ) -> Self {
         self.confirm = verb;
-        self.intent = Intent::Edit(Box::new(cb));
+        self.intent = Intent::Edit(Box::new(move |s, values, _, w, cx| cb(s, values, w, cx)));
+        self
+    }
+    /// The second object contains inactive text and choice controls, for
+    /// restoring an editor only. It never participates in validation or a forecast.
+    pub fn commit_with_drafts(
+        mut self,
+        verb: &'static str,
+        cb: impl Fn(&mut Studio, Value, Value, &mut Window, &mut Context<Studio>) -> Result<()>
+        + 'static,
+    ) -> Self {
+        self.confirm = verb;
+        self.intent = Intent::Edit(Box::new(move |s, values, editor, w, cx| {
+            let hidden = editor.input_values(cx, true)?;
+            cb(s, values, hidden, w, cx)
+        }));
         self
     }
 }
@@ -354,7 +458,14 @@ impl Editor {
         let controls: Vec<_> = form
             .fields
             .iter()
-            .map(|item| Self::make_control(item, form.forecast.is_some(), w, cx))
+            .map(|item| {
+                Self::make_control(
+                    item,
+                    form.forecast.is_some() || form.live_hint.is_some(),
+                    w,
+                    cx,
+                )
+            })
             .collect();
         // Only focus a text input if it is the first usable control. Skipping
         // over pickers can put a caret behind the footer in short windows.
@@ -417,6 +528,7 @@ impl Editor {
     fn select_option(&mut self, i: usize, value: String, w: &mut Window, cx: &mut Context<Studio>) {
         self.error = None;
         self.form.fields[i].value = value;
+        self.form.refresh_preview();
         if let Some(target) = &mut self.coach
             && target.index == i
         {
@@ -493,19 +605,25 @@ impl Editor {
             "原值为 {original}，已预填 {}。核对后点「应用修改」。",
             value.label()
         ));
+        self.form.refresh_preview();
         cx.notify();
     }
     fn values(&self, cx: &App) -> Result<Value> {
+        self.input_values(cx, false)
+    }
+    fn input_values(&self, cx: &App, hidden: bool) -> Result<Value> {
         let mut v = json!({});
-        if self.form.node.as_ref().is_some_and(|n| n.restore) {
+        if !hidden && self.form.node.as_ref().is_some_and(|n| n.restore) {
             v["_reset_to_defaults"] = json!(true);
         }
         for (i, (item, c)) in self.form.fields.iter().zip(&self.controls).enumerate() {
-            if matches!(item.kind, Kind::Info) || !self.form.active(i) {
+            if matches!(item.kind, Kind::Info) || self.form.active(i) == hidden {
                 continue;
             }
             if let Control::Table(t) = c {
-                v[&item.key] = t.value(cx)?;
+                if !hidden {
+                    v[&item.key] = t.value(cx)?;
+                }
                 continue;
             }
             if let Kind::Checklist(_, picked) = &item.kind {
@@ -518,7 +636,7 @@ impl Editor {
                 _ => item.value.clone(),
             };
             ensure!(
-                !item.required || !value.trim().is_empty(),
+                hidden || !item.required || !value.trim().is_empty(),
                 "请填写{}",
                 item.label
             );
@@ -649,6 +767,7 @@ impl Editor {
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if let Some(editor) = s.editor.as_mut() {
                                             editor.form.fields[i].value = value.to_owned();
+                                            editor.form.refresh_preview();
                                             editor.error = None;
                                         }
                                         cx.notify();
@@ -732,9 +851,8 @@ impl Editor {
                                 ),
                             ))
                             .child(
-                                text(item.value.clone(), 13.5, ink(p))
+                                item.note_body(p)
                                     .w_full()
-                                    .line_height(px(22.))
                                     .p(px(12.))
                                     .rounded(px(10.))
                                     .bg(rgb(wash(p)))
@@ -751,6 +869,15 @@ impl Editor {
                         .line_height(px(18.))
                         .when(matches!(item.kind, Kind::Flag), |d| d.pl(px(35.))),
                 )
+            }
+            if let Some((after, preview)) = &self.form.live_hint
+                && *after == item.key
+                && let Ok(values) = self.values(cx)
+            {
+                let hint = preview(&values);
+                if !hint.is_empty() {
+                    content = content.child(controls.hint(hint).line_height(px(19.)));
+                }
             }
             if let Some(target) = self.coach.as_ref().filter(|t| t.index == i) {
                 content = target.locate(content, &item.key, &self.scroll);
@@ -851,7 +978,7 @@ impl Editor {
                                 .flex_1()
                                 .truncate(),
                         )
-                        .when(self.form.searchable(), |d| {
+                        .when(self.form.searchable() && !studio.practice_locked(), |d| {
                             d.child(probe(
                                 col()
                                     .flex_shrink_0()
@@ -914,15 +1041,30 @@ impl Editor {
                         .px(px(22.))
                         .gap(px(10.))
                         .when(edit && forecast.is_none() && node.is_none(), |d| {
-                            d.child(tiny("Ctrl + Enter 确认", p))
+                            d.child(tiny(
+                                if studio.practice_locked() {
+                                    "练习中请点亮起处"
+                                } else if self.form.choice_preview.is_some() {
+                                    "向下滚动核对明细"
+                                } else {
+                                    "Ctrl + Enter 确认"
+                                },
+                                p,
+                            ))
                         })
-                        .when_some(node, |d, n| d.child(n.footer(p, cx)))
+                        .when_some(node, |d, n| {
+                            if studio.practice_locked() {
+                                d.child(tiny("练习中请点亮起处", p))
+                            } else {
+                                d.child(n.footer(p, cx))
+                            }
+                        })
                         .children(forecast)
                         .child(gap())
                         .when(edit, |d| {
                             d.child(
                                 controls
-                                    .secondary("form-cancel", "取消")
+                                    .secondary("form-cancel", self.form.dismiss_label)
                                     .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
                             )
                         })
@@ -1004,7 +1146,7 @@ impl Studio {
                 self.rejected = None;
                 let result = e.values(cx).and_then(|values| {
                     ensure!(self.busy.is_none(), "请等待当前操作完成");
-                    cb(self, values, w, cx)?;
+                    cb(self, values, &e, w, cx)?;
                     if let Some(message) = self.rejected.take() {
                         anyhow::bail!("{message}")
                     }
@@ -1033,6 +1175,9 @@ impl Studio {
             keys.into_iter()
                 .filter_map(|key| map.get(key).map(|value| (key, value)))
                 .map(|(key, value)| {
+                    if let Some(note) = results::frequency_note(v, key) {
+                        return note;
+                    }
                     Item::note(
                         if key == "id" && v.get("doc_id").is_some() && v.get("raw_text").is_some() {
                             "原始编号（id）"
@@ -1192,6 +1337,7 @@ impl Editor {
                     *selected = serde_json::from_str(&value)?;
                 }
                 item.value = value;
+                self.form.refresh_preview();
             }
         }
         cx.notify();

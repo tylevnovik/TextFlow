@@ -142,6 +142,89 @@ fn migrate_v1_preserves_source_history_and_runs_offline() -> Result<()> {
 
 #[test]
 #[ignore = "Runs migration with the bundled native template"]
+fn migrate_early_v2_token_topic_branch_preserves_ports_and_executes_independently() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut s = session(temp.path())?;
+    let dir = temp.path().join("early.tfproj");
+    let old = json!({
+        "id":"v2","name":"词项直连机构主题","schema_version":"2.0.0","document_count":2,
+        "active_workflow_id":"early","workflow_definitions":[{
+            "workflow_id":"early","name":"早期机构主题","nodes":[
+                {"node_id":"a","node_type":"corpus_input","label":"语料输入","inputs":[],
+                 "outputs":[{"port_id":"corpus","port_type":"CorpusTable","label":"语料"}]},
+                {"node_id":"b","node_type":"tokenize","label":"切词",
+                 "inputs":[{"port_id":"corpus_in","port_type":"NormalizedCorpus","label":"语料"}],
+                 "outputs":[{"port_id":"token_corpus","port_type":"TokenCorpus","label":"词项"}]},
+                {"node_id":"c","node_type":"institution_topic_analysis","label":"机构主题分析",
+                 "inputs":[{"port_id":"token_corpus_in","port_type":"FilteredTokenCorpus","label":"分析词项"}],
+                 "outputs":[{"port_id":"institution_topic_table","port_type":"InstitutionTopicTable","label":"机构主题表"}],
+                 "config":{"topic_model_k":2}}
+            ],
+            "edges":[
+                {"edge_id":"ab","from_node":"a","from_port":"corpus","to_node":"b","to_port":"corpus_in"},
+                {"edge_id":"bc","from_node":"b","from_port":"token_corpus","to_node":"c","to_port":"token_corpus_in"}
+            ]
+        }]
+    });
+    save(&dir.join("project.json"), &old)?;
+    let original = fs::read(dir.join("project.json"))?;
+    save(
+        &dir.join("metadata/corpus.json"),
+        &json!([
+            {"doc_id":"a","raw_text":"rail train","institution":"North","year":2024},
+            {"doc_id":"b","raw_text":"lake water","institution":"South","year":2025}
+        ]),
+    )?;
+    let imported = s.execute(
+        ImportProjectPackage,
+        &json!({"path":dir,"migrate":true}),
+        |_| {},
+    )?;
+    assert_eq!(imported.value["migration"]["from"], "json-v2");
+    let warnings = imported.value["migration"]["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("token_corpus_in"))
+    );
+    assert!(
+        !warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("运行前需调整"))
+    );
+    let project = imported.workspace.unwrap().current_project.unwrap();
+    let rerun = s.execute(
+        RunWorkflow,
+        &json!({"project_id":project.id,"run_mode":"full","execution_mode":"auto"}),
+        |_| {},
+    )?;
+    let ran = rerun.workspace.unwrap().current_project.unwrap();
+    let saved = serde_json::to_value(ran.workflow().unwrap())?;
+    assert_eq!(saved["edges"], old["workflow_definitions"][0]["edges"]);
+    assert_eq!(
+        saved["nodes"][2]["inputs"],
+        old["workflow_definitions"][0]["nodes"][2]["inputs"]
+    );
+    assert_eq!(saved["nodes"].as_array().unwrap().len(), 3);
+    let plan = &ran.latest().unwrap()["execution_plan"];
+    let op = &plan["operations"]["institution_topic_analysis"];
+    assert_eq!(op["details"]["input_port"], "token_corpus_in");
+    assert_eq!(op["details"]["algorithm"], "nmf");
+    assert_eq!(op["output_count"], 2);
+    assert!(
+        plan["report_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap().contains("旧版词项输入"))
+    );
+    assert_eq!(fs::read(dir.join("project.json"))?, original);
+    assert!(!dir.join("project.db").exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Runs migration with the bundled native template"]
 fn migrate_complete_dictionary_survives_settings_and_project_template() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut s = session(temp.path())?;

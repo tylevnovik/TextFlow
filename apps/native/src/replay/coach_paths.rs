@@ -206,6 +206,15 @@ impl Host {
 
     async fn personal_results(&self, cx: &mut AsyncApp) -> Result<(String, String)> {
         self.path_action(5, "compact-user-inputs", cx).await?;
+        self.key("ctrl-s", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.graph.dirty
+                && s.graph.draft.nodes.len() == 2
+                && s.ws.workflow() == Some(&s.graph.draft))?,
+            "early Ctrl+S did not save the two input nodes"
+        );
+        self.frame("compact-user-saved-inputs", cx).await?;
         capture::resize(self.h, (1280., 800.), cx).await?;
         for (next, label, nodes, edges) in [
             (6, "user-preprocess", 7, 0),
@@ -243,6 +252,30 @@ impl Host {
             );
             Ok((field(r, "run_id").to_owned(), first.clone()))
         })??;
+        let query = self
+            .update(cx, |s, _, _| {
+                rows(&s.project()?.results[TABLE])
+                    .iter()
+                    .map(|r| field(r, "term"))
+                    .find(|t| !t.is_empty() && !field(&first, "term").contains(*t))
+                    .map(str::to_owned)
+            })?
+            .context("need a different term to filter the frequency table")?;
+        self.update(cx, |s, w, cx| {
+            s.search
+                .update(cx, |q, cx| q.set_value(query.clone(), w, cx))
+        })?;
+        self.frame("paths-user-filtered", cx).await?;
+        let selected = self
+            .update(cx, |s, _, _| s.selected().map(|r| r.into_owned()))?
+            .context("no filtered row")?;
+        ensure!(
+            selected["term"] != first["term"]
+                && self.update(cx, |s, _, _| s
+                    .coach_instruction()
+                    .contains(field(&selected, "term")))?,
+            "the assistant still describes the unfiltered first row"
+        );
         self.path_action(13, "user-evidence", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.analysis.evidence.as_ref().is_some_and(
@@ -250,10 +283,10 @@ impl Host {
                     let data = &reader.data;
                     data.run_id.as_deref() == Some(run.as_str())
                         && data.result_key == TABLE
-                        && first["term"] == data.target.term
-                        && first["tf"] == data.occurrences
+                        && selected["term"] == data.target.term
+                        && selected["tf"] == data.occurrences
                         && !data.documents.is_empty()
-                        && first["df"] == data.documents.len()
+                        && selected["df"] == data.documents.len()
                 }
             ))?,
             "the evidence does not explain the selected frequency and document counts"
@@ -479,6 +512,15 @@ impl Host {
         })??;
         capture::checked_click(self.h, "chart-switch", 0, (12., 12.), cx)?;
         self.frame("paths-compact-quick-chart", cx).await?;
+        self.assistant_clear(
+            true,
+            &[
+                ("orb-reading", 0),
+                ("chart-switch", 0),
+                ("quick-actions", 1),
+            ],
+            cx,
+        )?;
         ensure!(
             self.update(cx, |s, _, _| s.showing_chart()
                 && s.analysis.plot_size() > 1)?,
@@ -486,6 +528,18 @@ impl Host {
         );
         capture::checked_click(self.h, "result-bars", 1, (12., 12.), cx)?;
         self.frame("paths-compact-quick-selected", cx).await?;
+        self.assistant_clear(
+            true,
+            &[
+                ("result-selected-row", 0),
+                ("chart-switch", 0),
+                ("quick-actions", 1),
+                ("result-number-columns", 0),
+                ("result-number-columns", 1),
+                ("result-number-columns", 2),
+            ],
+            cx,
+        )?;
         ensure!(
             self.update(cx, |s, _, _| !s.showing_chart()
                 && s.analysis.quick.is_some()
@@ -493,6 +547,12 @@ impl Host {
                 && s.selected().is_some_and(|row| row["term"] == term))?,
             "clicking the second frequency bar did not return to {term} in the table"
         );
+        self.key("ctrl-f", cx)?;
+        self.frame("paths-compact-quick-search", cx).await?;
+        ensure!(self.update(cx, |s, w, cx| s.search.focus_handle(cx).is_focused(w))?);
+        self.assistant_clear(true, &[("grid-search", 0), ("result-selected-row", 0)], cx)?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
         Ok(())
     }
 

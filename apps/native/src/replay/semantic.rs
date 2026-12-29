@@ -1,6 +1,7 @@
 use super::*;
 use textflow_core::semantic::Backend;
 use textflow_models::{State, Task, catalog};
+mod classification;
 
 impl Host {
     pub(super) async fn semantic(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -21,10 +22,18 @@ impl Host {
         fs::write(&path, include_str!("../../../../fixtures/native-smoke.csv"))?;
         self.update(cx, |s, w, cx| {
             s.go(Page::Corpus, w, cx);
-            s.import.paths = vec![path];
-            s.inspect(w, cx)
-        })?;
-        self.ready(cx).await?;
+            s.preview_sources(
+                vec![path],
+                s.project().unwrap().import_template.clone(),
+                w,
+                cx,
+            )
+        })??;
+        self.frame("semantic-import", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.plan(0)["kept"] == 18)?,
+            "semantic test mapping did not retain all 18 records"
+        );
         self.click("confirm-import", 0, cx)?;
         self.ready(cx).await?;
         self.update(cx, |s, w, cx| -> Result<()> {
@@ -208,7 +217,31 @@ impl Host {
             })?;
             self.enter("preset", "search", cx)?;
             self.submit(cx).await?;
-            self.enter("query", "城市交通换乘与线路优化", cx)?;
+            let compare = !backend.specialized_gpu();
+            let queries = if compare {
+                "城市交通换乘与线路优化\n怎样缩短上班路程"
+            } else {
+                "城市交通换乘与线路优化"
+            };
+            self.enter("query", queries, cx)?;
+            for selected in [false, true] {
+                self.enter("hybrid", if selected { "true" } else { "false" }, cx)?;
+                ensure!(
+                    self.update(cx, |s, _, _| {
+                        let visible = s.editor.as_ref().unwrap().visible_keys();
+                        [
+                            "bm25_k1",
+                            "bm25_b",
+                            "rrf_constant",
+                            "semantic_weight",
+                            "lexical_weight",
+                        ]
+                        .iter()
+                        .all(|key| visible.contains(key) == selected)
+                    })?,
+                    "hybrid tuning fields did not follow the switch"
+                );
+            }
             let (vector, text) = self.update(cx, |s, _, _| -> Result<_> {
                 let nodes = s.graph.draft.semantic_inputs(workflow::Preset::Search);
                 let id = |embedding| {
@@ -293,12 +326,58 @@ impl Host {
                 Ok(())
             })??;
             self.frame("semantic-ranking", cx).await?;
+            if compare {
+                self.update(cx, |s, w, cx| -> Result<()> {
+                    ensure!(
+                        s.cell(0, "search_method") == "bm25_rrf",
+                        "expected combined lexical and semantic ranks"
+                    );
+                    ensure!(
+                        s.result_columns()
+                            .iter()
+                            .any(|(key, label, _)| key == "score" && label == "排名融合分"),
+                        "missing fused score heading"
+                    );
+                    s.choose_result("semantic_search__2".into(), w, cx);
+                    Ok(())
+                })??;
+                self.frame("semantic-fallback", cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.cell(0, "fallback_reason").is_string()
+                        && s.result_columns()
+                            .iter()
+                            .any(|(key, label, _)| key == "score" && label == "余弦相似度"))?,
+                    "missing fallback explanation"
+                );
+                self.click("retrieval-details", 0, cx)?;
+                self.frame("semantic-ranked-queries", cx).await?;
+                capture::resize(self.h, (724., 501.), cx).await?;
+                self.update(cx, |s, _, _| -> Result<()> {
+                    let editor = s.editor.as_ref().context("query comparison did not open")?;
+                    let fields = &editor.form.fields;
+                    ensure!(
+                        fields.iter().any(|item| item.value.contains("回退")
+                            && item.value.contains("排名融合分")
+                            && item.value.contains('\t')),
+                        "missing paired ranking"
+                    );
+                    editor.scroll_to(430.);
+                    Ok(())
+                })??;
+                self.frame("compact-semantic-ranked-queries", cx).await?;
+                self.key("escape", cx)?;
+                self.frame("compact-semantic-fallback", cx).await?;
+                capture::resize(self.h, (1280., 800.), cx).await?;
+            }
             ensure!(
                 self.update(cx, |s, _, _| s.record_count() > 0)?,
                 "search table not displayed"
             );
         }
         self.phrase_ranking(loaded, cx).await?;
+        if self.update(cx, |s, _, _| s.model_state("minilm-xnli") == State::Ready)? {
+            self.classification_review(cx).await?;
+        }
         if let Some(id) = previous {
             self.update(cx, |s, w, cx| {
                 s.send(Op::OpenProject, json!({"project_id":id}), w, cx)

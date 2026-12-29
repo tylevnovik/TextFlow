@@ -698,6 +698,7 @@ impl Studio {
             format!("{task}  ·  {}  ·  {}", m.languages, mb(m.download_bytes()))
         };
         let mark = |kind: ModelButton, control: Stateful<Div>| {
+            let control = self.orb_mark(control.relative(), crate::coach::Subject::Action);
             if let Some((id, _)) = target.filter(|(_, button)| *button == kind) {
                 self.setting_control(id, control, p).into_any_element()
             } else {

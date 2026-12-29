@@ -1,0 +1,306 @@
+use super::*;
+use crate::{
+    model::Workspace,
+    workflow::{ConnectionRoute, Edge, Position},
+};
+
+fn workspace() -> Result<Workspace> {
+    let catalog = Catalog::load()?;
+    Ok(Workspace {
+        node_definitions: catalog.node_definitions,
+        port_compatibility: catalog.port_compatibility,
+        corpus: (1..=7)
+            .map(|i| json!({"doc_id":format!("{i:03}")}))
+            .collect::<Vec<_>>()
+            .into(),
+        ..Default::default()
+    })
+}
+
+fn query(options: Options) -> Result<Query> {
+    Ok(Query {
+        documents: serde_json::from_value(json!([
+            {"doc_id":"007","raw_text":"充电 公园 公园","institution":"甲","year":2025},
+            {"doc_id":"003","raw_text":"公园 路灯 路灯","institution":"乙","year":2024},
+            {"doc_id":"001","raw_text":"充电 路灯 车站","institution":"乙","year":2024}
+        ]))?,
+        options,
+        ..Default::default()
+    })
+}
+
+#[test]
+fn quick_conversion_runs_the_same_statistics_and_respects_scope() -> Result<()> {
+    let ws = workspace()?;
+    let raw = json!({
+        "min_token_length":1,"min_term_frequency":2,"filter_numeric_tokens":true,
+        "cooccurrence_window":2,"min_cooccurrence":1,
+        "feature_terms":true,"keywords":true,"keyword_method":"yake","top_k_per_doc":3,"top_k_project":7,
+        "institution_keywords":true,"document_clusters":true,"keyword_clusters":true,
+        "institution_topics":true,"cluster_k":2,"similarity":true,"similarity_method":"dice","min_similarity":0.1,
+        "tuning":{"keyword_min_chars":2,"yake_include_title":false,"cooccurrence_score":"count"},
+        "include_tokens":true,"audit":true,"preview_stages":true
+    });
+    let graph = ws.quick_workflow(vec!["007".into(), "003".into(), "001".into()], true, &raw)?;
+    assert!(graph.native_profile());
+    let preview = crate::inspect_workflow(&graph)
+        .unwrap()
+        .preview_input(&ws.corpus);
+    assert_eq!((preview.matched, preview.total), (3, 7));
+    assert_eq!(
+        preview
+            .examples
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["007", "003", "001"]
+    );
+    let plan = Plan::compile(serde_json::from_value(serde_json::to_value(&graph)?)?)?;
+    assert!(plan.has("dictionary_input") && plan.has("apply_dictionary_rules"));
+    assert_eq!(plan.config("filter_terms")["min_term_frequency"], 2);
+    assert_eq!(
+        plan.config("similarity_analysis")["feature_term_count"],
+        "all"
+    );
+    assert_eq!(
+        plan.config("feature_term_selection")["feature_term_count"],
+        "all"
+    );
+    assert_eq!(plan.options.institution_topic_k, None);
+    let quick_options: Options = serde_json::from_value(raw)?;
+    assert_eq!(plan.options.tuning, quick_options.tuning);
+    let expected = analyze(query(quick_options)?)?;
+    let actual = analyze(query(plan.options)?)?;
+    assert_eq!(
+        serde_json::to_value(&actual.tables)?,
+        serde_json::to_value(&expected.tables)?
+    );
+    let charge = actual
+        .tables
+        .frequency_table
+        .iter()
+        .find(|f| f.term == "充电")
+        .unwrap();
+    assert_eq!((charge.tf, charge.df), (2, 2));
+    Ok(())
+}
+
+#[test]
+fn quick_draft_matches_tuned_tables_after_report_serialization() -> Result<()> {
+    let ws = workspace()?;
+    for (method, unit, counting, trial) in [
+        ("yake", "sentence", "fractional", true),
+        ("auto", "window", "first", false),
+        ("positionrank", "document", "full", false),
+        ("nc_value", "window", "whole", false),
+    ] {
+        let mut raw = json!({
+            "min_token_length":1,"max_token_length":24,"min_document_frequency":1,
+            "language_mode":"mixed","tokenizer_backend":"jieba_exact","phrase_matching":"substring",
+            "normalize_time_expr":true,"english_lemma":true,"lemma_exceptions_text":"Windows",
+            "protect_negations":true,"apply_regex_rules":false,
+            "cooccurrence_window":3,"min_cooccurrence":1,
+            "keywords":true,"keyword_method":method,"top_k_per_doc":5,"top_k_project":11,
+            "feature_terms":true,"similarity":true,"similarity_method":"jaccard",
+            "institution_keywords":true,"document_clusters":true,"keyword_clusters":true,
+            "institution_topics":true,"cluster_k":2,
+            "include_tokens":true,"preview_stages":trial
+        });
+        raw["tuning"] = json!({
+                "cooccurrence_unit":unit,"cross_sentence":false,"cooccurrence_score":"npmi",
+                "pair_min_docs":1,"institution_keyword_counting":counting,"institution_topic_counting":counting,
+                "institution_keyword_delimiters":"|","institution_topic_delimiters":"|",
+                "institution_keyword_aliases":"甲校=甲大学","institution_topic_aliases":"甲校=甲大学",
+                "keyword_min_chars":2,"project_min_docs":1,"project_scoring":"maximum",
+                "yake_include_title":false,"yake_include_keywords":false,"yake_max_words":2,
+                "rank_window":7,"rank_damping":0.71,"rank_iterations":43,
+                "term_support":1,"nc_context_weight":0.33
+        });
+        let input = |options| -> Result<Query> {
+            let mut data = query(options)?;
+            for doc in &mut data.documents {
+                doc.title = Some("仅供展示".into());
+                doc.institution = Some("甲校|甲大学|乙集团".into());
+                doc.metadata = json!({"keyword_field":"参考关键词"});
+                doc.raw_text
+                    .as_mut()
+                    .unwrap()
+                    .push_str("。不满意 Windows buses 2025年12月。");
+            }
+            Ok(data)
+        };
+        let quick = analyze(input(serde_json::from_value(raw)?)?)?;
+        let graph = ws.quick_workflow(
+            vec!["007".into(), "003".into(), "001".into()],
+            true,
+            &serde_json::to_value(&quick.options)?,
+        )?;
+        let plan = Plan::compile(serde_json::from_value(serde_json::to_value(graph)?)?)?;
+        assert_eq!(plan.options.tuning, quick.options.tuning);
+        assert_eq!(plan.options.keyword_method, quick.options.keyword_method);
+        assert_eq!(plan.options.institution_topic_k, None);
+        let actual = analyze(input(plan.options)?)?;
+        assert!(!actual.tables.cooccurrence_table.is_empty(), "{method}");
+        let topics = &actual.tables.institution_topic_cooccurrence;
+        assert!(!topics.is_empty(), "{method}");
+        if counting == "fractional" {
+            assert!(
+                topics
+                    .iter()
+                    .all(|row| row.contribution == row.cooccurrence_count as f64 / 2.)
+            );
+            assert!(topics.iter().any(|row| &*row.institution == "甲大学"));
+        }
+        let expected = serde_json::to_value(quick.tables)?;
+        for (key, value) in serde_json::to_value(actual.tables)?.as_object().unwrap() {
+            assert_eq!(value, &expected[key], "{method} · {key}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn quick_conversion_without_dictionary_or_keywords_does_not_enable_them() -> Result<()> {
+    let ws = workspace()?;
+    let options = json!({"apply_regex_rules":false,"keyword_clusters":true,"document_clusters":true,
+        "institution_topics":true,"cluster_k":3,"include_tokens":true});
+    let graph = ws.quick_workflow(vec!["001".into()], false, &options)?;
+    let plan = Plan::compile(graph)?;
+    assert!(!plan.has("dictionary_input") && !plan.has("apply_dictionary_rules"));
+    assert!(!plan.options.keywords && !plan.options.apply_regex_rules);
+    assert_eq!(plan.options.cluster_k, 3);
+    assert!(plan.options.feature_terms && plan.options.keyword_clusters);
+    let expected = analyze(query(serde_json::from_value(options.clone())?)?)?;
+    let mut actual = analyze(query(plan.options)?)?;
+    // The workflow materializes the otherwise implicit feature selection.
+    assert!(!actual.tables.selected_feature_terms.is_empty());
+    actual.tables.selected_feature_terms.clear();
+    assert_eq!(
+        serde_json::to_value(actual.tables)?,
+        serde_json::to_value(expected.tables)?
+    );
+    assert!(ws.quick_workflow(Vec::new(), false, &options).is_err());
+    assert!(
+        ws.quick_workflow(vec!["x".into(), "x".into()], false, &options)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn institution_topics_preserve_the_original_model_route_and_reject_mixed_sources() -> Result<()> {
+    let ws = workspace()?;
+    let mut graph = ws.quick_workflow(vec!["001".into()],false,&json!({
+        "keyword_clusters":true,"document_clusters":true,"institution_topics":true,"institution_topic_k":3
+    }))?;
+    assert_eq!(
+        Plan::compile(graph.clone())?.options.institution_topic_k,
+        Some(3)
+    );
+    let id = |kind: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|n| n.node_type == kind)
+            .unwrap()
+            .node_id
+            .clone()
+    };
+    let doc = id("document_clustering");
+    let target = id("institution_topic_analysis");
+    let both = Edge {
+        from_node: doc.clone(),
+        to_node: target.clone(),
+        from_port: "document_cluster_table".into(),
+        to_port: "document_cluster_table_in".into(),
+        ..Default::default()
+    };
+    assert!(
+        graph
+            .connected(&ws, &both, &ConnectionRoute::Direct, Position::default())
+            .is_err()
+    );
+    graph.connect(
+        &doc,
+        &both.from_port,
+        &target,
+        &both.to_port,
+        &ws.port_compatibility,
+    )?;
+    assert!(Plan::compile(graph).is_err());
+    Ok(())
+}
+
+#[test]
+fn raw_frequency_shortcut_has_an_executable_atomic_repair() -> Result<()> {
+    let ws = workspace()?;
+    for existing in [false, true] {
+        let mut g = Workflow::default();
+        let source = g.add(ws.definition("corpus_input").unwrap(), Position::default());
+        let freq = g.add(
+            ws.definition("frequency_statistics").unwrap(),
+            Position::default(),
+        );
+        let route = if existing {
+            ConnectionRoute::ViaTokenizer(
+                g.add(ws.definition("tokenize").unwrap(), Position::default()),
+            )
+        } else {
+            ConnectionRoute::InsertTokenizer
+        };
+        let edge = Edge {
+            from_node: source.clone(),
+            from_port: "corpus".into(),
+            to_node: freq.clone(),
+            to_port: "token_corpus_in".into(),
+            ..Default::default()
+        };
+        let fixed = g.connected(&ws, &edge, &route, Position::default())?;
+        assert_eq!((fixed.nodes.len(), fixed.edges.len()), (3, 2));
+        let (completed, _, _) = g.tokenizer_repair(&ws, Position::default()).unwrap();
+        assert_eq!(completed, fixed);
+        if let ConnectionRoute::ViaTokenizer(id) = &route {
+            let mut partial = g.clone();
+            partial.connect(&source, "corpus", id, "corpus_in", &ws.port_compatibility)?;
+            assert_eq!(
+                partial
+                    .tokenizer_repair(&ws, Position::default())
+                    .unwrap()
+                    .0,
+                fixed
+            );
+        }
+        assert!(g.edges.is_empty());
+        let report = analyze(query(Plan::compile(fixed.clone())?.options)?)?;
+        let charge = report
+            .tables
+            .frequency_table
+            .iter()
+            .find(|row| row.term == "充电")
+            .unwrap();
+        assert_eq!((charge.tf, charge.df), (2, 2));
+        assert!(
+            fixed
+                .connected(&ws, &edge, &route, Position::default())
+                .is_err()
+        );
+        g.connect(
+            &source,
+            "corpus",
+            &freq,
+            "token_corpus_in",
+            &ws.port_compatibility,
+        )?;
+        g.edges[0]
+            .extra
+            .insert("annotation".into(), json!("retain"));
+        assert!(Plan::compile(g.clone()).is_err());
+        let (repaired, chosen, consumer) = g.tokenizer_repair(&ws, Position::default()).unwrap();
+        assert_eq!(chosen, route);
+        assert_eq!(consumer, freq);
+        assert_eq!(repaired.edges[0].extra, g.edges[0].extra);
+        assert_eq!(repaired.edges[0].edge_id, g.edges[0].edge_id);
+        Plan::compile(repaired)?;
+    }
+    Ok(())
+}

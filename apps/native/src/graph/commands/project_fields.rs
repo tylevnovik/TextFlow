@@ -284,6 +284,19 @@ fn join_keys(ws: &Workspace, data: &Value) -> Choices {
 
 fn metrics(ws: &Workspace, data: &Value, names: bool) -> Choices {
     let selected = Some(field(data, "metric_artifact"));
+    // A wide gate sees only the overall summary. In particular a candidate
+    // K or a per-cluster field cannot supply a missing overall statistic.
+    let summary = result_rows(ws, selected).find(|row| row["row_type"] == "overall");
+    if let Some(row) = summary
+        && let Some(map) = row.as_object()
+    {
+        let fields = map
+            .iter()
+            .filter(|(_, value)| !names || value.is_number())
+            .map(|(k, _)| k.as_str())
+            .collect::<BTreeSet<_>>();
+        return fields.into_iter().map(column).collect();
+    }
     if !names {
         return table_columns(result_rows(ws, selected))
             .into_iter()
@@ -352,6 +365,14 @@ pub(super) fn scope_items(
                     "留空不限。同一字段可多选，不同字段需同时满足。"
                 })
         })
+        .chain(std::iter::once(
+            Item::flag(
+                "preserve_selection_order",
+                "手动选择时按选中顺序读取",
+                cfg["preserve_selection_order"] == true,
+            )
+            .hint("关闭时按项目顺序读取。由快速统计生成的流程默认保留原列表的排序。"),
+        ))
         .collect()
 }
 
@@ -496,7 +517,7 @@ pub(super) fn item(
             combo()
                 .value_caption(results::column_name)
                 .choices_from(move |v| metrics(&snapshot, v, names))
-                .hint("取自所选结果表的预览。指标名也可以是聚类评估表中的数值列名。")
+                .hint("从结果预览选指标。聚类评估仅按当前分组的总体行判定，缺值不放行。")
         }
         ("focus_terms", "term_field") => combo()
             .value_caption(results::column_name)
@@ -658,6 +679,13 @@ pub(super) fn save_scope(
     }
     if def.kind != "corpus_input" {
         return Ok(());
+    }
+    if let Some(ordered) = data["preserve_selection_order"].as_bool() {
+        if ordered {
+            next["preserve_selection_order"] = true.into();
+        } else if let Some(map) = next.as_object_mut() {
+            map.remove("preserve_selection_order");
+        }
     }
     for (key, _, _) in SCOPE {
         if let Some(submitted) = data.get(key) {
@@ -1064,7 +1092,9 @@ mod tests {
                 {"id":"two","name":"已停用","editable":true,"built_in":false,"enabled":false,"entry_count":3}
             ]}}},"run_history":[],"results":{
                 "left":[{"term":"A","count":2}],"right":[{"term":"A","score":1}],
-                "wide":[{"row_type":"overall","silhouette_score":0.56}],
+                "wide":[{"row_type":"cluster","cluster_share":0.8},
+                    {"row_type":"overall","silhouette_score":0.56,"stability_ari":null},
+                    {"row_type":"candidate","stability_ari":0.95,"iterations":1}],
                 "long":[{"metric":"rank","value":1}],"report_files":[{"secret":"skip"}]},
             "result_counts":{"left":1,"right":1,"long":1,"wide":1},
             "corpus_resources":[],"corpus_views":[],"ingestion_specs":[],"review_tasks":[],
@@ -1088,6 +1118,10 @@ mod tests {
         assert_eq!(keys(metrics(&ws, &data, true)), ["rank"]);
         data["metric_artifact"] = "wide".into();
         assert_eq!(keys(metrics(&ws, &data, true)), ["silhouette_score"]);
+        assert_eq!(
+            keys(metrics(&ws, &data, false)),
+            ["row_type", "silhouette_score", "stability_ari"]
+        );
         Ok(())
     }
 }

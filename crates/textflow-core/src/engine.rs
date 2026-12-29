@@ -254,7 +254,11 @@ impl Session {
             return None;
         }
         Some(match action {
-            Action::LoadTable => source.sheet(get("kind"), get("table_id")),
+            Action::LoadTable => source.sheet_for_view(
+                get("kind"),
+                get("table_id"),
+                p["with_phrase_preview"] == true,
+            ),
             Action::LoadResult => source.result(get("key")),
             Action::LoadArtifactPreview => source.artifact(
                 get("artifact_id"),

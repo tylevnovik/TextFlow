@@ -512,13 +512,38 @@ impl Finder {
         self.coach || self.form_title.is_some()
     }
 
+    #[cfg(feature = "capture")]
+    pub(crate) fn coach_candidates(&self) -> (usize, Option<coach::Goal>) {
+        let top = self
+            .visible
+            .first()
+            .and_then(|&i| match &self.entries[i].target {
+                Target::Coach(goal) => Some(goal.clone()),
+                _ => None,
+            });
+        (self.visible.len(), top)
+    }
+
     fn ticket(&self) -> (u64, u64) {
         (self.input.entity_id().as_u64(), self.revision)
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, suggestion: Option<coach::Goal>) {
         self.revision = self.revision.wrapping_add(1);
         self.visible = guided_matches(&self.entries, &self.query, self.in_orb());
+        if self.coach
+            && let Some(suggested) = suggestion
+            && !self
+                .visible
+                .first()
+                .is_some_and(|&i| self.entries[i].normalized == self.query.trim().to_lowercase())
+        {
+            let target = Target::Coach(suggested);
+            if let Some(index) = self.entries.iter().position(|e| e.target == target) {
+                self.visible.retain(|&i| i != index);
+                self.visible.insert(0, index);
+            }
+        }
         self.active = 0;
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
     }
@@ -598,10 +623,15 @@ impl Studio {
             return;
         }
         let entries = guide_entries(self, section);
+        let suggestion = self
+            .find
+            .as_ref()
+            .and_then(|f| coach::language::topic(&f.query))
+            .map(|topic| topic.on(self));
         if let Some(f) = self.find.as_mut() {
             f.section = section;
             f.entries = entries;
-            f.refresh();
+            f.refresh(suggestion);
             f.input.update(cx, |v, cx| v.focus(w, cx));
             cx.notify();
         }
@@ -643,13 +673,15 @@ impl Studio {
         let visible = matches(&entries, "");
         let previous = w.focused(cx);
         cx.observe(&input, |s, input, cx| {
+            let suggestion =
+                coach::language::topic(input.read(cx).value().as_str()).map(|topic| topic.on(s));
             let Some(f) = s.find.as_mut().filter(|f| f.input == input) else {
                 return;
             };
             let value = input.read(cx).value();
             if value.as_str() != f.query {
                 f.query = value.to_string();
-                f.refresh();
+                f.refresh(suggestion);
                 cx.notify();
             }
         })
@@ -762,6 +794,12 @@ impl Studio {
             return;
         }
         let mut target = entry.target.clone();
+        let question = self
+            .find
+            .as_ref()
+            .filter(|f| f.coach && entry.normalized != f.query.trim().to_lowercase())
+            .and_then(|f| coach::language::topic(&f.query))
+            .filter(|t| target == Target::Coach(t.on(self)));
         if let Target::Coach(coach::Goal::Parameter(kind, key, requested)) = &mut target
             && let Some(f) = &self.find
             && let Some((_, value)) = intent::setting(&f.query)
@@ -784,7 +822,13 @@ impl Studio {
                 self.coach_select(goal, w, cx);
                 self.coach_locate(w, cx);
             }
-            Target::Coach(goal) => self.coach_select(goal, w, cx),
+            Target::Coach(goal) => {
+                if let Some(topic) = question {
+                    self.coach_question(topic, w, cx)
+                } else {
+                    self.coach_select(goal, w, cx)
+                }
+            }
             Target::Resume => self.coach_resume(w, cx),
             Target::Course(track) => self.coach_choose_path(track, w, cx),
             Target::Page(page) => self.go(page, w, cx),
@@ -834,6 +878,8 @@ impl Finder {
                 "换个字段名，或清空搜索查看全部字段。"
             } else if embedded && self.section != Section::All {
                 "切到「全部」或清空搜索再试。"
+            } else if embedded {
+                coach::language::hint(self.opened_on)
             } else {
                 "可以试试“词频”“机构”或“导入”。"
             };

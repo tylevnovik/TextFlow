@@ -21,6 +21,12 @@ const DELIMITERS: &[(&str, &str)] = &[
     ("semicolon", "分号"),
     ("pipe", "竖线"),
 ];
+const UNITS: &[(&str, &str)] = &[
+    ("file", "整个文件算一篇"),
+    ("line", "每个非空行算一篇"),
+    ("paragraph", "空行之间的文字算一篇"),
+    ("separator", "按自定义分隔符分篇"),
+];
 fn choice(key: &str, title: &str, init: &Value, options: &[(&str, &str)]) -> Item {
     Item::pick(
         key,
@@ -55,7 +61,122 @@ fn setting(options: &Value, compact: bool) -> String {
     if let Some(h) = options["header_row"].as_u64() {
         parts.push(format!("表头 {h}"));
     }
+    if let Some((_, label)) = UNITS
+        .iter()
+        .find(|(id, _)| *id == field(options, "text_unit"))
+    {
+        parts.push((*label).into());
+    }
+    if options["filename_as_title"] == true {
+        parts.push("文件名列为 title".into());
+    }
+    if let Some(path) = options["json_path"].as_str() {
+        parts.push(format!(
+            "记录路径 {}",
+            if compact { clip(path, 24) } else { path.into() }
+        ));
+    }
+    if options["raw_numbers"] == true {
+        parts.push("按存储数值".into());
+    }
+    if let Some(widths) = options["code_widths"].as_object() {
+        parts.push(if compact {
+            format!("{} 列补零", widths.len())
+        } else {
+            format!(
+                "编号补零 {}",
+                widths
+                    .iter()
+                    .map(|(name, n)| format!("{name}={n}"))
+                    .collect::<Vec<_>>()
+                    .join("，")
+            )
+        });
+    }
     parts.join(" · ")
+}
+
+pub(super) fn is_text(sample: &Value) -> bool {
+    Path::new(field(sample, "path"))
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("txt"))
+}
+
+/// Use the actual mapped sources. A TXT file has synthetic columns whose
+/// names must remain available in the raw preview for custom mappings.
+pub(super) fn source_fields(sample: &Value, example: &Value) -> String {
+    let txt = is_text(sample);
+    rows(&example["text_sources"])
+        .iter()
+        .map(|key| match (txt, key.as_str()) {
+            (true, Some("raw_text")) => "文件内容".to_owned(),
+            (true, Some("file_name" | "title")) => "文件名".to_owned(),
+            _ => string(key),
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+/// Show consequences before opening the settings. File names are still used
+/// as display labels, and a root JSON object is not always the record unit.
+pub(super) fn reading_note(sample: &Value) -> Option<String> {
+    let config = &sample["reader"]["options"];
+    let ext = Path::new(field(sample, "path"))
+        .extension()?
+        .to_str()?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "txt" => {
+            let unit = UNITS
+                .iter()
+                .find(|(id, _)| *id == field(config, "text_unit"))
+                .unwrap_or(&UNITS[0])
+                .1;
+            let Some(example) = rows(&sample["examples"]).first() else {
+                return Some(format!("{unit}。没有读到记录，请检查文件内容和分篇设置。"));
+            };
+            let sources = rows(&example["text_sources"]);
+            let name_in_body = sources.iter().any(|s| s == "file_name" || s == "title");
+            let content_in_body = sources.iter().any(|s| s == "raw_text");
+            let body = match (name_in_body, content_in_body) {
+                (true, true) => "首条正文同时包含文件名和文件内容",
+                (true, false) => {
+                    "首条正文只有文件名。要分析文件内容，请在「字段映射与正文」加入 raw_text"
+                }
+                (false, true) => "首条正文只取文件内容",
+                (false, false) => "首条正文为空，请核对文件内容及正文列 raw_text",
+            };
+            // The reader option names a header. A custom template can map
+            // either header to title or keywords independently of the body.
+            let extra = &example["mapped"]["extra_metadata"];
+            let title = match field(extra, "_title_field") {
+                "file_name" | "title" => "文件名已映射为标题，启用标题来源时可参与关键词提取",
+                "raw_text" => "文件内容已映射为标题",
+                _ => "文件名用于显示，不作为标题参与关键词提取",
+            };
+            let keywords = match field(extra, "_keyword_field") {
+                "file_name" | "title" => "文件名也已映射为导入关键词。",
+                "raw_text" => "文件内容已映射为导入关键词。",
+                _ => "",
+            };
+            Some(format!(
+                "{unit}。{body}。{title}。{keywords}在「读取设置」更改分篇。"
+            ))
+        }
+        "json" if !rows(&sample["record_paths"]).is_empty() && config["json_path"].is_null() => {
+            let hint = &sample["record_paths"][0];
+            Some(format!(
+                "当前按最外层读取。发现「{}」含 {} 条记录，在「读取设置」中选择记录路径。",
+                clip(&string(&hint[0]), 68),
+                hint[1]
+            ))
+        }
+        "xls" | "xlsx" => rows(&sample["format_examples"])
+            .first()
+            .map(|s| format!("{}。可在「读取设置」调整。", string(s))),
+        _ => None,
+    }
 }
 pub(crate) fn source_detail(src: &Value) -> String {
     let mut lines = String::new();
@@ -91,10 +212,51 @@ pub(super) fn label(sample: &Value, wide: bool) -> String {
 /// be inferred from labels or passed through text normalization.
 fn form_options(values: &Value) -> Result<Value> {
     let mut options = json!({});
-    for key in ["encoding", "delimiter", "worksheet"] {
+    for key in [
+        "encoding",
+        "delimiter",
+        "worksheet",
+        "json_path",
+        "text_unit",
+    ] {
         if let Some(value) = values[key].as_str().filter(|s| !s.is_empty()) {
             options[key] = value.into();
         }
+    }
+    if values["text_unit"] == "separator" {
+        let raw = field(values, "text_separator");
+        ensure!(
+            !raw.is_empty() && raw.len() <= 4096,
+            "请填写分隔符，最长 4096 字节"
+        );
+        options["text_separator"] = raw.into();
+    }
+    for flag in ["filename_as_title", "raw_numbers"] {
+        if values[flag] == true {
+            options[flag] = true.into();
+        }
+    }
+    let mut widths = std::collections::BTreeMap::new();
+    for line in field(values, "code_widths")
+        .lines()
+        .filter(|s| !s.trim().is_empty())
+    {
+        let (name, width) = line
+            .rsplit_once('=')
+            .context("每行填写列名和位数，例如 编号=5")?;
+        let width = width
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=128).contains(n))
+            .context("补零位数应为 1 至 128 的整数")?;
+        ensure!(
+            !name.trim().is_empty() && widths.insert(name, width).is_none(),
+            "请核对补零列名，不能留空或重复"
+        );
+    }
+    if !widths.is_empty() {
+        options["code_widths"] = json!(widths);
     }
     let raw = field(values, "header_row").trim();
     if !raw.is_empty() {
@@ -114,7 +276,23 @@ impl Import {
             self.active && !self.stale && !items.is_empty() && items.len() == self.paths.len(),
             "请重新预览所选文件"
         );
-        let mut request = json!({"file_paths":self.paths,"import_template":self.template});
+        let mut request = self.request();
+        if items
+            .iter()
+            .all(|item| item["plans"][self.mode().key()]["kept"].is_number())
+        {
+            let stats = items
+                .iter()
+                .map(|item| {
+                    let mut plan = item["plans"][self.mode().key()].clone();
+                    if let Some(obj) = plan.as_object_mut() {
+                        obj.retain(|_, v| v.is_number());
+                    }
+                    plan
+                })
+                .collect::<Vec<_>>();
+            request["expected_plans"] = stats.into();
+        }
         ensure!(
             items.iter().all(|item| !item["error"].is_string()),
             "请先修正读取失败的文件"
@@ -196,6 +374,45 @@ impl Studio {
         if is_csv {
             items.push(choice("delimiter", "列分隔符", init, DELIMITERS));
         }
+        if ext == "txt" {
+            items.push(
+                Item::pick(
+                    "text_unit",
+                    "一篇文档怎么划分",
+                    init["text_unit"].as_str().unwrap_or("file"),
+                    UNITS
+                        .iter()
+                        .map(|(id, text)| ((*id).into(), (*text).into()))
+                        .collect(),
+                )
+                .hint("评论一行一条时选非空行。分篇会忽略空白段，保留段落内部换行。"),
+            );
+            items.push(
+                Item::line("text_separator", "分隔符", field(init, "text_separator"))
+                    .hint("按原样匹配，例如 --- 。分隔符本身不进入正文。"),
+            );
+            items.push(
+                Item::flag(
+                    "filename_as_title",
+                    "把文件名作为标题列",
+                    init["filename_as_title"] == true,
+                )
+                .hint("勾选后，文件名列从 file_name 改为 title。是否用于正文、标题或导入关键词，请核对实际映射。"),
+            );
+        }
+        if ext == "json" {
+            let paths = rows(&sample["record_paths"])
+                .iter()
+                .filter_map(|p| {
+                    let path = p[0].as_str()?;
+                    Some((path.to_owned(), format!("{path}  ·  {} 条", p[1])))
+                })
+                .collect();
+            items.push(
+                Item::combo("json_path", "记录路径", field(init, "json_path"), paths)
+                    .hint("可选择发现的记录数组，或输入 data.items、/data/items。留空读取最外层。"),
+            );
+        }
         if is_sheet || is_csv {
             items.push(
                 Item::line("header_row", "表头行", string(&init["header_row"])).hint(if is_sheet {
@@ -205,6 +422,32 @@ impl Studio {
                 }),
             );
         }
+        if is_sheet {
+            if ext == "xlsx" {
+                items.push(Item::flag("raw_numbers","保留 Excel 存储数值",init["raw_numbers"]==true)
+                    .hint("默认按纯补零格式读编号，例如数值 1 显示为 00001 时读为文本 00001。勾选此项读取数值 1。日期和普通数字不变。"));
+            }
+            let widths = init["code_widths"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, n)| format!("{name}={n}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            items.push(Item::line("code_widths","指定编号列的补零位数",widths).multi(64.)
+                .hint("可留空。每行填原始列名和位数，例如 编号=5。仅对数值整型生效，优先于自动格式，已有文本不变。"));
+            if !rows(&sample["format_examples"]).is_empty() {
+                items.push(Item::note(
+                    "当前预览中的编号",
+                    rows(&sample["format_examples"])
+                        .iter()
+                        .take(3)
+                        .map(string)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ));
+            }
+        }
         let actual = setting(&sample["reader"]["options"], false);
         let status = if sample["error"].is_string() {
             "请调整读取选项后再预览。".to_owned()
@@ -213,6 +456,12 @@ impl Studio {
         };
         self.show(
             Form::new("读取设置", items)
+                .show_fields_when(|items, key| {
+                    key != "text_separator"
+                        || items
+                            .iter()
+                            .any(|i| i.key == "text_unit" && i.value == "separator")
+                })
                 .detail(format!(
                     "{}   ·   仅应用到这个文件\n{status}",
                     clip(&name, 46)
@@ -230,6 +479,73 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{Import, Result, form_options, json, source_detail};
+    #[test]
+    fn text_preview_describes_the_actual_body_and_preserves_real_column_names() {
+        let mut sample = json!({"path":"退款.TXT", "examples":[{"text_sources":["raw_text"]}]});
+        let fields = |s: &serde_json::Value| super::source_fields(s, &s["examples"][0]);
+        assert_eq!(fields(&sample), "文件内容");
+        assert!(
+            super::reading_note(&sample)
+                .unwrap()
+                .contains("文件名用于显示")
+        );
+        sample["examples"][0]["text_sources"] = json!(["file_name"]);
+        assert!(super::reading_note(&sample).unwrap().contains("只有文件名"));
+        sample["examples"][0]["text_sources"] = json!(["title", "raw_text"]);
+        assert_eq!(fields(&sample), "文件名 + 文件内容");
+        assert!(super::reading_note(&sample).unwrap().contains("同时包含"));
+        sample["path"] = json!("数据.csv");
+        assert_eq!(fields(&sample), "title + raw_text");
+    }
+
+    #[test]
+    fn text_note_uses_actual_mapped_fields_even_when_the_reader_option_differs() {
+        let mut sample = json!({"path":"问卷.txt", "reader":{"options":{"filename_as_title":false}},
+        "examples":[{"text_sources":["raw_text"],"mapped":{"extra_metadata":{
+            "_title_origin":"field","_title_field":"file_name","_keyword_field":"file_name"
+        }}}]});
+        let note = super::reading_note(&sample).unwrap();
+        assert!(note.contains("正文只取文件内容"));
+        assert!(note.contains("文件名已映射为标题"));
+        assert!(note.contains("文件名也已映射为导入关键词"));
+        assert!(!note.contains("文件名用于显示"));
+        sample["reader"]["options"]["filename_as_title"] = true.into();
+        sample["examples"][0]["mapped"]["extra_metadata"] = json!({"_title_origin":"filename"});
+        let note = super::reading_note(&sample).unwrap();
+        assert!(note.contains("文件名用于显示"));
+        assert!(!note.contains("文件名已映射为标题"));
+        sample["examples"][0]["text_sources"] = json!([]);
+        assert!(super::reading_note(&sample).unwrap().contains("正文为空"));
+    }
+
+    #[test]
+    fn reading_controls_persist_only_relevant_settings() -> Result<()> {
+        let txt = form_options(
+            &json!({"text_unit":"line","text_separator":"---","filename_as_title":true}),
+        )?;
+        assert_eq!(txt, json!({"text_unit":"line","filename_as_title":true}));
+        assert!(form_options(&json!({"text_unit":"separator","text_separator":""})).is_err());
+        assert_eq!(
+            form_options(&json!({"text_unit":"separator","text_separator":" · "}))?["text_separator"],
+            " · "
+        );
+        assert_eq!(
+            form_options(&json!({"json_path":"data.items"}))?["json_path"],
+            "data.items"
+        );
+        let sheet = form_options(&json!({"raw_numbers":true,"code_widths":"编号=5\n地区代码=6"}))?;
+        assert_eq!(sheet["code_widths"], json!({"编号":5,"地区代码":6}));
+        for bad in ["编号=0", "编号=999", "=5", "编号=4\n编号=5", "编号"] {
+            assert!(form_options(&json!({"code_widths":bad})).is_err());
+        }
+        let suggestions = json!({"path":"list.json","record_paths":[["data.items",2]]});
+        assert!(
+            super::reading_note(&suggestions)
+                .unwrap()
+                .contains("data.items")
+        );
+        Ok(())
+    }
     #[test]
     fn header_and_sheet_are_exact_and_empty_means_automatic() {
         assert_eq!(

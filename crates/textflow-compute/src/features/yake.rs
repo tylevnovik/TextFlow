@@ -1,7 +1,10 @@
 //! Native single-document YAKE (Campos et al., ECIR 2018).
 //! There is no corpus fit. Score each input independently, then publish in
 //! input order so parallelism cannot perturb ties or project score rounding.
-use super::{candidate, decimal, keywords::Publication};
+use super::{
+    candidate, decimal,
+    keywords::{KeywordFields, Publication},
+};
 use crate::{
     AnalysisTuning, KeywordMethod, Options, RunControl, StageRun, Tables, prepare::Prepared,
 };
@@ -136,6 +139,25 @@ fn attached_period(tail: &str) -> bool {
         }
 }
 
+/// Reconstruct one YAKE metadata field for a concordance. Keep punctuation
+/// tokens as barriers, except for periods consumed as part of a word.
+pub fn yake_field_tokens(text: &str) -> Vec<String> {
+    let mut consumed = 0;
+    PARTS
+        .find_iter(text)
+        .filter_map(|part| {
+            if part.start() < consumed {
+                return None;
+            }
+            let token = part.as_str();
+            if token.chars().any(char::is_alphabetic) && attached_period(&text[part.end()..]) {
+                consumed = part.end() + 1;
+            }
+            Some(token.replace(['\'', '’'], " "))
+        })
+        .collect()
+}
+
 type Phrase = [usize; 3];
 const GAP: usize = usize::MAX;
 
@@ -189,13 +211,19 @@ impl Word {
 }
 
 #[derive(Default)]
+struct Occurrences {
+    count: usize,
+    sources: KeywordFields,
+}
+
+#[derive(Default)]
 struct DocumentModel {
     // Keep the displayed spellings distinct even when singular and plural
     // share the same term statistics.
     forms: FIndexMap<Arc<str>, usize>,
     words: FIndexMap<Arc<str>, Word>,
     links: HashMap<(usize, usize), usize>,
-    candidates: FIndexMap<Phrase, usize>,
+    candidates: FIndexMap<Phrase, Occurrences>,
     sentences: usize,
     lower_buf: String,
 }
@@ -237,8 +265,16 @@ impl DocumentModel {
         (form, term)
     }
 
-    fn parse(text: &str, max_words: usize, control: &RunControl) -> Result<Self> {
-        let mut model = Self::default();
+    // Only word statistics and complete candidates accumulate across fields.
+    // The sentence head, n-gram prefix and context links always start afresh.
+    fn add_field(
+        &mut self,
+        text: &str,
+        source: KeywordFields,
+        max_words: usize,
+        control: &RunControl,
+    ) -> Result<()> {
+        let model = self;
         let (mut latin, mut han) = (0, 0);
         let mut fast_ok = true;
         for c in text.chars() {
@@ -320,7 +356,9 @@ impl DocumentModel {
                     .take(max_words)
                 {
                     if st != GAP && !model.words[model.forms[st]].excluded {
-                        *model.candidates.entry(key).or_default() += 1;
+                        let hits = model.candidates.entry(key).or_default();
+                        hits.count += 1;
+                        hits.sources.include(source);
                     }
                 }
             }
@@ -334,7 +372,7 @@ impl DocumentModel {
                 visit(i, m.start(), m.end())?;
             }
         }
-        Ok(model)
+        Ok(())
     }
 
     fn measure(&mut self) {
@@ -392,11 +430,11 @@ impl DocumentModel {
         self.measure();
         control.check()?;
         let mut scores = Vec::with_capacity(self.candidates.len());
-        for (index, (&key, &count)) in self.candidates.iter().enumerate() {
+        for (index, (&key, hits)) in self.candidates.iter().enumerate() {
             if index.is_multiple_of(4096) {
                 control.check()?
             }
-            scores.push((self.cost(key, count), index));
+            scores.push((self.cost(key, hits.count), index));
         }
         let mut accepted = HashMap::<Signature, usize>::default();
         let mut ranked = Vec::new();
@@ -419,7 +457,7 @@ impl DocumentModel {
                 if offset.is_multiple_of(4096) {
                     control.check()?;
                 }
-                let (&key, _) = self.candidates.get_index(index).unwrap();
+                let (&key, hits) = self.candidates.get_index(index).unwrap();
                 let mut phrase = String::new();
                 for id in key.into_iter().take_while(|&id| id != GAP) {
                     if !phrase.is_empty() {
@@ -446,7 +484,11 @@ impl DocumentModel {
                 if let Some(normalized) = normalized
                     && seen.insert(normalized.clone())
                 {
-                    ranked.push((normalized, decimal(1. / (1. + cost), 1_000_000.)));
+                    ranked.push((
+                        normalized,
+                        decimal(1. / (1. + cost), 1_000_000.),
+                        hits.sources,
+                    ));
                     if ranked.len() >= limit {
                         return Ok(ranked);
                     }
@@ -486,35 +528,57 @@ struct Signature {
     edges: [char; 3],
 }
 
-type Ranked = Vec<(Arc<str>, f64)>;
+type Ranked = Vec<(Arc<str>, f64, KeywordFields)>;
 struct Selection {
     rows: Ranked,
     fallback: bool,
 }
-fn rank_document(
-    doc: &Prepared,
-    limit: usize,
-    cfg: &AnalysisTuning,
-    control: &RunControl,
-) -> Result<Selection> {
+fn title<'a>(doc: &'a Prepared, cfg: &AnalysisTuning) -> Option<&'a str> {
+    (cfg.yake_include_title && !doc.synthetic_title && !doc.title.trim().is_empty())
+        .then_some(doc.title.as_ref())
+}
+
+fn keywords<'a>(doc: &'a Prepared, cfg: &AnalysisTuning) -> Option<&'a str> {
+    doc.keyword_field
+        .as_deref()
+        .filter(|v| cfg.yake_include_keywords && !v.trim().is_empty())
+}
+
+fn rank_document(doc: &Prepared, options: &Options, control: &RunControl) -> Result<Selection> {
     control.check()?;
-    let mut text = if cfg.yake_include_title {
-        String::from(doc.title.as_ref())
-    } else {
-        String::new()
-    };
-    for token in &doc.tokens {
-        text.push(' ');
-        text.push_str(token);
+    let cfg = &options.tuning;
+    let limit = options.top_k_per_doc;
+    let mut model = DocumentModel::default();
+    if let Some(text) = title(doc, cfg) {
+        model.add_field(text, KeywordFields::TITLE, cfg.yake_max_words, control)?;
     }
-    if cfg.yake_include_keywords
-        && let Some(field) = &doc.keyword_field
-    {
-        text.push(' ');
-        text.push_str(field);
+    // Stop at every source gap, including a filtered-out term, punctuation
+    // and explicit breaks in multi-column bodies. Sorted input has no safe
+    // token adjacency. Appended n-gram features are not source positions.
+    let tokens = doc.keyword_tokens();
+    let mut start = 0;
+    for end in 1..=tokens.len() {
+        if end == tokens.len()
+            || !options.keep_original_order
+            || doc.keyword_gaps.get(end) == Some(&true)
+        {
+            let run = &tokens[start..end];
+            if let [token] = run {
+                model.add_field(token, KeywordFields::BODY, cfg.yake_max_words, control)?;
+            } else {
+                model.add_field(
+                    &run.join(" "),
+                    KeywordFields::BODY,
+                    cfg.yake_max_words,
+                    control,
+                )?;
+            }
+            start = end;
+        }
     }
-    let model = DocumentModel::parse(&text, cfg.yake_max_words, control)?;
-    drop(text);
+    if let Some(text) = keywords(doc, cfg) {
+        model.add_field(text, KeywordFields::KEYWORDS, cfg.yake_max_words, control)?;
+    }
     let rows = model.ranked(limit, cfg, control)?;
     if !rows.is_empty() {
         return Ok(Selection {
@@ -525,7 +589,7 @@ fn rank_document(
     // The legacy backend ranks by token count when no eligible phrases
     // remain (notably Chinese two-character tokens and short acronyms).
     let mut counts = FIndexMap::<&str, usize>::default();
-    for token in &doc.tokens {
+    for token in tokens {
         *counts.entry(token).or_default() += 1;
     }
     counts.sort_by(|_, a, _, b| b.cmp(a));
@@ -549,7 +613,7 @@ fn rank_document(
                 return None;
             }
             seen.insert(keyword.clone())
-                .then_some((keyword, count as f64))
+                .then_some((keyword, count as f64, KeywordFields::BODY))
         })
         .take(limit)
         .collect::<Ranked>();
@@ -571,7 +635,7 @@ pub(super) fn extract(
     let mut fallback = 0;
     let mut empty = 0;
     let cfg = &options.tuning;
-    let rank = |doc: &Prepared| rank_document(doc, options.top_k_per_doc, cfg, control);
+    let rank = |doc: &Prepared| rank_document(doc, options, control);
     // Limit scratch results to a small number of documents per worker.
     for chunk in docs.chunks((workers * 16).clamp(16, 256)) {
         let rows: Vec<Selection> = if chunk.len() >= 4 && workers > 1 {
@@ -582,8 +646,8 @@ pub(super) fn extract(
         for (doc, ranked) in chunk.iter().zip(rows) {
             fallback += usize::from(ranked.fallback);
             empty += usize::from(ranked.rows.is_empty());
-            for (i, (term, score)) in ranked.rows.iter().enumerate() {
-                publication.push(doc, options, tables, term, *score, i + 1);
+            for (i, (term, score, fields)) in ranked.rows.iter().enumerate() {
+                publication.push(doc, options, tables, (term, *fields), *score, i + 1);
             }
         }
     }
@@ -603,6 +667,30 @@ pub(super) fn extract(
         sources.push("keyword_field");
     }
     let mut run = StageRun::elapsed(clock, name, docs.len(), tables.keyword_result.len());
+    if options.preview_stages {
+        let snippet = |s: &str| s.chars().take(350).collect::<String>();
+        run.samples = docs
+            .iter()
+            .take(5)
+            .map(|doc| {
+                serde_json::json!({
+                    "doc_id":doc.id, "title":title(doc, cfg).map(snippet),
+                    "filtered_tokens":doc.keyword_tokens().iter().take(50).collect::<Vec<_>>(),
+                    "keyword_field":keywords(doc, cfg).map(snippet),
+                    "gap_before":doc.keyword_gaps.iter().take(50).collect::<Vec<_>>(),
+                    "synthetic_title":doc.synthetic_title
+                })
+            })
+            .collect();
+    }
+    let checked = docs
+        .iter()
+        .filter(|doc| !doc.keyword_gaps.is_empty())
+        .count();
+    let excluded = docs
+        .iter()
+        .map(|doc| doc.tokens.len() - doc.keyword_tokens().len())
+        .sum::<usize>();
     run.details = serde_json::json!({
         "requested_keyword_method":options.keyword_method,
         "top_k_per_doc":options.top_k_per_doc, "top_k_project":options.top_k_project,
@@ -612,6 +700,17 @@ pub(super) fn extract(
         "yake_include_title":cfg.yake_include_title, "yake_include_keywords":cfg.yake_include_keywords, "yake_max_words":cfg.yake_max_words,
         "deduplicate":"boundary_chars_and_vocabulary","fallback_documents":fallback,"empty_documents":empty,
         "source_fields":sources,
+        "field_boundaries":"separate",
+        "synthetic_titles_excluded":docs.iter().filter(|doc| doc.synthetic_title).count(),
+        "source_document_counts":{
+            "title":docs.iter().filter(|doc| title(doc, cfg).is_some()).count(),
+            "filtered_tokens":docs.iter().filter(|doc| !doc.keyword_tokens().is_empty()).count(),
+            "keyword_field":docs.iter().filter(|doc| keywords(doc, cfg).is_some()).count()
+        },
+        "boundaries":{"method":if options.keep_original_order { "source_gaps_when_ordered" } else { "single_tokens" },
+            "source_checked_documents":checked, "token_only_documents":docs.len()-checked,
+            "excluded_appended_ngrams":excluded,
+            "gap_count":docs.iter().map(|doc| doc.keyword_gaps.iter().filter(|&&g| g).count()).sum::<usize>()},
         "score":"1 / (1 + YAKE cost)","fallback_score":"token_frequency"
     });
     Ok(run)

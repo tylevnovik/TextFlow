@@ -6,6 +6,8 @@ const DEFAULT: [f32; 2] = [1., 0.62];
 const GAP: f32 = 10.;
 const EDGE: f32 = 14.;
 const TOP: f32 = 78.;
+const SLOT: f32 = 64.;
+pub(super) const HIGHLIGHT_PADDING: f32 = 9.;
 
 /// Give tall work areas (especially compact tables and canvases) a full
 /// side of the window. When there is no legible side column the normal
@@ -98,24 +100,63 @@ fn overlap(a: Bounds<Pixels>, b: Bounds<Pixels>) -> f32 {
     s.width.as_f32() * s.height.as_f32()
 }
 
-// The first rectangle is the live target. Other rectangles are reading areas.
-fn covered(
-    avoid: &[Bounds<Pixels>],
-    ball: Bounds<Pixels>,
-    panel: Option<Bounds<Pixels>>,
-) -> (f32, f32) {
-    let mut areas = avoid.iter().map(|b| {
-        if b.is_empty()
-            || ![b.left(), b.top(), b.right(), b.bottom()]
-                .iter()
-                .all(|v| v.as_f32().is_finite())
-        {
-            return 0.;
+/// A lesson may highlight just one thing. The user still needs the real
+/// buttons, the field being edited and the values they're reading.
+#[derive(Default)]
+pub(super) struct Obstacles {
+    pub target: Option<Bounds<Pixels>>,
+    pub actions: Vec<Bounds<Pixels>>,
+    pub content: Vec<Bounds<Pixels>>,
+    pub numbers: Vec<Bounds<Pixels>>,
+    // A collapsed launcher can fit in gaps that the full card cannot.
+    // Prefer these gaps to covering a toolbar button or the navigation rail.
+    pub controls: Vec<Bounds<Pixels>>,
+    pub other: Vec<Bounds<Pixels>>,
+}
+
+#[derive(Default, PartialEq, PartialOrd)]
+struct Covered {
+    target: f32,
+    actions: f32,
+    content: f32,
+    numbers: f32,
+}
+
+impl Obstacles {
+    fn covered(&self, ball: Bounds<Pixels>, panel: Option<Bounds<Pixels>>) -> Covered {
+        let area = |b: &Bounds<Pixels>| {
+            if b.is_empty()
+                || ![b.left(), b.top(), b.right(), b.bottom()]
+                    .iter()
+                    .all(|v| v.as_f32().is_finite())
+            {
+                return 0.;
+            }
+            let b = b.dilate(px(4.));
+            overlap(ball, b) + panel.map_or(0., |card| overlap(card, b))
+        };
+        Covered {
+            target: self.target.as_ref().map_or(0., area),
+            actions: self.actions.iter().map(area).sum(),
+            content: self.content.iter().map(area).sum(),
+            numbers: self.numbers.iter().map(area).sum(),
         }
-        let b = b.dilate(px(4.));
-        overlap(ball, b) + panel.map_or(0., |card| overlap(card, b))
-    });
-    (areas.next().unwrap_or_default(), areas.sum())
+    }
+
+    pub fn obstructed(&self, at: Point<Pixels>) -> bool {
+        self.covered(Bounds::new(at, diameter()), None) != Covered::default()
+    }
+
+    fn secondary(&self, ball: Bounds<Pixels>, panel: Option<Bounds<Pixels>>) -> (usize, f32) {
+        self.other
+            .iter()
+            .map(|b| {
+                let b = b.dilate(px(4.));
+                overlap(ball, b) + panel.map_or(0., |card| overlap(card, b))
+            })
+            .filter(|&area| area > 0.)
+            .fold((0, 0.), |(n, sum), area| (n + 1, sum + area))
+    }
 }
 
 /// Probe fixed nearby slots instead of tracking a scrolling rectangle pixel by
@@ -123,24 +164,49 @@ fn covered(
 pub(super) fn clear_orb(
     viewport: Size<Pixels>,
     at: Point<Pixels>,
-    avoid: &[Bounds<Pixels>],
+    avoid: &Obstacles,
 ) -> Point<Pixels> {
     let at = drag(viewport, at, false);
     let mut best = at;
-    let mut least = (true, true, f64::INFINITY);
-    for dx in [0., -1., 1., -2., 2., -3., 3.] {
-        for dy in [0., -1., 1., -2., 2., -3., 3.] {
+    let mut least = None;
+    let slots = |span: Pixels| {
+        [0., -1., 1., -2., 2., -3., 3.]
+            .into_iter()
+            .map(|n| px(n * SLOT))
+            .chain([-span, span])
+    };
+    // If an entire side of the grid contains numbers, don't immediately
+    // jump to the opposite edge. Look in the gaps between columns too.
+    let columns = [0.25, 0.5, 0.75]
+        .into_iter()
+        .map(|fraction| (viewport.width - px(ORB)) * fraction - at.x);
+    for dx in slots(viewport.width).chain(columns) {
+        for dy in slots(viewport.height) {
             // On short windows a preview can fill the entire right edge
             // between its toolbar and footer. Include the slots diagonally
             // beside them and let distance prefer a closer position.
-            let pos = drag(viewport, at + point(px(dx * 64.), px(dy * 64.)), false);
-            let (target, text) = covered(avoid, Bounds::new(pos, diameter()), None);
-            let score = (target > 0., text > 0., (pos - at).magnitude());
-            if score == (false, false, 0.) {
+            let pos = drag(viewport, at + point(dx, dy), false);
+            let ball = Bounds::new(pos, diameter());
+            let covered = avoid.covered(ball, None);
+            let travel = pos - at;
+            let score = (
+                covered.target > 0.,
+                covered.actions,
+                covered.content > 0.,
+                covered.numbers > 0.,
+                avoid.controls.iter().any(|b| ball.intersects(b)),
+                // Only use the opposite edge to clear a real obstruction.
+                // The generic document surface covers the entire work area
+                // and would otherwise push the ball onto the navigation rail.
+                travel.x.abs().max(travel.y.abs()) > px(3. * SLOT),
+                avoid.secondary(ball, None).0,
+                travel.magnitude(),
+            );
+            if score == (false, 0., false, false, false, false, 0, 0.) {
                 return at;
             }
-            if score < least {
-                least = score;
+            if least.is_none_or(|v| score < v) {
+                least = Some(score);
                 best = pos;
             }
         }
@@ -154,7 +220,7 @@ pub(super) fn place(
     viewport: Size<Pixels>,
     at: Point<Pixels>,
     panel: Size<Pixels>,
-    avoid: &[Bounds<Pixels>],
+    avoid: &Obstacles,
 ) -> (Point<Pixels>, Point<Pixels>) {
     let at = drag(viewport, at, false);
     let panel = size(extent(panel.width), extent(panel.height));
@@ -163,31 +229,46 @@ pub(super) fn place(
     let balls = limits(viewport, diameter(), tight);
     let mut cards = limits(viewport, panel, tight);
     let mut best = (at, cards.origin);
-    let has_target = avoid.first().is_some_and(|b| !b.is_empty());
+    let has_target =
+        avoid.target.is_some() || !avoid.content.is_empty() || !avoid.numbers.is_empty();
     // A wide form field can leave just enough room above it at minimum
     // window height. Let the card slide there without moving the ball into
     // the title bar. Prefer the regular inset whenever the target fits.
     let inset = cards.top();
-    if has_target && viewport.height < px(620.) && !tight {
+    if has_target && !tight {
         cards = Bounds::from_corners(point(cards.left(), px(9.).min(inset)), cards.bottom_right());
     }
-    let mut least = (
-        f32::INFINITY,
-        f32::INFINITY,
-        true,
-        true,
-        true,
-        f64::INFINITY,
-        f32::INFINITY,
-    );
-    for anchor in [
+    let mut least = None;
+    let anchors = [
         at,
         clear_orb(viewport, at, avoid),
         balls.top_right(),
         balls.bottom_right(),
         balls.origin,
         balls.bottom_left(),
-    ] {
+        // Dock just inside the opposite rail. For example, both the
+        // highlighted left navigation item and the right action strip can
+        // stay exposed when the chart fills the lower part of a window.
+        point(cards.left() + panel.width + px(ORB + GAP * 2.), balls.top()),
+        point(cards.right() - px(ORB * 2. + GAP * 2.), balls.top()),
+    ];
+    // In a compact chart view the space between the highlighted sidebar
+    // and the first quick action can be only a pixel wider than the pair.
+    // Include a flush fit on either side of the highlighted rail.
+    let beside_target = avoid.target.into_iter().flat_map(|target| {
+        let start = target.right() + px(1.);
+        [
+            point(start, balls.top()),
+            point(start + panel.width + px(GAP), balls.top()),
+            // Slide the card directly above or below a wide file row. On
+            // the opposite edge the ball can sit beside the same row.
+            point(balls.left(), target.bottom() - px(ORB + GAP)),
+            point(balls.right(), target.bottom() - px(ORB + GAP)),
+            point(balls.left(), target.top() + px(GAP)),
+            point(balls.right(), target.top() + px(GAP)),
+        ]
+    });
+    for anchor in anchors.into_iter().chain(beside_target) {
         for (horizontal, offset) in [
             (true, -panel.width - px(GAP)),
             (true, px(ORB + GAP)),
@@ -221,25 +302,71 @@ pub(super) fn place(
                 };
                 let origin = (pos + shift).clamp(&cards.origin, &cards.bottom_right());
                 let card = Bounds::new(origin, panel);
-                let (target, text) = covered(avoid, ball, Some(card));
-                // Ignore subpixel rounding of the shared gap. Among positions
-                // with some text obscured, keep the ball near its saved spot.
+                let covered = avoid.covered(ball, Some(card));
+                let (count, text) = avoid.secondary(ball, Some(card));
+                // The focus outline has extra clearance. At fractional DPI,
+                // two placements can differ by a fraction of a pixel there.
+                // Keep the target clickable and the real buttons exposed
+                // before comparing any of those padded areas.
+                // The outline is deliberately larger than the clickable
+                // target. Keep its entire hit rectangle clear, not only its
+                // center. Reserve half a pixel for fractional display scales.
+                let target = avoid
+                    .target
+                    .map(|b| {
+                        let actual = b.dilate(px(0.5 - HIGHLIGHT_PADDING));
+                        let hit = if actual.is_empty() { b } else { actual };
+                        (
+                            ball.contains(&hit.center()) || card.contains(&hit.center()),
+                            ball.intersects(&hit) || card.intersects(&hit),
+                        )
+                    })
+                    .unwrap_or_default();
+                let blocked = avoid
+                    .actions
+                    .iter()
+                    .filter(|b| {
+                        let b = b.dilate(px(0.5)); // allow the final pixel snap
+                        ball.intersects(&b) || card.intersects(&b)
+                    })
+                    .count();
                 let score = (
                     overlap(ball.dilate(px(GAP - 0.5)), card),
                     target,
+                    blocked,
+                    // Prefer a clear chart over saving a few pixels of
+                    // cosmetic padding around the highlighted control.
+                    avoid.content.iter().any(|r| {
+                        let r = r.dilate(px(0.5));
+                        ball.intersects(&r) || card.intersects(&r)
+                    }),
+                    covered,
                     origin.y < inset,
                     // Ordinary questions can change the card height by several
                     // lines. Only a live target justifies moving the orb.
                     !has_target && (pos - at).magnitude() > 0.5,
-                    text > 0.,
+                    count,
                     (pos - at).magnitude(),
                     text,
                 );
-                if score == (0., 0., false, false, false, 0., 0.) {
+                if score
+                    == (
+                        0.,
+                        (false, false),
+                        0,
+                        false,
+                        Covered::default(),
+                        false,
+                        false,
+                        0,
+                        0.,
+                        0.,
+                    )
+                {
                     return (pos, origin);
                 }
-                if score < least {
-                    least = score;
+                if least.as_ref().is_none_or(|v| score < *v) {
+                    least = Some(score);
                     best = (pos, origin);
                 }
             }
@@ -251,12 +378,19 @@ pub(super) fn place(
 #[cfg(test)]
 mod tests {
     use super::{
-        Bounds, DEFAULT, Pixels, beside, clear_orb, diameter, drag, orb, place, point, px,
-        relative, size,
+        Bounds, DEFAULT, Obstacles, Pixels, beside, clear_orb, diameter, drag, orb, place, point,
+        px, relative, size,
     };
 
     fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
         Bounds::new(point(px(x), px(y)), size(px(w), px(h)))
+    }
+
+    fn aim(target: Bounds<Pixels>) -> Obstacles {
+        Obstacles {
+            target: Some(target),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -293,31 +427,52 @@ mod tests {
         let window = size(px(724.), px(501.));
         let at = point(px(658.), px(224.25));
         let target = rect(650., 228., 64., 31.);
-        let moved = clear_orb(window, at, &[target]);
+        let moved = clear_orb(window, at, &aim(target));
         assert!(!Bounds::new(moved, diameter()).intersects(&target));
         assert!((moved - at).magnitude() <= 128.);
         for y in [226.75, 228.25, 230.] {
-            assert_eq!(clear_orb(window, at, &[rect(650., y, 64., 31.)]), moved);
+            assert_eq!(clear_orb(window, at, &aim(rect(650., y, 64., 31.))), moved);
         }
-        assert_eq!(clear_orb(window, at, &[]), at);
-        assert_eq!(clear_orb(window, at, &[rect(0., 0., 724., 501.)]), at);
+        assert_eq!(clear_orb(window, at, &Obstacles::default()), at);
+        assert_eq!(clear_orb(window, at, &aim(rect(0., 0., 724., 501.))), at);
+    }
+
+    #[test]
+    fn document_surface_does_not_push_the_ball_onto_navigation() {
+        let viewport = size(px(1296.), px(832.));
+        let home = orb(viewport, None);
+        let row = rect(242., 186., 634., 39.);
+        let mut avoid = Obstacles {
+            target: Some(row.dilate(px(9.))),
+            content: vec![row],
+            other: vec![rect(217., 76., 1068., 746.)],
+            ..Default::default()
+        };
+        assert_eq!(clear_orb(viewport, home, &avoid), home);
+        // A real action nested in the surface still warrants a nearby move.
+        avoid.other.push(rect(1210., 520., 58., 30.));
+        let rest = clear_orb(viewport, home, &avoid);
+        assert_eq!((rest - home).magnitude(), 64.);
+        assert!(!Bounds::new(rest, diameter()).intersects(&avoid.other[1]));
     }
 
     #[test]
     fn compact_preview_keeps_reading_options_and_confirmation_visible() {
         let window = size(px(724.), px(501.));
         let home = orb(window, None);
-        let avoid = [
-            Bounds::default(),
-            rect(364., 197., 344., 252.),
-            rect(602., 114., 106., 39.),
-            rect(603., 452., 105., 39.),
-            rect(540., 74., 168., 40.),
-        ];
+        let avoid = Obstacles {
+            other: vec![
+                rect(364., 197., 344., 252.),
+                rect(602., 114., 106., 39.),
+                rect(603., 452., 105., 39.),
+                rect(540., 74., 168., 40.),
+            ],
+            ..Default::default()
+        };
         let rest = clear_orb(window, home, &avoid);
         let ball = Bounds::new(rest, diameter());
-        assert!(avoid[1..].iter().all(|b| !ball.intersects(b)));
-        assert_eq!(clear_orb(window, home, &[]), home);
+        assert!(avoid.other.iter().all(|b| !ball.intersects(b)));
+        assert_eq!(clear_orb(window, home, &Obstacles::default()), home);
     }
 
     #[test]
@@ -325,17 +480,49 @@ mod tests {
         let window = size(px(1280.), px(800.));
         let panel = size(px(338.), px(160.));
         let at = point(px(580.), px(300.));
-        let (ball, left) = place(window, at, panel, &[]);
+        let (ball, left) = place(window, at, panel, &Obstacles::default());
         assert_eq!(ball, at);
         assert_eq!(left, point(px(232.), px(246.)));
         let button = rect(0., 0., 570., 800.);
         let text = rect(570., 0., 710., 800.);
-        let (ball, right) = place(window, at, panel, &[button, text]);
+        let (ball, right) = place(
+            window,
+            at,
+            panel,
+            &Obstacles {
+                other: vec![text],
+                ..aim(button)
+            },
+        );
         assert_eq!(ball, at);
         assert_eq!(right, point(px(642.), px(246.)));
-        let (ball, card) = place(window, at, panel, &[rect(578., 299., 56., 54.)]);
+        let (ball, card) = place(window, at, panel, &aim(rect(578., 299., 56., 54.)));
         assert_ne!(ball, at);
         assert!(!Bounds::new(card, panel).intersects(&Bounds::new(ball, diameter())));
+    }
+
+    #[test]
+    fn fractional_mapping_clearance_never_outranks_an_actual_submit_button() {
+        // At 175% the two sides of a centered dialog can differ by a single
+        // physical pixel. Only the focus padding extends into the panel.
+        let viewport = size(px(1050.2858), px(670.2857));
+        let submit = rect(714.8571, 590.8571, 93.14286, 30.857143);
+        let panel = size(px(348.), px(248.57143));
+        for dx in [-1. / 1.75, 0., 1. / 1.75] {
+            let field = rect(244.57143 + dx, 257., 561.142_9, 149.);
+            let avoid = Obstacles {
+                actions: vec![submit],
+                content: vec![field],
+                ..aim(field.dilate(px(9.)))
+            };
+            for saved in [None, Some([1., 1.])] {
+                let (ball, card) = place(viewport, orb(viewport, saved), panel, &avoid);
+                for overlay in [Bounds::new(ball, diameter()), Bounds::new(card, panel)] {
+                    assert!(!overlay.intersects(&field));
+                    assert!(!overlay.intersects(&submit), "{overlay:?}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -343,17 +530,162 @@ mod tests {
         let window = size(px(724.), px(501.));
         let field = rect(80., 216., 563., 149.);
         let panel = size(px(328.), px(192.));
-        let (ball, card) = place(window, orb(window, None), panel, &[field.dilate(px(9.))]);
+        let (ball, card) = place(window, orb(window, None), panel, &aim(field.dilate(px(9.))));
         assert!(!field.intersects(&Bounds::new(card, panel)));
         assert!(!field.intersects(&Bounds::new(ball, diameter())));
         assert!(card.y >= px(8.));
     }
 
     #[test]
+    fn live_search_cannot_push_help_over_preview_or_commit() {
+        // The two search hits are on the left. A left placement may cover
+        // unused options, but never the example or the actual add button.
+        for (w, h, right) in [
+            (720., 500., 630.),
+            (724., 501., 634.),
+            (768., 540., 678.),
+            (800., 600., 709.),
+        ] {
+            let viewport = size(px(w), px(h));
+            let top = (h - 410.) * 0.5;
+            let search = rect(90., top + 18., right - 90., 38.);
+            let preview = rect(326., top + 110., right - 326., 220.);
+            let add = rect(right - 106., top + 361., 106., 31.);
+            let avoid = Obstacles {
+                target: Some(search.dilate(px(9.))),
+                actions: vec![add],
+                content: vec![search, preview],
+                other: vec![rect(90., top + 110., 206., 235.)],
+                ..Default::default()
+            };
+            for saved in [None, Some([1., 1.]), Some([0.66, 0.5])] {
+                let home = orb(viewport, saved);
+                let rest = clear_orb(viewport, home, &avoid);
+                assert!(!avoid.obstructed(rest));
+                let panel = size(px(296.), px(229.));
+                let (ball, card) = place(viewport, rest, panel, &avoid);
+                assert!(!avoid.obstructed(ball));
+                assert!(
+                    [search, preview, add]
+                        .iter()
+                        .all(|r| !Bounds::new(card, panel).intersects(r))
+                );
+                assert_eq!(orb(viewport, saved), home);
+            }
+        }
+    }
+
+    #[test]
+    fn fractional_model_actions_stay_clickable_even_with_an_old_saved_position() {
+        for (width, height) in [
+            (720., 500.),
+            (724., 501.),
+            (760., 548.),
+            (960., 540.),
+            (980., 560.),
+        ] {
+            let viewport = size(px(width), px(height));
+            let avoid = Obstacles {
+                actions: (0..4)
+                    .map(|i| rect(width - 123.43, 258. + 67.71 * i as f32, 87.43, 30.86))
+                    .collect(),
+                ..Default::default()
+            };
+            let button = rect(width - 85.14, 325.71, 49.14, 30.86);
+            assert!(Bounds::new(orb(viewport, None), diameter()).contains(&button.center()));
+            let at = button.center() - point(px(26.), px(26.));
+            let home = orb(viewport, Some(super::relative(viewport, at)));
+            assert!(avoid.obstructed(home));
+            let rest = clear_orb(viewport, home, &avoid);
+            assert!(!avoid.obstructed(rest));
+            let panel = size(px(328.), px(264.));
+            let (ball, card) = place(viewport, rest, panel, &avoid);
+            assert!(!avoid.obstructed(ball));
+            assert!(
+                avoid
+                    .actions
+                    .iter()
+                    .all(|r| !Bounds::new(card, panel).intersects(r))
+            );
+        }
+    }
+
+    #[test]
+    fn file_row_below_the_header_stays_fully_clickable_at_fractional_scale() {
+        let view = size(px(724.), px(501.14));
+        let panel = size(px(328.), px(139.43));
+        let row = rect(178.29, 273.71, 500.57, 31.43);
+        let avoid = Obstacles {
+            target: Some(row.dilate(px(super::HIGHLIGHT_PADDING))),
+            actions: vec![rect(125., 74., 545., 34.), rect(510., 433., 168., 33.)],
+            ..Default::default()
+        };
+        for at in [orb(view, None), point(px(14.), px(78.))] {
+            let (ball, card) = place(view, at, panel, &avoid);
+            for b in [Bounds::new(ball, diameter()), Bounds::new(card, panel)] {
+                assert!(!b.intersects(&row));
+                assert!(avoid.actions.iter().all(|button| !button.intersects(&b)));
+            }
+        }
+    }
+    #[test]
+    fn compact_chart_and_quick_actions_fit_next_to_the_highlighted_rail() {
+        let view = size(px(724.), px(501.14));
+        let panel = size(px(328.), px(161.14));
+        let avoid = Obstacles {
+            target: Some(rect(15., 120., 45., 34.).dilate(px(9.))),
+            actions: vec![
+                rect(494., 26., 209., 31.),
+                rect(462., 91., 237., 28.),
+                rect(560., 132., 141., 32.),
+            ],
+            content: vec![rect(108.57, 219.43, 574.86, 219.43)],
+            ..Default::default()
+        };
+        let (at, origin) = place(view, orb(view, None), panel, &avoid);
+        for item in [Bounds::new(at, diameter()), Bounds::new(origin, panel)] {
+            for r in avoid
+                .target
+                .iter()
+                .chain(&avoid.content)
+                .chain(&avoid.actions)
+            {
+                assert!(!item.intersects(r), "{item:?} touches {r:?}");
+            }
+        }
+    }
+    #[test]
+    fn chart_can_share_a_short_window_with_a_highlighted_sidebar_and_toolbar() {
+        let viewport = size(px(724.), px(501.));
+        let panel = size(px(328.), px(181.));
+        let avoid = Obstacles {
+            target: Some(rect(15., 120., 45., 34.).dilate(px(9.))),
+            actions: vec![rect(494., 26., 209., 31.), rect(584., 85., 116., 71.)],
+            content: vec![rect(106., 215., 578., 224.)],
+            ..Default::default()
+        };
+        let rest = clear_orb(viewport, orb(viewport, None), &avoid);
+        let (ball, card) = place(viewport, rest, panel, &avoid);
+        assert!(!avoid.obstructed(ball));
+        let panel = Bounds::new(card, panel);
+        assert!(
+            avoid
+                .target
+                .iter()
+                .chain(&avoid.actions)
+                .chain(&avoid.content)
+                .all(|b| !b.intersects(&panel))
+        );
+    }
+
+    #[test]
     fn changing_query_length_does_not_relocate_the_orb() {
         let window = size(px(724.), px(501.));
         let at = orb(window, None);
-        let avoid = [Bounds::default(), rect(408., 330., 298., 155.)];
+        let avoid = Obstacles {
+            other: vec![rect(408., 330., 298., 155.)],
+            ..Default::default()
+        };
         for height in [168., 214., 355.] {
             let (ball, card) = place(window, at, size(px(328.), px(height)), &avoid);
             assert_eq!(ball, at);
@@ -361,7 +693,14 @@ mod tests {
         }
         let window = size(px(1280.), px(800.));
         let rank = rect(800., 362., 445., 249.);
-        let ball = clear_orb(window, orb(window, None), &[Bounds::default(), rank]);
+        let ball = clear_orb(
+            window,
+            orb(window, None),
+            &Obstacles {
+                content: vec![rank],
+                ..Default::default()
+            },
+        );
         assert!(!Bounds::new(ball, diameter()).intersects(&rank));
     }
 
@@ -377,7 +716,7 @@ mod tests {
             let panel = size(px(width), px(height));
             for saved in [[0., 0.], [1., 1.], [0.5, 0.5], DEFAULT] {
                 let at = orb(window, Some(saved));
-                let (ball, card) = place(window, at, panel, &[]);
+                let (ball, card) = place(window, at, panel, &Obstacles::default());
                 let ball = Bounds::new(ball, diameter());
                 let card = Bounds::new(card, panel);
                 assert!(!ball.intersects(&card));
@@ -395,7 +734,10 @@ mod tests {
         let at = orb(tiny, Some([f32::NAN, f32::INFINITY]));
         assert_eq!(at, point(px(0.), px(0.)));
         assert_eq!(relative(tiny, at), DEFAULT);
-        assert_eq!(place(tiny, at, size(px(338.), px(160.)), &[]), (at, at));
+        assert_eq!(
+            place(tiny, at, size(px(338.), px(160.)), &Obstacles::default()),
+            (at, at)
+        );
         let window = size(px(724.), px(501.));
         let invalid = point(px(f32::NAN), px(f32::INFINITY));
         assert_eq!(drag(window, invalid, true), orb(window, None));

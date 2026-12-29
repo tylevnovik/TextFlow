@@ -3,6 +3,7 @@
 use super::*;
 use crate::workflow::{CatalogEntry, Compatibility};
 use textflow_compute::{Query, analyze};
+mod quick;
 
 #[derive(serde::Deserialize)]
 struct Catalog {
@@ -32,6 +33,79 @@ impl Catalog {
         }
         Ok(id)
     }
+}
+
+#[test]
+fn early_v2_token_topics_run_after_a_tokenizer_bridge_without_keyword_clusters() -> Result<()> {
+    use crate::workflow::{ConnectionRoute, Edge, Port, Position};
+    let data = Catalog::load()?;
+    let ws = crate::model::Workspace {
+        node_definitions: data.node_definitions,
+        port_compatibility: data.port_compatibility,
+        ..Default::default()
+    };
+    let mut original = Workflow::default();
+    let corpus = original.add(ws.definition("corpus_input").unwrap(), Position::default());
+    let target = original.add(
+        ws.definition("institution_topic_analysis").unwrap(),
+        Position::default(),
+    );
+    let topic = original.node_mut(&target).unwrap();
+    topic.inputs = vec![Port {
+        port_id: "token_corpus_in".into(),
+        label: "分析词项".into(),
+        port_type: "FilteredTokenCorpus".into(),
+        ..Default::default()
+    }];
+    topic.config = json!({"topic_model_k":2});
+    let edge = Edge {
+        from_node: corpus,
+        from_port: "corpus".into(),
+        to_node: target.clone(),
+        to_port: "token_corpus_in".into(),
+        ..Default::default()
+    };
+    let mut graph = original.connected(
+        &ws,
+        &edge,
+        &ConnectionRoute::InsertTokenizer,
+        Position::default(),
+    )?;
+    let saved = serde_json::to_value(&graph)?;
+    let plan = Plan::compile(serde_json::from_value(saved.clone())?)?;
+    assert_eq!(serde_json::to_value(&plan.graph)?, saved);
+    assert_eq!(plan.options.institution_topic_k, Some(2));
+    assert!(!plan.options.document_clusters && !plan.options.keyword_clusters);
+    let report = analyze(Query {
+        options: serde_json::from_value(serde_json::to_value(plan.options)?)?,
+        documents: serde_json::from_value(json!([
+            {"doc_id":"a","raw_text":"rail train train","institution":"North","year":2020},
+            {"doc_id":"b","raw_text":"lake water lake","institution":"South","year":2021}
+        ]))?,
+        ..Default::default()
+    })?;
+    assert!(report.tables.keyword_cluster_result.is_empty());
+    assert!(report.tables.clustering_result.is_empty());
+    assert_eq!(report.tables.institution_topic_cooccurrence.len(), 2);
+    let info = &report.operations["institution_topic_analysis"].details;
+    assert_eq!(info["algorithm"], "nmf");
+    assert_eq!(info["features"], 4);
+    assert_eq!(info["input_port"], "token_corpus_in");
+    assert_eq!(info["full_vocabulary"], true);
+    graph.node_mut(&target).unwrap().inputs[0].port_type = "TokenCorpus".into();
+    assert!(Plan::compile(graph).is_err());
+    original.node_mut(&target).unwrap().inputs[0].port_type = "TokenCorpus".into();
+    assert!(
+        original
+            .connected(
+                &ws,
+                &edge,
+                &ConnectionRoute::InsertTokenizer,
+                Position::default()
+            )
+            .is_err()
+    );
+    Ok(())
 }
 
 #[test]
@@ -82,6 +156,10 @@ fn editor_values_reach_cleaning_tokenization_and_corpus_wide_filters() -> Result
         g.connect(from, out, to, input, &catalog.port_compatibility)?;
     }
     let plan = Plan::compile(g)?;
+    assert_eq!(
+        plan.options.phrase_matching,
+        textflow_compute::PhraseMatching::Word
+    );
     let report = analyze(Query {
         options: plan.options,
         documents: serde_json::from_value(json!([
@@ -262,5 +340,102 @@ fn project_defaults_use_real_groups_and_preserve_filter_values_and_saved_graphs(
     let mut loaded: Workflow = serde_json::from_value(snapshot)?;
     loaded.add_for_corpus(def, Default::default(), &years);
     assert_eq!(&loaded.nodes[..g.nodes.len()], g.nodes.as_slice());
+    Ok(())
+}
+
+#[test]
+fn comparison_controls_round_trip_through_catalog_graph_and_execution() -> Result<()> {
+    let catalog = Catalog::load()?;
+    let def = catalog.definition("keyness_analysis");
+    for (name, invalid) in [
+        ("min_documents", "0"),
+        ("min_documents", "1.5"),
+        ("min_rate_difference", "-1"),
+        ("p_adjustment", "invalid"),
+        ("significance_level", "1.1"),
+    ] {
+        assert!(def.value(name, invalid, &Value::Null).is_err(), "{name}");
+    }
+    let mut graph = Workflow::default();
+    let origin = catalog.add(&mut graph, "corpus_input", &[])?;
+    let token = catalog.add(&mut graph, "tokenize", &[])?;
+    let filter = catalog.add(&mut graph, "filter_terms", &[])?;
+    graph.connect(
+        &origin,
+        "corpus",
+        &token,
+        "corpus_in",
+        &catalog.port_compatibility,
+    )?;
+    graph.connect(
+        &token,
+        "token_corpus",
+        &filter,
+        "token_corpus_in",
+        &catalog.port_compatibility,
+    )?;
+    for kind in ["group_compare", "keyness_analysis"] {
+        let mut values = vec![
+            ("group_field", "institution"),
+            ("baseline_group", "A"),
+            ("min_documents", "1"),
+            ("min_rate_difference", "5.5"),
+            ("count_unit", "document"),
+            ("smoothing", "jeffreys"),
+        ];
+        if kind == "keyness_analysis" {
+            values.extend([
+                ("comparison_group", "B"),
+                ("p_adjustment", "bonferroni"),
+                ("significance_level", "0.05"),
+            ]);
+        } else {
+            values.push(("comparison_groups_text", "B"));
+        }
+        let node = catalog.add(&mut graph, kind, &values)?;
+        if kind == "keyness_analysis" {
+            graph.node_mut(&node).unwrap().label = "两组按篇数复核".into();
+        }
+        graph.connect(
+            &filter,
+            "filtered_token_corpus",
+            &node,
+            "token_corpus_in",
+            &catalog.port_compatibility,
+        )?;
+    }
+    let saved = serde_json::to_value(&graph)?;
+    let plan = Plan::compile(serde_json::from_value(saved)?)?;
+    let options = plan.options.clone();
+    let request = serde_json::to_value(&options)?;
+    assert_eq!(request["keyness"]["min_rate_difference"], 5.5);
+    assert_eq!(request["keyness"]["significance_level"], 0.05);
+    assert_eq!(request["keyness"]["p_adjustment"], "bonferroni");
+    assert_eq!(request["group_compare"]["count_unit"], "document");
+    let mut report = analyze(Query {
+        options,
+        documents: serde_json::from_value(json!([
+            {"doc_id":"1","institution":"A","raw_text":"solar storage"},
+            {"doc_id":"2","institution":"B","raw_text":"battery battery solar storage"}
+        ]))?,
+        ..Default::default()
+    })?;
+    plan.label_primary_methods(&mut report);
+    let notes = textflow_compute::exchange::analysis_report(&report, "复算")?.notes;
+    assert!(
+        notes
+            .iter()
+            .any(|n| n.contains("两组按篇数复核") && n.contains("Bonferroni"))
+    );
+    let groups = &report.tables.extra["group_compare_table"];
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["term"], "battery");
+    assert_eq!(groups[0]["smoothed_ratio"], 3.);
+    assert_eq!(groups[0]["comparison_per_10000"], 10000.);
+    assert!(report.tables.extra["keyness_table"].is_empty());
+    assert_eq!(
+        report.operations["keyness_analysis"].details["test_count"],
+        1
+    );
     Ok(())
 }

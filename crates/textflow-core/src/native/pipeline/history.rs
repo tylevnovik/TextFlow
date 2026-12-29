@@ -146,6 +146,8 @@ pub fn persist(
         };
         let record = archive.artifact(&e.node, "export", &t)?;
         record["output_files"] = json!(e.files);
+        record["output_format"] = json!(e.format);
+        record["output_keys"] = json!(e.table_keys);
         files.extend(e.files.iter().cloned());
     }
     archive.table(&Table {
@@ -172,11 +174,38 @@ fn terms<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
         .take(25)
         .collect()
 }
-pub fn comparison(report: &Report) -> Value {
+pub fn comparison(report: &Report, plan: &Plan) -> Value {
     let t = &report.tables;
-    json!({"frequency_table":terms(t.frequency_table.iter().map(|r|r.term.as_str())),
-        "keyword_result":terms(t.keyword_result.iter().map(|r|r.keyword.as_ref())),
-        "keyword_cluster_result":t.keyword_cluster_result.iter().map(|r|r.cluster_id).collect::<HashSet<_>>().len()})
+    let owners = plan.owners();
+    let mut summary = json!({"version":2});
+    if owners.contains_key("frequency_table") {
+        summary["frequency_table"] =
+            json!(terms(t.frequency_table.iter().map(|r| r.term.as_str())));
+        summary["frequency_count"] = t.frequency_table.len().into();
+    }
+    if owners.contains_key("keyword_result") {
+        // Document and project keywords share one table. Their ranks are
+        // independent and the physical order can change on export.
+        let mut project = t
+            .keyword_result
+            .iter()
+            .filter(|r| r.scope == "project")
+            .collect::<Vec<_>>();
+        project.sort_by_key(|r| r.rank);
+        summary["keyword_scope"] = "project".into();
+        summary["keyword_count"] = project.len().into();
+        summary["keyword_result"] = json!(terms(project.into_iter().map(|r| r.keyword.as_ref())));
+    }
+    if owners.contains_key("keyword_cluster_result") {
+        summary["keyword_cluster_result"] = t
+            .keyword_cluster_result
+            .iter()
+            .map(|r| r.cluster_id)
+            .collect::<HashSet<_>>()
+            .len()
+            .into();
+    }
+    summary
 }
 
 pub fn trace(
@@ -256,11 +285,23 @@ pub fn trace(
                     || op.details.get("keyword_method").is_some()
                     || op.details.get("similarity_method").is_some()
             })
-            .map_or_else(|| algorithms::fallback(n, phrase_table), |s| s.method);
+            .map_or_else(
+                || {
+                    if n.node_type == "institution_topic_analysis"
+                        && plan.producer_of(n, "document_cluster_table_in").is_some()
+                    {
+                        "按文档聚类汇总机构主题"
+                    } else {
+                        algorithms::fallback(n, phrase_table)
+                    }
+                },
+                |s| s.method,
+            );
         algorithms[&n.node_id] = json!({"backend":"rust","method":method});
     }
     json!({"version":2,"mode":"rust","engine":report.engine,"engine_version":report.version,"workflow_hash":workflow_hash,
         "frequency_top_n":plan.config("frequency_statistics")["top_n"],
+        "preparation":report.preparation,"phrase_labels":report.phrase_labels,
         "count_inputs":plan.count_inputs(),
         "input_sha256":report.input_sha256,"dictionary_hash":dictionary_hash,"workers":report.parallelism,
         "batches":plan.batches_json(),"analysis_outputs":plan.published(),"analysis_passes":plan.pass_count(),"text_routes":report.routes,"route_names":plan.route_names(),"candidates":candidates,"groups":groups,"cache_hits":cached,"reused_documents":reused,"document_count":report.document_count,
@@ -372,11 +413,11 @@ impl Details<'_> {
                     (self.input_count, Value::Array(self.inputs.to_vec()))
                 } else {
                     let fields: &[&str] = match kind {
-                        "clean_text" => &["clean_text"],
+                        "clean_text" => &["raw_text", "clean_text"],
                         "normalize_text" => &["normalized_text"],
-                        "tokenize" => &["tokens", "phrase_hits"],
+                        "tokenize" => &["tokens", "phrase_hits", "word_rules"],
                         "apply_dictionary_rules" => &["applied_tokens"],
-                        _ => &["filtered_tokens"],
+                        _ => &["filtered_tokens", "preparation", "drop_examples"],
                     };
                     (
                         self.report

@@ -1,5 +1,6 @@
 //! Shared publication for TF-IDF and per-document keyword scores.
 use super::{Matrix, candidate, decimal};
+use crate::institutions::{Affiliations, Contribution};
 use crate::{
     InstitutionKeyword, Keyword, Options, Tables, prepare::Prepared, tuning::ProjectScoring,
 };
@@ -36,7 +37,7 @@ impl Matrix<'_> {
                     doc,
                     options,
                     tables,
-                    term,
+                    (term, KeywordFields::BODY),
                     decimal(self.values[offset], 1_000_000.),
                     seen.len(),
                 );
@@ -52,10 +53,37 @@ impl Matrix<'_> {
 
 type RelationKey = (Arc<str>, Arc<str>, Option<i64>);
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct KeywordFields(u8);
+
+impl KeywordFields {
+    pub const TITLE: Self = Self(1);
+    pub const BODY: Self = Self(2);
+    pub const KEYWORDS: Self = Self(4);
+
+    pub fn include(&mut self, source: Self) {
+        self.0 |= source.0;
+    }
+
+    fn label(self) -> &'static str {
+        match self.0 {
+            1 => "title",
+            2 => "filtered_tokens",
+            3 => "title+filtered_tokens",
+            4 => "keyword_field",
+            5 => "title+keyword_field",
+            6 => "filtered_tokens+keyword_field",
+            7 => "title+filtered_tokens+keyword_field",
+            _ => unreachable!("every ranked keyword has a source"),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Publication {
     totals: IndexMap<Arc<str>, KeywordTotal>,
-    relations: IndexMap<RelationKey, usize>,
+    relations: IndexMap<RelationKey, Contribution>,
+    affiliations: Option<Affiliations>,
     corpus_ranked: bool,
 }
 impl Publication {
@@ -72,7 +100,7 @@ impl Publication {
         doc: &Prepared,
         options: &Options,
         tables: &mut Tables,
-        term: &Arc<str>,
+        (term, sources): (&Arc<str>, KeywordFields),
         score: f64,
         rank: usize,
     ) {
@@ -83,29 +111,34 @@ impl Publication {
                 keyword: term.clone(),
                 score,
                 rank,
+                source_fields: sources.label(),
+                document_count: None,
             });
             if !self.corpus_ranked {
                 let total = self.totals.entry(term.clone()).or_default();
                 total.score += score;
                 total.best = total.best.max(score);
                 total.documents += 1;
+                total.sources.include(sources);
             }
         }
         if options.institution_keywords
-            && let Some(name) = doc.institution.as_ref().filter(|s| !s.trim().is_empty())
+            && let Some(name) = &doc.institution
         {
-            *self
-                .relations
-                .entry((
-                    name.clone(),
-                    term.clone(),
-                    if options.tuning.institution_keyword_by_year {
-                        doc.year
-                    } else {
-                        None
-                    },
-                ))
-                .or_insert(0usize) += 1;
+            let affiliations = self.affiliations.get_or_insert_with(|| {
+                Affiliations::keywords(&options.tuning).expect("validated affiliation settings")
+            });
+            let year = if options.tuning.institution_keyword_by_year {
+                doc.year
+            } else {
+                None
+            };
+            affiliations.credit(name, |org, credit| {
+                self.relations
+                    .entry((org, term.clone(), year))
+                    .or_default()
+                    .add(credit);
+            });
         }
     }
     pub(super) fn finish(self, options: &Options, tables: &mut Tables, first_seen: bool) {
@@ -149,17 +182,21 @@ impl Publication {
                     keyword,
                     score: decimal(total.score, 1_000_000.),
                     rank: i + 1,
+                    source_fields: total.sources.label(),
+                    document_count: Some(total.documents),
                 }),
         );
         tables.institution_keyword_cooccurrence = relations
             .into_iter()
-            .filter(|(_, count)| *count >= cfg.institution_keyword_min_count)
+            .filter(|(_, count)| count.documents >= cfg.institution_keyword_min_count)
             .map(|((institution, keyword, year), count)| InstitutionKeyword {
                 institution,
                 keyword,
                 year,
-                cooccurrence_count: count,
-                score: decimal((count as f64).ln_1p(), 10_000.),
+                cooccurrence_count: count.documents,
+                contribution: count.credit,
+                counting: cfg.institution_keyword_counting,
+                score: decimal(count.credit.ln_1p(), 10_000.),
             })
             .collect();
     }
@@ -181,6 +218,7 @@ struct KeywordTotal {
     score: f64,
     documents: usize,
     best: f64,
+    sources: KeywordFields,
 }
 
 #[cfg(test)]

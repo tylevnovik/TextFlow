@@ -13,7 +13,16 @@ const BGE: &str = "bge-small-zh-v1.5";
 
 impl Host {
     pub(in crate::replay) async fn coach_labs(&self, cx: &mut AsyncApp) -> Result<()> {
-        let (project, run, term) = self.personal_project(cx).await?;
+        // The export contains the full table. Personal practice finishes on
+        // a filtered row, and the next workshop must follow that selection.
+        let (project, run, first) = self.personal_project(cx).await?;
+        let term = self
+            .update(cx, |s, _, _| s.selected().map(|row| string(&row["term"])))?
+            .context("missing the filtered row at the end of personal practice")?;
+        ensure!(
+            !term.is_empty() && term != first,
+            "export unexpectedly reset the filtered selection"
+        );
         let saved = self.update(cx, |s, _, _| s.graph.draft.clone())?;
         self.evidence_exercise(&run, &term, cx).await?;
         self.corpus_exercise(cx).await?;

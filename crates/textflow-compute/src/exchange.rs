@@ -1,6 +1,11 @@
 //! UTF-8 JSON is the lossless format. CSV output is spreadsheet-friendly,
 //! including formula-leading text and multiline sources.
 mod input;
+mod methods;
+mod selection;
+pub use selection::{
+    ExportSelection, QuickScope, export_selected_cancellable, export_selected_files,
+};
 mod semantic;
 use crate::{
     Document, Query, Report, Tables,
@@ -8,6 +13,8 @@ use crate::{
 };
 use anyhow::{Context, Result};
 pub use input::JsonBudget;
+pub use methods::operation_notes as lexical_notes;
+pub use methods::{method_note, operation_notes};
 pub use semantic::semantic_notes;
 use textflow_files::{Cell, Formats, Sheet};
 
@@ -177,7 +184,7 @@ pub fn load_with_budget(path: &Path, budget: Budget) -> Result<Query> {
 pub fn summarize(report: &Report) -> Value {
     json!({"engine":report.engine,"version":report.version,"input_sha256":report.input_sha256,
         "stage":report.stage,"options":report.options,"document_count":report.document_count,
-        "resources":report.resources,
+        "resources":report.resources, "preparation":report.preparation, "phrase_labels":report.phrase_labels,
         "token_count":report.token_count,"enabled_rules":report.enabled_rules,"batches":report.batches,
         "parallelism":report.parallelism,"parallel_branches":report.parallel_branches,"clusters":report.clusters,"duration_ms":report.duration_ms})
 }
@@ -243,7 +250,7 @@ pub fn is_default_branch_label(base: &str, label: &str, ordinal: u64) -> bool {
     }
     let node = match base {
         "keyword_result" => "关键词提取",
-        "semantic_keywords" => title,
+        "semantic_keywords" | "semantic_search" | "semantic_rerank" => title,
         _ => return false,
     };
     let label = label.trim();
@@ -321,7 +328,13 @@ fn base_sheets(t: &Tables) -> Result<Vec<Sheet<'_>>> {
             term_a: Cell::Text(&r.term_a),
             term_b: Cell::Text(&r.term_b),
             cooccurrence_count: Cell::number(r.cooccurrence_count),
+            document_support: Cell::number(r.document_support),
+            count_unit: Cell::Text(r.count_unit),
             score: Cell::number(r.score),
+            score_method: Cell::Text(r.score_method),
+            unit_support_a: Cell::number(r.unit_support_a),
+            unit_support_b: Cell::number(r.unit_support_b),
+            total_units: Cell::number(r.total_units),
         })
         .with_chart_rows(top(
             pairs.len(),
@@ -343,137 +356,125 @@ fn base_sheets(t: &Tables) -> Result<Vec<Sheet<'_>>> {
     }
     Ok(sheets)
 }
-/// Read recorded choices from both a live computation and an archived plan.
-/// No model, corpus or current node defaults are needed to reissue a report.
-pub fn lexical_notes<'a>(
-    operations: impl IntoIterator<Item = (&'a str, &'a Value)>,
-) -> Vec<String> {
-    let mut notes = vec![];
-    for (method, data) in operations {
-        let branch = data["output_ordinal"]
-            .as_u64()
-            .filter(|&i| i > 1)
-            .map_or_else(String::new, |i| format!(" · 输出 {i}"));
-        if let Some(measure) = data["similarity_method"].as_str() {
-            let metric = match measure {
-                "cosine" => "比较 TF-IDF 向量方向。",
-                "jaccard" => "交集词数除以并集词数。同一词项在每篇只计一次。",
-                "dice" => "交集词数的两倍除以两篇词数之和。同一词项在每篇只计一次。",
-                _ => continue,
-            };
-            notes.push(format!(
-                "{method}{branch}。{metric}先按 {} 筛选，再保留最多 {} 对。",
-                data["minimum"], data["limit"]
-            ));
-        }
-        let Some(keyword_method) = data["keyword_method"].as_str() else {
-            continue;
-        };
-        let mut summary = match data["project_scoring"].as_str() {
-            Some("corpus") => "项目级按完整语料重新计算，保留文档边界，不受单篇截取数量影响。",
-            Some("mean") => "项目级取各篇入选得分的平均值。",
-            Some("maximum") => "项目级取各篇入选得分的最大值。",
-            Some("documents") => "项目级按入选文档数计分。",
-            _ => "项目级按各篇保留词的平均分和覆盖篇数加权汇总。",
-        }
-        .to_string();
-        if let Some(n) = data["project_min_docs"].as_u64().filter(|&n| n > 1) {
-            summary.push_str(&format!("项目词至少覆盖 {n} 篇文档。"));
-        }
-        if let Some(n) = data["keyword_min_chars"].as_u64().filter(|&n| n > 1) {
-            summary.push_str(&format!("候选词至少含 {n} 个非空白字符。"));
-        }
-        if let Some(by_year) = data["institution_keyword_by_year"].as_bool() {
-            let group = if by_year { "分年" } else { "跨年" };
-            let min = data["institution_keyword_min_count"].as_u64().unwrap_or(1);
-            summary.push_str(&format!("机构关键词{group}统计，至少关联 {min} 篇文档。"));
-        }
-        match keyword_method {
-            "yake" => {
-                let fields = data["source_fields"]
-                    .as_array()
-                    .map(|fields| {
-                        fields
-                            .iter()
-                            .filter_map(|v| match v.as_str()? {
-                                "title" => Some("标题"),
-                                "filtered_tokens" => Some("过滤词项"),
-                                "keyword_field" => Some("关键词字段"),
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>()
-                            .join("、")
-                    })
-                    .unwrap_or_else(|| "标题、过滤词项、关键词字段".into());
-                let max = data["max_ngram"].as_u64().unwrap_or(3);
-                notes.push(format!("{method}{branch}。从{fields}生成最多含 {max} 个词的候选。文档分数为 1/(1+原始分)。{summary}{} 篇因缺少候选改用过滤词频。",data["fallback_documents"]));
-            }
-            "tfidf" => notes.push(format!(
-                "{method}{branch}。按词频和逆文档频率计算关键词权重。{summary}"
-            )),
-            _ if data["project_scoring"].is_string() => {
-                let mut note = format!(
-                    "{method}{branch}。从过滤词项中提取，单篇得分为{}。{summary}有 {} 篇没有候选。",
-                    data["score"].as_str().unwrap_or("算法分数"),
-                    data["empty_documents"]
-                );
-                if let Some(checked) = data["boundaries"]["source_checked_documents"].as_u64() {
-                    note.push_str(&format!(
-                        "核对了 {checked} 篇的原文间隔，断开 {} 处。",
-                        data["boundaries"]["gap_count"]
-                    ));
-                }
-                notes.push(note);
-            }
-            _ => {}
-        }
-    }
-    notes
-}
-
 pub fn analysis_report<'a>(
     report: &'a Report,
     title: &'a str,
 ) -> Result<textflow_files::Report<'a>> {
+    Ok(scoped_report(
+        report,
+        title,
+        QuickScope::Full,
+        sheets(&report.tables)?,
+    ))
+}
+
+fn scoped_report<'a>(
+    report: &'a Report,
+    title: &'a str,
+    scope: QuickScope<'_>,
+    selected: Vec<Sheet<'a>>,
+) -> textflow_files::Report<'a> {
+    let full = scope == QuickScope::Full;
+    // A summary may request a table that is empty after row filtering.
+    // Derive its notes from what is actually being written.
+    let include = |kind: &str| {
+        full || crate::analysis_outputs(kind)
+            .iter()
+            .any(|key| selected.iter().any(|sheet| sheet.key == *key))
+    };
     let mut notes = vec![format!(
         "由 TextFlow Compute {} 生成。输入与参数的 SHA-256 摘要为 {}。",
         report.version, report.input_sha256
     )];
     let o = &report.options;
-    notes.extend(semantic_notes(
-        report
+    if full {
+        notes.extend(semantic_notes(
+            report
+                .operations
+                .iter()
+                .map(|(key, op)| (key.as_str(), &op.details)),
+        ));
+    }
+    let keyword_tfidf = (include("keyword_extraction") || include("institution_keyword_analysis"))
+        && report
             .operations
-            .iter()
-            .map(|(key, op)| (key.as_str(), &op.details)),
-    ));
-    if report.batches.contains(&"tfidf") {
+            .get("keyword_extraction")
+            .is_some_and(|op| op.details["keyword_method"] == "tfidf");
+    if report.batches.contains(&"tfidf")
+        && (full
+            || keyword_tfidf
+            || [
+                "feature_term_selection",
+                "similarity_analysis",
+                "document_clustering",
+                "keyword_clustering",
+                "topic_modeling",
+                "institution_topic_analysis",
+                "cluster_evaluation",
+            ]
+            .into_iter()
+            .any(include))
+    {
         notes.push("词项矩阵按平滑 TF-IDF 计算词权重。".into());
     }
-    notes.extend(lexical_notes(
-        report
-            .operations
-            .values()
-            .map(|run| (run.method, &run.details)),
-    ));
-    for (label, cluster) in [
-        ("文档", &report.clusters.documents),
-        ("关键词", &report.clusters.terms),
+    if full {
+        notes.extend(operation_notes(
+            report
+                .operations
+                .values()
+                .map(|run| (run.method, &run.details)),
+        ));
+    } else {
+        // Notes may quote a grouping value, a user-entered branch name or
+        // a sample network path even after those tables have been removed.
+        for (kind, run) in &report.operations {
+            if include(kind)
+                && let Some(body) = methods::compose(run.method, &run.details, |_| {
+                    matches!(
+                        kind.as_str(),
+                        "institution_keyword_analysis" | "institution_topic_analysis"
+                    )
+                })
+            {
+                notes.push(format!("{}。{body}", run.method));
+            }
+        }
+    }
+    for (kind, label, cluster) in [
+        ("document_clustering", "文档", &report.clusters.documents),
+        ("keyword_clustering", "关键词", &report.clusters.terms),
     ] {
-        if let Some(c) = cluster {
+        if !include(kind) {
+            continue;
+        }
+        if let Some(c) = cluster
+            && c.groups == 0
+        {
+            notes.push(format!(
+                "{label}没有可用于球面 K 均值聚类的向量，跳过 {} 个零向量，未执行拟合。",
+                c.zero_rows
+            ));
+        } else if let Some(c) = cluster {
             notes.push(format!("{label}使用球面 K 均值聚类。计划 {} 组，实际 {} 组。跳过 {} 个零向量，执行 {} 轮，{}。",c.requested,c.groups,c.zero_rows,c.iterations,if c.converged{"已收敛"}else{"达到迭代上限"}));
         }
     }
-    if o.document_clusters {
-        notes.push(if o.cluster_evaluation {
-            "文档散点图为二维投影。轮廓系数及 Davies–Bouldin 指数基于图中的二维欧氏距离，衡量该投影中的分离程度。"
-        } else {"文档散点图使用二维投影，仅供探索。"}.into());
+    if include("document_clustering")
+        && o.document_clusters
+        && !report.tables.clustering_result.is_empty()
+    {
+        notes.push("文档散点图使用二维投影，仅供探索。".into());
     }
     for (label, kind) in [
         ("主题模型", "topic_modeling"),
         ("机构主题", "institution_topic_analysis"),
     ] {
-        if let Some(op) = report.operations.get(kind) {
+        if include(kind)
+            && let Some(op) = report.operations.get(kind)
+        {
             let m = &op.details;
+            if kind == "institution_topic_analysis" && m["input_port"] == "token_corpus_in" {
+                notes.push("机构主题沿用旧版词项输入，直接对上游词项矩阵建模，不使用关键词聚类或文档聚类结果。".into());
+            }
             if let Some(algorithm) = m["algorithm"].as_str() {
                 notes.push(format!("{label}基于 TF-IDF 矩阵，用 {} 提取 {} 个主题。保留 {} 个特征，迭代 {} 轮，{}。{}",
                     algorithm.to_uppercase(),m["groups"],m["features"],m["iterations"],if m["converged"]==true {"已收敛"} else {"达到迭代上限"},
@@ -481,36 +482,34 @@ pub fn analysis_report<'a>(
             }
         }
     }
-    if o.institution_topics && o.institution_topic_k.is_none() {
+    if include("institution_topic_analysis")
+        && o.institution_topics
+        && o.institution_topic_k.is_none()
+    {
         notes.push("快速统计的机构主题根据文档簇汇总，使用各簇的代表词命名。".into());
     }
-    if o.network
-        .as_ref()
-        .is_some_and(|n| n.main_path_mode.is_some())
+    if full
+        && o.network
+            .as_ref()
+            .is_some_and(|n| n.main_path_mode.is_some())
     {
         notes.push(
             "主路径由词项共现网络推导，边方向受端点顺序影响。共现关系本身不能证明文献引证方向。"
                 .into(),
         );
     }
-    if let Some(tech) = &o.technology {
-        notes.push(format!("技术指标以 {} 年为截止年，比较近三年和此前五年。分类依据预设阈值，仅用于筛选待核查的词项。",tech.indicator_current_year));
-    }
-    if let Some(c) = &o.keyness {
-        notes.push(format!("关键性分析以「{}」为基准组，与「{}」比较。对数似然比 G² 衡量分布差异，方向请结合两组相对频率判断。",c.baseline_group,c.comparison_group));
-    }
     for (key, label) in [
         ("result_gate", "阈值检查"),
         ("manual_review_gate", "人工复核"),
     ] {
-        if let Some(op) = report.operations.get(key) {
+        if full && let Some(op) = report.operations.get(key) {
             notes.push(format!(
                 "{label}收到 {} 条记录，放行 {} 条。",
                 op.input_count, op.output_count
             ));
         }
     }
-    Ok(textflow_files::Report {
+    textflow_files::Report {
         title,
         summary: vec![
             ("文档", report.document_count.to_string()),
@@ -519,8 +518,8 @@ pub fn analysis_report<'a>(
             ("分析耗时", format!("{:.1} ms", report.duration_ms)),
         ],
         notes,
-        sheets: sheets(&report.tables)?,
-    })
+        sheets: selected,
+    }
 }
 
 pub fn export(report: &Report, dir: &Path) -> Result<Vec<PathBuf>> {
@@ -595,47 +594,17 @@ pub fn export_cancellable(
     formats: Formats,
     control: &crate::RunControl,
 ) -> Result<Vec<PathBuf>> {
-    guarded_export(control, report.resources.as_ref(), |control| {
-        textflow_files::publish(dir, |stage| {
-            let check = || control.check();
-            let mut view = analysis_report(report, "语料分析报告")?;
-            for sheet in &mut view.sheets {
-                sheet.set_checkpoint(&check);
-            }
-            let json = || -> Result<PathBuf> {
-                let path = stage.join("report.json");
-                write_report_json(report, File::create_new(&path)?, control)?;
-                Ok(path)
-            };
-            let render = || -> Result<Vec<PathBuf>> {
-                let (files, _) = view.write_scheduled(stage, formats, 320, None, &|| {
-                    Ok(control.memory_budget()?.usable_bytes)
-                })?;
-                Ok(files.into_iter().map(|f| f.path).collect())
-            };
-            use textflow_kernels::runtime;
-            let (tables, report_path) = runtime::install(|| {
-                if runtime::threads() > 1
-                    && report
-                        .resources
-                        .as_ref()
-                        .is_none_or(|g| !g.estimate.sequential_branches)
-                {
-                    rayon::join(render, json)
-                } else {
-                    (render(), json())
-                }
-            });
-            let mut files = tables?;
-            files.push(report_path?);
-            let destinations = files
-                .into_iter()
-                .map(|p| Ok(dir.join(p.strip_prefix(stage)?)))
-                .collect::<Result<Vec<_>>>()?;
-            control.publish()?;
-            Ok(destinations)
-        })
-    })
+    export_selected_cancellable(
+        report,
+        dir,
+        ExportSelection {
+            title: "语料分析报告",
+            scope: QuickScope::Full,
+            formats,
+            json: true,
+        },
+        control,
+    )
 }
 #[cfg(test)]
 mod request_tests {

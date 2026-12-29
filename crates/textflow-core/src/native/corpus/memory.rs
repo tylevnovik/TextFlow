@@ -191,6 +191,21 @@ impl Preview {
         check_read(budget, self.retained, "保留所选文件的预览")
     }
 
+    /// The second, streaming pass holds three ID indexes, one body index,
+    /// and at most one file reader in addition to the bounded previews.
+    pub fn plan(&mut self, budget: Budget, keys: u64) -> Result<()> {
+        let peak = self
+            .retained
+            .saturating_add(keys)
+            .saturating_add(self.import.reader);
+        self.peak = self.peak.max(peak);
+        check_read(budget, peak, "核对所有行及重复项")
+    }
+
+    pub fn keep_plans(&mut self, value: &Value) {
+        self.retained = self.retained.saturating_add(retained(value));
+    }
+
     pub fn report(&self, budget: Budget) -> Value {
         let import = self.import.peak();
         let mut summary = format!(

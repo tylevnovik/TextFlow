@@ -22,22 +22,21 @@ enum TableSource {
 }
 impl Stored {
     fn with_run_label(mut self, run: &Value, source: TableSource) -> Self {
+        // Old runs recorded the method on the owner, not in each row.
+        // Annotate only the in-memory export copy of a bounded retrieval table.
+        if crate::retrieval::is_search(&self.key)
+            && let Rows::Dynamic(records) = &mut self.rows
+        {
+            let info = crate::retrieval::audit(&run["execution_plan"], &self.key);
+            crate::retrieval::describe_legacy_scores(info, records);
+        }
         let base = textflow_compute::result_base(&self.key);
         let keyword = matches!(base, "keyword_result" | "semantic_keywords");
         // The missing-workbook path historically uses the raw keys for other branches.
         if !keyword && matches!(source, TableSource::CurrentWorkbook) {
             return self;
         }
-        let metadata = &run["execution_plan"]["analysis_outputs"][self.key.as_str()];
-        if let Some(number) = metadata["ordinal"].as_u64().filter(|n| *n > 1) {
-            let title = exchange::table_label(base);
-            let label = field(metadata, "label");
-            self.label = if keyword && exchange::is_default_branch_label(base, label, number) {
-                format!("{title} · {number}")
-            } else {
-                format!("{title} · {number} {label}")
-            };
-        }
+        self.label = crate::export::table_label(run, &self.key);
         self
     }
 }
@@ -115,25 +114,28 @@ pub(super) fn write(
     run: &Value,
     stage: &Path,
     formats: Formats,
-    include_audit: bool,
+    selection: &[&crate::export::Table],
+    project: &str,
     task: &mut Task<'_>,
-) -> Result<Vec<PathBuf>> {
+) -> Result<Vec<textflow_files::OutputFile>> {
     let control = task.control;
     let mut db = src.db()?;
     let tx = db.transaction()?;
     let mut get=tx.prepare("SELECT payload_json_gz,row_count FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table'")?;
     let run_id = field(run, "run_id");
+    let keys = selection
+        .iter()
+        .map(|t| t.key.as_str())
+        .collect::<HashSet<_>>();
     let selected = rows(&run["artifacts"])
         .iter()
         .filter(|a| a["kind"] == "table" && a["row_count"] != 0)
-        .filter(|a| {
-            include_audit
-                || !matches!(
-                    textflow_compute::result_base(field(a, "result_key")),
-                    "audit_table" | "metadata_audit_table" | "filtered_documents"
-                )
-        })
+        .filter(|a| keys.contains(field(a, "result_key")))
         .collect::<Vec<_>>();
+    ensure!(
+        selected.len() == keys.len() && keys.len() == selection.len(),
+        "历史数据表与导出范围不一致，请刷新运行记录"
+    );
     let n = selected.len();
     let tables = selected.into_iter().enumerate().map(|(i, a)| {
         let key = field(a, "result_key");
@@ -161,26 +163,95 @@ pub(super) fn write(
         );
         Ok(decode_checked(key, count, blob, control)?.with_run_label(run, TableSource::Snapshot))
     });
-    let title = format!("{} · 历史结果", field(run, "workflow_name"));
+    let plan = &run["execution_plan"];
+    let original = field(plan, "project_name");
+    let name = if original.is_empty() {
+        project
+    } else {
+        original
+    };
+    let title = format!("{name} · {} · 历史结果", field(run, "workflow_name"));
     let mut summary = vec![
         ("运行时间", field(run, "started_at").into()),
         ("处理文档", run["processed_document_count"].to_string()),
     ];
-    let plan = &run["execution_plan"];
+    for (key, label) in [("token_count", "保留词项"), ("enabled_rules", "启用规则")] {
+        if let Some(count) = plan[key].as_u64() {
+            summary.push((label, count.to_string()));
+        }
+    }
     if !field(plan, "engine").is_empty() {
-        summary.push(("引擎", field(plan, "engine").into()))
+        summary.push((
+            "引擎",
+            format!(
+                "{} {}",
+                field(plan, "engine"),
+                field(plan, "engine_version")
+            ),
+        ))
     }
     let mut notes = vec![format!(
-        "依据运行 {run_id} 的数据表重新排版，没有重新计算。"
+        "依据运行 {run_id} 的数据表重新排版，没有重新计算。重建时间 {}。",
+        store::now()?
     )];
-    if !include_audit {
+    if original.is_empty() {
+        notes.push("旧记录未保存运行时的项目名，标题使用当前项目名。".into());
+    }
+    let scope = field(run, "run_scope_summary");
+    notes.push(if scope.is_empty() {
+        "旧记录未保存运行范围说明。".into()
+    } else {
+        format!("原始运行范围 · {scope}")
+    });
+    notes.push(format!(
+        "本次重建选取 {} 张非空表。方法与输入摘要对应原始运行。",
+        selection.len()
+    ));
+    if keys.iter().any(|k| crate::export::is_audit(k)) {
+        notes.push("所选表包含逐篇词项或审计记录，分享前请检查敏感信息。".into())
+    } else {
         notes.push("未包含规则命中、元数据修改和过滤后的逐篇词项。".into())
     }
+    if let Some(source) = plan["result_reuse_source"].as_str() {
+        notes.push(format!(
+            "输入及分析参数与 {source} 完全相同，本次复用该次计算的结果。"
+        ));
+    }
+    notes.extend(method_notes(run));
+    let report = textflow_files::Report {
+        title: &title,
+        summary,
+        notes,
+        sheets: vec![],
+    };
+    let mut output = report.archive(stage, formats, 320)?;
+    add_tables(&mut output, tables, control)?;
+    task.step(0.86, "整理历史结果与输出文件")?;
+    runtime::install(|| {
+        output.finish_files(&|| control.check(), &|| {
+            Ok(control.memory_budget()?.usable_bytes)
+        })
+    })
+}
+
+fn method_notes(run: &Value) -> Vec<String> {
+    let plan = &run["execution_plan"];
+    let mut notes = rows(&plan["report_notes"])
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    if !notes.is_empty() {
+        return notes;
+    }
+    // A pre-snapshot run can contain method names and measured iterations
+    // without the full report. Never substitute this version's defaults.
+    notes.push("旧记录缺少原报告的完整方法说明。下列内容仅据保存的执行计划整理，未记录的迭代或收敛信息无法恢复。".into());
     if !field(plan, "input_sha256").is_empty() {
         notes.push(format!(
             "输入与参数摘要 SHA-256 为 {}。",
             field(plan, "input_sha256")
-        ))
+        ));
     }
     if let Some(operations) = plan["operations"].as_object() {
         notes.extend(exchange::lexical_notes(
@@ -193,21 +264,34 @@ pub(super) fn write(
                 .iter()
                 .map(|(key, op)| (key.as_str(), &op["details"])),
         ));
+        for op in operations.values() {
+            let m = &op["details"];
+            let Some(method) = m["algorithm"].as_str() else {
+                continue;
+            };
+            let mut facts = vec![method.to_uppercase()];
+            for (key, label) in [
+                ("groups", "组数"),
+                ("features", "特征数"),
+                ("iterations", "迭代轮数"),
+            ] {
+                if let Some(n) = m[key].as_u64() {
+                    facts.push(format!("{label} {n}"));
+                }
+            }
+            if let Some(done) = m["converged"].as_bool() {
+                facts.push(if done { "已收敛" } else { "未收敛" }.to_owned());
+            }
+            notes.push(format!("{} · {}。", field(op, "method"), facts.join("，")));
+        }
     }
-    let report = textflow_files::Report {
-        title: &title,
-        summary,
-        notes,
-        sheets: vec![],
-    };
-    let mut output = report.archive(stage, formats, 320)?;
-    add_tables(&mut output, tables, control)?;
-    task.step(0.86, "整理历史结果与输出文件")?;
-    runtime::install(|| {
-        output.finish_scheduled(&|| control.check(), &|| {
-            Ok(control.memory_budget()?.usable_bytes)
-        })
-    })
+    for node in rows(&run["node_runs"]) {
+        let method = field(&plan["algorithms"][field(node, "node_id")], "method");
+        if !method.is_empty() && !field(node, "node_type").starts_with("save_") {
+            notes.push(format!("{} · {method}。", field(node, "label")));
+        }
+    }
+    notes
 }
 
 fn add_tables(

@@ -50,7 +50,7 @@ struct Rule {
     required: bool,
 }
 struct Piece {
-    key: String,
+    target: Option<String>,
     candidates: Vec<usize>,
 }
 
@@ -62,9 +62,11 @@ pub(super) struct Mapping {
     delimiter: String,
     skip_empty: bool,
     fallback_title: Option<usize>,
+    fallback_raw: bool,
 }
 
 pub(super) struct Mapped {
+    pub auto_id: bool,
     pub doc: Value,
     pub missing: Vec<String>,
     pub sources: Vec<String>,
@@ -116,9 +118,18 @@ impl Mapping {
         if fields.is_empty() {
             fields.push("raw_text");
         }
+        let columns = rows(&build["source_columns"]);
+        let mut fallback_raw = true;
         let pieces = fields
             .into_iter()
             .map(|key| {
+                if columns.iter().any(|column| column == key) {
+                    fallback_raw = false;
+                    return Piece {
+                        target: None,
+                        candidates: direct.get(key).copied().into_iter().collect(),
+                    };
+                }
                 let mut candidates = find(key).into_iter().collect::<Vec<_>>();
                 for r in &rules {
                     if r.source == key {
@@ -126,7 +137,7 @@ impl Mapping {
                     }
                 }
                 Piece {
-                    key: key.into(),
+                    target: Some(key.into()),
                     candidates,
                 }
             })
@@ -141,7 +152,11 @@ impl Mapping {
                 .into(),
             delimiter: build["delimiter"].as_str().unwrap_or("\n\n").to_string(),
             skip_empty: build["skip_empty"] != false,
-            fallback_title: direct.get("title").copied(),
+            fallback_title: direct
+                .get("title")
+                .copied()
+                .filter(|_| build["implicit_title"] != false),
+            fallback_raw,
         })
     }
 
@@ -186,20 +201,48 @@ impl Mapping {
         let mut sources = Vec::new();
         let mut seen = HashSet::new();
         for part in &self.pieces {
-            if let Some(i) =
-                resolve(&part.candidates).or_else(|| targets.get(part.key.as_str()).copied())
+            if let Some(i) = resolve(&part.candidates)
+                .or_else(|| part.target.as_deref().and_then(|k| targets.get(k).copied()))
             {
-                let text = value_text(&row[i]);
-                if seen.insert(text.clone()) {
-                    pieces.push(text);
+                // An alias and a mapped target can point to the same cell.
+                // Equal answers in different columns are independent evidence.
+                if seen.insert(i) {
+                    pieces.push(value_text(&row[i]));
                     sources.push(self.fields[i].clone());
                 }
             } else if !self.skip_empty {
                 pieces.push(String::new());
             }
         }
-        let mut raw = pieces.join(&self.delimiter).trim().to_owned();
-        if raw.is_empty()
+        // Keep source boundaries even when the user chooses a single space
+        // as delimiter. Offsets are byte positions in the *trimmed* raw text.
+        let joined = if sources.is_empty() {
+            String::new()
+        } else {
+            pieces.join(&self.delimiter)
+        };
+        let trim = joined.len() - joined.trim_start().len();
+        let mut raw = if joined.trim().len() == joined.len() {
+            joined
+        } else {
+            joined.trim().to_owned()
+        };
+        let mut breaks = Vec::new();
+        if sources.len() > 1 {
+            let mut cursor = 0usize;
+            let mut first = true;
+            for piece in &pieces {
+                if !piece.trim().is_empty() {
+                    if !first {
+                        breaks.push(cursor.saturating_sub(trim));
+                    }
+                    first = false;
+                }
+                cursor += piece.len() + self.delimiter.len();
+            }
+        }
+        if self.fallback_raw
+            && raw.is_empty()
             && let Some(&i) = targets.get("raw_text")
         {
             raw = value_text(&row[i]).trim().into();
@@ -207,7 +250,8 @@ impl Mapping {
         }
         let hash = raw_hash(&raw);
         let mut doc_id = value_text(get("doc_id")).trim().to_owned();
-        if doc_id.is_empty() {
+        let auto_id = doc_id.is_empty();
+        if auto_id {
             doc_id = format!("{stem}-{}", &hash[..12]);
         }
         let mut title = value_text(get("title"));
@@ -216,8 +260,40 @@ impl Mapping {
         {
             title = value_text(&row[i]);
         }
-        if title.trim().is_empty() {
+        let generated = title.trim().is_empty();
+        if generated {
             title = stem.into();
+        }
+        // Reserved provenance must not be set by an input column. Real titles
+        // can be identical to the file name, so remember both cases.
+        extra.insert(
+            "_title_origin".into(),
+            if generated { "filename" } else { "field" }.into(),
+        );
+        extra.insert("_body_fields".into(), json!(sources));
+        for (key, column) in [
+            (
+                "_title_field",
+                targets
+                    .get("title")
+                    .copied()
+                    .or(self.fallback_title)
+                    .filter(|_| !generated),
+            ),
+            ("_keyword_field", targets.get("keyword_field").copied()),
+        ] {
+            extra.remove(key);
+            if let Some(index) = column {
+                extra.insert(key.into(), self.fields[index].clone().into());
+            }
+        }
+        extra.remove("_body_breaks");
+        extra.remove("_body_delimiter");
+        if !breaks.is_empty() {
+            extra.insert("_body_breaks".into(), json!(breaks));
+            if !self.delimiter.trim().is_empty() {
+                extra.insert("_body_delimiter".into(), self.delimiter.clone().into());
+            }
         }
         let ty = get("source_type");
         if present(ty) {
@@ -250,6 +326,7 @@ impl Mapping {
             };
         }
         Mapped {
+            auto_id,
             doc,
             sources,
             missing,
@@ -284,7 +361,11 @@ mod tests {
         assert_eq!(result.sources, ["aa（中）", "Text"]);
         assert_eq!(result.doc["raw_text"], "A | B");
         assert_eq!(result.doc["doc_id"], "001");
-        assert_eq!(result.doc["extra_metadata"], json!({"p":3,"other":false}));
+        assert_eq!(
+            result.doc["extra_metadata"],
+            json!({"p":3,"other":false,
+            "_title_origin":"field","_title_field":"aa（中）","_body_fields":["aa（中）","Text"],"_body_breaks":[4],"_body_delimiter":" | "})
+        );
         assert!(result.missing.is_empty());
         let result = plan.map(
             &[
@@ -301,5 +382,95 @@ mod tests {
         assert_eq!(result.sources, ["ab"]);
         assert_eq!(result.doc["raw_text"], "B");
         assert_eq!(result.doc["extra_metadata"]["Text"], "C");
+        assert_eq!(result.doc["extra_metadata"]["_title_origin"], "filename");
+        assert_eq!(result.doc["extra_metadata"]["_body_fields"], json!(["ab"]));
+        assert!(result.doc["extra_metadata"].get("_body_breaks").is_none());
+    }
+
+    #[test]
+    fn field_boundaries_preserve_trimmed_byte_offsets_and_real_titles_matching_stem() {
+        let t = json!({"field_mappings":[{"source_field":"source","target_field":"title"}],
+            "text_build":{"fields":["missing","first","also_missing","last"],"skip_empty":false,"delimiter":" "}});
+        let names = ["source", "first", "last", "_title_origin", "_body_breaks"].map(String::from);
+        let row = Mapping::compile(&names, &t).unwrap().map(
+            &[
+                json!("paper"),
+                json!("  水文"),
+                json!("solar "),
+                json!("filename"),
+                json!([1]),
+            ],
+            "paper",
+        );
+        assert_eq!(row.doc["raw_text"], "水文  solar");
+        assert_eq!(row.doc["extra_metadata"]["_title_origin"], "field");
+        assert_eq!(row.doc["extra_metadata"]["_body_breaks"], json!([8]));
+    }
+
+    #[test]
+    fn selected_columns_do_not_pull_in_another_columns_content() {
+        use crate::ingest::select_body_column;
+        let mut template = json!({"field_mappings":[
+            {"source_field":"abstract","target_field":"raw_text","aliases":["text"]}],
+            "text_build":{"fields":["abstract"]}});
+        let headers = ["评价内容", "abstract", "raw_text", "text"].map(String::from);
+        let values = [json!(""), json!(null), json!(" "), json!("客服答复")];
+        let map = |t: &Value| Mapping::compile(&headers, t).unwrap().map(&values, "问卷");
+        // Unmodified templates still support row-level alias fallback.
+        assert_eq!(map(&template).doc["raw_text"], "客服答复");
+        for key in ["评价内容", "abstract", "raw_text", "缺失的列"] {
+            select_body_column(&mut template, key, false);
+            let row = map(&template);
+            assert_eq!(row.doc["raw_text"], "", "{key}");
+            assert!(row.sources.is_empty());
+        }
+        select_body_column(&mut template, "text", true);
+        assert_eq!(map(&template).sources, ["text"]);
+    }
+
+    #[test]
+    fn disabling_or_changing_title_prevents_implicit_use_of_the_title_column() {
+        use crate::ingest::revise_with_columns;
+        let template = json!({"field_mappings":[
+            {"source_field":"title","target_field":"title"},
+            {"source_field":"abstract","target_field":"raw_text","aliases":["text"]}],
+            "text_build":{"fields":["title","abstract"]}});
+        let headers = ["title", "标题", "abstract", "text"].map(String::from);
+        let columns = headers.clone().map(Value::from);
+        let map = |t: &Value| {
+            Mapping::compile(&headers, t)
+                .unwrap()
+                .map(
+                    &[json!("旧列"), json!(null), json!(null), json!("回复")],
+                    "问卷",
+                )
+                .doc
+        };
+        for source in ["", "标题"] {
+            let form = json!({"source-0":source,"source-1":"abstract","body":"abstract"});
+            let t = revise_with_columns(&template, &form, &columns).unwrap();
+            let row = map(&t);
+            assert_eq!(row["title"], "问卷");
+            assert_eq!(row["extra_metadata"]["_title_origin"], "filename");
+            assert!(row["extra_metadata"].get("_title_field").is_none());
+            assert_eq!(row["raw_text"], "");
+        }
+        let legacy = json!({"text_build":{"fields":["text"]}});
+        assert_eq!(map(&legacy)["title"], "旧列");
+    }
+
+    #[test]
+    fn each_distinct_column_counts_even_if_answers_match_but_delimiters_alone_are_empty() {
+        let template = json!({"field_mappings":[{"source_field":"A","target_field":"raw_text"}],
+            "text_build":{"fields":["A","raw_text","B"],"delimiter":" | ","skip_empty":false}});
+        let headers = ["A", "B"].map(String::from);
+        let plan = Mapping::compile(&headers, &template).unwrap();
+        let row = plan.map(&[json!("满意"), json!("满意")], "问卷");
+        assert_eq!(row.doc["raw_text"], "满意 | 满意");
+        assert_eq!(row.sources, ["A", "B"]);
+        assert_eq!(row.doc["extra_metadata"]["_body_breaks"], json!([9]));
+        let empty = plan.map(&[json!(" "), json!(null)], "问卷");
+        assert_eq!(empty.doc["raw_text"], "");
+        assert!(empty.sources.is_empty());
     }
 }

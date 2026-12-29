@@ -53,6 +53,7 @@ fn chart_projections_keep_ties_and_unsorted_custom_data() -> Result<()> {
                 term_b: format!("b{i}").into(),
                 cooccurrence_count: 100 - i / 2,
                 score: 0.1,
+                ..Default::default()
             })
             .collect(),
         keyword_result: (0..42)
@@ -62,6 +63,8 @@ fn chart_projections_keep_ties_and_unsorted_custom_data() -> Result<()> {
                 doc_id: Some(format!("{i}").into()),
                 score: 0.3,
                 rank: i,
+                source_fields: "filtered_tokens",
+                document_count: None,
             })
             .collect(),
         ..Tables::default()
@@ -73,6 +76,8 @@ fn chart_projections_keep_ties_and_unsorted_custom_data() -> Result<()> {
         doc_id: None,
         score: 0.4,
         rank: 1,
+        source_fields: "filtered_tokens",
+        document_count: Some(1),
     });
     check(&t)?;
     t.cooccurrence_table.reverse();

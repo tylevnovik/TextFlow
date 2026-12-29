@@ -115,6 +115,7 @@ fn same_named_sinks_keep_their_own_settings_across_reissue() -> Result<()> {
         run: "original",
         plan: &plan,
         title: report.title,
+        scope: "本次筛选 1 篇。",
         cache: &cache,
         control: &control,
     };
@@ -128,6 +129,7 @@ fn same_named_sinks_keep_their_own_settings_across_reissue() -> Result<()> {
                 continue;
             }
             assert_eq!(export.files.len(), 1);
+            assert_eq!(export.table_keys, ["frequency_table"]);
             let path = export.files[0]
                 .strip_prefix(&format!("runs/{run}/"))
                 .unwrap();
@@ -169,6 +171,7 @@ fn same_named_sinks_keep_their_own_settings_across_reissue() -> Result<()> {
         let html = std::str::from_utf8(&files[&brief])?;
         assert!(html.contains("<h1>摘要 &lt;A&amp;B&gt;</h1>") && !html.contains("<svg"));
         assert!(html.contains(&format!("运行编号 {run}")));
+        assert!(html.contains("项目「原始标题」") && html.contains("本次筛选 1 篇。"));
         assert_eq!(html.matches("<tr>").count(), 2);
         Ok(files)
     };

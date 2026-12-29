@@ -221,16 +221,17 @@ impl Focus {
         ops.insert("focus_terms".into(), stage);
         labels.run(docs, Some(&focus), options, t, ops);
         let start = Instant::now();
-        let rows = if self.consumers.is_empty() {
-            Default::default()
-        } else {
-            shared_statistics(
-                docs.iter()
-                    .zip(focus)
-                    .map(|(d, words)| (d.id.as_ref(), d.year, words)),
-                req,
-            )
-        };
+        let rows =
+            if !req.frequency && !req.by_document && !req.by_year && req.cooccurrence.is_none() {
+                Default::default()
+            } else {
+                shared_statistics(
+                    docs.iter()
+                        .zip(focus)
+                        .map(|(d, words)| (d.id.as_ref(), d.year, words)),
+                    req,
+                )
+            };
         ops.insert(
             "focused_statistics".into(),
             StageRun::elapsed(

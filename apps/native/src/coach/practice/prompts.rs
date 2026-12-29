@@ -327,7 +327,7 @@ impl Studio {
             let Some(value) = e.guide_value(&key, cx) else {
                 anyhow::bail!("映射表单已改变，请退出练习后检查预览。")
             };
-            if value.replace("\r\n", "\n") == wanted {
+            if import::matches_field(&key, &value, &wanted) {
                 continue;
             }
             let (label,why)=match key.as_str(){
@@ -555,6 +555,17 @@ impl Studio {
             "请先退出练习，处理临时统计。"
         );
         plan::example_graph(self, c, &b.workflow)?;
+        if matches!(step, Preview | Map | Import) && !self.ws.corpus.is_empty() {
+            if self.coach_imported(c) {
+                return Ok(p.wait("已核对现有资料"));
+            }
+            if let Some(issue) = self.coach_repair_issue(c) {
+                return Ok(p.describe(PracticeOp::RepairMapping, None, "补齐已导入的字段", issue));
+            }
+            anyhow::bail!(
+                "已有文档或分析记录与练习不符。已保留项目，不会再次导入。按 Esc 退出后可核对资料。"
+            );
+        }
         if !matches!(step, Preview | Map | Import) {
             ensure!(
                 !self.import.active && self.coach_imported(c),
@@ -610,7 +621,7 @@ impl Studio {
             Map => {
                 ensure!(
                     self.coach_preview_ready(c),
-                    "预览中的文件已更换，请先核对。"
+                    "当前预览与练习要求不符。退出后请核对所选文件与读取设置。"
                 );
                 p.button("mapping","字段映射与正文","第一行是文件里的列名。接下来选出要分析的两列，再告诉软件哪一列是年份、哪一列是机构。")
             }

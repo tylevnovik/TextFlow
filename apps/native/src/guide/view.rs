@@ -201,11 +201,13 @@ impl Guide {
             return blank(
                 Icon::TextSearch,
                 "没有找到相关章节",
-                "试试“操作精灵”“词频”或“共现 窗口”。清空搜索返回当前页指南。",
+                crate::coach::language::hint(self.page),
                 p,
             );
         };
         let pad = if small { 17. } else { 26. };
+        let topic =
+            crate::coach::language::topic(&self.query).filter(|t| t.reference().0 == ch.title);
         let header = row()
             .gap(px(7.))
             .px(px(pad))
@@ -214,6 +216,22 @@ impl Guide {
             .child(icon(glyph(ch.book), 16., teal(p)))
             .child(bold(ch.book.label(), 13., teal(p)))
             .child(gap())
+            .when_some(topic.filter(|_| self.suggest), |d, topic| {
+                d.child(
+                    link("guide-action", "查看对应操作", p).on_click(cx.listener(
+                        move |s, _, w, cx| {
+                            if s.busy.is_none()
+                                && s.editor.is_none()
+                                && s.files.is_none()
+                                && !s.practice_locked()
+                            {
+                                s.close_guide(w, cx);
+                                s.coach_question(topic, w, cx);
+                            }
+                        },
+                    )),
+                )
+            })
             .child(self.copy_button(0, p, cx));
         let body = col()
             .px(px(pad))
@@ -227,6 +245,13 @@ impl Guide {
                     .text_color(rgb(ink(p)))
                     .child(self.marked(&ch.title, p)),
             )
+            .when_some(topic, |d, topic| {
+                d.child(
+                    text(topic.reference().1, 14., teal(p))
+                        .line_height(px(22.))
+                        .flex_shrink_0(),
+                )
+            })
             .children(
                 ch.body
                     .iter()

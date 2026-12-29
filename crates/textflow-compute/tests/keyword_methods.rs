@@ -286,7 +286,7 @@ fn explicit_or_reordered_streams_do_not_guess_ngram_provenance() -> Result<()> {
 }
 
 #[test]
-fn ordered_ngram_stream_is_shared_without_changing_legacy_keyword_passes() -> Result<()> {
+fn ordered_ngram_stream_is_shared_without_changing_sibling_keyword_passes() -> Result<()> {
     let mut data = json!({
         "documents":[{"doc_id":"a","raw_text":"solar。power"},{"doc_id":"b","raw_text":"wind energy"}],
         "options":{"keywords":true,"enable_ngrams":true,"include_tokens":true}
@@ -301,7 +301,18 @@ fn ordered_ngram_stream_is_shared_without_changing_legacy_keyword_passes() -> Re
             "options":sibling,"bindings":[{"node_id":"terms","operator":"keyword_extraction","ordinal":2,"label":"术语"}]
         }]);
         let result = analyze(serde_json::from_value(data.clone())?)?;
-        assert!(baseline.keyword_prefixes.is_empty());
+        if legacy == "yake" {
+            assert_eq!(baseline.keyword_prefixes["filtered_documents"], [2, 2]);
+            assert!(
+                !baseline
+                    .tables
+                    .keyword_result
+                    .iter()
+                    .any(|r| r.keyword.as_ref() == "solar power")
+            );
+        } else {
+            assert!(baseline.keyword_prefixes.is_empty());
+        }
         assert_eq!(result.keyword_prefixes["filtered_documents"], [2, 2]);
         assert_eq!(
             result.operations["@terms"].details["boundaries"]["excluded_appended_ngrams"],

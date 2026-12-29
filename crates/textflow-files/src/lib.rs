@@ -6,8 +6,8 @@ mod memory;
 pub use memory::xlsx_expanded_bytes;
 mod input;
 pub use input::{
-    Delimiter, FileReader, ReadOptions, Table, TextEncoding, from_json, read, value_text, visit,
-    year,
+    Delimiter, FileReader, ReadOptions, Table, TextEncoding, TextUnit, from_json, read, value_text,
+    visit, year,
 };
 mod output;
 pub use output::safe_text as spreadsheet_text;
@@ -15,6 +15,7 @@ pub use output::{Cell, Sheet, clipboard_row, write_csv, write_workbook};
 mod cache;
 pub use cache::ExportCache;
 mod charts;
+pub use charts::figure;
 pub use charts::{png_workspace, warm_fonts};
 mod report;
 use anyhow::{Context, Result, ensure};

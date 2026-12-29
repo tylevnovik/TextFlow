@@ -399,6 +399,32 @@ impl Host {
             self.update(cx, |s, _, _| s.import.active && s.import.paths.len() == 1)?,
             "Drop did not open a preview after closing"
         );
+        // The teaching project may require WoS columns (UT/TI/AB). Our CSV
+        // has id/title/text. A zero-row preview must first open field repair.
+        if self.update(cx, |s, _, _| s.import.blocked_file().is_some())? {
+            self.click("confirm-import", 0, cx)?;
+            self.frame("compact-tutorial-import-mapping", cx).await?;
+            let slots = self.update(cx, |s, _, _| {
+                textflow_core::ingest::mapping_slots(&s.import.template)
+            })?;
+            self.enter("body", "text", cx)?;
+            for (i, slot) in slots.iter().enumerate() {
+                let source = match field(slot, "target_field") {
+                    "doc_id" => "id",
+                    "title" => "title",
+                    "raw_text" => "text",
+                    _ => continue,
+                };
+                self.enter(&format!("source-{i}"), source, cx)?;
+            }
+            self.submit(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.import.active
+                    && s.import.blocked_file().is_none()
+                    && !s.confirm.active())?,
+                "mapping repair failed to prepare an append preview"
+            );
+        }
         let (id, documents, preview) = self.update(cx, |s, _, _| -> Result<_> {
             Ok((
                 s.pid().to_owned(),

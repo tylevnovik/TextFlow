@@ -254,17 +254,18 @@ impl Report {
             self.batches.push("reused_rule_program");
         }
         self.token_count += branch.token_count;
+        self.phrase_labels.append(&mut branch.phrase_labels);
         self.enabled_rules = self.enabled_rules.max(branch.enabled_rules);
         self.parallelism = self.parallelism.max(branch.parallelism);
         self.parallel_branches |= branch.parallel_branches;
         self.preparation_ms += branch.preparation_ms;
         for (kind, id) in &path.steps {
             let fields: &[&str] = match kind.as_str() {
-                "clean_text" => &["clean_text"],
+                "clean_text" => &["raw_text", "clean_text"],
                 "normalize_text" => &["normalized_text"],
-                "tokenize" => &["tokens", "phrase_hits"],
+                "tokenize" => &["tokens", "phrase_hits", "word_rules"],
                 "apply_dictionary_rules" => &["applied_tokens"],
-                _ => &["filtered_tokens"],
+                _ => &["filtered_tokens", "preparation", "drop_examples"],
             };
             let samples = branch
                 .stage_previews
@@ -280,7 +281,7 @@ impl Report {
             self.operations.insert(format!("@{id}"),StageRun{
                 method:"文本分支预处理",duration_ms:branch.preparation_ms,
                 input_count:branch.document_count,output_count:branch.document_count,samples,
-                details:json!({"text_route":route,"timing_scope":"preparation","enabled_rules":branch.enabled_rules,
+                details:json!({"text_route":route,"timing_scope":"preparation","enabled_rules":branch.enabled_rules,"preparation":branch.preparation,
                      "shared_from":branch.reuse.as_ref().and_then(|c| c.shared_from),
                      "reused_documents":branch.reuse.as_ref().map_or(0,|c|c.hits)})
             });
@@ -372,6 +373,8 @@ impl Report {
             };
             operation.details["text_route"] = route.into();
             operation.details["output_ordinal"] = binding.ordinal.into();
+            operation.details["node_type"] = binding.operator.as_str().into();
+            operation.details["output_label"] = binding.label.as_str().into();
             self.operations.insert(key, operation);
         }
         if let Some(info) = branch.operations.remove("shared_tfidf") {

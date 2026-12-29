@@ -36,7 +36,7 @@ macro_rules! tasks {
 tasks! {
     Projects {
         Practice("从空白开始练习", "操作精灵 教学 新手 入门 自己动手 引导 模拟数据 F2",
-            "点精灵球里的「从空白项目练习」，选主题后点「开始练习」，在空白项目导入模拟资料。");
+            "点精灵球里的「从空白项目练习」。选「三句短练习」先看词频和原文，或选主题后点「手动搭建」逐步练习。");
         NewProject("新建项目", "空白 创建 自己的数据 开始 Ctrl+N new project",
             "按 Ctrl+N，输入名称，点「创建项目」进入空语料库。需要预设时勾选「加入基础工作流和内置词表」。");
         PaperLesson("参考流程 · 论文词频", "示例 教学 WoS 文档频次",
@@ -230,7 +230,7 @@ tasks! {
         Branch("复制节点做参数对照", "复制分析 对照节点 分支 同一输入 Ctrl+D",
             "选中处理或分析节点，按 Ctrl+D，改一个参数并点「添加对照节点」，保留原路径用于比较。");
         Link("连接选中节点的下游", "连线 接线 端口 连接输入 输出",
-            "选中上游节点，点「从选中节点连线」，选择输出和空闲的兼容输入，点「连接」后检查连线。");
+            "点右侧输出圆点，再点左侧高亮输入，也能先点输入。按 Esc 取消。也可选上游节点后点「从选中节点连线」。");
         Unlink("查看或断开节点连接", "断开 编辑连线 移除边 删除线",
             "选中节点，点「查看和断开连接」，核对输入和输出。要移除时选择一条线并点「断开所选连接」。");
         Trace("切换上下游路径高亮", "追踪 路径 来源 依赖 高亮 lineage",
@@ -311,12 +311,22 @@ tasks! {
             "在分支对照中点「返回结果」或按 Esc，回到进入对照前的结果表，恢复之前的查询。");
         ExportCounts("导出分支对照结果", "对照表 差异 筛选 保存 CSV",
             "在「对照」中选变化范围，按需筛选、排序后点「导出对照」，保留当前匹配的记录。");
-        SubmitReview("把选中结果提交复核", "修改建议 合并词项 机构 聚类 提交 审核",
-            "选中正式结果中的一行，点「提交复核」，选择类型并填写建议，加入队列后等待复核。");
+        SubmitReview("把选中结果提交复核", "修改建议 合并词项 机构 聚类 提交 审核 待确认 人工核定 改判 怎样复核待确认的立场 情感 分类 分差",
+            "选中行点「提交复核」。分类表按 Ctrl+E 看原文，点「送审待确认」批量入队，双击任务核定。");
         QuickDetails("查看快速统计参数", "临时统计 输入指纹 词项 数量 耗时",
             "点临时统计条里的「统计详情」，核对文档数、计算参数、启用规则数与本次输入指纹。");
+        QuickAdjust("继续调整快速统计", "继续调整 我想改参数 换个算法 接着调 不想重填",
+            "点「继续调整」，保留原来的语料范围和参数。修改后点「开始统计」重新计算，取消可回到当前结果。");
+        QuickTrace("查看试切过程", "查看切词效果 试切过程 三篇试切 分词预览 为什么被过滤",
+            "先在快速统计中试切三篇。点「试切过程」，对照原文、分词、词表命中和过滤示例。");
+        QuickSingles("用词长 1 重试", "保留单字 单字全没了 单字短评 词长一 最小词长重试",
+            "当最小词长过滤掉短词且有文档未保留词项时，点「用词长 1 重试」。其他筛选条件仍然生效。");
+        QuickAll("试切后统计全部", "统计全部 全部文档 完整统计 结束试切 还有很多篇",
+            "试切只展示前三篇。点「统计全部」，用当前参数重算原筛选范围里的每一篇，包含刚才试切的文档。");
+        QuickDraft("转为流程草稿", "快速统计保存为工作流 快速统计转为工作流 保存临时分析",
+            "先在语料库完成快速统计，再点「转为流程草稿」，核对文档范围、参数与未迁移项，确认后按 Ctrl+K 检查。");
         ExportQuick("导出快速统计", "临时结果 保存统计 快速导出 单独导出",
-            "在临时统计结果点「导出统计」，查看生成的文件及所在目录。离开结果页前先保留需要的统计。");
+            "在临时结果点「导出统计」，选择仅当前表、汇总或完整复核，再选文件格式。完整复核可能包含逐篇内容，导出前核对表清单。");
         EndQuick("结束快速统计并恢复筛选", "返回语料库 退出临时 还原查询",
             "需要留存时先导出，再点「返回语料库」，结束本次临时预览并恢复统计前的查询和排序。");
         Export("导出工作流结果", "保存报告 下载结果 Excel XLSX CSV PNG HTML 图片 图表",
@@ -741,11 +751,8 @@ impl Task {
                     return None;
                 }
                 if self == ConfirmImport {
-                    return s
-                        .import
-                        .confirmation()
-                        .is_err()
-                        .then_some("请先重新预览、修正读取错误并核对正文。");
+                    return (s.import.confirmation().is_err() || s.import.blocked_file().is_some())
+                        .then_some("请检查每份文件的正文、去重和读取设置。确认导入前，每份文件都要有有效行，或明确移出本批。");
                 }
                 let samples = rows(&s.import.preview["samples"]);
                 if self == Reinspect {
@@ -867,8 +874,43 @@ impl Task {
             } else if self.comparison_action() {
                 return Some("请在有同类分支输出的结果表中先按 Ctrl+D 打开对照。");
             }
-            if matches!(self, QuickDetails | ExportQuick | EndQuick) && s.analysis.quick.is_none() {
+            if matches!(
+                self,
+                QuickDetails
+                    | QuickDraft
+                    | QuickAdjust
+                    | QuickTrace
+                    | QuickSingles
+                    | QuickAll
+                    | ExportQuick
+                    | EndQuick
+            ) && s.analysis.quick.is_none()
+            {
                 return Some("请先在语料库点「快速统计」并完成计算。");
+            }
+            if let Some(meta) = &s.analysis.quick {
+                match self {
+                    QuickTrace if meta["form_values"]["preview_three"] != true => {
+                        return Some("请先点「继续调整」，勾选试切三篇，再开始统计。");
+                    }
+                    QuickSingles if !results::QuickRepeat::KeepSingles.available(meta) => {
+                        return Some(
+                            "当前没有因词长需要重试的提示。可点「继续调整」修改分词和过滤条件。",
+                        );
+                    }
+                    QuickAll if !results::QuickRepeat::Full.available(meta) => {
+                        return Some("当前没有尚待统计的试切文档。请在「统计详情」核对文档数。");
+                    }
+                    _ => {}
+                }
+            }
+            if matches!(self, QuickDraft | QuickAdjust)
+                && s.analysis
+                    .quick
+                    .as_ref()
+                    .is_none_or(|meta| !meta["doc_ids"].is_array())
+            {
+                return Some("这次统计没有可复用的文档范围。请在语料库重新统计。");
             }
             if matches!(self, Export | SubmitReview | RecentExport | SourceRun)
                 && s.analysis.quick.is_some()
@@ -909,9 +951,9 @@ impl Task {
                 }
             }
             Skipped
-                if s.last_import
-                    .as_ref()
-                    .is_none_or(|v| rows(&v["validation_issues"]).is_empty()) =>
+                if s.last_import.as_ref().is_none_or(|v| {
+                    rows(&v["validation_issues"]).is_empty() && rows(&v["renamed_ids"]).is_empty()
+                }) =>
             {
                 Some("没有可查看的跳过记录。请在导入完成后核对提示。")
             }
@@ -1740,7 +1782,11 @@ impl Task {
                                 s.ws.profiles
                                     .get(*index)
                                     .ok_or_else(|| anyhow::anyhow!("请重新选择来源"))?;
+                            let mode = s.import.mode();
                             s.import.template = profile.clone();
+                            if mode != s.import.mode() {
+                                mode.apply(&mut s.import.template);
+                            }
                             s.inspect(w, cx);
                             Ok(())
                         },
@@ -1770,7 +1816,7 @@ impl Task {
                         options,
                         Some(&s.import.file),
                         |s, index, _, cx| {
-                            s.import.file = *index;
+                            s.import.select_file(*index);
                             reset(&s.aux);
                             cx.notify();
                             Ok(())
@@ -1786,7 +1832,7 @@ impl Task {
                     .iter()
                     .position(|sample| sample["error"].is_string())
                 {
-                    s.import.file = i;
+                    s.import.select_file(i);
                     reset(&s.aux);
                     s.source_options_form(i, w, cx);
                 }
@@ -2195,6 +2241,11 @@ impl Task {
             ExportCounts => s.export_counts(w, cx),
             SubmitReview | NewReview => s.new_review(w, cx),
             QuickDetails => s.quick_details(w, cx),
+            QuickAdjust => s.quick_form(w, cx),
+            QuickTrace => s.quick_trace(w, cx),
+            QuickSingles => s.quick_retry(results::QuickRepeat::KeepSingles, w, cx),
+            QuickAll => s.quick_retry(results::QuickRepeat::Full, w, cx),
+            QuickDraft => s.quick_draft(w, cx),
             ExportQuick => s.export_quick(w, cx),
             EndQuick => s.back_to_corpus(w, cx),
             Export => s.export_form(w, cx),

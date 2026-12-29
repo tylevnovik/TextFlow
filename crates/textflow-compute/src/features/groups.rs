@@ -4,6 +4,7 @@ use super::{
     Matrix, decimal,
     spherical::{Row, Vectors},
 };
+use crate::institutions::{Affiliations, Contribution};
 use crate::{
     ClusterInfo, DocumentCluster, InstitutionTopic, KeywordCluster, Options, Tables, Topic,
     prepare::Prepared, tuning::VectorWeight,
@@ -68,7 +69,7 @@ impl Matrix<'_> {
         docs: &[Prepared],
         options: &Options,
         tables: &mut Tables,
-    ) -> ClusterInfo {
+    ) -> (ClusterInfo, Option<Vectors>) {
         let cfg = &options.tuning;
         let data = self.vectors(false, None, None, cfg.document_weight);
         let fit = || data.fit(options.cluster_k, cfg.document_iterations);
@@ -99,7 +100,8 @@ impl Matrix<'_> {
             terms.push(best);
         }
         let mut totals = vec![(0usize, 0.); groups.centers.len()];
-        let mut relations = IndexMap::<(Arc<str>, usize, Option<i64>), usize>::new();
+        let mut relations = IndexMap::<(Arc<str>, usize, Option<i64>), Contribution>::new();
+        let mut affiliations = Affiliations::topics(cfg).expect("validated affiliation settings");
         for (i, doc) in docs.iter().enumerate() {
             let Some(id) = groups.labels[i] else {
                 continue;
@@ -130,17 +132,21 @@ impl Matrix<'_> {
                 } else {
                     None
                 };
-                *relations.entry((name.clone(), id, year)).or_default() += 1;
+                affiliations.credit(name, |org, credit| {
+                    relations.entry((org, id, year)).or_default().add(credit);
+                });
             }
         }
         tables.institution_topic_cooccurrence = relations
             .into_iter()
-            .filter(|(_, count)| *count >= cfg.institution_topic_min_count)
+            .filter(|(_, count)| count.documents >= cfg.institution_topic_min_count)
             .map(|((institution, id, year), count)| InstitutionTopic {
                 institution,
                 topic_id: id,
                 topic_label: labels[id].clone(),
-                cooccurrence_count: count,
+                cooccurrence_count: count.documents,
+                contribution: count.credit,
+                counting: cfg.institution_topic_counting,
                 representative_terms: terms[id].iter().take(3).cloned().collect(),
                 year,
             })
@@ -154,6 +160,7 @@ impl Matrix<'_> {
                 topic_algorithm: groups.info.method,
                 document_count: count,
                 average_topic_score: decimal(total / count as f64, 1e6),
+                diagnostics: None,
                 top_terms: terms[id]
                     .iter()
                     .map(AsRef::as_ref)
@@ -161,7 +168,7 @@ impl Matrix<'_> {
                     .join(" / "),
             })
             .collect();
-        groups.info
+        (groups.info, options.cluster_evaluation.then_some(data))
     }
 
     pub(super) fn group_terms(

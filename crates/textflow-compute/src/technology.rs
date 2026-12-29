@@ -60,6 +60,7 @@ struct Scores<'a> {
     recent_tf: usize,
     baseline_tf: usize,
     growth_rate: f64,
+    annualized_ratio: Option<f64>,
     novelty_score: f64,
     disruption_score: f64,
     maturity_score: f64,
@@ -131,6 +132,11 @@ fn compute<'a>(
                 recent_tf: data.recent,
                 baseline_tf: data.baseline,
                 growth_rate: round(growth),
+                annualized_ratio: (data.baseline > 0).then(|| {
+                    round(
+                        (recent / cfg.recent_years as f64) / (baseline / cfg.baseline_years as f64),
+                    )
+                }),
                 novelty_score: round(novelty.min(1.)),
                 disruption_score: round(disruption.min(1.)),
                 maturity_score: round(maturity.min(1.)),
@@ -166,21 +172,21 @@ impl Thresholds {
         let (class, reason, confidence) = if n >= novelty && g >= growth {
             (
                 "emerging",
-                format!("新颖度 {n:.2} >= {novelty} 且增长率 {g:.2} >= {growth}。"),
+                format!("新颖度 {n} >= {novelty} 且总量增长倍数 {g} >= {growth}。"),
                 0.5 * n / novelty + 0.5 * g / growth,
             )
         } else if d >= disruption {
             (
                 "disruptive",
-                format!("颠覆度 {d:.2} >= {disruption}。"),
+                format!("颠覆度 {d} >= {disruption}。"),
                 d / disruption,
             )
         } else if m >= core {
-            ("core", format!("成熟度 {m:.2} >= {core}。"), m / core)
+            ("core", format!("成熟度 {m} >= {core}。"), m / core)
         } else if g <= slow && m >= mature {
             (
                 "declining",
-                format!("增长率 {g:.2} <= {slow} 且成熟度 {m:.2} >= {mature}。"),
+                format!("总量增长倍数 {g} <= {slow} 且成熟度 {m} >= {mature}。"),
                 slow / g.max(0.01) * 0.5 + (m / mature) * 0.5,
             )
         } else {
@@ -237,15 +243,19 @@ impl Technology {
         t.extra.insert("technology_indicator_table", indicators);
         let mut info = StageRun::elapsed(
             start,
-            if cfg.recent_years == 3 && cfg.baseline_years == 5 {
-                "近三年与前五年的词频、增长和网络指标"
-            } else {
-                "自定时间窗口的词频、增长和网络指标"
-            },
+            "技术指标 · 窗口总量与年均次数比",
             t.term_year_table.len(),
             scores.len(),
         );
-        info.details = json!({"current_year":self.indicator_current_year,"recent_years":cfg.recent_years,"baseline_years":cfg.baseline_years,"use_graph_metrics":self.use_graph_metrics});
+        let end = self.indicator_current_year;
+        let start = end + 1 - cfg.recent_years;
+        info.details = json!({
+            "current_year": end, "recent_years":cfg.recent_years, "baseline_years":cfg.baseline_years,
+            "recent_start":start,"recent_end":end, "baseline_start":start - cfg.baseline_years, "baseline_end":start-1,
+            "use_graph_metrics":self.use_graph_metrics,
+            "growth_rate_formula":"(recent_tf + 1) / (baseline_tf + 1)",
+            "annualized_ratio_formula":"(recent_tf / recent_years) / (baseline_tf / baseline_years)"
+        });
         operations.insert("technology_indicators".into(), info);
         if let Some(params) = &self.classification {
             let start = Instant::now();
@@ -253,10 +263,10 @@ impl Technology {
                 "technology_classification_table",
                 scores.iter().map(|s| params.label(s)).collect(),
             );
-            operations.insert(
-                "technology_classification".into(),
-                StageRun::elapsed(start, "阈值分类与依据", scores.len(), scores.len()),
-            );
+            let mut classification =
+                StageRun::elapsed(start, "阈值分类与依据", scores.len(), scores.len());
+            classification.details = json!({"classification_thresholds":params});
+            operations.insert("technology_classification".into(), classification);
         }
         Ok(())
     }
@@ -289,12 +299,14 @@ mod tests {
             (6, 6, 31, 6)
         );
         assert_eq!(s.growth_rate, 1.);
+        assert_eq!(s.annualized_ratio, Some(1.6667));
         assert_eq!(s.disruption_score, 0.35);
         assert_eq!(
             Thresholds::default().label(s)["technology_class"],
             "monitor"
         );
         let new = compute(2026, &rows[3..5], &[], &Default::default());
+        assert_eq!(new[0].annualized_ratio, None);
         assert_eq!(
             Thresholds::default().label(&new[0])["technology_class"],
             "emerging"

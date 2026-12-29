@@ -30,6 +30,7 @@ pub struct ArchiveWriter<'a> {
     dpi: u32,
     book: Option<StreamBook>,
     charts: Vec<charts::Chart>,
+    chart_sources: Vec<String>,
     preview: Vec<(StoredTable, usize, Vec<String>)>,
     files: Vec<PathBuf>,
     seen: HashSet<String>,
@@ -57,6 +58,7 @@ impl<'a> Report<'a> {
             dpi,
             book: formats.xlsx.then(StreamBook::new),
             charts: vec![],
+            chart_sources: vec![],
             preview: vec![],
             files: vec![],
             seen: HashSet::new(),
@@ -127,7 +129,18 @@ impl ArchiveWriter<'_> {
             }
         }
         if formats.png || formats.html {
-            charts.extend(charts::build(std::slice::from_ref(&sheet), None)?)
+            let rendered = charts::configured_with_sources(
+                std::slice::from_ref(&sheet),
+                None,
+                ExportOptions::default(),
+                formats,
+                |_| {},
+            )?;
+            if formats.png {
+                self.chart_sources
+                    .extend(rendered.iter().map(|_| sheet.key.to_owned()));
+            }
+            charts.extend(rendered);
         }
         if formats.html {
             let visible = (0..sheet.count.min(ExportOptions::default().preview_rows))
@@ -154,9 +167,22 @@ impl ArchiveWriter<'_> {
         check: &(dyn Fn() -> Result<()> + Sync),
         available: &Available<'_>,
     ) -> Result<Vec<PathBuf>> {
+        Ok(self
+            .finish_files(check, available)?
+            .into_iter()
+            .map(|file| file.path)
+            .collect())
+    }
+    /// Keep the actual source of each rendered PNG for the export receipt.
+    pub fn finish_files(
+        self,
+        check: &(dyn Fn() -> Result<()> + Sync),
+        available: &Available<'_>,
+    ) -> Result<Vec<OutputFile>> {
         let Self {
             book,
             charts,
+            chart_sources,
             preview,
             mut files,
             seen,
@@ -202,13 +228,14 @@ impl ArchiveWriter<'_> {
             files.push(path)
         }
         check()?;
+        let mut files = files
+            .into_iter()
+            .map(|path| OutputFile::binary(path, None))
+            .collect::<Vec<_>>();
         if formats.png {
-            files.extend(
-                Report::png_files(dir, &charts, dpi, None, available, check)?
-                    .0
-                    .into_iter()
-                    .map(|file| file.path),
-            )
+            let (mut png, _) = Report::png_files(dir, &charts, dpi, None, available, check)?;
+            Report::bind_chart_sources(&mut png, chart_sources)?;
+            files.extend(png);
         }
         check()?;
         Ok(files)

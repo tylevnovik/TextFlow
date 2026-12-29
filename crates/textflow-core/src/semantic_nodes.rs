@@ -32,6 +32,7 @@ fn select(key: &str, label: &str, default: &str, items: &[(&str, &str)]) -> Valu
 }
 
 fn fields(kind: &str) -> (&'static str, Vec<Value>) {
+    let search = semantic::semantic::Options::default();
     let confidence = |label: &str| {
         param(
             "min_confidence",
@@ -136,14 +137,14 @@ fn fields(kind: &str) -> (&'static str, Vec<Value>) {
             ],
         ),
         "semantic_search" => (
-            "用自然语言检索相关文档，可融合 BM25 词项排序。",
+            "用自然语言检索。可用 RRF 融合向量和 BM25 排名，词项无命中时回退到余弦相似度。",
             vec![
                 param("query", "检索内容", "", "可输入一句话，最多 384 字。"),
                 param(
                     "hybrid",
                     "融合 BM25 词项排序",
                     true,
-                    "兼顾语义相近与专有词命中。",
+                    "按两路倒数名次加权。没有词项命中时自动改用余弦相似度，两种分数不能直接比较。",
                 ),
                 param(
                     "search_min_similarity",
@@ -156,6 +157,36 @@ fn fields(kind: &str) -> (&'static str, Vec<Value>) {
                     "检索结果上限",
                     0,
                     "0 跟随上游向量节点。正数取与上游上限较小者。若启用重排，这些结果将作为候选。",
+                ),
+                param(
+                    "bm25_k1",
+                    "BM25 词频系数 k1",
+                    search.bm25_k1,
+                    "0 至 100。越大越看重重复出现的词。设为 0 只看词是否出现。",
+                ),
+                param(
+                    "bm25_b",
+                    "BM25 长度系数 b",
+                    search.bm25_b,
+                    "0 至 1。值越大，长文本的词频优势削弱得越多。设为 0 不按长度调整。",
+                ),
+                param(
+                    "rrf_constant",
+                    "排名融合常数 RRF",
+                    search.rrf_constant,
+                    "0 至 1000 的整数。每路贡献为权重 ÷（常数 + 名次）。越小越重视最前面的几名。",
+                ),
+                param(
+                    "semantic_weight",
+                    "语义排名权重",
+                    search.semantic_weight,
+                    "0 至 100。重视近义表达时调高。余弦筛选仍然生效。",
+                ),
+                param(
+                    "lexical_weight",
+                    "BM25 排名权重",
+                    search.lexical_weight,
+                    "0 至 100。重视专有词命中时调高。两项权重不能同时为 0。",
                 ),
             ],
         ),
@@ -322,6 +353,40 @@ fn fields(kind: &str) -> (&'static str, Vec<Value>) {
     }
 }
 
+fn classifier_fields() -> [Value; 3] {
+    let mut source = select(
+        "input_source",
+        "模型输入",
+        "original",
+        &[
+            ("original", "导入正文（可能包含标题）"),
+            ("body", "正文去掉同名标题行"),
+            ("title", "仅标题"),
+        ],
+    );
+    source["description"] =
+        json!("去标题仅移除开头与标题完全一致的独立行。分词、停用词和向量设置不改变分类输入。");
+    let mut unit = select(
+        "classification_unit",
+        "分窗方式",
+        "document",
+        &[
+            ("document", "全文倾向"),
+            ("paragraph", "按段落找证据"),
+            ("sentence", "逐句找表态"),
+        ],
+    );
+    unit["description"] =
+        json!("每篇保留一个加权结论。可在结果中查看每窗文本和分数，超长句会继续拆分。");
+    let margin = param(
+        "min_margin",
+        "前两名最低分差",
+        0.0,
+        "最高分减次高分低于此值也标为「待确认」。0 至 1，0 不筛选。高分仍可能误判，请抽查原文。",
+    );
+    [source, unit, margin]
+}
+
 fn layout(kind: &str, p: &Value) -> Value {
     let key = p["param_id"].as_str().unwrap();
     let widget = match p["kind"].as_str() {
@@ -337,7 +402,9 @@ fn layout(kind: &str, p: &Value) -> Value {
         "window_chars" => (32, 2048),
         "batch_size" | "keyword_k" => (1, 64),
         "candidate_limit" => (1, 256),
-        "mmr_lambda" | "min_confidence" => (0, 1),
+        "mmr_lambda" | "min_confidence" | "min_margin" | "bm25_b" => (0, 1),
+        "bm25_k1" | "semantic_weight" | "lexical_weight" => (0, 100),
+        "rrf_constant" => (0, 1000),
         "neighbor_limit" | "duplicate_limit" | "search_limit" | "rerank_limit" => (0, 256),
         "cluster_iterations" => (1, 512),
         "projection_iterations" => (0, 1000),
@@ -349,7 +416,17 @@ fn layout(kind: &str, p: &Value) -> Value {
     };
     v["min"] = json!(min);
     v["max"] = json!(max);
-    v["step"] = if min < 0 || matches!(key, "mmr_lambda" | "min_confidence") {
+    v["step"] = if min < 0
+        || matches!(
+            key,
+            "mmr_lambda"
+                | "min_confidence"
+                | "min_margin"
+                | "bm25_k1"
+                | "bm25_b"
+                | "semantic_weight"
+                | "lexical_weight"
+        ) {
         json!(0.01)
     } else {
         json!(1)
@@ -376,6 +453,9 @@ pub(crate) fn output_type(key: &str) -> &'static str {
 pub(crate) fn definitions() -> impl Iterator<Item = Value> {
     semantic::NODES.iter().enumerate().map(|(i,&(kind,title))|{
         let (description,mut params)=fields(kind);
+        if semantic::classification_column(kind).is_some() {
+            params.extend(classifier_fields());
+        }
         if INPUTS.contains(&kind) {
             let vectors = kind == "semantic_embedding";
             // Every value accepted by a saved plan must remain editable.
@@ -450,6 +530,7 @@ mod tests {
             ("semantic_neighbors", "neighbor_limit", 0, 256),
             ("semantic_duplicates", "duplicate_limit", 0, 256),
             ("semantic_search", "search_limit", 0, 256),
+            ("semantic_search", "rrf_constant", 0, 1000),
             ("semantic_rerank", "rerank_limit", 0, 256),
             ("semantic_clusters", "cluster_iterations", 1, 512),
             ("semantic_projection", "projection_iterations", 0, 1000),
@@ -472,6 +553,25 @@ mod tests {
             .find(|d| d.kind == "semantic_keywords")
             .unwrap();
         let defaults = semantic::semantic::Options::default();
+        let search = entries
+            .iter()
+            .find(|d| d.kind == "semantic_search")
+            .unwrap();
+        for (key, expected) in [
+            ("bm25_b", json!(defaults.bm25_b)),
+            ("bm25_k1", json!(defaults.bm25_k1)),
+            ("semantic_weight", json!(defaults.semantic_weight)),
+            ("lexical_weight", json!(defaults.lexical_weight)),
+        ] {
+            assert_eq!(
+                search.parameter(key).unwrap().default_value,
+                expected,
+                "{key}"
+            );
+            assert_eq!(search.value(key, "0.25", &expected).unwrap(), 0.25);
+            assert!(search.value(key, "-0.5", &expected).is_err());
+            assert!(search.value(key, "101", &expected).is_err());
+        }
         for (key, expected) in [
             ("keyword_method", json!(defaults.keyword_method)),
             ("keyword_k", json!(defaults.keyword_k)),

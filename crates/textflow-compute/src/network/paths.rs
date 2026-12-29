@@ -14,7 +14,7 @@ pub(super) fn path(g: &Graph<'_>, mode: Backbone) -> Vec<Value> {
     }
     let mut adj = vec![vec![]; n];
     let mut degree = vec![0; n];
-    let mut cost = vec![0u64; n];
+    let mut cost = vec![0.; n];
     let mut prev = vec![None; n];
     for &(u, v, w) in &g.edges {
         adj[u].push((v, w));
@@ -33,7 +33,7 @@ pub(super) fn path(g: &Graph<'_>, mode: Backbone) -> Vec<Value> {
             last = u
         }
         for &(v, w) in &adj[u] {
-            let next = cost[u] + w as u64;
+            let next = cost[u] + w;
             if next > cost[v] {
                 cost[v] = next;
                 prev[v] = Some(u)
@@ -101,7 +101,7 @@ fn forest(g: &Graph<'_>) -> Vec<Value> {
         }
     }
     nodes.into_iter().enumerate().map(|(i,(u,w))|json!({
-        "term":g.terms[u],"position":i,"edge_weight":w,"path_length":length,"main_path_mode":"cooccurrence_backbone"
+        "term":g.terms[u],"position":i,"edge_weight":super::weight(w),"path_length":length,"main_path_mode":"cooccurrence_backbone"
     })).collect()
 }
 

@@ -1,6 +1,8 @@
 mod archive;
 mod options;
 #[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
 mod tests;
 use super::plan::{Plan, SINKS};
 use crate::{
@@ -25,6 +27,7 @@ use textflow_kernels::runtime;
 pub struct Export {
     pub node: String,
     pub files: Vec<String>,
+    pub table_keys: Vec<String>,
     pub reused: usize,
     pub elapsed: f64,
     pub format: &'static str,
@@ -184,7 +187,7 @@ pub(super) fn write<'a>(
         store::directory(run_dir, dir)?;
     }
     let mut notes = report.notes.clone();
-    notes.push(run_note(plan, run_id));
+    notes.push(run_note(delivery));
     let write = |&(node, ordinal): &(&'a Node, usize)| -> Result<Export> {
         let start = Instant::now();
         let (format, folder, default, formats) = sink(node);
@@ -235,7 +238,19 @@ pub(super) fn write<'a>(
             view.write_configured(&target, formats, dpi, settings, Some(cache), &|| {
                 Ok(delivery.control.memory_budget()?.usable_bytes)
             })?;
-        for textflow_files::OutputFile { path, ticket } in paths {
+        let table_keys = view
+            .sheets
+            .iter()
+            .filter(|s| {
+                s.count > 0
+                    && (!formats.png
+                        || paths
+                            .iter()
+                            .any(|file| file.chart_table.as_deref() == Some(s.key)))
+            })
+            .map(|s| s.key.to_owned())
+            .collect();
+        for textflow_files::OutputFile { path, ticket, .. } in paths {
             if let Some(ticket) = ticket {
                 tickets.push(ticket);
             }
@@ -258,6 +273,7 @@ pub(super) fn write<'a>(
         }
         Ok(Export {
             node: node.node_id.clone(),
+            table_keys,
             files,
             tickets,
             reused,
@@ -275,10 +291,10 @@ pub(super) fn write<'a>(
     }
 }
 
-fn run_note(plan: &Plan, run_id: &str) -> String {
+fn run_note(target: &Delivery<'_>) -> String {
     format!(
-        "工作流「{}」，运行编号 {}。可在运行记录中核对输入范围、词表、节点参数和规则命中。",
-        plan.graph.name, run_id
+        "项目「{}」，工作流「{}」，运行编号 {}。原始运行范围 · {} 可在运行记录中核对词表、节点参数和规则命中。",
+        target.title, target.plan.graph.name, target.run, target.scope
     )
 }
 
@@ -315,8 +331,27 @@ pub(in crate::native) fn export(
         manifest["id"] == p["project_id"],
         "当前项目已切换，请重新载入"
     );
+    if p["human_review"] == true {
+        return crate::native::reviews::classification::export(src, &manifest, p, &mut task);
+    }
+    if let Some(view) = p.get("current_chart") {
+        return crate::native::current_chart::run(root, &manifest, p, view, &mut task);
+    }
     let history = rows(&manifest["run_history"]);
-    let from_snapshot = p["from_snapshot"] == true;
+    let scope = field(p, "scope");
+    let legacy = p.get("scope").is_none();
+    ensure!(
+        legacy || matches!(scope, "include" | "current" | "original" | "rebuild"),
+        "请选择有效的导出范围"
+    );
+    let current = field(p, "current_table");
+    ensure!(
+        scope != "current" || !current.is_empty(),
+        "请选择要导出的结果表"
+    );
+    let from_snapshot = scope == "rebuild"
+        || scope == "current"
+        || (scope != "original" && p["from_snapshot"] == true);
     let run_id = field(p, "run_id");
     let run = if from_snapshot {
         history
@@ -331,30 +366,35 @@ pub(in crate::native) fn export(
         );
         latest
     };
-    let formats = rows(&p["formats"])
-        .iter()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>();
-    ensure!(
-        !formats.is_empty()
-            && formats
-                .iter()
-                .all(|s| matches!(*s, "csv" | "xlsx" | "png" | "html")),
-        "请至少选择一种有效格式"
-    );
+    let formats = crate::export::parse_formats(p, false)?;
+    if !legacy && scope != "original" {
+        crate::export::check_current_png(&formats, current)?;
+    }
+    let inventory = crate::export::Inventory::read(run);
+    let from_snapshot =
+        from_snapshot || (scope == "include" && inventory.needs_rebuild(&formats, current));
+    let selection = if from_snapshot {
+        inventory.select(current, scope == "current", p["include_audit"] == true)?
+    } else {
+        vec![]
+    };
     let dest = store::directory(root, "exports")?.join(store::id("分析结果"));
     let mut found = HashSet::new();
     let pending = textflow_files::publish(&dest, |stage| {
         let mut files = vec![];
         if from_snapshot {
-            let fmt = Formats {
-                csv: formats.contains(&"csv"),
-                xlsx: formats.contains(&"xlsx"),
-                html: formats.contains(&"html"),
-                png: formats.contains(&"png"),
-            };
-            for path in archive::write(src, run, stage, fmt, p["include_audit"] == true, &mut task)?
-            {
+            let fmt = crate::export::formats(&formats);
+            for textflow_files::OutputFile {
+                path, chart_table, ..
+            } in archive::write(
+                src,
+                run,
+                stage,
+                fmt,
+                &selection,
+                field(&manifest, "name"),
+                &mut task,
+            )? {
                 let ext = path
                     .extension()
                     .and_then(|s| s.to_str())
@@ -366,8 +406,14 @@ pub(in crate::native) fn export(
                     .context("未选择该格式")?;
                 found.insert(fmt.to_owned());
                 let name = path.file_name().context("输出文件名无效")?;
-                files.push(json!({"path":dest.join(name),"format":fmt}));
+                files.push(json!({"path":dest.join(name),"format":fmt,"chart_table":chart_table}));
             }
+            ensure!(
+                !crate::export::png_only(&formats)
+                    || current.is_empty()
+                    || files.iter().any(|file| file["chart_table"] == current),
+                "当前表没有可绘制的数据，未保存其他表的图。请勾选 CSV、Excel 或 HTML。"
+            );
             ensure!(
                 !files.is_empty(),
                 "所选运行没有能绘制为图表的数据，请选择其他格式"
@@ -406,6 +452,10 @@ pub(in crate::native) fn export(
                 "结果文件不属于当前运行"
             );
             if !source.is_file() {
+                ensure!(
+                    legacy,
+                    "原输出文件已移动或删除。请从已保存的数据表重新生成。"
+                );
                 continue;
             }
             let name = source.file_name().context("找不到输出文件名")?;
@@ -436,10 +486,23 @@ pub(in crate::native) fn export(
             found.insert(fmt.to_owned());
             files.push(json!({"path":dest.join(&filename),"format":fmt}));
         }
-        if formats.contains(&"xlsx") && !found.contains("xlsx") {
+        if legacy && formats.contains(&"xlsx") && !found.contains("xlsx") {
             archive::current_workbook(src, run, stage, &mut task)?;
             files.push(json!({"path":dest.join("tables.xlsx"),"format":"xlsx"}));
             found.insert("xlsx".to_owned());
+        }
+        if !legacy {
+            ensure!(
+                !files.is_empty(),
+                "原流程没有所选格式的文件。请改为从数据表重新生成。"
+            );
+            for fmt in &formats {
+                let count = inventory.published_files(fmt);
+                ensure!(
+                    count == 0 || count == files.iter().filter(|f| f["format"] == *fmt).count(),
+                    "原文件列表已变化，请从已保存的数据表重新生成"
+                );
+            }
         }
         task.commit("核对输出文件", "保存导出目录")?;
         Ok(files)
@@ -450,11 +513,29 @@ pub(in crate::native) fn export(
         return Err(textflow_compute::Stopped.into());
     }
     let files = pending?;
+    let selection = crate::export::delivered(selection, &files);
+    let mut published = json!({});
+    if !from_snapshot {
+        for fmt in &formats {
+            if found.contains(*fmt) {
+                published[*fmt] = inventory.published_keys(fmt).map_or(Value::Null, |keys| {
+                    json!(
+                        inventory
+                            .tables
+                            .iter()
+                            .filter(|t| keys.contains(&t.key))
+                            .collect::<Vec<_>>()
+                    )
+                });
+            }
+        }
+    }
     let missing = formats
         .into_iter()
         .filter(|fmt| !found.contains(*fmt))
         .collect::<Vec<_>>();
     Ok(
-        json!({"export_dir":dest,"files":files,"missing_formats":missing,"run_id":run["run_id"],"from_snapshot":from_snapshot}),
+        json!({"export_dir":dest,"files":files,"missing_formats":missing,"run_id":run["run_id"],"from_snapshot":from_snapshot,
+            "tables":selection,"published":published,"current_table":current,"scope":scope}),
     )
 }

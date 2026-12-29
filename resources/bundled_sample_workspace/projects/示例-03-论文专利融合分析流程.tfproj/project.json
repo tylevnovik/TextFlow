@@ -618,6 +618,10 @@
           "config": {
             "language_mode": "mixed",
             "tokenizer_backend": "default",
+            "phrase_matching": "word",
+            "protect_negations": false,
+            "english_lemma": false,
+            "lemma_exceptions_text": "",
             "use_custom_lexicon": true,
             "use_phrase_lexicon": true,
             "preserve_domain_phrases": true,

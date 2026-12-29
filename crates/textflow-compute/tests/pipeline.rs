@@ -112,7 +112,12 @@ fn raw_text_rules_ngrams_and_phrase_protection() {
     let a = &result.tables.audit_table[0];
     assert_eq!(a.occurrences, 2);
     assert_eq!(a.rule_entry_id, "digits");
-    assert_eq!(result.tables.audit_table.len(), 1);
+    assert_eq!(result.tables.audit_table.len(), 2);
+    let phrase = &result.tables.audit_table[1];
+    assert_eq!(phrase.action, "protect");
+    assert_eq!(phrase.position, Some(0));
+    assert_eq!(phrase.source_term, "data science");
+    assert_eq!(phrase.target_term.as_deref(), Some("Data_science"));
 }
 
 #[test]
@@ -204,7 +209,7 @@ fn short_rules_cannot_hit_generated_markers_or_override_a_longer_phrase() {
         {"kind":"phrase_lexicon","source":"bcde","target":"second"},
         {"kind":"phrase_lexicon","source":"B.DE","target":"dot"},
         {"kind":"phrase_lexicon","source":"été","target":"summer"}
-    ],"options":{"min_token_length":1, "normalize_punctuation":false,"include_tokens":true}}));
+    ],"options":{"min_token_length":1, "normalize_punctuation":false,"include_tokens":true,"phrase_matching":"substring"}}));
     let t = &result.tables.filtered_documents[0];
     assert_eq!(
         t.filtered_tokens,

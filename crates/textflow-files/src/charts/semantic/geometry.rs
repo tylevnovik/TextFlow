@@ -1,4 +1,4 @@
-use super::{PALETTE, Result, Sheet, caption, clip, escape, first, frame};
+use super::{DocumentLabels, PALETTE, Result, Sheet, caption, clip, escape, first, frame};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt::Write as _};
 
@@ -23,7 +23,7 @@ fn group_color(id: i64) -> &'static str {
     }
 }
 
-pub(super) fn scatter(s: &Sheet<'_>) -> Result<Option<String>> {
+pub(super) fn scatter(s: &Sheet<'_>, labels: DocumentLabels) -> Result<Option<String>> {
     let mut method = "投影";
     let mut points = Vec::new();
     let mut groups = BTreeMap::<i64, usize>::new();
@@ -52,13 +52,16 @@ pub(super) fn scatter(s: &Sheet<'_>) -> Result<Option<String>> {
             };
         }
         if valid % step == 0 {
-            points.push((
-                x,
-                y,
-                id,
-                caption(first(&row, &["unit_id", "doc_id"]), 84),
-                caption(first(&row, &["title"]), 72),
-            ));
+            let name = if labels.hidden(i) {
+                DocumentLabels::row_label(i)
+            } else {
+                format!(
+                    "{} · {}",
+                    caption(labels.text(first(&row, &["unit_id", "doc_id"])), 84),
+                    caption(labels.text(first(&row, &["title"])), 72)
+                )
+            };
+            points.push((x, y, id, name));
         }
         valid += 1;
     }
@@ -85,12 +88,12 @@ pub(super) fn scatter(s: &Sheet<'_>) -> Result<Option<String>> {
         301..=1500 => 6,
         _ => 4,
     };
-    for (x, y, id, key, title) in &points {
+    for (x, y, id, name) in &points {
         let cx = 71. + 804. * scale(*x, bounds[0]);
         let cy = 612. - 438. * scale(*y, bounds[1]);
         let _ = write!(
             body,
-            r##"<circle cx="{cx:.2}" cy="{cy:.2}" r="{radius}" fill="{}" fill-opacity=".78" stroke="#fff" stroke-width="1"><title>{key} · {title} (X {x:.4} · Y {y:.4})</title></circle>"##,
+            r##"<circle cx="{cx:.2}" cy="{cy:.2}" r="{radius}" fill="{}" fill-opacity=".78" stroke="#fff" stroke-width="1"><title>{name} (X {x:.4} · Y {y:.4})</title></circle>"##,
             group_color(*id)
         );
     }
@@ -142,7 +145,7 @@ fn endpoint(row: &Value, target: bool) -> (&str, &str) {
     (first(row, &fields[..2]), first(row, &fields[2..]))
 }
 
-pub(super) fn network(s: &Sheet<'_>, key: &str) -> Result<Option<String>> {
+pub(super) fn network(s: &Sheet<'_>, key: &str, labels: DocumentLabels) -> Result<Option<String>> {
     let mut degree = BTreeMap::<String, usize>::new();
     for i in 0..s.count {
         let row = s.row(i)?;
@@ -163,6 +166,7 @@ pub(super) fn network(s: &Sheet<'_>, key: &str) -> Result<Option<String>> {
         return Ok(None);
     };
     let mut name = String::new();
+    let mut visible_center = false;
     let mut edges: Vec<(f64, String, String)> = Vec::new();
     for i in 0..s.count {
         let row = s.row(i)?;
@@ -180,15 +184,28 @@ pub(super) fn network(s: &Sheet<'_>, key: &str) -> Result<Option<String>> {
         } else {
             continue;
         };
-        if name.is_empty() {
-            name = clip(focus.1, 64);
+        if !labels.hidden(i) {
+            visible_center = true;
+            if name.is_empty() {
+                name = clip(focus.1, 64);
+            }
         }
         let at = edges.partition_point(|item| item.0 >= score);
         if at < 8 {
-            edges.insert(at, (score, other.0.to_owned(), clip(other.1, 80)));
+            let endpoint = if labels.hidden(i) {
+                (score, DocumentLabels::row_label(i), "预览外单元".into())
+            } else {
+                (score, labels.text(other.0).to_owned(), clip(other.1, 80))
+            };
+            edges.insert(at, endpoint);
             edges.truncate(8);
         }
     }
+    let center = if visible_center {
+        labels.text(&center)
+    } else {
+        "中心单元"
+    };
     let m = edges.len();
     let mut paths = String::new();
     let mut labels = String::new();
@@ -198,8 +215,8 @@ pub(super) fn network(s: &Sheet<'_>, key: &str) -> Result<Option<String>> {
 <rect x="464" y="343" width="272" height="104" rx="28" fill="#175CC0"/>
 <text x="600" y="386" text-anchor="middle" fill="white" font-size="22" font-weight="600">{}</text>
 <text x="600" y="420" text-anchor="middle" fill="#DBEAFE" font-size="18">{}</text></g>"##,
-        caption(&center, 80),
-        caption(&short_id(&center), 10),
+        caption(center, 80),
+        caption(&short_id(center), 10),
         if name.is_empty() {
             format!("{n} 条关系")
         } else {

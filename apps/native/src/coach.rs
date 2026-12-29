@@ -17,6 +17,7 @@ mod sphere;
 pub(crate) use inspect::Subject;
 mod highlight;
 mod import;
+pub(crate) mod language;
 mod lesson;
 mod lexicon;
 mod personal;
@@ -25,6 +26,7 @@ mod prefill;
 mod readout;
 mod receipts;
 mod settings;
+mod short;
 pub(crate) mod tasks;
 mod tracks;
 mod view;
@@ -41,6 +43,7 @@ pub(crate) struct Coach {
     pub welcome: bool,
     pub course: usize,
     creating: Option<usize>,
+    launch: Option<short::Launch>,
     // Session state. None of this lives in the user's project or run record.
     project: String,
     book: Option<Bookmark>,
@@ -49,6 +52,7 @@ pub(crate) struct Coach {
     setting: settings::Locator,
     witnessed: bool,
     goal: Option<Goal>,
+    question: Option<language::Topic>,
     showing: bool,
     orb: orb::Orb,
     pending: Option<Stage>,
@@ -85,6 +89,7 @@ impl Coach {
     }
     pub(crate) fn cancel(&mut self) {
         self.creating = None;
+        self.launch = None;
         self.pending = None;
     }
     fn active_stage(&self) -> Option<Stage> {
@@ -104,11 +109,26 @@ impl Studio {
                 .take()
                 .filter(|_| changed && op == Op::CreateProject);
             let pid = self.pid().to_owned();
+            let launch = self
+                .coach
+                .launch
+                .take()
+                .filter(|_| changed && op == Op::CreateProject);
+            if launch == Some(short::Launch::Short) {
+                self.prefs.short_lessons.insert(pid.clone());
+            }
             let mut book = starting
                 .map(|course| Bookmark {
                     course,
                     workflow: self.graph.draft.workflow_id.clone(),
                     ..Default::default()
+                })
+                .or_else(|| {
+                    (launch == Some(short::Launch::Personal)).then(|| Bookmark {
+                        track: Track::Personal,
+                        workflow: self.graph.draft.workflow_id.clone(),
+                        ..Default::default()
+                    })
                 })
                 .or_else(|| {
                     self.prefs
@@ -133,8 +153,11 @@ impl Studio {
             // Window furniture survives project activation and workspace refresh.
             // A stored lesson may reopen on launch, never against an explicit close.
             let showing = book.as_ref().is_some_and(|b| !b.closed)
-                && (first_load || orb.expanded || starting.is_some());
-            orb.expanded |= (welcome || showing) && !self.prefs.orb_hidden;
+                && (first_load || orb.expanded || starting.is_some() || launch.is_some());
+            let warmup =
+                self.prefs.short_lessons.contains(&pid) && (first_load || launch.is_some());
+            orb.expanded |= ((welcome && !self.prefs.manual_introductions) || showing || warmup)
+                && !self.prefs.orb_hidden;
             if changed {
                 orb.rebind();
             }
@@ -156,6 +179,9 @@ impl Studio {
             }
         }
         if op == Op::DeleteProject {
+            self.prefs
+                .short_lessons
+                .retain(|id| self.ws.recent_projects.iter().any(|p| &p.id == id));
             self.prefs
                 .lessons
                 .retain(|id, _| self.ws.recent_projects.iter().any(|p| &p.id == id));
@@ -316,7 +342,7 @@ impl Studio {
         {
             self.coach.message = b.run_feedback(self, b.stage() == Stage::Rerun);
         }
-        if !matches!(op, Op::CompareRuns | Op::ExportProject) {
+        if !matches!(op, Op::CompareRuns | Op::ExportProject) || v["chart_export"] == true {
             return;
         }
         let Some(pr) = self.ws.current_project.as_ref() else {

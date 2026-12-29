@@ -29,6 +29,83 @@ fn updates(mut begin: usize, ends: &[usize], width: usize) -> usize {
     total
 }
 
+/// Sweep one segment. A weighted update may represent several consecutive
+/// starts containing the same unordered pair. The callback can reject further
+/// work, e.g. on cancellation or when a memory budget is reached.
+pub fn window_updates<E>(
+    ids: &[usize],
+    width: usize,
+    window: &mut Vec<(usize, usize)>,
+    mut add: impl FnMut((usize, usize), usize) -> Result<(), E>,
+) -> Result<(), E> {
+    if width < 2 || ids.len() < 2 {
+        return Ok(());
+    }
+    if width == 2 {
+        for pair in ids.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if a != b {
+                add((a.min(b), a.max(b)), 1)?;
+            }
+        }
+        return Ok(());
+    }
+    window.clear();
+    for (i, &x) in ids.iter().take(width).enumerate() {
+        match window.binary_search_by_key(&x, |&(id, _)| id) {
+            Ok(j) => window[j].1 = i,
+            Err(j) => window.insert(j, (x, i)),
+        }
+    }
+    // For this prefix, every start up to and including the earlier
+    // last occurrence of a pair still contains both terms. This also
+    // accounts for the shorter windows at the end of a document.
+    for (i, &(a, p)) in window.iter().enumerate() {
+        for &(b, q) in &window[i + 1..] {
+            add((a, b), p.min(q) + 1)?;
+        }
+    }
+    for i in width..ids.len() {
+        let expired = i - width;
+        let old = ids[expired];
+        let x = ids[i];
+        let drop = window
+            .binary_search_by_key(&old, |&(id, _)| id)
+            .expect("outgoing token is live");
+        if window[drop].1 == expired {
+            window.remove(drop);
+        }
+        let (at, from) = match window.binary_search_by_key(&x, |&(id, _)| id) {
+            Ok(j) => {
+                let previous = window[j].1;
+                window[j].1 = i;
+                if previous == i - 1 {
+                    continue;
+                }
+                (j, previous + 1)
+            }
+            Err(j) => {
+                window.insert(j, (x, i));
+                (j, expired + 1)
+            }
+        };
+        // A new x only extends runs of valid starts beyond its own
+        // previous occurrence. For partner y, those starts end at
+        // last(y), and we add their count as a single weighted update.
+        for &(y, q) in &window[..at] {
+            if q >= from {
+                add((y, x), q + 1 - from)?;
+            }
+        }
+        for &(y, q) in &window[at + 1..] {
+            if q >= from {
+                add((x, y), q + 1 - from)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Streams {
     ids: Vec<usize>,
@@ -49,68 +126,11 @@ impl Streams {
         for row in range {
             let start = if row == 0 { 0 } else { self.ends[row - 1] };
             let ids = &self.ids[start..self.ends[row]];
-            if width == 2 {
-                for pair in ids.windows(2) {
-                    let (a, b) = (pair[0], pair[1]);
-                    if a != b {
-                        add((a.min(b), a.max(b)), 1);
-                    }
-                }
-                continue;
-            }
-            window.clear();
-            for (i, &x) in ids.iter().take(width).enumerate() {
-                match window.binary_search_by_key(&x, |&(id, _)| id) {
-                    Ok(j) => window[j].1 = i,
-                    Err(j) => window.insert(j, (x, i)),
-                }
-            }
-            // For this prefix, every start up to and including the earlier
-            // last occurrence of a pair still contains both terms. This also
-            // accounts for the shorter windows at the end of a document.
-            for (i, &(a, p)) in window.iter().enumerate() {
-                for &(b, q) in &window[i + 1..] {
-                    add((a, b), p.min(q) + 1);
-                }
-            }
-            for i in width..ids.len() {
-                let expired = i - width;
-                let old = ids[expired];
-                let x = ids[i];
-                let drop = window
-                    .binary_search_by_key(&old, |&(id, _)| id)
-                    .expect("outgoing token is live");
-                if window[drop].1 == expired {
-                    window.remove(drop);
-                }
-                let (at, from) = match window.binary_search_by_key(&x, |&(id, _)| id) {
-                    Ok(j) => {
-                        let previous = window[j].1;
-                        window[j].1 = i;
-                        if previous == i - 1 {
-                            continue;
-                        }
-                        (j, previous + 1)
-                    }
-                    Err(j) => {
-                        window.insert(j, (x, i));
-                        (j, expired + 1)
-                    }
-                };
-                // A new x only extends runs of valid starts beyond its own
-                // previous occurrence. For partner y, those starts end at
-                // last(y), and we add their count as a single weighted update.
-                for &(y, q) in &window[..at] {
-                    if q >= from {
-                        add((y, x), q + 1 - from);
-                    }
-                }
-                for &(y, q) in &window[at + 1..] {
-                    if q >= from {
-                        add((x, y), q + 1 - from);
-                    }
-                }
-            }
+            window_updates(ids, width, &mut window, |k, n| {
+                add(k, n);
+                Ok::<(), std::convert::Infallible>(())
+            })
+            .unwrap();
         }
     }
 

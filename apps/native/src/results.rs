@@ -1,10 +1,17 @@
 use super::*;
 use textflow_core::result_base;
+mod classification;
+pub(crate) use classification::classification_pending;
 mod columns;
 mod compare;
 mod concordance;
+mod export;
+mod method;
 pub use columns::Complete;
+pub(crate) use columns::frequency_note;
 mod quick;
+pub(crate) use quick::{QuickRepeat, QuickSession};
+mod retrieval;
 #[derive(Default)]
 pub struct Analysis {
     pub key: String,
@@ -12,6 +19,8 @@ pub struct Analysis {
     compact_chart: bool,
     pub plot: charts::Plot,
     pub flip: bool,
+    pub network_order: charts::NetworkOrder,
+    pub network_limit: Option<usize>,
     pub full: Option<columns::Complete>,
     pub loading: Option<Task<()>>,
     pub quick: Option<Value>,
@@ -50,7 +59,7 @@ impl Analysis {
         self.loading = None;
         self.full = None;
         if let Some(pr) = &ws.current_project {
-            let keys = pr.result_keys();
+            let keys = method::keys(pr);
             if !keys.contains(&self.key.as_str())
                 || matches!(op, Op::RunWorkflow | Op::RunExperimentMatrix)
             {
@@ -99,6 +108,28 @@ pub fn column_name(s: &str) -> &str {
         "similarity" => "相似度",
         "similarity_method" => "相似度算法",
         "topic_score" => "主题得分",
+        "topic_score_share" => "主主题权重占比",
+        "topic_margin" => "前两名占比差",
+        "second_topic_id" => "次主题编号",
+        "second_topic_label" => "次主题",
+        "example_role" => "样本类型",
+        "topic_year_count" => "本年本主题篇数",
+        "topic_year_share" => "本年主题占比",
+        "year_assigned_documents" => "本年已归类篇数",
+        "topic_year_counts" => "各年篇数",
+        "topic_coherence_npmi" => "一致性 NPMI",
+        "topic_exclusivity" => "主题独有词比例",
+        "topic_diversity" => "整体词项多样性",
+        "topic_stability" => "稳定性",
+        "topic_stability_runs" => "实际复算次数",
+        "topic_matched_runs" => "匹配次数",
+        "topic_pair_count" => "有效词对数",
+        "topic_term_count" => "评估代表词数",
+        "label_locked" => "名称已锁定",
+        "label_source" => "命名方式",
+        "original_topic_label" => "模型原名",
+        "label_similarity" => "锁定词重合度",
+        "in_topic_quality" => "纳入主题评估",
         "topic_algorithm" => "主题算法",
         "top_terms" => "代表词",
         "document_count" => "文档数",
@@ -116,9 +147,47 @@ pub fn column_name(s: &str) -> &str {
         "baseline_document_count" => "基准组文档数",
         "comparison_document_count" => "比较组文档数",
         "ratio_vs_baseline" | "relative_ratio" => "与基准组之比",
-        "llr" => "对数似然比",
+        "comparison_total_terms" => "比较组总词数",
+        "group_total_documents" => "组内总篇数",
+        "baseline_total_documents" => "基准组总篇数",
+        "comparison_total_documents" => "比较组总篇数",
+        "count_unit" => "计数单位",
+        "comparison_reason" => "比较状态",
+        "ratio_status" => "状态码",
+        "smoothed_ratio" => "平滑比值",
+        "smoothing" => "平滑方法",
+        "smoothing_alpha" => "平滑参数 α",
+        "comparison_per_10000" => "比较组每万",
+        "baseline_per_10000" => "基准组每万",
+        "difference_per_10000" => "每万差值",
+        "test_count" => "检验词数",
+        "p_value" => "原始 p 值",
+        "adjusted_p_value" => "校正后 p 值",
+        "p_adjustment" => "多重检验校正",
+        "expected_min" => "最小期望频数",
+        "test_note" => "检验提示",
+        "llr" => "对数似然比 G²",
         "total_terms" => "总词数",
         "silhouette_score" => "轮廓系数",
+        "requested_k" => "请求 K",
+        "evaluation_space" => "评估空间",
+        "evaluation_distance" => "评估距离",
+        "evaluation_dimensions" => "评估维数",
+        "document_weight" => "文档权重",
+        "sample_count" => "抽样篇数",
+        "sampled_clusters" => "抽到的组数",
+        "weakest_doc_id" => "最低分文档",
+        "weakest_silhouette" => "最低轮廓值",
+        "nearest_cluster_id" => "最低分文档的邻组",
+        "stability_ari" => "平均 ARI",
+        "stability_min_ari" => "最低 ARI",
+        "stability_runs" => "复算次数",
+        "evaluation_seed" => "起始种子",
+        "db_component" => "本组 DB 分量",
+        "within_cluster_spread" => "组内平均距离",
+        "evaluation_note" => "评估说明",
+        "converged" => "已收敛",
+        "iterations" => "迭代轮数",
         "davies_bouldin_score" => "DB 指数",
         "cluster_count" => "分组数",
         "cluster_size" => "组内数量",
@@ -168,7 +237,8 @@ pub fn column_name(s: &str) -> &str {
         "total_df" => "总文档频次",
         "baseline_tf" => "基期词频",
         "recent_tf" => "近期词频",
-        "growth_rate" => "增长率",
+        "growth_rate" => "总量增长倍数",
+        "annualized_ratio" => "年均次数比",
         "novelty_score" => "新颖性",
         "disruption_score" => "颠覆性",
         "maturity_score" => "成熟度",
@@ -188,6 +258,9 @@ pub fn column_name(s: &str) -> &str {
         "tf" => "词频",
         "df" => "文档频次",
         "ratio" => "占比",
+        "retained_tokens" => "保留词次总数",
+        "documents_in_scope" => "统计文档总数",
+        "coverage_ratio" => "文档覆盖率",
         "first_year" => "首次出现",
         "last_year" => "最后出现",
         "word_length" => "词长",
@@ -195,6 +268,16 @@ pub fn column_name(s: &str) -> &str {
         "term_a" => "词项 A",
         "term_b" => "词项 B",
         "cooccurrence_count" => "共现次数",
+        "document_support" => "覆盖篇数",
+        "unit_support_a" => "词 A 出现单位数",
+        "unit_support_b" => "词 B 出现单位数",
+        "total_units" => "总单位数",
+        "score_method" => "分值算法",
+        "contribution" => "贡献篇数",
+        "counting" => "机构计数",
+        "path_distance" => "路径距离",
+        "edge_source" => "边权来源",
+        "modularity" => "模块度",
         "rank" => "排名",
         "score" => "得分",
         "max_similarity" => "最大相似度",
@@ -205,6 +288,7 @@ pub fn column_name(s: &str) -> &str {
         "ratio_in_year" => "年度占比",
         "scope" => "范围",
         "keyword" => "关键词",
+        "source_fields" => "候选来源",
         "cluster_id" => "分组",
         "topic_id" => "主题编号",
         "topic_label" => "主题",
@@ -239,7 +323,7 @@ pub fn column_name(s: &str) -> &str {
         "hits" => "词表原始计数",
         "enabled" => "启用",
         "tags" => "标签",
-        "position" => "位置",
+        "position" => "词序（从 0 起）",
         "source_term" => "原词",
         "target_term" => "目标词",
         "rule_type" => "规则类型",
@@ -282,6 +366,14 @@ pub fn column_name(s: &str) -> &str {
     }
 }
 pub mod charts;
+
+pub(super) fn search_number(value: f64) -> String {
+    if value != 0. && value.abs() < 0.0001 {
+        format!("{value:.3e}")
+    } else {
+        format!("{value:.5}")
+    }
+}
 
 pub fn result_name(key: &str) -> &str {
     match key {
@@ -331,15 +423,113 @@ pub fn result_name(key: &str) -> &str {
     }
 }
 
+/// Carry the real group number in the first column even on compact screens.
+/// A requested K can be larger than the number of distinct document vectors.
+pub(super) fn evaluation_row(table: &str, row: &Value) -> Option<String> {
+    if result_base(table) != "cluster_evaluation_table" {
+        return None;
+    }
+    let label = match row["row_type"].as_str()? {
+        "cluster" => return Some(format!("组 {}", row["cluster_id"].as_u64()?)),
+        "overall" => "当前",
+        "candidate" => "候选",
+        _ => return None,
+    };
+    let requested = row["requested_k"].as_u64()?;
+    let actual = row["cluster_count"].as_u64()?;
+    Some(if actual == requested {
+        format!("{label} K={actual}")
+    } else {
+        format!("{label} {requested}→{actual} 组")
+    })
+}
+
+/// Use the table-specific dictionary for every string cell. Keeping a second
+/// list of keys in the grid once hid translations for several newer tables.
+pub(super) fn metric_value(table: &str, key: &str, row: &Value) -> String {
+    if key == "row_type"
+        && let Some(group) = evaluation_row(table, row)
+    {
+        return group;
+    }
+    metric_label(table, key, field(row, key)).map_or_else(|| display(&row[key]), str::to_owned)
+}
+
 /// Presentation only. The row inspector, clipboard and file exports keep the
 /// stable schema; unrelated reports may reuse the same column names.
 pub(super) fn metric_label(table: &str, field: &str, value: &str) -> Option<&'static str> {
     match (result_base(table), field, value) {
+        ("document_topic_table", "example_role", "representative") => Some("代表"),
+        ("document_topic_table", "example_role", "boundary") => Some("边界"),
+        ("document_topic_table", "example_role", "representative_boundary") => Some("代表及边界"),
+        ("topic_summary_table", "label_source", "anchor") => Some("按词锁定"),
+        ("topic_summary_table", "label_source", "renamed") => Some("按编号命名"),
+        ("topic_summary_table", "label_source", "automatic") => Some("自动命名"),
+        ("cluster_evaluation_table", "row_type", "overall") => Some("当前分组"),
+        ("cluster_evaluation_table", "row_type", "cluster") => Some("组内明细"),
+        ("cluster_evaluation_table", "row_type", "candidate") => Some("候选方案"),
+        ("cluster_evaluation_table", "evaluation_space", "tfidf") => Some("原聚类向量"),
+        ("cluster_evaluation_table", "evaluation_space", "projection") => Some("二维投影"),
+        ("cluster_evaluation_table", "evaluation_distance", "cosine") => Some("余弦"),
+        ("cluster_evaluation_table", "evaluation_distance", "euclidean") => Some("欧氏"),
+        ("cluster_evaluation_table", "evaluation_distance", "manhattan") => Some("曼哈顿"),
+        ("cluster_evaluation_table", "document_weight", "tfidf") => Some("TF-IDF"),
+        ("cluster_evaluation_table", "document_weight", "binary") => Some("出现与否"),
+        ("cluster_evaluation_table", "document_weight", "sqrt") => Some("TF-IDF 平方根"),
+        ("cooccurrence_table", "count_unit", "window") => Some("滑动窗口"),
+        ("cooccurrence_table", "count_unit", "sentence") => Some("句子"),
+        ("cooccurrence_table", "count_unit", "document") => Some("文档"),
+        ("cooccurrence_table", "score_method", "log_count") => Some("对数压缩"),
+        ("cooccurrence_table", "score_method", "count") => Some("次数"),
+        ("cooccurrence_table", "score_method", "share") => Some("占比"),
+        ("cooccurrence_table", "score_method", "pmi") => Some("PMI"),
+        ("cooccurrence_table", "score_method", "npmi") => Some("NPMI"),
+        ("cooccurrence_table", "score_method", "llr") => Some("LLR"),
+        ("graph_edge_table", "edge_source", "count") => Some("共现次数"),
+        ("graph_edge_table", "edge_source", "score") => Some("正分值"),
+        ("graph_edge_table", "edge_source", "binary") => Some("无权"),
+        ("graph_metric_table", "path_distance", "raw") => Some("原始边权"),
+        ("graph_metric_table", "path_distance", "steps") => Some("边数"),
+        ("graph_metric_table", "path_distance", "inverse") => Some("边权倒数"),
+        (
+            "institution_keyword_cooccurrence" | "institution_topic_cooccurrence",
+            "counting",
+            mode,
+        ) => match mode {
+            "whole" => Some("保留整格"),
+            "first" => Some("首家"),
+            "full" => Some("每家各一"),
+            "fractional" => Some("均分"),
+            _ => None,
+        },
+        ("semantic_search" | "semantic_rerank", "search_method", "bm25_rrf") => {
+            Some("排名融合（RRF）")
+        }
+        ("semantic_search" | "semantic_rerank", "search_method", "cosine") => Some("余弦相似度"),
         ("keyword_result", "scope", "doc") => Some("单篇"),
         ("keyword_result", "scope", "project") => Some("全项目"),
+        ("keyword_result", "source_fields", "title") => Some("标题"),
+        ("keyword_result", "source_fields", "filtered_tokens") => Some("正文"),
+        ("keyword_result", "source_fields", "keyword_field") => Some("导入关键词"),
+        ("keyword_result", "source_fields", "title+filtered_tokens") => Some("标题、正文"),
+        ("keyword_result", "source_fields", "title+keyword_field") => Some("标题、导入关键词"),
+        ("keyword_result", "source_fields", "filtered_tokens+keyword_field") => {
+            Some("正文、导入关键词")
+        }
+        ("keyword_result", "source_fields", "title+filtered_tokens+keyword_field") => {
+            Some("标题、正文、导入关键词")
+        }
         ("similarity_table", "similarity_method", "cosine") => Some("TF-IDF 余弦"),
         ("similarity_table", "similarity_method", "jaccard") => Some("Jaccard"),
         ("similarity_table", "similarity_method", "dice") => Some("Sørensen–Dice"),
+        ("group_compare_table" | "keyness_table", "count_unit", "token") => Some("词次"),
+        ("group_compare_table" | "keyness_table", "count_unit", "document") => Some("文档有无"),
+        ("group_compare_table" | "keyness_table", "smoothing", "none") => Some("不平滑"),
+        ("group_compare_table" | "keyness_table", "smoothing", "jeffreys") => Some("Jeffreys"),
+        ("group_compare_table" | "keyness_table", "smoothing", "laplace") => Some("Laplace"),
+        ("keyness_table", "p_adjustment", "bh") => Some("BH 校正"),
+        ("keyness_table", "p_adjustment", "bonferroni") => Some("Bonferroni 校正"),
+        ("keyness_table", "p_adjustment", "none") => Some("不校正"),
         _ => None,
     }
 }
@@ -431,7 +621,10 @@ fn keyword_branch(trace: &Value, key: &str, route: Option<&str>) -> Option<Strin
 
 fn picker_title(key: &str, title: String, wide: bool) -> String {
     let base = result_base(key);
-    if !matches!(base, "keyword_result" | "semantic_keywords") || title == result_name(base) {
+    if (!matches!(base, "keyword_result" | "semantic_keywords")
+        && !textflow_core::retrieval::is_search(key))
+        || title == result_name(base)
+    {
         return title;
     }
     // Keep the complete name for Find and other views. In the picker, allow
@@ -447,13 +640,27 @@ fn picker_title(key: &str, title: String, wide: bool) -> String {
 }
 
 impl Studio {
+    pub(crate) fn phrase_title(&self, term: &str) -> Option<&str> {
+        if !term.contains('_') {
+            return None;
+        }
+        let summary = if let Some(meta) = &self.analysis.quick {
+            meta
+        } else {
+            &self.project()?.latest()?["execution_plan"]
+        };
+        summary["phrase_labels"].get(term)?.as_str()
+    }
     pub(super) fn result_title(&self, key: &str) -> String {
         let base = result_base(key);
         let title = result_name(base);
         if self.analysis.quick.is_some() {
             return title.to_owned();
         }
-        let Some(run) = self.project().and_then(Project::latest) else {
+        let Some(project) = self.project() else {
+            return title.to_owned();
+        };
+        let Some(run) = project.latest() else {
             return title.to_owned();
         };
         let trace = &run["execution_plan"];
@@ -469,6 +676,9 @@ impl Studio {
             .and_then(|n| n.checked_sub(1))
             .and_then(|i| trace["route_names"][i as usize].as_str());
         if let Some(name) = keyword_branch(trace, key, route) {
+            return name;
+        }
+        if let Some(name) = retrieval::branch(trace, key, &project.results[key]) {
             return name;
         }
         if let Some(name) = route {
@@ -501,14 +711,19 @@ impl Studio {
         if let Some(meta) = &self.analysis.quick {
             quick::quick_keys(meta)
         } else {
-            self.project().map_or_else(Vec::new, Project::result_keys)
+            self.project().map_or_else(Vec::new, method::keys)
         }
     }
     // Chart and grid share the same viewport whether the assistant is open or closed.
     fn chart_space(&self) -> f32 {
         self.height
-            - if self.analysis.quick.is_some() {
-                44.
+            - if self.is_classification() { 36. } else { 0. }
+            - if let Some(meta) = self.analysis.quick.as_ref() {
+                if Self::quick_has_diagnostic(meta) {
+                    88.
+                } else {
+                    44.
+                }
             } else {
                 0.
             }
@@ -676,6 +891,9 @@ impl Studio {
         let subset = loaded < total;
         let limit = self.analysis.frequency_limit(pr, loaded);
         let chart = charts::supported(key);
+        let method = quick
+            .or_else(|| pr.latest().map(|r| &r["execution_plan"]))
+            .and_then(|trace| method::for_table(trace, key));
         let options = keys
             .into_iter()
             .map(|k| {
@@ -743,6 +961,7 @@ impl Studio {
             .when(wide && self.grid.items.selected.is_some(), |d| {
                 d.child(
                     mini("copy-result", Icon::Copy, "复制选中行和列名  Ctrl+C", p)
+                        .guided(self, p)
                         .on_click(cx.listener(|s, _, _, cx| s.copy_result(false, cx))),
                 )
             })
@@ -798,8 +1017,20 @@ impl Studio {
             .gap(px(if self.height < 540. { 7. } else { 12. }))
             .when_some(quick, |body, meta| {
                 body.child(self.quick_banner(meta, p, cx))
+                    .children(self.quick_diagnostic(meta, p, cx))
             })
             .child(self.orb_region(bar.relative(), "results-toolbar"));
+        let has_method = method.is_some();
+        if let Some(method) = method {
+            body = body.child(method.render(p, cx));
+        }
+        if self.is_classification() {
+            body = body.child(self.classification_bar(subset, p, cx));
+        }
+        let search = textflow_core::retrieval::is_search(&self.analysis.key);
+        if search {
+            body = body.child(self.retrieval_banner(p, cx));
+        }
         let indices = &self.grid.items.visible;
         if subset {
             body = body.child(
@@ -845,7 +1076,9 @@ impl Studio {
                 );
         }
         if chart && self.showing_chart() && !indices.is_empty() {
-            let reserve = if subset || limit.is_some() { 28. } else { 0. };
+            let reserve = if subset || limit.is_some() { 28. } else { 0. }
+                + if search { 36. } else { 0. }
+                + if has_method { 38. } else { 0. };
             let h = if self.chart_alone() {
                 (self.chart_space() - if wide { 203. } else { 174. } - reserve).clamp(148., 320.)
             } else {
@@ -918,85 +1151,17 @@ impl Studio {
             return;
         };
         let files = rows(&project.results["report_files"]);
-        self.show(Self::export_options(run, files, history), w, cx)
-    }
-
-    fn export_options(run: &Value, files: &[Value], history: bool) -> Form {
-        let run_id = field(run, "run_id").to_owned();
-        let rebuild = history || files.is_empty();
-        let reported = |ext: &str| {
-            rebuild
-                || files
-                    .iter()
-                    .any(|f| f.as_str().is_some_and(|v| v.ends_with(ext)))
-        };
-        let formats = [
-            ("xlsx", "Excel 工作簿  ·  XLSX", true),
-            ("csv", "独立数据表  ·  CSV", reported(".csv")),
-            ("png", "图表  ·  PNG", reported(".png")),
-            ("html", "分析报告  ·  HTML", reported(".html")),
-        ];
-        let mut fields: Vec<Item> = formats
-            .into_iter()
-            .map(|(k, label, on)| {
-                let choice = Item::flag(k, label, on);
-                if k == "html" {
-                    choice.hint("HTML 用于预览，默认每表展示前 12 行。要查看整张表，请同时选择 CSV 或 Excel。")
-                } else {
-                    choice
-                }
-            })
-            .collect();
-        let (title, hint) = if rebuild {
-            fields.push(
-                Item::flag("include_audit", "包含规则命中、元数据修改和逐篇词项", false)
-                    .hint("这些表可能含有原文片段。其他表也可能包含标题和机构名称。"),
-            );
-            (
-                if history {
-                    "导出所选运行"
-                } else {
-                    "导出本次运行"
-                },
-                "从这次运行保存的数据表生成新文件，无需重跑。",
-            )
+        let active = if history && self.history.tab == 4 {
+            rows(&run["artifacts"])
+                .iter()
+                .find(|a| a["artifact_id"] == self.history.artifact_id && a["kind"] == "table")
+                .map_or("", |a| field(a, "result_key"))
+        } else if !history && self.page == Page::Results && self.analysis.quick.is_none() {
+            &self.analysis.key
         } else {
-            fields.push(
-                Item::flag("from_snapshot", "从已保存的数据表重新生成", false).hint(
-                    "勾选后可补齐格式，重新绘图。需要导出完整规则记录时，请从运行记录中导出。",
-                ),
-            );
-            (
-                "导出本次运行",
-                "未勾选重新生成时，复制本次输出，缺少 Excel 时自动生成。",
-            )
+            ""
         };
-        Form::new(title, fields)
-            .detail(format!(
-                "{}   ·   {}\n{}保存到项目的 exports 目录。",
-                field(run, "workflow_name"),
-                timestamp(field(run, "started_at")),
-                hint
-            ))
-            .commit("开始导出", move |s, v, w, cx| {
-                let enabled = formats
-                    .iter()
-                    .filter_map(|(key, _, _)| (v[key] == true).then_some(*key))
-                    .collect::<Vec<_>>();
-                anyhow::ensure!(!enabled.is_empty(), "请选择至少一种格式");
-                s.send(
-                    Op::ExportProject,
-                    json!({
-                        "formats":enabled,
-                        "run_id":run_id,
-                        "from_snapshot":rebuild || v["from_snapshot"] == true,
-                        "include_audit":v["include_audit"] == true,
-                    }),
-                    w,
-                    cx,
-                );
-                Ok(())
-            })
+        self.show(Self::export_options(run, files, history, active), w, cx)
     }
 
     pub fn export_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1026,9 +1191,9 @@ impl Studio {
                         .iter()
                         .any(|n| n.ends_with(".csv") || n.ends_with(".xlsx"))
                     {
-                        "在 HTML 阅读图表和摘要，在 CSV 或 Excel 查看完整数据。"
+                        "HTML 展示图表和摘要。CSV 和 Excel 保留各自所列数据表的全部行。"
                     } else {
-                        "HTML 默认每表预览前 12 行。如需完整数据，可再次导出 CSV 或 Excel。"
+                        "HTML 默认每表预览前 12 行。要查看整张表，请在对应结果页选择「仅当前表」导出 CSV 或 Excel。"
                     },
                 ),
             );
@@ -1041,16 +1206,20 @@ impl Studio {
                     format!(
                         "{}。{}",
                         display(&export["missing_formats"]),
-                        if export["from_snapshot"] == true {
+                        if export["from_snapshot"] == true || export.get("quick_scope").is_some() {
                             "本次运行没有可绘制的相应数据。"
                         } else {
-                            "可勾选从已保存的数据表重新生成，或检查工作流输出节点。"
+                            "下次导出可选自动补齐，或检查工作流输出节点。"
                         }
                     ),
                 ),
             );
         }
-        let receipt = Form::new(format!("导出完成 · {} 个文件", names.len()), fields);
+        if let Some(scope) = export::receipt(export) {
+            fields.insert(0, scope);
+        }
+        let receipt =
+            Form::new(format!("导出完成 · {} 个文件", names.len()), fields).dismiss_label("关闭");
         self.show(
             receipt.commit("打开文件夹", move |_, _, _, cx| {
                 anyhow::ensure!(dir.is_dir(), "导出目录已经移动");
@@ -1078,7 +1247,7 @@ mod tests {
                 vec!["xlsx", "png", "html"],
             ),
         ] {
-            let form = Studio::export_options(&run, &files, false);
+            let form = Studio::export_options(&run, &files, false, "");
             assert_eq!(form.title, "导出本次运行");
             assert_eq!(form.confirm, "开始导出");
             assert_eq!(
@@ -1086,7 +1255,16 @@ mod tests {
                     .iter()
                     .map(|f| f.key.as_str())
                     .collect::<Vec<_>>(),
-                ["xlsx", "csv", "png", "html", "from_snapshot"]
+                [
+                    "scope",
+                    "xlsx",
+                    "csv",
+                    "png",
+                    "html",
+                    "from_snapshot",
+                    "include_audit",
+                    ""
+                ]
             );
             for f in form.fields {
                 assert_eq!(f.value == "true", checked.contains(&f.key.as_str()));
@@ -1098,12 +1276,13 @@ mod tests {
     fn archive_and_missing_files_rebuild_all_formats_with_audit_opt_in() {
         let run = json!({"workflow_name":"词频","run_id":"r1"});
         for form in [
-            Studio::export_options(&run, &[json!("output.csv")], true),
-            Studio::export_options(&run, &[], false),
+            Studio::export_options(&run, &[json!("output.csv")], true, ""),
+            Studio::export_options(&run, &[], false, ""),
         ] {
             assert_eq!(
                 form.fields
                     .iter()
+                    .filter(|f| !f.key.is_empty())
                     .map(|f| (f.key.as_str(), f.value.as_str()))
                     .collect::<Vec<_>>(),
                 [
@@ -1209,7 +1388,21 @@ mod tests {
     }
     #[test]
     fn result_codes_are_translated_only_for_known_outputs() {
-        use super::metric_label;
+        use super::{evaluation_row, metric_label};
+        let row = serde_json::json!({"row_type":"candidate","requested_k":8,"cluster_count":3});
+        assert_eq!(
+            evaluation_row("cluster_evaluation_table__2", &row).as_deref(),
+            Some("候选 8→3 组")
+        );
+        assert!(evaluation_row("wasm_table", &row).is_none());
+        assert_eq!(
+            evaluation_row(
+                "cluster_evaluation_table",
+                &serde_json::json!({"row_type":"cluster","cluster_id":0})
+            )
+            .as_deref(),
+            Some("组 0")
+        );
         assert_eq!(metric_label("keyword_result", "scope", "doc"), Some("单篇"));
         assert_eq!(
             metric_label("keyword_result__2", "scope", "project"),
@@ -1221,6 +1414,36 @@ mod tests {
         );
         assert_eq!(metric_label("keyword_result", "scope", "other"), None);
         assert_eq!(metric_label("wasm_table", "scope", "doc"), None);
+    }
+    #[test]
+    fn the_grid_uses_new_metric_names_without_rewriting_raw_values() {
+        let row = json!({"example_role":"representative_boundary","source_fields":"title+filtered_tokens",
+            "smoothing":"none","p_adjustment":"bh","path_distance":"inverse"});
+        assert_eq!(
+            super::metric_value("document_topic_table__2", "example_role", &row),
+            "代表及边界"
+        );
+        assert_eq!(
+            super::metric_value("keyword_result", "source_fields", &row),
+            "标题、正文"
+        );
+        assert_eq!(
+            super::metric_value("keyness_table", "smoothing", &row),
+            "不平滑"
+        );
+        assert_eq!(
+            super::metric_value("keyness_table", "p_adjustment", &row),
+            "BH 校正"
+        );
+        assert_eq!(
+            super::metric_value("graph_metric_table", "path_distance", &row),
+            "边权倒数"
+        );
+        assert_eq!(
+            super::metric_value("wasm_table", "example_role", &row),
+            "representative_boundary"
+        );
+        assert_eq!(row["example_role"], "representative_boundary");
     }
     #[test]
     fn builtins_are_localized_and_custom_keys_are_preserved() {

@@ -342,6 +342,114 @@ fn classification_uses_task_heads_and_offsets() -> Result<()> {
     Ok(())
 }
 #[test]
+fn classification_input_window_scores_and_margin_are_reproducible() -> Result<()> {
+    let body = "背景第一句。第二句！\n我完全赞同，应当取消停车收费。";
+    let text = format!("案例 E\n\n{body}");
+    let docs = [Document {
+        title: "案例 E",
+        ..doc("a", &text)
+    }];
+    let plan = Plan {
+        stance: "应当取消停车收费。".into(),
+        stance_options: Classification {
+            source: ClassificationSource::Body,
+            unit: Unit::Sentence,
+            min_margin: 1.0,
+        },
+        sentiment: true,
+        sentiment_options: Classification {
+            source: ClassificationSource::Title,
+            ..Default::default()
+        },
+        labels: vec!["机械".into(), "环境".into()],
+        ..Default::default()
+    };
+    let out = test_run(&plan, &docs, &mut Fake::default(), None)?;
+    let row = &out.tables["semantic_stance"][0];
+    assert_eq!(row["input_digest"], input_digest(body));
+    assert_eq!(row["input_source"], "body");
+    assert_eq!(row["windows"], 3);
+    let windows: Vec<WindowEvidence> =
+        serde_json::from_str(row["window_evidence"].as_str().unwrap())?;
+    assert_eq!(
+        &body[windows[2].start_byte..windows[2].end_byte],
+        "我完全赞同，应当取消停车收费。"
+    );
+    let weight = windows.iter().map(|w| w.chars).sum::<usize>() as f32;
+    for (i, column) in ["entailment", "neutral", "contradiction"]
+        .iter()
+        .enumerate()
+    {
+        let mean = windows
+            .iter()
+            .map(|w| w.scores[i] * w.chars as f32)
+            .sum::<f32>()
+            / weight;
+        assert!((row[column].as_f64().unwrap() - f64::from(mean)).abs() < 1e-6);
+    }
+    assert_eq!(row["stance"], "待确认");
+    assert_eq!(row["model_label"], "未表明");
+    assert_eq!(row["withheld_reason"], "前两名分差低于阈值");
+    assert_eq!(out.details["semantic_stance"]["low_confidence"], 1);
+    assert_eq!(
+        out.tables["semantic_sentiment"][0]["input_digest"],
+        input_digest("案例 E")
+    );
+    assert_eq!(
+        out.tables["semantic_zero_shot"][0]["input_digest"],
+        input_digest(&text)
+    );
+    assert!((score_margin(&[0.4663423, 0.0688756, 0.46478215]) - 0.00156015).abs() < 1e-6);
+    assert_eq!(score_margin(&[0.5, 0.5]), 0.);
+    assert_eq!(withheld_reason(0.8, 0.2, 0.8, 0.2), "");
+    assert_eq!(
+        ClassificationSource::Body.input("案例 E", "案例 E 不是标题\n下一行"),
+        "案例 E 不是标题\n下一行"
+    );
+    assert_eq!(
+        ClassificationSource::Body.input("案例 E", "案例 E\r\n\r\n正文"),
+        "正文"
+    );
+    Ok(())
+}
+#[test]
+fn classification_retries_produce_ordered_evidence_covering_every_nonspace() -> Result<()> {
+    let text = "这很长的一篇🙂标题。\n还有一行。";
+    let p = Plan {
+        labels: vec!["科技".into(), "教育".into(), "环境".into()],
+        zero_shot_options: Classification {
+            unit: Unit::Paragraph,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let out = test_run(
+        &p,
+        &[doc("a", text)],
+        &mut Fake {
+            max_chars: Some(4),
+            ..Default::default()
+        },
+        None,
+    )?;
+    let r = &out.tables["semantic_zero_shot"][0];
+    let windows: Vec<WindowEvidence> =
+        serde_json::from_str(r["window_evidence"].as_str().unwrap())?;
+    assert!(windows.iter().all(|w| w.chars <= 4 && w.scores.len() == 3));
+    assert_eq!(
+        windows
+            .iter()
+            .map(|w| &text[w.start_byte..w.end_byte])
+            .collect::<String>(),
+        text.replace('\n', "")
+    );
+    assert!(
+        (f64::from(windows[0].probabilities(true)[2]) - r["model_score"].as_f64().unwrap()).abs()
+            < 1e-6
+    );
+    Ok(())
+}
+#[test]
 fn confidence_checks_preserve_scores_and_filter_entity_mentions() -> Result<()> {
     let docs = [doc("a", "🙂张三提到环境")];
     let mut p = Plan {
@@ -409,6 +517,9 @@ fn output_filters_validate_before_loading_any_model_and_omit_defaults() -> Resul
         json!({"sentiment":true,"sentiment_min_confidence":1.01}),
         json!({"ner":true,"ner_min_confidence":-0.1}),
         json!({"ner":true,"stance_min_confidence":0.1}),
+        json!({"ner":true,"stance_options":{"unit":"sentence"}}),
+        json!({"stance":"观点","stance_options":{"min_margin":1.001}}),
+        json!({"labels":["待确认","环境"],"zero_shot_options":{"min_margin":0.5}}),
         json!({"labels":["待确认","环境"],"zero_shot_min_confidence":0.5}),
         json!({"embedding":{},"rerank_limit":1}),
         json!({"embedding":{},"rerank":true,"query":"a","analysis":{"search":true},"rerank_limit":257}),

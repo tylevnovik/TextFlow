@@ -3,7 +3,7 @@
 //! current selected corpus. An expired or damaged row is an ordinary miss.
 use crate::{
     Audit, Document, Options, Rule,
-    prepare::{BeforeFilter, Prepared, Program},
+    prepare::{BeforeFilter, EarlyDrops, Prepared, Program},
 };
 use anyhow::Result;
 use rayon::prelude::*;
@@ -42,6 +42,8 @@ struct Stored<T, P, A, V> {
     phrases: P,
     audit: A,
     preview: V,
+    #[serde(default, skip_serializing_if = "EarlyDrops::empty")]
+    early: EarlyDrops,
 }
 type Materialized = Stored<Vec<String>, Vec<String>, Vec<Audit>, Option<Box<serde_json::Value>>>;
 
@@ -125,8 +127,8 @@ pub(crate) fn prefix(o: &Options, dictionary_digest: &str, cjk: bool) -> Result<
     // Keep the dictionary's canonical hash, never the mutable DB version or
     // the table count. Every edit and priority change invalidates old entries.
     let normalized = serde_json::to_vec(&(
-        // v4 could segment with disabled standard and synonym mappings.
-        "text-preparation-v5",
+        // v6 carries Unicode segmentation, phrase identities and drop counts.
+        "text-preparation-v6",
         env!("CARGO_PKG_VERSION"),
         normalized,
         cjk,
@@ -183,6 +185,7 @@ fn restore(
         value["title"] = doc.title.clone().unwrap_or_default().into();
     }
     Some(Prepared {
+        synthetic_title: doc.synthetic_title(),
         id: Arc::from(doc.doc_id.as_str()),
         title: doc.title.as_deref().unwrap_or_default().into(),
         keyword_field: doc.metadata["keyword_field"].as_str().map(Arc::from),
@@ -195,6 +198,7 @@ fn restore(
         phrases: stored.phrases,
         audit: stored.audit,
         preview: sample,
+        early: stored.early,
     })
 }
 
@@ -283,6 +287,7 @@ pub(crate) fn prepare(
                 phrases: &result.phrases,
                 audit: &result.audit,
                 preview: &result.preview,
+                early: result.early,
             },
         )?;
         let digest = checksum(&key, &payload[32..]);

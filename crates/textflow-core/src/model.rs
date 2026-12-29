@@ -301,7 +301,7 @@ impl Project {
         self.run_history.last()
     }
     pub fn workflow_patch(&self, replacement: &Workflow) -> Value {
-        let workflows = self
+        let mut workflows = self
             .workflow_definitions
             .iter()
             .map(|w| {
@@ -312,6 +312,12 @@ impl Project {
                 }
             })
             .collect::<Vec<_>>();
+        if !workflows
+            .iter()
+            .any(|w| w.workflow_id == replacement.workflow_id)
+        {
+            workflows.push(replacement);
+        }
         json!({"id": self.id, "workflow_definitions": workflows,
                "active_workflow_id": replacement.workflow_id})
     }
@@ -371,6 +377,17 @@ pub fn field<'a>(v: &'a Value, key: &str) -> &'a str {
 
 pub fn rows(value: &Value) -> &[Value] {
     value.as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Old native tables stored a full precision share but no denominator. Do
+/// not infer it from a (possibly thresholded, sorted or filtered) table.
+pub fn retained_tokens(tf: u64, ratio: f64, recorded: Option<u64>) -> Option<u64> {
+    if tf == 0 || !ratio.is_finite() || ratio <= 0. || ratio > 1. {
+        return None;
+    }
+    let n = recorded.unwrap_or_else(|| (tf as f64 / ratio).round() as u64);
+    (n >= tf && n <= (1 << 48) && (tf as f64 / n as f64 - ratio).abs() <= 4. * f64::EPSILON * ratio)
+        .then_some(n)
 }
 
 pub fn split_terms(text: &str) -> Vec<String> {

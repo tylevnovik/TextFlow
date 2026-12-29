@@ -169,6 +169,28 @@ pub fn semantic_notes<'a>(
                         ));
                     }
                 }
+                if let Some(input) = d["input_source"].as_str() {
+                    let source = match input {
+                        "body" => "正文去掉同名标题行",
+                        "title" => "仅标题",
+                        _ => "导入正文",
+                    };
+                    let unit = match d["classification_unit"].as_str() {
+                        Some("sentence") => "逐句分窗",
+                        Some("paragraph") => "逐段分窗",
+                        _ => "全文分窗",
+                    };
+                    note.push_str(&format!("本次读取{source}，{unit}，按窗口字数加权汇总。结果表按 Ctrl+E 可查原文与各窗分数。"));
+                }
+                if let Some(margin) = d["min_margin"].as_f64().filter(|v| *v > 0. && *v <= 1.) {
+                    note.push_str(&format!(
+                        "前两名分差低于 {} 时标为「待确认」。",
+                        margin as f32
+                    ));
+                    if d["min_confidence"].as_f64().unwrap_or_default() == 0. {
+                        note.push_str(&number(&d["low_confidence"], "待确认 ", " 篇。"));
+                    }
+                }
                 if let Some(min) = d["min_confidence"].as_f64().filter(|v| *v > 0. && *v <= 1.) {
                     let min = min as f32;
                     let (decision, count) = if op == "semantic_ner" {
@@ -245,14 +267,40 @@ fn analysis(out: &mut Vec<String>, data: &Value, ops: &BTreeMap<&str, u64>) {
             "cosine" => "对所有单元计算查询向量的余弦相似度，以该值排序。",
             _ => "记录缺少具体评分方法，请在本次查询内比较名次。",
         };
-        let filter = threshold(&o["search_min_similarity"]);
+        let query = search["query"]
+            .as_str()
+            .map_or_else(String::new, |value| format!("「{value}」"));
+        let mut settings = String::new();
+        if search["hybrid_requested"] == true || search["method"] == "bm25_rrf" {
+            if let (Some(k1), Some(b), Some(c)) = (
+                search["k1"].as_f64(),
+                search["b"].as_f64(),
+                search["rrf_constant"].as_f64(),
+            ) {
+                settings.push_str(&format!("词项参数 k1={k1}、b={b}，融合常数 {c}。"));
+            }
+            if let (Some(s), Some(l)) = (
+                search["semantic_weight"].as_f64(),
+                search["lexical_weight"].as_f64(),
+            ) {
+                settings.push_str(&format!("语义权重 {s}，词项权重 {l}。"));
+            }
+            if search["method"] == "bm25_rrf" {
+                settings.push_str("各路贡献为权重除以常数与名次之和，词项未命中的贡献为 0。");
+            }
+        }
+        let filter = threshold(
+            search
+                .get("min_similarity")
+                .unwrap_or(&o["search_min_similarity"]),
+        );
         let filter = if filter.is_empty() {
             filter
         } else {
             format!("按原始向量筛选{filter}。")
         };
         out.push(format!(
-            "语义检索中，{method}{filter}{}",
+            "语义检索{query}中，{method}{settings}{filter}{}",
             number(&search["top_k"], "最多保留 ", " 项。")
         ));
     }
@@ -387,6 +435,27 @@ fn research(out: &mut Vec<String>, data: &Value) {
 mod tests {
     use super::semantic_notes;
     use serde_json::{Value, json};
+
+    #[test]
+    fn search_methods_include_the_recorded_query_and_fusion_settings() {
+        let details = json!({"embedding":{"model":"test"},"analysis":{"search":{
+            "method":"bm25_rrf", "query":"通勤", "k1":1.7, "b":0.4, "rrf_constant":19,
+            "semantic_weight":2.5,"lexical_weight":1.25, "min_similarity":0.35,"top_k":12
+        }}});
+        let note = semantic_notes([("semantic_search", &details)]).join("\n");
+        for part in [
+            "通勤",
+            "k1=1.7",
+            "b=0.4",
+            "常数 19",
+            "语义权重 2.5",
+            "词项权重 1.25",
+            "0.35",
+            "12 项",
+        ] {
+            assert!(note.contains(part), "{note}");
+        }
+    }
 
     #[test]
     fn aliases_preserve_thresholds_and_search_method_once_per_owner() {

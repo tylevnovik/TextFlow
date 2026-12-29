@@ -6,12 +6,14 @@ use crate::cache::Key;
 pub struct OutputFile {
     pub path: PathBuf,
     pub ticket: Option<ExportTicket>,
+    pub chart_table: Option<String>,
 }
 impl OutputFile {
     pub(super) fn binary(path: PathBuf, key: Option<Key>) -> Self {
         Self {
             path,
             ticket: key.map(|key| ExportTicket { key, html: false }),
+            chart_table: None,
         }
     }
 }

@@ -1,4 +1,8 @@
 //! Compare immutable, per-run summaries. Never compare the latest table to itself.
+mod archive;
+mod ranking;
+mod search;
+mod topics;
 use crate::{
     model::{field, rows, string},
     repository::{ProjectSource, file},
@@ -6,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet},
     path::Path,
 };
 
@@ -47,71 +51,54 @@ fn files(a: &Value) -> BTreeSet<String> {
 fn metric(l: i64, r: i64) -> Value {
     json!({"left":l,"right":r,"delta":r-l})
 }
-fn diff(a: &Value, b: &Value, key: &str) -> Value {
-    if !a[key].is_array() || !b[key].is_array() {
-        return json!({"available":false,"added":[],"removed":[]});
-    }
-    let (a, b) = (rows(&a[key]), rows(&b[key]));
-    json!({"available":true,"added":b.iter().filter(|v|!a.contains(v)).collect::<Vec<_>>(),
-        "removed":a.iter().filter(|v|!b.contains(v)).collect::<Vec<_>>()})
-}
-
-/// Older runs did not have comparison_snapshot. Read their saved CSVs only
-/// when every path component is a real directory inside the project.
-fn legacy(path: &Path, column: &str) -> Option<Value> {
-    if !path.is_file() || path.symlink_metadata().ok()?.file_type().is_symlink() {
-        return None;
-    }
-    let mut reader = csv::Reader::from_path(path).ok()?;
-    let i = reader.headers().ok()?.iter().position(|s| s == column)?;
-    let mut seen = HashSet::new();
-    let mut terms = vec![];
-    for r in reader.records() {
-        let r = r.ok()?;
-        let word = r.get(i)?.trim();
-        if !word.is_empty() && seen.insert(word.to_owned()) && column != "cluster_id" {
-            terms.push(word.to_owned());
-            if terms.len() == 25 {
-                break;
+fn workflow_changes(root: &Path, left: &Value, right: &Value) -> Value {
+    use super::archived_workflow::read;
+    let (Some(a), Some(b)) = (read(root, left), read(root, right)) else {
+        return Value::Null;
+    };
+    let old = a
+        .nodes
+        .iter()
+        .map(|n| (&n.node_id, n))
+        .collect::<BTreeMap<_, _>>();
+    let new = b
+        .nodes
+        .iter()
+        .map(|n| (&n.node_id, n))
+        .collect::<BTreeMap<_, _>>();
+    let mut changes = vec![];
+    for id in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
+        match (old.get(id), new.get(id)) {
+            (Some(x), Some(y)) if x.node_type == y.node_type => {
+                for key in x
+                    .config
+                    .as_object()
+                    .into_iter()
+                    .chain(y.config.as_object())
+                    .flat_map(|o| o.keys())
+                    .collect::<BTreeSet<_>>()
+                {
+                    if x.config.get(key) != y.config.get(key) {
+                        changes.push(json!({"node_id":id,"node_type":y.node_type,"label":y.label,
+                            "key":key,"left":x.config[key],"right":y.config[key]}));
+                    }
+                }
+                if x.bypassed() != y.bypassed() {
+                    changes.push(json!({"node_id":id,"label":y.label,
+                        "change":if y.bypassed(){"改为旁路"}else{"恢复运行"}}));
+                }
+            }
+            (x, y) => {
+                if let Some(n) = x {
+                    changes.push(json!({"node_id":id,"label":n.label,"change":"移除节点"}));
+                }
+                if let Some(n) = y {
+                    changes.push(json!({"node_id":id,"label":n.label,"change":"加入节点"}));
+                }
             }
         }
     }
-    Some(if column == "cluster_id" {
-        json!(seen.len())
-    } else {
-        json!(terms)
-    })
-}
-fn snapshot(root: &Path, run: &Value) -> Value {
-    if let Some(v) = run.get("comparison_snapshot").filter(|v| v.is_object()) {
-        return v.clone();
-    }
-    let id = field(run, "run_id");
-    let mut values = json!({});
-    if id.is_empty()
-        || !id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return values;
-    }
-    let Ok(base) = root.canonicalize() else {
-        return values;
-    };
-    let folder = base.join("runs").join(id).join("outputs");
-    if folder.canonicalize().ok().as_ref() != Some(&folder) {
-        return values;
-    }
-    for (k, column) in [
-        ("frequency_table", "term"),
-        ("keyword_result", "keyword"),
-        ("keyword_cluster_result", "cluster_id"),
-    ] {
-        if let Some(v) = legacy(&folder.join(format!("{k}.csv")), column) {
-            values[k] = v;
-        }
-    }
-    values
+    Value::Array(changes)
 }
 fn compare(root: &Path, left: &Value, right: &Value) -> Value {
     let a = artifacts(left);
@@ -128,24 +115,24 @@ fn compare(root: &Path, left: &Value, right: &Value) -> Value {
             "added_files":rf.difference(&lf).collect::<Vec<_>>(),"removed_files":lf.difference(&rf).collect::<Vec<_>>(),
             "left":first,"right":last}));
     }
-    let (first, last) = (snapshot(root, left), snapshot(root, right));
-    let cluster = "keyword_cluster_result";
-    let clusters = match (first[cluster].as_i64(), last[cluster].as_i64()) {
-        (Some(l), Some(r)) => json!({"available":true,"left":l,"right":r,"delta":r-l}),
-        _ => json!({"available":false,"left":null,"right":null,"delta":null}),
-    };
     let series = |k: &str| metric(rows(&left[k]).len() as i64, rows(&right[k]).len() as i64);
     let docs = metric(
         left["processed_document_count"].as_i64().unwrap_or(0),
         right["processed_document_count"].as_i64().unwrap_or(0),
     );
     let pair = |k: &str| json!({"left":left[k],"right":right[k]});
+    let changed = |key: &str| {
+        let a = field(&left["execution_plan"], key);
+        let b = field(&right["execution_plan"], key);
+        (!a.is_empty() && !b.is_empty()).then_some(a != b)
+    };
     json!({"left_run_id":left["run_id"],"right_run_id":right["run_id"],
        "metrics":{"processed_document_count":docs,"warning_count":series("warnings"),"error_count":series("errors"),"artifact_count":metric(a.len()as i64,b.len()as i64)},
        "runtime_profile_diff":{"recipe":pair("recipe_id"),"output_bundle":pair("output_bundle_id"),"workflow_hash":pair("workflow_hash"),
+           "scope":pair("run_scope_summary"),"request_changed":changed("input_sha256"),
+           "dictionary_changed":changed("dictionary_hash"),
            "engine":{"left":left["execution_plan"]["mode"],"right":right["execution_plan"]["mode"]}},
-       "top_term_diff":diff(&first,&last,"frequency_table"),"top_keyword_diff":diff(&first,&last,"keyword_result"),
-       "cluster_count_diff":clusters,"artifact_diffs":changes,
+       "workflow_changes":workflow_changes(root,left,right),"artifact_diffs":changes,
        "summary":format!("产物行数变化 {total:+}，文档数变化 {:+}。",docs["delta"].as_i64().unwrap_or(0))})
 }
 // Optional check on small archived tables. A short preview never proves
@@ -189,7 +176,26 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
             .context("找不到指定的运行记录")
     };
     let (left, right) = (find("left_run_id")?, find("right_run_id")?);
+    let limit = p
+        .get("top_k")
+        .map(|n| {
+            n.as_u64()
+                .filter(|k| (1..=100).contains(k))
+                .context("比较范围应为 1 至 100 项")
+        })
+        .transpose()?
+        .unwrap_or(25) as usize;
     let mut result = compare(src.root(), left, right);
+    let db = src.db().ok();
+    ranking::enrich(
+        &mut result,
+        db.as_ref(),
+        src.root(),
+        left,
+        right,
+        limit,
+        field(p, "term").trim(),
+    );
     if let Some(query) = p.get("match_rows")
         && let (Some(a), Some(b)) = (
             matching_rows(src, left, query),
@@ -197,6 +203,14 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
         )
     {
         result["matched_rows"] = metric(a, b);
+    }
+    let queries = search::compare(src, left, right);
+    if !queries.is_empty() {
+        result["search_comparison"] = Value::Array(queries);
+    }
+    let topics = topics::compare(db.as_ref(), left, right);
+    if !topics.is_empty() {
+        result["topic_comparison"] = Value::Array(topics);
     }
     Ok(result)
 }
@@ -233,7 +247,8 @@ mod tests {
         .unwrap();
         let a = json!({"run_id":"run-1","artifacts":[{"node_id":"a","row_count":5},{"node_id":"a","row_count":1}]});
         let b = json!({"run_id":"run-2","comparison_snapshot":{"frequency_table":["甲","乙"]},"artifacts":[{"node_id":"a","row_count":3}]});
-        let v = compare(dir.path(), &a, &b);
+        let mut v = compare(dir.path(), &a, &b);
+        ranking::enrich(&mut v, None, dir.path(), &a, &b, 25, "");
         assert_eq!(
             v["top_term_diff"],
             json!({"available":true,"added":["乙"],"removed":["书","册"]})
@@ -241,9 +256,15 @@ mod tests {
         assert_eq!(v["top_keyword_diff"]["available"], false);
         assert_eq!(v["artifact_diffs"][0]["record_count_delta"], -2);
         assert_eq!(v["artifact_diffs"][1]["step"], "a (2)");
-        assert_eq!(
-            snapshot(dir.path(), &json!({"run_id":"../runs/run-1"})),
-            json!({})
+        ranking::enrich(
+            &mut v,
+            None,
+            dir.path(),
+            &json!({"run_id":"../runs/run-1"}),
+            &b,
+            25,
+            "",
         );
+        assert_eq!(v["top_term_diff"]["available"], false);
     }
 }

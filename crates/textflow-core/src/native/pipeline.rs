@@ -264,6 +264,7 @@ pub fn execute(
                 run: &run_id,
                 plan: &plan,
                 title,
+                scope: &scope.summary,
                 cache: exports_cache,
                 control: &control,
             },
@@ -281,8 +282,13 @@ pub fn execute(
             tables,
             exports,
             comparison,
+            report_notes,
         } = &product;
         let mut trace = history::trace(&plan, report, &workflow_hash, &dictionary_hash, compile_ms);
+        trace["project_name"] = json!(title);
+        trace["report_notes"] = json!(report_notes);
+        trace["token_count"] = json!(report.token_count);
+        trace["enabled_rules"] = json!(report.enabled_rules);
         // A memoized product keeps its original benchmark. Today's budget
         // and scheduling decision belong to this run, never to that cache.
         let decision = report.resources.as_ref().unwrap_or(&decision);

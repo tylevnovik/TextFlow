@@ -2,6 +2,7 @@
 mod archived_workflow;
 mod compare;
 mod counts;
+pub(crate) mod current_chart;
 pub(crate) use counts::SavedCounts;
 pub mod concordance;
 mod corpus;
@@ -80,7 +81,12 @@ pub(crate) fn dispatch(
         };
     }
     if action == InspectSources {
-        return corpus::inspect(p, emit, &session.control);
+        return corpus::inspect(
+            src.filter(|project| project.matches(field(p, "project_id"))),
+            p,
+            emit,
+            &session.control,
+        );
     }
     if matches!(
         action,
@@ -160,6 +166,14 @@ pub(crate) fn dispatch(
             match action {
                 SaveProject => projects::save(dir, p),
                 ImportProjectFiles => corpus::import(dir, p, emit, &session.control),
+                UpdateCorpusDocument if p.get("remap_source").is_some() => {
+                    let request = &p["remap_source"];
+                    let control = session.control.clone();
+                    control.start();
+                    session.change_document(dir, key, 0, |db, m| {
+                        corpus::remap::apply(db, m, dir, request, &control)
+                    })
+                }
                 UpdateCorpusDocument => {
                     let patch = &p["document"];
                     let writes = if field(patch, "doc_id").is_empty() {
@@ -185,9 +199,20 @@ pub(crate) fn dispatch(
 
                 ExportProject => pipeline::outputs::export(src, p, &session.control, emit),
                 RunWorkflow => pipeline::execute(dir, p, &Value::Null, session, emit),
+                CreateReviewTask
+                    if crate::semantic::classification_column(field(&p["task"], "review_type"))
+                        .is_some() =>
+                {
+                    store::mutate(dir, key, |db, m| {
+                        reviews::classification::enqueue(db, m, &p["task"])
+                    })
+                }
                 CreateReviewTask => store::mutate(dir, key, |_, m| reviews::create(m, p)),
                 ResolveReviewTask | ApplyReviewResolution => {
                     store::mutate(dir, key, |db, m| reviews::resolve(db, m, p))
+                }
+                ListReviewTasks if p["classification_view"].is_string() => {
+                    reviews::classification::inspect(src, p)
                 }
                 ListReviewTasks => Ok(reviews::list(
                     &crate::repository::file(&dir.join("project.json"))?,

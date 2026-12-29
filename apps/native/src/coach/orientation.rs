@@ -306,6 +306,29 @@ fn page_steps(scene: Scene, s: &Studio) -> Vec<StepCard> {
         // The page tour describes a control. Never suggest executing a
         // later course step just because its button happens to be visible.
         match stop.id {
+            "projects-toolbar" => {
+                if let Some(name) =
+                    s.ws.recent_projects
+                        .iter()
+                        .map(|p| p.name.trim())
+                        .find(|name| !name.is_empty())
+                {
+                    // Bundled names begin with e.g. “示例 01 - ”. The
+                    // meaningful part is after that prefix, such as WoS.
+                    let term = name.split_once(" - ").map_or(name, |(_, term)| term.trim());
+                    let example = term
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric())
+                        .take(8)
+                        .collect::<String>();
+                    let example = if example.is_empty() {
+                        term.chars().take(4).collect::<String>()
+                    } else {
+                        example
+                    };
+                    item.how = format!("试着输入「{example}」。清空搜索可以恢复全部项目。");
+                }
+            }
             "import" if !practice => {
                 item.how =
                     "点「导入语料」，选中文件再点「打开」。可同时选择多个文件，逐个核对列名。"
@@ -576,6 +599,7 @@ impl Studio {
             if self.coach.orb.expanded
                 && scene.automatic()
                 && !self.prefs.manual_introductions
+                && !self.short_active()
                 && !self.prefs.introductions.contains(scene.id)
                 && self.editor.as_ref().and_then(Editor::coach_index).is_none()
                 && !self.coach.orb.settings
@@ -630,6 +654,7 @@ impl Studio {
         self.coach.orb.settings = false;
         self.coach.orb.menu = false;
         self.coach.orb.expanded = true;
+        self.coach.orb.explicitly_opened = true;
         self.queue_intro(w, cx);
         self.coach.orb.orientation.measure = true;
         // Repaint once to let fields register before reading the new targets.
@@ -655,11 +680,35 @@ impl Studio {
         }
         self.prefs.manual_introductions |= manual;
         o.pending = false;
+        // Turning automatic introductions off should give the workspace
+        // back, unless the user deliberately opened help or is in a lesson.
+        if manual && !self.coach.orb.explicitly_opened && !self.coach.visible() {
+            self.orb_yield_to_workbench(w, cx);
+        }
         self.save_preferences(cx);
         reset(&self.coach.orb.scroll);
         cx.notify();
     }
+    fn tour_search_missed(&self) -> bool {
+        self.page == Page::Projects
+            && self
+                .coach
+                .orb
+                .orientation
+                .walk
+                .as_ref()
+                .and_then(|walk| walk.items.get(walk.at))
+                .is_some_and(|current| current.subject == Subject::Region("projects-toolbar"))
+            && self.project_search_missed()
+    }
     fn walk_by(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        // Wait for the project list to be painted again before finding
+        // readable controls, otherwise the next stop silently disappears.
+        if forward && self.tour_search_missed() {
+            self.clear_query(w, cx);
+            cx.notify();
+            return;
+        }
         let Some(walk) = &mut self.coach.orb.orientation.walk else {
             return;
         };
@@ -731,7 +780,13 @@ impl Studio {
                 "tour-next",
                 ActionButton::new(
                     "tour-next",
-                    if last { end } else { "下一步" },
+                    if self.tour_search_missed() {
+                        "清空搜索"
+                    } else if last {
+                        end
+                    } else {
+                        "下一步"
+                    },
                     cx.listener(|s, _, w, cx| s.walk_by(true, w, cx)),
                 )
                 .small()

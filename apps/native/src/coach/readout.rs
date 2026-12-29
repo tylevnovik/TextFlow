@@ -1,8 +1,8 @@
 //! Read only the in-memory result projections and archived run summaries.
 //! The regular concordance worker retrieves the original text from the run.
 use super::lexicon::phrase;
-use crate::{Context, Page, Studio, Value, Window, clip, field, rows};
-use anyhow::{Context as _, Result, ensure};
+use crate::{Page, Studio, Value, clip, field, rows};
+
 use textflow_core::result_key;
 
 const KEYWORDS: &str = "keyword_result";
@@ -112,50 +112,6 @@ fn representative(run: &Value, tables: &Value, course: usize) -> Option<(usize, 
 fn target(s: &Studio, course: usize) -> Option<(usize, usize)> {
     let p = s.project()?;
     representative(p.latest()?, &p.results, course)
-}
-
-pub(super) fn select(
-    s: &mut Studio,
-    name: &str,
-    index: usize,
-    w: &mut Window,
-    cx: &mut Context<Studio>,
-) -> Result<()> {
-    // choose_result preserves a quick-statistics session by design. Leave it
-    // first so the lesson never reads a similarly named temporary projection.
-    if s.analysis.quick.is_some() {
-        s.go(Page::Overview, w, cx);
-    }
-    s.choose_result(name.to_owned(), w, cx);
-    // Keep the lookup visible. Use the keyword in the aggregate table and
-    // the document ID in the per-document table, as in the manual path.
-    if name == key(2) || name == KEYWORDS {
-        let word = s
-            .cell(
-                index,
-                if name == KEYWORDS {
-                    "doc_id"
-                } else {
-                    "keyword"
-                },
-            )
-            .as_str()
-            .context("缺少关键词或文档编号")?
-            .to_owned();
-        s.query.clone_from(&word);
-        s.search
-            .update(cx, |input, cx| input.set_value(word, w, cx));
-        s.rebuild_grid(cx);
-    }
-    let position = s
-        .grid
-        .items
-        .position(index)
-        .context("请先展开完整结果表，再核对练习行")?;
-    ensure!(s.reveal_result_row(index), "请先切回结果表，再核对练习行");
-    s.grid.items.select_at(position);
-    cx.notify();
-    Ok(())
 }
 
 pub(super) fn showing(s: &Studio, name: &str, index: usize) -> bool {
@@ -400,12 +356,26 @@ fn compare(before: &Value, after: &Value, course: usize) -> Option<String> {
             let r = rows(&node["output_previews"][name]["rows"])
                 .iter()
                 .find(|r| r["term"] == phrase(0))?;
-            Some((r["tf"].as_u64()?, r["df"].as_u64()?))
+            Some((
+                r["tf"].as_u64()?,
+                r["df"].as_u64()?,
+                r["retained_tokens"].as_u64(),
+            ))
         };
-        if let (Some(first), Some((tf, df))) = (counts(before), counts(after))
-            && first == (tf, df)
+        if let (Some((old_tf, old_df, left)), Some((tf, df, right))) =
+            (counts(before), counts(after))
+            && (old_tf, old_df) == (tf, df)
         {
             text.push_str(&format!("「{}」仍出现 {tf} 次，覆盖 {df} 篇。", phrase(0)));
+            if let (Some(a), Some(b)) = (left, right)
+                && a > 0
+                && b > 0
+                && a != b
+            {
+                text.push_str(&format!(
+                    "保留词次总数变了，占比从 {tf}/{a} 变为 {tf}/{b}。"
+                ));
+            }
         }
     } else if course == 1 && old > 0 && new > 0 {
         // Never treat a missing entry in a five-row preview as a zero.

@@ -11,6 +11,7 @@ mod segments;
 use anyhow::{Result, ensure};
 use batch::Batches;
 pub use cache::FreshVectors;
+pub use classify::{WindowEvidence, input_digest, score_margin, withheld_reason};
 pub use config::*;
 pub use runtime::{Local, Runtime, active_worker_pids};
 use serde_json::{Value, json};

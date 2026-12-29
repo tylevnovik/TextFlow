@@ -1,11 +1,11 @@
 //! A deterministic layout for an explicitly requested edit. Node and port
 //! ordering are runtime inputs. Never reorder either array to draw the graph.
-use super::{Axis, Graph, HEIGHT, Position, SX, SY, WIDTH, Workflow};
+use super::{Axis, Graph, Position, SX, SY, WIDTH, Workflow, node_height};
 use anyhow::{Context, Result, ensure};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 const X_STEP: f32 = (WIDTH + 53.) / SX;
-const Y_STEP: f32 = (HEIGHT + 43.) / SY;
+const ROW_GAP: f32 = 36.;
 
 pub(super) fn place(flow: &Workflow) -> Result<Vec<Position>> {
     let n = flow.nodes.len();
@@ -74,20 +74,36 @@ pub(super) fn place(flow: &Workflow) -> Result<Vec<Position>> {
             sweep(layer, &before, &rank, &mut vertical);
         }
     }
-    let height = layers.iter().map(Vec::len).max().unwrap_or(0);
+    let span = |layer: &[usize]| {
+        layer
+            .iter()
+            .map(|&id| node_height(&flow.nodes[id]) + ROW_GAP)
+            .sum::<f32>()
+    };
+    let height = layers.iter().map(|l| span(l)).fold(0., f32::max);
     let mut result = vec![Position::default(); n];
-    for (i, pos) in result.iter_mut().enumerate() {
-        *pos = Position {
-            x: 120. + rank[i] as f32 * X_STEP,
-            y: 100. + (vertical[i] + height.saturating_sub(1) as f32 * 0.5) * Y_STEP,
-        };
+    for layer in &layers {
+        let mut y = (height - span(layer)) * 0.5;
+        for &id in layer {
+            result[id] = Position {
+                x: 120. + rank[id] as f32 * X_STEP,
+                y: 100. + y / SY,
+            };
+            y += node_height(&flow.nodes[id]) + ROW_GAP;
+        }
     }
     let columns = layers.len().max(solo.len().isqrt().max(1));
-    for (i, id) in solo.into_iter().enumerate() {
-        result[id] = Position {
-            x: 120. + (i % columns) as f32 * X_STEP,
-            y: 100. + (height + i / columns) as f32 * Y_STEP,
-        };
+    let mut y = height;
+    for row in solo.chunks(columns) {
+        let mut step = 0f32;
+        for (i, &id) in row.iter().enumerate() {
+            result[id] = Position {
+                x: 120. + i as f32 * X_STEP,
+                y: 100. + y / SY,
+            };
+            step = step.max(node_height(&flow.nodes[id]));
+        }
+        y += step + ROW_GAP;
     }
     Ok(result)
 }
@@ -138,6 +154,7 @@ impl Graph {
                 node.position = pos;
             }
             self.axis = Axis::default(); // generated columns are already evenly spaced
+            self.space_rows();
         }
         self.camera = self.fit_workflow();
         Ok(changed)
@@ -146,7 +163,7 @@ impl Graph {
 
 #[cfg(test)]
 mod tests {
-    use super::{Graph, HEIGHT, SX, SY, WIDTH, Workflow, place};
+    use super::{Graph, SX, SY, WIDTH, Workflow, node_height, place};
     use textflow_core::workflow::{Edge, Node};
     fn flow() -> Workflow {
         Workflow {
@@ -179,7 +196,10 @@ mod tests {
     }
     #[test]
     fn layout_is_repeatable_forward_only_and_preserves_saved_order() {
-        let flow = flow();
+        let mut flow = flow();
+        for (i, node) in flow.nodes.iter_mut().enumerate() {
+            node.outputs.resize_with(i % 6, Default::default);
+        }
         let p = place(&flow).unwrap();
         for edge in &flow.edges {
             let a = edge.from_node.parse::<usize>().unwrap();
@@ -187,8 +207,12 @@ mod tests {
             assert!(p[b].x > p[a].x);
         }
         for (i, a) in p.iter().enumerate() {
-            for b in &p[i + 1..] {
-                assert!((b.x - a.x).abs() * SX > WIDTH || (b.y - a.y).abs() * SY > HEIGHT);
+            for (j, b) in p.iter().enumerate().skip(i + 1) {
+                assert!(
+                    (b.x - a.x).abs() * SX > WIDTH
+                        || (b.y - a.y) * SY > node_height(&flow.nodes[i])
+                        || (a.y - b.y) * SY > node_height(&flow.nodes[j])
+                );
             }
         }
         assert_eq!(p[0].x, p[1].x);

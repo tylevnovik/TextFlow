@@ -139,7 +139,7 @@ fn original_workflow<'a>(
     Ok(original)
 }
 
-fn editable(s: &Studio) -> Result<()> {
+pub(super) fn editable(s: &Studio) -> Result<()> {
     ensure!(
         s.busy.is_none() && !s.graph.saving && s.graph.drag.is_none(),
         "请等当前任务完成或结束拖动后再修改工作流"
@@ -157,9 +157,10 @@ fn insert(graph: &mut Graph, ws: &Workspace, defs: &[&CatalogEntry]) -> String {
     }
     let mut id = String::new();
     for def in defs {
-        let pos = graph.new_location();
+        let pos = graph.new_location(super::card_height(def.inputs.len(), def.outputs.len()));
         id = graph.draft.add_for_corpus(def, pos, &ws.corpus);
     }
+    graph.space_rows();
     graph.center(&id);
     graph.tree.scroll_to_bottom();
     id
@@ -249,14 +250,6 @@ fn install_links(graph: &mut Graph, candidate: Workflow) {
         .to_node
         .clone();
     graph.center(&selected);
-}
-
-pub(crate) fn connect(s: &mut Studio, output: &str, to_id: &str, input: &str) -> Result<()> {
-    editable(s)?;
-    let edge = (s.graph.selected.as_str(), output, to_id, input);
-    let candidate = linked(&s.graph.draft, &s.ws, &[edge])?;
-    install_links(&mut s.graph, candidate);
-    Ok(())
 }
 
 fn unique<'a>(flow: &'a Workflow, kind: &str) -> Result<Option<&'a Node>> {

@@ -6,26 +6,48 @@ use std::{
     collections::{BTreeMap, BinaryHeap},
 };
 
-type Gain = (i128, Reverse<(usize, usize)>);
-fn gain(i: usize, j: usize, weight: usize, m: i128, degree: &[i128]) -> Gain {
-    let delta = 2 * m * (weight as i128) - degree[i] * degree[j];
-    (delta, Reverse((i.min(j), i.max(j))))
+// Use integer gain numerators for count edges (exact tie-breaking), real
+// ones for decimal association scores. A graph uses just one representation.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Delta {
+    Integer(i128),
+    Decimal(super::Real),
 }
+impl Delta {
+    fn negative(&self) -> bool {
+        match self {
+            Self::Integer(n) => *n < 0,
+            Self::Decimal(n) => n.0 < 0.,
+        }
+    }
+}
+type Gain = (Delta, Reverse<(usize, usize)>);
 
-// Clauset-Newman-Moore greedy modularity. Integer gain numerators avoid
-// floating point tie drift. Keep only cross-community edges, never V² pairs.
+// Clauset-Newman-Moore greedy modularity. Keep only cross-community edges.
 fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
     let n = g.terms.len();
-    let m = g.edges.iter().map(|p| p.2 as i128).sum::<i128>();
+    let m = g.edges.iter().map(|p| p.2).sum::<f64>();
+    let integral = g.edges.iter().all(|p| p.2.fract() == 0.) && m < 2f64.powi(52);
+    let gain = |i: usize, j: usize, w: f64, m: f64, degree: &[f64]| -> Gain {
+        let delta = if integral {
+            Delta::Integer(
+                2 * (m as i128) * (w as i128) - (degree[i] as i128) * (degree[j] as i128),
+            )
+        } else {
+            Delta::Decimal(super::Real(2. * m * w - degree[i] * degree[j]))
+        };
+        (delta, Reverse((i.min(j), i.max(j))))
+    };
     let mut groups = (0..n).map(|i| vec![i]).collect::<Vec<_>>();
     let mut adj = g
         .adj
         .iter()
         .map(|row| row.iter().copied().collect::<HashMap<_, _>>())
         .collect::<Vec<_>>();
-    let mut degree = adj
+    let mut degree = g
+        .adj
         .iter()
-        .map(|v| v.values().map(|&w| w as i128).sum::<i128>())
+        .map(|v| v.iter().map(|&(_, w)| w).sum::<f64>())
         .collect::<Vec<_>>();
     let mut queue = g
         .edges
@@ -36,7 +58,7 @@ fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
         if g.control.should_abort_work() {
             return vec![];
         }
-        if delta < 0 {
+        if delta.negative() {
             break;
         }
         let Some(&w) = adj[i].get(&j) else { continue };
@@ -46,7 +68,7 @@ fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
         let gone = std::mem::take(&mut groups[i]);
         groups[j].extend(gone);
         degree[j] += degree[i];
-        degree[i] = 0;
+        degree[i] = 0.;
         adj[j].remove(&i);
         for (other, w) in std::mem::take(&mut adj[i]) {
             if other == j {
@@ -124,10 +146,16 @@ fn propagate(g: &Graph<'_>) -> Vec<Vec<usize>> {
     groups.into_values().collect()
 }
 
-pub(super) fn detect(g: &Graph<'_>, method: Community) -> Vec<Value> {
+pub(super) fn detect(
+    g: &Graph<'_>,
+    method: Community,
+    cfg: &crate::AnalysisTuning,
+    details: &mut Value,
+) -> Vec<Value> {
     let mut communities = match method {
         Community::GreedyModularity => greedy(g),
         Community::LabelPropagation => propagate(g),
+        Community::Leiden => super::leiden::run(g, cfg, details),
     };
     for row in &mut communities {
         row.sort_unstable()
@@ -137,7 +165,12 @@ pub(super) fn detect(g: &Graph<'_>, method: Community) -> Vec<Value> {
     for (id, members) in communities.into_iter().enumerate() {
         let count = members.len();
         for u in members {
-            out.push(json!({"term":g.terms[u],"community_id":id,"community_size":count}));
+            let mut row = json!({"term":g.terms[u],"community_id":id,"community_size":count});
+            if matches!(method, Community::Leiden) {
+                row["modularity"] = details["modularity"].clone();
+                row["stability_ari"] = details["stability_ari"].clone();
+            }
+            out.push(row);
         }
     }
     out
@@ -157,11 +190,25 @@ mod tests {
             ("e", "f", 4),
             ("c", "d", 1),
         ]);
-        let rows = detect(&g, Community::GreedyModularity);
+        let rows = detect(
+            &g,
+            Community::GreedyModularity,
+            &Default::default(),
+            &mut Value::Null,
+        );
         assert_eq!(rows.len(), 6);
         assert!(rows.iter().all(|r| r["community_size"] == 3));
         assert_eq!(rows[0]["community_id"], rows[2]["community_id"]);
         assert_ne!(rows[0]["community_id"], rows[3]["community_id"]);
-        assert_eq!(detect(&g, Community::LabelPropagation).len(), 6);
+        assert_eq!(
+            detect(
+                &g,
+                Community::LabelPropagation,
+                &Default::default(),
+                &mut Value::Null
+            )
+            .len(),
+            6
+        );
     }
 }

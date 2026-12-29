@@ -190,6 +190,10 @@ impl Plan {
                 a.label,
                 b.label
             );
+            if active[to] {
+                b.check_early_link(a, &e.from_port, &e.to_port, false)
+                    .context(super::check::At(b.node_id.clone()))?;
+            }
             inputs[to].push(j);
             outgoing[from].push(to);
         }
@@ -504,12 +508,10 @@ impl Plan {
         // The first v2 editor used two different input ports. Preserve the
         // saved graph and validate its original producer instead of fabricating
         // new nodes and edges on import. Modern port checks remain strict.
-        let early_port = |kind: &str, port: &str, ty: &str| {
-            self.node(kind).is_some_and(|node| {
-                matches!(node.inputs.as_slice(), [p] if p.port_id == port && p.port_type == ty)
-            })
-        };
-        if early_port("keyword_clustering", "keyword_table_in", "KeywordTable") {
+        if self
+            .node("keyword_clustering")
+            .is_some_and(Node::early_analysis_input)
+        {
             self.require(
                 "keyword_clustering",
                 "keyword_table_in",
@@ -532,12 +534,30 @@ impl Plan {
             "keyword_table_in",
             &["keyword_extraction"],
         )?;
-        if early_port(
-            "institution_topic_analysis",
-            "token_corpus_in",
-            "FilteredTokenCorpus",
-        ) {
+        if self
+            .node("institution_topic_analysis")
+            .is_some_and(Node::early_analysis_input)
+        {
             self.require("institution_topic_analysis", "token_corpus_in", &[last])?;
+        } else if let Some(n) = self.node("institution_topic_analysis")
+            && self
+                .inputs(n)
+                .any(|(_, _, p)| p == "document_cluster_table_in")
+        {
+            if self
+                .inputs(n)
+                .any(|(_, _, p)| p == "keyword_cluster_table_in")
+            {
+                return Err(super::check::failure(
+                    n,
+                    "机构主题分析只保留一种输入。请断开文档聚类或关键词聚类中的一条连线。".into(),
+                ));
+            }
+            self.require(
+                "institution_topic_analysis",
+                "document_cluster_table_in",
+                &["document_clustering"],
+            )?;
         } else {
             self.require(
                 "institution_topic_analysis",
@@ -571,6 +591,11 @@ impl Plan {
             Ok(Some(size))
         }
         let mut base = serde_json::to_value(Options::default())?;
+        // Old graph snapshots had substring protection and an ASCII word
+        // stream. New nodes explicitly store their profile in the catalog.
+        if self.has("tokenize") && self.config("tokenize").get("phrase_matching").is_none() {
+            base["phrase_matching"] = "legacy".into();
+        }
         // Project parameters never get to turn an unrelated operator on.
         for (kind, names) in [
             (
@@ -605,6 +630,10 @@ impl Plan {
                     "use_custom_lexicon",
                     "use_phrase_lexicon",
                     "preserve_domain_phrases",
+                    "phrase_matching",
+                    "protect_negations",
+                    "english_lemma",
+                    "lemma_exceptions_text",
                     "language_mode",
                     "tokenizer_backend",
                     "preserve_english_case",
@@ -721,7 +750,11 @@ impl Plan {
             }
             o.topic_model = Some(serde_json::from_value(model)?);
         }
-        if o.institution_topics {
+        if o.institution_topics
+            && self
+                .producer("institution_topic_analysis", "document_cluster_table_in")
+                .is_none()
+        {
             o.institution_topic_k = Some(serde_json::from_value(
                 self.config("institution_topic_analysis")
                     .get("topic_model_k")
@@ -734,6 +767,9 @@ impl Plan {
         }
         let mut axes = VectorBranches {
             keyword_cluster_k: 4,
+            institution_topic_from_tokens: self
+                .node("institution_topic_analysis")
+                .is_some_and(Node::early_analysis_input),
             similarity_feature_count: limit(
                 &self.config("similarity_analysis")["feature_term_count"],
             )?,
@@ -856,6 +892,26 @@ mod tests {
         }
         validate(&project, &experiment, &json!({"execution_mode":"rust"}))?;
         assert!(project["workflow_definitions"][0]["meta"]["execution_profile"].is_null());
+        Ok(())
+    }
+
+    #[test]
+    fn old_tokenizers_keep_substrings_but_explicit_profiles_reach_the_engine() -> Result<()> {
+        use textflow_compute::PhraseMatching;
+        let mut workflow = graph();
+        workflow.node_mut("tokenize").unwrap().config = json!({});
+        assert_eq!(
+            Plan::compile(workflow.clone())?.options.phrase_matching,
+            PhraseMatching::Legacy
+        );
+        workflow.node_mut("tokenize").unwrap().config = json!({
+            "phrase_matching":"word","protect_negations":true,
+            "english_lemma":true, "lemma_exceptions_text":"Windows"
+        });
+        let plan = Plan::compile(workflow)?;
+        assert_eq!(plan.options.phrase_matching, PhraseMatching::Word);
+        assert!(plan.options.protect_negations && plan.options.english_lemma);
+        assert_eq!(plan.options.lemma_exceptions_text, "Windows");
         Ok(())
     }
 

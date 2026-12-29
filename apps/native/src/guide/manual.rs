@@ -194,6 +194,22 @@ pub(super) fn chapters() -> &'static [Chapter] {
                 include_str!("../../../../docs/workflow-parameters.md"),
             ),
             (
+                Book::Parameters,
+                include_str!("../../../../docs/cluster-topics.md"),
+            ),
+            (
+                Book::Start,
+                include_str!("../../../../docs/first-analysis.md"),
+            ),
+            (
+                Book::Parameters,
+                include_str!("../../../../docs/word-analysis.md"),
+            ),
+            (
+                Book::Semantic,
+                include_str!("../../../../docs/model-review.md"),
+            ),
+            (
                 Book::Engine,
                 include_str!("../../../../docs/native-engine.md"),
             ),
@@ -270,9 +286,9 @@ pub(super) fn parameter_topic(kind: &str) -> &'static str {
         | "institution_keyword_analysis"
         | "institution_topic_analysis" => "分组与机构对比",
         "similarity_analysis" => "用词项比较两篇文档",
-        "document_clustering" | "keyword_clustering" | "topic_modeling" | "cluster_evaluation" => {
-            "分文档、分词，还是找主题"
-        }
+        "cluster_evaluation" => "如何判断聚类分得好不好",
+        "topic_modeling" => "主题建模、命名与代表文档",
+        "document_clustering" | "keyword_clustering" => "分文档、分词，还是找主题",
         "build_network"
         | "graph_metrics"
         | "community_detection"
@@ -329,7 +345,28 @@ pub(super) fn results(words: &[String]) -> Vec<usize> {
         })
         .collect::<Vec<_>>();
     matches.sort_unstable();
-    matches.into_iter().map(|(_, i)| i).collect()
+    let mut ranked = matches.into_iter().map(|(_, i)| i).collect::<Vec<_>>();
+    if let Some(topic) = crate::coach::language::topic(&words.join(" "))
+        && let Some(i) = chapters()
+            .iter()
+            .position(|ch| ch.title == topic.reference().0)
+    {
+        ranked.retain(|&id| id != i);
+        ranked.insert(0, i);
+    }
+    ranked
+}
+
+#[test]
+fn plain_requests_open_relevant_real_chapters_first() {
+    for (topic, question) in crate::coach::language::cases() {
+        let found = results(&[question.into()]);
+        assert_eq!(
+            found.first().map(|&i| chapters()[i].title.as_str()),
+            Some(topic.reference().0),
+            "{question}"
+        );
+    }
 }
 
 /// ASCII folding preserves UTF-8 byte offsets in the original Chinese text.

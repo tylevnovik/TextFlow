@@ -7,6 +7,7 @@ use flate2::{Compression, write::GzEncoder};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::HashSet;
+pub(super) mod classification;
 
 fn tasks(m: &mut Value) -> Result<&mut Vec<Value>> {
     if m["review_tasks"].is_null() {
@@ -238,6 +239,9 @@ fn apply(db: &Connection, m: &mut Value, task: &Value, resolution: &Value) -> Re
         }
         "institution_merge" => changes.push(institution(db, &data)?),
         "cluster_rename" => changes.push(annotate(db, m, &data)?),
+        kind if crate::semantic::classification_column(kind).is_some() => {
+            return classification::validate_resolution(task, resolution);
+        }
         _ => bail!("不支持此复核类型"),
     }
     Ok(changes)
@@ -249,8 +253,28 @@ pub fn resolve(db: &Connection, m: &mut Value, p: &Value) -> Result<Value> {
         .position(|t| t["review_id"] == p["review_id"])
         .context("未找到复核任务")?;
     let task = tasks(m)?[index].clone();
-    ensure!(task["status"] == "open", "该任务已处理");
+    let classifier = crate::semantic::classification_column(field(&task, "review_type")).is_some();
+    let revise = task["status"] == "resolved" && classifier;
+    if revise {
+        ensure!(
+            p["expected_resolved_at"].is_string()
+                && p["expected_resolved_at"] == task["resolved_at"]
+                && p["resolution"]["decision"] == "resolve",
+            "该任务已处理，请重新打开原任务后更正人工核定"
+        );
+    } else {
+        ensure!(task["status"] == "open", "该任务已处理");
+    }
     let mut resolution = overlay(&[&p["resolution"]]);
+    if classifier {
+        // Only human annotations cross this boundary. An update cannot replace
+        // a model score, a snapshot reference or an earlier review timestamp.
+        resolution = json!({"decision":field(&resolution,"decision"),
+            "human_label":field(&resolution,"human_label").trim(),"reason":field(&resolution,"reason").trim()});
+        if resolution["decision"] == "reject" {
+            resolution["human_label"] = Value::Null;
+        }
+    }
     let changes = match field(&resolution, "decision") {
         "reject" => vec![],
         "" | "resolve" => {
@@ -263,6 +287,16 @@ pub fn resolve(db: &Connection, m: &mut Value, p: &Value) -> Result<Value> {
     resolution["resolved_at"] = json!(now);
     resolution["applied_changes"] = json!(changes);
     let task = &mut tasks(m)?[index];
+    if revise {
+        let previous = task["resolution"].take();
+        if task["prior_resolutions"].is_null() {
+            task["prior_resolutions"] = json!([]);
+        }
+        task["prior_resolutions"]
+            .as_array_mut()
+            .context("历史核定记录格式有误")?
+            .push(previous);
+    }
     task["resolution"] = resolution;
     task["status"] = "resolved".into();
     task["updated_at"] = json!(now);

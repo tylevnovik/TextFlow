@@ -18,6 +18,7 @@ impl GridRow {
 #[derive(Default)]
 pub struct Grid {
     pub items: Selection,
+    pub pending_only: bool,
     pub scroll: UniformListScrollHandle,
     pub detail: bool,
     pub job: Option<Task<()>>,
@@ -60,9 +61,11 @@ struct Filter {
     history_index: usize,
     history_tab: usize,
     open_only: bool,
+    pending_column: Option<&'static str>,
     query: String,
     result: String,
     rank_limit: Option<usize>,
+    network_order: results::charts::NetworkOrder,
 }
 impl Filter {
     fn apply(
@@ -114,13 +117,22 @@ impl Filter {
         items.rebuild(records, &self.query, keys, |r| match self.page {
             Page::Corpus => self.scope.matches(r) && view.as_ref().is_none_or(|v| v.matches(r)),
             Page::Reviews if self.open_only => r["status"] == "open",
+            Page::Results => self
+                .pending_column
+                .is_none_or(|column| results::classification_pending(column, |key| &r[key])),
             Page::History if self.history_tab == 3 => {
                 run.is_some_and(|run| r["run_id"] == run["run_id"])
             }
             _ => true,
         });
-        (self.page == Page::Results)
-            .then(|| results::charts::Plot::prepare(&self.result, records, &items.visible))
+        (self.page == Page::Results).then(|| {
+            results::charts::Plot::dynamic(
+                &self.result,
+                records,
+                &items.visible,
+                self.network_order,
+            )
+        })
     }
 }
 struct View<'a> {
@@ -295,8 +307,16 @@ impl Studio {
             history_index: self.history.index,
             history_tab: self.history.tab,
             open_only: self.history.open_only,
+            pending_column: if self.grid.pending_only && self.is_classification() {
+                textflow_core::semantic::classification_column(textflow_core::result_base(
+                    &self.analysis.key,
+                ))
+            } else {
+                None
+            },
             query: self.query.clone(),
             result: self.analysis.key.clone(),
+            network_order: self.analysis.network_order,
             rank_limit: if self.page == Page::Results
                 && comparison.is_none()
                 && !self.analysis.all_frequencies
@@ -350,12 +370,25 @@ impl Studio {
                                 view.rank_limit,
                                 comparison.unwrap_or_default(),
                             );
+                            if let Some(column) = view.pending_column {
+                                selection.visible.retain(|&i| {
+                                    results::classification_pending(column, |key| {
+                                        table.cell(i, key)
+                                    })
+                                });
+                                let slot = selection
+                                    .selected
+                                    .and_then(|id| selection.position(id))
+                                    .unwrap_or_default();
+                                selection.select_at(slot);
+                            }
                             let plot =
                                 (view.page == Page::Results && comparison.is_none()).then(|| {
-                                    results::charts::Plot::from_packed(
+                                    results::charts::Plot::packed(
                                         &view.result,
                                         &selection.visible,
                                         table,
+                                        view.network_order,
                                     )
                                 });
                             return (selection, plot);
@@ -466,6 +499,10 @@ impl Studio {
         }
     }
     pub fn activate_row(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.classification_selected() {
+            self.show_classification(w, cx);
+            return;
+        }
         let Some(i) = self.grid.items.selected else {
             return;
         };
@@ -581,7 +618,13 @@ impl Studio {
                         .hover(move |s| s.bg(tint(p.blue, 16)))
                         .rounded(px(5.))
                         .aria_label(format!("按{name}排序"))
-                        .child(bold(name.clone(), 12., muted(p)).truncate())
+                        .child(bold(name.clone(), 12., muted(p)).truncate().when(
+                            self.page == Page::Results,
+                            |label| {
+                                // Keep term and document counts distinguishable.
+                                self.orb_mark(label.relative(), crate::coach::Subject::Reading)
+                            },
+                        ))
                         .when_some(sorted, |d, (_, rev)| {
                             d.child(icon(
                                 if *rev { Icon::ArrowDown } else { Icon::ArrowUp },
@@ -633,12 +676,25 @@ impl Studio {
                                     "created_at" | "updated_at" | "timestamp" | "started_at"
                                     | "ended_at" => timestamp(label),
                                     "status" => results::status(label).into(),
-                                    "scope" | "similarity_method" if s.page == Page::Results => {
-                                        results::metric_label(&s.analysis.key, key, label)
-                                            .map_or_else(|| display(&record[key]), str::to_owned)
+                                    "score"
+                                    | "similarity"
+                                    | "lexical_score"
+                                    | "semantic_contribution"
+                                    | "lexical_contribution"
+                                        if record["semantic_rank"].is_number() =>
+                                    {
+                                        record[key].as_f64().map_or_else(
+                                            || display(&record[key]),
+                                            results::search_number,
+                                        )
                                     }
                                     "review_type" => research::review_label(label).into(),
                                     "rule_type" => dictionary::dictionary_label(label).into(),
+                                    "term" | "term_a" | "term_b" | "keyword"
+                                        if s.page == Page::Results && record[key].is_string() =>
+                                    {
+                                        s.phrase_title(label).unwrap_or(label).to_owned()
+                                    }
                                     "run_mode" => match label {
                                         "full" => "完整运行",
                                         "incremental" => "增量运行",
@@ -649,6 +705,7 @@ impl Studio {
                                         "drop" => "移除",
                                         "keep" => "保留",
                                         "replace" => "替换",
+                                        "protect" => "保护",
                                         "merge" => "合并",
                                         _ => label,
                                     }
@@ -689,12 +746,22 @@ impl Studio {
                                     }
                                     "variant_matrix" => format!("{} 组", rows(&record[key]).len()),
                                     "enabled" if record[key] == true => "启用".into(),
+                                    "ratio" | "coverage_ratio"
+                                        if record["tf"].is_number() && record["df"].is_number() =>
+                                    {
+                                        record[key].as_f64().map_or_else(String::new, |r| {
+                                            format!("{:.2}%", r * 100.)
+                                        })
+                                    }
                                     "count_delta"
                                         if record[key].as_i64().is_some_and(|n| n > 0) =>
                                     {
                                         format!("+{}", record[key])
                                     }
                                     "enabled" => "停用".into(),
+                                    _ if s.page == Page::Results && !label.is_empty() => {
+                                        results::metric_value(&s.analysis.key, key, record)
+                                    }
                                     _ => display(&record[key]),
                                 };
                                 let value = if value.trim().is_empty() {
@@ -745,6 +812,15 @@ impl Studio {
                                             }),
                                     )
                                     .id(("cell", j))
+                                    .when(
+                                        s.page == Page::Results && record[key].is_number(),
+                                        |cell| {
+                                            s.orb_mark(
+                                                cell.relative(),
+                                                crate::coach::Subject::Number,
+                                            )
+                                        },
+                                    )
                                     .when(inspecting, |cell| {
                                         s.orb_mark(
                                             cell.relative(),
@@ -810,9 +886,16 @@ impl Studio {
                                             crate::coach::Subject::Control(at.result_id().into()),
                                         )
                                     })
+                                    .when(selected && guided_row != Some(index), |d| {
+                                        s.orb_mark(d.relative(), crate::coach::Subject::Reading)
+                                    })
                                     .child(
                                         text(
-                                            (i + 1).to_string(),
+                                            if s.page == Page::History && s.history.tab == 0 {
+                                                format!("#{}", index + 1)
+                                            } else {
+                                                (i + 1).to_string()
+                                            },
                                             11.5,
                                             if selected { brand(p) } else { p.faint },
                                         )

@@ -29,6 +29,26 @@ pub(super) struct Completed {
     package_ms: f64,
 }
 
+impl super::Plan {
+    /// Secondary passes carry their own labels in the Compute bindings.
+    /// A primary pass has no binding, so retain the name from this run's
+    /// compiled graph before both the report and the history are published.
+    pub(super) fn label_primary_methods(&self, report: &mut Report) {
+        for node in self.ordered() {
+            let kind = node.node_type.as_str();
+            if let Some(base) = textflow_compute::analysis_outputs(kind).first()
+                && self.pass(node) == 1
+                && self.stream_of(node) == 1
+                && !exchange::is_default_branch_label(base, &node.label, 1)
+                && let Some(op) = report.operations.get_mut(kind)
+                && op.details.is_object()
+            {
+                op.details["output_label"] = node.label.as_str().into();
+            }
+        }
+    }
+}
+
 impl Job<'_> {
     pub fn run(
         &self,
@@ -102,7 +122,7 @@ impl Job<'_> {
         if let Some(store) = &mut cache {
             store.programs = std::mem::take(programs);
         }
-        let report = request.analyze_monitored(
+        let mut report = request.analyze_monitored(
             cache.as_mut().map(|s| s as &mut dyn RowCache),
             control,
             |event| match event {
@@ -115,6 +135,7 @@ impl Job<'_> {
         if let Some(store) = &mut cache {
             *programs = std::mem::take(&mut store.programs);
         }
+        plan.label_primary_methods(&mut report);
         notify(emit, 0.72, "打包统计结果，生成图表和报告", plan);
         control.check()?;
         let start = Instant::now();
@@ -163,13 +184,17 @@ impl Job<'_> {
         // before any output can be published.
         check()?;
         let (tables, exports) = (packed?, written?);
+        // Keep the exact method/convergence notes even after the memo drops
+        // the full tables. A later engine version may explain them differently.
+        let report_notes = std::mem::take(&mut files.notes);
         drop(files);
-        let comparison = history::comparison(&report);
+        let comparison = history::comparison(&report, target.plan);
         Ok(Product {
             report,
             tables,
             exports,
             comparison,
+            report_notes,
         })
     }
 }

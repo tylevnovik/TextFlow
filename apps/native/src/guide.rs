@@ -12,6 +12,8 @@ pub struct Guide {
     matches: Vec<usize>,
     active: usize,
     landing: usize,
+    page: Page,
+    suggest: bool,
     nav: UniformListScrollHandle,
     pub(super) reader: ScrollHandle,
     previous: Option<FocusHandle>,
@@ -105,6 +107,11 @@ impl Studio {
             input: input.clone(),
             previous,
             landing,
+            page: self.page,
+            suggest: self.editor.is_none()
+                && self.files.is_none()
+                && !self.practice_locked()
+                && !self.prefs.orb_hidden,
             matches: (0..chapters().len()).collect(),
             words: Vec::new(),
             query: String::new(),

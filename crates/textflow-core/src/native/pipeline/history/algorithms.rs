@@ -73,7 +73,12 @@ pub(super) fn fallback(node: &Node, phrase_table: bool) -> &'static str {
             "average" => "词项计数 · 篇均次数优先",
             _ => "词项计数 · 总词频优先",
         },
+        "cooccurrence_analysis" if cfg["cooccurrence_unit"] == "document" => "同篇共现",
+        "cooccurrence_analysis" if cfg["cooccurrence_unit"] == "sentence" => "同句共现",
         "cooccurrence_analysis" => match field(cfg, "cooccurrence_score") {
+            "pmi" => "窗口共现 · PMI",
+            "npmi" => "窗口共现 · NPMI",
+            "llr" => "窗口共现 · LLR",
             "count" => "窗口共现 · 原始次数",
             "share" => "窗口共现 · 保留词对中的占比",
             _ => "窗口共现 · 对数压缩",

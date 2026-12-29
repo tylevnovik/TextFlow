@@ -1,0 +1,244 @@
+//! Click the painted GPUI port circles. Use a fresh project, never the
+//! teaching graphs. Only fixture placement skips the normal editor controls.
+use super::*;
+
+impl Host {
+    async fn port_pair(
+        &self,
+        empty: &Workflow,
+        left: &str,
+        right: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<(String, String)> {
+        let pair = self.update(cx, |s, w, cx| -> Result<_> {
+            let mut g = empty.clone();
+            let mut add = |kind: &str, x: f32| -> Result<_> {
+                Ok(g.add_for_corpus(
+                    s.ws.definition(kind).context("missing node definition")?,
+                    workflow::Position { x, y: 100. },
+                    &s.ws.corpus,
+                ))
+            };
+            let a = add(left, 100.)?;
+            let b = add(right, 560.)?;
+            s.graph.load(Some(&g), true);
+            s.graph.map_hidden = false;
+            w.focus(&s.focus, cx);
+            cx.notify();
+            Ok((a, b))
+        })??;
+        cx.update(|cx| cx.global_mut::<capture::Preview>().rects.clear());
+        self.ready(cx).await?;
+        Ok(pair)
+    }
+
+    pub(super) async fn pin(
+        &self,
+        id: &str,
+        side: &str,
+        index: usize,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let name = format!("pin-{id}-{side}-{index}");
+        capture::checked_click(self.h, &name, 0, (1., 1.), cx)
+            .with_context(|| format!("cannot click {name}"))?;
+        self.ready(cx).await
+    }
+
+    pub(super) async fn port_connections(&self, cx: &mut AsyncApp) -> Result<()> {
+        capture::resize(self.h, (1280., 800.), cx).await?;
+        self.key("ctrl-n", cx)?;
+        self.ready(cx).await?;
+        self.enter("name", "端口与连接回放", cx)?;
+        self.submit(cx).await?;
+        self.update(cx, |s, w, cx| s.go(Page::Workflow, w, cx))?;
+        self.ready(cx).await?;
+        let empty = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(empty.nodes.is_empty() && empty.edges.is_empty());
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.ready(cx).await?;
+            let (source, consumer) = self
+                .port_pair(&empty, "build_network", "graph_metrics", cx)
+                .await?;
+            self.frame(&format!("{prefix}-sockets"), cx).await?;
+            // Preserve menu access and ensure that cancelling it does not edit anything.
+            self.click("connect", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.is_some())?,
+                "legacy menu unavailable"
+            );
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            self.pin(&source, "out", 1, cx).await?;
+            self.key("ctrl-3", cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.page == Page::Corpus
+                    && s.graph.pending_link().is_none())?,
+                "leaving the canvas kept the pending wire"
+            );
+            self.key("ctrl-5", cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.page == Page::Workflow
+                && !s.graph.dirty
+                && s.graph.pending_link().is_none())?);
+            self.pin(&source, "out", 1, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.pending_link() == Some(1)
+                    && !s.graph.dirty)?,
+                "{prefix}: expected only the edge input to light up"
+            );
+            self.frame(&format!("{prefix}-selected"), cx).await?;
+            self.pin(&consumer, "in", 0, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| !s.graph.dirty
+                    && s.graph.pending_link() == Some(1))?,
+                "wrong input changed or lost the connection"
+            );
+            self.key("escape", cx)?;
+            ensure!(self.update(cx, |s, _, _| s.graph.pending_link().is_none()
+                && !s.graph.dirty)?);
+            self.pin(&source, "out", 0, cx).await?;
+            self.pin(&consumer, "in", 0, cx).await?;
+            self.pin(&consumer, "in", 1, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.pending_link() == Some(1))?,
+                "reverse selection ignored the input"
+            );
+            self.frame(&format!("{prefix}-reverse"), cx).await?;
+            self.pin(&source, "out", 1, cx).await?;
+            let paired = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+            ensure!(
+                paired.edges.len() == 2
+                    && paired
+                        .edges
+                        .iter()
+                        .zip(["graph_node_table", "graph_edge_table"])
+                        .all(|(edge, port)| edge.from_node == source
+                            && edge.to_node == consumer
+                            && edge.from_port == port
+                            && edge.to_port == format!("{port}_in")),
+                "{prefix}: wrong socket pair: {:?}",
+                paired.edges
+            );
+            self.frame(&format!("{prefix}-paired"), cx).await?;
+            self.key("shift-f1", cx)?;
+            self.ready(cx).await?;
+            self.pin(&consumer, "in", 1, cx).await?;
+            self.frame(&format!("{prefix}-port-help"), cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft == paired
+                    && s.graph.pending_link().is_none()
+                    && s.orb_readout()
+                        .is_some_and(|(_, text)| text.contains("边表输入")
+                            && !text.contains("节点表输入")
+                            && text.contains("构建网络")))?,
+                "inspection should explain only the selected edge table input without editing it"
+            );
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            self.key("ctrl-z", cx)?;
+            ensure!(self.update(cx, |s, _, _| s.graph.draft.edges.len() == 1)?);
+            self.key("ctrl-y", cx)?;
+            ensure!(self.update(cx, |s, _, _| s.graph.draft == paired)?);
+            // Restore the same second edge via the original connection menu.
+            // A new edge ID is fine. The four saved endpoint IDs must match.
+            self.key("ctrl-z", cx)?;
+            self.ready(cx).await?;
+            self.pin(&source, "out", 1, cx).await?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            self.click("connect", 0, cx)?;
+            self.frame(&format!("{prefix}-menu"), cx).await?;
+            self.submit(cx).await?;
+            let via_menu = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+            ensure!(
+                via_menu.edges.len() == paired.edges.len()
+                    && via_menu
+                        .edges
+                        .iter()
+                        .zip(&paired.edges)
+                        .all(|(a, b)| a.from_node == b.from_node
+                            && a.from_port == b.from_port
+                            && a.to_node == b.to_node
+                            && a.to_port == b.to_port),
+                "{prefix}: the original connection menu disagrees with the pins"
+            );
+            let paired = via_menu;
+            self.pin(&consumer, "in", 1, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.pending_link() == Some(0))?,
+                "occupied input advertised a target"
+            );
+            self.pin(&consumer, "in", 1, cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.graph.pending_link().is_none()
+                && s.graph.draft == paired)?);
+            self.key("-", cx)?;
+            self.ready(cx).await?;
+            self.frame(&format!("{prefix}-zoom"), cx).await?;
+            self.pin(&source, "out", 1, cx).await?;
+            self.key("escape", cx)?;
+            self.key("ctrl-s", cx)?;
+            self.ready(cx).await?;
+            let pid = self.update(cx, |s, _, _| s.pid().to_string())?;
+            self.update(cx, |s, w, cx| {
+                s.send(Op::OpenProject, json!({"project_id":pid}), w, cx)
+            })?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .ws
+                    .workflow()
+                    .is_some_and(|g| g.edges == paired.edges)
+                    && !s.graph.dirty
+                    && s.graph.pending_link().is_none())?,
+                "saved port ids changed across a reopen"
+            );
+            self.update(cx, |s, w, cx| s.go(Page::Workflow, w, cx))?;
+            self.ready(cx).await?;
+            let (router, _) = self
+                .port_pair(&empty, "conditional_router", "join_results", cx)
+                .await?;
+            self.frame(&format!("{prefix}-five-outputs"), cx).await?;
+            for i in 0..5 {
+                self.pin(&router, "out", i, cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.graph.pending_link().is_some())?,
+                    "missing output {i}"
+                );
+                self.key("escape", cx)?;
+            }
+            let (src, dst) = self
+                .port_pair(&empty, "corpus_input", "frequency_statistics", cx)
+                .await?;
+            self.pin(&src, "out", 0, cx).await?;
+            self.pin(&dst, "in", 0, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.is_some() && !s.graph.dirty)?,
+                "adapter must be confirmed before editing"
+            );
+            self.frame(&format!("{prefix}-bridge"), cx).await?;
+            self.submit(cx).await?;
+            ensure!(self.update(cx, |s, _, _| {
+                s.graph.draft.edges.len() == 2
+                    && s.graph
+                        .draft
+                        .nodes
+                        .iter()
+                        .filter(|n| n.node_type == "tokenize")
+                        .count()
+                        == 1
+            })?);
+            self.key("ctrl-z", cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft.nodes.len() == 2
+                    && s.graph.draft.edges.is_empty()
+                    && !s.graph.dirty)?,
+                "adapter not undone as one edit"
+            );
+        }
+        Ok(())
+    }
+}

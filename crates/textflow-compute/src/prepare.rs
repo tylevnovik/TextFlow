@@ -1,9 +1,10 @@
 mod filter;
 mod program;
 mod substitutions;
+mod words;
 use crate::{
-    Audit, ConflictResolution, Document, Kind, LanguageMode, NormalizationOrder, Options, Rule,
-    Stage, TokenizerBackend,
+    Audit, ConflictResolution, Document, Kind, LanguageMode, NormalizationOrder, Options,
+    PhraseMatching, Preparation, Rule, Stage, TokenizerBackend,
 };
 use anyhow::{Context, Result, ensure};
 use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
@@ -15,6 +16,8 @@ use std::{
     sync::{Arc, LazyLock, OnceLock},
 };
 pub(crate) use substitutions::pattern;
+pub(crate) use words::phrase_labels;
+pub use words::{PhrasePreview, phrase_key, preview_phrase};
 
 macro_rules! pattern {
     ($name:ident, $pattern:literal) => {
@@ -27,6 +30,7 @@ pattern!(URLS, r"https?://\S+|www\.\S+");
 pattern!(MAIL, r"\b[\w.-]+@[\w.-]+\.\w+\b");
 pattern!(PHONE, r"\b(?:\+?\d[\d -]{7,}\d)\b");
 pattern!(EMOJI, r"[\x{10000}-\x{10ffff}]");
+pattern!(EMOJI_SYMBOLS, r"[\x{10000}-\x{10ffff}&&\p{Emoji}]");
 pattern!(SPECIAL, r"[^\w\s一-鿿-]");
 pattern!(
     DATE,
@@ -36,7 +40,26 @@ pattern!(NUMBERS, r"\d+(?:\.\d+)?");
 pattern!(DIGITS, r"^\d+$");
 pattern!(CJK, r"[一-鿿]");
 pattern!(TOKEN, r"[一-鿿]+|[A-Za-z0-9_]+(?:[-/][A-Za-z0-9_]+)*");
+pattern!(
+    UNICODE_TOKEN,
+    r"\p{Han}+|[\w&&\P{Han}]+(?:[-/][\w&&\P{Han}]+)*"
+);
+pattern!(HAS_HAN, r"\p{Han}");
+pattern!(ENGLISH, r"^[\p{Latin}\p{M}0-9_/-]+$");
+pattern!(UNRECOGNIZED, r"[\p{L}\p{M}\p{N}\p{S}]");
 pattern!(CAMEL, r"([a-z])([A-Z])");
+
+pub(crate) fn has_han(text: &str) -> bool {
+    !text.is_ascii() && HAS_HAN.is_match(text)
+}
+
+fn missed(gap: &str) -> usize {
+    if gap.is_empty() || gap == " " {
+        0
+    } else {
+        UNRECOGNIZED.find_iter(gap).count()
+    }
+}
 
 // The embedded OpenCC converter owns mutable scratch space. Initialize
 // lazily per thread and reuse it across documents without a global lock.
@@ -52,6 +75,7 @@ pub(crate) struct Prepared {
     pub institution: Option<Arc<str>>,
     pub title: Arc<str>,
     pub keyword_field: Option<Arc<str>>,
+    pub synthetic_title: bool,
     pub tokens: Vec<String>,
     /// In an ordered raw stream the tokenizer appends generated n-grams
     /// after the original tokens. Keep the split through mapping/filtering.
@@ -61,6 +85,45 @@ pub(crate) struct Prepared {
     pub phrases: Vec<String>,
     pub audit: Vec<Audit>,
     pub preview: Option<Box<serde_json::Value>>,
+    pub early: EarlyDrops,
+}
+
+/// Store only counts available before any corpus-dependent filtering. A
+/// cache hit can be reused with different thresholds and an entirely new DF.
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct EarlyDrops {
+    input_empty: bool,
+    clean_empty: bool,
+    normalized_empty: bool,
+    unrecognized: usize,
+    language: usize,
+    before_filter_length: usize,
+    exclusion: usize,
+    stopwords: usize,
+}
+
+impl EarlyDrops {
+    pub fn empty(&self) -> bool {
+        *self == Self::default()
+    }
+    fn summary(&self, after_dictionary: usize) -> Preparation {
+        let tokenized = after_dictionary + self.exclusion + self.stopwords;
+        Preparation {
+            input_documents: usize::from(!self.input_empty),
+            clean_documents: usize::from(!self.clean_empty),
+            normalized_documents: usize::from(!self.normalized_empty),
+            tokenized_documents: usize::from(tokenized > 0),
+            tokenized_terms: tokenized,
+            dictionary_documents: usize::from(after_dictionary > 0),
+            dictionary_terms: after_dictionary,
+            unrecognized: self.unrecognized,
+            language: self.language,
+            before_filter_length: self.before_filter_length,
+            exclusion: self.exclusion,
+            stopwords: self.stopwords,
+            ..Default::default()
+        }
+    }
 }
 
 /// Only per-document work. Corpus-wide filters run on a private copy for
@@ -86,8 +149,8 @@ struct Phrase {
 }
 
 enum Piece<'a> {
-    Text(&'a str),
-    Protected(&'a str),
+    Text(&'a str, usize),
+    Protected(&'a str, &'a Phrase),
 }
 
 pub(crate) struct Program<'a> {
@@ -105,6 +168,8 @@ struct Compiled {
     phrases: Vec<Phrase>,
     index: textflow_kernels::phrases::PhraseIndex,
     entries: HashMap<Kind, HashMap<Box<str>, usize>>,
+    phrase_aliases: HashMap<String, String>,
+    lemma_exceptions: HashSet<String>,
     single: Arc<HashSet<String>>,
     jieba: Option<Jieba>,
     enabled_rules: usize,
@@ -165,15 +230,25 @@ fn clean(mut s: String, options: &Options) -> String {
     {
         s = cleaned;
     }
-    if options.strip_phone
-        && s.as_bytes().iter().any(u8::is_ascii_digit)
-        && let Cow::Owned(cleaned) = PHONE.replace_all(&s, " ")
-    {
-        s = cleaned;
+    let legacy = options.phrase_matching == PhraseMatching::Legacy;
+    let dates_first = !legacy
+        && options.normalize_time_expr
+        && (!options.normalize_numbers
+            || options.normalization_order == NormalizationOrder::DatesFirst);
+    if options.strip_phone && s.as_bytes().iter().any(u8::is_ascii_digit) {
+        let cleaned = if dates_first {
+            words::remove_phones(&s)
+        } else {
+            PHONE.replace_all(&s, " ")
+        };
+        if let Cow::Owned(cleaned) = cleaned {
+            s = cleaned;
+        }
     }
     if options.remove_emoji
         && s.as_bytes().iter().any(|&b| b >= 0xF0)
-        && let Cow::Owned(cleaned) = EMOJI.replace_all(&s, "")
+        && let Cow::Owned(cleaned) =
+            if legacy { &EMOJI } else { &EMOJI_SYMBOLS }.replace_all(&s, "")
     {
         s = cleaned;
     }
@@ -181,9 +256,11 @@ fn clean(mut s: String, options: &Options) -> String {
     let strip_ctrl = options.strip_control_chars;
     let width_norm = options.full_half_width_normalize;
     let lower_en = options.lowercase_english;
-    let norm_punct = options.normalize_punctuation;
+    let keep_date_separators =
+        dates_first && (options.normalize_punctuation || options.remove_special_chars);
+    let norm_punct = options.normalize_punctuation && !keep_date_separators;
     let norm_ws = options.normalize_whitespace || options.remove_special_chars;
-    let rm_special = options.remove_special_chars;
+    let rm_special = options.remove_special_chars && !keep_date_separators;
 
     // Single-pass fused character stream: control filtering, full/half-width
     // normalization, casing, punctuation/special replacement, and whitespace
@@ -238,7 +315,11 @@ fn clean(mut s: String, options: &Options) -> String {
             emit(c);
         }
     }
-    out
+    if keep_date_separators {
+        words::around_dates(&out, options)
+    } else {
+        out
+    }
 }
 
 impl<'a> Program<'a> {
@@ -308,6 +389,14 @@ impl<'a> Program<'a> {
         }
         for (enabled, re, kind, from, to) in normalizers {
             if enabled {
+                if kind == "time_normalization" && o.phrase_matching != PhraseMatching::Legacy {
+                    let (changed, n) = words::normalize_time(text);
+                    text = changed;
+                    if n > 0 && o.audit {
+                        doc.builtin(kind, from, to, n);
+                    }
+                    continue;
+                }
                 let n = re.find_iter(&text).count();
                 if n > 0 {
                     if o.audit {
@@ -351,7 +440,7 @@ impl<'a> Program<'a> {
     }
 
     fn protect<'s>(&'s self, text: &'s str, doc: &mut Prepared) -> Result<Vec<Piece<'s>>> {
-        let mut pieces = vec![Piece::Text(text)];
+        let mut pieces = vec![Piece::Text(text, 0)];
         for i in self.compiled.index.candidates(text) {
             let phrase = &self.compiled.phrases[i];
             let source = &self.rules[phrase.row].source;
@@ -363,21 +452,30 @@ impl<'a> Program<'a> {
             let mut next = Vec::with_capacity(pieces.len() + 2);
             let mut hit = false;
             for piece in pieces {
-                let Piece::Text(s) = piece else {
+                let Piece::Text(s, offset) = piece else {
                     next.push(piece);
                     continue;
                 };
                 let mut pos = 0;
-                for span in re.find_iter(s) {
-                    if span.start() > pos {
-                        next.push(Piece::Text(&s[pos..span.start()]));
+                for (span, accepted) in words::literal_hits(
+                    re,
+                    text,
+                    s,
+                    offset,
+                    self.options.phrase_matching == PhraseMatching::Word,
+                ) {
+                    if !accepted {
+                        continue;
                     }
-                    next.push(Piece::Protected(&phrase.target));
+                    if span.start() > pos {
+                        next.push(Piece::Text(&s[pos..span.start()], offset + pos));
+                    }
+                    next.push(Piece::Protected(span.as_str(), phrase));
                     pos = span.end();
                     hit = true;
                 }
                 if pos < s.len() {
-                    next.push(Piece::Text(&s[pos..]));
+                    next.push(Piece::Text(&s[pos..], offset + pos));
                 }
             }
             if hit {
@@ -388,39 +486,82 @@ impl<'a> Program<'a> {
         Ok(pieces)
     }
 
+    fn add_chinese(&self, text: &str, parts: &mut Vec<String>, doc: &mut Prepared) -> Result<()> {
+        let o = self.options;
+        let split = |s: &str, parts: &mut Vec<String>| -> Result<()> {
+            if s.is_empty() {
+                return Ok(());
+            }
+            if o.tokenizer_backend == TokenizerBackend::Character {
+                parts.extend(s.chars().map(|c| c.to_string()));
+            } else {
+                let jieba = self.compiled.jieba.as_ref().context("中文分词器尚未就绪")?;
+                let hmm = o.tokenizer_backend == TokenizerBackend::Default;
+                parts.extend(jieba.cut(s, hmm).into_iter().map(|t| t.word.to_owned()));
+            }
+            Ok(())
+        };
+        let mut last = 0;
+        if o.protect_negations {
+            for hit in words::NEGATION.find_iter(text) {
+                split(&text[last..hit.start()], parts)?;
+                let span = hit.as_str();
+                if o.audit {
+                    doc.word_rule(parts.len(), span, span, "review_negation", "protect");
+                }
+                parts.push(span.to_owned());
+                last = hit.end();
+            }
+        }
+        split(&text[last..], parts)
+    }
+
     fn tokenize(&self, text: &str, doc: &mut Prepared) -> Result<Vec<String>> {
         let o = self.options;
         let mut parts = Vec::new();
+        let legacy = o.phrase_matching == PhraseMatching::Legacy;
+        let tokenizer = if legacy || text.is_ascii() {
+            &*TOKEN
+        } else {
+            &*UNICODE_TOKEN
+        };
         for piece in self.protect(text, doc)? {
             let plain = match piece {
-                Piece::Protected(term) => {
-                    parts.push(term.to_owned());
+                Piece::Protected(observed, phrase) => {
+                    if o.audit {
+                        doc.hit(
+                            parts.len(),
+                            observed,
+                            Some(&phrase.target),
+                            &self.rules[phrase.row],
+                            "protect",
+                        );
+                    }
+                    parts.push(phrase.target.clone());
                     continue;
                 }
-                Piece::Text(s) => s,
+                Piece::Text(s, _) => s,
             };
-            for part in TOKEN.find_iter(plain).map(|m| m.as_str()) {
-                // TOKEN yields either a Han run or one Latin/alphanumeric term.
-                // Protecting a domain phrase always takes precedence over the
-                // language filter, including a mixed-script user identifier.
-                if !part.is_ascii() {
-                    if o.language_mode != LanguageMode::En {
-                        if o.tokenizer_backend == TokenizerBackend::Character {
-                            parts.extend(part.chars().map(|c| c.to_string()));
-                        } else {
-                            let jieba =
-                                self.compiled.jieba.as_ref().context("中文分词器尚未就绪")?;
-                            let hmm = o.tokenizer_backend == TokenizerBackend::Default;
-                            parts.extend(
-                                jieba.cut(part, hmm).into_iter().map(|t| t.word.to_owned()),
-                            );
-                        }
+            let mut last = 0;
+            for span in tokenizer.find_iter(plain) {
+                doc.early.unrecognized += missed(&plain[last..span.start()]);
+                last = span.end();
+                let part = span.as_str();
+                if has_han(part) {
+                    if o.language_mode == LanguageMode::En {
+                        doc.early.language += 1;
+                    } else {
+                        self.add_chinese(part, &mut parts, doc)?;
                     }
                     continue;
                 }
-                if o.language_mode == LanguageMode::Zh
-                    && !part.as_bytes().iter().all(u8::is_ascii_digit)
+                if (o.language_mode == LanguageMode::Zh
+                    && !part.as_bytes().iter().all(u8::is_ascii_digit))
+                    || (o.language_mode == LanguageMode::En
+                        && !part.is_ascii()
+                        && !ENGLISH.is_match(part))
                 {
+                    doc.early.language += 1;
                     continue;
                 }
                 let mut word = if o.normalize_camel_case {
@@ -434,14 +575,29 @@ impl<'a> Program<'a> {
                 if o.split_slash_terms {
                     word = word.replace('/', " ")
                 }
-                if o.preserve_english_case {
-                    parts.extend(word.split_whitespace().map(str::to_owned));
-                } else {
-                    parts.extend(word.split_whitespace().map(str::to_lowercase));
+                for surface in word.split_whitespace() {
+                    let token = if o.preserve_english_case {
+                        surface.to_owned()
+                    } else {
+                        surface.to_lowercase()
+                    };
+                    if o.english_lemma
+                        && let Some(base) = words::lemma(&token, &self.compiled.lemma_exceptions)
+                    {
+                        if o.audit {
+                            doc.word_rule(parts.len(), &token, &base, "english_lemma", "replace");
+                        }
+                        parts.push(base);
+                    } else {
+                        parts.push(token);
+                    }
                 }
             }
+            doc.early.unrecognized += missed(&plain[last..]);
         }
+        let n = parts.len();
         parts.retain(|t| t.chars().count() >= o.min_token_length_before_filter);
+        doc.early.before_filter_length = n - parts.len();
         if o.enable_ngrams {
             // Keep existing n-grams in the statistical tables. A phrase
             // extractor can reconstruct spans from the ordered prefix.
@@ -479,17 +635,19 @@ impl<'a> Program<'a> {
         let original_end = doc.keyword_end.unwrap_or_default();
         let mut kept = 0;
         for (pos, token) in tokens.into_iter().enumerate() {
-            let key = lower(&token);
+            let aliases = &self.compiled.phrase_aliases;
+            let mut mapped = words::alias(aliases, &token).filter(|s| *s != &token);
+            let key = lower(mapped.unwrap_or(&token));
             if o.apply_exclusion_terms
                 && let Some(rule) = find(Kind::ExclusionTerms, &key)
             {
                 if o.audit {
                     doc.hit(pos, &token, None, rule, "drop")
                 }
+                doc.early.exclusion += 1;
                 continue;
             }
             let mut matched = false;
-            let mut mapped = None;
             for (enabled, kind) in [
                 (o.apply_standard_terms, Kind::StandardTerms),
                 (o.apply_synonym_map, Kind::SynonymMap),
@@ -497,7 +655,9 @@ impl<'a> Program<'a> {
             ] {
                 if enabled && let Some(rule) = find(kind, &key) {
                     matched = true;
-                    mapped = rule.target.as_ref().filter(|s| !s.is_empty());
+                    if let Some(target) = rule.target.as_ref().filter(|s| !s.is_empty()) {
+                        mapped = Some(words::alias(aliases, target).unwrap_or(target));
+                    }
                     if o.audit {
                         doc.hit(pos, &token, Some(mapped.unwrap_or(&token)), rule, "replace")
                     }
@@ -512,6 +672,7 @@ impl<'a> Program<'a> {
                 if o.audit {
                     doc.hit(pos, &token, Some(out), rule, "drop")
                 }
+                doc.early.stopwords += 1;
                 continue;
             }
             // Track the position, not the spelling. A dictionary can map
@@ -528,6 +689,7 @@ impl<'a> Program<'a> {
 
     pub fn prepare(&self, (index, row): (usize, Document)) -> Result<Prepared> {
         let mut doc = Prepared {
+            synthetic_title: row.synthetic_title(),
             id: row.doc_id.into(),
             year: row.year,
             source: row.source.unwrap_or_default().into(),
@@ -540,25 +702,43 @@ impl<'a> Program<'a> {
             phrases: Vec::new(),
             audit: Vec::new(),
             preview: None,
+            early: EarlyDrops::default(),
         };
         match self.stage {
             Stage::Raw => {
-                let text = clean(row.raw_text.unwrap_or_default(), self.options);
                 let record = self.options.preview_stages && index < 5;
+                let raw = row.raw_text.unwrap_or_default();
+                doc.early.input_empty = raw.trim().is_empty();
+                let original = record.then(|| raw.chars().take(350).collect::<String>());
+                let text = clean(raw, self.options);
+                doc.early.clean_empty = text.trim().is_empty();
                 let clean = record.then(|| text.chars().take(350).collect::<String>());
                 let normalized = self.normalize(text, &mut doc)?;
+                doc.early.normalized_empty = normalized.is_empty();
                 let tokens = self.tokenize(&normalized, &mut doc)?;
                 let mut preview=record.then(||Box::new(serde_json::json!({
-                    "doc_id":doc.id,"title":doc.title,"clean_text":clean,"normalized_text":normalized.chars().take(350).collect::<String>(),
+                    "doc_id":doc.id,"title":doc.title,"raw_text":original,"clean_text":clean,"normalized_text":normalized.chars().take(350).collect::<String>(),
                     "tokens":tokens.iter().take(50).collect::<Vec<_>>(),"phrase_hits":doc.phrases.iter().take(30).collect::<Vec<_>>()})));
                 self.apply(tokens, &mut doc);
                 if let Some(p) = &mut preview {
                     p["applied_tokens"] =
                         serde_json::json!(doc.tokens.iter().take(50).collect::<Vec<_>>());
+                    p["word_rules"] = serde_json::json!(
+                        doc.audit
+                            .iter()
+                            .filter(|r| r.position.is_some())
+                            .take(10)
+                            .collect::<Vec<_>>()
+                    );
                 }
                 doc.preview = preview;
             }
-            Stage::Tokens => self.apply(row.tokens.unwrap_or_default(), &mut doc),
+            Stage::Tokens => {
+                doc.early.input_empty = true;
+                doc.early.clean_empty = true;
+                doc.early.normalized_empty = true;
+                self.apply(row.tokens.unwrap_or_default(), &mut doc)
+            }
             Stage::Filtered => doc.tokens = row.filtered_tokens.unwrap_or_default(),
         }
         Ok(doc)
@@ -583,6 +763,30 @@ impl Prepared {
             rule_entry_id: String::new(),
             occurrences: n,
             action: "replace".into(),
+        });
+    }
+    fn word_rule(
+        &mut self,
+        pos: usize,
+        from: &str,
+        to: &str,
+        kind: &'static str,
+        action: &'static str,
+    ) {
+        self.audit.push(Audit {
+            doc_id: self.id.clone(),
+            position: Some(pos),
+            source_term: from.to_owned(),
+            target_term: Some(to.to_owned()),
+            rule_type: kind.into(),
+            rule_key: if kind == "review_negation" {
+                words::negation_key(from)
+            } else {
+                from.to_lowercase()
+            },
+            rule_entry_id: String::new(),
+            occurrences: 1,
+            action: action.into(),
         });
     }
     fn hit(

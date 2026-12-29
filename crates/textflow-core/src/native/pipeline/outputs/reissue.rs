@@ -15,6 +15,7 @@ pub(in crate::native::pipeline) struct Delivery<'a> {
     pub run: &'a str,
     pub plan: &'a Plan,
     pub title: &'a str,
+    pub scope: &'a str,
     pub cache: &'a ExportCache,
     pub control: &'a RunControl,
 }
@@ -34,7 +35,7 @@ pub(in crate::native::pipeline) fn reissue(
         store::directory(stage.path(), folder)?;
     }
     let mut meta = textflow_compute::exchange::analysis_report(report, target.title)?;
-    meta.notes.push(run_note(target.plan, target.run));
+    meta.notes.push(run_note(target));
     meta.notes.push(format!(
         "输入及分析参数与 {source} 完全相同，本次复用该次计算的结果。"
     ));

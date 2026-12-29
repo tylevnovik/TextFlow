@@ -140,13 +140,13 @@ impl Studio {
                     .on_click(cx.listener(|s, _, w, cx| s.orb_home(w, cx))),
             ));
         } else if plain && !self.orb_blocked() {
-            if self.editor.is_some() {
+            if self.editor.as_ref().is_some_and(|e| e.form.searchable()) {
                 head = head.child(probe(
                     "orb-fields",
                     mini("orb-fields", Icon::TextSearch, "查找字段 · F2", p)
                         .on_click(cx.listener(|s, _, w, cx| s.find_fields(w, cx))),
                 ));
-            } else {
+            } else if self.editor.is_none() {
                 head = head.child(probe(
                     "orb-index",
                     mini("orb-index", Icon::List, "全部操作和练习 · F2", p)
@@ -256,6 +256,8 @@ impl Studio {
             details
         } else if matches!(editor.form.intent, Intent::Read) {
             "这里是当前操作的结果。按 Esc 返回，精灵会保留刚才的进度。".into()
+        } else if !editor.form.searchable() {
+            "请先核对窗口里的信息，再选下方操作。按 Esc 可返回。".into()
         } else {
             "点「指着问」再选一个字段，查看用途和填写方法。也可以按 F2 搜索字段，填好的内容会保留。"
                 .into()

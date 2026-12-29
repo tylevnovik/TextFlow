@@ -3,7 +3,10 @@
 mod graph;
 mod terms;
 
-use super::{decimal, keywords::Publication};
+use super::{
+    decimal,
+    keywords::{KeywordFields, Publication},
+};
 use crate::{Keyword, KeywordMethod, Options, RunControl, StageRun, Tables, prepare::Prepared};
 use anyhow::Result;
 use rayon::prelude::*;
@@ -25,10 +28,15 @@ pub(crate) fn align_keywords(
         control.check()?;
         let tokens = doc.keyword_tokens();
         if tokens.len() >= 2
-            && let Some(text) = sources.raw_text(index)
+            && let Some(text) = sources.keyword_context(index)
         {
-            let found = token_boundaries(text, tokens, &|| control.check())?;
-            if found.matched_tokens > 0 || found.gap_before.contains(&true) {
+            let found = token_boundaries(&text, tokens, &|| control.check())?;
+            if found.matched_tokens == 0 && sources.multiple_fields(index) {
+                // All terms were replaced. The token-only fallback cannot
+                // safely infer which of the source columns owns a join.
+                doc.keyword_gaps = vec![true; tokens.len()];
+                doc.keyword_gaps[0] = false;
+            } else if found.matched_tokens > 0 || found.gap_before.contains(&true) {
                 doc.keyword_gaps = found.gap_before;
             }
         }
@@ -179,7 +187,7 @@ pub(super) fn extract(
                     doc,
                     options,
                     tables,
-                    &Arc::from(term),
+                    (&Arc::from(term), KeywordFields::BODY),
                     decimal(score, 1_000_000.),
                     i + 1,
                 );
@@ -202,6 +210,8 @@ pub(super) fn extract(
                         keyword: term.into(),
                         score: decimal(score, 1_000_000.),
                         rank: i + 1,
+                        source_fields: "filtered_tokens",
+                        document_count: None,
                     }),
             );
     }

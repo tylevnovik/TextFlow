@@ -40,7 +40,16 @@ impl Complete {
         self.0.packed.as_deref()
     }
     pub fn default_columns(&self, width: f32) -> grid::Columns {
-        visible(self.available(), width, &[])
+        let mut columns = visible(self.available(), width, &[]);
+        if self.available().iter().any(|k| k == "semantic_rank") {
+            let packed = self.packed().and_then(|p| p.row(0));
+            let first = packed.as_ref().unwrap_or(&self.data()[0]);
+            search_headings(
+                &mut columns,
+                textflow_core::retrieval::Score::of(first, &Value::Null),
+            );
+        }
+        columns
     }
     pub fn data(&self) -> &Value {
         &self.0.data
@@ -72,7 +81,65 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
     if has("scope") && has("doc_id") && has("keyword") && has("rank") {
         // A learner needs to distinguish document hits from aggregate keywords
         // before opening a concordance, even in the three-column layout.
-        &["keyword", "doc_id", "scope", "rank", "score"]
+        &[
+            "keyword",
+            "doc_id",
+            "scope",
+            "source_fields",
+            "rank",
+            "score",
+            "document_count",
+        ]
+    } else if has("tf") && has("df") && has("ratio") && has("term") {
+        &[
+            "term",
+            "tf",
+            "df",
+            "ratio",
+            "coverage_ratio",
+            "retained_tokens",
+            "documents_in_scope",
+            "first_year",
+            "last_year",
+            "word_length",
+            "avg_per_doc",
+        ]
+    } else if has("topic_coherence_npmi") {
+        &[
+            "topic_label",
+            "document_count",
+            "topic_coherence_npmi",
+            "topic_stability",
+            "topic_id",
+            "top_terms",
+            "topic_exclusivity",
+            "topic_diversity",
+            "topic_year_counts",
+            "label_source",
+        ]
+    } else if has("topic_score_share") {
+        &[
+            "topic_label",
+            "doc_id",
+            "example_role",
+            "topic_margin",
+            "title",
+            "topic_score_share",
+            "second_topic_label",
+            "year",
+            "topic_year_count",
+            "topic_year_share",
+            "topic_score",
+        ]
+    } else if has("in_topic_quality") {
+        &[
+            "topic_label",
+            "term",
+            "rank",
+            "weight",
+            "topic_id",
+            "in_topic_quality",
+        ]
     } else if has("source_unit_id") {
         &[
             "source_unit_id",
@@ -115,6 +182,32 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
             "source_rank",
             "target_rank",
             "rank",
+        ]
+    } else if has("evaluation_space") && has("silhouette_score") {
+        &[
+            "row_type",
+            "silhouette_score",
+            "davies_bouldin_score",
+            "stability_ari",
+            "sample_count",
+            "evaluation_note",
+            "cluster_size",
+            "weakest_doc_id",
+            "weakest_silhouette",
+            "requested_k",
+            "cluster_count",
+            "cluster_id",
+            "sampled_clusters",
+            "evaluation_space",
+            "evaluation_distance",
+            "document_weight",
+            "evaluation_dimensions",
+            "nearest_cluster_id",
+            "cluster_share",
+            "within_cluster_spread",
+            "db_component",
+            "stability_runs",
+            "stability_min_ari",
         ]
     } else if has("bridge_similarity") {
         &[
@@ -163,14 +256,21 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
         &[
             "rank",
             "unit_id",
-            "doc_id",
             "rerank_logit",
             "score",
             "title",
-            "snippet",
-            "similarity",
             "first_rank",
+            "semantic_rank",
+            "similarity",
             "lexical_rank",
+            "lexical_score",
+            "doc_id",
+            "snippet",
+            "query",
+            "score_label",
+            "fallback_reason",
+            "semantic_contribution",
+            "lexical_contribution",
         ]
     } else if has("dimensions") && has("unit_id") {
         &[
@@ -240,17 +340,35 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
         &[
             "doc_id",
             "sentiment",
+            "model_score",
+            "score_margin",
+            "model_label",
+            "input_note",
             "positive_score",
             "negative_score",
             "title",
         ]
     } else if has("label_scores") {
-        &["doc_id", "label", "score", "title", "label_scores"]
+        &[
+            "doc_id",
+            "label",
+            "model_score",
+            "score_margin",
+            "model_label",
+            "input_note",
+            "score",
+            "title",
+            "label_scores",
+        ]
     } else if has("entailment") {
         &[
             "doc_id",
             "stance",
+            "model_score",
+            "score_margin",
+            "model_label",
             "claim",
+            "input_note",
             "entailment",
             "neutral",
             "contradiction",
@@ -261,6 +379,77 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
     }
 }
 fn prioritize(mut keys: Vec<String>) -> Vec<String> {
+    // Keep the explanation adjacent to the term even at the three-column
+    // compact width. The original schema remains untouched for old reports.
+    let order: &[&str] = if keys.iter().any(|k| k == "comparison_reason") {
+        if keys.iter().any(|k| k == "llr") {
+            &[
+                "term",
+                "comparison_reason",
+                "llr",
+                "difference_per_10000",
+                "adjusted_p_value",
+                "comparison_per_10000",
+                "baseline_per_10000",
+                "relative_ratio",
+                "smoothed_ratio",
+                "comparison_group",
+                "baseline_group",
+                "comparison_term_count",
+                "baseline_term_count",
+                "comparison_total_terms",
+                "baseline_total_terms",
+                "comparison_document_count",
+                "baseline_document_count",
+                "comparison_total_documents",
+                "baseline_total_documents",
+                "test_note",
+                "p_value",
+                "p_adjustment",
+            ]
+        } else {
+            &[
+                "term",
+                "group_value",
+                "comparison_reason",
+                "difference_per_10000",
+                "comparison_per_10000",
+                "baseline_per_10000",
+                "ratio_vs_baseline",
+                "smoothed_ratio",
+                "baseline_group",
+                "term_count",
+                "baseline_term_count",
+                "total_terms",
+                "baseline_total_terms",
+                "document_count",
+                "baseline_document_count",
+                "group_total_documents",
+                "baseline_total_documents",
+            ]
+        }
+    } else if keys.iter().any(|k| k == "annualized_ratio") {
+        &[
+            "term",
+            "growth_rate",
+            "annualized_ratio",
+            "recent_tf",
+            "baseline_tf",
+            "novelty_score",
+            "disruption_score",
+            "maturity_score",
+            "total_tf",
+            "total_df",
+            "first_year",
+            "last_year",
+        ]
+    } else {
+        &[]
+    };
+    if !order.is_empty() {
+        keys.sort_by_key(|field| order.iter().position(|k| k == field).unwrap_or(usize::MAX));
+        return keys;
+    }
     let custom = semantic_priority(&keys);
     if !custom.is_empty() {
         keys.sort_by_key(|k| custom.iter().position(|s| s == k).unwrap_or(usize::MAX));
@@ -303,7 +492,11 @@ fn prioritize(mut keys: Vec<String>) -> Vec<String> {
         "year",
         "tf",
         "df",
+        "contribution",
         "cooccurrence_count",
+        "count_unit",
+        "document_support",
+        "counting",
         "scope",
         "score",
         "rule_type",
@@ -354,9 +547,21 @@ pub(super) fn semantic_name(s: &str) -> &str {
         "source_rank" => "来源端名次",
         "target_rank" => "目标端名次",
         "query" => "检索内容",
-        "lexical_rank" => "词项名次",
+        "lexical_rank" => "BM25 名次",
         "semantic_rank" => "语义名次",
         "lexical_score" => "BM25 得分",
+        "search_method" => "实际检索方法",
+        "score_label" => "初排分含义",
+        "fallback_reason" => "回退说明",
+        "hybrid_requested" => "请求混合检索",
+        "lexical_matches" => "BM25 命中数",
+        "bm25_k1" => "BM25 k1",
+        "bm25_b" => "BM25 b",
+        "rrf_constant" => "融合常数",
+        "semantic_weight" => "语义权重",
+        "lexical_weight" => "词项权重",
+        "semantic_contribution" => "语义贡献",
+        "lexical_contribution" => "词项贡献",
         "first_rank" => "原排名",
         "rerank_logit" => "重排原分",
         "sentiment" => "情感",
@@ -370,6 +575,18 @@ pub(super) fn semantic_name(s: &str) -> &str {
         "entity" => "实体",
         "entity_type" => "实体类别",
         "label_scores" => "各标签得分",
+        "model_score" => "最高分",
+        "score_margin" => "前两名分差",
+        "model_label" => "模型首选",
+        "withheld_reason" => "待确认依据",
+        "min_confidence" => "最低置信度",
+        "min_margin" => "最低分差",
+        "window_evidence" => "分窗记录",
+        "input_note" => "实际输入",
+        "input_source" => "输入来源",
+        "classification_unit" => "分窗方式",
+        "input_chars" => "输入字数",
+        "input_digest" => "输入指纹",
         "prior_count" => "前序篇数",
         "earliest_year" => "最早年份",
         "matched_doc_id" => "最相似文档",
@@ -427,7 +644,58 @@ fn capacity(width: f32) -> usize {
     ((width - 98.) / 117.).clamp(3., 9.) as usize
 }
 
+pub(crate) fn frequency_note(row: &Value, key: &str) -> Option<Item> {
+    if !matches!(key, "ratio" | "coverage_ratio") {
+        return None;
+    }
+    let (tf, df, rate) = (row["tf"].as_u64()?, row["df"].as_u64()?, row[key].as_f64()?);
+    let (name, n, d, unit) = if key == "ratio" {
+        (
+            "保留词次占比",
+            tf,
+            textflow_core::model::retained_tokens(tf, rate, row["retained_tokens"].as_u64()),
+            "次",
+        )
+    } else {
+        (
+            "文档覆盖率",
+            df,
+            row["documents_in_scope"]
+                .as_u64()
+                .filter(|&total| total > 0 && df <= total),
+            "篇",
+        )
+    };
+    let fraction = d.map_or_else(|| "分母未知".to_owned(), |d| format!("{n}/{d} {unit}"));
+    Some(Item::note(
+        name,
+        format!(
+            "{fraction} · {:.2}%\n原值 {}",
+            rate * 100.,
+            string(&row[key])
+        ),
+    ))
+}
+
 fn heading<'a>(keys: &[String], key: &'a str) -> &'a str {
+    if key == "row_type" && keys.iter().any(|k| k == "evaluation_space") {
+        return "方案 / 分组";
+    }
+    if matches!(key, "ratio_vs_baseline" | "relative_ratio")
+        && keys.iter().any(|k| k == "ratio_status")
+    {
+        return "原始比值";
+    }
+    if keys.iter().any(|k| k == "semantic_rank") {
+        match key {
+            "score" => return "初排分",
+            "similarity" => return "原始余弦",
+            _ => {}
+        }
+    }
+    if key == "ratio" && keys.iter().any(|k| k == "tf") && keys.iter().any(|k| k == "df") {
+        return "保留词次占比";
+    }
     if keys.iter().any(|k| k == "mmr_score") && keys.iter().any(|k| k == "max_similarity") {
         match key {
             "term" => return "关键词",
@@ -438,6 +706,15 @@ fn heading<'a>(keys: &[String], key: &'a str) -> &'a str {
     column_name(key)
 }
 
+fn search_headings(columns: &mut grid::Columns, score: textflow_core::retrieval::Score) {
+    for (key, name, weight) in columns {
+        if key == "score" {
+            *name = retrieval::label(score).into();
+            *weight = 1.4;
+        }
+    }
+}
+
 fn visible(keys: &[String], width: f32, selected: &[String]) -> grid::Columns {
     keys.iter()
         .filter(|k| selected.is_empty() || selected.contains(k))
@@ -445,12 +722,15 @@ fn visible(keys: &[String], width: f32, selected: &[String]) -> grid::Columns {
         .cloned()
         .map(|key| {
             let weight = match key.as_str() {
-                "title" | "title_a" | "title_b" | "institution" | "keyword" | "topic_label"
-                | "output_summary" | "message" | "doc_id" | "snippet" | "claim" => 2.25,
+                "comparison_reason" | "test_note" | "evaluation_note" | "title" | "title_a"
+                | "title_b" | "institution" | "keyword" | "topic_label" | "output_summary"
+                | "message" | "doc_id" | "snippet" | "claim" => 2.25,
                 "source_title" | "target_title" | "unit_id" | "source_unit_id"
                 | "target_unit_id" | "source_doc_id" | "target_doc_id" | "matched_doc_id"
                 | "entity" => 1.75,
                 "term" | "term_a" | "term_b" | "source_term" | "target_term" | "rule_source" => 1.7,
+                "ratio" | "retained_tokens" | "documents_in_scope" => 1.25,
+                "row_type" if keys.iter().any(|k| k == "evaluation_space") => 1.5,
                 "tf" | "rank" | "selected" | "year" | "cluster_id" | "topic_id" | "unit_index"
                 | "first_rank" | "x" | "y" => 0.78,
                 _ => 1.06,
@@ -472,11 +752,15 @@ impl Studio {
         if self.analysis.comparison.is_some() {
             return self.count_columns();
         }
-        visible(
+        let mut columns = visible(
             &self.result_fields(),
             self.panel_width,
             &self.analysis.columns,
-        )
+        );
+        if textflow_core::retrieval::is_search(&self.analysis.key) {
+            search_headings(&mut columns, self.retrieval_score());
+        }
+        columns
     }
     pub fn copy_result(&mut self, exact: bool, cx: &mut Context<Self>) {
         if self.page != Page::Results {
@@ -511,13 +795,18 @@ impl Studio {
             return;
         }
         let chosen = visible(&keys, self.panel_width, &self.analysis.columns);
+        let search = textflow_core::retrieval::is_search(&self.analysis.key);
         let cap = capacity(self.panel_width);
         let fields = keys
             .iter()
             .map(|k| {
                 Item::flag(
                     k,
-                    heading(&keys, k),
+                    if k == "score" && search {
+                        retrieval::label(self.retrieval_score())
+                    } else {
+                        heading(&keys, k)
+                    },
                     chosen.iter().any(|(key, _, _)| key == k),
                 )
             })
@@ -547,6 +836,67 @@ impl Studio {
 mod tests {
     use super::{Complete, visible};
     use serde_json::{Value, json};
+
+    #[test]
+    fn compact_evaluations_keep_the_partition_and_both_separation_metrics() {
+        let keys = super::field_names(&[json!({"row_type":"overall","evaluation_space":"tfidf",
+            "silhouette_score":0.4,"davies_bouldin_score":1.9,"requested_k":7,
+            "cluster_count":4,"cluster_id":null,"sample_count":8,"stability_ari":0.92})]);
+        let columns = visible(&keys, 480., &[]);
+        assert_eq!(
+            columns.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+            ["row_type", "silhouette_score", "davies_bouldin_score"]
+        );
+        assert_eq!(columns[0].1, "方案 / 分组");
+    }
+
+    #[test]
+    fn narrow_comparisons_keep_missing_values_explained_and_growth_measures_distinct() {
+        for (row, expected) in [
+            (
+                json!({"term":"a","comparison_reason":"仅比较组出现","llr":1.23,"relative_ratio":null,"baseline_group":"A","comparison_group":"B"}),
+                ["term", "comparison_reason", "llr"],
+            ),
+            (
+                json!({"term":"a","comparison_reason":"无基准数据","group_value":"B","ratio_vs_baseline":null,"term_count":3}),
+                ["term", "group_value", "comparison_reason"],
+            ),
+            (
+                json!({"term":"a","growth_rate":1.5,"annualized_ratio":2.5,"total_tf":7}),
+                ["term", "growth_rate", "annualized_ratio"],
+            ),
+        ] {
+            let keys = super::field_names(&[row]);
+            let columns = visible(&keys, 512., &[]);
+            assert_eq!(
+                columns.iter().map(|c| c.0.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn narrow_stance_tables_show_the_predicted_score_even_for_opposition() {
+        let keys = super::field_names(&[json!({"doc_id":"N","stance":"反对","claim":"取消收费",
+            "entailment":0.365,"contradiction":0.610,"model_score":0.610,"score_margin":0.245})]);
+        let cols = visible(&keys, 460., &[]);
+        assert_eq!(
+            cols.iter().map(|col| col.0.as_str()).collect::<Vec<_>>(),
+            ["doc_id", "stance", "model_score"]
+        );
+    }
+
+    #[test]
+    fn narrow_search_labels_the_initial_score_and_history_keeps_the_method() {
+        let records = json!([{"rank":1,"unit_id":"D1","doc_id":"D1","semantic_rank":4,
+            "search_method":"bm25_rrf","score":0.02,"similarity":0.61,"lexical_rank":1}]);
+        let table = Complete::from(records);
+        table.index();
+        let columns = table.default_columns(475.);
+        assert_eq!(columns[2].1, "排名融合分");
+        assert_eq!(columns[1].0, "unit_id");
+        assert_eq!(super::heading(table.available(), "similarity"), "原始余弦");
+    }
 
     #[test]
     fn narrow_keywords_keep_the_document_and_scope_visible() {
@@ -597,6 +947,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn frequency_shares_have_distinct_headings_and_keep_exact_values() {
+        let row = json!({"term":"轨道交通","tf":17,"df":13,"ratio":17./282.,"documents_in_scope":18,
+            "coverage_ratio":13./18.,"retained_tokens":282});
+        let keys = super::field_names(std::slice::from_ref(&row));
+        let columns = visible(&keys, 980., &[]);
+        assert_eq!(columns[3].1, "保留词次占比");
+        assert_eq!(columns[4].1, "文档覆盖率");
+        let share = super::frequency_note(&row, "ratio").unwrap();
+        assert!(share.value.contains("17/282 次 · 6.03%"));
+        assert!(share.value.contains(&row["ratio"].to_string()));
+        assert!(
+            super::frequency_note(&row, "coverage_ratio")
+                .unwrap()
+                .value
+                .contains("13/18 篇")
+        );
+        assert!(super::frequency_note(&json!({"ratio":0.5}), "ratio").is_none());
+    }
     #[test]
     fn late_columns_survive_background_indexing_and_subset() {
         let mut rows = vec![json!({"term":"a","tf":1,"doc_id":"d","rank":1,"extra":true}); 5120];

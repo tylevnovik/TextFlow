@@ -3,6 +3,7 @@
 //! co-occurrence table's contract, including the order of equal-count pairs.
 #![forbid(unsafe_code)]
 mod pairs;
+pub use pairs::window_updates;
 pub mod phrases;
 pub mod runtime;
 pub mod similarity;

@@ -18,6 +18,19 @@ impl CatalogEntry {
     pub fn initial_config(&self, corpus: &Corpus) -> Value {
         let mut config = self.default_config();
         let kind = self.kind.as_str();
+        // Historical workflows with no space field stay on their 2-D
+        // diagnostic. Fresh evaluations measure the vectors used for fitting.
+        if kind == "cluster_evaluation" && config.get("evaluation_space").is_some() {
+            config["evaluation_space"] = json!("tfidf");
+            config["evaluation_distance"] = json!("cosine");
+        }
+        // The historical wire default counts a whole institution field as
+        // one group. New nodes use one full count per listed institution.
+        for key in ["institution_keyword_counting", "institution_topic_counting"] {
+            if config.get(key).is_some() {
+                config[key] = json!("full");
+            }
+        }
         let filter = matches!(kind, "conditional_router" | "filter_by_metadata");
         if !filter && !matches!(kind, "group_compare" | "keyness_analysis") {
             return config;

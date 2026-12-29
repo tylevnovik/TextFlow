@@ -23,7 +23,7 @@ impl Workspace {
     }
 }
 
-fn read(root: &Path, run: &Value) -> Option<Workflow> {
+pub(super) fn read(root: &Path, run: &Value) -> Option<Workflow> {
     let id = field(run, "run_id");
     let hash = field(run, "workflow_hash");
     let workflow = field(run, "workflow_id");

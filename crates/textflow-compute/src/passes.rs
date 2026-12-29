@@ -370,6 +370,8 @@ fn publish(
         };
         info.details["analysis_pass"] = index.into();
         info.details["output_ordinal"] = binding.ordinal.into();
+        info.details["node_type"] = binding.operator.as_str().into();
+        info.details["output_label"] = binding.label.as_str().into();
         if op == "document_clustering" {
             info.details["clustering"] = serde_json::to_value(&src.clusters.documents)?;
         }

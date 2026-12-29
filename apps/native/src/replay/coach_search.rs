@@ -19,6 +19,7 @@ impl Host {
             .filter(|v| v["rank"] != 1)
             .collect::<Vec<_>>();
         ensure!(misses.is_empty(), "F2 missed exact entries: {misses:?}");
+        self.beginner_questions(cx).await?;
         self.cancel_search_tasks(cx).await?;
         self.search_settings(cx).await?;
         self.start_protected_example(cx).await?;
@@ -28,7 +29,150 @@ impl Host {
         self.search_choices(cx).await
     }
 
-    async fn search_choice(&self, text: &str, scope: usize, cx: &mut AsyncApp) -> Result<()> {
+    async fn beginner_questions(&self, cx: &mut AsyncApp) -> Result<()> {
+        use crate::coach::language::cases;
+        capture::checked_click(self.h, "destinations", 3, (24., 16.), cx)?;
+        self.ready(cx).await?;
+        let original = self.update(cx, |s, _, _| (s.graph.draft.clone(), s.ws.clone(), s.page))?;
+        let mut report = Vec::new();
+        self.key("f1", cx)?;
+        self.ready(cx).await?;
+        for (topic, question) in cases() {
+            self.update(cx, |s, w, cx| -> Result<()> {
+                let guide = s.guide.as_ref().context("missing field manual")?;
+                guide
+                    .input
+                    .update(cx, |i, cx| i.set_value(question.to_owned(), w, cx));
+                Ok(())
+            })??;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.guide.as_ref().and_then(guide::Guide::title))?
+                    == Some(topic.reference().0),
+                "F1 routed {question} to the wrong chapter"
+            );
+        }
+        self.frame("beginner-f1", cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        capture::checked_click(self.h, "coach-open", 0, (16., 16.), cx)?;
+        self.ready(cx).await?;
+        for (topic, question) in cases() {
+            self.ask_orb(question, true, cx).await?;
+            let (_, reply) = self
+                .update(cx, |s, _, _| s.orb_readout())?
+                .with_context(|| format!("no reply for {question}"))?;
+            ensure!(
+                !reply.is_empty() && !reply.contains("试问「"),
+                "generic fallback for {question}"
+            );
+            report.push(json!({"question":question, "manual":topic.reference().0, "answer":reply}));
+        }
+        self.frame("beginner-orb", cx).await?;
+        self.coach_card_button("coach-hide", cx)?;
+        self.ready(cx).await?;
+        for ((topic, question), row) in cases().zip(&mut report) {
+            let (count, top) = self.search_choice(question, 0, cx).await?;
+            let expected = self.update(cx, |s, _, _| topic.on(s))?;
+            let actual = self.update(cx, |s, _, _| s.coach.current_goal().cloned())?;
+            ensure!(
+                count > 0 && top.as_ref() == Some(&expected) && actual.is_some(),
+                "F2 routed {question} to {top:?}, expected {expected:?}"
+            );
+            row["candidates"] = json!(count);
+            row["first"] = json!(format!("{expected:?}"));
+            row["next"] = json!(format!("{actual:?}"));
+        }
+        self.frame("beginner-f2", cx).await?;
+        self.coach_card_button("coach-hide", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == original.0
+                && std::sync::Arc::ptr_eq(&s.ws, &original.1)
+                && s.page == original.2
+                && s.editor.is_none()
+                && !s.confirm.active())?,
+            "questions changed data or executed commands"
+        );
+        fs::write(
+            self.output.join("beginner-questions.json"),
+            serde_json::to_vec_pretty(&report)?,
+        )?;
+        // Complete actual tasks from natural queries, including a different
+        // save target once the workspace contains temporary statistics.
+        self.do_task("怎么统计出现最多的词", cx).await?;
+        self.submit(cx).await?;
+        self.frame("beginner-quick", cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.page == Page::Results
+            && s.analysis.quick.is_some()
+            && s.analysis.key == "frequency_table"
+            && !s.grid.items.visible.is_empty())?);
+        self.do_task("怎么把现在的结果存下来", cx).await?;
+        self.frame("beginner-export-confirm", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.analysis.quick.is_some()
+                && s.export.is_none()
+                && s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title == "导出快速统计"
+                        && e.form.detail.contains("预计 1 个文件")
+                        && e.form
+                            .fields
+                            .iter()
+                            .any(|f| f.key == "scope" && f.value == "current")))?,
+            "asking to save should preview only the current table and wait for confirmation"
+        );
+        self.submit(cx).await?;
+        self.frame("beginner-export-quick", cx).await?;
+        let receipt = self
+            .update(cx, |s, _, _| s.export.clone())?
+            .context("missing export receipt")?;
+        let dir = PathBuf::from(field(&receipt, "export_dir"));
+        let csv = fs::read_to_string(dir.join("frequency_table.csv"))?;
+        ensure!(
+            self.update(cx, |s, _, _| s.analysis.quick.is_some())?
+                && rows(&receipt["files"]).len() == 1
+                && !dir.join("report.json").exists()
+                && csv.contains("circular")
+                && csv.lines().count() > 50,
+            "natural save should deliver the whole frequency table and no unrelated data"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.do_task("怎么把快速统计保存成工作流", cx).await?;
+        self.frame("beginner-quick-draft", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.form.title == "转为流程草稿")
+                && s.page == Page::Results
+                && s.analysis.quick.is_some()
+                && s.graph.draft == original.0)?,
+            "the draft question must open the conversion preview without applying edits"
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_none()
+                && s.page == Page::Results
+                && s.analysis.quick.is_some()
+                && s.graph.draft == original.0)?,
+            "cancelling conversion changed the draft or lost the temporary result"
+        );
+        capture::checked_click(self.h, "quick-actions", 0, (24., 16.), cx)?;
+        self.ready(cx).await?;
+        self.coach_card_button("coach-hide", cx)?;
+        self.ready(cx).await?;
+        Ok(())
+    }
+
+    async fn search_choice(
+        &self,
+        text: &str,
+        scope: usize,
+        cx: &mut AsyncApp,
+    ) -> Result<(usize, Option<crate::coach::Goal>)> {
         self.key("f2", cx)?;
         self.ready(cx).await?;
         if !self.update(cx, |s, _, _| s.find.is_some())? {
@@ -66,6 +210,9 @@ impl Host {
         if matches!(text, "请问如何添加切词节点？" | "tokenize ngram_max") {
             self.frame(&format!("search-scope-{scope}"), cx).await?;
         }
+        let candidates = self
+            .update(cx, |s, _, _| s.find.as_ref().map(|f| f.coach_candidates()))?
+            .context("missing F2 candidates")?;
         self.key("enter", cx)?;
         self.ready(cx).await?;
         ensure!(
@@ -75,7 +222,7 @@ impl Host {
                 && s.editor.is_none())?,
             "choosing {text} should open guidance before taking action"
         );
-        Ok(())
+        Ok(candidates)
     }
 
     async fn search_click(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -149,6 +296,20 @@ impl Host {
         capture::file_drop(self.h, FileDropEvent::Pending { position }, cx)?;
         capture::file_drop(self.h, FileDropEvent::Submit { position }, cx)?;
         self.ready(cx).await?;
+        // This project uses Web of Science fields. A generic CSV must first
+        // be repaired in the preview, even when the user requests import via F2.
+        ensure!(
+            self.update(cx, |s, _, _| s.import.blocked_file() == Some(0))?,
+            "the incompatible template should block the append and offer a mapping"
+        );
+        self.frame("search-append-unmapped", cx).await?;
+        capture::checked_click(self.h, "import-suggest", 0, (12., 9.), cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.import.blocked_file().is_none()
+                && !s.confirm.active())?,
+            "accepting the mapping should update the preview without committing it"
+        );
         let request = self.update(cx, |s, _, _| s.import.confirmation())??;
         self.reject_task("确认导入预览中的文件", "append", cx)
             .await?;

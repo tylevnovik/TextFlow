@@ -183,6 +183,9 @@ impl Bookmark {
             Track::Example => {}
         }
         let c = self.course;
+        if self.index < Table.index() && s.coach_imported(c) {
+            self.index = Table.index();
+        }
         let rewind = if s.ws.corpus.is_empty() {
             if s.coach_map_ready(c) {
                 Import

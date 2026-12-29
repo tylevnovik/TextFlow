@@ -10,6 +10,9 @@ const RECOVERY_BYTES: usize = 256;
 pub struct TokenBoundaries {
     /// One flag per input token. A true flag forbids joining to its predecessor.
     pub gap_before: Vec<bool>,
+    /// Retain only sentence breaks, not intervening stop words or commas.
+    /// Unaligned replacements are conservatively isolated on both sides.
+    pub sentence_before: Vec<bool>,
     /// Every token could be located in source order.
     pub aligned: bool,
     pub matched_tokens: usize,
@@ -49,6 +52,18 @@ fn whole(source: &str, start: usize, key: &str) -> bool {
         || key.ends_with(word) && source[start + key.len()..].starts_with(word))
 }
 
+fn sentence_break(source: &str, from: usize, end: usize) -> bool {
+    source[from..end].char_indices().any(|(offset, c)| match c {
+        '。' | '!' | '?' | '\n' => true,
+        '.' => {
+            let index = from + offset;
+            !(source[..index].ends_with(|c: char| c.is_ascii_digit())
+                && source[index + 1..].starts_with(|c: char| c.is_ascii_digit()))
+        }
+        _ => false,
+    })
+}
+
 /// Match whole upstream tokens against a case- and NFKC-normalized source.
 /// Only horizontal whitespace can separate adjacent parts of a phrase.
 /// Unknown replacements stay intact, isolated on both sides. If nothing
@@ -60,6 +75,10 @@ pub fn token_boundaries(
 ) -> Result<TokenBoundaries> {
     check()?;
     let mut gap_before = vec![false; tokens.len()];
+    let mut sentence_before = vec![true; tokens.len()];
+    if let Some(first) = sentence_before.first_mut() {
+        *first = false;
+    }
     let source = folded(source, check)?;
     let mut spaced = None;
     let mut cursor = 0;
@@ -135,6 +154,11 @@ pub fn token_boundaries(
             }
             gap_before[index] =
                 index > 0 && (!previous_matched || !matches!(&source[cursor..start], "" | " "));
+            if index > 0 {
+                sentence_before[index] = !previous_matched
+                    || sentence_break(&source, cursor, start)
+                    || source[..cursor].ends_with(['.', '。', '!', '?', '\n']);
+            }
             cursor = start + key.len();
             previous_matched = true;
             matched_tokens += 1;
@@ -156,6 +180,7 @@ pub fn token_boundaries(
     }
     Ok(TokenBoundaries {
         gap_before,
+        sentence_before,
         aligned: matched_tokens == tokens.len(),
         matched_tokens,
     })

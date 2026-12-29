@@ -221,6 +221,7 @@ impl Goal {
 impl Studio {
     pub(crate) fn coach_select(&mut self, goal: Goal, w: &mut Window, cx: &mut Context<Self>) {
         self.coach.cancel();
+        self.coach.question = None;
         self.orb_follow();
         self.coach.goal = Some(goal);
         self.coach.welcome = false;
@@ -231,6 +232,18 @@ impl Studio {
         self.coach.orb.orientation.interrupt();
         w.focus(&self.focus, cx);
         cx.notify();
+    }
+    pub(crate) fn coach_question(
+        &mut self,
+        topic: super::language::Topic,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Offer a usable prerequisite (for example opening the import
+        // form) when the requested command cannot run in the live page.
+        let answer = answers::plain_help(self, topic);
+        self.coach_select(answer.next.unwrap_or_else(|| topic.on(self)), w, cx);
+        self.coach.question = Some(topic);
     }
     pub(super) fn coach_parameter(
         &mut self,

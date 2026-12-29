@@ -74,11 +74,47 @@ pub(super) fn edges(
     Ok(())
 }
 
-const K1: f64 = 1.2;
-const B: f64 = 0.75;
-const RRF: f64 = 60.0;
+pub(super) const K1: f64 = 1.2;
+pub(super) const B: f64 = 0.75;
+pub(super) const RRF: usize = 60;
 
-fn bm25(docs: &[Document<'_>], terms: &[String], check: &Check<'_>) -> Result<Vec<f64>> {
+pub(super) fn default_k1(v: &f64) -> bool {
+    *v == K1
+}
+pub(super) fn default_b(v: &f64) -> bool {
+    *v == B
+}
+pub(super) fn default_rrf(v: &usize) -> bool {
+    *v == RRF
+}
+pub(super) fn default_weight(v: &f64) -> bool {
+    *v == 1.
+}
+
+impl Options {
+    pub(crate) fn validate_fusion(&self) -> Result<()> {
+        ensure!(
+            (0.0..=100.).contains(&self.bm25_k1) && (0.0..=1.).contains(&self.bm25_b),
+            "BM25 词频系数 k1 须在 0 至 100 之间，长度系数 b 须在 0 至 1 之间"
+        );
+        ensure!(self.rrf_constant <= 1000, "排名融合常数须在 0 至 1000 之间");
+        ensure!(
+            (0.0..=100.).contains(&self.semantic_weight)
+                && (0.0..=100.).contains(&self.lexical_weight)
+                && (!self.hybrid || self.semantic_weight + self.lexical_weight > 0.),
+            "检索权重须在 0 至 100 之间，开启融合时请至少保留一个正权重"
+        );
+        Ok(())
+    }
+}
+
+fn bm25(
+    docs: &[Document<'_>],
+    terms: &[String],
+    options: &Options,
+    check: &Check<'_>,
+) -> Result<Vec<f64>> {
+    let (k1, b) = (options.bm25_k1, options.bm25_b);
     // Exact tokens, including case and any user-selected punctuation. Preserve
     // first-appearance order for deterministic accumulation of floating scores.
     let mut index = HashMap::new();
@@ -130,11 +166,11 @@ fn bm25(docs: &[Document<'_>], terms: &[String], check: &Check<'_>) -> Result<Ve
                 counts[j] += 1;
             }
         }
-        let length = K1 * (1. - B + B * doc.tokens.len() as f64 / mean);
+        let length = k1 * (1. - b + b * doc.tokens.len() as f64 / mean);
         let mut score = 0.;
         for j in touched.drain(..) {
             let tf = std::mem::take(&mut counts[j]) as f64;
-            score += idf[j] * tf * (K1 + 1.) / (tf + length);
+            score += idf[j] * tf * (k1 + 1.) / (tf + length);
         }
         scores.push(score);
     }
@@ -161,7 +197,7 @@ pub(super) fn search(
         dense.extend(scores);
     }
     let lexical = if options.hybrid {
-        bm25(docs, query.tokens, check)?
+        bm25(docs, query.tokens, options, check)?
     } else {
         vec![0.; docs.len()]
     };
@@ -189,10 +225,15 @@ pub(super) fn search(
         dense_rank[i] = r + 1;
     }
     let hybrid = options.hybrid && matches > 0;
+    let method = if hybrid { "bm25_rrf" } else { "cosine" };
+    let fallback = options.hybrid && matches == 0;
+    let contribution = |weight: f64, rank: usize| weight / (options.rrf_constant + rank) as f64;
+    let semantic_part = |i: usize| contribution(options.semantic_weight, dense_rank[i]);
+    let lexical_part =
+        |i: usize| lexical_rank[i].map_or(0., |r| contribution(options.lexical_weight, r));
     let fused = |i: usize| {
         if hybrid {
-            (RRF + dense_rank[i] as f64).recip()
-                + lexical_rank[i].map_or(0., |r| (RRF + r as f64).recip())
+            semantic_part(i) + lexical_part(i)
         } else {
             dense[i] as f64
         }
@@ -217,15 +258,28 @@ pub(super) fn search(
                 "doc_id":docs[i].id,"title":docs[i].title,"rank":r+1,"score":fused(i),
                 "similarity":dense[i],"lexical_score":lexical[i],"semantic_rank":dense_rank[i],
                 "lexical_rank":lexical_rank[i],"query":query.text,
+                "search_method":method,
+                "score_label": if hybrid {"排名融合分（RRF）"} else {"余弦相似度"},
+                "fallback_reason":fallback.then_some("BM25 无命中，回退到余弦相似度"),
+                "hybrid_requested":options.hybrid,"lexical_matches":matches,
+                "bm25_k1":options.hybrid.then_some(options.bm25_k1),
+                "bm25_b":options.hybrid.then_some(options.bm25_b),
+                "rrf_constant":options.hybrid.then_some(options.rrf_constant),
+                "semantic_weight":options.hybrid.then_some(options.semantic_weight),
+                "lexical_weight":options.hybrid.then_some(options.lexical_weight),
+                "semantic_contribution":hybrid.then(|| semantic_part(i)),
+                "lexical_contribution":hybrid.then(|| lexical_part(i)),
             })
         })
         .collect();
     Ok((
         rows,
         json!({
-            "method":if hybrid {"bm25_rrf"}else{"cosine"},"approximate":false,
+            "method":method,"query":query.text,"approximate":false,
             "hybrid_requested":options.hybrid, "lexical_matches":matches,
-            "k1":K1, "b":B, "rrf_constant":RRF, "top_k":options.search_k(),
+            "k1":options.bm25_k1, "b":options.bm25_b, "rrf_constant":options.rrf_constant,
+            "semantic_weight":options.semantic_weight,"lexical_weight":options.lexical_weight,
+            "min_similarity":options.search_min_similarity, "top_k":options.search_k(),
         }),
     ))
 }

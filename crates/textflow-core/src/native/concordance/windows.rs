@@ -7,8 +7,11 @@ use textflow_compute::{Focus, FocusVocabulary, Projection, Report, result_base};
 pub(crate) struct Basis {
     pub key: String,
     pub window: Option<usize>,
+    pub count_unit: Option<PairUnit>,
+    pub cross_sentence: bool,
     pub focus: Option<FocusVocabulary>,
     pub(super) tokens_only: bool,
+    pub(super) yake: Option<HashMap<String, String>>,
     expected: Option<u64>,
 }
 
@@ -37,6 +40,17 @@ impl Basis {
                 "共现窗口记录无效"
             );
         }
+        let count_unit = options
+            .get("cooccurrence_unit")
+            .map(|v| serde_json::from_value::<PairUnit>(v.clone()))
+            .transpose()?
+            .or(window.map(|_| PairUnit::Window));
+        ensure!(
+            count_unit != Some(PairUnit::Window) || window.is_some(),
+            "归档的共现窗口缺少宽度"
+        );
+        let cross_sentence = options["cross_sentence"].as_bool().unwrap_or(true);
+        let window = window.filter(|_| count_unit == Some(PairUnit::Window));
         let focus = if let Some(table) = options["candidates"].as_str() {
             let cfg: Focus = serde_json::from_value(options["focus"].clone())?;
             let candidates: Vec<Candidate> = archive_table(source, run, table)?;
@@ -67,8 +81,11 @@ impl Basis {
         Ok(Self {
             key: key.to_owned(),
             window,
+            count_unit,
+            cross_sentence,
             focus,
             tokens_only: super::phrases::tokens_only(&run["execution_plan"], key),
+            yake: super::yake::archived(source, run, p)?,
             expected: p["expected_count"].as_u64(),
         })
     }
@@ -88,20 +105,68 @@ impl Basis {
             .map(|cfg| cfg.candidates(&report.tables).2);
         Self {
             key: key.to_owned(),
-            window: (key == "cooccurrence_table").then_some(report.options.cooccurrence_window),
+            window: (key == "cooccurrence_table"
+                && report.options.tuning.cooccurrence_unit == PairUnit::Window)
+                .then_some(report.options.cooccurrence_window),
+            count_unit: (key == "cooccurrence_table")
+                .then_some(report.options.tuning.cooccurrence_unit),
+            cross_sentence: report.options.tuning.cross_sentence,
             focus,
             tokens_only: !report.options.keep_original_order,
+            yake: super::yake::quick(report, p),
             expected: p["expected_count"].as_u64(),
         }
     }
 
+    /// The original token indices refer to the unfiltered stream. Compress
+    /// each segment independently when a focus vocabulary is present.
+    pub fn pair_hits(
+        &self,
+        tokens: &mut Vec<String>,
+        raw: Option<&str>,
+        a: &str,
+        b: &str,
+    ) -> Result<(Vec<usize>, Vec<usize>)> {
+        let segments = if self.count_unit == Some(PairUnit::Sentence)
+            || (self.window.is_some() && !self.cross_sentence)
+        {
+            textflow_compute::sentence_segments(tokens, raw, &|| Ok(()))?.0
+        } else {
+            std::iter::once(0..tokens.len()).collect()
+        };
+        let mut starts_out = Vec::new();
+        let mut ends = Vec::new();
+        let mut index = 0;
+        let mut words = std::mem::take(tokens).into_iter();
+        for range in segments {
+            tokens.extend(
+                words
+                    .by_ref()
+                    .take(range.len())
+                    .filter(|word| self.focus.as_ref().is_none_or(|v| v.retains(word))),
+            );
+            let slice = &tokens[index..];
+            if let Some(width) = self.window {
+                for i in starts(slice, a, b, width) {
+                    starts_out.push(index + i);
+                    ends.push((index + i + width).min(tokens.len()));
+                }
+            } else if slice.iter().any(|t| t == a) && slice.iter().any(|t| t == b) {
+                starts_out.push(index);
+                ends.push(tokens.len());
+            }
+            index = tokens.len();
+        }
+        Ok((starts_out, ends))
+    }
+
     pub fn verify(&self, n: usize) -> Result<()> {
-        if self.window.is_some()
+        if self.count_unit.is_some()
             && let Some(expected) = self.expected
         {
             ensure!(
                 n as u64 == expected,
-                "重建得到 {n} 个窗口，与所选表的 {expected} 次不一致。请核对运行记录和聚焦设置"
+                "重建得到 {n} 次共现，与所选表的 {expected} 次不一致。请核对运行记录和聚焦设置"
             );
         }
         Ok(())
@@ -168,4 +233,59 @@ fn repeated_terms_and_short_tails_count_each_start_once() {
             assert_eq!(starts(&row, "a", "b", width), exact);
         }
     }
+}
+
+#[test]
+fn replay_uses_the_same_sentence_cuts_and_tail_widths_as_live_counting() -> Result<()> {
+    let raw = "solar battery storage. Solar battery storage!";
+    for (unit, cross, expected) in [
+        (PairUnit::Window, true, 5),
+        (PairUnit::Window, false, 4),
+        (PairUnit::Document, false, 1),
+        (PairUnit::Sentence, false, 2),
+    ] {
+        let request = serde_json::json!({"stage":"filtered","documents":[
+            {"doc_id":"a","raw_text":raw,"filtered_tokens":["solar","battery","storage","solar","battery","storage"]}],
+            "options":{"cooccurrence":true,"cooccurrence_window":5,"min_cooccurrence":1,
+            "tuning":{"cooccurrence_unit":unit,"cross_sentence":cross}}});
+        let report = textflow_compute::analyze(serde_json::from_value(request)?)?;
+        let pair = report
+            .tables
+            .cooccurrence_table
+            .iter()
+            .find(|p| &*p.term_a == "battery" && &*p.term_b == "storage")
+            .unwrap();
+        assert_eq!(pair.cooccurrence_count, expected);
+        let basis = Basis::quick(
+            &report,
+            &serde_json::json!({"result_key":"cooccurrence_table","expected_count":expected}),
+        );
+        let target = Target {
+            term: "battery".into(),
+            second: Some("storage".into()),
+            document: None,
+        };
+        let original = Document {
+            doc_id: "a".into(),
+            raw_text: Some(raw.into()),
+            ..Default::default()
+        };
+        let words = "solar battery storage solar battery storage"
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let result = collect(target, None, vec![original], basis, [("a", words)])?;
+        let doc = &result.documents[0];
+        assert_eq!(result.occurrences, expected);
+        if !cross && unit != PairUnit::Document {
+            assert_eq!(doc.hit_end(0), 3);
+            assert_eq!(doc.hit_end(3), 6);
+        }
+        assert!(
+            doc.positions
+                .iter()
+                .all(|&i| doc.tokens[i..doc.hit_end(i)].iter().any(|w| w == "battery"))
+        );
+    }
+    Ok(())
 }

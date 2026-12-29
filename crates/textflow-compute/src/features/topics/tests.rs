@@ -23,6 +23,129 @@ fn request() -> Query {
 }
 
 #[test]
+fn topic_quality_preserves_assignments_and_institution_labels() -> Result<()> {
+    let base = analyze(request())?;
+    let mut q = request();
+    q.options.tuning.topic_label_rules = "通勤=rail|train\n饮水=lake|water\n未匹配=missing".into();
+    q.options.tuning.topic_quality_terms = 2;
+    q.options.tuning.topic_stability_runs = 3;
+    let result = analyze(q)?;
+    let quality = &result.operations["topic_modeling"].details["topic_quality"];
+    assert_eq!(quality["nonempty_documents"], 4);
+    assert_eq!(quality["assigned_documents"], 4);
+    assert_eq!(quality["label_locks"], 2);
+    assert_eq!(quality["unmatched_labels"], json!(["未匹配"]));
+    assert_eq!(quality["completed_runs"], 3);
+    assert_eq!(quality["trials"][0]["seed"], 43);
+    assert_eq!(quality["trials"][2]["seed"], 45);
+    assert_eq!(
+        json!(result.tables.institution_topic_cooccurrence),
+        json!(base.tables.institution_topic_cooccurrence)
+    );
+    let main = &result.tables.extra["document_topic_table"];
+    let original = &base.tables.extra["document_topic_table"];
+    assert_eq!(main.len(), 4);
+    for (row, old) in main.iter().zip(original) {
+        for key in [
+            "doc_id",
+            "topic_id",
+            "topic_score",
+            "topic_score_share",
+            "topic_margin",
+        ] {
+            assert_eq!(row[key], old[key]);
+        }
+        let rail = matches!(row["doc_id"].as_str(), Some("a" | "b"));
+        assert_eq!(row["topic_label"], if rail { "通勤" } else { "饮水" });
+        assert_ne!(row["second_topic_label"], row["topic_label"]);
+        assert_eq!(
+            row["year_assigned_documents"],
+            if row["year"] == 2020 { 1 } else { 3 }
+        );
+    }
+    let summary = json!(result.tables.topic_summary_table);
+    for r in summary.as_array().unwrap() {
+        assert_eq!(r["topic_term_count"], 2);
+        assert_eq!(r["topic_coherence_npmi"], 1.);
+        assert_eq!(r["topic_diversity"], 1.);
+        assert_eq!(r["topic_exclusivity"], 1.);
+        assert_eq!(r["label_locked"], true);
+        assert_eq!(r["topic_stability_runs"], 3);
+        assert!(r["topic_stability"].is_number());
+        assert!(r.get("doc_id").is_none());
+        for role in ["representative", "boundary"] {
+            assert_eq!(
+                main.iter()
+                    .filter(|d| d["topic_id"] == r["topic_id"]
+                        && d["example_role"].as_str().unwrap().contains(role))
+                    .count(),
+                1
+            );
+        }
+    }
+    let sheets = crate::exchange::sheets(&result.tables)?;
+    let sheet = sheets
+        .iter()
+        .find(|s| s.key == "topic_summary_table")
+        .unwrap();
+    assert!(sheet.fields.iter().any(|k| k == "topic_coherence_npmi"));
+    let mut json_rows = vec![];
+    sheet.write_json(&mut json_rows)?;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&json_rows)?,
+        summary
+    );
+    Ok(())
+}
+
+#[test]
+fn topic_limits_do_not_invent_coherence_or_missing_competitors() -> Result<()> {
+    let mut q = request();
+    let mut spec = q.options.topic_model.unwrap();
+    spec.top_terms_per_topic = 1;
+    spec.topic_model_k = 1;
+    spec.topic_algorithm = Algorithm::Lda;
+    q.options.topic_model = Some(spec);
+    q.options.tuning.topic_label_rules = "#0=人工命名".into();
+    let r = analyze(q)?;
+    let row = &json!(r.tables.topic_summary_table)[0];
+    assert_eq!(row["topic_term_count"], 1);
+    assert_eq!(row["topic_label"], "人工命名");
+    assert_eq!(row["label_locked"], false);
+    assert!(row["topic_coherence_npmi"].is_null());
+    assert!(row["topic_stability"].is_null());
+    assert!(
+        r.tables.extra["document_topic_table"]
+            .iter()
+            .all(|d| d["topic_margin"].is_null()
+                && d["second_topic_id"].is_null()
+                && d["example_role"] != "boundary")
+    );
+    Ok(())
+}
+
+#[test]
+fn empty_topics_do_not_claim_that_stability_ran() -> Result<()> {
+    let mut q = request();
+    q.documents.clear();
+    q.documents.push(serde_json::from_value(
+        json!({"doc_id":"a","filtered_tokens":[]}),
+    )?);
+    q.options.tuning.topic_stability_runs = 4;
+    let r = analyze(q)?;
+    let info = &r.operations["topic_modeling"].details;
+    assert_eq!(info["topic_quality"]["completed_runs"], 0);
+    assert_eq!(info["topic_quality"]["requested_runs"], 4);
+    assert_eq!(info["topic_quality"]["nonempty_documents"], 0);
+    assert!(
+        crate::exchange::method_note("topic_modeling", info)
+            .unwrap()
+            .contains("跳过复算")
+    );
+    Ok(())
+}
+
+#[test]
 fn both_solvers_use_the_seed_and_budget_in_the_actual_fit() -> Result<()> {
     let x = Csr {
         width: 3,
@@ -113,6 +236,57 @@ fn institutional_model_keeps_its_own_defaults_when_a_sibling_changes() -> Result
 }
 
 #[test]
+fn early_v2_institution_topics_ignore_unrelated_keyword_feature_limits() -> Result<()> {
+    let run = |sibling: bool| {
+        let mut q = request();
+        q.options.keyword_clusters = sibling;
+        q.options.feature_term_count = Some(1);
+        q.options.branches = Some(serde_json::from_value(json!({
+            "keyword_cluster_k":2, "institution_topic_from_tokens":true
+        }))?);
+        analyze(q)
+    };
+    let alone = run(false)?;
+    let with_cluster = run(true)?;
+    assert!(alone.tables.keyword_cluster_result.is_empty());
+    assert_eq!(with_cluster.tables.keyword_cluster_result.len(), 1);
+    assert_eq!(
+        json!(alone.tables.institution_topic_cooccurrence),
+        json!(with_cluster.tables.institution_topic_cooccurrence)
+    );
+    for report in [&alone, &with_cluster] {
+        let details = &report.operations["institution_topic_analysis"].details;
+        assert_eq!(details["input_port"], "token_corpus_in");
+        assert_eq!(details["features"], 4);
+        assert_eq!(details["full_vocabulary"], true);
+    }
+    Ok(())
+}
+
+#[test]
+fn early_v2_input_is_explicit_and_does_not_relax_modern_topic_validation() -> Result<()> {
+    let mut q = request();
+    q.options.keyword_clusters = false;
+    q.options.branches = Some(serde_json::from_value(json!({"keyword_cluster_k":2}))?);
+    let branches = json!(q.options.branches);
+    assert!(branches.get("institution_topic_from_tokens").is_none());
+    assert!(crate::validate_options(&q.options).is_err());
+    q.options
+        .branches
+        .as_mut()
+        .unwrap()
+        .institution_topic_from_tokens = true;
+    for count in [None, Some(0), Some(33)] {
+        q.options.institution_topic_k = count;
+        assert!(crate::validate_options(&q.options).is_err());
+    }
+    q.options.institution_topic_k = Some(2);
+    q.options.institution_topics = false;
+    assert!(crate::validate_options(&q.options).is_err());
+    Ok(())
+}
+
+#[test]
 fn selected_features_do_not_reuse_the_unprojected_topic_matrix() -> Result<()> {
     let mut q = request();
     q.options.feature_term_count = Some(2);
@@ -122,6 +296,7 @@ fn selected_features_do_not_reuse_the_unprojected_topic_matrix() -> Result<()> {
     let r = analyze(q)?;
     assert_eq!(r.operations["topic_modeling"].details["features"], 4);
     let org = &r.operations["institution_topic_analysis"].details;
+    assert_eq!(org["input_port"], "keyword_cluster_table_in");
     assert_eq!(org["features"], 2);
     assert_eq!(org["full_vocabulary"], false);
     assert_eq!(org["reused"], false);

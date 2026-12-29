@@ -112,6 +112,11 @@ fn coach_files(root: &Path) -> Result<BTreeSet<PathBuf>> {
     ensure!(dir.symlink_metadata()?.is_dir(), "Invalid practice folder");
     let approved = [
         (
+            "short.csv",
+            134,
+            "907277bbac85f5a63a0fc61f3b62dd845867759a25526a5b955020d99bdc233e",
+        ),
+        (
             "transport.csv",
             2870,
             "0130af2deda87f584e6d14c10974b8021c84317413ead6ad4c3ab4bc7db4c013",
@@ -140,9 +145,14 @@ fn coach_files(root: &Path) -> Result<BTreeSet<PathBuf>> {
         );
         let source = fs::read_to_string(path)?;
         let mut lines = source.lines();
+        let (header, count) = if name == "short.csv" {
+            ("id,title,text", 3)
+        } else {
+            ("编号,标题,摘要,年份,机构", 18)
+        };
         ensure!(
-            lines.next() == Some("编号,标题,摘要,年份,机构") && lines.count() == 18,
-            "Expected 18 practice documents in {name}"
+            lines.next() == Some(header) && lines.count() == count,
+            "Expected {count} practice documents in {name}"
         );
     }
     Ok(files
@@ -319,7 +329,8 @@ mod tests {
     fn checked_in_teaching_resources_are_complete() -> Result<()> {
         let root = crate::workspace::current_root()?.join("resources");
         let approved = validate(&root)?;
-        assert_eq!(approved.len(), 23);
+        assert_eq!(approved.len(), 24);
+        assert!(approved.contains(Path::new("coach/short.csv")));
         assert!(!approved.contains(Path::new("teaching-checksums.json")));
         Ok(())
     }
@@ -333,7 +344,7 @@ mod tests {
         for rel in coach_files(&root)? {
             fs::copy(root.join(&rel), tmp.path().join(rel))?;
         }
-        assert_eq!(coach_files(tmp.path())?.len(), 3);
+        assert_eq!(coach_files(tmp.path())?.len(), 4);
         let private = dir.join("other.csv");
         fs::write(&private, "unexpected")?;
         assert!(coach_files(tmp.path()).is_err());

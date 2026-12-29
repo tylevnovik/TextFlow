@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::{Context as _, ensure};
 use shell::Confirm;
-use workflow::{CatalogEntry, Param};
+use workflow::{CatalogEntry, ConnectionRoute, Edge, Param, Port};
 
 mod check;
 mod fields;
@@ -10,7 +10,9 @@ mod tables;
 
 fn keyword_hint(method: &str) -> &'static str {
     match method {
-        "yake" => "按单篇统计位置和上下文。下方可单独关闭标题或导入关键词，评测时请排除参考答案。",
+        "yake" => {
+            "分字段提取，文件名补出的标题自动排除。评测时请关闭导入关键词，并检查正文是否已含参考答案。"
+        }
         "rake" => "用功能词切分短语并统计词语搭配。适合快速浏览，建议保留原词序和连接词。",
         "textrank" => "优先选择与多个重要词相邻的词语和短语，适合没有标签的单篇文本。",
         "positionrank" => "结合共现与出现位置。重点集中在开头的论文摘要、新闻可优先尝试。",
@@ -18,7 +20,9 @@ fn keyword_hint(method: &str) -> &'static str {
         "multipartiterank" => "按跨主题联系给候选短语打分，同时考虑首次出现的位置。",
         "c_value" => "优先保留有独立用法的多词术语，降低只在长术语中出现的片段的权重。",
         "nc_value" => "在 C-Value 基础上加入相邻词的证据，适合反复出现专业术语的语料。",
-        "auto" => "默认用 YAKE。达到 2,000 篇或 15 万词且有可用词项时用 TF-IDF。",
+        "auto" => {
+            "达到 2,000 篇或 15 万词且有可用词项时用 TF-IDF，其余情况用 YAKE。标题和导入关键词开关只影响 YAKE。"
+        }
         "keybert" => "比较短语与整段文本的向量。可直接复用文本向量，适合快速筛选。",
         "embedrank" => "筛选内容词短语，另算内容词序列向量。适合聚焦概念和术语。",
         _ => "按词频和跨文档稀有程度计分，适合在一批文档中找出各篇的特征词。",
@@ -28,7 +32,11 @@ fn keyword_hint(method: &str) -> &'static str {
 pub(super) fn schema_field(param: &Param, value: &Value, definition: &CatalogEntry) -> Item {
     let key = &param.param_id;
     let label = &param.label;
-    let original = if value.is_null() {
+    let compatibility;
+    let original = if definition.kind == "tokenize" && key == "phrase_matching" && value.is_null() {
+        compatibility = Value::from("legacy");
+        &compatibility
+    } else if value.is_null() {
         &param.default_value
     } else {
         value
@@ -94,6 +102,27 @@ pub(super) fn schema_field(param: &Param, value: &Value, definition: &CatalogEnt
         ("keyword_extraction" | "semantic_keywords", "keyword_method") => {
             item.choice_hint(keyword_hint)
         }
+        ("cooccurrence_analysis", "cooccurrence_unit") => item.choice_hint(|value| match value {
+            "sentence" => "每个包含两词的句子计一次。句末标点和换行分隔句子，须保留原文和词序。",
+            "document" => "每篇包含两词的文档只计一次。单篇试算时把最低共现次数设为 1。",
+            _ => "从每个词开始，尾部保留短窗。一篇可多次共现，同一窗口内重复词对只计一次。",
+        }),
+        ("cooccurrence_analysis", "cooccurrence_score") => item.choice_hint(|value| match value {
+            "pmi" => "以 2 为底，比较实际共现与独立预期。正值表示比预期更常同现，稀有词易高分。",
+            "npmi" => "范围 −1 至 1，按共现的自信息归一化。词对出现在所有单位时记为 1。",
+            "llr" => "G² 衡量偏离独立预期的程度。正负关联均可能高分，需对照两个词的出现单位数。",
+            "share" => "词对次数除以保留词对总次数，改变筛选门槛后分母会改变。",
+            "count" => "直接使用共现次数，出现越多分值越高。",
+            _ => "ln(1 + 次数) 压缩高频差距。构建网络时可将正分值设为边权。",
+        }),
+        ("graph_metrics", "path_distance") => item.choice_hint(|value| match value {
+            "inverse" => {
+                "1 ÷ 边权。权重 10 的边长度是 0.1，强联系更近。介数和接近中心性均按倒数计算。"
+            }
+            _ => {
+                "把原始边权当成本，例如一条权为 10 的边，比两条各为 1 的边更远。接近中心性按边数。"
+            }
+        }),
         ("similarity_analysis", "similarity_method") => item.choice_hint(|value| match value {
             "jaccard" => "交集词数除以并集词数。相同词只计一次，适合比较词汇重合度。",
             "dice" => "交集词数的两倍除以两篇词数之和。与 Jaccard 排序相同，阈值需另设。",
@@ -120,6 +149,7 @@ fn defaults(def: &CatalogEntry, config: &Value) -> Value {
             "manual_review_gate" => &["task_id"],
             "corpus_input" => &[
                 "selected_doc_ids",
+                "preserve_selection_order",
                 "category_values",
                 "source_values",
                 "institution_values",
@@ -169,7 +199,11 @@ fn update_config(def: &CatalogEntry, original: &Value, data: &Value) -> anyhow::
         {
             next.as_object_mut().unwrap().remove("task_id");
         }
-        if original.get(key).is_some() || typed != param.default_value {
+        if def.kind == "tokenize" && key == "phrase_matching" && original.get(key).is_none() {
+            if typed != "legacy" {
+                next[key] = typed;
+            }
+        } else if original.get(key).is_some() || typed != param.default_value {
             next[key] = typed
         }
     }
@@ -254,9 +288,28 @@ impl Studio {
             self.details("此节点的插件未加载", &n.config.clone(), w, cx);
             return;
         };
-        fields.extend(fields::items(def, &n.config, Some(&self.ws)));
+        let grouped = n.node_type == "institution_topic_analysis"
+            && g.edges
+                .iter()
+                .any(|e| e.to_node == id && e.to_port == "document_cluster_table_in");
+        let controls = |config: &Value| {
+            let mut items = fields::items(def, config, Some(&self.ws));
+            if grouped {
+                items.retain(|item| {
+                    !matches!(
+                        item.key.as_str(),
+                        "topic_model_k" | "institution_topic_algorithm"
+                    )
+                });
+            }
+            items
+        };
+        fields.extend(controls(&n.config));
         let end = fields.len();
-        let baseline = fields::items(def, &def.initial_config(&self.ws.corpus), Some(&self.ws));
+        let baseline = controls(&def.initial_config(&self.ws.corpus));
+        if grouped {
+            fields.push(Item::note("当前按文档聚类汇总","请在上游文档聚类中调整组数和方法。如需 NMF 或 LDA，先断开文档聚类，改接关键词聚类。"));
+        }
         let upstream = g
             .edges
             .iter()
@@ -312,7 +365,7 @@ impl Studio {
                     if copy {
                         let (mut candidate, new_id) = s.graph.draft.branch_analysis(
                             &id,
-                            s.graph.new_location(),
+                            s.graph.new_location(super::node_height(node)),
                             v["_exports"] == true,
                             &s.ws.port_compatibility,
                         )?;
@@ -321,6 +374,7 @@ impl Studio {
                         new.config = config;
                         s.graph.start_edit();
                         s.graph.draft = candidate;
+                        s.graph.space_rows();
                         s.graph.center(&new_id);
                         s.graph.tree.scroll_to_bottom();
                         s.notice.done("已添加对照节点 · Ctrl+Z 撤销");
@@ -421,6 +475,9 @@ impl Studio {
             return;
         }
         let mut fields = vec![link_picker(&choices)];
+        if choices.iter().any(LinkChoice::via_tokenizer) {
+            fields.push(Item::note("词项输入需要切词","语料不能直接用来统计词项。选中标有“切词”的路径，将复用指定节点或添加一个切词节点，并一次连好。Ctrl+Z 可撤销。"));
+        }
         let links = g
             .edges
             .iter()
@@ -432,19 +489,105 @@ impl Studio {
         }
         self.show(
             Form::new(format!("从「{}」连接", n.label), fields)
-                .detail("仅显示类型兼容、未占用且不会形成循环的输入端口。")
-                .commit("连接", move |s, v, _, _| {
+                .detail("直连端口排在前面。连接后按 Ctrl+K 检查整个流程和其余输入。")
+                .commit("连接", move |s, v, w, cx| {
                     let index = field(&v, "pair")
                         .parse::<usize>()
                         .context("请选择下游输入")?;
                     let choice = choices.get(index).context("请选择有效端口")?;
                     let (from, out, to, input) = choice.endpoints();
                     ensure!(s.graph.selected == from, "起点已更改，请重新选择连线");
-                    coach::connect(s, out, to, input)
+                    if choice.via_tokenizer() {
+                        s.commit_connection(&choice.edge, &choice.route)
+                    } else {
+                        s.connect_ports(from, out, to, input, w, cx);
+                        Ok(())
+                    }
                 }),
             w,
             cx,
         )
+    }
+    /// The port gesture and menu commit share both route planning and the
+    /// atomic graph edit. A gesture needs consent before inserting a step.
+    pub(super) fn connect_ports(
+        &mut self,
+        from: &str,
+        output: &str,
+        to: &str,
+        input: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let g = &self.graph.draft;
+        let proposed = (|| -> anyhow::Result<_> {
+            coach::editable(self)?;
+            let a = g.node(from).context("未找到上游节点")?;
+            let b = g.node(to).context("未找到下游节点")?;
+            let out = a
+                .outputs
+                .iter()
+                .find(|p| p.port_id == output)
+                .context("未找到输出端口")?;
+            let port = b
+                .inputs
+                .iter()
+                .find(|p| p.port_id == input)
+                .context("未找到输入端口")?;
+            g.connection_route(&self.ws, a, out, b, port)
+        })();
+        let edge = Edge {
+            from_node: from.into(),
+            from_port: output.into(),
+            to_node: to.into(),
+            to_port: input.into(),
+            ..Default::default()
+        };
+        match proposed {
+            Ok(ConnectionRoute::Direct) => {
+                if let Err(error) = self.commit_connection(&edge, &ConnectionRoute::Direct) {
+                    self.notice.attention(format!("{error:#}"));
+                }
+            }
+            Ok(plan) => {
+                let label = connection_label(g, &edge);
+                let action = bridge_label(g, &plan);
+                self.show(
+                    Form::new(
+                        "需要先切词",
+                        vec![
+                            Item::note("连接端口", label),
+                            Item::note("中间步骤", action),
+                        ],
+                    )
+                    .detail("上游输出的是文本，下游需要词项。两段连线可用 Ctrl+Z 一次撤销。")
+                    .commit("经切词连接", move |s, _, _, _| {
+                        s.commit_connection(&edge, &plan)
+                    }),
+                    w,
+                    cx,
+                );
+            }
+            Err(error) => self.notice.attention(format!("{error:#}")),
+        }
+        cx.notify();
+    }
+    fn commit_connection(&mut self, edge: &Edge, plan: &ConnectionRoute) -> anyhow::Result<()> {
+        coach::editable(self)?;
+        let pos = if *plan == ConnectionRoute::InsertTokenizer {
+            self.graph.insertion_position()
+        } else {
+            Position::default()
+        };
+        let candidate = self.graph.draft.connected(&self.ws, edge, plan, pos)?;
+        self.graph.install_connection(candidate, &edge.to_node);
+        if *plan != ConnectionRoute::Direct {
+            self.notice
+                .done("已补齐切词路径。按 Ctrl+K 检查，Ctrl+Z 撤销");
+        } else {
+            self.notice.clear();
+        }
+        Ok(())
     }
     pub fn unlink_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
@@ -491,11 +634,14 @@ impl Studio {
         }
         let Some(pr) = self.project() else { return };
         let g = &self.graph.draft;
-        let choices = pr
+        let mut choices = pr
             .workflow_definitions
             .iter()
             .map(|wf| (wf.workflow_id.clone(), wf.name.clone()))
-            .collect();
+            .collect::<Vec<_>>();
+        if !choices.iter().any(|(id, _)| *id == g.workflow_id) {
+            choices.push((g.workflow_id.clone(), format!("{} · 未保存", g.name)));
+        }
         self.show(
             Form::new(
                 "工作流设置",
@@ -553,6 +699,7 @@ impl Studio {
                     patch["active_workflow_id"] = json!(copy.workflow_id);
                     next.push(copy);
                     patch["workflow_definitions"] = json!(next);
+                    s.graph.include_prior_drafts(&mut patch);
                     s.graph.saving = true;
                     s.send(Op::SaveProject, patch, w, cx)
                 } else if v["title"] != s.graph.draft.name {
@@ -587,16 +734,51 @@ impl Studio {
 /// The picker and callers locating a particular candidate use the same order.
 /// Identifiers, never display labels, determine which ports are connected.
 pub(super) struct LinkChoice {
-    from: String,
-    output: String,
-    to: String,
-    input: String,
+    edge: Edge,
+    route: ConnectionRoute,
     pub(super) label: String,
 }
 
 impl LinkChoice {
     pub(super) fn endpoints(&self) -> (&str, &str, &str, &str) {
-        (&self.from, &self.output, &self.to, &self.input)
+        (
+            &self.edge.from_node,
+            &self.edge.from_port,
+            &self.edge.to_node,
+            &self.edge.to_port,
+        )
+    }
+    pub(super) fn via_tokenizer(&self) -> bool {
+        self.route != ConnectionRoute::Direct
+    }
+}
+
+pub(super) fn route(
+    g: &Workflow,
+    ws: &Workspace,
+    source: &Node,
+    out: &Port,
+    target: &Node,
+    input: &Port,
+) -> Option<bool> {
+    g.connection_route(ws, source, out, target, input)
+        .ok()
+        .map(|r| r != ConnectionRoute::Direct)
+}
+
+fn bridge_label(g: &Workflow, route: &ConnectionRoute) -> String {
+    match route {
+        ConnectionRoute::Direct => String::new(),
+        ConnectionRoute::InsertTokenizer => "插入切词".into(),
+        ConnectionRoute::ViaTokenizer(id) => {
+            let title = g
+                .nodes
+                .iter()
+                .enumerate()
+                .find(|(_, n)| &n.node_id == id)
+                .map_or_else(|| id.clone(), |(i, n)| format!("{:02} {}", i + 1, n.label));
+            format!("复用切词「{title}」")
+        }
     }
 }
 
@@ -622,24 +804,12 @@ pub(super) fn link_choices(g: &Workflow, ws: &Workspace, n: &Node) -> Vec<LinkCh
         .collect();
     let mut choices = Vec::new();
     for (i, target) in g.nodes.iter().enumerate() {
-        if g.cyclic(&n.node_id, &target.node_id) {
-            continue;
-        }
         for out in &n.outputs {
             for input in &target.inputs {
-                if !ws.port_compatibility.can_link(out, input) {
+                let Some(via) = route(g, ws, n, out, target, input) else {
                     continue;
-                }
-                let occupied = g.edges.iter().any(|e| {
-                    e.to_node == target.node_id
-                        && e.to_port == input.port_id
-                        && (input.extra.get("allow_multiple") != Some(&Value::Bool(true))
-                            || (e.from_node == n.node_id && e.from_port == out.port_id))
-                });
-                if occupied {
-                    continue;
-                }
-                let label = if duplicates.contains(target.label.as_str()) {
+                };
+                let mut label = if duplicates.contains(target.label.as_str()) {
                     format!(
                         "{} → {:02} {} · {}",
                         out.label,
@@ -650,16 +820,30 @@ pub(super) fn link_choices(g: &Workflow, ws: &Workspace, n: &Node) -> Vec<LinkCh
                 } else {
                     format!("{} → {} · {}", out.label, target.label, input.label)
                 };
+                let route = if via {
+                    let Ok(plan) = g.connection_route(ws, n, out, target, input) else {
+                        continue;
+                    };
+                    label = format!("{} · {label}", bridge_label(g, &plan));
+                    plan
+                } else {
+                    ConnectionRoute::Direct
+                };
                 choices.push(LinkChoice {
-                    from: n.node_id.clone(),
-                    output: out.port_id.clone(),
-                    to: target.node_id.clone(),
-                    input: input.port_id.clone(),
+                    edge: Edge {
+                        from_node: n.node_id.clone(),
+                        from_port: out.port_id.clone(),
+                        to_node: target.node_id.clone(),
+                        to_port: input.port_id.clone(),
+                        ..Default::default()
+                    },
+                    route,
                     label,
                 });
             }
         }
     }
+    choices.sort_by_key(LinkChoice::via_tokenizer);
     choices
 }
 
@@ -687,6 +871,32 @@ fn connection_label(g: &Workflow, e: &workflow::Edge) -> String {
 mod tests {
     use super::{CatalogEntry, update_config};
     use serde_json::json;
+    #[test]
+    fn sparse_tokenizer_shows_legacy_and_persists_explicit_new_default() {
+        let definition = CatalogEntry {
+            kind: "tokenize".into(),
+            params: vec![serde_json::from_value(json!({
+                "param_id":"phrase_matching","label":"短语匹配","kind":"enum","default_value":"word",
+                "options":[{"value":"word","label":"词界"},{"value":"legacy","label":"旧版"}]
+            })).unwrap()],
+            ..Default::default()
+        };
+        let initial = json!({"other":true});
+        let field = super::schema_field(
+            &definition.params[0],
+            &initial["phrase_matching"],
+            &definition,
+        );
+        assert_eq!(field.value, "legacy");
+        assert_eq!(
+            update_config(&definition, &initial, &json!({"phrase_matching":"legacy"})).unwrap(),
+            initial
+        );
+        assert_eq!(
+            update_config(&definition, &initial, &json!({"phrase_matching":"word"})).unwrap(),
+            json!({"other":true,"phrase_matching":"word"})
+        );
+    }
     #[test]
     fn bound_numbers_and_preserve_unknown_keys() {
         let definition = CatalogEntry {

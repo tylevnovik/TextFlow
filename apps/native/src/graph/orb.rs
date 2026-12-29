@@ -76,7 +76,7 @@ impl<'a> NodeInfo<'a> {
         } else if self.definition.is_none() {
             ""
         } else if !self.node.inputs.is_empty() && incoming == 0 {
-            "尚未接入数据。选中上游节点，点「从选中节点连线」选择兼容的输入。"
+            "尚未接入数据。点左侧输入圆点，再点上游高亮的输出圆点。也可以选中上游节点，点「从选中节点连线」。"
         } else if matches!(phase, "failed" | "error") {
             "在运行历史里查看这个节点的日志，再检查输入和参数。"
         } else if live {
@@ -101,66 +101,95 @@ impl<'a> NodeInfo<'a> {
         (title, clip(body.trim_end(), 199))
     }
 
+    /// Resolve the clicked socket against the live graph. The explanation
+    /// uses reviewed catalog labels only, even for renamed or plugin nodes.
+    fn port(&self, output: bool, port_id: &str) -> Option<(String, String)> {
+        self.port_description(output, port_id, true)
+    }
+
     fn ports(&self, output: bool) -> Option<(String, String)> {
-        let ports = if output {
-            &self.node.outputs
-        } else {
-            &self.node.inputs
-        };
+        let ports = ports::side(self.node, output);
         if ports.is_empty() {
             return None;
         }
         let side = if output { "输出" } else { "输入" };
-        let export = output
-            && self
-                .definition
-                .is_some_and(|def| def.runtime["output_node"] == true);
-        let mut lines = Vec::new();
-        for (i, port) in ports.iter().take(5).enumerate() {
-            let label = self
-                .definition
-                .and_then(|def| {
-                    let known = if output { &def.outputs } else { &def.inputs };
-                    known.iter().find(|p| p.port_id == port.port_id)
-                })
-                .map_or_else(|| format!("{side} {}", i + 1), |p| p.label.clone());
-            let mut links = self.links(output).filter(|(id, _)| *id == port.port_id);
-            let detail = if let Some((_, other)) = links.next() {
-                let peer = Self::find(self.ws, self.flow, other)
-                    .map_or_else(|| "缺失的节点".into(), |n| n.title());
-                let direction = if output { "送往" } else { "来自" };
-                let more = links.count();
-                if more > 0 {
-                    format!("{direction} {peer} 等，共 {} 条线", more + 1)
-                } else {
-                    format!("{direction} {peer}")
-                }
-            } else if export {
-                "用于保存文件".into()
-            } else if output {
-                "尚未连接下游".into()
-            } else {
-                "尚未接入".into()
-            };
-            lines.push(format!("「{label}」{detail}。"));
-        }
+        let mut lines = ports
+            .iter()
+            .take(5)
+            .filter_map(|p| {
+                self.port_description(output, &p.port_id, false)
+                    .map(|(_, line)| line)
+            })
+            .collect::<Vec<_>>();
         if ports.len() > 5 {
             lines.push(format!("另有 {} 个{side}端口。", ports.len() - 5));
         }
         lines.push(
-            if export {
-                "右侧圆点表示导出产物，无需再连线。请先确认节点的导出开关和文件格式。"
-            } else if output {
-                "右侧圆点代表本节点的输出。选中该节点，点「从选中节点连线」可选下游。"
-            } else {
-                "左侧圆点接收上游数据。要补线，先选上游节点，再点「从选中节点连线」。"
-            }
-            .into(),
+            "按 Shift+F1 再点一个圆点可查看详情。连线时先点任一端，再点高亮的另一端。".into(),
         );
         Some((
             format!("{} · {side}端口", self.title()),
             clip(&lines.join("\n"), 199),
         ))
+    }
+
+    fn port_description(
+        &self,
+        output: bool,
+        port_id: &str,
+        detailed: bool,
+    ) -> Option<(String, String)> {
+        let ports = ports::side(self.node, output);
+        let index = ports.iter().position(|p| p.port_id == port_id)?;
+        let side = if output { "输出" } else { "输入" };
+        let known = self.definition.and_then(|def| {
+            let list = if output { &def.outputs } else { &def.inputs };
+            list.iter().find(|p| p.port_id == port_id)
+        });
+        let label = known.map_or_else(|| format!("{side} {}", index + 1), |p| p.label.clone());
+        let export = output
+            && self
+                .definition
+                .is_some_and(|def| def.runtime["output_node"] == true);
+        let mut links = self.links(output).filter(|(id, _)| *id == port_id);
+        let first = links.next();
+        let detail = if let Some((_, other)) = first {
+            let peer = Self::find(self.ws, self.flow, other)
+                .map_or_else(|| "缺失的节点".into(), |n| n.title());
+            let direction = if output { "送往" } else { "来自" };
+            let more = links.count();
+            if more > 0 {
+                format!("{direction} {peer} 等，共 {} 条线", more + 1)
+            } else {
+                format!("{direction} {peer}")
+            }
+        } else if export {
+            "用于保存文件".into()
+        } else if output {
+            "尚未连接下游".into()
+        } else {
+            "尚未接入".into()
+        };
+        let title = format!("{} · {side} · {label}", self.title());
+        let mut body = format!("「{label}」{detail}。");
+        if !detailed {
+            return Some((title, body));
+        }
+        let action = if export {
+            "右侧圆点表示导出产物。请先确认节点的导出开关和文件格式。"
+        } else if first.is_some()
+            && !output
+            && ports[index].extra.get("allow_multiple") != Some(&Value::Bool(true))
+        {
+            "这个输入只能接一条线。要换来源，先选中节点，点「查看和断开连接」，断开原连接，再点此输入和高亮的输出。"
+        } else {
+            "左侧输入，右侧输出。点此圆点或名称，再点高亮的另一端即可连线。可先点输入，也可以用「从选中节点连线」。按 Esc 取消。"
+        };
+        if let Some(kind) = ports::type_label(&ports[index].port_type) {
+            body.push_str(&format!("这是第 {} 个{side}，传递的是{kind}。", index + 1));
+        }
+        body.push_str(action);
+        Some((title, clip(&body, 199)))
     }
 
     fn parameters(&self) -> (String, String) {
@@ -274,6 +303,15 @@ impl Studio {
         ))
     }
 
+    pub(crate) fn orb_port_explanation(
+        &self,
+        id: &str,
+        output: bool,
+        port_id: &str,
+    ) -> Option<(String, String)> {
+        self.orb_node(id)?.port(output, port_id)
+    }
+
     pub(crate) fn orb_ports_explanation(&self, id: &str, output: bool) -> Option<(String, String)> {
         self.orb_node(id)?.ports(output)
     }
@@ -309,8 +347,30 @@ mod tests {
             let info = NodeInfo::find(&ws, &flow, &id).unwrap();
             let overview = info.overview("completed", false, true, true);
             assert!(overview.1.contains("上次运行已完成") && overview.1.contains("未保存"));
-            let input = info.ports(false);
-            let output = info.ports(true);
+            let input = def
+                .inputs
+                .first()
+                .and_then(|p| info.port(false, &p.port_id));
+            let output = def
+                .outputs
+                .first()
+                .and_then(|p| info.port(true, &p.port_id));
+            for (output, ports) in [(false, &def.inputs), (true, &def.outputs)] {
+                for p in ports {
+                    assert!(
+                        super::ports::type_label(&p.port_type).is_some(),
+                        "{}",
+                        p.port_type
+                    );
+                    let (title, body) = info.port(output, &p.port_id).unwrap();
+                    assert!(
+                        title.contains(&p.label)
+                            && body.contains(&p.label)
+                            && body.chars().count() <= 200
+                    );
+                }
+                assert!(info.port(output, "invalid").is_none());
+            }
             assert_eq!(input.is_some(), !def.inputs.is_empty());
             assert_eq!(output.is_some(), !def.outputs.is_empty());
             for (title, body) in [Some(overview), Some(info.parameters()), input, output]
@@ -345,21 +405,37 @@ mod tests {
         .unwrap();
         let input = NodeInfo::find(&ws, &flow, &target)
             .unwrap()
-            .ports(false)
+            .port(false, "dictionary_set_in")
             .unwrap()
             .1;
-        assert!(input.contains("「Token 输入」尚未接入"));
+        let info = NodeInfo::find(&ws, &flow, &target).unwrap();
+        let tokens = info.port(false, &info.node.inputs[0].port_id).unwrap().1;
+        assert!(tokens.contains("「Token 输入」尚未接入"));
+        assert!(!input.contains("Token 输入") && !tokens.contains("词表输入"));
+        let all = info.ports(false).unwrap().1;
+        assert!(all.contains("Token 输入") && all.contains("词表输入") && all.contains("Shift+F1"));
+        assert!(input.contains("要换来源"));
         assert!(input.contains("「词表输入」来自 01 · 词表输入"));
         let output = NodeInfo::find(&ws, &flow, &source)
             .unwrap()
-            .ports(true)
+            .port(true, "dictionary_set")
             .unwrap()
             .1;
         assert!(output.contains("送往 02 · 套用词表"));
+        for body in [tokens, output] {
+            assert!(body.contains("再点高亮的另一端"));
+            assert!(body.contains("可先点输入"));
+            assert!(body.contains("从选中节点连线"));
+        }
         flow.remove(&target);
         assert!(NodeInfo::find(&ws, &flow, &target).is_none());
         let info = NodeInfo::find(&ws, &flow, &source).unwrap();
-        assert!(info.ports(true).unwrap().1.contains("尚未连接下游"));
+        assert!(
+            info.port(true, "dictionary_set")
+                .unwrap()
+                .1
+                .contains("尚未连接下游")
+        );
     }
 
     #[test]
@@ -380,7 +456,11 @@ mod tests {
         assert!(overview.1.contains("已旁路"));
         let params = info.parameters();
         assert!(params.1.contains("共现窗口」当前为 7"));
-        for (title, body) in [overview, params, info.ports(false).unwrap()] {
+        for (title, body) in [
+            overview,
+            params,
+            info.port(false, &info.node.inputs[0].port_id).unwrap(),
+        ] {
             assert!(!title.contains("PRIVATE") && !body.contains("PRIVATE"));
         }
         let mut plugin = ws.definition("cooccurrence_analysis").unwrap().clone();
@@ -393,7 +473,7 @@ mod tests {
         for (title, body) in [
             info.overview("running", true, false, false),
             info.parameters(),
-            info.ports(false).unwrap(),
+            info.port(false, &info.node.inputs[0].port_id).unwrap(),
         ] {
             assert!(!title.contains("PRIVATE") && !body.contains("PRIVATE"));
         }

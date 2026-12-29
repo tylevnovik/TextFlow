@@ -61,6 +61,12 @@ impl Catalog {
         for (target, def) in sinks {
             for port in &def.inputs {
                 let input = port.port_id.as_str();
+                // This fixture exercises the selectable topic models. The
+                // alternative document-cluster input is covered by quick.rs.
+                if def.kind == "institution_topic_analysis" && input == "document_cluster_table_in"
+                {
+                    continue;
+                }
                 let output = if input == "token_corpus_in" {
                     "filtered_token_corpus"
                 } else {
@@ -128,6 +134,17 @@ fn every_tuning_parameter_survives_real_ports_boundaries_and_serialization() -> 
                     valid.extend([json!(true), json!(false)]);
                     invalid.push(json!("invalid_bool"));
                 }
+                "string" => {
+                    valid.push(if key == "evaluation_k_values" {
+                        json!("2-4,6")
+                    } else if key == "topic_label_rules" {
+                        json!("城市出行=轨道交通|公交\n#1=新能源")
+                    } else if key.ends_with("_aliases") {
+                        json!("甲大=甲大学\n乙大=乙大学")
+                    } else {
+                        json!("；|,")
+                    });
+                }
                 "number" => {
                     let ui = def.ui["layout"]
                         .as_array()
@@ -135,10 +152,10 @@ fn every_tuning_parameter_survives_real_ports_boundaries_and_serialization() -> 
                         .iter()
                         .find(|field| field["config_key"] == key)
                         .unwrap();
-                    let min = ui["min"].as_i64().unwrap();
-                    valid.push(json!(min));
-                    invalid.push(json!(min - 1));
+                    valid.push(ui["min"].clone());
                     if ui["step"] == 1 {
+                        let min = ui["min"].as_i64().unwrap();
+                        invalid.push(json!(min - 1));
                         let max = ui["max"].as_i64();
                         valid.push(json!(max.unwrap_or(min + 3)));
                         invalid.push(json!(1.5));
@@ -157,6 +174,7 @@ fn every_tuning_parameter_survives_real_ports_boundaries_and_serialization() -> 
                             }
                         }
                     } else {
+                        invalid.push(json!(ui["min"].as_f64().unwrap() - 0.01));
                         valid.extend([json!(0.37), ui["max"].clone()]);
                         invalid.push(json!(ui["max"].as_f64().unwrap() + 0.01));
                     }

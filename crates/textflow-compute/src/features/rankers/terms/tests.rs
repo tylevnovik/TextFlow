@@ -7,6 +7,7 @@ fn tokens(raw: &str) -> Vec<String> {
 
 fn doc(raw: &str) -> Prepared {
     Prepared {
+        synthetic_title: false,
         id: "test".into(),
         year: None,
         source: "".into(),
@@ -19,6 +20,7 @@ fn doc(raw: &str) -> Prepared {
         phrases: Vec::new(),
         audit: Vec::new(),
         preview: None,
+        early: Default::default(),
     }
 }
 

@@ -6,6 +6,9 @@ const COMMON: &[&str] = &[
     "RESOURCES.md",
     "COMPUTE.md",
     "WORKFLOW-PARAMETERS.md",
+    "WORD-ANALYSIS.md",
+    "CLUSTER-TOPICS.md",
+    "MODEL-REVIEW.md",
     "CPU-INFERENCE.md",
     "LIMITS.md",
     "YAKE.md",
@@ -61,7 +64,7 @@ fn check_links(manuals: &BTreeMap<&str, String>) -> Result<()> {
     Ok(())
 }
 
-const DESKTOP: &[&str] = &["START.md", "TUTORIAL-SAMPLES.md"];
+const DESKTOP: &[&str] = &["START.md", "TUTORIAL-SAMPLES.md", "FIRST-ANALYSIS.md"];
 
 fn expected_files(studio: bool, installed: bool) -> BTreeSet<PathBuf> {
     let mut expected: BTreeSet<PathBuf> = [

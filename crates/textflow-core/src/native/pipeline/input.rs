@@ -206,6 +206,23 @@ mod tests {
             assert_eq!(selected, expected, "{cfg}");
             assert_eq!(selected.len(), selection.preview(&all, false).matched);
         }
+        let ordered = Selection::compile(&json!({"mode":"selected_documents",
+            "selected_doc_ids":["e","b","a","gone","d","b"],"preserve_selection_order":true}))?;
+        let mut scanned = Vec::new();
+        ordered.scan(&db, |row| {
+            scanned.push(field(&row, "doc_id").to_owned());
+            Ok(())
+        })?;
+        assert_eq!(scanned, ["e", "b", "a", "d"]);
+        assert_eq!(
+            ordered
+                .preview(&all, false)
+                .examples
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            ["e", "b", "a"]
+        );
         // A discarded row with unreadable metadata must not even be projected.
         db.execute(
             "UPDATE corpus_documents SET extra_metadata_json=X'FF' WHERE doc_id='b'",

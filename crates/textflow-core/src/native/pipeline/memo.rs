@@ -20,6 +20,7 @@ pub(super) struct Product {
     pub tables: Vec<Table>,
     pub exports: Vec<Export>,
     pub comparison: Value,
+    pub report_notes: Vec<String>,
 }
 
 #[derive(Eq, PartialEq)]
@@ -153,12 +154,16 @@ impl Saved {
                 serde_json::to_writer(&mut metadata, &t.preview).ok()?;
             }
             for sink in &product.exports {
-                serde_json::to_writer(&mut metadata, &sink.files).ok()?;
+                serde_json::to_writer(&mut metadata, &(&sink.files, &sink.table_keys)).ok()?;
             }
             let report = &mut product.report;
             report.tables = Default::default();
             clear_work(report);
-            serde_json::to_writer(&mut metadata, &(&*report, &product.comparison)).ok()?;
+            serde_json::to_writer(
+                &mut metadata,
+                &(&*report, &product.comparison, &product.report_notes),
+            )
+            .ok()?;
         }
         Some(Box::new(Self {
             detached,

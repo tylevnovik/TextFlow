@@ -89,7 +89,11 @@ impl Selection {
         };
         if let Some((key, rev)) = &self.sort {
             let compare = |a: &usize, b: &usize| {
-                let ord = compare_values(&rows[*a][key], &rows[*b][key]);
+                let (x, y) = (&rows[*a][key], &rows[*b][key]);
+                if x.is_null() != y.is_null() && nulls_last(key) {
+                    return x.is_null().cmp(&y.is_null());
+                }
+                let ord = compare_values(x, y);
                 if *rev { ord.reverse() } else { ord }
             };
             if parallel && self.visible.len() >= 8192 {
@@ -113,6 +117,25 @@ impl Selection {
         self.select_at(next);
         self.selected.map(|_| next)
     }
+}
+
+// An undefined effect or test is neither the smallest nor the largest.
+// Preserve the existing order of unrelated metadata and plugin columns.
+fn nulls_last(key: &str) -> bool {
+    matches!(
+        key,
+        "ratio_vs_baseline"
+            | "relative_ratio"
+            | "smoothed_ratio"
+            | "llr"
+            | "p_value"
+            | "adjusted_p_value"
+            | "expected_min"
+            | "annualized_ratio"
+            | "baseline_per_10000"
+            | "difference_per_10000"
+            | "baseline_normalized_frequency"
+    )
 }
 
 /// Always define a total order. Comparing two numbers numerically but a

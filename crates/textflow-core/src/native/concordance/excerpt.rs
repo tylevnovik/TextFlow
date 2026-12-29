@@ -69,9 +69,33 @@ fn separated(text: &str, needle: &str, limit: usize) -> Vec<Range<usize>> {
 }
 
 impl SourceMarks {
-    pub fn keyword(original: &str, positions: &[usize], query: &super::phrases::Keyword) -> Self {
+    pub fn keyword(
+        original: &str,
+        positions: &[usize],
+        query: &super::phrases::Keyword,
+        columns: &[super::yake::Column],
+    ) -> Self {
         let needle = query.query();
-        let matches = keyword_ranges(original, needle, positions.len() + 1);
+        let limit = positions.len() + 1;
+        let matches = if columns.is_empty() {
+            keyword_ranges(original, needle, limit)
+        } else {
+            // Searching the assembled string would let a literal match across
+            // two columns steal the excerpt of a genuine within-column hit.
+            let mut found = Vec::new();
+            for col in columns {
+                let offset = col.range.start;
+                found.extend(
+                    keyword_ranges(&original[col.range.clone()], needle, limit - found.len())
+                        .into_iter()
+                        .map(|m| offset + m.start..offset + m.end),
+                );
+                if found.len() >= limit {
+                    break;
+                }
+            }
+            found
+        };
         let approximate = matches.len() != positions.len()
             || matches
                 .iter()
@@ -216,10 +240,37 @@ fn flat(s: &str) -> String {
 }
 
 impl Passage {
+    fn column(&self, occurrence: usize) -> Option<&super::yake::Column> {
+        let matches = &self.marks.0[0].matches;
+        if self.columns.is_empty() || matches.len() != self.positions.len() {
+            return None;
+        }
+        let hit = matches.get(occurrence)?;
+        let index = self
+            .columns
+            .partition_point(|col| col.range.end <= hit.start);
+        self.columns.get(index)
+    }
+
+    pub fn source_at(&self, occurrence: usize) -> &str {
+        self.column(occurrence)
+            .map_or(&self.keyword_source, |col| &col.label)
+    }
+
+    pub fn original_at(&self, occurrence: usize) -> &str {
+        self.column(occurrence)
+            .map_or(&self.original, |col| &self.original[col.range.clone()])
+    }
+
     pub fn snippet(&self, occurrence: usize, width: Option<usize>, chars: usize) -> Excerpt {
         let text = &self.original;
         let start = self.positions.get(occurrence).copied().unwrap_or_default();
-        let tokens = start..start.saturating_add(width.unwrap_or(1));
+        let end = self
+            .unit_ends
+            .get(occurrence)
+            .copied()
+            .unwrap_or_else(|| start.saturating_add(width.unwrap_or(1)));
+        let tokens = start..end;
         let mut hits = Vec::with_capacity(2);
         let mut approximate = false;
         for (i, term) in self.marks.0.iter().enumerate() {
@@ -229,23 +280,26 @@ impl Passage {
             }
         }
         hits.sort_by_key(|v| v.0.start);
-        let at = hits.first().map_or(0, |h| h.0.start);
-        let left = text[..at]
+        let scope = self
+            .column(occurrence)
+            .map_or(0..text.len(), |col| col.range.clone());
+        let at = hits.first().map_or(scope.start, |h| h.0.start);
+        let left = text[scope.start..at]
             .char_indices()
             .rev()
             .nth(chars / 3)
-            .map_or(0, |(i, _)| i);
-        let right = text[left..]
+            .map_or(scope.start, |(i, _)| scope.start + i);
+        let right = text[left..scope.end]
             .char_indices()
             .nth(chars)
-            .map_or(text.len(), |(i, _)| left + i);
+            .map_or(scope.end, |(i, _)| left + i);
         let mut fragment = String::new();
-        if left > 0 {
+        if left > scope.start {
             fragment.push('…')
         }
         let prefix = fragment.len();
         fragment.push_str(&flat(&text[left..right]));
-        if right < text.len() {
+        if right < scope.end {
             fragment.push('…')
         }
         let mut highlights = Vec::new();
@@ -296,8 +350,11 @@ mod tests {
             title: "T".into(),
             year: None,
             source: String::new(),
+            keyword_source: String::new(),
+            columns: Vec::new(),
             original: text.into(),
             positions: (0..tokens.len()).collect(),
+            unit_ends: Vec::new(),
             widths: Vec::new(),
             marks: SourceMarks::build(text, &tokens, &target),
             tokens,

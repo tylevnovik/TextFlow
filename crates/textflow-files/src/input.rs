@@ -5,8 +5,11 @@ use std::{collections::HashSet, path::Path};
 mod delimited;
 mod encoding;
 mod json_lines;
+mod records;
+mod zeroes;
 pub use delimited::Delimiter;
 pub use encoding::TextEncoding;
+pub use records::TextUnit;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -19,6 +22,22 @@ pub struct ReadOptions {
     pub delimiter: Delimiter,
     pub worksheet: Option<String>,
     pub header_row: Option<usize>,
+    /// TXT: one file is one document unless explicitly split.
+    #[serde(skip_serializing_if = "TextUnit::is_file")]
+    pub text_unit: TextUnit,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_separator: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub filename_as_title: bool,
+    /// JSON object path or JSON Pointer to a collection of records.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_path: Option<String>,
+    /// Preserve the underlying value even for cells formatted as 00000.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub raw_numbers: bool,
+    /// Per-column explicit widths, including workbooks without styles.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub code_widths: std::collections::BTreeMap<String, usize>,
 }
 
 #[derive(Default, Clone)]
@@ -45,6 +64,9 @@ pub struct FileReader {
     pub sheets: Vec<String>,
     /// A stored TXT copy may have a different file name from the selected file.
     pub text_title: Option<String>,
+    /// Bounded suggestions for the interactive preview, not saved as options.
+    pub record_paths: Vec<(String, usize)>,
+    pub format_examples: Vec<String>,
 }
 impl FileReader {
     /// Called at block boundaries and between batches. Errors propagate to
@@ -55,9 +77,7 @@ impl FileReader {
     pub fn new(options: ReadOptions) -> Self {
         Self {
             options,
-            sheets: vec![],
-            text_title: None,
-            checkpoint: Checkpoint::default(),
+            ..Self::default()
         }
     }
 }
@@ -169,7 +189,8 @@ fn workbook(
     let range = book
         .worksheet_range(name)
         .with_context(|| format!("无法读取工作表「{name}」"))?;
-    let start = range.start().context("该工作表为空，请更换工作表")?.0 as usize + 1;
+    let (first_row, first_column) = range.start().context("该工作表为空，请更换工作表")?;
+    let start = first_row as usize + 1;
     let header = *options.header_row.get_or_insert(start);
     ensure!(
         (start..start + range.height()).contains(&header),
@@ -191,6 +212,8 @@ fn workbook(
         .map(|v| cell(v).map(|v| value_text(&v)))
         .collect::<Result<_>>()?;
     let mut out = Table::empty(fields)?;
+    let mut formats = zeroes::Formats::read(&mut book, name)?;
+    let columns = zeroes::Columns::new(&out.fields, &options.code_widths, options.raw_numbers)?;
     for (idx, row) in rows.enumerate() {
         reader.checkpoint.row(idx)?;
         let line = header + idx + 1;
@@ -204,7 +227,18 @@ fn workbook(
                 data.iter()
                     .enumerate()
                     .map(|(j, value)| {
-                        cell(value)
+                        let col = first_column as usize + begin + j;
+                        let width =
+                            formats.width((line as u32 - 1, col as u32), &reader.checkpoint)?;
+                        columns
+                            .resolve(
+                                j,
+                                line,
+                                &out.fields[j],
+                                cell(value)?,
+                                width,
+                                &mut reader.format_examples,
+                            )
                             .with_context(|| format!("工作表第 {line} 行，第 {} 列", begin + j + 1))
                     })
                     .collect::<Result<_>>()?,
@@ -313,6 +347,8 @@ impl FileReader {
         batch: Option<&mut BatchHandler<'_>>,
     ) -> Result<Table> {
         self.sheets.clear();
+        self.record_paths.clear();
+        self.format_examples.clear();
         self.checkpoint.check()?;
         let ext = path
             .extension()
@@ -321,6 +357,7 @@ impl FileReader {
             .to_lowercase();
         let sheet = matches!(ext.as_str(), "xlsx" | "xls");
         let csv = matches!(ext.as_str(), "csv" | "tsv");
+        self.options.validate_format(&ext, sheet)?;
         ensure!(
             self.options
                 .header_row
@@ -375,9 +412,12 @@ impl FileReader {
                     let source =
                         String::from_utf8(bytes).context("读取文本失败，请检查文件编码")?;
                     if ext == "json" {
-                        let v = serde_json::from_str(&source)?;
+                        let mut v = serde_json::from_str(&source)?;
                         drop(source);
-                        return object_table(v, limit, batch, &self.checkpoint);
+                        self.record_paths = records::paths(&v);
+                        let records = records::select(&mut v, self.options.json_path.as_deref())?;
+                        drop(v);
+                        return object_table(records, limit, batch, &self.checkpoint);
                     }
                     let title = self.text_title.clone().unwrap_or_else(|| {
                         path.file_stem()
@@ -385,15 +425,14 @@ impl FileReader {
                             .to_string_lossy()
                             .into_owned()
                     });
-                    Ok(Table {
-                        fields: vec!["title".into(), "raw_text".into()],
-                        count: 1,
-                        rows: if limit == 0 {
-                            vec![]
-                        } else {
-                            vec![vec![title.into(), source.into()]]
-                        },
-                    })
+                    records::text(
+                        &self.options,
+                        &source,
+                        title,
+                        limit,
+                        batch,
+                        &self.checkpoint,
+                    )
                 }
                 _ => bail!("支持 TXT、CSV、TSV、XLSX、XLS、JSON 和 JSONL"),
             }

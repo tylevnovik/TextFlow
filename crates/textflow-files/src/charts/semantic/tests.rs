@@ -1,10 +1,174 @@
-use crate::{Formats, Report, Sheet, StoredTable, charts::build};
+use crate::{
+    ExportOptions, Formats, Report, Sheet, StoredTable,
+    charts::{build, configured_with_sources},
+};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::fs;
 
 fn charts(table: &str, rows: &[Value]) -> Result<Vec<super::Chart>> {
     build(&[Sheet::json(table, "复核 & 对照", rows)?], None)
+}
+
+#[test]
+fn html_limits_document_labels_without_changing_the_ranking_or_png() -> Result<()> {
+    let options = ExportOptions {
+        preview_rows: 1,
+        ..Default::default()
+    };
+    let fmt = Formats {
+        png: true,
+        html: true,
+        ..Default::default()
+    };
+    let rows = [
+        json!({"doc_id":"可见", "score":0.1, "token_estimate":5, "similarity":0.1,
+            "source_unit_id":"A","target_unit_id":"B"}),
+        json!({"doc_id":"保密甲", "title":"保密标题", "score":0.95, "token_estimate":7, "similarity":0.95,
+            "source_unit_id":"保密节点", "source_title":"保密中心", "target_unit_id":"保密乙", "target_title":"保密端点"}),
+        json!({"doc_id":"保密甲", "snippet":"保密片段", "score":0.8, "token_estimate":11, "similarity":0.8,
+            "source_unit_id":"保密节点", "target_unit_id":"保密丙"}),
+    ];
+    for (key, expected) in [
+        ("semantic_search__2", "0.95000"),
+        ("semantic_embedding", ">18</text>"),
+        ("semantic_neighbors", "0.9500"),
+        ("semantic_duplicates", "0.9500"),
+    ] {
+        let tables = [Sheet::json(key, "复核 & 对照", &rows)?];
+        let output = configured_with_sources(&tables, None, options, fmt, |_| {})?;
+        let chart = &output[0];
+        let html = chart.embedded();
+        assert!(
+            html.contains(expected) && html.contains("原表第 2 行"),
+            "{key}"
+        );
+        assert!(!html.contains("保密"), "{key}");
+        assert!(chart.svg.contains("保密"), "{key}");
+        assert_eq!(chart.svg, charts(key, &rows)?[0].svg, "{key}");
+        if key.ends_with("__2") {
+            assert!(html.contains("复核 &amp; 对照") && html.contains("可见"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn svg_does_not_restore_suffixes_omitted_from_html_cells() -> Result<()> {
+    let long_id = format!("{}密尾", "编".repeat(crate::report::PREVIEW_CELL_CHARS));
+    let title = format!("{}密尾", " ".repeat(crate::report::PREVIEW_CELL_CHARS));
+    let records = [json!({
+        "doc_id":long_id, "title":title, "x":1, "y":2, "score":0.8, "token_estimate":20,
+        "source_doc_id":long_id, "target_doc_id":"乙", "similarity":0.8,
+    })];
+    for key in [
+        "semantic_search",
+        "semantic_projection",
+        "semantic_embedding",
+        "semantic_neighbors",
+        "research_transfer",
+    ] {
+        let output = configured_with_sources(
+            &[Sheet::json(key, key, &records)?],
+            None,
+            ExportOptions::default(),
+            Formats {
+                html: true,
+                png: true,
+                ..Default::default()
+            },
+            |_| {},
+        )?;
+        assert!(!output[0].embedded().contains("密尾"), "{key}");
+        assert_eq!(output[0].svg, charts(key, &records)?[0].svg);
+    }
+    Ok(())
+}
+
+#[test]
+fn report_previews_keep_all_points_but_no_hidden_titles_in_svg() -> Result<()> {
+    let key = "semantic_projection";
+    let rows = (1..=20)
+        .map(|i| {
+            json!({
+                "unit_id": format!("ID-{i:02}"), "title": format!("标题-{i:02}"),
+                "x": i, "y": i * 2, "cluster_id": 1,
+            })
+        })
+        .collect::<Vec<_>>();
+    let report = Report {
+        title: "复核",
+        summary: vec![],
+        notes: vec![],
+        sheets: vec![Sheet::json(key, key, &rows)?],
+    };
+    let fmt = Formats {
+        html: true,
+        ..Default::default()
+    };
+    let direct = tempfile::tempdir()?;
+    let archived = tempfile::tempdir()?;
+    report.write_configured(
+        direct.path(),
+        fmt,
+        96,
+        ExportOptions {
+            preview_rows: 1,
+            ..Default::default()
+        },
+        None,
+        &|| Ok(None),
+    )?;
+    Report {
+        sheets: vec![],
+        ..report
+    }
+    .write_archive(
+        archived.path(),
+        fmt,
+        96,
+        [Ok(StoredTable {
+            key: key.into(),
+            label: key.into(),
+            rows: rows.clone(),
+        })],
+    )?;
+    for (dir, rows_shown) in [(direct.path(), 1), (archived.path(), 12)] {
+        let html = fs::read_to_string(dir.join("report.html"))?;
+        assert_eq!(html.matches("fill-opacity").count(), 20);
+        assert!(html.contains("原表第 20 行") && html.contains("20 行</b>"));
+        for i in 1..=20 {
+            assert_eq!(html.contains(&format!("ID-{i:02}")), i <= rows_shown);
+            assert_eq!(html.contains(&format!("标题-{i:02}")), i <= rows_shown);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn search_charts_label_the_actual_score_and_explain_fallback() -> Result<()> {
+    let mut values = [json!({"doc_id":"A", "query":"<问>&", "score":0.032786885,
+        "search_method":"bm25_rrf","hybrid_requested":true,"lexical_matches":1})];
+    let svg = &charts("semantic_search", &values)?[0].svg;
+    assert!(svg.contains("排名融合分（RRF）") && svg.contains("0.03279"));
+    assert!(svg.contains("&lt;问&gt;&amp;") && !svg.contains("<问>"));
+    values[0]["search_method"] = json!("cosine");
+    values[0]["lexical_matches"] = json!(0);
+    values[0]["rerank_logit"] = json!(1.5);
+    assert!(
+        charts("semantic_search", &values)?[0]
+            .svg
+            .contains("回退到余弦相似度")
+    );
+    assert!(
+        charts("semantic_rerank", &values)?[0]
+            .svg
+            .contains("初排回退到余弦")
+    );
+    values[0]["hybrid_requested"] = json!(false);
+    let svg = &charts("semantic_search", &values)?[0].svg;
+    assert!(svg.contains("余弦相似度") && !svg.contains("回退"));
+    Ok(())
 }
 
 fn edges() -> Vec<Value> {

@@ -2,14 +2,18 @@ use super::{
     mapping::{Mapping, raw_hash},
     store,
 };
-use crate::model::{Progress, field};
+use crate::{
+    ingest::DedupMode,
+    model::{Progress, field},
+};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
+use selection::{Audit, BASE_QUERY, Decision, Index, Origin, Report};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
     fs::{self, File},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 fn paths(p: &Value) -> Result<Vec<PathBuf>> {
@@ -31,6 +35,8 @@ fn stem(path: &Path) -> Result<&str> {
 mod ingest;
 mod memory;
 mod readers;
+pub(super) mod remap;
+mod selection;
 pub(super) use readers::inspect;
 
 fn insertion(db: &Connection) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {
@@ -97,21 +103,6 @@ impl Drop for Copies {
         }
     }
 }
-#[derive(Default)]
-struct Issues {
-    count: usize,
-    examples: Vec<Value>,
-}
-impl Issues {
-    fn skip(&mut self, path: &Path, n: usize, reason: &str, missing: Vec<String>) {
-        self.count += 1;
-        if self.examples.len() < 10 {
-            self.examples
-                .push(json!({"file":path,"row":n,"reason":reason,"missing_fields":missing}));
-        }
-    }
-}
-
 pub fn import(
     root: &Path,
     p: &Value,
@@ -137,6 +128,15 @@ fn import_with_budget(
         detail: None,
     });
     let sources = readers::requests(p)?;
+    let expected_plans = p.get("expected_plans");
+    if let Some(plans) = expected_plans {
+        ensure!(
+            plans.as_array().is_some_and(|v| v.len() == sources.len()
+                && v.iter()
+                    .all(|plan| plan["kept"].as_u64().is_some_and(|n| n > 0))),
+            "仍有文件没有可导入的记录，请调整正文、去重方式或明确移除此文件"
+        );
+    }
     let mut planned = memory::Import::default();
     let mut lengths = Vec::with_capacity(sources.len());
     for request in &sources {
@@ -154,33 +154,34 @@ fn import_with_budget(
         if p["import_template"].is_object() {
             m["import_template"] = p["import_template"].clone();
         }
-        let mut issues = Issues::default();
-        let mut ids = HashSet::new();
-        let mut hashes = HashSet::new();
+        let mode = DedupMode::of(&m["import_template"]);
+        let mut index = Index::new(mode);
+        let mut skipped = 0usize;
+        let mut issues = Vec::new();
+        let mut renames = Vec::new();
+        let mut renamed = 0usize;
         {
             // SQLite can measure UTF-8 columns without copying the corpus
             // into Rust. Reuse the scan needed for deduplication.
-            let mut q = db.prepare(
-                "SELECT doc_id, raw_hash,
+            let mut q = db.prepare(&format!(
+                "{BASE_QUERY},
                 coalesce(octet_length(title),0) + coalesce(octet_length(raw_text),0)
                 + coalesce(octet_length(source),0) + coalesce(octet_length(author),0)
                 + coalesce(octet_length(institution),0) + coalesce(octet_length(country_or_region),0)
                 + coalesce(octet_length(category_or_tag),0) + coalesce(octet_length(keyword_field),0)
                 + coalesce(octet_length(extra_metadata_json),0) + 2 * octet_length(doc_id)
-                FROM corpus_documents"
-            )?;
+                FROM corpus_documents ORDER BY row_order,doc_id"
+            ))?;
             let mut existing = q.query([])?;
             while let Some(saved) = existing.next()? {
                 control.check()?;
                 let id = saved.get::<_, String>(0)?;
-                let payload = u64::try_from(saved.get::<_, i64>(2)?)?;
+                let payload = u64::try_from(saved.get::<_, i64>(4)?)?;
                 planned.row(&id, payload);
                 planned.check(budget)?;
                 actual.row(&id, payload);
-                ids.insert(id);
-                if let Some(h) = saved.get::<_, Option<String>>(1)? {
-                    hashes.insert(h);
-                }
+                let hash = saved.get::<_, Option<String>>(1)?;
+                index.seed(id.into(), hash.as_deref(), Origin::existing(saved)?);
             }
         }
         let dir = store::directory(&store::directory(root, "corpus")?, "imported")?;
@@ -197,6 +198,7 @@ fn import_with_budget(
                 detail: None,
             });
             control.check()?;
+            let start = copies.0.len();
             let target = copy_name(&dir, path)?;
             let input = File::open(path).with_context(|| format!("无法打开 {}", path.display()))?;
             let mut output = File::create_new(&target)?;
@@ -212,68 +214,94 @@ fn import_with_budget(
             let stored = basename(&target)?;
             let relative = format!("corpus/imported/{stored}");
             let mut n = 0;
-            let mut valid = 0;
+            let mut report = Report::default();
+            let mut audit = Audit::default();
+            let source_id = store::id("source");
+            let origin: Arc<str> = stored.into();
+            let template = if p["import_templates"].is_array() {
+                readers::template(p, i)
+            } else {
+                &m["import_template"]
+            };
+            ensure!(
+                DedupMode::of(template) == mode,
+                "同批文件请使用统一的去重方式"
+            );
             let expected = request.count.unwrap_or_default();
             let interval = expected.div_ceil(64).max(512);
-            let options =
-                ingest::ingest(request, &target, &m["import_template"], control, |mapped| {
-                    control.check()?;
-                    n += 1;
-                    if n % interval == 0 {
-                        let file_progress = if expected > 0 {
-                            n as f32 / expected as f32
-                        } else {
-                            0.
-                        };
-                        emit(Progress {
-                            progress: 0.98 * (i as f32 + file_progress.min(0.98))
-                                / sources.len() as f32,
-                            message: format!("{name} · 已读取 {n} 行"),
-                            detail: None,
-                        });
+            let options = ingest::ingest(request, &target, template, control, |mapped| {
+                control.check()?;
+                n += 1;
+                if n % interval == 0 {
+                    let file_progress = if expected > 0 {
+                        n as f32 / expected as f32
+                    } else {
+                        0.
+                    };
+                    emit(Progress {
+                        progress: 0.98 * (i as f32 + file_progress.min(0.98))
+                            / sources.len() as f32,
+                        message: format!("{name} · 已读取 {n} 行"),
+                        detail: None,
+                    });
+                }
+                let decision = report.process(&mut index, &mapped, &origin, n, |item| {
+                    audit.record(root, &mut copies, &source_id, item)
+                })?;
+                let mut doc = mapped.doc;
+                match decision {
+                    Decision::Skip(_, _) => return Ok(()),
+                    Decision::Rename(id, _) => {
+                        doc["extra_metadata"]["_source_original_doc_id"] = doc["doc_id"].clone();
+                        doc["doc_id"] = id.clone().into();
+                        doc["id"] = id.into();
                     }
-                    if !mapped.missing.is_empty() {
-                        issues.skip(path, n, "missing_required_fields", mapped.missing);
-                        return Ok(());
-                    }
-                    let mut doc = mapped.doc;
-                    if field(&doc, "raw_text").is_empty() {
-                        issues.skip(path, n, "empty_raw_text", vec!["raw_text".into()]);
-                        return Ok(());
-                    }
-                    let hash = field(&doc, "raw_hash");
-                    let doc_id = field(&doc, "doc_id");
-                    if hashes.contains(hash) {
-                        issues.skip(path, n, "duplicate_raw_text", vec![]);
-                        return Ok(());
-                    }
-                    if !ids.insert(doc_id.to_owned()) {
-                        issues.skip(path, n, "duplicate_doc_id", vec![doc_id.to_owned()]);
-                        return Ok(());
-                    }
-                    hashes.insert(hash.to_owned());
-                    doc["extra_metadata"]["_source_relative_path"] = relative.clone().into();
-                    doc["extra_metadata"]["_source_file_name"] = stored.into();
-                    doc["extra_metadata"]["_source_row_index"] = n.into();
-                    actual.document(&doc);
-                    actual.check(budget)?;
-                    insert(&mut stmt, &doc, order)?;
-                    order += 1;
-                    valid += 1;
-                    Ok(())
-                })
-                .with_context(|| format!("导入 {name} 失败"))?;
+                    Decision::Keep => {}
+                }
+                doc["extra_metadata"]["_source_relative_path"] = relative.clone().into();
+                doc["extra_metadata"]["_source_file_name"] = stored.into();
+                doc["extra_metadata"]["_source_row_index"] = n.into();
+                actual.document(&doc);
+                actual.check(budget)?;
+                insert(&mut stmt, &doc, order)?;
+                order += 1;
+                Ok(())
+            })
+            .with_context(|| format!("导入 {name} 失败"))?;
+            let summary = report.summary();
+            if let Some(plans) = expected_plans {
+                ensure!(
+                    request.count == Some(n)
+                        && serde_json::to_value(&report.stats)?
+                            .as_object()
+                            .is_some_and(|stats| stats.iter().all(|(key, v)| &plans[i][key] == v)),
+                    "「{name}」与预览的保留或跳过数量不一致，请重新预览。此次未导入任何文件"
+                );
+            }
+            let audit_path = audit.finish()?;
+            let valid = report.stats.kept;
+            ensure!(
+                valid > 0 || (p["previewed"] != true && p["interactive"] != true),
+                "「{name}」没有可导入的行，请检查正文与去重规则，或移出本批。此次没有写入任何文件"
+            );
+            skipped += report.stats.skipped();
+            renamed += report.stats.renamed;
+            issues.extend(report.examples.into_iter().take(10 - issues.len()));
+            renames.extend(report.renames.into_iter().take(10 - renames.len()));
             if valid == 0 {
-                fs::remove_file(&target)?;
-                copies.0.pop();
+                for copy in &copies.0[start..] {
+                    fs::remove_file(copy)?;
+                }
+                copies.0.truncate(start);
                 continue;
             }
             imported += valid;
-            records.push(json!({"id":store::id("source"),"name":stored,"source_type":path.extension().unwrap_or_default().to_string_lossy().to_lowercase(),
-                "relative_path":relative,"imported_at":store::now()?,"row_count":valid,"reader":options,"sha256":digest}));
+            records.push(json!({"id":source_id,"name":stored,"source_type":path.extension().unwrap_or_default().to_string_lossy().to_lowercase(),
+                "relative_path":relative,"imported_at":store::now()?,"row_count":valid,"reader":options,"sha256":digest,
+                "import_template":template,"import_summary":summary,"decision_log":audit_path}));
         }
-        let document_count = ids.len();
-        drop((ids, hashes));
+        let document_count = index.len();
+        drop(index);
         actual.reload(control.memory_budget()?)?;
         control.publish()?;
         emit(Progress {
@@ -287,7 +315,7 @@ fn import_with_budget(
             .extend(records.iter().cloned());
         Ok(
             json!({"project_id":key,"imported_documents":imported,"source_files":records,"document_count":document_count,
-                  "skipped_rows":issues.count,"validation_issues":issues.examples}),
+                  "skipped_rows":skipped,"validation_issues":issues,"renamed_rows":renamed,"renamed_ids":renames}),
         )
     });
     if result
@@ -334,6 +362,25 @@ pub(super) fn edit(db: &Connection, patch: &Value) -> Result<Value> {
         "keyword_field",
     ] {
         if let Some(v) = patch.get(f) {
+            if v != &d[f] {
+                if f == "title" {
+                    d["extra_metadata"]["_title_origin"] = json!("edited");
+                    if let Some(extra) = d["extra_metadata"].as_object_mut() {
+                        extra.remove("_title_field");
+                    }
+                } else if f == "keyword_field"
+                    && let Some(extra) = d["extra_metadata"].as_object_mut()
+                {
+                    extra.remove("_keyword_field");
+                } else if f == "raw_text"
+                    && let Some(extra) = d["extra_metadata"].as_object_mut()
+                {
+                    // The edited body no longer has stable import offsets.
+                    extra.remove("_body_fields");
+                    extra.remove("_body_breaks");
+                    extra.remove("_body_delimiter");
+                }
+            }
             d[f] = v.clone();
         }
     }

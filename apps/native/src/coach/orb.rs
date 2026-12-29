@@ -75,6 +75,7 @@ impl SelectionContext {
 #[derive(Default)]
 pub(super) struct Orb {
     pub expanded: bool,
+    pub(super) explicitly_opened: bool,
     pub card: Option<Card>,
     pub orientation: orientation::Orientation,
     pub focus: Option<FocusHandle>,
@@ -84,6 +85,7 @@ pub(super) struct Orb {
     pub input: Option<Entity<InputState>>,
     pub scroll: ScrollHandle,
     pub targets: Targets,
+    pub(super) focused_field: Option<String>,
     optics: sphere::Optics,
     anchor: Rc<Cell<Point<Pixels>>>,
     pub(super) previous: Option<FocusHandle>,
@@ -206,6 +208,22 @@ impl Studio {
         }
         self.measure_intro_column(w.viewport_size());
         self.coach.orb.targets.reset();
+        self.coach.orb.focused_field = self
+            .editor
+            .as_ref()
+            .and_then(|editor| editor.orb_focused_field(w, cx));
+        // Opening field help gives the card keyboard focus. Once the user
+        // returns to editing, follow the live field, not a stale highlight.
+        let orb = &mut self.coach.orb;
+        if orb.expanded
+            && let Some(current) = &orb.focused_field
+            && let Some(Card::Describe(Subject::Field(previous))) = &mut orb.card
+            && current != previous
+        {
+            previous.clone_from(current);
+            orb.picked_at = None;
+            reset(&orb.scroll);
+        }
         if self.coach.orb.focus.is_none() {
             self.coach.orb.focus = Some(cx.focus_handle());
         }
@@ -325,12 +343,34 @@ impl Studio {
                     .as_ref()
                     .is_some_and(|f| f.contains_focused(w, cx)))
     }
+    /// Give a direct manipulation gesture the workspace. This is temporary,
+    /// unlike dismissing a course: keep the welcome choices, goal and progress.
+    pub(crate) fn orb_yield_to_workbench(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.coach.orb.expanded || self.practice_active() || self.orb_in_index() {
+            return;
+        }
+        if self.orb_keys_owned(w, cx) {
+            w.focus(&self.focus, cx);
+        }
+        let orb = &mut self.coach.orb;
+        orb.orientation.interrupt();
+        orb.expanded = false;
+        orb.explicitly_opened = false;
+        orb.settings = false;
+        orb.menu = false;
+        orb.previous = None;
+        cx.notify();
+    }
     pub(super) fn orb_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.orb_available() || self.practice_active() {
             return;
         }
+        self.coach.orb.explicitly_opened = !self.coach.orb.expanded;
         if self.coach.orb.expanded {
             self.orb_close(w, cx);
+        } else if self.orb_on_page() && (self.coach.welcome || self.coach.visible()) {
+            self.coach.orb.expanded = true;
+            cx.notify();
         } else if self.orb_blocked() {
             self.orb_home(w, cx);
         } else if let Some(editor) = &self.editor {
@@ -495,9 +535,13 @@ impl Studio {
         } else {
             let matches = self.orb_suggestions(&query);
             if matches.is_empty() {
-                Card::Reply(Answer{
-                    title:"暂时没找到对应操作".into(),
-                    body:"试试「为什么不能运行」「设置线程数」，或点「指着问」后选一个控件。也可以在全部操作里按页面查找。".into(),next:None
+                Card::Reply(Answer {
+                    title: "暂时没找到对应操作".into(),
+                    body: format!(
+                        "{}也可点「指着问」后选一个控件。",
+                        super::language::hint(self.page)
+                    ),
+                    next: None,
                 })
             } else {
                 Card::Choices(matches)
@@ -736,6 +780,16 @@ impl Studio {
         let fallback = self.modal_tooltip.clone();
         let repeat_origin = self.coach.orb.repeat_origin.clone();
         let entries = self.coach.orb.targets.clone();
+        let focused_field = self.coach.orb.focused_field.clone();
+        let search =
+            (self.orb_on_page() && self.search.focus_handle(cx).is_focused(w)).then(|| {
+                let id = if self.page == Page::Projects {
+                    "project-search"
+                } else {
+                    "grid-search"
+                };
+                Subject::Control(id.into())
+            });
         let picked_at = self.coach.orb.picked_at;
         let anchor = self.coach.orb.anchor.clone();
         let mut orb = self.orb_sphere(p, w, cx).into_any_element();
@@ -761,20 +815,36 @@ impl Studio {
                             None
                         }
                     });
-                    let mut avoid = entries.obstacles(selected.as_ref(), picked_at, pick);
+                    let mut avoid = entries.obstacles(
+                        selected.as_ref().or(search.as_ref()),
+                        picked_at,
+                        pick,
+                        focused_field.as_deref(),
+                    );
+                    // A lesson may still point elsewhere when Ctrl+F puts
+                    // the caret in the search box on the underlying page.
+                    if let Some(input) = search.as_ref().and_then(|s| entries.bounds_of(s, None)) {
+                        avoid.actions.push(input);
+                    }
+                    #[cfg(feature = "capture")]
+                    if !avoid.numbers.is_empty() {
+                        gpui_liquid_glass::capture::record(
+                            "result-number-columns",
+                            &avoid.numbers,
+                            cx,
+                        );
+                    }
                     if confirming {
                         // Match the shared 334 px confirmation sheet, including its actions.
                         let center = point(viewport.width * 0.5, viewport.height * 0.5);
                         let half = point(px(178.), px(174.));
-                        avoid.insert(
-                            0,
-                            Bounds::new(center - half, size(half.x * 2., half.y * 2.)),
-                        );
+                        avoid.target =
+                            Some(Bounds::new(center - half, size(half.x * 2., half.y * 2.)));
                     }
                     if explaining {
                         // Keep Next within reach. Unrelated rows, transient notices
                         // and buttons elsewhere should not push a tour across the window.
-                        avoid.truncate(1);
+                        avoid.other.clear();
                     }
                     let hovered = if pick {
                         entries
@@ -789,7 +859,7 @@ impl Studio {
                         !locked || b.size.width >= px(12.) && b.size.height >= px(12.)
                     });
                     if moving {
-                        avoid.clear();
+                        avoid = placement::Obstacles::default();
                     }
                     // With no active task, keep the card clear of the form's
                     // commit control even when another reading area is closer.
@@ -797,8 +867,9 @@ impl Studio {
                         .filter(|d| d.moved)
                         .map_or_else(|| placement::orb(viewport, saved), |d| d.location);
                     // Derive a single resting spot for both the collapsed orb and
-                    // its open card. User-placed positions take precedence.
-                    let home = if !moving && saved.is_none() {
+                    // its open card. Honor saved positions until they would
+                    // block a real action or the user's current selection.
+                    let home = if !moving && (saved.is_none() || avoid.obstructed(home)) {
                         placement::clear_orb(viewport, home, &avoid)
                     } else {
                         home
@@ -818,7 +889,7 @@ impl Studio {
                         let measured = card.layout_as_root(max, w, cx);
                         // Aiming at a control cannot make the pick prompt chase the mouse.
                         if pick {
-                            avoid.clear()
+                            avoid.other.clear()
                         }
                         let (ball, origin) = placement::place(viewport, home, measured, &avoid);
                         let origin = w.pixel_snap_point(origin);

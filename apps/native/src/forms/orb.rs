@@ -49,6 +49,9 @@ impl Form {
         if studio.orb_inspecting()
             || studio.orb_touring()
             || studio.editor.as_ref().and_then(Editor::coach_index) == Some(i)
+            || studio
+                .orb_focused_key()
+                .is_some_and(|key| key == self.orb_key(i))
         {
             studio.orb_mark(
                 row.relative(),
@@ -344,7 +347,12 @@ impl Form {
             ("语义分析", "preset") => {
                 "先按问题选任务，例如想找相似文章可选「查重与近邻」。下一步确认输入与模型，标有「内置」的模型可离线使用。"
             }
-            ("导出本次运行" | "导出所选运行", k) => return export_purpose(k),
+            ("导出快速统计", "scope") => {
+                "默认只存当前表的 CSV。汇总不含逐篇记录，完整复核会保留明细。勾选格式后核对下方表清单。"
+            }
+            ("导出本次运行" | "导出所选运行" | "导出快速统计", k) => {
+                return export_purpose(k);
+            }
             (t, k) if t.starts_with("快速统计 · ") => return quick_purpose(k),
             _ => return None,
         })
@@ -353,8 +361,12 @@ impl Form {
 
 fn export_purpose(key: &str) -> Option<&'static str> {
     Some(match key {
+        "scope" => {
+            "需要正在查看的表时，选「包含当前表」或「仅当前表」。严格复制会保留原流程的输出范围，可能缺少当前表。"
+        }
+        "json" => "只保存所选表的数据。选择完整复核时 JSON 还会保留分析参数、输入摘要和逐篇明细。",
         "xlsx" => {
-            "想在 Excel 中查看完整数据，可选工作簿。可同时选择多种格式，文件会保存到项目的 exports 目录。"
+            "想在 Excel 查看所选表的全部行，可选工作簿。可同时选择多种格式，文件会保存到项目的 exports 目录。"
         }
         "csv" => {
             "每张数据表单独保存，适合用其他工具继续分析。若要查看 HTML 报告省略的行，也可同时导出 CSV。"
@@ -367,7 +379,7 @@ fn export_purpose(key: &str) -> Option<&'static str> {
             "想追查某个词为什么被替换、某列如何修改时勾选。分享文件前请核对这些明细。"
         }
         "from_snapshot" => {
-            "关闭时优先复制本次已有的输出，缺少 Excel 时自动生成。重新生成使用这次运行保存的结果，无需重跑。"
+            "勾选后使用本次保存的数据表重建，无需重跑。选择自动补齐时，原输出缺少当前表或所选格式也会重建。"
         }
         _ => return None,
     })
