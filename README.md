@@ -4,15 +4,15 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 
 [桌面入门](docs/native-start.md) · [命令行](docs/compute.md) · [迁移旧项目](docs/migration.md) · [模型中心](docs/model-center.md) · [文档索引](docs/README.md) · [GitHub Wiki](https://github.com/tylevnovik/TextFlow/wiki)
 
-**[v0.4.4 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.4)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.4/TextFlow-Studio-0.4.4-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.4/SHA256SUMS)
+**[v0.4.5 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.5)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.5/TextFlow-Studio-0.4.5-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.5/SHA256SUMS)
 
-**v0.4.5 开发预览**　下文中的三句短练习、逐文件导入复核、点端口连线和分析选项见[本次更新](CHANGELOG.md)。上方下载链接仍指向已发布的 v0.4.4。
+**[本次更新](CHANGELOG.md)**　点输入或输出端口连线，快速统计可以转成工作流草稿。导入问卷时能按编号保留相同回答，导出时可以只选当前表。
 
 > 从 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 升级时，请先备份项目。打开原生版的“全部项目”，选择“迁移旧项目”，再核对[迁移报告](docs/migration.md)。
 
-> **第一次使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎、8 个模型和练习数据已随包提供。打开[操作精灵](docs/native-start.md#悬浮球和点选解释)，选“从空白项目练习”。使用 v0.4.4 便携包时选“城市交通 → 开始练习”。
+> **第一次使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎、8 个模型和练习数据已随包提供。在“全部项目”选[三句短练习](docs/first-analysis.md)，几次点击就能从词频表查到原句。
 
-> **试一批文档**　点“新建项目”，给空项目起名。打开“语料库 → 导入语料 → 示例数据”，选 `transport.csv` 再点“打开”。精灵会带你核对 18 条记录、搭建流程、运行和导出。按 Esc 退出引导后，可在原窗口继续操作。[三套练习](docs/tutorial-samples.md) · [更新记录](CHANGELOG.md)
+> **试一批文档**　选“城市交通 → 手动搭建”，给空项目起名。打开“语料库 → 导入语料 → 示例数据”，选 `transport.csv` 再点“打开”。精灵会带你核对 18 条记录、搭建流程、运行和导出。按 Esc 退出引导后，可在原窗口继续操作。[三套练习](docs/tutorial-samples.md) · [更新记录](CHANGELOG.md)
 
 ![从项目概览查看年度分布、高频词、处理步骤和最近运行](docs/screens/home.png)
 
@@ -30,7 +30,7 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 
 ## 先完成一次分析
 
-当前源码版可先选“三句短练习”，创建独立项目，预览并确认三条短评，再按默认值做快速统计。点“查原文”，看看“换乘”为什么出现了 3 次却只涉及 2 条短评。想自己搭建完整流程，按下面的步骤操作。
+选“三句短练习”，创建独立项目，预览并确认三条短评，再按默认值做快速统计。点“查原文”，看看“换乘”为什么出现了 3 次却只涉及 2 条短评。想自己搭建完整流程，按下面的步骤操作。
 
 1. 初次打开工作区，先在“全部项目”跟着悬浮球认识页面。点“下一步”逐项看，最后点“选练习”。也可点“跳过介绍”直接选课。这段介绍不会改动项目。
 2. 选“城市交通”，点“手动搭建”。在“新建项目”里起个名字，备注留空，不勾选基础工作流，点“创建项目”。到语料库点“导入语料”，进入“示例数据”，选 `transport.csv`，点“打开”。
@@ -48,6 +48,16 @@ TextFlow 是一款用 Rust 编写的本地文本分析工作台。把论文、�
 点“指着问”或按 **Shift+F1** 查看控件说明。在表单输入框里，**Shift+F1** 解释当前字段，**F2** 查找其他字段。
 
 按 **Ctrl+P** 搜索“结果 词频”或“节点 词频”，可在表格和工作流之间切换。按 **F1** 查看当前页面的离线指南。
+
+## 点两个端口连线
+
+节点左边是输入，右边是输出。点圆点或旁边的名称，再点另一端高亮的位置即可连接。比如把“构建网络”接到“网络指标”时，先从“网络节点表”接到“节点表输入”。第二条线可以反过来，从“边表输入”点回“网络边表”。
+
+| 节点表、边表分别接入 | 条件路由的两个输入和五个输出 |
+| --- | --- |
+| ![两条线分别连接节点表和边表](docs/screens/network-ports.png) | ![条件路由为每个输入、输出显示独立端口](docs/screens/route-ports.png) |
+
+按 **Esc** 取消，按 **Ctrl+Z** 撤销。按 **Shift+F1** 再点端口可查数据类型和相邻节点。原来的“从选中节点连线”菜单仍可使用。[连线与补齐切词步骤](docs/first-analysis.md#点击端口连线)
 
 ## 从摘要到主题地图
 
