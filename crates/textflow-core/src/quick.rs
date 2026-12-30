@@ -323,7 +323,7 @@ impl QuickResult {
             target,
             None,
             original,
-            crate::concordance::Basis::quick(&self.report, p),
+            &crate::concordance::Basis::quick(&self.report, p),
             crate::concordance::prefixes::quick(&self.report, field(p, "result_key"))?,
         )
     }

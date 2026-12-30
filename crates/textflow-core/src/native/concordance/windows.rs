@@ -297,7 +297,7 @@ fn replay_uses_the_same_sentence_cuts_and_tail_widths_as_live_counting() -> Resu
             .split_whitespace()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let result = collect(target, None, vec![original], basis, [("a", words)])?;
+        let result = collect(target, None, vec![original], &basis, [("a", words)])?;
         let doc = &result.documents[0];
         assert_eq!(result.occurrences, expected);
         if !cross && unit != PairUnit::Document {

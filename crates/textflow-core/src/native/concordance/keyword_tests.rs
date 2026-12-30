@@ -23,7 +23,7 @@ fn query(key: &str, row: Value, samples: &[(&str, &str, &[&str])]) -> Result<Con
         Target::for_row(key, &row).unwrap(),
         None,
         documents,
-        basis,
+        &basis,
         data,
     )
 }
@@ -221,7 +221,7 @@ fn quick_uses_the_ranked_prefix_but_preserves_protected_aliases_and_exact_counts
             Target::for_row(key, &row).unwrap(),
             None,
             originals,
-            Basis::quick(&report, &json!({"result_key":key})),
+            &Basis::quick(&report, &json!({"result_key":key})),
             prefixes::quick(&report, key)?,
         )
     };

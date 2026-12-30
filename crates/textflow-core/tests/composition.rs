@@ -7,6 +7,8 @@ use textflow_core::{
     workflow::Workflow,
 };
 
+#[path = "composition/bulk.rs"]
+mod bulk;
 #[path = "composition/field_cases.rs"]
 mod field_cases;
 #[path = "composition/library.rs"]

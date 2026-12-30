@@ -283,7 +283,7 @@ mod tests {
             target,
             None,
             docs,
-            Basis::quick(&report, &p),
+            &Basis::quick(&report, &p),
             prefixes::quick(&report, "keyword_result")?,
         )?;
         assert_eq!(data.occurrences, 4);

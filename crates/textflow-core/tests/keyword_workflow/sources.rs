@@ -165,7 +165,7 @@ fn paper_keywords_and_context_are_field_local_in_quick_and_saved_runs() -> Resul
     assert_eq!(meta["keyword_sources"][0]["title"], "Sentinel");
     assert_eq!(meta["keyword_sources"][0]["keyword_field"], "Hydrology");
     let evidence = |s: &mut Session, table: &Value, reference: Value| -> Result<()> {
-        for row in rows(table) {
+        for (at, row) in rows(table).iter().enumerate() {
             let (name, original) = match field(row, "source_fields") {
                 "title" => ("标题", "Sentinel"),
                 "keyword_field" => ("导入关键词 · 关键词", "Hydrology"),
@@ -198,6 +198,20 @@ fn paper_keywords_and_context_are_field_local_in_quick_and_saved_runs() -> Resul
                 field(row, "keyword").split_whitespace().count()
             );
             assert_eq!(passage.snippet(0, None, 120).text, original);
+            if reference["run_id"].is_string() {
+                let proof = s.call(
+                    TraceEvidence,
+                    &json!({"project_id":id,"run_id":reference["run_id"],
+                    "result_key":"keyword_result","index":at}),
+                    |_| {},
+                )?;
+                assert_eq!(proof["row_count"], 1, "{row}: {proof}");
+                let r = &proof["rows"][0];
+                assert_eq!(r["context"], original);
+                assert_eq!(r["raw_text"], original);
+                assert_eq!(r["keyword_source"], name);
+                assert_eq!(r["contribution"], 1);
+            }
             if row["scope"] == "project" && row["keyword"] == "hydrology" {
                 let file = s.call(
                     ExportConcordance,

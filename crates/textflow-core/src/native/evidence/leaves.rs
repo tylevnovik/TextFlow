@@ -35,6 +35,27 @@ impl Walk<'_> {
         let route = run["execution_plan"]["analysis_outputs"][key]["route"]
             .as_u64()
             .unwrap_or(1) as usize;
+        let has_stream = header(run, &result_key("filtered_documents", route)).is_some();
+        let batch = has_stream
+            && ids.len() > 1
+            && matches!(
+                base,
+                "frequency_table" | "term_year_table" | "selected_feature_terms"
+            );
+        let mut storage = if batch { self.cache.take() } else { None };
+        let request = json!({"run_id":rid,"project_id":self.pid,"result_key":key});
+        let lookup = if batch {
+            let mut lookup = concordance::prepare(self.source, run, &request, &mut storage)?;
+            lookup.index_terms(
+                ids.iter()
+                    .filter_map(|&i| table.get(i))
+                    .map(|row| field(row, "term")),
+                self.control,
+            )?;
+            Some(lookup)
+        } else {
+            None
+        };
         for &i in ids {
             self.control.check()?;
             let row = table.get(i).context("来源行号超出原始表范围")?;
@@ -48,12 +69,18 @@ impl Walk<'_> {
             } else {
                 Target::for_row(key, row)
             };
-            if let Some(query) =
-                target.filter(|_| header(run, &result_key("filtered_documents", route)).is_some())
-            {
+            if let Some(query) = target.filter(|_| has_stream) {
                 let label = query.label();
-                let p = json!({"run_id":rid,"project_id":self.pid,"result_key":key,"expected_count":row["cooccurrence_count"]});
-                let evidence = concordance::saved_cached(self.source, &p, query, &mut self.cache)?;
+                let evidence = if let Some(lookup) = &lookup {
+                    lookup.resolve(query)?
+                } else {
+                    // YAKE decides which title, keyword or body fields can
+                    // contribute from the selected candidate and its owner.
+                    let mut p = request.clone();
+                    p["target"] = json!(&query);
+                    p["expected_count"] = row["cooccurrence_count"].clone();
+                    concordance::prepare(self.source, run, &p, &mut self.cache)?.resolve(query)?
+                };
                 let mut hits = 0;
                 let mut matched = 0;
                 for d in evidence.documents {
@@ -75,6 +102,15 @@ impl Walk<'_> {
                         .iter()
                         .map(|at| (at + 1, d.hit_end(*at)))
                         .collect::<Vec<_>>();
+                    if !d.keyword_source.is_empty() {
+                        e["keyword_source"] = d.source_at(0).into();
+                        e["hit_fields"] = serde_json::to_string(
+                            &(0..d.positions.len())
+                                .map(|at| d.source_at(at))
+                                .collect::<Vec<_>>(),
+                        )?
+                        .into();
+                    }
                     e["doc_id"] = d.id.into();
                     e["title"] = d.title.into();
                     e["year"] = json!(d.year);
@@ -165,6 +201,9 @@ impl Walk<'_> {
                 }
                 self.push(e)?;
             }
+        }
+        if batch {
+            self.cache = storage;
         }
         Ok(())
     }
