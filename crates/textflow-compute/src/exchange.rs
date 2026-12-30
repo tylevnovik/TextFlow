@@ -508,9 +508,17 @@ fn scoped_report<'a>(
             .is_some_and(|n| n.main_path_mode.is_some())
     {
         notes.push(
-            "主路径由词项共现网络推导，边方向受端点顺序影响。共现关系本身不能证明文献引证方向。"
+            "共现骨干按无向最大生成森林提取。每行是一条连接，两个端点的次序不代表文献引证方向。"
                 .into(),
         );
+    }
+    if include("technology_indicators")
+        && let Some(t) = &o.technology
+    {
+        let end = t.indicator_current_year;
+        let start = end + 1 - o.tuning.recent_years;
+        notes.push(format!("技术指标以 {end} 为基准年，近期为 {start}–{end}，基期为 {}–{}。总量增长倍数为（近期次数 + 1）÷（基期次数 + 1）。年均比按各自窗口年数折算，基期为零时留空。",start-o.tuning.baseline_years,start-1));
+        notes.push("颠覆性得分 = 0.7 × 增长倍数 ÷（1 + 增长倍数）+ 0.3 × min(1, 5 × 中介中心性 + 2 × PageRank)。中心性未接入或未匹配时保留空值，网络贡献按零计入。".into());
     }
     for (key, label) in [
         ("result_gate", "阈值检查"),

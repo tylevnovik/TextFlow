@@ -356,3 +356,42 @@ fn duplicate_branch_edits_reuse_preparation_and_never_reuse_changed_results() ->
     assert_eq!(run(saved, 2)?, baseline);
     Ok(())
 }
+
+#[test]
+fn fixed_year_and_undirected_cooccurrences_are_compilation_contracts() -> Result<()> {
+    let c = Catalog::read()?;
+    let g = c.all()?;
+    let year = |v: Value| edit(&g, "technology_indicators", "indicator_current_year", v);
+    let mut missing = g.clone();
+    let n = missing
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_type == "technology_indicators")
+        .unwrap();
+    n.config["indicator_current_year"] = Value::Null;
+    let id = n.node_id.clone();
+    let issue = crate::inspect_workflow(&missing).unwrap_err();
+    assert_eq!(issue.node_id, Some(id));
+    assert!(issue.message.contains("基准年份"), "{issue:?}");
+    for year_number in [1998, 2004, 2031] {
+        let first = year(json!(year_number))?;
+        let second = year(json!(year_number))?;
+        assert_eq!(
+            first.technology.as_ref().unwrap().indicator_current_year,
+            year_number
+        );
+        assert_eq!(serde_json::to_vec(&first)?, serde_json::to_vec(&second)?);
+    }
+    let mut created = Workflow::default();
+    let id = created.add(c.definition("technology_indicators"), Default::default());
+    assert!(created.node(&id).unwrap().config["indicator_current_year"].is_i64());
+    let error = edit(
+        &g,
+        "main_path_analysis",
+        "main_path_mode",
+        json!("directed_citation_or_weighted_backbone"),
+    )
+    .unwrap_err();
+    assert!(format!("{error:#}").contains("共现词对没有引用方向"));
+    Ok(())
+}

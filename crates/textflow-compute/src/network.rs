@@ -215,6 +215,13 @@ impl Network {
             "边数上限和最低权重须为正数"
         );
         ensure!(
+            !matches!(
+                self.main_path_mode,
+                Some(Backbone::DirectedCitationOrWeightedBackbone)
+            ),
+            "共现词对没有引用方向。请使用无向共现骨干，或提供有向边表。"
+        );
+        ensure!(
             self.link_prediction_top_n != Some(0),
             "预测链接数量必须为正数"
         );
@@ -313,23 +320,14 @@ impl Network {
             })
         };
         let path = || {
-            self.main_path_mode.map(|mode| {
-                timed(
-                    match mode {
-                        Backbone::DirectedCitationOrWeightedBackbone => {
-                            "按词对方向求加权最长路径 · 有环时用 PageRank"
-                        }
-                        Backbone::CooccurrenceBackbone => "共现网络最大生成森林",
-                    },
-                    g,
-                    || {
-                        let mut rows = paths::path(g, mode);
-                        if cfg.path_limit > 0 {
-                            rows.truncate(cfg.path_limit);
-                        }
-                        rows
-                    },
-                )
+            self.main_path_mode.map(|_|{
+                let (mut rows,mut info)=timed("共现网络最大生成森林",g,|| paths::path(g,Backbone::CooccurrenceBackbone));
+                let total=rows.len();
+                if cfg.path_limit>0 { rows.truncate(cfg.path_limit); }
+                info.output_count=rows.len();
+                info.details=json!({"algorithm":"kruskal_maximum_spanning_forest","directed":false,"total_edges":total,"returned_edges":rows.len(),
+                    "interpretation":"无向共现强边，排列顺序没有引证含义"});
+                (rows,info)
             })
         };
         let links = || {

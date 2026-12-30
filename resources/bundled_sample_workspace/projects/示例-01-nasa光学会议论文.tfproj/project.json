@@ -1427,7 +1427,7 @@
             }
           ],
           "config": {
-            "main_path_mode": "directed_citation_or_weighted_backbone"
+            "main_path_mode": "cooccurrence_backbone"
           },
           "ui_state": {
             "collapsed": false,

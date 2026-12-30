@@ -50,10 +50,20 @@ impl Plan {
             )
             .map(serde_json::from_value)
             .transpose()?;
+            if let Some(n) = self.node("main_path_analysis")
+                && n.config
+                    .get("main_path_mode")
+                    .is_some_and(|v| v != "cooccurrence_backbone")
+            {
+                return Err(super::super::check::failure(
+                    n,
+                    "共现词对没有引用方向。请选用共现骨干，或从有方向的边表计算有向路径。".into(),
+                ));
+            }
             net.main_path_mode = value(
                 "main_path_analysis",
                 "main_path_mode",
-                json!("directed_citation_or_weighted_backbone"),
+                json!("cooccurrence_backbone"),
             )
             .map(serde_json::from_value)
             .transpose()?;
@@ -84,14 +94,18 @@ impl Plan {
                     &["graph_metrics"],
                 )?;
             }
-            let year = &self.config("technology_indicators")["indicator_current_year"];
-            let year = if year.is_null() {
-                let now = time::OffsetDateTime::now_utc();
-                now.to_offset(time::UtcOffset::local_offset_at(now).unwrap_or(time::UtcOffset::UTC))
-                    .year() as i64
-            } else {
-                serde_json::from_value(year.clone())?
-            };
+            let n = self
+                .node("technology_indicators")
+                .expect("enabled indicator node");
+            let year = n.config["indicator_current_year"]
+                .as_i64()
+                .filter(|y| (1..=9999).contains(y))
+                .ok_or_else(|| {
+                    super::super::check::failure(
+                        n,
+                        "请在技术指标中填写固定的基准年份，取值范围为 1 到 9999。".into(),
+                    )
+                })?;
             o.technology = Some(Technology {
                 indicator_current_year: year,
                 use_graph_metrics: metrics,

@@ -544,7 +544,7 @@ pub(super) fn item(
             .hint(if kind == "corpus_input" {
                 "可选项目年份或输入整数，留空不设限。"
             } else {
-                "可选项目年份或输入整数。"
+                "这是近期窗口的最后一年。请核对后保存，重跑会继续用这个年份。"
             }),
         ("conditional_router", "field") => combo()
             .value_caption(results::column_name)

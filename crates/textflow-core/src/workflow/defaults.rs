@@ -6,18 +6,37 @@ use serde_json::{Value, json};
 
 impl CatalogEntry {
     pub(super) fn default_config(&self) -> Value {
-        Value::Object(
+        let mut config = Value::Object(
             self.params
                 .iter()
                 .map(|p| (p.param_id.clone(), p.default_value.clone()))
                 .collect(),
-        )
+        );
+        // Suggestions are pinned when a node is created, never in Plan::compile.
+        if self.kind == "technology_indicators" && config["indicator_current_year"].is_null() {
+            let now = time::OffsetDateTime::now_utc();
+            let year = now
+                .to_offset(time::UtcOffset::local_offset_at(now).unwrap_or(time::UtcOffset::UTC))
+                .year();
+            config["indicator_current_year"] = json!(year);
+        }
+        config
     }
 
     /// Use only precomputed, bounded projections. No document scan on the UI thread.
     pub fn initial_config(&self, corpus: &Corpus) -> Value {
         let mut config = self.default_config();
         let kind = self.kind.as_str();
+        if kind == "technology_indicators"
+            && let Some(last) = corpus
+                .years()
+                .iter()
+                .filter_map(|(s, _)| s.parse::<i64>().ok())
+                .filter(|n| (1..=9999).contains(n))
+                .max()
+        {
+            config["indicator_current_year"] = json!(last);
+        }
         // Historical workflows with no space field stay on their 2-D
         // diagnostic. Fresh evaluations measure the vectors used for fitting.
         if kind == "cluster_evaluation" && config.get("evaluation_space").is_some() {

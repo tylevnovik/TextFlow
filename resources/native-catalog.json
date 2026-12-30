@@ -3757,7 +3757,7 @@
       "type": "main_path_analysis",
       "title": "主路径分析",
       "category": "analysis",
-      "description": "提取网络的主干路径。",
+      "description": "对无向共现网络计算最大生成森林，保留各连通分量中连接所有词项的强边。",
       "inputs": [
         {
           "port_id": "graph_node_table_in",
@@ -3783,13 +3783,9 @@
           "param_id": "main_path_mode",
           "label": "主路径模式",
           "kind": "enum",
-          "default_value": "directed_citation_or_weighted_backbone",
+          "default_value": "cooccurrence_backbone",
           "description": "",
           "options": [
-            {
-              "value": "directed_citation_or_weighted_backbone",
-              "label": "有向引用或加权骨干"
-            },
             {
               "value": "cooccurrence_backbone",
               "label": "共现骨干"
@@ -5548,10 +5544,10 @@
       "params": [
         {
           "param_id": "indicator_current_year",
-          "label": "当前年份",
+          "label": "基准年份",
           "kind": "number",
           "default_value": null,
-          "description": ""
+          "description": "近期窗口的最后一年。插入时建议项目最新年份，没有年份时填写当年。保存后不随时间改变。"
         },
         {
           "param_id": "recent_years",

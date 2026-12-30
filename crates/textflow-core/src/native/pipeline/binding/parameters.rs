@@ -217,7 +217,7 @@ impl NodeBinding {
                     ("keyword_extraction", "keyword_method") => "引擎默认算法",
                     ("tokenize", "phrase_matching") => "切词匹配口径",
                     ("tokenize", "preserve_domain_phrases") => "短语词表开关",
-                    ("technology_indicators", "indicator_current_year") => "本次编译年份",
+                    ("technology_indicators", "indicator_current_year") => "固定的基准年份",
                     ("semantic_rerank", "rerank_limit") => "上游检索候选上限",
                     (s, "neighbor_limit" | "duplicate_limit" | "search_limit")
                         if s.starts_with("semantic_") =>
