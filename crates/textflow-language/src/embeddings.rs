@@ -325,7 +325,8 @@ pub(super) fn run(
         }
         let doc = &records[entry.parent];
         let mut row = json!({"doc_id":doc.id,"title":doc.title,"year":doc.year,"unit_id":entry.id,
-            "unit":e.unit,"unit_index":entry.index,"start_byte":entry.range.start,"end_byte":entry.range.end,
+            "document_order":entry.parent+1,"vector_order":i+1,"input_source":e.source,
+            "input_digest":crate::input_digest(&entry.text),"unit":e.unit,"unit_index":entry.index,"start_byte":entry.range.start,"end_byte":entry.range.end,
             "snippet":entry.text.chars().take(180).collect::<String>(),
             "model":e.model,"dimensions":spec.dimensions,"windows":entry.pieces,"token_estimate":entry.weight as u64});
         if e.export_vectors {

@@ -20,7 +20,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
             "order_field",
             "对象顺序列",
             json!(""),
-            "默认按编号升序。可指定每个对象唯一的正整数次序，影响随机起点和并列处理。复现原文档分组时选 document_order。",
+            "默认按编号升序。可指定每个对象唯一的正整数次序，影响随机起点和并列处理。复现文档顺序选 document_order。段落和句向量选 vector_order。",
         )
     };
     let id = || {

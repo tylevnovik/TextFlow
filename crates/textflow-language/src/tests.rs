@@ -163,7 +163,14 @@ fn fp32_reuse_is_per_input_and_preserves_order() -> Result<()> {
     assert_eq!(two.details["batches"][0]["cache_hits"], 2);
     rows[1] = doc("b", "第二版");
     let three = test_run(&p, &rows, &mut f, Some(&file))?;
-    assert_eq!(three.tables["semantic_embedding"][1]["snippet"], "第二版");
+    let vectors = &three.tables["semantic_embedding"];
+    assert_eq!(vectors[1]["snippet"], "第二版");
+    assert_eq!(vectors[1]["input_digest"], input_digest("第二版"));
+    assert_eq!(vectors[2]["input_digest"], vectors[0]["input_digest"]);
+    for (i, row) in vectors.iter().enumerate() {
+        assert_eq!(row["document_order"], i + 1);
+        assert_eq!(row["vector_order"], i + 1);
+    }
     assert_eq!(f.inferences, 3);
     Ok(())
 }

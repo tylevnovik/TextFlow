@@ -7,6 +7,9 @@ use textflow_core::{
     workflow::Workflow,
 };
 
+#[path = "composition/field_cases.rs"]
+mod field_cases;
+
 struct Case {
     _temp: tempfile::TempDir,
     session: Session,

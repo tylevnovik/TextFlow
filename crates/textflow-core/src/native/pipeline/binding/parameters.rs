@@ -117,6 +117,41 @@ fn effective(n: &Node, k: &str, o: &Options) -> Option<Value> {
 }
 
 impl NodeBinding {
+    fn model_input(&mut self, kind: &str, plan: &crate::semantic::Plan) {
+        use crate::semantic::{ClassificationSource, TextSource};
+        let classifier = match kind {
+            "semantic_sentiment" => Some(plan.sentiment_options.source),
+            "semantic_zero_shot" => Some(plan.zero_shot_options.source),
+            "semantic_stance" => Some(plan.stance_options.source),
+            _ => None,
+        };
+        let src = if let Some(s) = classifier {
+            match s {
+                ClassificationSource::Body => "导入正文，仅去掉与标题相同的独立首行",
+                ClassificationSource::Title => "文档标题",
+                ClassificationSource::Original => "导入正文",
+            }
+        } else if kind == "semantic_embedding"
+            && let Some(embedding) = &plan.embedding
+        {
+            match embedding.source {
+                TextSource::Terms => {
+                    self.settings
+                        .insert("模型实际输入".into(), "当前词项按顺序用空格拼接".into());
+                    return;
+                }
+                TextSource::Original => "导入正文",
+                TextSource::TitleBody => "标题和导入正文，已含同名首行时不再加标题",
+            }
+        } else if kind == "semantic_ner" {
+            "导入正文"
+        } else {
+            return;
+        };
+        self.settings.insert("模型实际输入".into(), src.into());
+        self.notices.push(format!("模型读取{src}。清洗和词项过滤不会改写这份输入。需要脱敏时，请先检查语料中的标题与正文。"));
+    }
+
     pub(super) fn resolve(&mut self, n: &Node, o: &Options) {
         let kind = n.node_type.as_str();
         self.engine = env!("CARGO_PKG_VERSION").into();
@@ -154,6 +189,7 @@ impl NodeBinding {
         if let Some(plan) = o.semantic.as_ref()
             && kind.starts_with("semantic_")
         {
+            self.model_input(kind, plan);
             self.settings
                 .insert("本轮推理引擎".into(), format!("{:?}", plan.backend));
             if let Some(emb) = &plan.embedding
@@ -325,6 +361,26 @@ mod tests {
         let b = explain("table_input", json!({"table_text":"PRIVATE_DATA"}), &o);
         assert!(!serde_json::to_string(&b).unwrap().contains("PRIVATE_DATA"));
     }
+    #[test]
+    fn distinguishes_cleaned_tokens_from_classifier_source_in_same_round() {
+        let mut plan = Box::<crate::semantic::Plan>::default();
+        plan.embedding = Some(crate::semantic::Embedding {
+            source: crate::semantic::TextSource::Terms,
+            ..Default::default()
+        });
+        plan.stance_options.source = crate::semantic::ClassificationSource::Title;
+        let o = Options {
+            semantic: Some(plan),
+            ..Default::default()
+        };
+        let stance = explain("semantic_stance", json!({"claim":"not for output"}), &o);
+        assert_eq!(stance.settings["模型实际输入"], "文档标题");
+        assert!(stance.notices.iter().any(|msg| msg.contains("脱敏")));
+        let emb = explain("semantic_embedding", json!({}), &o);
+        assert!(emb.settings["模型实际输入"].contains("当前词项"));
+        assert!(emb.notices.iter().all(|msg| !msg.contains("脱敏")));
+    }
+
     #[test]
     fn effective_limits_use_the_actual_embedding_round_and_preserve_the_request() {
         let mut o = Options::default();

@@ -606,6 +606,7 @@ pub(super) fn semantic_name(s: &str) -> &str {
         "source_unit_id" => "来源单元",
         "target_unit_id" => "目标单元",
         "document_order" => "语料内次序",
+        "vector_order" => "向量单元次序",
         "first_object" => "初始对象",
         "medoid_id" => "代表对象编号",
         "distance_to_medoid" => "距代表对象",
