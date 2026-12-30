@@ -9,6 +9,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 mod aggregate;
 mod combine;
+pub(crate) use combine::join_keys;
+pub use combine::{JoinForecast, forecast_join};
 mod derive;
 #[cfg(test)]
 mod tests;

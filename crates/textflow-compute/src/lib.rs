@@ -547,7 +547,12 @@ fn run_impl(
         control.check()?;
         for step in &options.table_steps {
             control.check()?;
-            step.run(&mut tables, &mut operations, options.preview_stages)?;
+            step.run(
+                &mut tables,
+                &mut operations,
+                options.preview_stages,
+                control,
+            )?;
         }
         batches.push("table_operations");
     }

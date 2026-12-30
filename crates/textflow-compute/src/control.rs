@@ -127,6 +127,7 @@ impl TableStep {
         t: &mut Tables,
         ops: &mut BTreeMap<String, StageRun>,
         preview: bool,
+        control: &crate::RunControl,
     ) -> Result<()> {
         let timer = Instant::now();
         let read = |port: &str| -> Result<Vec<Value>> {
@@ -140,7 +141,13 @@ impl TableStep {
             Transform::JoinResults(config) => {
                 let left = read("left_table_in")?;
                 let right = read("right_table_in")?;
-                let joined = config.apply(&left, &right)?;
+                let (left_len, right_len) = (left.len(), right.len());
+                let frame = config.combine(left, right, control)?;
+                let joined = frame.rows;
+                let mut audit = frame.audit;
+                audit["left_rows"] = left_len.into();
+                audit["right_rows"] = right_len.into();
+                audit["join_type"] = json!(config.join_type);
                 let output = joined.len();
                 let samples = if preview {
                     joined.iter().take(5).cloned().collect()
@@ -151,10 +158,10 @@ impl TableStep {
                 (
                     "join_results",
                     "多键哈希连接",
-                    left.len() + right.len(),
+                    left_len + right_len,
                     output,
                     samples,
-                    json!({"left_rows":left.len(),"right_rows":right.len(),"join_type":config.join_type}),
+                    audit,
                 )
             }
             Transform::ConditionalRouter(cfg) => {
@@ -245,7 +252,7 @@ mod tests {
             vec![json!({"doc_id":"one"}), json!({"doc_id":"two"})],
         );
         let mut ops = BTreeMap::new();
-        step.run(&mut table, &mut ops, true)?;
+        step.run(&mut table, &mut ops, true, &crate::RunControl::default())?;
         let summary = &table.extra["result_gate_summary"][0];
         assert_eq!(summary["observed_value"], observed, "{config}");
         assert_eq!(summary["passed"], pass, "{config}");
@@ -369,7 +376,7 @@ mod tests {
         ]))?;
         let mut ops = BTreeMap::new();
         for step in &steps {
-            step.run(&mut table, &mut ops, true)?;
+            step.run(&mut table, &mut ops, true, &crate::RunControl::default())?;
         }
         assert_eq!(table.extra["result_gate_summary"][0]["passed"], true);
         assert!(table.extra["passed_table"].is_empty());
@@ -379,7 +386,12 @@ mod tests {
         let step: TableStep = serde_json::from_value(
             json!({"inputs":{"payload_in":"records"},"action":{"step":"manual_review_gate","config":{"review_id":"p1","status":"resolved"}}}),
         )?;
-        step.run(&mut table, &mut BTreeMap::new(), true)?;
+        step.run(
+            &mut table,
+            &mut BTreeMap::new(),
+            true,
+            &crate::RunControl::default(),
+        )?;
         assert_eq!(table.extra["approved_payload"], table.extra["records"]);
         Ok(())
     }

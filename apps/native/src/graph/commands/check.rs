@@ -9,7 +9,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         self.graph.checking = None;
-        let mut result = textflow_core::inspect_workflow(&self.graph.draft);
+        let mut result = self.ws.inspect_workflow(&self.graph.draft);
         if result.is_err() && coach::editable(self).is_ok() {
             let wiring = self.graph.draft.wiring(&self.ws);
             if !wiring.choices.is_empty() || (always_show && !wiring.automatic.is_empty()) {
@@ -24,7 +24,7 @@ impl Studio {
                     "已补齐 {} 条连接。Ctrl+K 查看依据，Ctrl+Z 可撤销",
                     wiring.automatic.len()
                 ));
-                result = textflow_core::inspect_workflow(&self.graph.draft);
+                result = self.ws.inspect_workflow(&self.graph.draft);
             }
         }
         let plan = match result {

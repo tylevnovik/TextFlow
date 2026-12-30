@@ -156,8 +156,18 @@ fn repeated_join_checks_multiplicity_and_retains_unmatched_slots() {
     assert_eq!(c.audit["unmatched_left"], 1);
     assert_eq!(c.audit["unmatched_right"], 2);
     assert_eq!(c.origins[3], vec![Origin(0, 1), Origin(1, 1)]);
-    assert_eq!(c.origins[4], vec![Origin(0, 2)]);
-    assert_eq!(c.origins[5], vec![Origin(1, 2)]);
+    assert_eq!(c.origins[4], vec![Origin(1, 2)]);
+    assert_eq!(c.origins[5], vec![Origin(0, 2)]);
+    let forecast = forecast_join(&a, &b, &cfg, &RunControl::default()).unwrap();
+    assert_eq!(forecast.estimated_rows, c.rows.len());
+    assert_eq!(
+        (
+            forecast.left_duplicates,
+            forecast.missing_left,
+            forecast.missing_right
+        ),
+        (1, 1, 1)
+    );
     cfg["join_type"] = "inner".into();
     let d = two("join_results", cfg.clone(), &c, &b).unwrap();
     assert_eq!(d.rows.len(), 9);

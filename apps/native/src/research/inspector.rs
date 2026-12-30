@@ -113,7 +113,7 @@ pub(super) fn record(s: &Studio, r: &Value, n: &Value) -> Vec<Item> {
             "当前草稿 · 尚未验证新结果",
             "这里列出当前接线，供对照。下方产物仍来自所选历史运行。",
         ));
-        match textflow_core::inspect_workflow(draft) {
+        match s.ws.inspect_workflow(draft) {
             Ok(plan) => {
                 if let Some(b) = plan.bindings.nodes.get(id) {
                     describe(&mut fields, b, None);
@@ -233,7 +233,7 @@ impl Studio {
             "这是草稿",
             "这个节点还没有本流程的执行记录。这里可核对接线与设置，按 F5 运行后才能查看真实数据。",
         )];
-        match textflow_core::inspect_workflow(g) {
+        match self.ws.inspect_workflow(g) {
             Ok(plan) if plan.bindings.nodes.contains_key(&n.node_id) => {
                 describe(&mut fields, &plan.bindings.nodes[&n.node_id], None)
             }

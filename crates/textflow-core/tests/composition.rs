@@ -129,6 +129,21 @@ fn joined_tables_are_not_overwritten_and_reopen_with_immediate_provenance() -> R
         textflow_core::views::input_columns(&c.g, &gr, 0, |_| vec![]),
         ["id", "name", "score", "year"]
     );
+    let inspected = c.ws.inspect_workflow(&c.g).unwrap();
+    assert_eq!(
+        inspected.bindings.nodes[&x].settings["连接规模"],
+        "3 行 × 3 列"
+    );
+    assert!(inspected.bindings.nodes[&y].settings["连接规模"].contains("读取实际输入"));
+    let mut bad = c.g.clone();
+    bad.node_mut(&gr).unwrap().config["value_field"] = json!("absent_column");
+    let check = c.ws.inspect_workflow(&bad).unwrap();
+    assert!(
+        check.bindings.nodes[&gr]
+            .notices
+            .iter()
+            .any(|s| s.contains("absent_column"))
+    );
     c.run()?;
     c.open()?;
     assert_eq!(c.last()["status"], "completed");

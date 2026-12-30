@@ -233,6 +233,7 @@ pub(super) fn run(
                 &mut first.tables,
                 &mut first.operations,
                 first.options.preview_stages,
+                control,
             )?;
         }
         first.batches.push("table_operations");

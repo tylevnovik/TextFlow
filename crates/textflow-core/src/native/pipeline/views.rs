@@ -162,7 +162,7 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
     Ok(())
 }
 
-fn parse_table(text: &str) -> Result<Vec<Value>> {
+pub(super) fn parse_table(text: &str) -> Result<Vec<Value>> {
     let (mut reader, columns) = crate::views::pasted_reader(text)?;
     let mut data = vec![];
     for row in reader.records() {

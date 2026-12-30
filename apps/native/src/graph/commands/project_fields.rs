@@ -423,30 +423,10 @@ fn effective(kind: &str, key: &str, alias: &str, cfg: &Value) -> Vec<Value> {
 
 /// Suggest only fields of this wire, without querying the database on the UI thread.
 pub(super) fn input_fields(g: &Workflow, id: &str, slot: usize, ws: &Workspace) -> Choices {
-    textflow_core::views::input_columns(g, id, slot, |artifact| {
-        ws.current_project
-            .iter()
-            .flat_map(|p| {
-                p.table_sources.iter().chain(
-                    p.run_history
-                        .iter()
-                        .rev()
-                        .flat_map(|r| rows(&r["artifacts"])),
-                )
-            })
-            .find(|a| a["artifact_id"] == artifact || a["id"] == artifact)
-            .map(|a| {
-                rows(&a["columns"])
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
-    })
-    .iter()
-    .map(|s| column(s))
-    .collect()
+    textflow_core::views::input_columns(g, id, slot, |id| ws.artifact_columns(id))
+        .iter()
+        .map(|s| column(s))
+        .collect()
 }
 
 pub(super) fn item(

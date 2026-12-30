@@ -68,11 +68,53 @@ pub(super) fn subset(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) ->
     Ok(out)
 }
 
-pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct JoinForecast {
+    pub estimated_rows: usize,
+    pub columns: usize,
+    pub unmatched_left: usize,
+    pub unmatched_right: usize,
+    pub missing_left: usize,
+    pub missing_right: usize,
+    pub right_duplicates: usize,
+    pub left_duplicates: usize,
+}
+
+pub fn forecast_join(
+    a: &Frame,
+    b: &Frame,
+    cfg: &Value,
+    control: &RunControl,
+) -> Result<JoinForecast> {
+    Ok(plan_join(a, b, cfg, control)?.forecast)
+}
+
+struct JoinPlan<'a> {
+    keys: Vec<String>,
+    columns: Vec<String>,
+    extra: Vec<(&'a String, String)>,
+    index: HashMap<Vec<&'a Value>, Vec<usize>>,
+    keep_left: bool,
+    keep_right: bool,
+    forecast: JoinForecast,
+}
+
+pub(crate) fn join_keys(cfg: &Value) -> Vec<String> {
     let mut keys = list(cfg, "join_keys");
     if keys.is_empty() {
         keys = list(cfg, "join_keys_text");
     }
+    keys
+}
+
+fn plan_join<'a>(
+    a: &Frame,
+    b: &'a Frame,
+    cfg: &Value,
+    control: &RunControl,
+) -> Result<JoinPlan<'a>> {
+    control.check()?;
+    let keys = join_keys(cfg);
     ensure!(!keys.is_empty(), "请指定连接键");
     names(a, &keys)?;
     names(b, &keys)?;
@@ -92,7 +134,7 @@ pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> R
     let (keep_left, keep_right) = match text(cfg, "join_type") {
         "left" => (true, false),
         "right" => (false, true),
-        "inner" => (false, false),
+        "inner" | "" => (false, false),
         "outer" => (true, true),
         _ => bail!("请检查连接方式"),
     };
@@ -109,7 +151,7 @@ pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> R
         }
         index.entry(k).or_default().push(i);
     }
-    let mut matched = HashSet::new();
+    let mut left_keys = HashSet::new();
     let (mut missing_left, mut estimate, mut unmatched_left, mut matched_right) =
         (0, 0usize, 0usize, 0usize);
     for (i, r) in a.rows.iter().enumerate() {
@@ -117,10 +159,14 @@ pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> R
         let k = key(r, &keys);
         if k.iter().any(|v| missing(v)) {
             missing_left += 1;
+            unmatched_left += 1;
+            continue;
         }
-        if let Some(ids) = index.get(&k) {
+        let ids = index.get(&k);
+        let first = left_keys.insert(k);
+        if let Some(ids) = ids {
             estimate = estimate.saturating_add(ids.len());
-            if matched.insert(k) {
+            if first {
                 matched_right += ids.len();
             }
         } else {
@@ -134,6 +180,57 @@ pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> R
     if keep_right {
         estimate = estimate.saturating_add(unmatched_right);
     }
+    let forecast = JoinForecast {
+        estimated_rows: estimate,
+        columns: columns.len(),
+        unmatched_left,
+        unmatched_right,
+        missing_left,
+        missing_right,
+        right_duplicates: b.rows.len() - index.len() - missing_right,
+        left_duplicates: a.rows.len() - left_keys.len() - missing_left,
+    };
+    Ok(JoinPlan {
+        keys,
+        columns,
+        extra,
+        index,
+        keep_left,
+        keep_right,
+        forecast,
+    })
+}
+
+fn compare(a: &Value, b: &Value) -> Ordering {
+    match (a, b) {
+        (Value::Null, Value::Null) => Ordering::Equal,
+        (Value::Null, _) => Ordering::Greater,
+        (_, Value::Null) => Ordering::Less,
+        (Value::Number(x), Value::Number(y)) => x
+            .as_f64()
+            .partial_cmp(&y.as_f64())
+            .unwrap_or(Ordering::Equal),
+        (Value::String(x), Value::String(y)) => x.cmp(y),
+        (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
+        // Include a stable type rank. Lexical comparisons between mixed numbers
+        // and strings can otherwise make numeric ordering non-transitive.
+        _ => serde_json::to_string(a)
+            .unwrap()
+            .cmp(&serde_json::to_string(b).unwrap()),
+    }
+}
+
+pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
+    let JoinPlan {
+        keys,
+        columns,
+        extra,
+        index,
+        keep_left,
+        keep_right,
+        forecast,
+    } = plan_join(a, b, cfg, control)?;
+    let estimate = forecast.estimated_rows;
     capacity(estimate, columns.len())?;
     let mut pairs = Vec::with_capacity(estimate);
     let mut used = vec![false; b.rows.len()];
@@ -156,6 +253,18 @@ pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> R
         }
         if !keep_left {
             pairs.sort_by_key(|p| p.1);
+        } else {
+            let source = |(l, r): &(Option<usize>, Option<usize>)| match l {
+                Some(i) => &a.rows[*i],
+                None => &b.rows[r.expect("one side is present")],
+            };
+            pairs.sort_by(|x, y| {
+                let (x, y) = (source(x), source(y));
+                keys.iter()
+                    .map(|k| compare(&x[k], &y[k]))
+                    .find(|c| !c.is_eq())
+                    .unwrap_or(Ordering::Equal)
+            });
         }
     }
     ensure!(pairs.len() == estimate, "连接行数与预估不同");
@@ -182,8 +291,8 @@ pub(super) fn join(a: &Frame, b: &Frame, cfg: &Value, control: &RunControl) -> R
             .collect();
         out.push(Value::Object(row), origins)?;
     }
-    out.audit = json!({"join_keys":keys,"estimated_rows":estimate,"unmatched_left":unmatched_left,
-        "unmatched_right":unmatched_right,"missing_left":missing_left,"missing_right":missing_right,
-        "right_duplicates":b.rows.len()-index.len()-missing_right,"nulls_match":false});
+    out.audit = serde_json::to_value(forecast)?;
+    out.audit["join_keys"] = json!(keys);
+    out.audit["nulls_match"] = false.into();
     Ok(out)
 }

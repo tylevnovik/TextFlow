@@ -421,6 +421,30 @@ pub const DICTIONARIES: [&str; 8] = [
     "regex_rules",
 ];
 
+impl Workspace {
+    /// Frozen column names from the selected source or historical artifact.
+    pub fn artifact_columns(&self, artifact: &str) -> Vec<String> {
+        self.current_project
+            .iter()
+            .flat_map(|p| {
+                p.table_sources.iter().chain(
+                    p.run_history
+                        .iter()
+                        .rev()
+                        .flat_map(|r| rows(&r["artifacts"])),
+                )
+            })
+            .find(|a| a["artifact_id"] == artifact || a["id"] == artifact)
+            .map(|a| {
+                rows(&a["columns"])
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

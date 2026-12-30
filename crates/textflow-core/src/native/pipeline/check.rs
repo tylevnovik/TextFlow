@@ -1,5 +1,6 @@
 //! Explain the same port-aware plan that will run. Never touch the workspace,
 //! tokenize input, compile dictionaries, or create output files during inspection.
+mod columns;
 use super::plan::{Plan, SINKS};
 use crate::workflow::{Node, Workflow};
 use crate::{model::Workspace, resources::Forecast};
@@ -126,6 +127,14 @@ pub(super) fn failure(n: &Node, msg: String) -> anyhow::Error {
 }
 
 pub fn inspect_workflow(workflow: &Workflow) -> Result<Inspection, Issue> {
+    inspect(workflow, None)
+}
+impl Workspace {
+    pub fn inspect_workflow(&self, workflow: &Workflow) -> Result<Inspection, Issue> {
+        inspect(workflow, Some(self))
+    }
+}
+fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Issue> {
     let plan = Plan::compile(workflow.clone()).map_err(|error| {
         let at = error.downcast_ref::<At>().map(|v| v.0.clone());
         Issue {
@@ -186,6 +195,7 @@ pub fn inspect_workflow(workflow: &Workflow) -> Result<Inspection, Issue> {
         None
     };
     let mut bindings = plan.bindings();
+    let mut schemas = columns::Columns::default();
     let mut blocked = std::collections::BTreeMap::new();
     let mut viable = !plan.table_only();
     let mut failure = None;
@@ -195,15 +205,15 @@ pub fn inspect_workflow(workflow: &Workflow) -> Result<Inspection, Issue> {
             .any(|(s, _, _)| blocked.contains_key(&s.node_id))
         {
             Some("上游字段需要修正，当前路径将跳过。".to_owned())
-        } else if n.node_type == "map_terms" {
-            let columns = crate::views::input_columns(&plan.graph, &n.node_id, 0, |_| vec![]);
-            ["term_field", "weight_field"]
-                .into_iter()
-                .map(|k| crate::model::field(&n.config, k).trim())
-                .find(|s| !columns.is_empty() && !columns.iter().any(|c| c == s))
-                .map(|s| format!("上游没有列「{s}」，请在「{}」重新选列。", n.label))
         } else {
-            None
+            schemas
+                .visit(
+                    n,
+                    bindings.nodes.get_mut(&n.node_id).expect("plan binding"),
+                    ws,
+                )
+                .err()
+                .map(|e| format!("{e:#}"))
         };
         if let Some(why) = notice {
             if failure.is_none() {
