@@ -7,6 +7,7 @@ mod canvas_view;
 pub(crate) mod catalog;
 pub(crate) mod coach;
 mod commands;
+mod components;
 mod labels;
 mod navigator;
 mod orb;
@@ -154,6 +155,7 @@ enum Drag {
 #[derive(Default)]
 pub struct Graph {
     pub draft: Workflow,
+    groups: components::Groups,
     saved: Workflow,
     tree_compact: bool,
     pub dirty: bool,
@@ -209,6 +211,7 @@ impl Graph {
                 != self.draft.workflow_id;
         if reset {
             self.incremental = false;
+            self.groups = components::Groups::default();
         }
         self.draft = workflow.cloned().unwrap_or_default();
         self.saved = self.draft.clone();
@@ -219,6 +222,7 @@ impl Graph {
         self.undo.clear();
         self.redo.clear();
         self.prior_drafts.clear();
+        self.groups.clear();
         self.refresh_projection();
         if reset || self.draft.node(&self.selected).is_none() {
             self.selected = self
@@ -335,7 +339,12 @@ impl Graph {
                 z: 1.,
             };
         }
-        for n in &self.draft.nodes {
+        for n in self
+            .draft
+            .nodes
+            .iter()
+            .filter(|n| self.groups.visible(&n.node_id))
+        {
             x1 = x1.min(self.axis.map(n.position.x) * SX);
             y1 = y1.min(self.visual_y(n) * SY);
             x2 = x2.max(self.axis.map(n.position.x) * SX + WIDTH);
@@ -393,6 +402,8 @@ impl Graph {
         }
     }
     pub(super) fn center(&mut self, id: &str) {
+        self.groups.clear();
+        self.expand_member(id);
         if let Some(n) = self.draft.node(id) {
             self.selected = id.to_string();
             self.reveal_selected();
@@ -484,6 +495,7 @@ impl Graph {
         if let Some(last) = from.pop() {
             to.push(std::mem::replace(&mut self.draft, last));
             self.dirty = self.draft != self.saved;
+            self.groups.clear();
             self.refresh_projection();
             if refit {
                 self.camera = self.fit_workflow();
@@ -501,7 +513,7 @@ impl Graph {
     pub fn remove(&mut self, id: &str) {
         self.start_edit();
         self.draft.remove(id);
-        self.space_rows();
+        self.refresh_projection();
         self.selected = self
             .draft
             .nodes
@@ -540,19 +552,30 @@ impl Graph {
                 if let Some(node) = self.draft.node_mut(id) {
                     // Auto-arrange produces fractional coordinates. A simple
                     // click, even after a round trip, must leave them intact.
-                    if f32::from(d.x).hypot(f32::from(d.y)) < 3. {
-                        node.position = *original;
-                        return;
-                    }
-                    node.position = Position {
-                        x: self
-                            .axis
-                            .unmap(
-                                self.axis.map(original.x) + f32::from(d.x) / (SX * self.camera.z),
-                            )
-                            .round(),
-                        y: (original.y + f32::from(d.y) / (SY * self.camera.z)).round(),
+                    node.position = if f32::from(d.x).hypot(f32::from(d.y)) < 3. {
+                        *original
+                    } else {
+                        Position {
+                            x: self
+                                .axis
+                                .unmap(
+                                    self.axis.map(original.x)
+                                        + f32::from(d.x) / (SX * self.camera.z),
+                                )
+                                .round(),
+                            y: (original.y + f32::from(d.y) / (SY * self.camera.z)).round(),
+                        }
                     };
+                    let dx = node.position.x - original.x;
+                    let dy = node.position.y - original.y;
+                    for (other, start) in &self.groups.moving {
+                        if let Some(peer) = self.draft.node_mut(other) {
+                            peer.position = Position {
+                                x: start.x + dx,
+                                y: start.y + dy,
+                            };
+                        }
+                    }
                 }
             }
             None => {}
@@ -571,6 +594,12 @@ impl Graph {
                 self.wire = None;
             }
             Some(Drag::Node { original, id, .. }) => {
+                let moving = std::mem::take(&mut self.groups.moving);
+                for (other, start) in &moving {
+                    if let Some(peer) = self.draft.node_mut(other) {
+                        peer.position = *start;
+                    }
+                }
                 if let Some(n) = self.draft.node_mut(&id) {
                     let pos = std::mem::replace(&mut n.position, original);
                     if !cancel && pos != original {
@@ -582,6 +611,14 @@ impl Graph {
                             x: pos.x,
                             y: pos.y + shift,
                         };
+                        for (other, start) in moving {
+                            if let Some(peer) = self.draft.node_mut(&other) {
+                                peer.position = Position {
+                                    x: start.x + pos.x - original.x,
+                                    y: start.y + pos.y + shift - original.y,
+                                };
+                            }
+                        }
                         self.space_rows();
                     }
                 }
@@ -684,6 +721,8 @@ impl Studio {
                 self.notice.clear();
             }
             "escape" if g.drag.is_none() && g.traced_from.is_some() => g.toggle_trace(),
+            "escape" if g.drag.is_none() && g.marked().len() > 1 => g.groups.clear(),
+            "space" if g.groups.group(&g.selected).is_some() => g.toggle_group(),
             "f" => g.toggle_trace(),
             "l" => self.arrange_nodes(cx),
             "pagedown" => g.step(true),
@@ -838,7 +877,7 @@ impl Studio {
                 .as_ref()
                 .is_none_or(|rows| rows.contains(&index));
             let id = n.node_id.clone();
-            let on = g.selected == id;
+            let on = g.groups.selected(&id, &g.selected);
             let (glyph, color, _) = self.class(n, p);
             let status = self.node_status(&id);
             let tip = format!("{}  ·  {}", n.label, n.node_type);
@@ -885,7 +924,12 @@ impl Studio {
                     })
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                        if s.select_graph_node(&id, w, cx).is_ok() && e.click_count() >= 2 {
+                        if e.modifiers().control || e.modifiers().platform {
+                            s.graph.expand_member(&id);
+                            s.graph.mark(&id);
+                            w.focus(&s.focus, cx);
+                            cx.notify();
+                        } else if s.select_graph_node(&id, w, cx).is_ok() && e.click_count() >= 2 {
                             s.edit_node(w, cx)
                         }
                     })),

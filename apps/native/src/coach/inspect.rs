@@ -183,6 +183,12 @@ impl Targets {
                     avoid.actions.push(t.bounds);
                     continue;
                 }
+                Subject::Region("workflow-list") => {
+                    // Outlines are real navigation. The expanded helper must not
+                    // cover the list used to enter a collapsed component.
+                    avoid.actions.push(t.bounds);
+                    continue;
+                }
                 Subject::Region("reading-full") => {
                     // Keep the beginning of the document heading and its ID
                     // visible even when the other side has to host the card.
@@ -345,6 +351,7 @@ impl Studio {
         if self.orb_inspecting()
             || self.orb_touring()
             || id == "reading-full"
+            || (id == "workflow-list" && self.coach.orb.expanded)
             || (id == "results-view"
                 && !self.coach.orb.expanded
                 && self.prefs.orb_position.is_none())

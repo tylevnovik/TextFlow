@@ -641,6 +641,12 @@ impl Editor {
         let mut ordinary = 0f32;
         let mut details = 0f32;
         for (i, (f, control)) in self.form.fields.iter().zip(&self.controls).enumerate() {
+            if self.form.node.is_none()
+                && self.form.field_visibility.is_some()
+                && !self.form.active(i)
+            {
+                continue;
+            }
             let extra = if f.current_hint().is_empty() { 0. } else { 24. };
             let mut h = match &f.kind {
                 Kind::Pick(_) if f.expandable => 65.,

@@ -143,6 +143,14 @@ impl Workspace {
             )?;
         }
         let filtered = b.append(&words, "token_corpus", "filter_terms", "token_corpus_in")?;
+        let preprocessing = b
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| !matches!(n.node_type.as_str(), "corpus_input" | "dictionary_input"))
+            .map(|n| n.node_id.clone())
+            .collect::<Vec<_>>();
+        b.graph.group("清洗、切词与筛选", &preprocessing)?;
         for (enabled, kind) in [
             (o.frequency, "frequency_statistics"),
             (o.term_document, "term_document_analysis"),

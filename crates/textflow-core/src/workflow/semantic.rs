@@ -390,6 +390,20 @@ impl SemanticTemplate {
                 }
             }
         }
+        if added.len() > 1 {
+            let title = match self.preset {
+                Map => "语义地图",
+                Search => "语义检索",
+                Compare => "文档比较",
+                Phrases => "语义关键词",
+                Research => "研究主题",
+                Read => "阅读与标注",
+                Classify => "分类",
+                Stance => "立场判断",
+                Vectors => "文档向量",
+            };
+            graph.group(title, &added)?;
+        }
         let inspection = crate::inspect_workflow(&graph)
             .map_err(|issue| anyhow::anyhow!("{}", issue.message))?;
         Ok(SemanticEdit {

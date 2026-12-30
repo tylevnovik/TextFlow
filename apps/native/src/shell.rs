@@ -71,6 +71,7 @@ pub enum Confirm {
     Discard,
     Exit,
     RemoveNode(String),
+    RemoveSet(Vec<String>),
 }
 
 // Snapshot the approved execution policy before asynchronous draft saving.
@@ -881,6 +882,7 @@ impl Studio {
                 Confirm::Discard => self.graph.load(self.ws.workflow(), true),
                 Confirm::Exit => w.remove_window(),
                 Confirm::RemoveNode(id) => self.graph.remove(&id),
+                Confirm::RemoveSet(ids) => self.graph.remove_set(&ids),
             }
         }
         cx.notify()
@@ -957,6 +959,7 @@ impl Studio {
                     self.dropped_files(&content, w, cx);
                 }
                 "s" if self.graph.dirty => self.save_graph(w, cx),
+                "g" if self.page == Page::Workflow => self.component_manager(w, cx),
                 "d" if self.page == Page::Workflow => self.branch_node(w, cx),
                 "k" if self.page == Page::Workflow => {
                     self.check_graph(true, w, cx);

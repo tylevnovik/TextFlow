@@ -3,6 +3,8 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
+mod components;
+pub use components::{Component, Fragment, RECIPES, Recipe, Socket};
 mod connections;
 mod defaults;
 mod tiers;
@@ -499,6 +501,7 @@ impl Workflow {
     }
 
     pub fn remove(&mut self, id: &str) {
+        self.forget_member(id);
         self.nodes.retain(|n| n.node_id != id);
         self.edges.retain(|e| e.from_node != id && e.to_node != id);
         if let Some(groups) = self.meta.get_mut("groups").and_then(Value::as_array_mut) {

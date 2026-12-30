@@ -317,6 +317,23 @@ impl Studio {
     }
 
     pub(crate) fn orb_node_explanation(&self, id: &str) -> Option<(String, String)> {
+        if let Some(group) = self.graph.groups.folded(id) {
+            let names = group
+                .nodes
+                .iter()
+                .filter_map(|id| self.graph.draft.node(id))
+                .map(|n| n.label.as_str())
+                .take(8)
+                .collect::<Vec<_>>()
+                .join("、");
+            return Some((
+                format!("{} · 已折叠", group.title),
+                format!(
+                    "这个组合包含 {} 个真实步骤，包括{names}。双击画布上的组合，或在左侧列表点其中一步，就能展开查看参数、连线和结果。按空格重新折叠。",
+                    group.nodes.len()
+                ),
+            ));
+        }
         let info = self.orb_node(id)?;
         Some(info.overview(
             self.node_status(id),

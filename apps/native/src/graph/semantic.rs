@@ -545,7 +545,11 @@ impl Studio {
                     }
                     s.graph.traced_from = None;
                     s.graph.refresh_projection();
-                    s.graph.center(&edit.focus);
+                    if let Some(g)=s.graph.groups.group(&edit.focus).cloned(){
+                        s.graph.focus_group(&g);
+                    } else {
+                        s.graph.center(&edit.focus);
+                    }
                     s.graph.tree.scroll_to_bottom();
                     s.notice
                         .done(format!("已连接 {count} 个节点，保存后可运行"));

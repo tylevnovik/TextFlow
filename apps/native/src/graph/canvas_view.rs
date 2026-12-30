@@ -32,7 +32,9 @@ impl Studio {
         let id = n.node_id.clone();
         let off = n.bypassed();
         let phase = self.node_status(&n.node_id);
-        let title = n.label.clone();
+        let component = self.graph.groups.folded(&id);
+        let folded = component.is_some();
+        let title = component.map_or_else(|| n.label.clone(), |g| g.title.clone());
         let status = if off {
             "已旁路"
         } else if phase.is_empty() {
@@ -48,7 +50,10 @@ impl Studio {
             line(p)
         };
         let mut tile = col()
-            .id(format!("node-{}", n.node_id))
+            .id(component.map_or_else(
+                || format!("node-{}", n.node_id),
+                |g| format!("component-card-{}", g.id),
+            ))
             .absolute()
             .left(px(t.x))
             .top(px(t.y))
@@ -70,8 +75,15 @@ impl Studio {
             .hover(move |s| s.border_color(rgb(t.color)))
             .cursor_pointer()
             .when(t.dim, |d| d.opacity(0.37))
-            .aria_label(n.label.clone())
-            .tooltip(move |w, cx| Tooltip::new(format!("{title} · 双击编辑参数")).build(w, cx))
+            .aria_label(title.clone())
+            .tooltip(move |w, cx| {
+                Tooltip::new(if folded {
+                    format!("{title} · 双击或按空格展开真实节点")
+                } else {
+                    format!("{title} · 双击编辑参数，Ctrl 点击可多选")
+                })
+                .build(w, cx)
+            })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
@@ -80,18 +92,21 @@ impl Studio {
                     if s.graph.wire.take().is_some() {
                         s.notice.clear();
                     }
-                    s.graph.selected = id.clone();
-                    s.graph.reveal_selected();
-                    if e.click_count == 2 {
-                        s.edit_node(w, cx)
-                    } else if s.busy.is_none()
-                        && let Some(node) = s.graph.draft.node(&id)
-                    {
-                        s.graph.drag = Some(Drag::Node {
-                            start: e.position,
-                            original: node.position,
-                            id: id.clone(),
-                        });
+                    if e.modifiers.control || e.modifiers.platform {
+                        s.graph.expand_member(&id);
+                        s.graph.mark(&id);
+                    } else if e.click_count == 2 {
+                        s.graph.selected = id.clone();
+                        if folded {
+                            s.graph.toggle_group();
+                        } else {
+                            s.edit_node(w, cx);
+                        }
+                    } else if s.busy.is_none() {
+                        s.graph.click_card(&id, e);
+                    } else {
+                        s.graph.selected = id.clone();
+                        s.graph.reveal_selected();
                     }
                     cx.notify()
                 }),
@@ -100,6 +115,55 @@ impl Studio {
             tile = self.orb_mark(tile, crate::coach::Subject::Node(n.node_id.clone()));
         } else if t.selected {
             tile = self.orb_mark(tile, crate::coach::Subject::Reading);
+        }
+        if let Some(component) = component
+            && z >= labels::COMPACT_ZOOM
+        {
+            let lead = &component.nodes[0];
+            let visible = |id: &str| self.graph.groups.representative(id) == lead;
+            let mut entry = 0;
+            let mut exit = 0;
+            for e in &self.graph.draft.edges {
+                match (visible(&e.from_node), visible(&e.to_node)) {
+                    (true, false) => exit += 1,
+                    (false, true) => entry += 1,
+                    _ => {}
+                }
+            }
+            let failed = component
+                .nodes
+                .iter()
+                .filter(|id| self.node_status(id) == "failed")
+                .count();
+            let count = component.nodes.len();
+            let detail = if failed > 0 {
+                format!("{failed} 步失败 · 展开查看")
+            } else if entry == 0 && exit == 0 {
+                format!("{count} 个步骤")
+            } else {
+                format!("{count} 步  ·  {entry} 入  {exit} 出")
+            };
+            let tone = if failed > 0 { p.minus } else { teal(p) };
+            tile = tile
+                .bg(rgb(area(p)).blend(tint(tone, 12)))
+                .border_color(rgb(if t.selected { brand(p) } else { tone }))
+                .gap(px(7. * z))
+                .child(
+                    row()
+                        .gap(px(6. * z))
+                        .child(tag_icon(Icon::Layers, tone, 22. * z))
+                        .child(
+                            bold(component.title.clone(), (14. * z).max(11.), ink(p)).truncate(),
+                        ),
+                )
+                .child(
+                    row()
+                        .gap(px(5. * z))
+                        .child(text(detail, (11. * z).max(9.), muted(p)).truncate())
+                        .child(gap())
+                        .child(bold("双击展开", (11. * z).max(9.), tone).flex_shrink_0()),
+                );
+            return self.graph_control(tile, p);
         }
         if z < 0.115 {
             tile = tile
@@ -125,7 +189,8 @@ impl Studio {
                     if off { muted(p) } else { ink(p) },
                 ));
         } else if z < labels::COMPACT_ZOOM {
-            let (label, font) = labels::compact(&n.label, z);
+            let (label, font) =
+                labels::compact(component.map_or(n.label.as_str(), |g| g.title.as_str()), z);
             let tone = match phase {
                 "failed" => p.minus,
                 "running" => brand(p),
@@ -243,20 +308,35 @@ impl Studio {
             Some(Drag::Navigator { .. } | Drag::Panel { .. })
         );
         let mut wires = Vec::new();
-        let indices = self
-            .graph
+        let g = &self.graph;
+        let nodes = g
             .draft
             .nodes
             .iter()
+            .filter(|n| g.groups.visible(&n.node_id))
+            .collect::<Vec<_>>();
+        let indices = nodes
+            .iter()
             .enumerate()
-            .map(|(i, n)| (&n.node_id, i))
+            .map(|(i, n)| (n.node_id.as_str(), i))
             .collect::<HashMap<_, _>>();
-        for link in &self.graph.draft.edges {
-            if let (Some(&a), Some(&b)) = (indices.get(&link.from_node), indices.get(&link.to_node))
-            {
-                let nodes = &self.graph.draft.nodes;
-                let from = ports::anchor(&nodes[a], true, &link.from_port).unwrap_or(26.);
-                let to = ports::anchor(&nodes[b], false, &link.to_port).unwrap_or(26.);
+        for link in &g.draft.edges {
+            let start = g.groups.representative(&link.from_node);
+            let end = g.groups.representative(&link.to_node);
+            if start == end {
+                continue;
+            }
+            if let (Some(&a), Some(&b)) = (indices.get(start), indices.get(end)) {
+                let from = if g.groups.folded(start).is_some() {
+                    HEIGHT * 0.5
+                } else {
+                    ports::anchor(nodes[a], true, &link.from_port).unwrap_or(26.)
+                };
+                let to = if g.groups.folded(end).is_some() {
+                    HEIGHT * 0.5
+                } else {
+                    ports::anchor(nodes[b], false, &link.to_port).unwrap_or(26.)
+                };
                 wires.push((a, b, from, to));
             }
         }
@@ -405,9 +485,15 @@ impl Studio {
             Tile {
                 x,
                 y,
-                height: node_height(n),
+                height: if g.groups.folded(&n.node_id).is_some() {
+                    HEIGHT
+                } else {
+                    node_height(n)
+                },
                 color: self.class(n, p).1,
-                selected: n.node_id == g.selected,
+                selected: g
+                    .groups
+                    .selected(&n.node_id, g.groups.representative(&g.selected)),
                 dim: g.wire.is_none() && trace.is_some_and(|path| !path.includes(&n.node_id)),
             }
         };
@@ -415,16 +501,21 @@ impl Studio {
             .draft
             .nodes
             .iter()
+            .filter(|n| g.groups.visible(&n.node_id))
             .map(|n| (n.node_id.as_str(), (tile(n, camera), n)))
             .collect::<HashMap<_, _>>();
         let mut arcs = vec![];
         let mut links = HashMap::new();
         let mut missing = 0;
         for e in &g.draft.edges {
-            let (Some(&(a, source)), Some(&(b, target))) = (
-                positions.get(e.from_node.as_str()),
-                positions.get(e.to_node.as_str()),
-            ) else {
+            let start = g.groups.representative(&e.from_node);
+            let end = g.groups.representative(&e.to_node);
+            if start == end && g.groups.folded(start).is_some() {
+                continue;
+            }
+            let (Some(&(a, source)), Some(&(b, target))) =
+                (positions.get(start), positions.get(end))
+            else {
                 missing += 1;
                 continue;
             };
@@ -434,8 +525,16 @@ impl Studio {
             *links
                 .entry((&e.to_node, false, &e.to_port))
                 .or_insert(0usize) += 1;
-            let from = ports::anchor(source, true, &e.from_port);
-            let to = ports::anchor(target, false, &e.to_port);
+            let from = if g.groups.folded(start).is_some() {
+                Some(HEIGHT * 0.5)
+            } else {
+                ports::anchor(source, true, &e.from_port)
+            };
+            let to = if g.groups.folded(end).is_some() {
+                Some(HEIGHT * 0.5)
+            } else {
+                ports::anchor(target, false, &e.to_port)
+            };
             let broken = from.is_none() || to.is_none();
             missing += usize::from(broken);
             let direction = trace.and_then(|path| path.direction(&e.from_node, &e.to_node));
@@ -655,7 +754,7 @@ impl Studio {
                 continue;
             }
             scene = scene.child(self.node_tile(n, t, i, p, cx));
-            if z >= 0.115 {
+            if z >= 0.115 && g.groups.folded(&n.node_id).is_none() {
                 for output in [false, true] {
                     for (index, port) in ports::side(n, output).iter().enumerate() {
                         let linked = links
@@ -686,11 +785,59 @@ impl Studio {
                 p,
             ))
         }
-        let stats = format!(
-            "{} 个节点  ·  {} 条连接",
-            g.draft.nodes.len(),
-            g.draft.edges.len()
-        );
+        let count = g.groups.selection_count();
+        let stats = if count > 1 && g.groups.folded(&g.selected).is_none() {
+            format!("选中 {count} 个节点")
+        } else if g.width < 430. {
+            format!("{} 个节点", g.draft.nodes.len())
+        } else {
+            format!(
+                "{} 个节点  ·  {} 条连接",
+                g.draft.nodes.len(),
+                g.draft.edges.len()
+            )
+        };
+        let tools = g.wire.is_none() && trace.is_none();
+        if tools {
+            stage = stage.child(
+                row()
+                    .absolute()
+                    .right(px(14.))
+                    .top(px(9.))
+                    .gap(px(5.))
+                    .when(g.groups.group(&g.selected).is_some(), |d| {
+                        d.child(
+                            mini(
+                                "component-toggle",
+                                Icon::Layers,
+                                "展开或折叠当前组合 · 空格",
+                                p,
+                            )
+                            .map(|d| self.graph_control(d, p))
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                w.focus(&s.focus, cx);
+                                s.graph.toggle_group();
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .child(
+                        button(
+                            "component-manager",
+                            Icon::LayoutGrid,
+                            if count > 1 && g.groups.folded(&g.selected).is_none() {
+                                "组合选区"
+                            } else {
+                                "常用流程"
+                            },
+                            false,
+                            cx,
+                        )
+                        .map(|d| self.graph_control(d, p))
+                        .on_click(cx.listener(|s, _, w, cx| s.component_manager(w, cx))),
+                    ),
+            );
+        }
         stage = stage.child(
             row()
                 .absolute()
@@ -701,7 +848,7 @@ impl Studio {
                 .rounded(px(8.))
                 .gap(px(6.))
                 .bg(tint(area(p), 230))
-                .max_w(px((g.width - 28.).max(110.)))
+                .max_w(px((g.width - if tools { 173. } else { 28. }).max(80.)))
                 .overflow_hidden()
                 .when_some(g.wire.as_ref(), |d, wire| {
                     d.child(bold(wire.prompt(&g.draft, g.width < 560.), 12., brand(p)).truncate())
@@ -763,12 +910,19 @@ impl Studio {
                 )),
         );
         if !g.map_hidden && !g.draft.nodes.is_empty() {
-            stage = stage.child(self.minimap(
-                nav,
-                g.draft.nodes.iter().map(|n| tile(n, nav.map)).collect(),
-                p,
-                cx,
-            ));
+            stage = stage.child(
+                self.minimap(
+                    nav,
+                    g.draft
+                        .nodes
+                        .iter()
+                        .filter(|n| g.groups.visible(&n.node_id))
+                        .map(|n| tile(n, nav.map))
+                        .collect(),
+                    p,
+                    cx,
+                ),
+            );
         }
         col().flex_1().h_full().child(stage)
     }

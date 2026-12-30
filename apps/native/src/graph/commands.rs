@@ -241,6 +241,8 @@ fn update_config(def: &CatalogEntry, original: &Value, data: &Value) -> anyhow::
 }
 impl Studio {
     pub fn edit_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let active = self.graph.selected.clone();
+        self.graph.expand_member(&active);
         self.node_form(false, w, cx)
     }
     pub fn branch_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -477,6 +479,27 @@ impl Studio {
     }
     pub fn remove_node(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
+            return;
+        }
+        let selected = self.graph.marked();
+        if selected.len() > 1 {
+            let names = selected
+                .iter()
+                .filter_map(|id| self.graph.draft.node(id))
+                .map(|n| n.label.as_str())
+                .collect::<Vec<_>>()
+                .join("、");
+            self.ask(
+                Question::new(
+                    "删除选中的多个节点？",
+                    format!("将移除{names}及相应连线。可用 Ctrl+Z 整组撤销。"),
+                    "删除",
+                )
+                .destructive(),
+                Confirm::RemoveSet(selected),
+                w,
+                cx,
+            );
             return;
         }
         if let Some(n) = self.graph.draft.node(&self.graph.selected) {

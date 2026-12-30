@@ -9,7 +9,15 @@ const CLEARANCE: f32 = 14.;
 
 impl Graph {
     pub(super) fn refresh_projection(&mut self) {
-        self.axis = Axis::from_columns(self.draft.nodes.iter().map(|n| n.position.x).collect());
+        self.groups.refresh(&self.draft);
+        self.axis = Axis::from_columns(
+            self.draft
+                .nodes
+                .iter()
+                .filter(|n| self.groups.visible(&n.node_id))
+                .map(|n| n.position.x)
+                .collect(),
+        );
         self.space_rows();
     }
 
@@ -18,7 +26,12 @@ impl Graph {
         // Stable order resolves exact overlaps. Keep one high-water mark per
         // display column. A range query visits at most 2*CHANNEL+1 entries,
         // even in a very large graph with many nodes on the same column.
-        let mut nodes = self.draft.nodes.iter().collect::<Vec<_>>();
+        let mut nodes = self
+            .draft
+            .nodes
+            .iter()
+            .filter(|n| self.groups.visible(&n.node_id))
+            .collect::<Vec<_>>();
         nodes.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
         let mut bottoms = BTreeMap::<i64, f32>::new();
         for n in nodes {

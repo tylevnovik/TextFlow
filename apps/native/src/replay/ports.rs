@@ -58,6 +58,7 @@ impl Host {
         for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
             capture::resize(self.h, size, cx).await?;
             self.ready(cx).await?;
+            self.component_cards(prefix, &empty, cx).await?;
             let (source, consumer) = self
                 .port_pair(&empty, "build_network", "graph_metrics", cx)
                 .await?;
@@ -310,6 +311,104 @@ impl Host {
             );
         }
         self.table_figures(&empty, cx).await
+    }
+
+    async fn component_cards(
+        &self,
+        prefix: &str,
+        empty: &Workflow,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.update(cx, |s, w, cx| {
+            s.graph.load(Some(empty), true);
+            s.graph.tree_hidden = false;
+            w.focus(&s.focus, cx);
+            cx.notify();
+        })?;
+        self.ready(cx).await?;
+        self.click("component-manager", 0, cx)?;
+        self.frame(&format!("{prefix}-components"), cx).await?;
+        self.submit(cx).await?;
+        let original = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            original.nodes.len() == 6
+                && original.edges.len() == 5
+                && original.components().len() == 1,
+            "preset did not insert a real graph"
+        );
+        self.frame(&format!("{prefix}-folded"), cx).await?;
+        let center = self
+            .visible_target("component-card-component-1", 0, cx)?
+            .center();
+        self.gesture(center, center + point(px(30.), px(15.)), cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .graph
+                .draft
+                .nodes
+                .iter()
+                .zip(&original.nodes)
+                .all(|(a, b)| a.position != b.position))?,
+            "fold drag did not move all members"
+        );
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == original)?,
+            "drag did not undo atomically"
+        );
+        let center = self
+            .visible_target("component-card-component-1", 0, cx)?
+            .center();
+        cx.update(|cx| {
+            self.h.update(cx, |_, w, cx| {
+                w.dispatch_event(
+                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                        button: gpui::MouseButton::Left,
+                        position: center,
+                        click_count: 2,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                capture::Pointer::Up.dispatch(center, w, cx);
+            })
+        })?;
+        self.frame(&format!("{prefix}-expanded"), cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_none()
+                && s.graph.draft == original)?,
+            "disclosure mutated graph"
+        );
+        self.click("component-toggle", 0, cx)?;
+        self.ready(cx).await?;
+        self.visible_target("component-card-component-1", 0, cx)?;
+        self.click(&format!("tree-{}", original.nodes[1].node_id), 0, cx)?;
+        self.frame(&format!("{prefix}-expanded-selection"), cx)
+            .await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.selected == original.nodes[1].node_id
+                && s.graph.draft == original)?
+        );
+        self.key("ctrl-g", cx)?;
+        self.ready(cx).await?;
+        self.enter("action", "ungroup", cx)?;
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft.components().is_empty()
+                && s.graph.draft.edges == original.edges)?
+        );
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.graph.draft == original)?);
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == *empty && !s.graph.dirty)?,
+            "insertion did not undo atomically"
+        );
+        Ok(())
     }
 
     async fn table_figures(&self, empty: &Workflow, cx: &mut AsyncApp) -> Result<()> {

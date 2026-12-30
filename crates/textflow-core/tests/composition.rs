@@ -144,8 +144,11 @@ fn joined_tables_are_not_overwritten_and_reopen_with_immediate_provenance() -> R
             .iter()
             .any(|s| s.contains("absent_column"))
     );
+    let group =
+        c.g.group("匹配和计数", &[x.clone(), y.clone(), gr.clone()])?;
     c.run()?;
     c.open()?;
+    assert_eq!(c.ws.workflow().unwrap().components(), vec![group.clone()]);
     assert_eq!(c.last()["status"], "completed");
     let p = c.ws.current_project.as_ref().unwrap();
     assert_eq!(p.result_counts["joined_table"], 3);
@@ -174,6 +177,15 @@ fn joined_tables_are_not_overwritten_and_reopen_with_immediate_provenance() -> R
         assert_eq!(a["node_id"], *id);
         assert_eq!(a["has_origins"], true);
     }
+    let grouped = p.results["grouped_rows"].clone();
+    c.g.ungroup(&group.id)?;
+    c.run()?;
+    c.open()?;
+    assert!(c.ws.workflow().unwrap().components().is_empty());
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["grouped_rows"],
+        grouped
+    );
     Ok(())
 }
 

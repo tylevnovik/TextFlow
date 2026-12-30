@@ -111,6 +111,10 @@ impl Item {
             required: false,
         }
     }
+    pub fn keyed(mut self, key: &str) -> Self {
+        self.key = key.to_owned();
+        self
+    }
     pub fn note(label: &str, value: impl Into<String>) -> Self {
         Self {
             kind: Kind::Info,

@@ -33,6 +33,9 @@ pub(super) struct Identity {
 /// Unknown extensions, workflow identity, order, disabled flags and sink options stay in the key.
 pub(super) fn layout_independent_hash(graph: &crate::workflow::Workflow) -> Result<String> {
     let mut v = serde_json::to_value(graph)?;
+    if let Some(object) = v.as_object_mut() {
+        object.remove("components");
+    }
     if let Some(nodes) = v["nodes"].as_array_mut() {
         for node in nodes {
             if let Some(n) = node.as_object_mut() {
