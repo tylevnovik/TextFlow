@@ -1,5 +1,7 @@
 use super::*;
 use textflow_core::figure::{Connection, Network};
+mod brush;
+pub use brush::Brush;
 mod visible;
 use gpui_liquid_glass::components::{RankedItem, ranked_bars};
 use std::collections::BTreeMap;
@@ -902,7 +904,8 @@ impl Studio {
             .children(plot.marks.iter().enumerate().filter_map(|(ordinal, m)| {
                 let (index, label) = plot.terms.get(m.row)?;
                 let index = *index;
-                let tip = format!("{label} · 单击定位，双击追溯来源");
+                let tip = format!("{label} · 单击定位，双击追溯。Ctrl 多选，Shift 框选可见标记");
+                let chosen = self.analysis.brush.contains(index);
                 let hit = div()
                     .id(("figure-mark", ordinal))
                     .size_full()
@@ -910,10 +913,21 @@ impl Studio {
                     .rounded(px(3.))
                     .border_1()
                     .border_color(transparent_black())
+                    .when(chosen, |d| {
+                        d.border_2()
+                            .border_color(rgb(0xae4900))
+                            .bg(rgba(0xffb90029))
+                    })
                     .hover(move |d| d.border_color(rgb(brand(p))).bg(rgba(0x2599ef14)))
                     .aria_label(tip.clone())
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        let m = e.modifiers();
+                        if m.control || m.platform || m.shift {
+                            s.brush_mark(index, m.shift, w, cx);
+                            return;
+                        }
+                        s.analysis.brush = Default::default();
                         s.select_chart_item(index, w, cx);
                         if e.click_count() >= 2
                             && s.grid.items.selected == Some(index)

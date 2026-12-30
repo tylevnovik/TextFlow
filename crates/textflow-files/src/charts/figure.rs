@@ -55,6 +55,10 @@ pub struct View {
     pub rank_limit: Option<usize>,
     /// Zero-based row index in the source table, independent of display order.
     pub selected: usize,
+    /// Additional highlighted rows, in source order. The scope is still the
+    /// complete filtered figure, distinct from a saved subset of evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlighted: Vec<usize>,
     pub selection: String,
     pub plot: Plot,
 }
@@ -379,6 +383,37 @@ fn pair(svg: &mut String, a: &Document, b: &Document, method: &str, score: f64) 
 }
 
 impl View {
+    fn marked(&self, mut chart: Chart, marks: &[Mark], indices: &[usize]) -> Result<String> {
+        if self.highlighted.is_empty() {
+            return Ok(chart.svg);
+        }
+        let mut selected = self
+            .highlighted
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>();
+        ensure!(selected.len() == self.highlighted.len(), "选集里有重复的行");
+        let mut overlay = String::from(
+            r##"<g aria-label="选集" stroke="#ae4900" stroke-width="3" fill="#ffb900" fill-opacity="0.15">"##,
+        );
+        for m in marks {
+            if indices.get(m.row).is_some_and(|i| selected.remove(i)) {
+                writeln!(
+                    overlay,
+                    r#"<rect x="{}" y="{}" width="{}" height="{}" rx="3"/>"#,
+                    m.x, m.y, m.w, m.h
+                )?;
+            }
+        }
+        ensure!(selected.is_empty(), "选集包含未显示的行，请刷新后重新选择");
+        overlay.push_str("</g>");
+        let end = chart
+            .svg
+            .rfind("</svg>")
+            .ok_or_else(|| anyhow::anyhow!("图形未完成"))?;
+        chart.svg.insert_str(end, &overlay);
+        Ok(chart.svg)
+    }
     fn render(&self, project: &str, source: &str) -> Result<String> {
         ensure!(
             self.visible > 0
@@ -386,6 +421,11 @@ impl View {
                 && self.loaded <= self.total
                 && self.selected < self.loaded,
             "图表范围已失效，请刷新结果后再保存"
+        );
+        ensure!(
+            self.highlighted.is_empty()
+                || matches!(self.plot, Plot::Terms { .. } | Plot::Mapped { .. }),
+            "当前图不支持独立选集"
         );
         let mut body = String::new();
         let description =
@@ -407,7 +447,8 @@ impl View {
                                 == rows.len(),
                         "图表范围或记录顺序已失效"
                     );
-                    return Ok(scene::draw(key, rows)?.0.svg);
+                    let (chart, marks) = scene::draw(key, rows)?;
+                    return self.marked(chart, &marks, indices);
                 }
                 Plot::Terms {
                     cloud,
@@ -431,9 +472,14 @@ impl View {
                     "view_title":self.title,"palette":palette,"term":t.name,"weight":t.value
                 })).collect::<Vec<_>>();
                     let sheet = crate::Sheet::json(key, &self.title, &rows)?;
-                    return Ok(super::mapped_chart(&sheet, key)?
-                        .ok_or_else(|| anyhow::anyhow!("没有可绘制的词项"))?
-                        .svg);
+                    let mut marks = Vec::new();
+                    let chart = super::mapped_scene(&sheet, key, &mut marks)?
+                        .ok_or_else(|| anyhow::anyhow!("没有可绘制的词项"))?;
+                    return self.marked(
+                        chart,
+                        &marks,
+                        &items.iter().map(|i| i.index).collect::<Vec<_>>(),
+                    );
                 }
                 Plot::Network(n) => network(&mut body, n)?,
                 Plot::Bars {
@@ -540,6 +586,7 @@ mod tests {
             total: 1342,
             rank_limit: None,
             selected: 1,
+            highlighted: vec![],
             selection: "中心 · 数据".into(),
             plot,
         }

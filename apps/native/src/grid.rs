@@ -545,7 +545,24 @@ impl Studio {
             .flex_1()
             .gap(px(9.))
             .child(self.coach_frame("grid-search", input, p))
-            .child(tiny(format!("{} 项", count(self.grid.items.visible.len())), p).flex_shrink_0())
+            .child(
+                tiny(
+                    {
+                        let n = if self.page == Page::Results {
+                            self.analysis.marked_rows().len()
+                        } else {
+                            0
+                        };
+                        if n == 0 {
+                            format!("{} 项", count(self.grid.items.visible.len()))
+                        } else {
+                            format!("选中 {n}/{}", count(self.grid.items.visible.len()))
+                        }
+                    },
+                    p,
+                )
+                .flex_shrink_0(),
+            )
     }
 
     pub fn grid_view(&self, cols: Columns, p: Palette, cx: &Context<Self>) -> Div {

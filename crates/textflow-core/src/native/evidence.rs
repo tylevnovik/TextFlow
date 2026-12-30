@@ -25,6 +25,7 @@ use textflow_compute::{
     result_base, result_key,
 };
 
+mod related;
 const MAX_LINKS: usize = 400_000;
 const MAX_PIN: usize = 96 << 20;
 const MAX_ARCHIVE: usize = 256 << 20;
@@ -164,6 +165,19 @@ impl Walk<'_> {
                         })
                         .context("历史表原件不可用")?;
                     ensure!(prior != rid, "历史表不可指向当前运行");
+                    let ids = if let Some(mapped) = op["history_rows"].as_array() {
+                        ids.into_iter()
+                            .map(|i| {
+                                mapped
+                                    .get(i)
+                                    .and_then(Value::as_u64)
+                                    .map(|n| n as usize)
+                                    .context("选集的原始行号不可用")
+                            })
+                            .collect::<Result<_>>()?
+                    } else {
+                        ids
+                    };
                     self.schedule(prior, parent, ids)?;
                     continue;
                 }
@@ -220,7 +234,8 @@ pub(super) fn trace(
     );
     let mode = p["mode"].as_str().unwrap_or("evidence");
     ensure!(
-        matches!(mode, "evidence" | "selected" | "losses" | "upstream"),
+        matches!(mode, "evidence" | "selected" | "losses" | "upstream")
+            || (!save && mode == "related"),
         "回查方式无效"
     );
     let (start, ids) = if mode == "losses" {
@@ -243,6 +258,10 @@ pub(super) fn trace(
         );
         (key.to_owned(), set)
     };
+    if mode == "related" {
+        task.step(0.15, "按共同输入行关联图表")?;
+        return related::trace(&db, run, p, ids, task.control);
+    }
     let query = json!({"run_id":rid,"result_key":key,"artifact_id":a["artifact_id"],"mode":mode,"indices":ids});
     let mut walk = Walk {
         workspace,

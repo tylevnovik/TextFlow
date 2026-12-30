@@ -705,7 +705,26 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
         "loaded":6,"total":6,"selected":0,"selection":"测试",
         "plot":{"kind":"mapped","indices":[2,0],"rows":[p.results["trend_plot"][2],p.results["trend_plot"][0]]}
     }});
-    c.session.execute(ExportProject, &save, |_| {})?;
+    save["current_chart"]["highlighted"] = json!([2]);
+    let receipt = c.session.execute(ExportProject, &save, |_| {})?.value;
+    let saved =
+        std::path::PathBuf::from(receipt["export_dir"].as_str().unwrap()).join("当前图.svg");
+    assert!(std::fs::read_to_string(saved)?.contains("aria-label=\"选集\""));
+    let mut related = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"trend_plot","indices":[0,1,2],"mode":"related","target_key":"distribution_plot__2"});
+    let hits = c.session.execute(TraceEvidence, &related, |_| {})?.value;
+    assert_eq!(hits["indices"], json!([0]));
+    assert_eq!(hits["selected"], 3);
+    related["indices"] = json!([1]);
+    assert_eq!(
+        c.session.execute(TraceEvidence, &related, |_| {})?.value["indices"],
+        json!([])
+    );
+    related["indices"] = json!([0, 2]);
+    related["target_key"] = "network_plot".into();
+    assert_eq!(
+        c.session.execute(TraceEvidence, &related, |_| {})?.value["indices"],
+        json!([0, 1])
+    );
     save["current_chart"]["plot"]["rows"][1]["y"] = json!(999.);
     assert!(
         c.session
@@ -720,5 +739,46 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
     let empty = c.session.execute(TraceEvidence, &p, |_| {})?.value;
     assert_eq!(empty["row_count"], 0);
     assert!(empty["notes"][0].as_str().unwrap().contains("观测"));
+    Ok(())
+}
+
+#[test]
+fn promote_preserves_the_exact_row_scope_and_traces_the_original_table() -> Result<()> {
+    let mut c = Case::new()?;
+    c.node(
+        "table_input",
+        json!({"table_text":"term,tf\nfirst,7\nsecond,13\nthird,8"}),
+    );
+    c.run()?;
+    let src = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "source_rows")
+        .unwrap();
+    let rid = c.last()["run_id"].clone();
+    let artifact = field(src, "artifact_id").to_owned();
+    let mut empty = c.g.clone();
+    empty.nodes.clear();
+    for (kind, _) in textflow_core::views::chart_kinds() {
+        let branch = empty.chart_from_artifact(&c.ws, &artifact, None, kind, Default::default())?;
+        assert_eq!(branch.draft.node(&branch.figure).unwrap().node_type, kind);
+        assert_eq!(branch.draft.edges.len() + 1, branch.draft.nodes.len());
+    }
+    let branch = empty.chart_from_artifact(
+        &c.ws,
+        &artifact,
+        Some(&[2, 0]),
+        "ranking_chart",
+        Default::default(),
+    )?;
+    c.g = branch.draft;
+    c.run()?;
+    c.open()?;
+    let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(p.results["source_rows"][0]["term"], "third");
+    assert_eq!(p.results["term_ranking"][1]["term"], "first");
+    let reply=c.session.execute(TraceEvidence,&json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"term_ranking","index":0}),|_|{})?.value;
+    let last = rows(&reply["steps"]).last().unwrap();
+    assert_eq!(last["run_id"], rid);
+    assert_eq!(last["examples"], json!([3]));
     Ok(())
 }

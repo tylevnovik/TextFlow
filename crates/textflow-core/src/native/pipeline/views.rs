@@ -96,6 +96,7 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
             text.trim().is_empty() != field(c, "artifact_id").trim().is_empty(),
             "请在「数据表输入」中选择一张历史表或粘贴带列名的表格，两种来源只能用一种"
         );
+        crate::views::history_indices(c)?;
         if !text.trim().is_empty() {
             crate::views::pasted_columns(text)?;
         }

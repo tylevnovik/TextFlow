@@ -1241,7 +1241,7 @@ fn figure(s: &Studio) -> Option<Answer> {
         _ => return None,
     };
     let action = if s.can_trace() {
-        "按 Ctrl+Shift+E 核对所选记录的来源。"
+        "按住 Ctrl 点选多项，按 Shift 点对角标记可框选。Ctrl+Shift+E 核对来源。"
     } else if s.showing_chart() {
         "单击标记选中记录，双击追溯来源。"
     } else {

@@ -238,8 +238,22 @@ impl Flow<'_> {
                     } else {
                         vec![]
                     };
-                    let mut f = Frame::new(names, source(self.db, c)?)?;
-                    f.audit = json!({"artifact_id":field(c,"artifact_id"),"source":if field(c,"artifact_id").is_empty(){"paste"}else{"history"}});
+                    let mut data = source(self.db, c)?;
+                    let available = data.len();
+                    let subset = crate::views::history_indices(c)?;
+                    if let Some(indices) = &subset {
+                        data = indices
+                            .iter()
+                            .map(|&i| {
+                                data.get_mut(i)
+                                    .map(Value::take)
+                                    .context("历史行号超出归档表")
+                            })
+                            .collect::<Result<_>>()?;
+                    }
+                    let mut f = Frame::new(names, data)?;
+                    f.audit = json!({"artifact_id":field(c,"artifact_id"),"source":if field(c,"artifact_id").is_empty(){"paste"}else{"history"},
+                        "history_rows":subset,"available_rows":available,"excluded_count":available-f.rows.len()});
                     f
                 }
                 "map_terms" => map_frame(&args[0], c, control)?,

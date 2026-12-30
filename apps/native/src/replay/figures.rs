@@ -111,6 +111,43 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
     Ok(())
 }
 impl Host {
+    async fn figure_ctrl_click(&self, index: usize, cx: &mut AsyncApp) -> Result<()> {
+        let id = format!("figure-hit-{index}");
+        let click_count = 1;
+        let modifiers = Modifiers {
+            control: true,
+            ..Default::default()
+        };
+        let position = self.visible_target(&id, 0, cx)?.center();
+        cx.update(|cx| {
+            self.h.update(cx, |_, w, cx| {
+                capture::Pointer::Move.dispatch(position, w, cx);
+                w.draw(cx).clear(cx);
+                w.dispatch_event(
+                    PlatformInput::MouseDown(MouseDownEvent {
+                        position,
+                        modifiers,
+                        click_count,
+                        button: MouseButton::Left,
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+                w.dispatch_event(
+                    PlatformInput::MouseUp(MouseUpEvent {
+                        position,
+                        modifiers,
+                        click_count,
+                        button: MouseButton::Left,
+                    }),
+                    cx,
+                );
+                w.draw(cx).clear(cx);
+            })
+        })?;
+        self.ready(cx).await
+    }
     pub(super) async fn paper_figures(&self, cx: &mut AsyncApp) -> Result<()> {
         self.update(cx, |s, w, cx| {
             s.send(
@@ -179,6 +216,38 @@ impl Host {
                     "{key}: missing GPUI chart data"
                 );
                 self.visible_target("figure-hit-0", 0, cx)?;
+                if key == "distribution_plot" {
+                    self.figure_ctrl_click(0, cx).await?;
+                    self.figure_ctrl_click(2, cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.analysis.marked_rows().len())? == 2,
+                        "Ctrl should select two visible boxes"
+                    );
+                    self.frame(&format!("{prefix}-box-selection"), cx).await?;
+                    self.click("trace-record", 0, cx)?;
+                    self.ready(cx).await?;
+                    self.enter("action", "related-scatter_plot", cx)?;
+                    self.submit(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| {
+                            let selected = s.analysis.marked_rows();
+                            let expected = (0..s.record_count())
+                                .filter(|&i| {
+                                    matches!(s.cell(i, "series").as_str(), Some("0" | "2"))
+                                })
+                                .collect::<Vec<_>>();
+                            s.analysis.key == "scatter_plot"
+                                && !expected.is_empty()
+                                && expected.len() < s.record_count()
+                                && selected == expected
+                        })?,
+                        "selected boxes must reach exactly the sampled points in their groups"
+                    );
+                    self.frame(&format!("{prefix}-linked-scatter"), cx).await?;
+                }
+                if key == "value_plot" {
+                    self.figure_ctrl_click(0, cx).await?;
+                }
                 if key == "trend_plot" {
                     self.click("coach-open", 0, cx)?;
                     self.ready(cx).await?;
@@ -216,11 +285,52 @@ impl Host {
             let saved: Value = serde_json::from_slice(&fs::read(dir.join("当前图.json"))?)?;
             ensure!(
                 saved["view"]["plot"]["kind"] == "mapped"
-                    && fs::read_to_string(dir.join("当前图.svg"))?.contains("词项覆盖篇数"),
+                    && saved["view"]["highlighted"]
+                        .as_array()
+                        .is_some_and(|items| items.len() == 1)
+                    && fs::read_to_string(dir.join("当前图.svg"))?.contains("词项覆盖篇数")
+                    && fs::read_to_string(dir.join("当前图.svg"))?.contains("aria-label=\"选集\""),
                 "current plot differs from preview"
             );
             self.key("escape", cx)?;
             self.ready(cx).await?;
+            self.update(cx, |s, w, cx| {
+                s.choose_result("frequency_table".into(), w, cx)
+            })?;
+            self.ready(cx).await?;
+            let before = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+            self.click("promote-chart", 0, cx)?;
+            self.ready(cx).await?;
+            self.frame(&format!("{prefix}-promote"), cx).await?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft == before)?,
+                "cancel changed the graph"
+            );
+            self.click("promote-chart", 0, cx)?;
+            self.ready(cx).await?;
+            self.enter("kind", "word_cloud", cx)?;
+            self.submit(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.page == Page::Workflow
+                    && s.graph.draft.nodes.len() == before.nodes.len() + 3
+                    && s.graph
+                        .draft
+                        .node(&s.graph.selected)
+                        .is_some_and(|n| n.node_type == "map_terms")
+                    && s.editor.is_some())?,
+                "history plot mapping did not open"
+            );
+            self.frame(&format!("{prefix}-promote-mapping"), cx).await?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            self.key("ctrl-z", cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft == before)?,
+                "promotion should be a single undo"
+            );
         }
         Ok(())
     }

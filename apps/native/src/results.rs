@@ -18,6 +18,7 @@ pub struct Analysis {
     pub chart: bool,
     compact_chart: bool,
     pub plot: charts::Plot,
+    pub brush: charts::Brush,
     pub flip: bool,
     pub network_order: charts::NetworkOrder,
     pub network_limit: Option<usize>,
@@ -51,6 +52,7 @@ impl Analysis {
         (n > 0 && n < total && total == loaded).then_some(n)
     }
     pub fn sync(&mut self, ws: &Workspace, op: Op) {
+        self.brush = Default::default();
         self.evidence = None;
         self.comparison = None;
         if self.quick.is_some() {
@@ -1005,6 +1007,19 @@ impl Studio {
                             }
                         })),
                 )
+            })
+            .when(self.can_promote_chart(), |d| {
+                d.child(overview::tutorial::probe(
+                    "promote-chart",
+                    mini(
+                        "promote-chart",
+                        Icon::ChartNoAxesCombined,
+                        "用这张表制作工作流图表",
+                        p,
+                    )
+                    .guided(self, p)
+                    .on_click(cx.listener(|s, _, w, cx| s.promote_chart(w, cx))),
+                ))
             })
             .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
             .when(self.evidence_target().is_some(), |d| {

@@ -6,6 +6,7 @@ use workflow::{CatalogEntry, ConnectionRoute, Edge, Param, Port};
 mod check;
 mod fields;
 pub(super) mod project_fields;
+mod promote;
 mod sources;
 mod tables;
 

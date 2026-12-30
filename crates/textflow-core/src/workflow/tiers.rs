@@ -187,6 +187,14 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             equals("institution_topic_basis", "refit")
         }
         ("table_input", "table_text") => equals("artifact_id", ""),
+        ("table_input", "history_rows")
+            if get("history_rows").is_empty()
+                && (get("artifact_id").is_empty()
+                    || get("artifact_id").starts_with("table-src-")
+                    || get("artifact_id") == "@choose_file") =>
+        {
+            Hidden
+        }
         ("distribution_chart", "bins") => equals("plot_mode", "histogram"),
         ("trend_chart", "gap_policy" | "moving") => {
             require(get("plot_mode") != "ordered", "plot_mode", "line")

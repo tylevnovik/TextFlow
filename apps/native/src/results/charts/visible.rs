@@ -533,6 +533,7 @@ impl Studio {
                 self.analysis.frequency_limit(project, loaded)
             },
             selected,
+            highlighted: self.analysis.marked_rows(),
             selection,
             plot: data,
         })

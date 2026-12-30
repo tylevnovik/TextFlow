@@ -4,6 +4,8 @@ use std::sync::LazyLock;
 mod frame;
 mod objects;
 mod plots;
+mod promote;
+pub use promote::{FigureEdit, chart_kinds, history_indices};
 mod schema;
 pub use frame::column_slot;
 pub use schema::input_columns;
@@ -56,6 +58,12 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                     "数据来源",
                     json!(""),
                     "选择已保存的运行产物，读取完整数据。",
+                ),
+                param(
+                    "history_rows",
+                    "历史行范围",
+                    json!(""),
+                    "从结果表制图时固定。左侧为原表编号，竖线后是从 1 开始的原始行号。清空后使用整张表。换表前请先清空。",
                 ),
                 param(
                     "table_text",

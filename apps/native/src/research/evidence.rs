@@ -125,9 +125,61 @@ impl Studio {
             cx.notify();
             return;
         }
-        let p = json!({"run_id":run["run_id"],"artifact_id":a["artifact_id"],"result_key":key,"index":index,"mode":if index.is_some(){"evidence"}else{"losses"}});
+        let mut p = json!({"run_id":run["run_id"],"artifact_id":a["artifact_id"],"result_key":key,"index":index,"mode":if index.is_some(){"evidence"}else{"losses"}});
+        if self.page == Page::Results {
+            let marked = self.analysis.marked_rows();
+            if !marked.is_empty() {
+                p["indices"] = json!(marked);
+                p["mode"] = "selected".into();
+            }
+        }
         self.orb_yield_to_figure(w, cx);
         self.send(Op::TraceEvidence, p, w, cx);
+    }
+    fn open_related(&mut self, v: &Value, query: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        let target = field(query, "target_key");
+        if self.page != Page::Results
+            || self.analysis.key != query["result_key"]
+            || !self.project().and_then(Project::latest).is_some_and(|r| {
+                r["run_id"] == query["run_id"]
+                    && rows(&r["artifacts"]).iter().any(|a| {
+                        a["artifact_id"] == query["target_artifact"] && a["result_key"] == target
+                    })
+            })
+        {
+            self.notice.attention("运行或结果已切换，未更改原选集");
+            return;
+        }
+        let ids = rows(&v["indices"])
+            .iter()
+            .filter_map(|val| val.as_u64().map(|n| n as usize))
+            .collect::<std::collections::BTreeSet<_>>();
+        let basis = rows(&v["common"])
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|k| self.result_title(k))
+            .collect::<Vec<_>>()
+            .join("、");
+        if ids.is_empty() {
+            self.notice.attention(format!(
+                "所选记录在「{}」没有共用的「{basis}」来源行",
+                self.result_title(target)
+            ));
+            cx.notify();
+            return;
+        }
+        let msg = format!(
+            "按「{basis}」中的同一来源行，高亮 {} / {} 项",
+            ids.len(),
+            v["total"]
+        );
+        self.choose_result(target.to_owned(), w, cx);
+        if !self.showing_chart() {
+            self.toggle_chart()
+        }
+        self.analysis.brush = results::charts::Brush::from_indices(ids);
+        self.notice.done(msg);
+        cx.notify();
     }
     pub(crate) fn trace_detail(&mut self, mut v: Value, w: &mut Window, cx: &mut Context<Self>) {
         if v["project_id"] != self.pid() {
@@ -136,6 +188,10 @@ impl Studio {
         let query = v["query"].take();
         let key = field(&query, "result_key");
         let mode = field(&query, "mode");
+        if mode == "related" {
+            self.open_related(&v, &query, w, cx);
+            return;
+        }
         let title = match mode {
             "losses" => "未进入结果的文档",
             "selected" => "本表选集",
@@ -188,6 +244,21 @@ impl Studio {
             }
             if mode != "upstream" && v["has_origins"] == true && v["single_input"] == true {
                 actions.push(("upstream".into(), "预览对应的上游行".into()));
+            }
+            if self.page == Page::Results && self.analysis.key == key {
+                for target in self
+                    .result_choices()
+                    .into_iter()
+                    .filter(|&k| k != key && results::charts::mapped(k))
+                {
+                    actions.push((
+                        format!("related-{target}"),
+                        format!("在「{}」高亮共同来源", self.result_title(target)),
+                    ));
+                }
+                if !self.analysis.marked_rows().is_empty() {
+                    actions.push(("unmark".into(), "清空图中选集".into()));
+                }
             }
             if document_scope(key) {
                 actions.push(("losses".into(), "查看未进入结果的文档".into()));
@@ -260,8 +331,16 @@ impl Studio {
                             s.send(Op::PinEvidence, query, w, cx);
                         }
                         "close" => {}
+                        "unmark" => {
+                            s.analysis.brush = Default::default();
+                            cx.notify();
+                        }
                         _ => {
                             match action {
+                                a if a.starts_with("related-") => {
+                                    query["mode"] = "related".into();
+                                    query["target_key"] = a[8..].into();
+                                }
                                 "next" => query["offset"] = end.into(),
                                 "back" => query["offset"] = offset.saturating_sub(5).into(),
                                 a if a.starts_with("read-") => {
