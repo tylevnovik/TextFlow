@@ -304,8 +304,10 @@ impl Host {
                     self.key("escape", cx)?;
                     self.key("f5", cx)?;
                     ensure!(
-                        self.update(cx, |s, _, _| s.monitor.panel.is_some() && s.busy.is_none())?,
-                        "F5 under the reserve should lead to the resource monitor without running"
+                        self.update(cx, |s, _, _| s.monitor.panel.is_some()
+                            && s.busy.is_none()
+                            && s.graph.checking.is_none())?,
+                        "F5 under the reserve should lead directly to the resource monitor without queuing inspection or running"
                     );
                     for _ in 0..200 {
                         if self.update(cx, |s, _, _| s.monitor.sampled())? {

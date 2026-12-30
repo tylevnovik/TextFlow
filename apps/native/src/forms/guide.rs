@@ -98,7 +98,7 @@ impl Editor {
         // In the general inspector and first-visit tour the field owns its
         // explanation. A nested input must not steal the field's hit target.
         if !(studio.practice_visible() || (cfg!(feature = "capture") && studio.prefs.orb_hidden)) {
-            return view;
+            return studio.orb_resting_control(view);
         }
         let mut view = view.relative();
         // On its first layout the selector reveals the entire group.

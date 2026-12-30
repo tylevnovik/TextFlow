@@ -463,6 +463,17 @@ impl Studio {
         }
     }
 
+    /// A resting sphere can use gaps between controls. Register only their
+    /// clipped bounds, without making the nested controls explanation targets.
+    /// An open reader already follows the full field or the lesson target.
+    pub(crate) fn orb_resting_control<T: ParentElement + Styled>(&self, control: T) -> T {
+        if self.orb_available() && !self.coach.orb.expanded {
+            self.orb_form_action(control)
+        } else {
+            control
+        }
+    }
+
     /// Passive action bounds do not take over a field's click-to-explain target.
     pub(crate) fn orb_form_action<T: ParentElement + Styled>(&self, control: T) -> T {
         self.orb_register(control.relative(), Subject::Action, false)

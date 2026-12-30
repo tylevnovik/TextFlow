@@ -83,6 +83,9 @@ impl Studio {
             self.notice.attention("请等待当前任务完成");
             return;
         }
+        if !self.run_memory_available(w, cx) {
+            return;
+        }
         let marked = self.graph.marked();
         self.inspect_draft(
             move |ws, draft, _| {

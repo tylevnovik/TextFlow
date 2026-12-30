@@ -214,6 +214,15 @@ impl Host {
             Ok(())
         })??;
         self.enter("id_field", "label", cx)?;
+        self.assistant_clear(
+            false,
+            &[
+                ("form-select-selection_mode", 0),
+                ("form-select-unmatched_id", 0),
+                ("form-x", 0),
+            ],
+            cx,
+        )?;
         self.frame(&format!("{prefix}-marked-mapping"), cx).await?;
         self.key("escape", cx)?;
         self.ready(cx).await?;

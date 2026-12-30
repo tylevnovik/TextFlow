@@ -774,14 +774,26 @@ impl Studio {
             self.notice.attention("请先添加文档或导入语料");
             return;
         }
-        self.check_graph(false, w, cx);
+        if self.run_memory_available(w, cx) {
+            self.check_graph(false, w, cx);
+        }
+    }
+
+    // Check before queuing an inspection and again when it finishes. A new
+    // sample or a changed reserve can make the intervening budget stale.
+    pub(crate) fn run_memory_available(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.live_budget().is_ok_and(|b| b.usable_bytes != Some(0)) {
+            return true;
+        }
+        self.cancel_inspection(cx);
+        self.open_monitor(w, cx);
+        false
     }
 
     pub(crate) fn run_checked(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         // Avoid auto-saving a dirty workflow when there is no room to start.
         // The worker repeats this check independently at execution time.
-        if !self.live_budget().is_ok_and(|b| b.usable_bytes != Some(0)) {
-            self.open_monitor(w, cx);
+        if !self.run_memory_available(w, cx) {
             return;
         }
         if let Some(reason) = self.prefs.run_warning(&self.graph.draft) {
