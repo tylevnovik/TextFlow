@@ -26,9 +26,9 @@ fn probe(view: Div, _id: impl Into<String>) -> Div {
     view
 }
 
-// Both Stepper and icon_labels have two equal-width hit areas. Use each
+// The stepper and tab strips have equal-width hit areas. Use each
 // instance's measured box so the replay works with repeated controls and DPI.
-fn probe_pair(view: Div, ids: [String; 2], studio: &Studio) -> Div {
+fn probe_segments<const N: usize>(view: Div, ids: [String; N], studio: &Studio) -> Div {
     let regions = row().absolute().inset_0().children(ids.iter().map(|id| {
         studio.orb_mark(
             div().relative().flex_1().h_full(),
@@ -39,7 +39,7 @@ fn probe_pair(view: Div, ids: [String; 2], studio: &Studio) -> Div {
     #[cfg(feature = "capture")]
     let view = view.on_children_prepainted(move |bounds, _, cx| {
         if let Some(mut b) = bounds.first().copied() {
-            b.size.width *= 0.5;
+            b.size.width *= 1. / N as f32;
             for id in &ids {
                 gpui_liquid_glass::capture::record(id, &[b], cx);
                 b.origin.x += b.size.width;
@@ -1042,7 +1042,14 @@ impl Editor {
                         ),
                 )
                 .child(hairline(p))
-                .when_some(node, |d, n| d.child(n.tabs(p, studio, cx)))
+                .when_some(node, |d, n| {
+                    let d = d.child(n.tabs(p, studio, cx));
+                    if let Some(levels) = n.levels(&self.form, p, studio, cx) {
+                        d.child(levels)
+                    } else {
+                        d
+                    }
+                })
                 .child(body)
                 .when_some(self.error.clone(), |d, error| {
                     d.child(

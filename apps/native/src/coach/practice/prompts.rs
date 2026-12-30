@@ -61,6 +61,10 @@ impl Prompt {
             "点「参数设置」".into()
         } else if id == "node-details" {
             "点「节点与连线」".into()
+        } else if id == "node-tier-advanced" {
+            "点「高级」展开更多参数".into()
+        } else if id == "node-tier-expert" {
+            "点「专家」查看算法参数".into()
         } else {
             label.into()
         };

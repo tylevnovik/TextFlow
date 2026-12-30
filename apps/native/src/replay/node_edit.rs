@@ -205,6 +205,41 @@ impl Host {
 
         self.fixture_node("keyword_extraction", cx)?;
         self.enter("keyword_method", "textrank", cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| !s
+                .editor
+                .as_ref()
+                .unwrap()
+                .visible_keys()
+                .contains(&"rank_window"))?,
+            "advanced fields leaked"
+        );
+        self.frame("controls-basic", cx).await?;
+        self.click("node-tier-advanced", 0, cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s
+                .editor
+                .as_ref()
+                .unwrap()
+                .visible_keys()
+                .contains(&"rank_iterations"))?,
+            "expert fields leaked"
+        );
+        self.click("node-tier-expert", 0, cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .editor
+                .as_ref()
+                .unwrap()
+                .visible_keys()
+                .contains(&"rank_iterations"))?,
+            "expert settings missing"
+        );
+        self.frame("controls-expert", cx).await?;
+        self.click("node-tier-advanced", 0, cx)?;
+        self.ready(cx).await?;
         self.frame("controls-textrank", cx).await?;
         self.key("f1", cx)?;
         self.frame("controls-parameter-help", cx).await?;
@@ -388,6 +423,23 @@ impl Host {
         self.frame("compact-rules", cx).await?;
         self.click("form-table-overlay_rows-add", 0, cx)?;
         self.frame("compact-rules-add", cx).await?;
+        self.key("escape", cx)?;
+        self.fixture_node("keyword_extraction", cx)?;
+        self.enter("keyword_method", "textrank", cx)?;
+        self.frame("compact-basic", cx).await?;
+        self.click("node-tier-expert", 0, cx)?;
+        self.frame("compact-expert", cx).await?;
+        self.click("node-tier-basic", 0, cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s
+                .editor
+                .as_ref()
+                .unwrap()
+                .visible_keys()
+                .contains(&"rank_iterations"))?,
+            "compact disclosure did not reset"
+        );
         self.key("escape", cx)?;
         capture::resize(self.h, (1280., 800.), cx).await?;
         Ok(())

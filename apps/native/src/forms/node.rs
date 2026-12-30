@@ -1,6 +1,7 @@
 //! Parameter pages share controls with the other desktop forms. Only the
 //! node editor has a second page, conditional fields and restorable defaults.
 use super::*;
+use textflow_core::workflow::{Tier, parameter_tier};
 
 #[derive(Clone, Copy)]
 pub struct Step {
@@ -78,6 +79,7 @@ pub(super) struct Panel {
     end: usize,
     defaults: Vec<Item>,
     pub(super) details: bool,
+    pub(super) tier: Tier,
     pub(super) restore: bool,
 }
 
@@ -100,8 +102,18 @@ impl Form {
             end,
             defaults,
             details: end == 2 && !copy,
+            tier: Tier::Basic,
             restore: false,
         });
+        // A specialised node may have only tuning parameters. Never open a blank page.
+        if let Some(panel) = self.node.as_ref() {
+            let tier = (2..end)
+                .filter(|&i| self.active(i))
+                .map(|i| panel.level(i, &self.fields[i]))
+                .min()
+                .unwrap_or_default();
+            self.node.as_mut().unwrap().tier = tier;
+        }
         self
     }
     pub(super) fn active(&self, i: usize) -> bool {
@@ -249,10 +261,10 @@ impl Form {
     }
     pub(super) fn visible(&self, i: usize) -> bool {
         self.active(i)
-            && self
-                .node
-                .as_ref()
-                .is_none_or(|panel| panel.details == panel.is_detail(i, &self.fields[i]))
+            && self.node.as_ref().is_none_or(|panel| {
+                panel.details == panel.is_detail(i, &self.fields[i])
+                    && panel.level(i, &self.fields[i]) <= panel.tier
+            })
     }
     /// Resolve a catalog parameter against the controls actually built by
     /// graph::commands::fields. A checklist, table or legacy scalar may replace
@@ -304,6 +316,7 @@ impl Form {
         let (index, hint) = self.destination(requested)?;
         if let Some(panel) = self.node.as_mut() {
             panel.details = panel.is_detail(index, &self.fields[index]);
+            panel.tier = panel.tier.max(panel.level(index, &self.fields[index]));
         }
         Some(CoachTarget {
             index,
@@ -318,7 +331,11 @@ impl Form {
             if panel.is_detail(i, &self.fields[i]) {
                 "节点与连线"
             } else {
-                "参数设置"
+                match panel.level(i, &self.fields[i]) {
+                    Tier::Basic => "参数设置",
+                    Tier::Advanced => "参数设置 · 高级",
+                    Tier::Expert => "参数设置 · 专家",
+                }
             }
         })
     }
@@ -351,16 +368,93 @@ impl Form {
     }
 }
 impl Panel {
+    fn level(&self, i: usize, field: &Item) -> Tier {
+        if self.is_detail(i, field) || i < 2 {
+            Tier::Basic
+        } else {
+            parameter_tier(&self.kind, &field.key)
+        }
+    }
+    fn last_level(&self, form: &Form) -> Tier {
+        (2..self.end)
+            .map(|i| self.level(i, &form.fields[i]))
+            .max()
+            .unwrap_or_default()
+    }
+    pub(super) fn levels(
+        &self,
+        form: &Form,
+        p: Palette,
+        studio: &Studio,
+        cx: &Context<Studio>,
+    ) -> Option<Div> {
+        let max = self.last_level(form);
+        if self.details || max == Tier::Basic {
+            return None;
+        }
+        let select = cx.listener(|s, &tier: &Tier, w, cx| {
+            let Some(e) = s.editor.as_mut() else { return };
+            if let Some(node) = e.form.node.as_mut() {
+                node.tier = tier;
+            }
+            e.expanded = None;
+            e.guide.take();
+            reset(&e.scroll);
+            e.focus(w, cx);
+            cx.notify();
+        });
+        let label = |level: Tier| (level.label(), self.tier == level, level);
+        let options = if max == Tier::Expert {
+            let levels = [Tier::Basic, Tier::Advanced, Tier::Expert];
+            let tabs = Tabs::labels("node-tiers", p, levels.map(label), false, select);
+            probe_segments(
+                row().flex_shrink_0().child(tabs),
+                levels.map(|level| level.id().into()),
+                studio,
+            )
+        } else {
+            let levels = [Tier::Basic, Tier::Advanced];
+            let tabs = Tabs::labels("node-tiers", p, levels.map(label), false, select);
+            probe_segments(
+                row().flex_shrink_0().child(tabs),
+                levels.map(|level| level.id().into()),
+                studio,
+            )
+        };
+        let hidden = (2..self.end)
+            .filter(|&i| form.active(i) && self.level(i, &form.fields[i]) > self.tier)
+            .count();
+        let detail = if hidden == 0 {
+            "显示全部适用参数".to_owned()
+        } else {
+            format!("另有 {hidden} 项，沿用当前值")
+        };
+        Some(
+            row()
+                .w_full()
+                .h(px(39.))
+                .px(px(22.))
+                .pb(px(5.))
+                .gap(px(12.))
+                .flex_shrink_0()
+                .child(options)
+                .child(tiny(detail, p).min_w_0().truncate()),
+        )
+    }
     fn is_detail(&self, i: usize, field: &Item) -> bool {
         (!self.copy && (i < 2 || matches!(field.kind, Kind::Info))) || i >= self.end
     }
     pub(super) fn tab_target(&self, index: usize, item: &Item) -> Option<&'static str> {
         let detail = self.is_detail(index, item);
-        (!self.copy && self.end != 2 && self.details != detail).then_some(if detail {
-            "node-details"
-        } else {
-            "node-settings"
-        })
+        if !self.copy && self.end != 2 && self.details != detail {
+            return Some(if detail {
+                "node-details"
+            } else {
+                "node-settings"
+            });
+        }
+        let need = self.level(index, item);
+        (need > self.tier).then_some(need.id())
     }
     pub(super) fn tabs(&self, p: Palette, studio: &Studio, cx: &Context<Studio>) -> Div {
         let pages = if self.copy || self.end == 2 {
@@ -392,7 +486,7 @@ impl Panel {
                     cx.notify();
                 }),
             );
-            probe_pair(
+            probe_segments(
                 row().w(px(284.)).flex_shrink_0().child(tabs),
                 ["node-settings".into(), "node-details".into()],
                 studio,
@@ -529,7 +623,7 @@ impl Editor {
                 ),
             )
             .child(
-                probe_pair(
+                probe_segments(
                     row().flex_shrink_0().child(stepper),
                     [
                         format!("form-sub-{}", item.key),
@@ -569,7 +663,7 @@ impl Editor {
                     details += h;
                     continue;
                 }
-                if !self.form.active(i) {
+                if !self.form.active(i) || n.level(i, f) > n.tier {
                     continue;
                 }
                 if self.form.section(i).is_some() {
@@ -584,10 +678,17 @@ impl Editor {
             let reserve = match n.kind.as_str() {
                 "corpus_input" => 314.,
                 "semantic_keywords" | "topic_modeling" => 312.,
+                "keyword_extraction" | "tokenize" if n.tier == Tier::Basic => 290.,
                 "keyword_extraction" | "tokenize" => 460.,
                 _ => 0.,
             };
-            (ordinary + caption).max(details).max(reserve) + 196.
+            (ordinary + caption).max(details).max(reserve)
+                + 196.
+                + if n.last_level(&self.form) > Tier::Basic {
+                    39.
+                } else {
+                    0.
+                }
         } else {
             ordinary + caption + 152.
         }
@@ -706,6 +807,8 @@ mod tests {
             ],
         )
         .node("keyword_extraction", false, 6, vec![]);
+        assert!(f.visible(2) && !f.visible(4));
+        f.node.as_mut().unwrap().tier = super::Tier::Expert;
         assert!(f.visible(4) && !f.visible(3) && !f.visible(5));
         f.fields[2].value = "textrank".into();
         assert!(f.visible(3) && !f.visible(4) && !f.visible(5));

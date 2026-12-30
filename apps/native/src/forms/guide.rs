@@ -253,4 +253,34 @@ mod tests {
         assert!(form.node.as_ref().unwrap().details);
         assert_eq!(form.fields[2].value, "1");
     }
+    #[test]
+    fn tier_navigation_reveals_controls_without_touching_values() {
+        use textflow_core::workflow::Tier;
+        let mut f = Form::new(
+            "关键词",
+            vec![
+                Item::line("_label", "名称", "实验"),
+                Item::flag("_enabled", "执行", true),
+                Item::line("keyword_method", "方法", "textrank"),
+                Item::line("rank_window", "窗口", "12"),
+                Item::line("rank_iterations", "迭代", "13"),
+            ],
+        )
+        .node("keyword_extraction", false, 5, vec![]);
+        assert!(f.visible(2) && !f.visible(3) && !f.visible(4));
+        assert_eq!(
+            f.control_for("rank_window", "", None).as_deref(),
+            Some("node-tier-advanced")
+        );
+        assert_eq!(
+            f.control_for("rank_iterations", "", None).as_deref(),
+            Some("node-tier-expert")
+        );
+        assert_eq!(f.coach_target(4).unwrap().index, 4);
+        assert!(f.visible(2) && f.visible(3) && f.visible(4));
+        assert_eq!(f.node.as_ref().unwrap().tier, Tier::Expert);
+        f.node.as_mut().unwrap().tier = Tier::Basic;
+        assert!(!f.visible(4) && f.active(4));
+        assert_eq!(f.fields[4].value, "13");
+    }
 }

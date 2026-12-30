@@ -274,6 +274,14 @@ pub(crate) fn catalog(config: &Config) -> Result<Value> {
     }
     nodes.extend(crate::semantic_nodes::definitions());
     nodes.extend(crate::views::definitions());
+    for node in nodes.iter_mut() {
+        let kind = field(node, "type").to_owned();
+        if let Some(params) = node["params"].as_array_mut() {
+            for p in params {
+                p["level"] = json!(crate::workflow::parameter_tier(&kind, field(p, "param_id")));
+            }
+        }
+    }
     let mut kinds = HashSet::new();
     for node in nodes {
         let kind = node["type"].as_str().context("内置节点类型缺失")?;

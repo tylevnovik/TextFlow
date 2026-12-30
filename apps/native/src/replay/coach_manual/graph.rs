@@ -402,8 +402,10 @@ impl Walk<'_> {
             })?,
             "expected the ordinary {kind} editor with {key} still set to {initial}"
         );
-        if self.target(cx)? == control("node-settings") {
-            self.press(control("node-settings"), cx).await?;
+        for tab in ["node-settings", "node-tier-advanced", "node-tier-expert"] {
+            if self.target(cx)? == control(tab) {
+                self.press(control(tab), cx).await?;
+            }
         }
         ensure!(
             self.host.update(cx, |s, _, cx| s
