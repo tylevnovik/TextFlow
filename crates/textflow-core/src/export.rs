@@ -1,9 +1,9 @@
 //! Export inventory shared by Studio's live preview and the worker. It contains
 //! names/counts only, never rows, samples, or mutable project state.
 use crate::model::{field, rows};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 pub use textflow_compute::exchange::QuickScope;
 use textflow_compute::{exchange, result_base};
@@ -42,6 +42,63 @@ pub struct Table {
     pub rows: u64,
 }
 
+/// Explicit subset of one pinned table. Unknown scopes and stale sizes must
+/// never silently broaden a filtered export to an entire project.
+pub(crate) struct RowSelection<'a> {
+    pub kind: &'a str,
+    pub rows: Vec<usize>,
+    total: u64,
+}
+impl<'a> RowSelection<'a> {
+    pub(crate) fn read(p: &'a Value, formats: &[&str], tables: &[&Table]) -> Result<Option<Self>> {
+        let Some(selection) = p.get("row_selection").filter(|s| !s.is_null()) else {
+            return Ok(None);
+        };
+        let kind = field(selection, "kind");
+        ensure!(
+            matches!(kind, "visible" | "marked" | "selected")
+                && field(p, "scope") == "current"
+                && !formats.is_empty()
+                && formats.iter().all(|s| matches!(*s, "csv" | "xlsx")),
+            "仅可按当前表的显示行、图中选集或选中行导出 CSV 或 Excel。"
+        );
+        let [t] = tables else {
+            anyhow::bail!("选集只能来自一张表")
+        };
+        ensure!(
+            t.key == field(p, "current_table")
+                && selection["key"] == t.key
+                && selection["total"] == t.rows
+                && t.rows > 0,
+            "数据源或表格行数已变化，请重新选择"
+        );
+        let ids = selection["rows"]
+            .as_array()
+            .context("请提供所选的原始行号")?;
+        ensure!(
+            !ids.is_empty() && ids.len() as u64 <= t.rows,
+            "请先选择有效的结果行"
+        );
+        ensure!(kind != "selected" || ids.len() == 1, "请选择一行数据");
+        let rows = ids
+            .iter()
+            .map(|x| {
+                x.as_u64()
+                    .filter(|&i| i < t.rows)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .context("原始行号超出范围")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(Some(Self {
+            kind,
+            rows,
+            total: t.rows,
+        }))
+    }
+    pub(crate) fn receipt(&self) -> Value {
+        json!({"kind":self.kind,"rows":self.rows.len(),"total":self.total})
+    }
+}
 pub fn is_audit(key: &str) -> bool {
     matches!(
         result_base(key),

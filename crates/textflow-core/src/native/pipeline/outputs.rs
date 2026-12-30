@@ -467,7 +467,12 @@ pub(in crate::native) fn export(
     } else {
         vec![]
     };
-    let dest = store::directory(root, "exports")?.join(store::id("分析结果"));
+    let subset = crate::export::RowSelection::read(p, &formats, &selection)?;
+    let dest = store::directory(root, "exports")?.join(store::id(if subset.is_some() {
+        "选集"
+    } else {
+        "分析结果"
+    }));
     let mut found = HashSet::new();
     let pending = textflow_files::publish(&dest, |stage| {
         let mut files = vec![];
@@ -480,7 +485,7 @@ pub(in crate::native) fn export(
                 run,
                 stage,
                 fmt,
-                &selection,
+                (&selection, subset.as_ref().map(|s| s.rows.as_slice())),
                 field(&manifest, "name"),
                 &mut task,
             )? {
@@ -602,7 +607,13 @@ pub(in crate::native) fn export(
         return Err(textflow_compute::Stopped.into());
     }
     let files = pending?;
-    let selection = crate::export::delivered(selection, &files);
+    let mut selection = crate::export::delivered(selection, &files)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    if let (Some(s), [t]) = (&subset, selection.as_mut_slice()) {
+        t.rows = s.rows.len() as u64;
+    }
     let mut published = json!({});
     if !from_snapshot {
         for fmt in &formats {
@@ -625,6 +636,6 @@ pub(in crate::native) fn export(
         .collect::<Vec<_>>();
     Ok(
         json!({"export_dir":dest,"files":files,"missing_formats":missing,"run_id":run["run_id"],"from_snapshot":from_snapshot,
-            "tables":selection,"published":published,"current_table":current,"scope":scope}),
+            "tables":selection,"published":published,"current_table":current,"scope":scope,"row_selection":subset.as_ref().map(|s|s.receipt())}),
     )
 }

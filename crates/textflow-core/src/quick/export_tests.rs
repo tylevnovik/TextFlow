@@ -58,6 +58,29 @@ fn quick_export_scopes_are_applied_before_every_writer() -> Result<()> {
         result.report.tables.frequency_table.len() + 1
     );
 
+    let current = json!({"project_id":"p","input_sha256":meta["input_sha256"],"scope":"current","current_table":"filtered_documents","formats":["xlsx","csv"],
+        "row_selection":{"kind":"marked","key":"filtered_documents","total":60,"rows":[37,2]}});
+    let selected = result.export(&src, &current, &Default::default(), &mut |_| {})?;
+    assert_eq!(selected["tables"][0]["rows"], 2);
+    assert_eq!(selected["row_selection"]["total"], 60);
+    for out in rows(&selected["files"]) {
+        let table = textflow_files::read(Path::new(field(out, "path")), 4)?;
+        assert_eq!(table.count, 2);
+        let k = table.fields.iter().position(|s| s == "doc_id").unwrap();
+        let original = &result.report.tables.filtered_documents;
+        assert_eq!(
+            table.rows[0][k].as_str(),
+            Some(original[37].doc_id.as_ref())
+        );
+        assert_eq!(table.rows[1][k].as_str(), Some(original[2].doc_id.as_ref()));
+    }
+    let mut wrong = current.clone();
+    wrong["formats"] = json!(["json"]);
+    assert!(
+        result
+            .export(&src, &wrong, &Default::default(), &mut |_| {})
+            .is_err()
+    );
     let large = save("current", "term_document_table", vec!["csv", "json"])?;
     let report = |dir: &Path| -> Result<Value> {
         Ok(serde_json::from_slice(&fs::read(dir.join("report.json"))?)?)

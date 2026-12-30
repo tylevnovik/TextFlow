@@ -113,6 +113,46 @@ impl<'a> Sheet<'a> {
             row: std::sync::Arc::new(move |i| Ok(Cow::Borrowed(&records[i]))),
         })
     }
+    /// Project original row numbers in the caller's order. Retain the complete
+    /// source schema even if the selected rows have no value in a column.
+    /// A scan over the unfiltered backing storage cannot be reused here.
+    pub fn select_rows(mut self, rows: &[usize]) -> Result<Self> {
+        ensure!(
+            !rows.is_empty() && rows.len() <= self.count,
+            "请选择有效的数据行"
+        );
+        let mut seen = HashSet::with_capacity(rows.len());
+        for &i in rows {
+            ensure!(
+                i < self.count && seen.insert(i),
+                "选集包含越界或重复行，请重新选择"
+            );
+        }
+        let indices = rows.to_vec();
+        let source = self.row;
+        let fetch: std::sync::Arc<Fetch<'a>> =
+            std::sync::Arc::new(move |i| source(*indices.get(i).context("所选结果行超出范围")?));
+        let count = rows.len();
+        self.row = fetch.clone();
+        self.stream = std::sync::Arc::new(move |target| {
+            let mut writer = BufWriter::with_capacity(65536, target);
+            writer.write_all(b"[")?;
+            for i in 0..count {
+                if i > 0 {
+                    writer.write_all(b",")?;
+                }
+                serde_json::to_writer(&mut writer, fetch(i)?.as_ref())?;
+            }
+            writer.write_all(b"]")?;
+            writer.flush()?;
+            Ok(())
+        });
+        self.count = count;
+        self.chart_rows = 0..count;
+        self.digest = Default::default();
+        self.scan = None;
+        Ok(self)
+    }
     /// Limit chart scans when an upstream typed projection can prove which
     /// rows contribute. Do not trim the report, spreadsheet, audit or digest.
     pub fn with_chart_rows(mut self, rows: std::ops::Range<usize>) -> Self {
@@ -504,6 +544,35 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::fs;
+    #[test]
+    fn selected_rows_freeze_order_reset_cached_digest_and_keep_nullable_fields() -> Result<()> {
+        let rows = [
+            json!({"id":"01","score":null}),
+            json!({"id":"02","extra":"seen only outside selection"}),
+            json!({"id":"03","score":4.0}),
+        ];
+        let full = Sheet::json("k", "表", &rows)?.with_chart_rows(1..3);
+        let original = full.digest()?;
+        for invalid in [&[][..], &[0, 0], &[3]] {
+            assert!(full.clone().select_rows(invalid).is_err());
+        }
+        let subset = full.clone().select_rows(&[2, 0])?;
+        assert_eq!(subset.fields, full.fields);
+        assert_eq!(subset.chart_rows, 0..2);
+        assert!(subset.row(2).is_err());
+        let mut json = vec![];
+        let selected = subset.write_hashed_json(&mut json)?;
+        assert_eq!(subset.digest()?, selected);
+        assert_ne!(selected, original);
+        assert_ne!(selected, full.clone().select_rows(&[0, 2])?.digest()?);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&json)?,
+            json!([rows[2], rows[0]])
+        );
+        assert_eq!(full.digest()?, original);
+        Ok(())
+    }
+
     #[test]
     fn spreadsheet_preserves_ids_types_and_literals() {
         let temp = tempfile::tempdir().unwrap();

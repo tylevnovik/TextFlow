@@ -97,6 +97,18 @@ pub fn export_selected_files(
     selection: ExportSelection<'_>,
     control: &crate::RunControl,
 ) -> Result<Vec<textflow_files::OutputFile>> {
+    export_rows(report, dir, selection, None, control)
+}
+
+/// Subsets keep their original scores and denominators. Limit this route
+/// to tabular files so a partial chart cannot masquerade as a new analysis.
+pub fn export_rows(
+    report: &Report,
+    dir: &Path,
+    selection: ExportSelection<'_>,
+    rows: Option<&[usize]>,
+    control: &crate::RunControl,
+) -> Result<Vec<textflow_files::OutputFile>> {
     let ExportSelection {
         title,
         scope,
@@ -139,6 +151,18 @@ pub fn export_selected_files(
                     !selected.is_empty(),
                     "所选范围没有可导出的记录，请选择其他表或范围"
                 );
+            }
+            if let Some(order) = rows {
+                anyhow::ensure!(
+                    matches!(scope, QuickScope::Current(_))
+                        && !formats.png
+                        && !formats.html
+                        && !include_json
+                        && selected.len() == 1,
+                    "当前选集仅支持 CSV 或 Excel 数据表。"
+                );
+                let sheet = selected.pop().unwrap().select_rows(order)?;
+                selected.push(sheet);
             }
             let mut view = scoped_report(report, title, scope, selected);
             if scope == QuickScope::Summary {

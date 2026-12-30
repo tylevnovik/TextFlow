@@ -422,8 +422,17 @@ impl Studio {
 
     pub fn export_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(meta) = &self.analysis.quick {
-            let form =
-                Self::quick_export_options(meta, &self.analysis.key, self.export_view_filtered());
+            let form = Self::quick_export_options(
+                meta,
+                &self.analysis.key,
+                self.export_view_filtered(),
+                self.export_subsets(
+                    &self.analysis.key,
+                    meta["result_counts"][&self.analysis.key]
+                        .as_u64()
+                        .unwrap_or_default(),
+                ),
+            );
             self.show(form, w, cx)
         }
     }

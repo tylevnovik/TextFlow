@@ -87,6 +87,8 @@ pub(super) fn type_label(ty: &str) -> Option<&'static str> {
         "FeatureTermTable" => "特征词表",
         "FrequencyTable" => "词频表",
         "KeywordTable" => "关键词表",
+        "DocumentKeywords" => "逐篇关键词表",
+        "ProjectKeywords" => "项目关键词表",
         "InstitutionKeywordTable" => "机构关键词表",
         "KeywordClusterTable" => "关键词聚类表",
         "InstitutionTopicTable" => "机构主题表",

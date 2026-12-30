@@ -4,7 +4,7 @@ mod input;
 mod methods;
 mod selection;
 pub use selection::{
-    ExportSelection, QuickScope, export_selected_cancellable, export_selected_files,
+    ExportSelection, QuickScope, export_rows, export_selected_cancellable, export_selected_files,
 };
 mod semantic;
 use crate::{

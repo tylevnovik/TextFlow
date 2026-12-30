@@ -120,7 +120,7 @@ pub(super) fn write(
     run: &Value,
     stage: &Path,
     formats: Formats,
-    selection: &[&crate::export::Table],
+    (selection, indices): (&[&crate::export::Table], Option<&[usize]>),
     project: &str,
     task: &mut Task<'_>,
 ) -> Result<Vec<textflow_files::OutputFile>> {
@@ -244,7 +244,7 @@ pub(super) fn write(
         sheets: vec![],
     };
     let mut output = report.archive(stage, formats, 320)?;
-    add_tables(&mut output, tables, control)?;
+    add_tables(&mut output, tables, control, indices)?;
     task.step(0.86, "整理历史结果与输出文件")?;
     runtime::install(|| {
         output.finish_files(&|| control.check(), &|| {
@@ -317,12 +317,16 @@ fn add_tables(
     archive: &mut textflow_files::ArchiveWriter<'_>,
     tables: impl Iterator<Item = Result<Stored>>,
     control: &RunControl,
+    indices: Option<&[usize]>,
 ) -> Result<()> {
     let check = || control.check();
     for table in tables {
         let table = table?;
         control.check()?;
         let mut sheet = table.sheet()?;
+        if let Some(order) = indices {
+            sheet = sheet.select_rows(order)?;
+        }
         sheet.set_checkpoint(&check);
         runtime::install(|| archive.add(sheet))?;
         control.check()?;
@@ -363,7 +367,7 @@ pub(super) fn current_workbook(
         },
         320,
     )?;
-    add_tables(&mut output, tables, control)?;
+    add_tables(&mut output, tables, control, None)?;
     task.step(0.86, "整理工作簿")?;
     output.finish_checked(&|| control.check())?;
     Ok(())

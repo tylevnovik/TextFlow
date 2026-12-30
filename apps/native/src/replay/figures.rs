@@ -142,6 +142,52 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
     Ok(())
 }
 impl Host {
+    async fn check_marked_export(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+        let (count, expected) =
+            self.update(cx, |s, _, _| (s.record_count(), s.analysis.marked_rows()))?;
+        self.press_tour_target(crate::coach::Subject::Control("export".into()), cx)
+            .await?;
+        self.ready(cx).await?;
+        self.enter("scope", "marked", cx)?;
+        self.enter("xlsx", "false", cx)?;
+        self.enter("csv", "true", cx)?;
+        self.frame(&format!("{prefix}-export-selected"), cx).await?;
+        self.submit(cx).await?;
+        let receipt = self
+            .update(cx, |s, _, _| s.export.clone())?
+            .context("selection export was not published")?;
+        ensure!(
+            receipt["row_selection"]["kind"] == "marked"
+                && receipt["row_selection"]["total"] == count
+                && receipt["row_selection"]["rows"] == expected.len()
+                && receipt["tables"][0]["rows"] == expected.len()
+                && rows(&receipt["files"]).len() == 1,
+            "wrong exported scope: {}",
+            receipt["row_selection"]
+        );
+        let mut csv = csv::Reader::from_path(field(&receipt["files"][0], "path"))?;
+        let series = csv
+            .headers()?
+            .iter()
+            .position(|k| k == "series")
+            .context("series field")?;
+        let records = csv.records().collect::<std::result::Result<Vec<_>, _>>()?;
+        ensure!(
+            records.len() == expected.len()
+                && records
+                    .iter()
+                    .all(|r| matches!(r.get(series), Some("0" | "2"))),
+            "unexpected unselected group in CSV"
+        );
+        self.frame(&format!("{prefix}-export-receipt"), cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.analysis.marked_rows())? == expected,
+            "export cleared selection"
+        );
+        Ok(())
+    }
     async fn panel_editor(&self, cx: &mut AsyncApp) -> Result<()> {
         let before = self.update(cx, |s, _, _| s.graph.draft.clone())?;
         let id = &before
@@ -364,6 +410,7 @@ impl Host {
                         "selected boxes must reach exactly the sampled points in their groups"
                     );
                     self.frame(&format!("{prefix}-linked-scatter"), cx).await?;
+                    self.check_marked_export(prefix, cx).await?;
                 }
                 if key == "value_plot" {
                     self.figure_ctrl_click(0, cx).await?;

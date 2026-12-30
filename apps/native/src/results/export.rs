@@ -1,5 +1,7 @@
 //! Preview table coverage and privacy before asking the worker to publish.
 use super::*;
+mod subsets;
+use subsets::Subsets;
 use textflow_core::export::{
     Inventory, QuickScope, Table, chart_limit, check_current_png, is_audit, png_only, quick_scope,
     quick_tables,
@@ -27,6 +29,7 @@ fn checked(items: &[Item]) -> Vec<&'static str> {
 fn enabled(v: &Value) -> anyhow::Result<Vec<&'static str>> {
     let result = FORMATS
         .iter()
+        .filter(|(key, _)| !subsets::choosing(field(v, "scope")) || !subsets::non_tabular(key))
         .filter_map(|(key, _)| (v[key] == true).then_some(*key))
         .collect::<Vec<_>>();
     anyhow::ensure!(!result.is_empty(), "请至少选择一种格式");
@@ -402,7 +405,12 @@ impl Studio {
         }
     }
 
-    pub(super) fn quick_export_options(meta: &Value, current: &str, filtered: bool) -> Form {
+    pub(super) fn quick_export_options(
+        meta: &Value,
+        current: &str,
+        filtered: bool,
+        subsets: Subsets,
+    ) -> Form {
         let counts = meta["result_counts"].clone();
         let keywords = meta["project_keyword_count"].as_u64().unwrap_or_default();
         let documents = meta["document_count"].as_u64().unwrap_or_default();
@@ -411,6 +419,7 @@ impl Studio {
         let mut choices = vec![];
         if let Some(t) = all.iter().find(|t| t.key == current) {
             choices.push(("current".to_owned(), format!("仅当前表 · {}", t.label)));
+            subsets.extend(&mut choices);
         }
         if !quick_tables(&counts, keywords, QuickScope::Summary).is_empty() {
             choices.push(("summary".into(), "汇总 · 不含逐篇记录".into()));
@@ -427,18 +436,30 @@ impl Studio {
         }
         let active = current.to_owned();
         let key = active.clone();
+        let preview_rows = subsets.clone();
         Form::new("导出快速统计", fields)
+            .show_fields_when(|items, k| {
+                !subsets::choosing(value(items, "scope")) || !subsets::non_tabular(k)
+            })
             .choice_preview("非空表与行数", move |items| {
-                quick_preview(items, &active, &counts, &all, keywords, documents, filtered)
+                preview_rows.preview(items).unwrap_or_else(|| {
+                    quick_preview(items, &active, &counts, &all, keywords, documents, filtered)
+                })
             })
             .commit("开始导出", move |s, v, w, cx| {
                 let formats = enabled(&v)?;
                 if v["scope"] == "current" {
                     check_current_png(&formats, &key)?;
                 }
+                let pick = subsets.request(field(&v, "scope"))?;
+                let scope = if pick.is_null() {
+                    field(&v, "scope")
+                } else {
+                    "current"
+                };
                 s.send(
                     Op::ExportQuick,
-                    json!({"input_sha256":input, "scope":v["scope"],
+                    json!({"input_sha256":input, "scope":scope,"row_selection":pick,
                         "current_table":key, "formats":formats}),
                     w,
                     cx,
@@ -453,6 +474,7 @@ impl Studio {
         history: bool,
         current: &str,
         filtered: bool,
+        subsets: Subsets,
     ) -> Form {
         let run_id = field(run, "run_id").to_owned();
         let inventory = Inventory::read(run);
@@ -483,6 +505,7 @@ impl Studio {
             )];
             if active.is_some() {
                 choices.push(("current".into(), "仅当前表".into()));
+                subsets.extend(&mut choices);
             }
             if !rebuild {
                 choices.push(("original".into(), "严格复制原流程输出".into()));
@@ -528,6 +551,7 @@ impl Studio {
             .hint("勾选会从运行记录重建。当前表若为明细表，已自动包含。"),
         );
         let current = current.to_owned();
+        let preview_rows = subsets.clone();
         let preview = ProjectPreview {
             inventory,
             active: current.clone(),
@@ -548,12 +572,13 @@ impl Studio {
             fields,
         )
         .show_fields_when(|items, k| {
+            if subsets::choosing(value(items,"scope")){return !subsets::non_tabular(k);}
             if k=="confirm_partial"{return value(items,"html")=="true";}
             !matches!(k, "from_snapshot" | "include_audit")
                 || !matches!(value(items, "scope"), "current" | "original")
         })
         .choice_preview("将包含和排除的表", move |items| {
-            preview.render(items)
+            preview_rows.preview(items).unwrap_or_else(||preview.render(items))
         })
         .commit("开始导出", move |s, v, w, cx| {
             let formats = enabled(&v)?;
@@ -561,7 +586,8 @@ impl Studio {
                 anyhow::ensure!(v["confirm_partial"]==true,"请核对失败分支并勾选确认，再生成部分报告。");
                 Some(run_id.clone())
             }else{None};
-            let scope = if v["scope"] == "current" {
+            let pick=subsets.request(field(&v,"scope"))?;
+            let scope = if v["scope"] == "current" || !pick.is_null() {
                 "current"
             } else if rebuild {
                 "rebuild"
@@ -578,7 +604,7 @@ impl Studio {
             s.send(
                 Op::ExportProject,
                 json!({
-                    "formats":formats,"run_id":run_id,"confirm_partial_run":confirm,"scope":scope,"current_table":current,
+                    "formats":formats,"run_id":run_id,"confirm_partial_run":confirm,"row_selection":pick,"scope":scope,"current_table":current,
                     "from_snapshot":from_snapshot,"include_audit":v["include_audit"]==true
                 }),
                 w,
@@ -602,6 +628,20 @@ pub(super) fn receipt(export: &Value, filtered: bool) -> Option<Item> {
             format!(
                 "{} 行。文件可能包含原文片段和人工判断，分享前请核对。",
                 export["rows"]
+            ),
+        ));
+    }
+    if let Some(s) = export.get("row_selection").filter(|s| s.is_object()) {
+        let name = match field(s, "kind") {
+            "marked" => "图中选集",
+            "selected" => "选中行",
+            _ => "当前显示顺序",
+        };
+        return Some(Item::note(
+            "已导出选定记录",
+            format!(
+                "{name} · {} / {} 行。保留原表的分数、排名和比例。",
+                s["rows"], s["total"]
             ),
         ));
     }
@@ -678,7 +718,8 @@ mod tests {
     fn filtered_quick_table_explains_complete_rows_before_and_after_export() {
         let meta = json!({"document_count":31,"project_keyword_count":5,
             "result_counts":{"keyword_result":1248,"frequency_table":73}});
-        let mut form = Studio::quick_export_options(&meta, "keyword_result", true);
+        let mut form =
+            Studio::quick_export_options(&meta, "keyword_result", true, Default::default());
         assert!(
             form.detail
                 .contains("搜索和筛选只影响显示，CSV 导出当前表全部 1248 行。")
@@ -719,8 +760,14 @@ mod tests {
             {"kind":"table","result_key":"term_year_table","row_count":495},
             {"kind":"export","output_files":["counts.csv"],"output_keys":["frequency_table"]},
             {"kind":"export","output_files":["years.xlsx"],"output_keys":["term_year_table"]}]});
-        let mut form =
-            Studio::export_options(&run, &[json!("counts.csv")], false, "frequency_table", true);
+        let mut form = Studio::export_options(
+            &run,
+            &[json!("counts.csv")],
+            false,
+            "frequency_table",
+            true,
+            Default::default(),
+        );
         assert!(form.detail.contains("Excel、CSV 导出当前表全部 322 行。"));
         set(&mut form, "scope", "original");
         assert!(form.detail.contains("XLSX 缺少当前表"));
@@ -738,7 +785,8 @@ mod tests {
     fn quick_preview_updates_the_exact_counts_of_tables_before_export() {
         let meta = json!({"document_count":13,"project_keyword_count":7,"result_counts":{
             "frequency_table":98,"keyword_result":65,"audit_table":66,"filtered_documents":13}});
-        let mut form = Studio::quick_export_options(&meta, "frequency_table", false);
+        let mut form =
+            Studio::quick_export_options(&meta, "frequency_table", false, Default::default());
         assert_eq!(checked(&form.fields), ["csv"]);
         assert_eq!(value(&form.fields, "scope"), "current");
         assert!(!form.detail.contains("搜索和筛选"));
@@ -772,8 +820,14 @@ mod tests {
             {"kind":"table","result_key":"filtered_documents","row_count":12},
             {"kind":"export","output_files":["words.csv","stance.csv"],"output_keys":["frequency_table","semantic_stance"]},
             {"kind":"export","output_files":["tables.xlsx"],"output_keys":["frequency_table"]}]});
-        let mut form =
-            Studio::export_options(&run, &[json!("words.csv")], false, "semantic_stance", false);
+        let mut form = Studio::export_options(
+            &run,
+            &[json!("words.csv")],
+            false,
+            "semantic_stance",
+            false,
+            Default::default(),
+        );
         assert!(form.detail.contains("自动重建") && form.detail.contains("立场识别 12 行"));
         assert!(form.fields.last().unwrap().value.contains("人工改判"));
         assert!(
@@ -826,13 +880,15 @@ mod tests {
             false,
             "term_document_table",
             false,
+            Default::default(),
         );
         set(&mut form, "xlsx", "false");
         assert!(form.detail.contains("当前表没有对应的 PNG"));
         set(&mut form, "scope", "original");
         assert!(form.detail.contains("PNG 缺少当前表"));
         let meta = json!({"document_count":24,"result_counts":{"frequency_table":7,"term_document_table":80}});
-        let mut quick = Studio::quick_export_options(&meta, "term_document_table", false);
+        let mut quick =
+            Studio::quick_export_options(&meta, "term_document_table", false, Default::default());
         set(&mut quick, "png", "true");
         set(&mut quick, "csv", "false");
         assert!(quick.detail.contains("当前表没有对应的 PNG"));

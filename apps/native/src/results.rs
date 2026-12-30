@@ -1217,12 +1217,21 @@ impl Studio {
         if let Some(n) = limit {
             let (hint, action) = if self.analysis.all_frequencies {
                 (
-                    format!("完整词表 · 共 {} 项", count(total)),
+                    format!("{} 行中展示 {} 行", count(total), count(indices.len())),
                     format!("只看前 {} 项", count(n)),
                 )
             } else {
                 (
-                    format!("仅在前 {} 个高频词中筛选，导出保留全部。", count(n)),
+                    if indices.len() == n {
+                        format!("{} 行中展示前 {} 行", count(total), count(n))
+                    } else {
+                        format!(
+                            "{} 行中展示 {} 行 · 在前 {} 行内筛选",
+                            count(total),
+                            count(indices.len()),
+                            count(n)
+                        )
+                    },
                     format!("显示全部 {} 项", count(total)),
                 )
             };
@@ -1347,7 +1356,21 @@ impl Studio {
         };
         let filtered = self.export_view_filtered();
         self.show(
-            Self::export_options(run, files, history, active, filtered),
+            Self::export_options(
+                run,
+                files,
+                history,
+                active,
+                filtered,
+                self.export_subsets(
+                    active,
+                    rows(&run["artifacts"])
+                        .iter()
+                        .find(|a| a["kind"] == "table" && a["result_key"] == active)
+                        .and_then(|a| a["row_count"].as_u64())
+                        .unwrap_or_default(),
+                ),
+            ),
             w,
             cx,
         )
@@ -1436,7 +1459,7 @@ mod tests {
                 vec!["xlsx", "png", "html"],
             ),
         ] {
-            let form = Studio::export_options(&run, &files, false, "", false);
+            let form = Studio::export_options(&run, &files, false, "", false, Default::default());
             assert_eq!(form.title, "导出本次运行");
             assert_eq!(form.confirm, "开始导出");
             assert_eq!(
@@ -1465,8 +1488,15 @@ mod tests {
     fn archive_and_missing_files_rebuild_all_formats_with_audit_opt_in() {
         let run = json!({"workflow_name":"词频","run_id":"r1"});
         for form in [
-            Studio::export_options(&run, &[json!("output.csv")], true, "", false),
-            Studio::export_options(&run, &[], false, "", false),
+            Studio::export_options(
+                &run,
+                &[json!("output.csv")],
+                true,
+                "",
+                false,
+                Default::default(),
+            ),
+            Studio::export_options(&run, &[], false, "", false, Default::default()),
         ] {
             assert_eq!(
                 form.fields

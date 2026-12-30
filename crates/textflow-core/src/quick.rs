@@ -450,6 +450,8 @@ impl QuickResult {
             legacy || !tables.is_empty(),
             "所选范围没有记录，请选择其他表或范围"
         );
+        let subset =
+            crate::export::RowSelection::read(p, &formats, &tables.iter().collect::<Vec<_>>())?;
         let root = src.root();
         let parent = root.join("exports");
         if !parent.exists() {
@@ -472,7 +474,7 @@ impl QuickResult {
         } else {
             "快速统计".to_owned()
         };
-        let files = exchange::export_selected_files(
+        let files = exchange::export_rows(
             &self.report,
             &out,
             exchange::ExportSelection {
@@ -481,18 +483,25 @@ impl QuickResult {
                 formats: crate::export::formats(&formats),
                 json: formats.contains(&"json"),
             },
+            subset.as_ref().map(|s|s.rows.as_slice()),
             control,
         )?
         .into_iter()
         .map(|file| json!({"path":file.path,"format":file.path.extension().and_then(|e|e.to_str()),"chart_table":file.chart_table}))
         .collect::<Vec<_>>();
-        let tables = crate::export::delivered(&tables, &files);
+        let mut tables = crate::export::delivered(&tables, &files)
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        if let (Some(s), [t]) = (&subset, tables.as_mut_slice()) {
+            t.rows = s.rows.len() as u64;
+        }
         let missing = formats
             .into_iter()
             .filter(|fmt| !files.iter().any(|f| f["format"] == *fmt))
             .collect::<Vec<_>>();
         Ok(
-            json!({"export_dir":out,"files":files,"missing_formats":missing,"tables":tables,"quick_scope":scope_name}),
+            json!({"export_dir":out,"files":files,"missing_formats":missing,"tables":tables,"quick_scope":scope_name,"row_selection":subset.as_ref().map(|s|s.receipt())}),
         )
     }
 }

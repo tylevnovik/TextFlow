@@ -198,6 +198,25 @@ impl<'a> NodeInfo<'a> {
         if !detailed {
             return Some((title, body));
         }
+        if output && self.node.node_type == "keyword_extraction" {
+            body.push_str(match port_id {
+                "keyword_table" => {
+                    "一张表包含两个范围。画图时先分开，避免把逐篇分数和项目分数相加。"
+                }
+                "document_keyword_rows" => "每篇文档单独排名。按文档编号能找到它出自哪一篇。",
+                "project_keyword_rows" => {
+                    "整批语料共用一个排名。分数按当前算法计算，不等于出现次数。"
+                }
+                _ => "",
+            });
+        }
+        if self.node.node_type == "select_partition" {
+            body.push_str(if output {
+                "这里保留原文档顺序，可以接分词或继续筛选。"
+            } else {
+                "接语料切分或时间分桶的原始分配表，按文档编号取回对应语料。"
+            });
+        }
         let action = if export {
             "右侧圆点表示导出产物。请先确认节点的导出开关和文件格式。"
         } else if first.is_some()

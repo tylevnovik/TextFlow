@@ -2255,3 +2255,64 @@ fn keyword_scope_projections_reuse_order_scores_and_correct_archived_route() -> 
     assert!(rows(&c.last()["report_files"]).is_empty());
     Ok(())
 }
+
+#[test]
+fn row_subset_export_reloads_full_archive_in_display_order_and_rejects_stale_indexes() -> Result<()>
+{
+    let mut c = Case::new()?;
+    let mut raw = "label,value\n".to_string();
+    for i in 0..5000 {
+        raw.push_str(&format!("item{i},{i}\n"));
+    }
+    let id = c.node("table_input", json!({"table_text":raw}));
+    c.run()?;
+    c.open()?;
+    let rid = c.last()["run_id"].clone();
+    c.g.node_mut(&id).unwrap().config["table_text"] = "label,value\nother,1".into();
+    c.run()?;
+    let key = "source_rows";
+    let cmd = json!({"project_id":c.pid,"run_id":rid,"current_table":key,"scope":"current","formats":["csv","xlsx"],
+        "row_selection":{"kind":"visible","total":5000,"key":key,"rows":[4870,3,29]}});
+    let receipt = c.session.execute(ExportProject, &cmd, |_| {})?.value;
+    assert_eq!(receipt["row_selection"]["rows"], 3);
+    assert_eq!(receipt["row_selection"]["total"], 5000);
+    assert_eq!(receipt["tables"][0]["rows"], 3);
+    assert_eq!(rows(&receipt["files"]).len(), 2);
+    for file in rows(&receipt["files"]) {
+        let table = textflow_files::read(std::path::Path::new(field(file, "path")), 20)?;
+        let label = table
+            .fields
+            .iter()
+            .position(|name| name == "label")
+            .context("missing label")?;
+        assert_eq!(table.count, 3);
+        assert_eq!(
+            table.rows.iter().map(|r| &r[label]).collect::<Vec<_>>(),
+            ["item4870", "item3", "item29"]
+        );
+    }
+    for (name, value) in [
+        ("rows", json!([])),
+        ("rows", json!([1, 1])),
+        ("rows", json!([5000])),
+        ("rows", json!([-1])),
+        ("total", json!(4999)),
+        ("kind", json!("selected")),
+        ("key", json!("different")),
+    ] {
+        let mut p = cmd.clone();
+        p["row_selection"][name] = value;
+        assert!(c.session.execute(ExportProject, &p, |_| {}).is_err());
+    }
+    for (name, value) in [
+        ("scope", json!("include")),
+        ("formats", json!(["html"])),
+        ("run_id", c.last()["run_id"].clone()),
+    ] {
+        let mut p = cmd.clone();
+        p[name] = value;
+        assert!(c.session.execute(ExportProject, &p, |_| {}).is_err());
+    }
+    assert_eq!(c.stored("source_rows")?[0]["label"], "other");
+    Ok(())
+}
