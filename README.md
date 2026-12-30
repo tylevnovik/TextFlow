@@ -4,13 +4,13 @@ TextFlow Studio 是一款在本机运行的文本分析工作台。导入论文�
 
 [桌面入门](docs/native-start.md) · [命令行](docs/compute.md) · [迁移旧项目](docs/migration.md) · [模型中心](docs/model-center.md) · [文档索引](docs/README.md) · [GitHub Wiki](https://github.com/tylevnovik/TextFlow/wiki)
 
-**[v0.4.5 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.5)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.5/TextFlow-Studio-0.4.5-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.5/SHA256SUMS)
+**[v0.4.6 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.6)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.6/TextFlow-Studio-0.4.6-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.6/SHA256SUMS)
 
-**[本次更新](CHANGELOG.md)**　点输入或输出端口连线，快速统计可以转成工作流草稿。导入问卷时能按编号保留相同回答，导出时可以只选当前表。
+**[本次更新](CHANGELOG.md)**　跟着开屏导览认识工作台，再用 63 条法条做第一次分析。精灵会指给你看该点哪里。你可以亲手查出“退货”出现了多少次、写在哪几条里，再对照原文。
 
 > 从 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 升级时，请先备份项目。打开原生版的“全部项目”，选择“迁移旧项目”，再核对[迁移报告](docs/migration.md)。
 
-> **第一次使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 8 个模型已随包提供。下文介绍当前源码中的开屏导览和练习资料。上方 v0.4.5 下载包仍使用旧版引导，在应用中按 F1 可查对应说明。
+> **开始使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 8 个模型已随包提供。升级后想看新导览，点精灵球里的“开屏导览”。隐藏了精灵球可以按 **F2** 找回。
 
 ## 选择使用方式
 
