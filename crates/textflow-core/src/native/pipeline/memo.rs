@@ -260,31 +260,7 @@ fn clear_work(report: &mut Report) {
         route.vectors_ms = 0.;
     }
     for op in report.operations.values_mut() {
-        op.duration_ms = 0.;
-        if let Some(fields) = op.details.as_object_mut() {
-            if let Some(batches) = fields.get_mut("batches").and_then(Value::as_array_mut) {
-                for batch in batches.iter_mut().filter(|b| b["inferred"].is_number()) {
-                    let inputs = batch["inputs"].as_u64().unwrap_or_default();
-                    batch["checkpoint_inputs"] = inputs.into();
-                    for key in [
-                        "cache_hits",
-                        "inferred",
-                        "batches",
-                        "repeated",
-                        "duration_ms",
-                        "truncated",
-                    ] {
-                        batch[key] = 0.into();
-                    }
-                    batch["cache_policy"] = "checkpoint".into();
-                    batch["engine"] = Value::Null;
-                    batch["groups"] = json!([]);
-                }
-            }
-            for key in ["scan_ms", "shared_group_index", "shared_model"] {
-                fields.remove(key);
-            }
-        }
+        op.reuse();
     }
 }
 
@@ -346,6 +322,10 @@ pub(super) fn record_reuse(run: &mut Value) {
             if let Some(source) = source {
                 row["cache_hit"] = true.into();
                 row["reuse_source"] = source.into();
+                if plan["analysis_checkpoints"][&id].is_string() {
+                    row["duration_ms"] = 0.0.into();
+                    row["timing_scope"] = "checkpoint".into();
+                }
                 checkpoints.insert(id, json!(source));
             }
             hits += usize::from(row["cache_hit"] == true);

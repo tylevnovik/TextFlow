@@ -49,6 +49,7 @@ pub(super) struct Rules {
     pub(super) requests: textflow_compute::SnapshotCache,
     pub(super) programs: textflow_compute::ProgramCache,
     pub(super) analysis: Option<Box<super::memo::Analysis>>,
+    pub(super) branches: textflow_compute::BranchCache,
 }
 impl Rules {
     pub(super) fn read(

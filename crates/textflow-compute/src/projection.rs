@@ -3,8 +3,9 @@
 //! corpus and get their own typed tables, vector axes and timing information.
 use super::*;
 
-#[derive(Default)]
+#[derive(Default, Clone, serde::Serialize)]
 pub(super) struct Computed {
+    pub checkpoints: std::collections::BTreeMap<String, String>,
     pub tables: Tables,
     pub operations: std::collections::BTreeMap<String, StageRun>,
     pub clusters: Clusters,
@@ -28,6 +29,7 @@ impl Rows<'_> {
 }
 
 pub(super) struct Execution<'a> {
+    pub stream: Option<String>,
     pub sources: &'a language::Sources,
     pub token_count: usize,
     pub parallelism: usize,
@@ -35,7 +37,7 @@ pub(super) struct Execution<'a> {
     pub control: &'a RunControl,
 }
 impl Execution<'_> {
-    pub fn calculate(
+    pub(super) fn fresh(
         &self,
         mut input: Rows<'_>,
         options: &Options,
@@ -43,6 +45,7 @@ impl Execution<'_> {
         report: &mut dyn FnMut(f32, &'static str),
     ) -> Result<Computed> {
         let Execution {
+            stream: _,
             sources,
             token_count,
             parallelism,
@@ -476,6 +479,7 @@ impl Execution<'_> {
             vectors_ms += timer.elapsed().as_secs_f64() * 1000.;
         }
         Ok(Computed {
+            checkpoints: Default::default(),
             tables,
             operations,
             clusters,

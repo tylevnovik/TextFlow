@@ -1,0 +1,463 @@
+//! Identity for each independent consumer of a shared prepared stream.
+//! Fused scans stay fused on a miss. On a partial hit we remove only complete
+//! consumers, then attach their typed results before downstream table steps.
+//! The caller owns this bounded, session-local cache. No query can enable it.
+use crate::{
+    AnalysisTuning, Options, RunControl, features, fingerprint, incremental, passes,
+    projection::{Computed, Execution, Rows},
+};
+use anyhow::Result;
+use std::{
+    collections::VecDeque,
+    io::{self, Write},
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Default)]
+pub struct BranchCache(Arc<Mutex<Store>>);
+#[derive(Clone)]
+pub(crate) struct Session {
+    cache: BranchCache,
+    run: Arc<str>,
+    read: bool,
+}
+impl RunControl {
+    pub fn with_branch_cache(mut self, cache: &BranchCache, run: &str, read: bool) -> Self {
+        self.branches = Some(Session {
+            cache: cache.clone(),
+            run: run.into(),
+            read,
+        });
+        self
+    }
+}
+
+#[derive(Default)]
+struct Store {
+    entries: VecDeque<Entry>,
+    used: usize,
+}
+struct Entry {
+    key: String,
+    source: Arc<str>,
+    size: usize,
+    result: Arc<Computed>,
+}
+const LIMIT: usize = 8 << 20;
+const ENTRY: usize = 4 << 20;
+const CAP: usize = 96;
+struct Budget(usize);
+impl Write for Budget {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self
+            .0
+            .checked_sub(buf.len())
+            .ok_or_else(|| io::Error::other("branch cache budget"))?;
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Session {
+    fn load(&self, key: &str) -> Option<(Arc<str>, Arc<Computed>)> {
+        if !self.read {
+            return None;
+        }
+        let mut store = self.cache.0.lock().ok()?;
+        let i = store.entries.iter().position(|e| e.key == key)?;
+        let entry = store.entries.remove(i)?;
+        let hit = (entry.source.clone(), entry.result.clone());
+        store.entries.push_back(entry);
+        Some(hit)
+    }
+    fn save(&self, key: String, result: Computed, size: usize) {
+        if let Ok(mut store) = self.cache.0.lock() {
+            if let Some(i) = store.entries.iter().position(|e| e.key == key)
+                && let Some(old) = store.entries.remove(i)
+            {
+                store.used -= old.size;
+            }
+            while store.entries.len() >= CAP || store.used + size > LIMIT {
+                if let Some(old) = store.entries.pop_front() {
+                    store.used -= old.size;
+                } else {
+                    return;
+                }
+            }
+            store.used += size;
+            store.entries.push_back(Entry {
+                key,
+                source: self.run.clone(),
+                size,
+                result: Arc::new(result),
+            });
+        }
+    }
+}
+
+/// Hash the exact input after corpus selection. Global thresholds are included
+/// even when a document-local row would hit. Changed order and metadata matter.
+pub(super) fn stream(
+    stage: crate::Stage,
+    docs: &[crate::Document],
+    o: &Options,
+    dict: &str,
+) -> Result<String> {
+    fingerprint(&(
+        stage,
+        docs,
+        dict,
+        incremental::preparation_options(o, true)?,
+        o.include_tokens,
+    ))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Group {
+    Frequency,
+    Documents,
+    Years,
+    Pairs,
+    Comparison,
+    Keywords,
+    Semantic,
+    Vectors,
+    Focus,
+}
+use Group::*;
+
+const GROUPS: [Group; 9] = [
+    Frequency, Documents, Years, Pairs, Comparison, Keywords, Semantic, Vectors, Focus,
+];
+fn group(op: &str, o: &Options) -> Group {
+    if op.starts_with("semantic_") {
+        return Semantic;
+    }
+    let own = match op {
+        "focus_terms" | "focused_statistics" => Focus,
+        "frequency_statistics" => Frequency,
+        "term_document_analysis" => Documents,
+        "term_year_analysis" if o.technology.is_none() => Years,
+        "cooccurrence_analysis"
+        | "build_network"
+        | "graph_metrics"
+        | "community_detection"
+        | "main_path_analysis"
+        | "link_prediction"
+        | "term_year_analysis"
+        | "technology_indicators"
+        | "technology_classification" => Pairs,
+        "group_compare" | "keyness_analysis" => Comparison,
+        "keyword_extraction" | "institution_keyword_analysis" => Keywords,
+        _ => Vectors,
+    };
+    own.connected(o)
+}
+
+impl Group {
+    // Only readers of the selected vocabulary are dependent on it.
+    // Technology reads years and potentially graph metrics. They remain
+    // together until the internal graph has its own materialized handle.
+    fn connected(self, o: &Options) -> Group {
+        use crate::focus::{Candidates, Projection::*};
+        let Some(focus) = &o.focus else { return self };
+        let has = |which| focus.consumers.contains(&which);
+        let joined = match self {
+            Frequency => has(FrequencyStatistics),
+            Documents => has(TermDocumentAnalysis),
+            Years => has(TermYearAnalysis) && o.technology.is_none(),
+            Pairs => has(CooccurrenceAnalysis) || (o.technology.is_some() && has(TermYearAnalysis)),
+            Keywords => matches!(focus.from, Candidates::Keywords),
+            Vectors => matches!(focus.from, Candidates::FeatureTerms),
+            Comparison => o
+                .group_compare
+                .iter()
+                .chain(o.keyness.iter())
+                .any(|c| c.focused),
+            _ => false,
+        };
+        if joined { Focus } else { self }
+    }
+    // Keep all unknown fields in the key. The fields below are only removed
+    // when their owner belongs to another, independent consumer.
+    fn knobs(self, o: &Options) -> &'static [&'static str] {
+        match self {
+            Frequency => &["frequency"],
+            Documents => &["term_document"],
+            Years if o.technology.is_none() => &["term_year"],
+            Years => &[],
+            Pairs if o.technology.is_some() => &[
+                "term_year",
+                "technology",
+                "network",
+                "cooccurrence",
+                "cooccurrence_window",
+                "min_cooccurrence",
+            ],
+            Pairs => &[
+                "technology",
+                "network",
+                "cooccurrence",
+                "cooccurrence_window",
+                "min_cooccurrence",
+            ],
+            Comparison => &["group_compare", "keyness"],
+            Keywords => &[
+                "keyword_method",
+                "keywords",
+                "top_k_per_doc",
+                "top_k_project",
+                "institution_keywords",
+            ],
+            Semantic => &["semantic"],
+            Vectors => &[
+                "similarity",
+                "similarity_method",
+                "min_similarity",
+                "similarity_top_k",
+                "feature_terms",
+                "feature_term_count",
+                "document_clusters",
+                "keyword_clusters",
+                "institution_topics",
+                "cluster_k",
+                "branches",
+                "cluster_evaluation",
+                "topic_model",
+                "institution_topic_k",
+                "institution_keyword_members",
+            ],
+            Focus => &["focus"],
+        }
+    }
+    fn skip(self, o: &mut Options, original: &Options) {
+        match self {
+            Frequency => o.frequency = false,
+            Documents => o.term_document = false,
+            Years => o.term_year = false,
+            Pairs => {
+                if o.technology.is_some() {
+                    o.term_year = false;
+                }
+                o.technology = None;
+                o.network = None;
+                o.cooccurrence = false;
+            }
+            Comparison => {
+                o.group_compare = None;
+                o.keyness = None;
+            }
+            Keywords => {
+                o.keywords = false;
+                o.institution_keywords = false;
+            }
+            Semantic => o.semantic = None,
+            Vectors => {
+                o.similarity = false;
+                o.feature_terms = false;
+                o.document_clusters = false;
+                o.keyword_clusters = false;
+                o.institution_topics = false;
+                o.cluster_evaluation = false;
+                o.topic_model = None;
+                o.institution_topic_k = None;
+                o.institution_keyword_members = false;
+            }
+            Focus => {
+                for group in GROUPS {
+                    if group != Focus && group.connected(original) == Focus {
+                        group.skip(o, original);
+                    }
+                }
+                o.focus = None;
+            }
+        }
+    }
+}
+
+struct Slice {
+    group: Group,
+    clusters: bool,
+    key: String,
+    operators: Vec<&'static str>,
+}
+impl Slice {
+    fn for_options(o: &Options, stream: &str) -> Result<Vec<Self>> {
+        let mut base = serde_json::to_value(o)?;
+        let all = base.as_object_mut().unwrap();
+        for key in [
+            "corpus_graph",
+            "corpus_stages",
+            "table_steps",
+            "analysis_passes",
+            "text_routes",
+        ] {
+            all.shift_remove(key);
+        }
+        // A default tuning struct is omitted on the wire. Normalize it
+        // before projecting parameters to prevent unrelated misses.
+        all.shift_remove("tuning");
+        all.insert("tuning".into(), serde_json::to_value(&o.tuning)?);
+        let mut slices = vec![];
+        for g in GROUPS {
+            let operators = passes::OPERATORS
+                .iter()
+                .copied()
+                .filter(|op| group(op, o) == g && passes::enabled(o, op))
+                .collect::<Vec<_>>();
+            if operators.is_empty() {
+                continue;
+            }
+            let mut spec = base.clone();
+            let fields = spec.as_object_mut().unwrap();
+            let independent = |which: Group| which.connected(o) != g;
+            for other in GROUPS.into_iter().filter(|&which| independent(which)) {
+                for &name in other.knobs(o) {
+                    fields.shift_remove(name);
+                }
+            }
+            if let Some(tuning) = fields.get_mut("tuning").and_then(|t| t.as_object_mut()) {
+                for &kind in passes::OPERATORS
+                    .iter()
+                    .filter(|k| independent(group(k, o)))
+                {
+                    for &name in AnalysisTuning::parameters(kind) {
+                        tuning.shift_remove(name);
+                    }
+                }
+            }
+            let key = fingerprint(&(stream, &operators, &spec))?;
+            slices.push(Self {
+                group: g,
+                clusters: Vectors.connected(o) == g,
+                key,
+                operators,
+            });
+        }
+        Ok(slices)
+    }
+    fn belongs(&self, kind: &str, o: &Options) -> bool {
+        group(kind, o) == self.group
+    }
+    fn batch(&self, name: &str, all: &[&str], o: &Options) -> bool {
+        let uses = |owner: Group| self.group == owner.connected(o);
+        match name {
+            "semantic_inference" => uses(Semantic),
+            "focus_terms" => uses(Focus),
+            "tfidf" => uses(Vectors) || (uses(Keywords) && all.contains(&"tfidf_keywords")),
+            "network" | "technology" => uses(Pairs),
+            "group_statistics" => uses(Comparison),
+            "token_statistics" => self.operators.iter().any(|op| {
+                matches!(
+                    *op,
+                    "frequency_statistics"
+                        | "term_document_analysis"
+                        | "term_year_analysis"
+                        | "cooccurrence_analysis"
+                )
+            }),
+            method if method.ends_with("_keywords") => uses(Keywords),
+            _ => uses(Vectors),
+        }
+    }
+    fn split(&self, total: &mut Computed, o: &Options) -> Computed {
+        let mut part = Computed::default();
+        total.tables.split_projection(&mut part.tables, |base| {
+            passes::operator(base).is_some_and(|k| self.belongs(k, o))
+        });
+        part.operations = total
+            .operations
+            .extract_if(.., |op, _| self.belongs(op, o))
+            .collect();
+        part.batches = total
+            .batches
+            .iter()
+            .copied()
+            .filter(|b| self.batch(b, &total.batches, o))
+            .collect();
+        if self.clusters {
+            part.clusters = std::mem::take(&mut total.clusters);
+        }
+        part
+    }
+    fn restore(&self, total: &mut Computed, source: &str, mut entry: Computed) {
+        for &op in &self.operators {
+            total.checkpoints.insert(op.to_string(), source.into());
+        }
+        for op in entry.operations.values_mut() {
+            op.reuse();
+        }
+        total.operations.append(&mut entry.operations);
+        entry.tables.split_projection(&mut total.tables, |_| true);
+        if self.clusters {
+            total.clusters = entry.clusters;
+        }
+        for batch in entry.batches {
+            if !total.batches.contains(&batch) {
+                total.batches.push(batch);
+            }
+        }
+    }
+}
+impl Execution<'_> {
+    pub fn calculate(
+        &self,
+        input: Rows<'_>,
+        options: &Options,
+        matrix: Option<&features::Shared<'_>>,
+        progress: &mut dyn FnMut(f32, &'static str),
+    ) -> Result<Computed> {
+        let Some((session, stream)) = self.control.branches.as_ref().zip(self.stream.as_deref())
+        else {
+            return self.fresh(input, options, matrix, progress);
+        };
+        let slices = Slice::for_options(options, stream)?;
+        if slices.is_empty() {
+            return self.fresh(input, options, matrix, progress);
+        }
+        let mut remaining = options.clone();
+        let mut hits = vec![];
+        let mut missed = vec![];
+        for slice in slices {
+            if let Some((source, cached)) = session.load(&slice.key) {
+                slice.group.skip(&mut remaining, options);
+                hits.push((slice, source, cached));
+            } else {
+                missed.push(slice);
+            }
+        }
+        self.control.check()?;
+        let mut result = if missed.is_empty() {
+            progress(0.86, "已核对共享输入，复用独立分支");
+            Computed::default()
+        } else {
+            let mut result = self.fresh(input, &remaining, matrix, progress)?;
+            self.control.check_memory_now()?;
+            for slice in missed {
+                // Move, measure, copy only if eligible, then put the result
+                // back unchanged. Peak copy is at most one bounded slice.
+                let mut part = slice.split(&mut result, options);
+                let mut budget = Budget(ENTRY);
+                if serde_json::to_writer(&mut budget, &part).is_ok() {
+                    session.save(slice.key, part.clone(), ENTRY - budget.0);
+                }
+                part.tables.split_projection(&mut result.tables, |_| true);
+                result.operations.append(&mut part.operations);
+                if slice.clusters {
+                    result.clusters = part.clusters;
+                }
+                self.control.check()?;
+            }
+            result
+        };
+        for (slice, source, cached) in hits {
+            self.control.check_memory_now()?;
+            slice.restore(&mut result, &source, (*cached).clone());
+        }
+        Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests;

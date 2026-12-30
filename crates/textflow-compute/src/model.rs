@@ -505,6 +505,9 @@ impl Serialize for Query {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Report {
+    /// Operator (or @node for a published instance) to source attempt.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub checkpoints: std::collections::BTreeMap<String, String>,
     /// Host-only admission record, excluded from the canonical query.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resources: Option<crate::resources::Decision>,
@@ -868,6 +871,34 @@ pub struct StageRun {
     pub details: serde_json::Value,
 }
 impl StageRun {
+    pub fn reuse(&mut self) {
+        use serde_json::{Value, json};
+        self.duration_ms = 0.;
+        if let Some(fields) = self.details.as_object_mut() {
+            if let Some(batches) = fields.get_mut("batches").and_then(Value::as_array_mut) {
+                for batch in batches.iter_mut().filter(|b| b["inferred"].is_number()) {
+                    let inputs = batch["inputs"].as_u64().unwrap_or_default();
+                    batch["checkpoint_inputs"] = inputs.into();
+                    for key in [
+                        "cache_hits",
+                        "inferred",
+                        "batches",
+                        "repeated",
+                        "duration_ms",
+                        "truncated",
+                    ] {
+                        batch[key] = 0.into();
+                    }
+                    batch["cache_policy"] = "checkpoint".into();
+                    batch["engine"] = Value::Null;
+                    batch["groups"] = json!([]);
+                }
+            }
+            for key in ["scan_ms", "shared_group_index", "shared_model"] {
+                fields.remove(key);
+            }
+        }
+    }
     pub(crate) fn elapsed(
         clock: std::time::Instant,
         method: &'static str,

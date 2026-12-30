@@ -14,6 +14,7 @@ const PUBLISH: u8 = 3;
 /// A default (unobserved) request has no atomic allocation or cancellation.
 #[derive(Default, Clone)]
 pub struct RunControl {
+    pub(crate) branches: Option<crate::branches::Session>,
     state: Option<Arc<AtomicU8>>,
     memory_reserve_mib: Option<u64>,
     watch: Option<Arc<crate::resources::Watch>>,

@@ -154,9 +154,16 @@ impl Job<'_> {
         if let Some(store) = &mut cache {
             store.programs = std::mem::take(programs);
         }
+        let active = if cold.tight() {
+            control.clone()
+        } else {
+            control
+                .clone()
+                .with_branch_cache(&rules.branches, self.target.run, self.incremental)
+        };
         let mut report = request.analyze_monitored(
             cache.as_mut().map(|s| s as &mut dyn RowCache),
-            control,
+            &active,
             |event| match event {
                 AnalysisEvent::Admission(gate) => emit(Progress::admission(0.22, gate)),
                 AnalysisEvent::Progress(step, message) => {

@@ -966,12 +966,49 @@ fn color_and_file_changes_reuse_the_actual_compute_request_but_an_edit_cannot() 
     c.run()?;
     let changed = &c.last()["execution_plan"];
     assert!(changed["analysis_reuse_source"].is_null());
+    for kind in [
+        "term_document_analysis",
+        "term_year_analysis",
+        "document_clustering",
+        "keyword_extraction",
+    ] {
+        let node = c.g.nodes.iter().find(|n| n.node_type == kind).unwrap();
+        assert_eq!(
+            c.record(&node.node_id)["reuse_source"],
+            first,
+            "{kind}: {:?}",
+            changed["analysis_checkpoints"]
+        );
+    }
+    assert_eq!(c.record(&id)["cache_hit"], false);
     assert_ne!(
         c.ws.current_project.as_ref().unwrap().results["frequency_table"],
         terms
     );
     assert_eq!(c.record(&mapped)["cache_hit"], false);
-    let latest = c.ws.current_project.as_ref().unwrap().results["term_cloud"].clone();
+    let tables = |c: &Case| -> Result<std::collections::BTreeMap<String, String>> {
+        let root = &c
+            .ws
+            .recent_projects
+            .iter()
+            .find(|r| r.id == c.pid)
+            .unwrap()
+            .path;
+        let db = rusqlite::Connection::open_with_flags(
+            root.join("project.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let mut stmt=db.prepare("SELECT result_key,payload_json_gz FROM result_tables WHERE result_key<>'report_files' ORDER BY result_key")?;
+        let mut rows = stmt.query([])?;
+        let mut out = std::collections::BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let bytes: Vec<u8> = row.get(1)?;
+            let table: Value = serde_json::from_reader(flate2::read::GzDecoder::new(&bytes[..]))?;
+            out.insert(row.get(0)?, textflow_compute::fingerprint(&table)?);
+        }
+        Ok(out)
+    };
+    let latest = tables(&c)?;
     c.ws = c
         .session
         .execute(
@@ -982,9 +1019,13 @@ fn color_and_file_changes_reuse_the_actual_compute_request_but_an_edit_cannot() 
         .workspace
         .unwrap();
     assert_eq!(c.last()["execution_plan"]["cache_hits"], 0);
+    let fresh = tables(&c)?;
     assert_eq!(
-        c.ws.current_project.as_ref().unwrap().results["term_cloud"],
-        latest
+        fresh.keys().collect::<Vec<_>>(),
+        latest.keys().collect::<Vec<_>>()
     );
+    for (key, prior) in latest {
+        assert_eq!(fresh[&key], prior, "{key}");
+    }
     Ok(())
 }

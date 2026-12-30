@@ -334,6 +334,9 @@ impl Report {
             let binding = &route_output.binding;
             let kind = &binding.operator;
             let key = format!("@{}", binding.node_id);
+            if let Some(run) = branch.checkpoints.remove(&source) {
+                self.checkpoints.insert(key.clone(), run);
+            }
             let explicit = branch.operations.remove(&source);
             let mut count = 0;
             for &base in analysis_outputs(kind) {

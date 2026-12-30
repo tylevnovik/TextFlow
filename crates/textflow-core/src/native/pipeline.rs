@@ -347,6 +347,19 @@ pub fn execute(
                 trace["analysis_checkpoints"][&n.node_id] = id.clone().into();
             }
         }
+        if source.is_none() && analysis_source.is_none() && !report.checkpoints.is_empty() {
+            for n in plan.ordered() {
+                let k = if plan.stream_of(n) == 1 && plan.pass(n) == 1 {
+                    n.node_type.clone()
+                } else {
+                    format!("@{}", n.node_id)
+                };
+                if let Some(run_id) = report.checkpoints.get(&k) {
+                    trace["analysis_checkpoints"][&n.node_id] = run_id.clone().into();
+                }
+            }
+            trace["groups"] = json!([]);
+        }
         trace["io"] = io;
         let persist = Instant::now();
         // Resolve manual cancellation before entering the save phase. The
@@ -410,7 +423,7 @@ pub fn execute(
                 "计算输入和分析参数与 {previous} 完全一致，复用该次分析。已逐项核对下游表格、图表和文件设置。")));
         } else if incremental {
             logs.push(log(&ended,"info","incremental",&format!(
-                "复用 {hits} 篇文档的预处理结果，重新处理 {} 篇。语料级过滤、统计与模型按当前全部文档重新计算。",
+                "复用 {hits} 篇文档的预处理结果，重新处理 {} 篇。语料级筛选已按当前全部文档核对。各分析分支的复用依据见节点记录。",
                 report.document_count-hits)));
         }
         for row in &records {

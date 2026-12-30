@@ -1,6 +1,8 @@
 //! Standalone, deterministic text analysis. The GPUI worker and the command-line
 //! program call the same library. Neither depends on CPython or the project DB.
 #![forbid(unsafe_code)]
+mod branches;
+pub use branches::BranchCache;
 mod cancellation;
 pub use cancellation::{RunControl, Stopped};
 mod associations;
@@ -356,6 +358,14 @@ fn run_impl(
         );
         batches.push("corpus_selection");
     }
+    let stream = if let Some(dict) = dictionary_digest
+        .as_deref()
+        .filter(|_| control.branches.is_some())
+    {
+        Some(branches::stream(stage, &documents, &options, dict)?)
+    } else {
+        None
+    };
     let labels = contrast::Labels::read(&documents, &options);
     let mut sources = language::Sources::read(&documents, &options);
     let document_count = documents.len();
@@ -489,6 +499,7 @@ fn run_impl(
         parallelism = runtime::threads();
     }
     let setup = projection::Execution {
+        stream,
         sources: &sources,
         token_count,
         parallelism,
@@ -496,6 +507,7 @@ fn run_impl(
         control,
     };
     let projection::Computed {
+        checkpoints,
         tables: mut analysis,
         operations: ops,
         clusters,
@@ -559,6 +571,7 @@ fn run_impl(
     progress(0.94, "整理统计表与审计记录");
     control.check()?;
     Ok(Report {
+        checkpoints,
         resources: None,
         routes: Vec::new(),
         reuse,

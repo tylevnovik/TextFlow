@@ -72,7 +72,8 @@ macro_rules! analyses {
         pub fn analysis_outputs(operator:&str) -> &'static [&'static str]{
             match operator { $($kind=>&[$($table),+],)+ _=>&[] }
         }
-        fn operator(table:&str)->Option<&'static str>{
+        pub(super) const OPERATORS:&[&str]=&[$($kind),+];
+        pub(super) fn operator(table:&str)->Option<&'static str>{
             match table { $($($table)|+ =>Some($kind),)+ _=>None }
         }
         pub(super) fn enabled(options:&Options,operator:&str)->bool{
@@ -340,6 +341,10 @@ fn publish(
     )?;
     for binding in &pass.bindings {
         let op = binding.operator.as_str();
+        if let Some(source) = src.checkpoints.remove(op) {
+            dest.checkpoints
+                .insert(format!("@{}", binding.node_id), source);
+        }
         let mut count = 0;
         let outputs = analysis_outputs(op);
         for &base in outputs {

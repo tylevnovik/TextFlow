@@ -155,6 +155,8 @@ pub(super) fn record(s: &Studio, r: &Value, n: &Value) -> Vec<Item> {
             "输入、有效流程和输出设置都一致。当前运行另存一份结果。"
         } else if plan["analysis_reuse_source"] == source {
             "语料、规则、模型版本和分析参数一致。图表与导出按这次的设置处理。"
+        } else if plan["analysis_checkpoints"][id] == source {
+            "当次语料、全局筛选和这条分支的分析设置一致。并列分支可以单独重算。"
         } else {
             "逐个核对了输入数据、行序和计算设置。检查点来自已完成的步骤，来源尝试的其他步骤可能未完成。"
         };

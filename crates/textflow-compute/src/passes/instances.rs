@@ -27,6 +27,17 @@ macro_rules! typed {
             }
         }
         impl Tables {
+            /// Before publication the projection contains only canonical base
+            /// rows. Move disjoint columns without converting typed numbers.
+            pub(crate) fn split_projection(&mut self,to:&mut Self,take:impl Fn(&str)->bool){
+                $(
+                    if !self.$field.is_empty() && take(stringify!($field)){
+                        debug_assert!(to.$field.is_empty());
+                        to.$field=std::mem::take(&mut self.$field);
+                    }
+                )+
+                to.extra.extend(self.extra.extract_if(..,|name,_|take(name)));
+            }
             fn transfer(&mut self,src:&mut Self,key:&'static str)->Result<usize>{
                 Ok(match key{
                     $(stringify!($field)=>{
