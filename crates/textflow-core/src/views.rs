@@ -100,6 +100,12 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                     json!("tf"),
                     "tf 是总次数，df 是覆盖篇数。也可用其他非负数值列。",
                 ),
+                param(
+                    "term_group_field",
+                    "按类别分开同名词",
+                    json!(""),
+                    "可选。指定一列后，只在同一类别内合并同名词。各类别按首次进入权重排行的顺序编号。单张图最多 8 类。",
+                ),
                 choice(
                     "combine",
                     "重复词",

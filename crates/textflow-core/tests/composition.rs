@@ -897,6 +897,72 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
 }
 
 #[test]
+fn grouped_terms_keep_their_own_contributors_in_both_figures_and_reopened_evidence() -> Result<()> {
+    let mut c = Case::new()?;
+    let src=c.node("table_input",json!({"table_text":"term,tf,source\n共享,3,甲\n共享,9,乙\n共享,4,甲\n其他,8,乙\n其他,2,丙"}));
+    let map = c.node("map_terms", json!({"term_group_field":"source"}));
+    c.wire(&src, &map)?;
+    let svg = c.node("save_svg", json!({}));
+    for (kind, out) in [
+        ("word_cloud", "term_cloud"),
+        ("ranking_chart", "term_ranking"),
+    ] {
+        let chart = c.node(kind, json!({}));
+        c.edge(&map, "weighted_terms", &chart, "terms_in")?;
+        c.edge(&chart, out, &svg, "render_in")?;
+    }
+    c.run()?;
+    c.open()?;
+    let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    assert_eq!(p.result_counts["weighted_terms"], 4);
+    let dir = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|pr| pr.id == c.pid)
+        .unwrap()
+        .path;
+    let files = rows(&p.results["report_files"]);
+    assert_eq!(files.len(), 2);
+    for file in files {
+        let image = std::fs::read_to_string(dir.join(file.as_str().unwrap()))?;
+        for s in [
+            "1·乙",
+            "2·甲",
+            "3·丙",
+            "1·共享",
+            "2·共享",
+            "甲 · 共享",
+            "乙 · 共享",
+        ] {
+            assert!(image.contains(s), "{s} missing");
+        }
+    }
+    let id = c.last()["run_id"].clone();
+    for key in ["term_cloud", "term_ranking"] {
+        let data = c.stored(key)?;
+        assert_eq!(data[0]["term_group"], "乙");
+        assert_eq!(data[2]["term_group"], "甲");
+        assert_eq!(data[2]["weight"], 7.);
+        assert_eq!(data[2]["group_order"], 2);
+        assert_eq!(data[2]["source_count"], 2);
+        for (index, contributors) in [(0, json!([2])), (2, json!([1, 3]))] {
+            let r = c
+                .session
+                .execute(
+                    TraceEvidence,
+                    &json!({"project_id":c.pid,"run_id":id,"result_key":key,"index":index}),
+                    |_| {},
+                )?
+                .value;
+            assert_eq!(rows(&r["steps"]).last().unwrap()["examples"], contributors);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn promote_preserves_the_exact_row_scope_and_traces_the_original_table() -> Result<()> {
     let mut c = Case::new()?;
     c.node(

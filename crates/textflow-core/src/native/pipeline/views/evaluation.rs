@@ -320,7 +320,11 @@ impl Flow<'_> {
                     let limit = c["view_limit"].as_u64().context("请设置数量")? as usize;
                     let mut f = input.project(0..limit.min(input.rows.len()), control)?;
                     let style = crate::figure::Publication::from_config(c)?;
-                    let spec = serde_json::to_string(&style)?;
+                    let mut spec = serde_json::to_value(style)?;
+                    if f.rows.first().is_some_and(|r| r["group_order"] != 0) {
+                        spec["grouped"] = true.into();
+                    }
+                    let spec = serde_json::to_string(&spec)?;
                     f.columns.extend([
                         "palette".into(),
                         "view_title".into(),

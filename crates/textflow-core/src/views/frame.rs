@@ -334,7 +334,7 @@ pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
         | ("vector_matrix", "id_field" | "vector_field" | "order_field")
         | ("map_members", "id_field" | "group_field") => Some(0),
         ("edge_graph", "from_field" | "to_field" | "weight_field") => Some(0),
-        ("map_terms", "term_field" | "weight_field")
+        ("map_terms", "term_field" | "weight_field" | "term_group_field")
         | ("aggregate_rows" | "pivot_rows", "pivot_field" | "value_field") => Some(0),
         (_, "field" | "other_field") if textflow_compute::frame::output(kind).is_some() => Some(0),
         _ => None,

@@ -280,6 +280,8 @@ pub fn column_name(s: &str) -> &str {
         "average_topic_score" => "主题平均得分",
         "source_count" => "合并行数",
         "first_row" => "首个来源行",
+        "term_group" => "词项类别",
+        "group_order" => "类别序号",
         "view_title" => "图名",
         "panel" => "位置",
         "panel_title" => "面板图名",

@@ -54,6 +54,22 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
         .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
         .map_or(key, |(k, _)| k);
     if matches!(key, "term_cloud" | "term_ranking") {
+        if spec
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .is_some_and(|v| v["grouped"] == true)
+        {
+            return &[
+                ("term", "词项"),
+                ("weight", "权重"),
+                ("term_group", "类别"),
+                ("group_order", "类别序号"),
+                ("source_count", "合并行数"),
+                ("first_row", "首个来源行"),
+                ("layout_status", "原图排版"),
+                ("view_title", "图名"),
+            ];
+        }
         return &[
             ("term", "词项"),
             ("weight", "权重"),

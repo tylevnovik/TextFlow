@@ -15,15 +15,15 @@ impl Label {
     fn intersects(&self, b: &Self) -> bool {
         (self.x - b.x).abs() < (self.w + b.w) * 0.5 && (self.y - b.y).abs() < (self.h + b.h) * 0.5
     }
-    fn place(&self, placed: &[Self], offset: f32) -> Option<Self> {
+    fn place(&self, placed: &[Self], offset: f32, legend: bool) -> Option<Self> {
         for step in 0..1450 {
             let a = step as f32 * 0.195;
             let (s, c) = (a + offset).sin_cos();
             let x = 600. + c * a * 2.02;
-            let y = 392. + s * a;
+            let y = if legend { 415. } else { 392. } + s * a;
             if x - self.w * 0.5 < 42.
                 || x + self.w * 0.5 > 1158.
-                || y - self.h * 0.5 < 128.
+                || y - self.h * 0.5 < if legend { 174. } else { 128. }
                 || y + self.h * 0.5 > 658.
             {
                 continue;
@@ -37,26 +37,42 @@ impl Label {
     }
 }
 pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
+    let words = words
+        .iter()
+        .enumerate()
+        .map(|(i, (term, score))| Word {
+            term,
+            hint: term,
+            score: *score,
+            color: PALETTE[i % PALETTE.len()],
+        })
+        .collect::<Vec<_>>();
     weighted_cloud(
-        words,
+        &words,
         "关键词云",
         "个项目关键词  ·  按综合得分优先排布",
         "keyword_wordcloud",
-        &PALETTE,
+        "",
         &mut Vec::new(),
         &Publication::default(),
     )
 }
+pub(super) struct Word<'a> {
+    pub term: &'a str,
+    pub hint: &'a str,
+    pub score: f64,
+    pub color: &'a str,
+}
 pub(super) fn weighted_cloud(
-    words: &[(String, f64)],
+    words: &[Word<'_>],
     title: &str,
     caption: &str,
     key: &str,
-    palette: &[&str],
+    legend: &str,
     marks: &mut Vec<super::figure::Mark>,
     style: &Publication,
 ) -> Result<Option<Chart>> {
-    let Some((_, peak)) = words.first() else {
+    let Some(peak) = words.first().map(|w| w.score) else {
         return Ok(None);
     };
     let mut metrics = String::new();
@@ -68,7 +84,7 @@ pub(super) fn weighted_cloud(
         let turn = style.cloud_seed.wrapping_mul(0x9e37_79b9);
         ((f64::from(turn) / 4294967296.) * std::f64::consts::TAU) as f32
     };
-    for (i, (term, _)) in words.iter().enumerate() {
+    for (i, Word { term, .. }) in words.iter().enumerate() {
         let _ = write!(
             metrics,
             r#"<text id="t{i}" font-size="48" font-weight="{weight}" x="60" y="200">{}</text>"#,
@@ -80,9 +96,18 @@ pub(super) fn weighted_cloud(
         ..style.clone()
     };
     let tree = resvg::usvg::Tree::from_str(&metrics_style.frame("", "", &metrics), &svg_options())?;
-    let mut body = String::new();
+    let mut body = legend.to_owned();
     let mut placed = vec![];
-    for (i, (term, score)) in words.iter().enumerate() {
+    for (
+        i,
+        Word {
+            term,
+            hint,
+            score,
+            color,
+        },
+    ) in words.iter().enumerate()
+    {
         let Some(node) = tree.node_by_id(&format!("t{i}")) else {
             continue;
         };
@@ -107,15 +132,16 @@ pub(super) fn weighted_cloud(
                 w: w * rate * 1.08 + pad + 2.,
                 h: h * rate + pad,
             };
-            if let Some(hit) = label.place(&placed, rotation + 2.399_963 * i as f32) {
-                let color = palette[i % palette.len()];
+            if let Some(hit) =
+                label.place(&placed, rotation + 2.399_963 * i as f32, !legend.is_empty())
+            {
                 let x = hit.x - (bounds.x() + w * 0.5 - 60.) * rate;
                 let y = hit.y - (bounds.y() + h * 0.5 - 200.) * rate;
                 let _ = write!(
                     body,
                     r#"<g><title>{1} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="{weight}" fill="{color}">{0}</text></g>"#,
                     escape(&clip(term, 36)),
-                    escape(term)
+                    escape(hint)
                 );
                 marks.push(super::figure::Mark {
                     row: i,
@@ -250,7 +276,7 @@ mod tests {
                 w: 200. - i as f32 * 2.,
                 h: 46.,
             })
-            .place(&placed, i as f32)
+            .place(&placed, i as f32, false)
             {
                 assert!(placed.iter().all(|v| !p.intersects(v)));
                 placed.push(p);

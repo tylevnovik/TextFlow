@@ -117,7 +117,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             "x_caption" | "y_caption" | "plot_labels" | "grid_lines" | "bar_order" | "x_log"
             | "y_log" | "moving" | "keep_label" | "outgoing_only" | "lower_field" | "upper_field",
         ) if kind.ends_with("_chart") => Advanced,
-        ("map_terms", "minimum")
+        ("map_terms", "minimum" | "term_group_field")
         | ("sort_rows", "keep_ties")
         | ("convert_column" | "derive_column", "invalid") => Advanced,
         (

@@ -138,6 +138,14 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
             "词项和权重必须指定不同的列"
         );
         ensure!(
+            ![
+                field(c, "term_field").trim(),
+                field(c, "weight_field").trim()
+            ]
+            .contains(&field(c, "term_group_field").trim()),
+            "请选择单独的类别列，或清空类别按词项合并"
+        );
+        ensure!(
             matches!(field(c, "combine"), "sum" | "max" | "reject"),
             "请选择重复词的处理方式"
         );
@@ -231,7 +239,12 @@ fn map_frame(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> 
     let minimum = cfg["minimum"].as_f64().context("缺少最低权重")?;
     input.require(term)?;
     input.require(weight)?;
-    let mut sums = HashMap::<&str, (f64, Vec<Origin>)>::new();
+    let category = field(cfg, "term_group_field").trim();
+    if !category.is_empty() {
+        input.require(category)?;
+    }
+    let mut group_numeric = None;
+    let mut sums = HashMap::<(&str, std::borrow::Cow<'_, str>), (f64, Vec<Origin>)>::new();
     for (i, row) in rows.iter().enumerate() {
         if i % 512 == 0 {
             control.check()?;
@@ -250,7 +263,31 @@ fn map_frame(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> 
             .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
             .filter(|x| x.is_finite() && *x >= 0.)
             .with_context(|| format!("第 {index} 行「{weight}」不是有效的非负数，请核对权重列"))?;
-        let e = sums.entry(label).or_default();
+        let group = if category.is_empty() {
+            std::borrow::Cow::Borrowed("")
+        } else {
+            let cell = &row[category];
+            let value = match cell {
+                Value::String(s) if !s.trim().is_empty() => std::borrow::Cow::Borrowed(s.trim()),
+                Value::Number(n) => {
+                    let mut s = n.to_string();
+                    if s.ends_with(".0") {
+                        s.truncate(s.len() - 2);
+                    }
+                    if s == "-0" {
+                        s = "0".to_string();
+                    }
+                    std::borrow::Cow::Owned(s)
+                }
+                _ => anyhow::bail!("第 {index} 行「{category}」缺少类别，请先填补或筛选。"),
+            };
+            ensure!(
+                *group_numeric.get_or_insert(cell.is_number()) == cell.is_number(),
+                "第 {index} 行「{category}」混用了数字和文字，请先转换为同一类型。"
+            );
+            value
+        };
+        let e = sums.entry((label, group)).or_default();
         ensure!(
             e.1.is_empty() || cfg["combine"] != "reject",
             "第 {index} 行词项与第 {} 行重复",
@@ -270,21 +307,36 @@ fn map_frame(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> 
         .into_iter()
         .filter(|(_, v)| v.0 > 0. && v.0 >= minimum)
         .collect::<Vec<_>>();
-    sorted.sort_unstable_by(|a, b| b.1.0.total_cmp(&a.1.0).then(a.0.cmp(b.0)));
+    sorted.sort_unstable_by(|a, b| b.1.0.total_cmp(&a.1.0).then(a.0.cmp(&b.0)));
     ensure!(
         !sorted.is_empty(),
         "没有满足门槛的正权重，请检查权重列和最低权重"
     );
     let mut out = Frame::new(
-        ["term", "weight", "source_count", "first_row"]
-            .map(str::to_string)
-            .to_vec(),
+        [
+            "term",
+            "weight",
+            "source_count",
+            "first_row",
+            "term_group",
+            "group_order",
+        ]
+        .map(str::to_string)
+        .to_vec(),
         vec![],
     )?;
-    for (label, (value, origins)) in sorted {
-        out.push(json!({"term":label,"weight":value,"source_count":origins.len(),"first_row":origins[0].1+1}),origins)?;
+    let mut order = HashMap::new();
+    for ((label, group), (value, origins)) in sorted {
+        let slot = if group.is_empty() {
+            0
+        } else {
+            let next = order.len() + 1;
+            *order.entry(group.clone()).or_insert(next)
+        };
+        out.push(json!({"term":label,"weight":value,"source_count":origins.len(),"first_row":origins[0].1+1,
+            "term_group":group,"group_order":slot}),origins)?;
     }
-    out.audit = json!({"merged_count":rows.len()-groups,"zero_weight_terms":zero,"below_minimum":groups-out.rows.len()-zero,"combine":cfg["combine"]});
+    out.audit = json!({"merged_count":rows.len()-groups,"zero_weight_terms":zero,"below_minimum":groups-out.rows.len()-zero,"combine":cfg["combine"],"term_group_field":category,"groups":order.len()});
     Ok(out)
 }
 
@@ -425,6 +477,28 @@ pub(super) fn run(
 mod tests {
     use super::*;
     #[test]
+    fn term_categories_do_not_conflate_text_and_number_or_sort_order() -> Result<()> {
+        let control = RunControl::default();
+        let cfg = json!({"term_field":"name","weight_field":"w","combine":"reject","minimum":0,"term_group_field":"g"});
+        let row = |group: Value| json!({"name":"x","w":5,"g":group});
+        let input = vec![row(json!(2)), row(json!(1))];
+        let a = map_rows(&input, &cfg, &control)?;
+        assert_eq!(a[0]["term_group"], "1");
+        assert_eq!(a[1]["term_group"], "2");
+        assert_eq!(a[0]["group_order"], 1);
+        for value in [
+            Value::Null,
+            json!(""),
+            json!("1"),
+            json!({}),
+            json!(2),
+            json!(2.0),
+        ] {
+            assert!(map_rows(&[row(json!(2)), row(value)], &cfg, &control).is_err());
+        }
+        Ok(())
+    }
+    #[test]
     fn duplicate_weight_policy_and_quoted_cells_are_reproducible() -> Result<()> {
         let data = parse_table("\u{feff}term,tf\n\"a,b\",2\nX,4\n\"a,b\",3")?;
         let control = RunControl::default();
@@ -432,7 +506,7 @@ mod tests {
         let rows = map_rows(&data, &cfg, &control)?;
         assert_eq!(
             rows[0],
-            json!({"term":"a,b","weight":5.,"source_count":2,"first_row":1})
+            json!({"term":"a,b","weight":5.,"source_count":2,"first_row":1,"term_group":"","group_order":0})
         );
         cfg["combine"] = "max".into();
         assert_eq!(map_rows(&data, &cfg, &control)?.len(), 1);

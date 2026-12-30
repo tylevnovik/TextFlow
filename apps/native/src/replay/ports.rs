@@ -452,12 +452,20 @@ impl Host {
             *counts.entry(domain).or_insert(0_usize) += 1;
         }
         ensure!(counts.values().sum::<usize>() == 63);
-        let csv = counts
-            .iter()
-            .fold(String::from("分区,节点数"), |mut text, (name, n)| {
-                text.push_str(&format!("\n{name},{n}"));
+        let csv = counts.iter().fold(
+            String::from("分区,节点数,规模"),
+            |mut text, (name, n)| {
+                text.push_str(&format!(
+                    "\n{name},{n},{}",
+                    if *n >= 5 {
+                        "至少五项"
+                    } else {
+                        "少于五项"
+                    }
+                ));
                 text
-            });
+            },
+        );
         let (source, mapping) = self.update(cx, |s, w, cx| -> Result<_> {
             let mut g = empty.clone();
             let mut add = |k: &str, x: f32, y: f32| {
@@ -531,6 +539,10 @@ impl Host {
                 "orb {orb:?} overlaps {button} {area:?}"
             );
         }
+        self.click("node-tier-advanced", 0, cx)?;
+        self.ready(cx).await?;
+        self.enter("term_group_field", "规模", cx)?;
+        self.frame("compact-map-group", cx).await?;
         self.submit(cx).await?;
         self.key("f5", cx)?;
         self.ready(cx).await?;
@@ -623,6 +635,8 @@ impl Host {
                 && png[16..20] == 1071u32.to_be_bytes()
                 && svg.contains("统计")
                 && svg.contains("按权重升序")
+                && svg.contains("少于五项")
+                && svg.contains("至少五项")
                 && svg.contains("SimSun")
                 && svg.contains("85mm"),
             "ranking lost the physical page or font"

@@ -13,7 +13,12 @@ pub(super) fn controls(key: &str, p: &mut Vec<Value>) {
     ]);
     if matches!(
         key,
-        "trend_plot" | "scatter_plot" | "value_plot" | "heatmap_plot"
+        "trend_plot"
+            | "scatter_plot"
+            | "value_plot"
+            | "heatmap_plot"
+            | "term_cloud"
+            | "term_ranking"
     ) {
         p.push(param(
             "show_legend",

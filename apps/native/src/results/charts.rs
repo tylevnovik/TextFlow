@@ -608,8 +608,10 @@ impl Plot {
             let rows = indices.iter().take(if key=="term_cloud" {160} else {16}).map(|&i| {
                 let term=cell(i,"term");
                 let weight=cell(i,"weight");
-                plot.terms.push((i, format!("{} · {}", term.as_str().unwrap_or_default(), weight)));
-                serde_json::json!({"term":term, "weight":weight, "palette":cell(i,"palette"), "view_title":cell(i,"view_title"),"view_spec":cell(i,"view_spec")})
+                let group=cell(i,"term_group");
+                let category=group.as_str().filter(|s|!s.is_empty()).map_or(String::new(),|s|format!("{s} · "));
+                plot.terms.push((i, format!("{category}{} · {}", term.as_str().unwrap_or_default(), weight)));
+                serde_json::json!({"term":term, "weight":weight, "palette":cell(i,"palette"), "view_title":cell(i,"view_title"),"view_spec":cell(i,"view_spec"),"term_group":group,"group_order":cell(i,"group_order")})
             }).collect::<Vec<_>>();
             plot.figure = Some(
                 textflow_core::figure::term_scene(key, &rows)

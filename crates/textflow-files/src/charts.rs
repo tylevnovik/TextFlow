@@ -1,5 +1,7 @@
 pub mod figure;
 mod keywords;
+mod terms;
+use terms::mapped_scene;
 mod matrix;
 mod semantic;
 use crate::{ChartOptions, ExportOptions, Formats, Sheet, value_text};
@@ -288,99 +290,6 @@ pub(crate) fn configured_with_sources(
 }
 fn mapped_chart(s: &Sheet<'_>, base: &str) -> Result<Option<Chart>> {
     mapped_scene(s, base, &mut Vec::new())
-}
-fn mapped_scene(s: &Sheet<'_>, base: &str, marks: &mut Vec<figure::Mark>) -> Result<Option<Chart>> {
-    let first = s.row(0)?;
-    let style = figure::Publication::terms(&first)?;
-    let title = escape(&clip(
-        first["view_title"].as_str().unwrap_or(s.label),
-        style.cap(18),
-    ));
-    let palette: &[&str] = match first["palette"].as_str() {
-        Some("earth") => &["#953f21", "#b06c20", "#7f4c53", "#606f38"],
-        Some("ink") => &["#233752"],
-        _ => &["#1553ad", "#12766a", "#3951a3", "#016b89"],
-    };
-    let cloud = base == "term_cloud";
-    let mut items = vec![];
-    for i in 0..s.count.min(if cloud { 160 } else { 16 }) {
-        let row = s.row(i)?;
-        if let (Some(term), Some(w)) = (row["term"].as_str(), row["weight"].as_f64())
-            && w > 0.
-            && w.is_finite()
-        {
-            items.push((term.to_string(), w, i));
-        }
-    }
-    if items.is_empty() {
-        return Ok(None);
-    }
-    items.sort_by(|a, b| b.1.total_cmp(&a.1));
-    if cloud {
-        let words = items
-            .iter()
-            .map(|(name, w, _)| (name.clone(), *w))
-            .collect::<Vec<_>>();
-        let chart = keywords::weighted_cloud(
-            &words,
-            &title,
-            &format!("项已排入 · 候选 {} 项", items.len()),
-            base,
-            palette,
-            marks,
-            &style,
-        )?;
-        for mark in marks {
-            mark.row = items[mark.row].2;
-        }
-        return Ok(chart);
-    }
-    let mut body = String::new();
-    let step = (504 / items.len()).min(86);
-    let peak = items[0].1;
-    if style.rank_ascending {
-        items.sort_by(|a, b| a.1.total_cmp(&b.1));
-    }
-    let (label_size, value_size) = (style.size(21), style.size(20));
-    for (i, (term, w, row)) in items.iter().enumerate() {
-        let y = 390 + step * i - step * (items.len() - 1) / 2;
-        marks.push(figure::Mark {
-            row: *row,
-            x: 40.,
-            y: y as f32 - 14.,
-            w: 1110.,
-            h: 28.,
-        });
-        let width = 560. * (w / peak);
-        let color = palette[i % palette.len()];
-        let number = if !style.rank_values {
-            String::new()
-        } else if w.to_string().len() > 12 {
-            format!("{w:.5e}")
-        } else {
-            w.to_string()
-        };
-        let _ = write!(
-            body,
-            r##"<g transform="translate(0,{y})"><title>{} · {w}</title><text x="45" y="7" font-size="{label_size}">{}</text><rect x="365" y="-10" height="20" width="560" fill="#eaf0f6" rx="5"/><rect x="365" y="-10" height="20" width="{width:.2}" fill="{color}" rx="5"/><text x="1150" y="7" text-anchor="end" font-size="{value_size}">{number}</text></g>"##,
-            escape(term),
-            escape(&clip(term, style.cap(13)))
-        );
-    }
-    Ok(Some(Chart {
-        width_mm: style.figure_width_mm,
-        key: base.into(),
-        html_svg: None,
-        svg: style.frame(
-            &title,
-            if style.rank_ascending {
-                "所选项按权重升序"
-            } else {
-                "按权重降序"
-            },
-            &body,
-        ),
-    }))
 }
 fn render_sheet(
     s: &Sheet<'_>,

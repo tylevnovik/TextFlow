@@ -336,6 +336,9 @@ impl Studio {
                     {
                         choices.insert(0, (String::new(), "不使用此列".into()));
                     }
+                    if item.key == "term_group_field" {
+                        choices.insert(0, (String::new(), "不分组，按词项合并".into()));
+                    }
                     if item.key == "other_field" {
                         choices.insert(0, (String::new(), "改用右侧常数".into()));
                     }

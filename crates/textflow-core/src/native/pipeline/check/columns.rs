@@ -87,8 +87,11 @@ impl Columns {
         } else if kind == "map_terms"
             && let Some(table) = input("table_in")
         {
-            for key in ["term_field", "weight_field"] {
+            for key in ["term_field", "weight_field", "term_group_field"] {
                 let s = field(cfg, key).trim();
+                if key == "term_group_field" && s.is_empty() {
+                    continue;
+                }
                 ensure!(
                     table.columns.iter().any(|col| col == s),
                     "上游没有列「{s}」，请在「{}」重新选列。",
