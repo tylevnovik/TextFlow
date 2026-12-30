@@ -8,7 +8,7 @@ use indexmap::IndexSet;
 use rayon::prelude::*;
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
-use std::fmt;
+use std::{fmt, sync::OnceLock};
 use textflow_kernels::runtime;
 mod chunks;
 mod counts;
@@ -29,31 +29,44 @@ struct Column {
     name: String,
     values: Vec<Value>,
     codes: Vec<u32>,
+    ranks: OnceLock<Vec<u32>>,
 }
 impl Column {
+    pub(super) fn new(name: String, values: Vec<Value>, codes: Vec<u32>) -> Self {
+        Self {
+            name,
+            values,
+            codes,
+            ranks: OnceLock::new(),
+        }
+    }
     fn get(&self, row: usize) -> &Value {
         &self.values[self.codes[row] as usize]
     }
-    /// Compute a total order once per distinct value. Comparing small integers
-    /// replaces repeated lookups and UTF-8 comparisons inside a large sort.
-    fn ranks(&self) -> Vec<u32> {
-        let mut ids = (0..self.values.len() as u32).collect::<Vec<_>>();
-        let compare =
-            |a: &u32, b: &u32| compare_values(&self.values[*a as usize], &self.values[*b as usize]);
-        if ids.len() >= 8192 && runtime::threads() > 1 {
-            runtime::install(|| ids.par_sort_by(compare));
-        } else {
-            ids.sort_by(compare)
-        }
-        let mut ranks = vec![0; ids.len()];
-        let mut rank = 0;
-        for (i, &id) in ids.iter().enumerate() {
-            if i > 0 && !compare(&id, &ids[i - 1]).is_eq() {
-                rank += 1
+    /// Compute a total order once per distinct value and cache it. Comparing
+    /// small integers replaces repeated lookups and UTF-8 comparisons inside a
+    /// large sort.
+    fn ranks(&self) -> &[u32] {
+        self.ranks.get_or_init(|| {
+            let mut ids = (0..self.values.len() as u32).collect::<Vec<_>>();
+            let compare = |a: &u32, b: &u32| {
+                compare_values(&self.values[*a as usize], &self.values[*b as usize])
+            };
+            if ids.len() >= 8192 && runtime::threads() > 1 {
+                runtime::install(|| ids.par_sort_by(compare));
+            } else {
+                ids.sort_by(compare)
             }
-            ranks[id as usize] = rank;
-        }
-        ranks
+            let mut ranks = vec![0; ids.len()];
+            let mut rank = 0;
+            for (i, &id) in ids.iter().enumerate() {
+                if i > 0 && !compare(&id, &ids[i - 1]).is_eq() {
+                    rank += 1
+                }
+                ranks[id as usize] = rank;
+            }
+            ranks
+        })
     }
 }
 
@@ -75,11 +88,7 @@ impl Packed {
         let columns = data
             .columns
             .into_iter()
-            .map(|(name, values, codes)| Column {
-                name,
-                values: values.into_iter().collect(),
-                codes,
-            })
+            .map(|(name, values, codes)| Column::new(name, values.into_iter().collect(), codes))
             .collect();
         Some(Self {
             columns,
@@ -160,17 +169,36 @@ impl Packed {
             } else {
                 self.columns.iter().map(test).collect::<Vec<_>>()
             };
-            let select = |&i: &usize| {
-                self.columns
-                    .iter()
-                    .zip(&matched)
-                    .any(|(col, options)| options[col.codes[i] as usize])
-            };
-            items.visible = if parallel {
-                runtime::install(|| (0..n).into_par_iter().filter(select).collect())
+            let active: Vec<(&[u32], Vec<bool>)> = self
+                .columns
+                .iter()
+                .zip(matched)
+                .filter_map(|(col, options)| {
+                    options
+                        .iter()
+                        .any(|&b| b)
+                        .then_some((col.codes.as_slice(), options))
+                })
+                .collect();
+            if active.is_empty() {
+                items.visible.clear();
+            } else if active.len() == 1 {
+                let (codes, options) = &active[0];
+                let select = |&i: &usize| options[codes[i] as usize];
+                items.visible = if parallel {
+                    runtime::install(|| (0..n).into_par_iter().filter(select).collect())
+                } else {
+                    (0..n).filter(select).collect()
+                };
             } else {
-                (0..n).filter(select).collect()
-            };
+                let select =
+                    |&i: &usize| active.iter().any(|(codes, opts)| opts[codes[i] as usize]);
+                items.visible = if parallel {
+                    runtime::install(|| (0..n).into_par_iter().filter(select).collect())
+                } else {
+                    (0..n).filter(select).collect()
+                };
+            }
         }
         if scope != Changes::All
             && let Some((values, codes)) = self.column("count_change")
@@ -179,7 +207,18 @@ impl Packed {
                 .iter()
                 .map(|v| scope.includes(v.as_str().unwrap_or_default()))
                 .collect::<Vec<_>>();
-            items.visible.retain(|&i| keep[codes[i] as usize]);
+            if parallel && items.visible.len() >= 8192 {
+                items.visible = runtime::install(|| {
+                    items
+                        .visible
+                        .par_iter()
+                        .copied()
+                        .filter(|&i| keep[codes[i] as usize])
+                        .collect()
+                });
+            } else {
+                items.visible.retain(|&i| keep[codes[i] as usize]);
+            }
         }
         if let Some((key, rev)) = &items.sort
             && let Some(col) = self.columns.iter().find(|c| &c.name == key)

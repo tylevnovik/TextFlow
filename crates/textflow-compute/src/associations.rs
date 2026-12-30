@@ -7,9 +7,11 @@ use crate::{
     tuning::{PairScore, PairUnit},
 };
 use anyhow::{Context, Result};
-use indexmap::{IndexMap, IndexSet};
+use foldhash::{HashMap, HashMapExt};
+use rayon::prelude::*;
 use serde_json::json;
 use std::{ops::Range, sync::Arc, time::Instant};
+use textflow_kernels::runtime;
 use textflow_language::semantic::token_boundaries;
 
 impl Options {
@@ -69,25 +71,41 @@ pub fn sentence_segments(
     Ok((parts, tokens.len() - boundaries.matched_tokens))
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Support {
     hits: usize,
     docs: usize,
     last_doc: usize,
+    first_seq: u64,
 }
 
 #[derive(Default)]
 struct Counter<'a> {
-    words: IndexSet<&'a str>,
+    word_ids: HashMap<&'a str, usize>,
+    words: Vec<&'a str>,
     margins: Vec<usize>,
     last: Vec<usize>,
-    pairs: IndexMap<(usize, usize), Support>,
+    pairs: HashMap<(usize, usize), Support>,
     units: usize,
     updates: usize,
+    next_seq: u64,
     ids: Vec<usize>,
     window: Vec<(usize, usize)>,
 }
 impl<'a> Counter<'a> {
+    fn intern(&mut self, term: &'a str) -> usize {
+        if let Some(&id) = self.word_ids.get(term) {
+            id
+        } else {
+            let id = self.words.len();
+            self.words.push(term);
+            self.word_ids.insert(term, id);
+            self.margins.push(0);
+            self.last.push(0);
+            id
+        }
+    }
+
     fn segment(
         &mut self,
         words: impl Iterator<Item = &'a str>,
@@ -97,11 +115,7 @@ impl<'a> Counter<'a> {
     ) -> Result<()> {
         self.ids.clear();
         for term in words {
-            let (id, added) = self.words.insert_full(term);
-            if added {
-                self.margins.push(0);
-                self.last.push(0);
-            }
+            let id = self.intern(term);
             self.ids.push(id);
         }
         if self.ids.is_empty() {
@@ -112,7 +126,14 @@ impl<'a> Counter<'a> {
             if self.updates.is_multiple_of(16384) {
                 control.check()?;
             }
-            let count = self.pairs.entry(key).or_default();
+            let count = self.pairs.entry(key).or_insert_with(|| {
+                let seq = self.next_seq;
+                self.next_seq += 1;
+                Support {
+                    first_seq: seq,
+                    ..Default::default()
+                }
+            });
             count.hits += hits;
             if count.last_doc != doc + 1 {
                 count.docs += 1;
@@ -155,41 +176,380 @@ impl<'a> Counter<'a> {
             .filter(|(_, v)| v.hits >= o.min_cooccurrence && v.docs >= cfg.pair_min_docs)
             .map(|((a, b), support)| {
                 let (x, y) = (self.margins[a], self.margins[b]);
-                Cooccurrence {
-                    term_a: words[a].clone(),
-                    term_b: words[b].clone(),
-                    cooccurrence_count: support.hits,
-                    count_unit: cfg.cooccurrence_unit.key(),
-                    document_support: support.docs,
-                    unit_support_a: x,
-                    unit_support_b: y,
-                    total_units: self.units,
-                    score_method: cfg.cooccurrence_score.key(),
-                    score: score(cfg.cooccurrence_score, support.hits, x, y, self.units),
-                }
+                (
+                    support.first_seq,
+                    Cooccurrence {
+                        term_a: words[a].clone(),
+                        term_b: words[b].clone(),
+                        cooccurrence_count: support.hits,
+                        count_unit: cfg.cooccurrence_unit.key(),
+                        document_support: support.docs,
+                        unit_support_a: x,
+                        unit_support_b: y,
+                        total_units: self.units,
+                        score_method: cfg.cooccurrence_score.key(),
+                        score: score(cfg.cooccurrence_score, support.hits, x, y, self.units),
+                    },
+                )
             })
             .collect::<Vec<_>>();
-        // Stable by encounter order on ties; preserve the old count ordering
-        // even for very large counts that round to the same log score.
-        rows.sort_by(|a, b| {
+        let cmp = |(sa, a): &(u64, Cooccurrence), (sb, b): &(u64, Cooccurrence)| {
             b.score
                 .total_cmp(&a.score)
                 .then_with(|| b.cooccurrence_count.cmp(&a.cooccurrence_count))
-        });
+                .then_with(|| sa.cmp(sb))
+        };
+        if cfg.pair_limit > 0 && rows.len() > cfg.pair_limit.saturating_mul(2) {
+            rows.select_nth_unstable_by(cfg.pair_limit, cmp);
+            rows.truncate(cfg.pair_limit);
+        }
+        rows.sort_unstable_by(cmp);
         if cfg.pair_limit > 0 {
             rows.truncate(cfg.pair_limit);
         }
+        let mut out: Vec<Cooccurrence> = rows.into_iter().map(|(_, r)| r).collect();
         if cfg.cooccurrence_score == PairScore::Share {
-            let total = rows
-                .iter()
-                .map(|r| r.cooccurrence_count as f64)
-                .sum::<f64>();
-            for row in &mut rows {
+            let total = out.iter().map(|r| r.cooccurrence_count as f64).sum::<f64>();
+            for row in &mut out {
                 row.score /= total;
             }
         }
-        rows
+        out
     }
+}
+
+fn project_parallel<'a>(
+    docs: &'a [Prepared],
+    doc_segments: &[Option<Vec<Range<usize>>>],
+    focus_cache: &HashMap<&'a str, bool>,
+    width: Option<usize>,
+    total_tokens: usize,
+    control: &RunControl,
+) -> Result<Counter<'a>> {
+    let mut word_ids = HashMap::<&'a str, usize>::new();
+    let mut words = Vec::<&'a str>::new();
+    let mut doc_token_ids = Vec::<Vec<usize>>::with_capacity(docs.len());
+    let mut total_units = 0usize;
+    let retain = |t: &str| focus_cache.get(t).copied().unwrap_or(true);
+    for (d, maybe_segs) in docs.iter().zip(doc_segments) {
+        control.check()?;
+        let mut row = Vec::with_capacity(d.tokens.len());
+        if let Some(segs) = maybe_segs {
+            for range in segs {
+                let mut any = false;
+                for t in &d.tokens[range.clone()] {
+                    let s = t.as_str();
+                    if !retain(s) {
+                        continue;
+                    }
+                    let id = if let Some(&id) = word_ids.get(s) {
+                        id
+                    } else {
+                        let id = words.len();
+                        words.push(s);
+                        word_ids.insert(s, id);
+                        id
+                    };
+                    row.push(id);
+                    any = true;
+                }
+                if any {
+                    total_units += if width.is_some() { 0 } else { 1 };
+                }
+            }
+            if width.is_some() {
+                total_units += row.len();
+            }
+        } else {
+            for t in &d.tokens {
+                let s = t.as_str();
+                if !retain(s) {
+                    continue;
+                }
+                let id = if let Some(&id) = word_ids.get(s) {
+                    id
+                } else {
+                    let id = words.len();
+                    words.push(s);
+                    word_ids.insert(s, id);
+                    id
+                };
+                row.push(id);
+            }
+            total_units += if width.is_some() {
+                row.len()
+            } else {
+                usize::from(!row.is_empty())
+            };
+        }
+        doc_token_ids.push(row);
+    }
+
+    let v = words.len();
+    let tri_len = v.saturating_mul(v.saturating_sub(1)) / 2;
+    let use_dense = v > 0
+        && tri_len <= 262_144
+        && total_tokens.saturating_mul(width.unwrap_or(1)) <= u32::MAX as usize;
+    let chunk_size = docs.len().div_ceil(runtime::threads().max(1) * 2).max(16);
+
+    #[derive(Default)]
+    struct ChunkResult {
+        chunk_idx: usize,
+        margins: Vec<usize>,
+        pairs: Vec<((usize, usize), Support)>,
+    }
+
+    let chunks: Result<Vec<ChunkResult>> = runtime::install(|| {
+        (0..docs.len())
+            .step_by(chunk_size)
+            .enumerate()
+            .collect::<Vec<_>>()
+            .into_par_iter()
+            .map(|(chunk_idx, start)| -> Result<ChunkResult> {
+                let end = (start + chunk_size).min(docs.len());
+                let mut margins = vec![0usize; v];
+                let mut last = vec![0usize; v];
+                let mut ids = Vec::new();
+                let mut window = Vec::new();
+                let mut updates = 0usize;
+                let mut local_seq = 0u64;
+                let base_seq = (chunk_idx as u64) << 32;
+
+                if use_dense {
+                    let mut hits = vec![0u32; tri_len];
+                    let mut dcnt = vec![0u32; tri_len];
+                    let mut last_doc = vec![0u32; tri_len];
+                    let mut touched = Vec::new();
+                    let tri_idx = |a: usize, b: usize| -> usize {
+                        let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+                        lo * v - lo * (lo + 1) / 2 + (hi - lo - 1)
+                    };
+                    for doc in start..end {
+                        let d_marker = (doc - start + 1) as u32;
+                        let tokens = &docs[doc].tokens;
+                        let mut seg_start = 0usize;
+                        let mut run_seg = |slice: &[usize]| -> Result<()> {
+                            if slice.is_empty() {
+                                return Ok(());
+                            }
+                            if let Some(w) = width {
+                                for (i, &id) in slice.iter().enumerate() {
+                                    margins[id] += w.min(i + 1 - last[id]);
+                                    last[id] = i + 1;
+                                }
+                                for &id in slice {
+                                    last[id] = 0;
+                                }
+                                textflow_kernels::window_updates(
+                                    slice,
+                                    w,
+                                    &mut window,
+                                    |(a, b), h| -> Result<()> {
+                                        updates += 1;
+                                        if updates.is_multiple_of(16384) {
+                                            control.check()?;
+                                        }
+                                        let idx = tri_idx(a, b);
+                                        if hits[idx] == 0 {
+                                            touched.push((idx, a, b));
+                                        }
+                                        hits[idx] += h as u32;
+                                        if last_doc[idx] != d_marker {
+                                            dcnt[idx] += 1;
+                                            last_doc[idx] = d_marker;
+                                        }
+                                        Ok(())
+                                    },
+                                )?;
+                            } else {
+                                ids.clear();
+                                ids.extend_from_slice(slice);
+                                ids.sort_unstable();
+                                ids.dedup();
+                                for (i, &a) in ids.iter().enumerate() {
+                                    margins[a] += 1;
+                                    for &b in &ids[i + 1..] {
+                                        updates += 1;
+                                        if updates.is_multiple_of(16384) {
+                                            control.check()?;
+                                        }
+                                        let idx = tri_idx(a, b);
+                                        if hits[idx] == 0 {
+                                            touched.push((idx, a, b));
+                                        }
+                                        hits[idx] += 1;
+                                        if last_doc[idx] != d_marker {
+                                            dcnt[idx] += 1;
+                                            last_doc[idx] = d_marker;
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(())
+                        };
+                        if let Some(segs) = &doc_segments[doc] {
+                            for range in segs {
+                                let kept = tokens[range.clone()]
+                                    .iter()
+                                    .filter(|t| retain(t.as_str()))
+                                    .count();
+                                run_seg(&doc_token_ids[doc][seg_start..seg_start + kept])?;
+                                seg_start += kept;
+                            }
+                        } else {
+                            run_seg(&doc_token_ids[doc])?;
+                        }
+                    }
+                    let pairs = touched
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ord, (idx, a, b))| {
+                            (
+                                (a, b),
+                                Support {
+                                    hits: hits[idx] as usize,
+                                    docs: dcnt[idx] as usize,
+                                    last_doc: 0,
+                                    first_seq: base_seq | (ord as u64),
+                                },
+                            )
+                        })
+                        .collect();
+                    return Ok(ChunkResult {
+                        chunk_idx,
+                        margins,
+                        pairs,
+                    });
+                }
+
+                let mut map = HashMap::<(usize, usize), Support>::new();
+                for doc in start..end {
+                    let d_marker = doc + 1;
+                    let tokens = &docs[doc].tokens;
+                    let mut seg_start = 0usize;
+                    let mut run_seg = |slice: &[usize]| -> Result<()> {
+                        if slice.is_empty() {
+                            return Ok(());
+                        }
+                        if let Some(w) = width {
+                            for (i, &id) in slice.iter().enumerate() {
+                                margins[id] += w.min(i + 1 - last[id]);
+                                last[id] = i + 1;
+                            }
+                            for &id in slice {
+                                last[id] = 0;
+                            }
+                            textflow_kernels::window_updates(
+                                slice,
+                                w,
+                                &mut window,
+                                |key, h| -> Result<()> {
+                                    updates += 1;
+                                    if updates.is_multiple_of(16384) {
+                                        control.check()?;
+                                    }
+                                    let entry = map.entry(key).or_insert_with(|| {
+                                        let seq = base_seq | local_seq;
+                                        local_seq += 1;
+                                        Support {
+                                            first_seq: seq,
+                                            ..Default::default()
+                                        }
+                                    });
+                                    entry.hits += h;
+                                    if entry.last_doc != d_marker {
+                                        entry.docs += 1;
+                                        entry.last_doc = d_marker;
+                                    }
+                                    Ok(())
+                                },
+                            )?;
+                        } else {
+                            ids.clear();
+                            ids.extend_from_slice(slice);
+                            ids.sort_unstable();
+                            ids.dedup();
+                            for (i, &a) in ids.iter().enumerate() {
+                                margins[a] += 1;
+                                for &b in &ids[i + 1..] {
+                                    updates += 1;
+                                    if updates.is_multiple_of(16384) {
+                                        control.check()?;
+                                    }
+                                    let entry = map.entry((a, b)).or_insert_with(|| {
+                                        let seq = base_seq | local_seq;
+                                        local_seq += 1;
+                                        Support {
+                                            first_seq: seq,
+                                            ..Default::default()
+                                        }
+                                    });
+                                    entry.hits += 1;
+                                    if entry.last_doc != d_marker {
+                                        entry.docs += 1;
+                                        entry.last_doc = d_marker;
+                                    }
+                                }
+                            }
+                        }
+                        Ok(())
+                    };
+                    if let Some(segs) = &doc_segments[doc] {
+                        for range in segs {
+                            let kept = tokens[range.clone()]
+                                .iter()
+                                .filter(|t| retain(t.as_str()))
+                                .count();
+                            run_seg(&doc_token_ids[doc][seg_start..seg_start + kept])?;
+                            seg_start += kept;
+                        }
+                    } else {
+                        run_seg(&doc_token_ids[doc])?;
+                    }
+                }
+                Ok(ChunkResult {
+                    chunk_idx,
+                    margins,
+                    pairs: map.into_iter().collect(),
+                })
+            })
+            .collect()
+    });
+    let mut chunks = chunks?;
+    chunks.sort_by_key(|c| c.chunk_idx);
+
+    let mut margins = vec![0usize; v];
+    let mut pairs = HashMap::<(usize, usize), Support>::new();
+    for c in chunks {
+        for (dst, src) in margins.iter_mut().zip(c.margins) {
+            *dst += src;
+        }
+        for (key, sup) in c.pairs {
+            let entry = pairs.entry(key).or_insert(Support {
+                hits: 0,
+                docs: 0,
+                last_doc: 0,
+                first_seq: sup.first_seq,
+            });
+            entry.hits += sup.hits;
+            entry.docs += sup.docs;
+            if sup.first_seq < entry.first_seq {
+                entry.first_seq = sup.first_seq;
+            }
+        }
+    }
+    Ok(Counter {
+        word_ids,
+        words,
+        margins,
+        last: Vec::new(),
+        pairs,
+        units: total_units,
+        updates: 0,
+        next_seq: 0,
+        ids: Vec::new(),
+        window: Vec::new(),
+    })
 }
 
 fn score(method: PairScore, joint: usize, left: usize, right: usize, total: usize) -> f64 {
@@ -232,41 +592,84 @@ pub(crate) fn project(
         .filter(|f| f.consumers.contains(&Projection::CooccurrenceAnalysis))
         .map(|f| f.candidates(tables).2);
     let width = (cfg.cooccurrence_unit == PairUnit::Window).then_some(o.cooccurrence_window);
-    let impossible = o.min_cooccurrence > docs.iter().map(|d| d.tokens.len()).sum::<usize>()
-        || cfg.pair_min_docs > docs.len()
-        || width == Some(1);
-    let mut counter = Counter::default();
-    let mut isolated = 0;
-    for (i, d) in docs.iter().enumerate() {
-        control.check()?;
-        let mut process = |range: Range<usize>| {
-            let words = d.tokens[range]
-                .iter()
-                .map(String::as_str)
-                .filter(|t| focus.as_ref().is_none_or(|v| v.retains(t)));
-            if impossible {
-                let n = words.count();
-                counter.units += if width.is_some() {
-                    n
-                } else {
-                    usize::from(n > 0)
-                };
-                Ok(())
-            } else {
-                counter.segment(words, i, width, control)
+    let total_tokens = docs.iter().map(|d| d.tokens.len()).sum::<usize>();
+    let impossible =
+        o.min_cooccurrence > total_tokens || cfg.pair_min_docs > docs.len() || width == Some(1);
+    let mut focus_cache = HashMap::<&str, bool>::new();
+    if let Some(fv) = &focus {
+        for d in docs {
+            for t in &d.tokens {
+                let s = t.as_str();
+                focus_cache.entry(s).or_insert_with(|| fv.retains(s));
             }
-        };
-        if cfg.requires_sentences() {
-            let (segments, unmatched) =
-                sentence_segments(&d.tokens, sources.raw_text(i), &|| control.check())?;
-            isolated += unmatched;
-            for range in segments {
-                process(range)?;
-            }
-        } else {
-            process(0..d.tokens.len())?;
         }
     }
+    let use_parallel =
+        !impossible && docs.len() >= 64 && total_tokens >= 16_384 && runtime::threads() > 1;
+    let mut isolated = 0;
+    let counter = if use_parallel {
+        let doc_segments: Result<Vec<Option<Vec<Range<usize>>>>> = if cfg.requires_sentences() {
+            let res: Result<Vec<(Vec<Range<usize>>, usize)>> = runtime::install(|| {
+                docs.par_iter()
+                    .enumerate()
+                    .map(|(i, d)| {
+                        sentence_segments(&d.tokens, sources.raw_text(i), &|| control.check())
+                    })
+                    .collect()
+            });
+            let pairs = res?;
+            let mut segs = Vec::with_capacity(pairs.len());
+            for (s, u) in pairs {
+                isolated += u;
+                segs.push(Some(s));
+            }
+            Ok(segs)
+        } else {
+            Ok(vec![None; docs.len()])
+        };
+        project_parallel(
+            docs,
+            &doc_segments?,
+            &focus_cache,
+            width,
+            total_tokens,
+            control,
+        )?
+    } else {
+        let mut counter = Counter::default();
+        for (i, d) in docs.iter().enumerate() {
+            control.check()?;
+            let mut process = |range: Range<usize>| {
+                let words = d.tokens[range].iter().map(String::as_str).filter(|t| {
+                    focus
+                        .as_ref()
+                        .is_none_or(|_| focus_cache.get(*t).copied().unwrap_or(true))
+                });
+                if impossible {
+                    let n = words.count();
+                    counter.units += if width.is_some() {
+                        n
+                    } else {
+                        usize::from(n > 0)
+                    };
+                    Ok(())
+                } else {
+                    counter.segment(words, i, width, control)
+                }
+            };
+            if cfg.requires_sentences() {
+                let (segments, unmatched) =
+                    sentence_segments(&d.tokens, sources.raw_text(i), &|| control.check())?;
+                isolated += unmatched;
+                for range in segments {
+                    process(range)?;
+                }
+            } else {
+                process(0..d.tokens.len())?;
+            }
+        }
+        counter
+    };
     let total_units = counter.units;
     let candidates = counter.pairs.len();
     tables.cooccurrence_table = counter.finish(o);
@@ -419,5 +822,80 @@ mod tests {
         assert!((score(PairScore::Llr, 2, 2, 2, 4) - 8. * 2f64.ln()).abs() < 1e-10);
         assert!(score(PairScore::Npmi, 1, 3, 3, 5) < 0.);
         assert_eq!(score(PairScore::Pmi, 1, 2, 2, 4), 0.);
+    }
+    #[test]
+    fn parallel_cooccurrence_matches_single_thread_bitwise() -> Result<()> {
+        // 80 docs * 220 tokens = 17,600 tokens (>= 16,384 parallel threshold).
+        let vocab: Vec<String> = (0..120).map(|i| format!("t{i:03}")).collect();
+        let mut docs = Vec::with_capacity(80);
+        for d in 0..80 {
+            let mut toks = Vec::with_capacity(220);
+            let mut raw = String::new();
+            for j in 0..220 {
+                let w = &vocab[(d * 17 + j * 13 + j * j % 11) % vocab.len()];
+                toks.push(w.clone());
+                raw.push_str(w);
+                raw.push(if j % 15 == 14 { '.' } else { ' ' });
+            }
+            docs.push(json!({"doc_id": format!("d{d}"), "raw_text": raw, "filtered_tokens": toks}));
+        }
+        for (unit, cross) in [
+            ("window", true),
+            ("window", false),
+            ("sentence", false),
+            ("document", true),
+        ] {
+            for score_name in ["log_count", "count", "share", "pmi", "npmi", "llr"] {
+                let val = json!({
+                    "stage": "filtered",
+                    "documents": docs,
+                    "options": {
+                        "cooccurrence": true,
+                        "cooccurrence_window": 5,
+                        "min_cooccurrence": 2,
+                        "tuning": {
+                            "cooccurrence_unit": unit,
+                            "cross_sentence": cross,
+                            "cooccurrence_score": score_name,
+                            "pair_min_docs": 2,
+                            "pair_limit": 200
+                        }
+                    }
+                });
+                let q1: crate::Query = serde_json::from_value(val.clone())?;
+                let q6: crate::Query = serde_json::from_value(val)?;
+                let r1 = runtime::with_threads(1, || analyze(q1)).map_err(anyhow::Error::msg)??;
+                let r6 = runtime::with_threads(6, || analyze(q6)).map_err(anyhow::Error::msg)??;
+                let a = &r1.tables.cooccurrence_table;
+                let b = &r6.tables.cooccurrence_table;
+                assert_eq!(a.len(), b.len(), "{unit}/{cross}/{score_name}");
+                for (x, y) in a.iter().zip(b) {
+                    assert_eq!(
+                        (
+                            &x.term_a,
+                            &x.term_b,
+                            x.cooccurrence_count,
+                            x.document_support,
+                            x.unit_support_a,
+                            x.unit_support_b,
+                            x.total_units,
+                            x.score.to_bits()
+                        ),
+                        (
+                            &y.term_a,
+                            &y.term_b,
+                            y.cooccurrence_count,
+                            y.document_support,
+                            y.unit_support_a,
+                            y.unit_support_b,
+                            y.total_units,
+                            y.score.to_bits()
+                        ),
+                        "{unit}/{cross}/{score_name}"
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 }

@@ -144,7 +144,7 @@ fn exact_count(rows: &Value, expected: u64, column: &str, value: &str) -> Option
     }
     Some(data.iter().filter(|row| row[column] == value).count() as i64)
 }
-fn matching_rows(src: &ProjectSource, run: &Value, query: &Value) -> Option<i64> {
+fn matching_rows(db: &rusqlite::Connection, run: &Value, query: &Value) -> Option<i64> {
     let key = query["table"].as_str()?;
     let column = query["column"].as_str()?;
     let text = query["value"].as_str()?;
@@ -157,7 +157,7 @@ fn matching_rows(src: &ProjectSource, run: &Value, query: &Value) -> Option<i64>
         return None;
     }
     let id = a["artifact_id"].as_str()?;
-    let metadata = src.artifact(id, Some(0)).ok()?;
+    let metadata = ProjectSource::artifact_from_db(db, id, Some(0)).ok()?;
     if metadata["run_id"] != run["run_id"]
         || metadata["node_id"] != a["node_id"]
         || metadata["row_count"] != n
@@ -165,7 +165,12 @@ fn matching_rows(src: &ProjectSource, run: &Value, query: &Value) -> Option<i64>
     {
         return None;
     }
-    exact_count(&src.artifact(id, None).ok()?, n, column, text)
+    exact_count(
+        &ProjectSource::artifact_from_db(db, id, None).ok()?,
+        n,
+        column,
+        text,
+    )
 }
 pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
     let m = file(&src.root().join("project.json"))?;
@@ -197,14 +202,15 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
         field(p, "term").trim(),
     );
     if let Some(query) = p.get("match_rows")
+        && let Some(conn) = db.as_ref()
         && let (Some(a), Some(b)) = (
-            matching_rows(src, left, query),
-            matching_rows(src, right, query),
+            matching_rows(conn, left, query),
+            matching_rows(conn, right, query),
         )
     {
         result["matched_rows"] = metric(a, b);
     }
-    let queries = search::compare(src, left, right);
+    let queries = search::compare(db.as_ref(), left, right);
     if !queries.is_empty() {
         result["search_comparison"] = Value::Array(queries);
     }

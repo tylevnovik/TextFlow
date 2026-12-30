@@ -4,8 +4,11 @@ use crate::institutions::{Affiliations, Contribution};
 use crate::{
     InstitutionKeyword, Keyword, Options, Tables, prepare::Prepared, tuning::ProjectScoring,
 };
+use foldhash::{HashSet, HashSetExt, fast::RandomState};
 use indexmap::IndexMap;
-use std::{collections::HashSet, sync::Arc};
+use std::sync::Arc;
+
+type FIndexMap<K, V> = IndexMap<K, V, RandomState>;
 
 impl Matrix<'_> {
     pub(super) fn keywords(&self, docs: &[Prepared], options: &Options, tables: &mut Tables) {
@@ -17,32 +20,71 @@ impl Matrix<'_> {
         let mut output = Publication::default();
         let mut ranked = Vec::new();
         let mut seen = HashSet::new();
+        let cmp = |&i: &usize, &j: &usize| {
+            self.values[j]
+                .total_cmp(&self.values[i])
+                .then_with(|| self.terms[self.indices[i]].cmp(self.terms[self.indices[j]]))
+        };
+        let top_k = options.top_k_per_doc;
         for (doc, range) in docs.iter().zip(self.offsets.windows(2)) {
             ranked.clear();
             seen.clear();
             ranked.extend((range[0]..range[1]).filter(|&p| self.values[p] > 0.));
-            ranked.sort_unstable_by(|&i, &j| {
-                self.values[j]
-                    .total_cmp(&self.values[i])
-                    .then_with(|| self.terms[self.indices[i]].cmp(self.terms[self.indices[j]]))
-            });
-            for &offset in &ranked {
-                let Some(term) = &names[self.indices[offset]] else {
-                    continue;
-                };
-                if !seen.insert(term) {
-                    continue;
+            let target = top_k.saturating_mul(4).max(32);
+            if target < ranked.len() {
+                // Only sort the top slice unless filtering exhausts it.
+                let mut offset = 0usize;
+                let mut batch = target;
+                while offset < ranked.len() && seen.len() < top_k {
+                    let rest = &mut ranked[offset..];
+                    let take = batch.min(rest.len());
+                    if take < rest.len() {
+                        rest.select_nth_unstable_by(take, cmp);
+                    }
+                    let head = &mut rest[..take];
+                    head.sort_unstable_by(cmp);
+                    for &pos in head.iter() {
+                        let Some(term) = &names[self.indices[pos]] else {
+                            continue;
+                        };
+                        if !seen.insert(term) {
+                            continue;
+                        }
+                        output.push(
+                            doc,
+                            options,
+                            tables,
+                            (term, KeywordFields::BODY),
+                            decimal(self.values[pos], 1_000_000.),
+                            seen.len(),
+                        );
+                        if seen.len() >= top_k {
+                            break;
+                        }
+                    }
+                    offset += take;
+                    batch = batch.saturating_mul(2);
                 }
-                output.push(
-                    doc,
-                    options,
-                    tables,
-                    (term, KeywordFields::BODY),
-                    decimal(self.values[offset], 1_000_000.),
-                    seen.len(),
-                );
-                if seen.len() >= options.top_k_per_doc {
-                    break;
+            } else {
+                ranked.sort_unstable_by(cmp);
+                for &offset in &ranked {
+                    let Some(term) = &names[self.indices[offset]] else {
+                        continue;
+                    };
+                    if !seen.insert(term) {
+                        continue;
+                    }
+                    output.push(
+                        doc,
+                        options,
+                        tables,
+                        (term, KeywordFields::BODY),
+                        decimal(self.values[offset], 1_000_000.),
+                        seen.len(),
+                    );
+                    if seen.len() >= top_k {
+                        break;
+                    }
                 }
             }
         }
@@ -81,8 +123,8 @@ impl KeywordFields {
 
 #[derive(Default)]
 pub(super) struct Publication {
-    totals: IndexMap<Arc<str>, KeywordTotal>,
-    relations: IndexMap<RelationKey, Contribution>,
+    totals: FIndexMap<Arc<str>, KeywordTotal>,
+    relations: FIndexMap<RelationKey, Contribution>,
     affiliations: Option<Affiliations>,
     corpus_ranked: bool,
 }
@@ -115,7 +157,11 @@ impl Publication {
                 document_count: None,
             });
             if !self.corpus_ranked {
-                let total = self.totals.entry(term.clone()).or_default();
+                let total = if let Some(existing) = self.totals.get_mut(term.as_ref()) {
+                    existing
+                } else {
+                    self.totals.entry(term.clone()).or_default()
+                };
                 total.score += score;
                 total.best = total.best.max(score);
                 total.documents += 1;

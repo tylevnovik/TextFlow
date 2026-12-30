@@ -47,7 +47,7 @@ impl Links {
         if !patent || hit.score < data.options.min_similarity {
             return;
         }
-        match data.kinds[hit.id] {
+        match data.kinds[hit.index()] {
             Kind::Other => (),
             Kind::Paper => {
                 if self.papers.len() < data.options.top_k {
@@ -62,15 +62,20 @@ impl Links {
                 if self.route.is_none_or(|v| hit > v) {
                     self.route = Some(hit);
                 }
-                let Some(group) = data.groups[hit.id] else {
+                let Some(group) = data.groups[hit.index()] else {
                     return;
                 };
                 if self.first.is_none_or(|v| hit > v) {
-                    if self.first.is_some_and(|v| data.groups[v.id] != Some(group)) {
+                    if self
+                        .first
+                        .is_some_and(|v| data.groups[v.index()] != Some(group))
+                    {
                         self.second = self.first;
                     }
                     self.first = Some(hit);
-                } else if self.first.is_some_and(|v| data.groups[v.id] != Some(group))
+                } else if self
+                    .first
+                    .is_some_and(|v| data.groups[v.index()] != Some(group))
                     && self.second.is_none_or(|v| hit > v)
                 {
                     self.second = Some(hit);
@@ -81,11 +86,11 @@ impl Links {
 }
 
 fn edge(data: &Data<'_, '_>, id: usize, source: Hit, rank: usize, past: &Past<'_>) -> Value {
-    let (a, b) = (&data.records[source.id], &data.records[id]);
-    let (y, z) = (data.years[source.id].unwrap(), data.years[id].unwrap());
+    let (a, b) = (&data.records[source.index()], &data.records[id]);
+    let (y, z) = (data.years[source.index()].unwrap(), data.years[id].unwrap());
     json!({
         "source_doc_id":a.doc.id,"source_title":a.doc.title,"source_year":y,
-        "source_topic_id":data.groups[source.id],"target_doc_id":b.doc.id,
+        "source_topic_id":data.groups[source.index()],"target_doc_id":b.doc.id,
         "target_title":b.doc.title,"target_year":z,"target_topic_id":data.groups[id],
         "year_gap":z-y,"rank":rank,"similarity":source.score,
         "prior_count":past.rows.len(),"horizon_capped":past.capped,
@@ -114,15 +119,41 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
     let mut links = Links::default();
     let row = data.matrix[id];
     let mut score = |slice: &[Dated], novelty: bool| -> Result<()> {
-        for (i, &(_, j)) in slice.iter().enumerate() {
-            if i % 512 == 0 {
+        let (pairs, rem) = slice.as_chunks::<2>();
+        for (pi, &[(_, ja), (_, jb)]) in pairs.iter().enumerate() {
+            if pi % 256 == 0 {
                 (data.check)()?;
             }
-            let hit = Hit {
-                id: j,
-                score: row.similarity(data.matrix[j]),
-            };
-            links.observe(data, hit, novelty, patent);
+            let (sa, sb) = row.similarity_2(data.matrix[ja], data.matrix[jb]);
+            links.observe(
+                data,
+                Hit {
+                    id: ja as u32,
+                    score: sa,
+                },
+                novelty,
+                patent,
+            );
+            links.observe(
+                data,
+                Hit {
+                    id: jb as u32,
+                    score: sb,
+                },
+                novelty,
+                patent,
+            );
+        }
+        if let Some(&(_, j)) = rem.first() {
+            links.observe(
+                data,
+                Hit {
+                    id: j as u32,
+                    score: row.similarity(data.matrix[j]),
+                },
+                novelty,
+                patent,
+            );
         }
         Ok(())
     };
@@ -139,8 +170,8 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
     let novelty = json!({
         "doc_id":doc.id,"title":doc.title,"year":stamp,
         "prior_count":all.rows.len(),"earliest_year":all.rows.first().map(|v|v.0),
-        "matched_doc_id":best.map(|v|data.records[v.id].doc.id),
-        "matched_year":best.and_then(|v|data.years[v.id]),
+        "matched_doc_id":best.map(|v|data.records[v.index()].doc.id),
+        "matched_year":best.and_then(|v|data.years[v.index()]),
         "similarity":best.map(|v|v.score),"novelty":best.map(|v|1.-v.score as f64),
         "horizon_capped":all.capped,
         "status":if stamp.is_none() {"缺少年份"} else if best.is_none() {"无更早记录"} else {"已比较"}
@@ -156,11 +187,11 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
     let convergence = links.first.zip(links.second).map(|(a, b)| {
         json!({
             "doc_id":doc.id,"title":doc.title,"year":stamp,
-            "source_doc_a":data.records[a.id].doc.id,"source_doc_b":data.records[b.id].doc.id,
-            "source_year_a":data.years[a.id],"source_year_b":data.years[b.id],
-            "topic_a":data.groups[a.id],"topic_b":data.groups[b.id],
+            "source_doc_a":data.records[a.index()].doc.id,"source_doc_b":data.records[b.index()].doc.id,
+            "source_year_a":data.years[a.index()],"source_year_b":data.years[b.index()],
+            "topic_a":data.groups[a.index()],"topic_b":data.groups[b.index()],
             "similarity_a":a.score,"similarity_b":b.score,"bridge_similarity":b.score,
-            "source_distance":1.-data.matrix[a.id].similarity(data.matrix[b.id]) as f64,
+            "source_distance":1.-data.matrix[a.index()].similarity(data.matrix[b.index()]) as f64,
             "prior_count":patents.rows.len(),"horizon_capped":patents.capped,
         })
     });

@@ -147,7 +147,24 @@ fn seeds(matrix: &[Unit<'_>], k: usize, check: &Check<'_>) -> Result<(usize, Vec
                     check()?;
                     let mut best: Option<(usize, f32)> = None;
                     let base = bi * 512;
-                    for (j, &row) in m_chunk.iter().enumerate() {
+                    let (m_pairs, m_rem) = m_chunk.as_chunks::<2>();
+                    for (pi, &[ra, rb]) in m_pairs.iter().enumerate() {
+                        let (sa, sb) = pivot.similarity_2(ra, rb);
+                        for (sub, score) in [(0, sa), (1, sb)] {
+                            let j = pi * 2 + sub;
+                            let d = &mut d_chunk[j];
+                            if score > *d {
+                                l_chunk[j] = count;
+                                *d = score;
+                            }
+                            let limit = best.map_or(1. - 1e-6, |(_, w)| w);
+                            if *d < limit {
+                                best = Some((base + j, *d));
+                            }
+                        }
+                    }
+                    if let Some(&row) = m_rem.first() {
+                        let j = m_pairs.len() * 2;
                         let score = row.similarity(pivot);
                         let d = &mut d_chunk[j];
                         if score > *d {
@@ -209,74 +226,174 @@ pub(super) fn fit(
     let (mut count, mut labels) = seeds(matrix, k.min(matrix.len()), check)?;
     let mut iterations = 0;
     let mut converged = matrix.is_empty();
+    let n = matrix.len();
+    let mut prev_vectors: Vec<Vec<f32>> = Vec::new();
+    let mut upper_d = vec![f32::INFINITY; n];
+    let mut lower_d = vec![0.0f32; n];
+    let mut next = vec![0usize; n];
+    let mut last_vectors: Vec<Vec<f32>> = Vec::new();
+    let mut last_fallbacks: Vec<bool> = Vec::new();
+    let mut best_scores = vec![f32::NEG_INFINITY; n];
     if count > 0 {
         for step in 1..=max_iterations {
             check()?;
             let members = groups(&labels, count);
+            let old_count = count;
             count = members.len();
-            let vectors: Vec<Vec<f32>> = if members.len() > 1 && rayon::current_num_threads() > 1 {
-                members
-                    .par_iter()
-                    .map(|group| center(matrix, group, check).map(|v| v.0))
-                    .collect::<Result<_>>()?
-            } else {
-                members
-                    .iter()
-                    .map(|group| center(matrix, group, check).map(|v| v.0))
-                    .collect::<Result<_>>()?
-            };
+            let computed: Vec<(Vec<f32>, bool)> =
+                if members.len() > 1 && rayon::current_num_threads() > 1 {
+                    members
+                        .par_iter()
+                        .map(|group| center(matrix, group, check))
+                        .collect::<Result<_>>()?
+                } else {
+                    members
+                        .iter()
+                        .map(|group| center(matrix, group, check))
+                        .collect::<Result<_>>()?
+                };
+            let mut vectors = Vec::with_capacity(computed.len());
+            let mut fallbacks = Vec::with_capacity(computed.len());
+            for (v, fb) in computed {
+                vectors.push(v);
+                fallbacks.push(fb);
+            }
             let dirs: Vec<_> = vectors
                 .iter()
                 .map(|v| Unit::new(v, "聚类中心"))
                 .collect::<Result<_>>()?;
+            // Hamerly spherical triangle-inequality pruning with 1e-5 margin.
+            let can_prune = step > 1 && old_count == count && prev_vectors.len() == count;
+            let (max_drift, second_drift) = if can_prune {
+                let mut d1 = 0.0f32;
+                let mut d2 = 0.0f32;
+                let mut drifts = Vec::with_capacity(count);
+                for (old, &new_dir) in prev_vectors.iter().zip(&dirs) {
+                    let old_u = Unit::new(old, "旧聚类中心")?;
+                    let dr = super::matrix::distance(old_u.similarity(new_dir));
+                    if dr >= d1 {
+                        d2 = d1;
+                        d1 = dr;
+                    } else if dr > d2 {
+                        d2 = dr;
+                    }
+                    drifts.push(dr);
+                }
+                for i in 0..n {
+                    let own = labels[i];
+                    upper_d[i] += drifts[own];
+                    lower_d[i] = (lower_d[i] - if drifts[own] == d1 { d2 } else { d1 }).max(0.0);
+                }
+                (d1, d2)
+            } else {
+                upper_d.fill(f32::INFINITY);
+                lower_d.fill(0.0);
+                (f32::INFINITY, f32::INFINITY)
+            };
+            let _ = (max_drift, second_drift);
             let (d_quads, d_rem) = dirs.as_chunks::<4>();
-            let mut next = vec![0; matrix.len()];
-            let assign_block = |(block, rows): (usize, &mut [usize])| -> Result<()> {
-                check()?;
-                for (slot, row) in rows.iter_mut().zip(&matrix[block * 64..]) {
-                    let mut best = f32::NEG_INFINITY;
-                    for (qi, quad) in d_quads.iter().enumerate() {
-                        let sims = row.similarity_4(*quad);
-                        let base = qi * 4;
-                        for (t, &sim) in sims.iter().enumerate() {
-                            if sim > best {
-                                best = sim;
-                                *slot = base + t;
+            type AssignSlice<'a> = (
+                (&'a mut [usize], &'a mut [f32]),
+                (&'a mut [f32], &'a mut [f32]),
+            );
+            let assign_block =
+                |(block, ((rows, sc_out), (up, lo))): (usize, AssignSlice<'_>)| -> Result<()> {
+                    check()?;
+                    let base_i = block * 64;
+                    for (off, (((slot, best_sc), u), l)) in
+                        rows.iter_mut().zip(sc_out).zip(up).zip(lo).enumerate()
+                    {
+                        let i = base_i + off;
+                        if can_prune && *u + 1e-5 < *l {
+                            *slot = labels[i];
+                            continue;
+                        }
+                        let row = &matrix[i];
+                        let mut best = f32::NEG_INFINITY;
+                        let mut second = f32::NEG_INFINITY;
+                        let mut best_id = 0usize;
+                        for (qi, quad) in d_quads.iter().enumerate() {
+                            let sims = row.similarity_4(*quad);
+                            let base = qi * 4;
+                            for (t, &sim) in sims.iter().enumerate() {
+                                if sim > best {
+                                    second = best;
+                                    best = sim;
+                                    best_id = base + t;
+                                } else if sim > second {
+                                    second = sim;
+                                }
                             }
                         }
-                    }
-                    let rem_base = d_quads.len() * 4;
-                    for (t, &dir) in d_rem.iter().enumerate() {
-                        let sim = row.similarity(dir);
-                        if sim > best {
-                            best = sim;
-                            *slot = rem_base + t;
+                        let rem_base = d_quads.len() * 4;
+                        for (t, &dir) in d_rem.iter().enumerate() {
+                            let sim = row.similarity(dir);
+                            if sim > best {
+                                second = best;
+                                best = sim;
+                                best_id = rem_base + t;
+                            } else if sim > second {
+                                second = sim;
+                            }
                         }
+                        *slot = best_id;
+                        *best_sc = best;
+                        *u = super::matrix::distance(best);
+                        *l = if second.is_finite() {
+                            super::matrix::distance(second)
+                        } else {
+                            f32::INFINITY
+                        };
                     }
-                }
-                Ok(())
-            };
+                    Ok(())
+                };
             if rayon::current_num_threads() > 1 {
                 next.par_chunks_mut(64)
+                    .zip(best_scores.par_chunks_mut(64))
+                    .zip(upper_d.par_chunks_mut(64).zip(lower_d.par_chunks_mut(64)))
                     .enumerate()
                     .try_for_each(assign_block)?;
             } else {
-                next.chunks_mut(64).enumerate().try_for_each(assign_block)?;
+                next.chunks_mut(64)
+                    .zip(best_scores.chunks_mut(64))
+                    .zip(upper_d.chunks_mut(64).zip(lower_d.chunks_mut(64)))
+                    .enumerate()
+                    .try_for_each(assign_block)?;
             }
             iterations = step;
             if next == labels {
                 converged = true;
+                last_vectors = vectors;
+                last_fallbacks = fallbacks;
                 break;
             }
-            labels = next;
+            std::mem::swap(&mut labels, &mut next);
+            prev_vectors = vectors;
         }
     }
     let members = groups(&labels, count);
-    let mut scores = vec![0.; matrix.len()];
+    let mut scores = vec![0.; n];
     let mut representatives = Vec::with_capacity(members.len());
     let mut sizes = Vec::with_capacity(members.len());
     let mut degenerate = 0;
-    if members.len() > 1 && rayon::current_num_threads() > 1 {
+    if converged && last_vectors.len() == members.len() {
+        for (j, (group, &fallback)) in members.iter().zip(&last_fallbacks).enumerate() {
+            degenerate += usize::from(fallback);
+            let mut repr = group[0];
+            let mut best = best_scores[repr];
+            for &id in group {
+                labels[id] = j + 1;
+                let s = best_scores[id];
+                scores[id] = s;
+                if s > best {
+                    best = s;
+                    repr = id;
+                }
+            }
+            representatives.push(repr);
+            sizes.push(group.len());
+        }
+    } else if members.len() > 1 && rayon::current_num_threads() > 1 {
         let eval_cluster = |group: &Vec<usize>| -> Result<(bool, usize, Vec<f32>)> {
             let (avg, fallback) = center(matrix, group, check)?;
             let mean = Unit::new(&avg, "聚类中心")?;

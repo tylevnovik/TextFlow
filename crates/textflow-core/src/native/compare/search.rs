@@ -3,9 +3,9 @@ use crate::{result_base, retrieval};
 
 // Verify the immutable record before reading. Neither today's table nor an
 // unverified, short preview is a substitute for a missing historical ranking.
-fn load(src: &ProjectSource, artifact: &Value, count: usize) -> Option<Value> {
+fn load(db: &rusqlite::Connection, artifact: &Value, count: usize) -> Option<Value> {
     let id = artifact["artifact_id"].as_str()?;
-    let meta = src.artifact(id, Some(10)).ok()?;
+    let meta = ProjectSource::artifact_from_db(db, id, Some(10)).ok()?;
     if count > 256
         || ["run_id", "node_id", "row_count", "kind"]
             .iter()
@@ -16,11 +16,11 @@ fn load(src: &ProjectSource, artifact: &Value, count: usize) -> Option<Value> {
     if rows(&meta["rows"]).len() >= count.min(10) {
         return Some(meta["rows"].clone());
     }
-    let values = src.artifact(id, None).ok()?;
+    let values = ProjectSource::artifact_from_db(db, id, None).ok()?;
     (values.as_array()?.len() == count).then_some(values)
 }
 
-fn rankings(src: &ProjectSource, run: &Value) -> Vec<Value> {
+fn rankings(db: Option<&rusqlite::Connection>, run: &Value) -> Vec<Value> {
     rows(&run["artifacts"])
         .iter()
         .filter(|a| {
@@ -33,7 +33,7 @@ fn rankings(src: &ProjectSource, run: &Value) -> Vec<Value> {
             let count = a["row_count"]
                 .as_u64()
                 .and_then(|v| usize::try_from(v).ok());
-            let records = count.and_then(|n| load(src, a, n));
+            let records = db.and_then(|conn| count.and_then(|n| load(conn, a, n)));
             let mut v = retrieval::ranking(
                 &run["execution_plan"],
                 key,
@@ -69,8 +69,12 @@ fn pair(left: Vec<Value>, mut right: Vec<Value>) -> Vec<Value> {
     pairs
 }
 
-pub(super) fn compare(src: &ProjectSource, left: &Value, right: &Value) -> Vec<Value> {
-    pair(rankings(src, left), rankings(src, right))
+pub(super) fn compare(
+    db: Option<&rusqlite::Connection>,
+    left: &Value,
+    right: &Value,
+) -> Vec<Value> {
+    pair(rankings(db, left), rankings(db, right))
 }
 
 #[cfg(test)]

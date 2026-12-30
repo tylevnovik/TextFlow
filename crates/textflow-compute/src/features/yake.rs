@@ -88,6 +88,10 @@ fn scan_fast(text: &str, visit: &mut impl FnMut(usize, usize, usize) -> Result<(
             }
         } else {
             let ch = text[i..].chars().next().unwrap();
+            if ch.is_whitespace() {
+                i += ch.len_utf8();
+                continue;
+            }
             let start = i;
             if is_han(ch) {
                 i += ch.len_utf8();
@@ -248,19 +252,46 @@ impl DocumentModel {
         if let Some((form, _, &term)) = self.forms.get_full(lower) {
             return (form, term);
         }
-        let name = Arc::<str>::from(lower);
-        let stem = name
+        let name = if let Some(existing) = self.words.get_index_of(lower) {
+            self.words.get_index(existing).unwrap().0.clone()
+        } else {
+            Arc::<str>::from(lower)
+        };
+        let stem_str = lower
             .strip_suffix('s')
-            .filter(|base| base.chars().take(3).count() == 3)
-            .map_or_else(|| name.clone(), Arc::<str>::from);
-        let entry = self.words.entry(stem);
-        let term = entry.index();
-        entry.or_insert_with_key(|key| Word {
-            excluded: key.chars().count() <= 2
-                || stops.contains(key.as_ref())
-                || stops.contains(name.as_ref()),
-            ..Default::default()
-        });
+            .filter(|base| base.chars().take(3).count() == 3);
+        let term = if let Some(s) = stem_str {
+            if let Some(id) = self.words.get_index_of(s) {
+                id
+            } else {
+                let key = Arc::<str>::from(s);
+                let excluded = key.chars().count() <= 2
+                    || stops.contains(key.as_ref())
+                    || stops.contains(name.as_ref());
+                self.words
+                    .insert_full(
+                        key,
+                        Word {
+                            excluded,
+                            ..Default::default()
+                        },
+                    )
+                    .0
+            }
+        } else if let Some(id) = self.words.get_index_of(name.as_ref()) {
+            id
+        } else {
+            let excluded = name.chars().count() <= 2 || stops.contains(name.as_ref());
+            self.words
+                .insert_full(
+                    name.clone(),
+                    Word {
+                        excluded,
+                        ..Default::default()
+                    },
+                )
+                .0
+        };
         let (form, _) = self.forms.insert_full(name, term);
         (form, term)
     }
@@ -304,6 +335,16 @@ impl DocumentModel {
                     | '》'
                     | '—'
                     | '…'
+                    | '–'
+                    | '°'
+                    | '±'
+                    | '×'
+                    | '\u{3000}'
+                    | '·'
+                    | '「'
+                    | '」'
+                    | '『'
+                    | '』'
             ) {
                 fast_ok = false;
             }
@@ -784,6 +825,7 @@ mod tests {
             "新能源汽车动力电池，2026年同比增长35%！don't stop.",
             "foo--bar foo' 'bar (test) e.g. next word。中文与English混合。",
             "   \t\n  123-456 a-b-c U.S.A. 中文—破折号……“引号”",
+            "温度 25°C ± 0.5–1.0×10\u{3000}·「α」「β」「μ」é ü",
         ];
         for s in samples {
             let expected: Vec<&str> = super::PARTS.find_iter(s).map(|m| m.as_str()).collect();

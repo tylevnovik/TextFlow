@@ -4,8 +4,9 @@
 use super::{Data, Summary, emit, summarize};
 use crate::{IndexKind, Output, index, matrix::Unit};
 use anyhow::Result;
+use rayon::prelude::*;
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 struct Portfolio<'a> {
     label: &'a str,
@@ -55,6 +56,7 @@ fn diversity(portfolios: &[Portfolio<'_>], mass: f64) -> f64 {
 pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output, fields: bool) -> Result<()> {
     let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
     let mut with_labels = 0;
+    let mut label_buf = Vec::<&str>::new();
     for (id, record) in data.records.iter().enumerate() {
         if id % 512 == 0 {
             (data.check)()?;
@@ -64,17 +66,20 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output, fields: bool) -> Re
         } else {
             record.institution
         };
-        let labels: BTreeSet<_> = raw
-            .split([';', '；', '|', '\n'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if labels.is_empty() {
+        label_buf.clear();
+        label_buf.extend(
+            raw.split([';', '；', '|', '\n'])
+                .map(str::trim)
+                .filter(|s| !s.is_empty()),
+        );
+        if label_buf.is_empty() {
             continue;
         }
+        label_buf.sort_unstable();
+        label_buf.dedup();
         with_labels += 1;
-        let share = 1. / labels.len() as f64;
-        for label in labels {
+        let share = 1. / label_buf.len() as f64;
+        for &label in &label_buf {
             groups.entry(label).or_default().push((id, share));
         }
     }
@@ -83,30 +88,69 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output, fields: bool) -> Re
     let _centers = data
         .budget
         .reserve("分组语义重心", groups.len().saturating_mul(cost))?;
-    let mut portfolios = Vec::new();
-    let mut dropped = 0;
-    for (label, members) in groups {
-        let Some(summary) = summarize(data, &members)? else {
-            dropped += 1;
-            continue;
+    let group_vec: Vec<_> = groups.into_iter().collect();
+    let built: Vec<Option<Portfolio<'_>>> =
+        if group_vec.len() >= 8 && rayon::current_num_threads() > 1 {
+            group_vec
+                .into_par_iter()
+                .map(|(label, members)| {
+                    let Some(summary) = summarize(data, &members)? else {
+                        return Ok(None);
+                    };
+                    let mut topics = BTreeMap::new();
+                    let mut topic_mass = 0.;
+                    if !fields {
+                        for &(id, share) in &members {
+                            if let Some(g) = data.groups[id] {
+                                *topics.entry(g).or_insert(0.) += share;
+                                topic_mass += share;
+                            }
+                        }
+                    }
+                    Ok(Some(Portfolio {
+                        label,
+                        n: members.len(),
+                        summary,
+                        topics,
+                        topic_mass,
+                    }))
+                })
+                .collect::<Result<_>>()?
+        } else {
+            group_vec
+                .into_iter()
+                .map(|(label, members)| {
+                    let Some(summary) = summarize(data, &members)? else {
+                        return Ok(None);
+                    };
+                    let mut topics = BTreeMap::new();
+                    let mut topic_mass = 0.;
+                    if !fields {
+                        for &(id, share) in &members {
+                            if let Some(g) = data.groups[id] {
+                                *topics.entry(g).or_insert(0.) += share;
+                                topic_mass += share;
+                            }
+                        }
+                    }
+                    Ok(Some(Portfolio {
+                        label,
+                        n: members.len(),
+                        summary,
+                        topics,
+                        topic_mass,
+                    }))
+                })
+                .collect::<Result<_>>()?
         };
-        let mut topics = BTreeMap::new();
-        let mut topic_mass = 0.;
-        if !fields {
-            for &(id, share) in &members {
-                if let Some(g) = data.groups[id] {
-                    *topics.entry(g).or_insert(0.) += share;
-                    topic_mass += share;
-                }
-            }
+    let mut portfolios = Vec::with_capacity(built.len());
+    let mut dropped = 0;
+    for item in built {
+        if let Some(p) = item {
+            portfolios.push(p);
+        } else {
+            dropped += 1;
         }
-        portfolios.push(Portfolio {
-            label,
-            n: members.len(),
-            summary,
-            topics,
-            topic_mass,
-        });
     }
     let key = if fields {
         "disciplines"
@@ -148,14 +192,16 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output, fields: bool) -> Re
     for (i, targets) in graph.iter().enumerate() {
         (data.check)()?;
         for (rank, hit) in targets.iter().enumerate() {
-            let other = graph[hit.id].iter().position(|v| v.id == i).map(|r| r + 1);
-            if hit.id < i && other.is_some() {
+            let hid = hit.index();
+            let id_u = i as u32;
+            let other = graph[hid].iter().position(|v| v.id == id_u).map(|r| r + 1);
+            if hid < i && other.is_some() {
                 continue;
             }
-            let (a, b, ra, rb) = if i < hit.id {
-                (&portfolios[i], &portfolios[hit.id], Some(rank + 1), other)
+            let (a, b, ra, rb) = if i < hid {
+                (&portfolios[i], &portfolios[hid], Some(rank + 1), other)
             } else {
-                (&portfolios[hit.id], &portfolios[i], other, Some(rank + 1))
+                (&portfolios[hid], &portfolios[i], other, Some(rank + 1))
             };
             let distance = 1. - f64::from(hit.score);
             let mut row = json!({

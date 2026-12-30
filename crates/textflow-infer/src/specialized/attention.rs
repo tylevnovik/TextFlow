@@ -16,6 +16,20 @@ pub(super) use super::attention_avx512::AttnScratch;
 #[derive(Default)]
 pub(super) struct AttnScratch;
 
+#[derive(Default)]
+struct PortableScratch {
+    k: Vec<f32>,
+    v: Vec<f32>,
+    q: Vec<f32>,
+    scores: Vec<f32>,
+    values: Vec<f32>,
+}
+
+thread_local! {
+    static PORTABLE_SCRATCH: std::cell::RefCell<PortableScratch> =
+        std::cell::RefCell::new(PortableScratch::default());
+}
+
 const TILE: usize = 128;
 const DIRECT_LIMIT: usize = 16;
 
@@ -123,21 +137,21 @@ impl Attention {
                 return jobs.into_par_iter().try_for_each(|(src, q, dst, n)| {
                     HEAD_SCRATCH.with(|cell| {
                         let mut sc = cell.borrow_mut();
-                        self.sentence(src, q, dst, n, &mut sc)
+                        self.sentence(src, q, dst, n, &mut sc, false)
                     })
                 });
             }
             #[cfg(not(target_arch = "x86_64"))]
             {
                 return jobs.into_par_iter().try_for_each(|(src, q, dst, n)| {
-                    let mut sc = AttnScratch;
-                    self.sentence(src, q, dst, n, &mut sc)
+                    let mut sc = AttnScratch::default();
+                    self.sentence(src, q, dst, n, &mut sc, false)
                 });
             }
         }
 
         for (src, q, dst, n) in jobs {
-            self.sentence(src, q, dst, n, scratch)?;
+            self.sentence(src, q, dst, n, scratch, parallel)?;
         }
         Ok(())
     }
@@ -169,18 +183,100 @@ impl Attention {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn run_head_portable(
+        &self,
+        src: &[f32],
+        cls: Option<&[f32]>,
+        dst: &mut [f32],
+        dst_stride: usize,
+        dst_col: usize,
+        n: usize,
+        queries: usize,
+        stride: usize,
+        start: usize,
+        sc: &mut PortableScratch,
+        parallel: bool,
+    ) -> Result<()> {
+        let d = self.width;
+        let h = self.head;
+        let tile = TILE.min(queries);
+        sc.k.resize(n * h, 0.0);
+        sc.v.resize(n * h, 0.0);
+        sc.q.resize(tile * h, 0.0);
+        sc.scores.resize(tile * n, 0.0);
+        sc.values.resize(tile * h, 0.0);
+        let k = &mut sc.k[..n * h];
+        let v = &mut sc.v[..n * h];
+        for (row, kv) in src.chunks_exact(stride).enumerate() {
+            k[row * h..][..h].copy_from_slice(&kv[start..][..h]);
+            v[row * h..][..h].copy_from_slice(&kv[d + start..][..h]);
+        }
+        if let Some(scale) = self.input_scale {
+            k.iter_mut().for_each(|x| *x *= scale);
+        }
+        let keys = Matrix::from_data([n, h], &*k);
+        let vals = Matrix::from_data([n, h], &*v);
+        for offset in (0..queries).step_by(tile) {
+            let count = tile.min(queries - offset);
+            let q = &mut sc.q[..count * h];
+            if let Some(cls) = cls {
+                q.copy_from_slice(&cls[start..][..h]);
+            } else {
+                for (row, out) in q.chunks_exact_mut(h).enumerate() {
+                    let pos = (offset + row) * stride + 2 * d + start;
+                    out.copy_from_slice(&src[pos..][..h]);
+                }
+            }
+            if let Some(scale) = self.input_scale {
+                q.iter_mut().for_each(|x| *x *= scale);
+            }
+            let scores = &mut sc.scores[..count * n];
+            let score_scale = self.score_scale;
+            let gemm = &self.gemm;
+            super::linear::run_serial_if_needed(parallel, || {
+                gemm.gemm(
+                    scores,
+                    A::Unpacked(Matrix::from_data([count, h], &*q)),
+                    B::Unpacked(keys.transposed()),
+                    GemmOptions {
+                        alpha: score_scale,
+                        ..Default::default()
+                    },
+                )
+            })?;
+            for row in scores.chunks_exact_mut(n) {
+                Softmax::new_mut(row).dispatch();
+            }
+            let values = &mut sc.values[..count * h];
+            super::linear::run_serial_if_needed(parallel, || {
+                gemm.gemm(
+                    values,
+                    A::Unpacked(Matrix::from_data([count, n], &*scores)),
+                    B::Unpacked(vals.view()),
+                    Default::default(),
+                )
+            })?;
+            for (row, data) in values.chunks_exact(h).enumerate() {
+                dst[(offset + row) * dst_stride + dst_col..][..h].copy_from_slice(data);
+            }
+        }
+        Ok(())
+    }
+
     fn sentence(
         &self,
         src: &[f32],
         cls: Option<&[f32]>,
         dst: &mut [f32],
         n: usize,
-        scratch: &mut AttnScratch,
+        _scratch: &mut AttnScratch,
+        parallel: bool,
     ) -> Result<()> {
         #[cfg(target_arch = "x86_64")]
         if matches!(self.head, 32 | 36 | 64) && super::simd_avx512::avx512_base_supported() {
             for hi in 0..self.heads {
-                self.run_head_avx512(src, cls, dst, n, hi * self.head, scratch);
+                self.run_head_avx512(src, cls, dst, n, hi * self.head, _scratch);
             }
             return Ok(());
         }
@@ -200,62 +296,57 @@ impl Attention {
         let h = self.head;
         let stride = src.len() / n;
         let queries = dst.len() / d;
-        let tile = TILE.min(queries);
-        let mut k = vec![0.; n * h];
-        let mut v = vec![0.; n * h];
-        let mut q = vec![0.; tile * h];
-        let mut scores = vec![0.; tile * n];
-        let mut values = vec![0.; tile * h];
-        for start in (0..d).step_by(h) {
-            for (row, kv) in src.chunks_exact(stride).enumerate() {
-                k[row * h..][..h].copy_from_slice(&kv[start..][..h]);
-                v[row * h..][..h].copy_from_slice(&kv[d + start..][..h]);
-            }
-            if let Some(scale) = self.input_scale {
-                k.iter_mut().for_each(|x| *x *= scale);
-            }
-            let keys = Matrix::from_data([n, h], k.as_slice());
-            let vals = Matrix::from_data([n, h], v.as_slice());
-            for offset in (0..queries).step_by(tile) {
-                let count = tile.min(queries - offset);
-                let q = &mut q[..count * h];
-                if let Some(cls) = cls {
-                    q.copy_from_slice(&cls[start..][..h]);
-                } else {
-                    for (row, out) in q.chunks_exact_mut(h).enumerate() {
-                        let pos = (offset + row) * stride + 2 * d + start;
-                        out.copy_from_slice(&src[pos..][..h]);
-                    }
-                }
-                if let Some(scale) = self.input_scale {
-                    q.iter_mut().for_each(|x| *x *= scale);
-                }
-                let scores = &mut scores[..count * n];
-                self.gemm.gemm(
-                    scores,
-                    A::Unpacked(Matrix::from_data([count, h], &*q)),
-                    B::Unpacked(keys.transposed()),
-                    GemmOptions {
-                        alpha: self.score_scale,
-                        ..Default::default()
-                    },
-                )?;
-                for row in scores.chunks_exact_mut(n) {
-                    Softmax::new_mut(row).dispatch();
-                }
-                let values = &mut values[..count * h];
-                self.gemm.gemm(
-                    values,
-                    A::Unpacked(Matrix::from_data([count, n], &*scores)),
-                    B::Unpacked(vals.view()),
-                    Default::default(),
-                )?;
-                for (row, data) in values.chunks_exact(h).enumerate() {
-                    dst[(offset + row) * d + start..][..h].copy_from_slice(data);
+        if parallel && self.heads > 1 && queries * n >= 1024 {
+            let head_outputs: Vec<Vec<f32>> = (0..self.heads)
+                .into_par_iter()
+                .map(|hi| {
+                    let mut buf = vec![0.0f32; queries * h];
+                    PORTABLE_SCRATCH.with(|cell| {
+                        let mut sc = cell.borrow_mut();
+                        self.run_head_portable(
+                            src,
+                            cls,
+                            &mut buf,
+                            h,
+                            0,
+                            n,
+                            queries,
+                            stride,
+                            hi * h,
+                            &mut sc,
+                            false,
+                        )
+                    })?;
+                    Ok(buf)
+                })
+                .collect::<Result<Vec<_>>>()?;
+            for (hi, buf) in head_outputs.iter().enumerate() {
+                let col = hi * h;
+                for (row, data) in buf.chunks_exact(h).enumerate() {
+                    dst[row * d + col..][..h].copy_from_slice(data);
                 }
             }
+            return Ok(());
         }
-        Ok(())
+        PORTABLE_SCRATCH.with(|cell| {
+            let mut sc = cell.borrow_mut();
+            for hi in 0..self.heads {
+                self.run_head_portable(
+                    src,
+                    cls,
+                    dst,
+                    d,
+                    hi * h,
+                    n,
+                    queries,
+                    stride,
+                    hi * h,
+                    &mut sc,
+                    parallel,
+                )?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -479,5 +570,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn portable_attention_serial_and_parallel_match_reference() {
+        let h = 48usize;
+        let d = h * 4;
+        let n = 64usize;
+        let data: Vec<f32> = (0..n * 3 * d)
+            .map(|i| ((i * 29 % 131) as f32 - 65.) / 90.)
+            .collect();
+        let ref_out = reference_attention(n, d, h, false, &data, None);
+        let attn = Attention::new(Profile {
+            width: d,
+            heads: 4,
+            depth: 1,
+            roberta: false,
+            scale_qk: false,
+            cls: false,
+            quantize: false,
+        });
+        let mut out_ser = vec![f32::NAN; n * d];
+        let mut out_par = vec![f32::NAN; n * d];
+        let mut sc = AttnScratch::default();
+        attn.run_into(&[(0, n)], &data, None, &mut out_ser, &mut sc, false)
+            .unwrap();
+        attn.run_into(&[(0, n)], &data, None, &mut out_par, &mut sc, true)
+            .unwrap();
+        assert_eq!(out_ser, out_par);
+        let max_err = out_ser
+            .iter()
+            .zip(&ref_out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(max_err < 3e-6, "max_err={max_err}");
     }
 }

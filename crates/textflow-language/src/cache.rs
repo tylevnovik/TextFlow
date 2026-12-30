@@ -111,7 +111,9 @@ impl VectorCache {
                 );",
             )?;
         }
-        db.execute_batch("PRAGMA mmap_size=134217728; PRAGMA cache_size=-12288;")?;
+        db.execute_batch(
+            "PRAGMA mmap_size=134217728; PRAGMA cache_size=-12288; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY;",
+        )?;
         if paused.is_none() {
             let bytes: u32 = db.query_row("PRAGMA page_size", [], |r| r.get(0))?;
             let pages = (limit / u64::from(bytes)).min(0xffff_fffe);
@@ -137,34 +139,66 @@ impl VectorCache {
         {
             return Ok(None);
         }
-        let mut query=self.db.prepare_cached(
-            "SELECT value, digest, tokens FROM textflow_vectors_v1 WHERE k=?1 AND length(value)=?2 AND length(digest)=32")?;
+        let mut query = self.db.prepare_cached(
+            "SELECT value, digest, tokens FROM textflow_vectors_v1 WHERE k=?1 AND length(value)=?2 AND length(digest)=32",
+        )?;
+        Self::fetch_one(&mut query, key, dimensions)
+    }
+    pub fn get_batch(
+        &self,
+        keys: &[[u8; 32]],
+        dimensions: usize,
+    ) -> Result<Vec<Option<Prediction>>> {
+        let mut out = vec![None; keys.len()];
+        if keys.is_empty() {
+            return Ok(out);
+        }
+        let fresh_guard = self.fresh.as_ref().and_then(|f| f.0.lock().ok());
+        let tx = self.db.unchecked_transaction()?;
+        {
+            let mut query = tx.prepare_cached(
+                "SELECT value, digest, tokens FROM textflow_vectors_v1 WHERE k=?1 AND length(value)=?2 AND length(digest)=32",
+            )?;
+            for (slot, key) in out.iter_mut().zip(keys) {
+                if let Some(set) = &fresh_guard
+                    && !set.contains(key)
+                {
+                    continue;
+                }
+                *slot = Self::fetch_one(&mut query, key, dimensions)?;
+            }
+        }
+        drop(fresh_guard);
+        let _ = tx.commit();
+        Ok(out)
+    }
+    fn fetch_one(
+        query: &mut rusqlite::CachedStatement<'_>,
+        key: &[u8; 32],
+        dimensions: usize,
+    ) -> Result<Option<Prediction>> {
         let hit = query
             .query_row(params![key, (dimensions * 4) as i64], |row| {
-                Ok((
-                    row.get::<_, Vec<u8>>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, u32>(2)? as usize,
-                ))
+                let bytes = row.get_ref(0)?.as_blob()?;
+                let digest = row.get_ref(1)?.as_blob()?;
+                let tokens = row.get::<_, u32>(2)? as usize;
+                if digest != checksum(key, tokens, bytes) {
+                    return Ok(None);
+                }
+                let values = bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|i| f32::from_le_bytes(*i))
+                    .collect();
+                Ok(Some(Prediction {
+                    values,
+                    tokens,
+                    ..Default::default()
+                }))
             })
             .optional()?;
-        let Some((bytes, digest, tokens)) = hit else {
-            return Ok(None);
-        };
-        if digest != checksum(key, tokens, &bytes) {
-            return Ok(None);
-        }
-        let values = bytes
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .map(|i| f32::from_le_bytes(*i))
-            .collect();
-        Ok(Some(Prediction {
-            values,
-            tokens,
-            ..Default::default()
-        }))
+        Ok(hit.flatten())
     }
     pub fn save<'a>(
         &mut self,

@@ -71,7 +71,7 @@ impl Norm {
         self.step(y);
         if let Some((dst, z_slot, s_slot)) = q_row {
             let mut q = QuantBuf::default();
-            q.fill(y, d)?;
+            q.fill(y, d, false)?;
             dst.copy_from_slice(&q.codes);
             *z_slot = q.zeros[0];
             *s_slot = q.scales[0];
@@ -166,7 +166,7 @@ impl Norm {
             return Ok(());
         }
         self.residual(y, x, parallel)?;
-        q_out.fill(y, d)
+        q_out.fill(y, d, false)
     }
 }
 

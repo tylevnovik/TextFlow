@@ -92,22 +92,22 @@ impl Packed {
                         self.project(x, bias, i * rows, dst);
                     }
                 });
-        } else if threads > 1 && m <= 2 && n >= WIDE_COLS {
+        } else if threads > 1 && n >= WIDE_COLS {
             let out_addr = out.as_mut_ptr() as usize;
             let panels = n / COLS;
             (0..panels).into_par_iter().for_each(|p| {
                 let col = p * COLS;
-                // SAFETY: each worker writes disjoint columns [col..col+64).
+                // SAFETY: each worker writes strictly disjoint columns [col..col+64)
+                // through raw pointer (no overlapping &mut [f32] aliases).
                 unsafe {
-                    let dst = std::slice::from_raw_parts_mut(out_addr as *mut f32, m * n);
-                    self.panel_rows::<4>(x, bias, 0, m, col, dst);
+                    self.panel_rows::<4>(x, bias, 0, m, col, out_addr as *mut f32, n);
                 }
             });
             let rem = n % COLS;
             if rem > 0 {
                 // SAFETY: trailing 32-col panel is disjoint.
                 unsafe {
-                    self.panel_rows::<2>(x, bias, 0, m, n - rem, out);
+                    self.panel_rows::<2>(x, bias, 0, m, n - rem, out.as_mut_ptr(), n);
                 }
             }
         } else {
@@ -122,14 +122,15 @@ impl Packed {
     unsafe fn project(&self, x: &QuantBuf, bias: &[f32], start: usize, out: &mut [f32]) {
         let n = bias.len();
         let m = out.len() / n;
+        let out_ptr = out.as_mut_ptr();
         let mut column = 0;
         if m <= 2 {
             while column + WIDE_COLS <= n {
                 // SAFETY: two adjacent 64-col panels exist within self.panel.
                 unsafe {
                     match m {
-                        1 => self.tile_wide::<1>(x, bias, start, column, out),
-                        2 => self.tile_wide::<2>(x, bias, start, column, out),
+                        1 => self.tile_wide::<1>(x, bias, start, column, out_ptr, n),
+                        2 => self.tile_wide::<2>(x, bias, start, column, out_ptr, n),
                         _ => unreachable!(),
                     }
                 }
@@ -140,10 +141,10 @@ impl Packed {
             // SAFETY: n is a multiple of 32. Remaining is >= 64 or == 32.
             unsafe {
                 if n - column >= COLS {
-                    self.panel_rows::<4>(x, bias, start, m, column, out);
+                    self.panel_rows::<4>(x, bias, start, m, column, out_ptr, n);
                     column += COLS;
                 } else {
-                    self.panel_rows::<2>(x, bias, start, m, column, out);
+                    self.panel_rows::<2>(x, bias, start, m, column, out_ptr, n);
                     column += 32;
                 }
             }
@@ -158,10 +159,10 @@ impl Packed {
         bias: &[f32],
         start: usize,
         column: usize,
-        out: &mut [f32],
+        out_ptr: *mut f32,
+        out_stride: usize,
     ) {
         let k = self.input;
-        let n = bias.len();
         let mut acc0 = [[_mm512_setzero_si512(); 4]; R];
         let mut acc1 = [[_mm512_setzero_si512(); 4]; R];
         // SAFETY: panel holds two adjacent 64-col panels, k is multiple of 4.
@@ -172,8 +173,8 @@ impl Packed {
                 std::array::from_fn(|u| x.codes.as_ptr().add((start + u) * k));
             let end = p0.add(k * COLS);
             while p0 < end {
-                _mm_prefetch::<_MM_HINT_T0>(p0.add(1024).cast());
-                _mm_prefetch::<_MM_HINT_T0>(p1.add(1024).cast());
+                _mm_prefetch::<_MM_HINT_T0>(p0.wrapping_add(1024).cast());
+                _mm_prefetch::<_MM_HINT_T0>(p1.wrapping_add(1024).cast());
                 let w00 = _mm512_load_si512(p0.cast());
                 let w01 = _mm512_load_si512(p0.add(64).cast());
                 let w02 = _mm512_load_si512(p0.add(128).cast());
@@ -201,7 +202,7 @@ impl Packed {
                 let row_idx = start + u;
                 let zero = _mm512_set1_epi32(i32::from(x.zeros[row_idx]));
                 let factor = _mm512_set1_ps(x.scales[row_idx]);
-                let dst = out.as_mut_ptr().add(u * n + column);
+                let dst = out_ptr.add(u * out_stride + column);
                 for (j, &a0) in acc0[u].iter().enumerate() {
                     let col = column + j * 16;
                     let sum = _mm512_loadu_si512(self.sums.as_ptr().add(col).cast());
@@ -225,6 +226,7 @@ impl Packed {
     }
 
     #[inline]
+    #[allow(clippy::too_many_arguments)]
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512vnni")]
     unsafe fn panel_rows<const V: usize>(
         &self,
@@ -233,22 +235,22 @@ impl Packed {
         start: usize,
         m: usize,
         column: usize,
-        out: &mut [f32],
+        out_ptr: *mut f32,
+        out_stride: usize,
     ) {
-        let n = bias.len();
         let mut r = 0;
         while r < m {
             let row = start + r;
-            let dst = &mut out[r * n..];
-            // SAFETY: R never exceeds remaining rows of x or out.
+            // SAFETY: R never exceeds remaining rows of x or out_ptr.
             unsafe {
+                let dst = out_ptr.add(r * out_stride);
                 match m - r {
-                    ROWS.. => self.tile::<V, ROWS>(x, bias, row, column, dst),
-                    1 => self.tile::<V, 1>(x, bias, row, column, dst),
-                    2 => self.tile::<V, 2>(x, bias, row, column, dst),
-                    3 => self.tile::<V, 3>(x, bias, row, column, dst),
-                    4 => self.tile::<V, 4>(x, bias, row, column, dst),
-                    5 => self.tile::<V, 5>(x, bias, row, column, dst),
+                    ROWS.. => self.tile::<V, ROWS>(x, bias, row, column, dst, out_stride),
+                    1 => self.tile::<V, 1>(x, bias, row, column, dst, out_stride),
+                    2 => self.tile::<V, 2>(x, bias, row, column, dst, out_stride),
+                    3 => self.tile::<V, 3>(x, bias, row, column, dst, out_stride),
+                    4 => self.tile::<V, 4>(x, bias, row, column, dst, out_stride),
+                    5 => self.tile::<V, 5>(x, bias, row, column, dst, out_stride),
                     _ => unreachable!(),
                 }
             }
@@ -264,10 +266,10 @@ impl Packed {
         bias: &[f32],
         start: usize,
         column: usize,
-        out: &mut [f32],
+        out_ptr: *mut f32,
+        out_stride: usize,
     ) {
         let k = self.input;
-        let n = bias.len();
         let mut acc = [[_mm512_setzero_si512(); V]; R];
         let step = V * 64;
         // SAFETY: panel is 64-byte aligned and each panel starts on a 64-byte boundary.
@@ -278,7 +280,7 @@ impl Packed {
                 std::array::from_fn(|u| x.codes.as_ptr().add((start + u) * k));
             let groups = k / 4;
             for _ in 0..groups {
-                _mm_prefetch::<_MM_HINT_T0>(p.add(step * 4).cast());
+                _mm_prefetch::<_MM_HINT_T0>(p.wrapping_add(step * 4).cast());
                 let w: [__m512i; V] =
                     std::array::from_fn(|j| _mm512_load_si512(p.add(j * 64).cast()));
                 for u in 0..R {
@@ -294,7 +296,7 @@ impl Packed {
                 let row_idx = start + u;
                 let zero = _mm512_set1_epi32(i32::from(x.zeros[row_idx]));
                 let factor = _mm512_set1_ps(x.scales[row_idx]);
-                let dst = out.as_mut_ptr().add(u * n + column);
+                let dst = out_ptr.add(u * out_stride + column);
                 for (j, &a) in row_acc.iter().enumerate().take(V) {
                     let col = column + j * 16;
                     let sum = _mm512_loadu_si512(self.sums.as_ptr().add(col).cast());

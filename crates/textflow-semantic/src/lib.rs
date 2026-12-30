@@ -318,7 +318,6 @@ pub fn analyze_with_keywords(
     let budget = budget::Budget::new()?;
     let mut ids = HashSet::with_capacity(docs.len());
     let dim = docs.first().map_or(0, |doc| doc.vector.len());
-    let mut matrix = Vec::with_capacity(docs.len());
     for (i, doc) in docs.iter().enumerate() {
         if i % 256 == 0 {
             check()?;
@@ -333,9 +332,18 @@ pub fn analyze_with_keywords(
             "文档 {} 的向量维数与语料不一致",
             doc.id
         );
-        matrix.push(Unit::new(doc.vector, doc.id)?);
     }
     drop(ids);
+    let matrix: Vec<Unit<'_>> = if docs.len() >= 1024 && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+        docs.par_iter()
+            .map(|doc| Unit::new(doc.vector, doc.id))
+            .collect::<Result<_>>()?
+    } else {
+        docs.iter()
+            .map(|doc| Unit::new(doc.vector, doc.id))
+            .collect::<Result<_>>()?
+    };
     let mut tables = BTreeMap::new();
     if options.keywords {
         for (term, v) in keywords.phrases {

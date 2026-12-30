@@ -2,12 +2,10 @@
 //! operators connected to this output see its tokens.
 use crate::{Options, StageRun, Tables, prepare::Prepared};
 use anyhow::{Result, ensure};
+use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{
-    collections::{BTreeMap, HashMap, HashSet},
-    time::Instant,
-};
+use std::{collections::BTreeMap, time::Instant};
 use textflow_kernels::{Request, shared_statistics};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

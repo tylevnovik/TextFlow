@@ -2,13 +2,10 @@
 //! Each contiguous range keeps a bounded heap. Zero scores are filled in
 //! lexicographic order only when the positive candidates don't fill top K.
 use super::Graph;
+use foldhash::HashSet;
 use rayon::prelude::*;
 use serde_json::{Value, json};
-use std::{
-    cmp::Reverse,
-    collections::{BinaryHeap, HashSet},
-    ops::Range,
-};
+use std::{cmp::Reverse, collections::BinaryHeap};
 use textflow_kernels::runtime;
 
 type Pair = (Reverse<u32>, usize, usize);
@@ -23,20 +20,28 @@ fn offer(top: &mut Top, k: usize, candidate: Pair) {
     }
 }
 
-fn search(g: &Graph<'_>, range: Range<usize>, k: usize, cfg: &crate::AnalysisTuning) -> Top {
+fn search(
+    g: &Graph<'_>,
+    indices: impl Iterator<Item = usize>,
+    k: usize,
+    cfg: &crate::AnalysisTuning,
+) -> Top {
     let mut top = Top::new();
-    let mut counts = vec![0usize; g.terms.len()];
+    let mut counts = vec![0u32; g.terms.len()];
     let mut touched = Vec::new();
-    for i in range {
+    for i in indices {
         if g.control.should_abort_work() {
             return Top::new();
         }
         for &(v, _) in &g.adj[i] {
-            counts[v] = usize::MAX;
+            counts[v] = u32::MAX;
         }
         for &(v, _) in &g.adj[i] {
-            for &(j, _) in &g.adj[v] {
-                if j <= i || counts[j] == usize::MAX {
+            for &(j, _) in g.adj[v].iter().rev() {
+                if j <= i {
+                    break;
+                }
+                if counts[j] == u32::MAX {
                     continue;
                 }
                 if counts[j] == 0 {
@@ -46,7 +51,7 @@ fn search(g: &Graph<'_>, range: Range<usize>, k: usize, cfg: &crate::AnalysisTun
             }
         }
         for j in touched.drain(..) {
-            let n = std::mem::take(&mut counts[j]);
+            let n = std::mem::take(&mut counts[j]) as usize;
             if n < cfg.link_min_common {
                 continue;
             }
@@ -71,12 +76,11 @@ pub(super) fn predict(g: &Graph<'_>, k: usize, cfg: &crate::AnalysisTuning) -> V
         return vec![];
     }
     let mut top = if n >= 256 && runtime::threads() > 1 && k <= 8192 {
-        let step = n.div_ceil(16);
+        let stripes = 16usize;
         runtime::install(|| {
-            (0..n)
+            (0..stripes)
                 .into_par_iter()
-                .step_by(step)
-                .map(|i| search(g, i..(i + step).min(n), k, cfg))
+                .map(|s| search(g, (s..n).step_by(stripes), k, cfg))
                 .reduce(Top::new, |mut a, b| {
                     for v in b {
                         offer(&mut a, k, v)

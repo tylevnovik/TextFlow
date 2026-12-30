@@ -6,58 +6,43 @@ use super::{
     sparse::{Csr, initial},
 };
 
-fn gram(matrix: &[f64], k: usize) -> Vec<f64> {
+fn gram(matrix: &[f64], k: usize, scratch: &mut [f64]) -> Vec<f64> {
     let mut result = vec![0.; k * k];
     let rows = matrix.len() / k;
-    if rows >= 1024 && k <= 32 && textflow_kernels::runtime::threads() > 1 {
-        use rayon::prelude::*;
+    let kk = k * k;
+    if rows >= 1024 {
         let block = 512 * k;
-        let parts: Vec<[f64; 1024]> = textflow_kernels::runtime::install(|| {
-            matrix
-                .par_chunks(block)
-                .map(|chunk| {
-                    let mut local = [0.0f64; 1024];
-                    for row in chunk.chunks_exact(k) {
-                        for i in 0..k {
-                            let ri = row[i];
-                            let out = &mut local[i * k + i..i * k + k];
-                            for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
-                                *dst += ri * rj;
-                            }
-                        }
+        let n_blocks = rows.div_ceil(512);
+        let used = &mut scratch[..n_blocks * kk];
+        let accumulate = |(chunk, local): (&[f64], &mut [f64])| {
+            local.fill(0.0);
+            for row in chunk.chunks_exact(k) {
+                for i in 0..k {
+                    let ri = row[i];
+                    let out = &mut local[i * k + i..i * k + k];
+                    for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
+                        *dst += ri * rj;
                     }
-                    local
-                })
-                .collect()
-        });
-        for part in parts {
-            for (dst, &v) in result.iter_mut().zip(&part[..k * k]) {
-                *dst += v;
+                }
             }
-        }
-    } else if rows >= 1024 && textflow_kernels::runtime::threads() > 1 {
-        use rayon::prelude::*;
-        let block = 512 * k;
-        let parts: Vec<Vec<f64>> = textflow_kernels::runtime::install(|| {
+        };
+        if textflow_kernels::runtime::threads() > 1 {
+            use rayon::prelude::*;
+            textflow_kernels::runtime::install(|| {
+                matrix
+                    .par_chunks(block)
+                    .zip(used.par_chunks_exact_mut(kk))
+                    .for_each(accumulate);
+            });
+        } else {
             matrix
-                .par_chunks(block)
-                .map(|chunk| {
-                    let mut local = vec![0.; k * k];
-                    for row in chunk.chunks_exact(k) {
-                        for i in 0..k {
-                            let ri = row[i];
-                            let out = &mut local[i * k + i..i * k + k];
-                            for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
-                                *dst += ri * rj;
-                            }
-                        }
-                    }
-                    local
-                })
-                .collect()
-        });
-        for part in parts {
-            for (dst, v) in result.iter_mut().zip(part) {
+                .chunks(block)
+                .zip(used.chunks_exact_mut(kk))
+                .for_each(accumulate);
+        }
+        // Reduce in fixed block order so 1T and NT produce bit-identical results.
+        for part in used.chunks_exact(kk) {
+            for (dst, &v) in result.iter_mut().zip(part) {
                 *dst += v;
             }
         }
@@ -80,8 +65,15 @@ fn gram(matrix: &[f64], k: usize) -> Vec<f64> {
     result
 }
 
-fn update(x: &Csr, k: usize, rhs: &[f64], output: &mut [f64], violations: &mut [f64]) {
-    let g = gram(rhs, k);
+fn update(
+    x: &Csr,
+    k: usize,
+    rhs: &[f64],
+    output: &mut [f64],
+    violations: &mut [f64],
+    gram_scratch: &mut [f64],
+) {
+    let g = gram(rhs, k, gram_scratch);
     let mut inv_diag = [0.0f64; 32];
     for a in 0..k {
         let diag = g[a * k + a];
@@ -90,6 +82,10 @@ fn update(x: &Csr, k: usize, rhs: &[f64], output: &mut [f64], violations: &mut [
         }
     }
     let work = |i: usize, row: &mut [f64]| -> f64 {
+        if x.ends[i] == x.ends[i + 1] {
+            row.fill(0.);
+            return 0.;
+        }
         let mut right = [0.; 32];
         for (col, value) in x.row(i) {
             for (cell, &weight) in right[..k].iter_mut().zip(&rhs[col * k..col * k + k]) {
@@ -116,14 +112,38 @@ fn update(x: &Csr, k: usize, rhs: &[f64], output: &mut [f64], violations: &mut [
     };
     if x.values.len() * k >= 48_000 && textflow_kernels::runtime::threads() > 1 {
         use rayon::prelude::*;
+        let nnz = x.values.len();
+        let target_chunks = (textflow_kernels::runtime::threads() * 4).min(x.len().max(1));
+        let target_nnz = nnz.div_ceil(target_chunks).max(1);
+        let mut ranges = Vec::with_capacity(target_chunks);
+        let mut start = 0usize;
+        let mut start_nnz = 0usize;
+        for i in 1..=x.len() {
+            let cur_nnz = x.ends[i];
+            if i == x.len() || cur_nnz - start_nnz >= target_nnz {
+                ranges.push(start..i);
+                start = i;
+                start_nnz = cur_nnz;
+            }
+        }
+        let mut slices = Vec::with_capacity(ranges.len());
+        let mut rest_out = output;
+        let mut rest_v = violations;
+        for range in &ranges {
+            let rows_n = range.end - range.start;
+            let (ho, to) = rest_out.split_at_mut(rows_n * k);
+            let (hv, tv) = rest_v.split_at_mut(rows_n);
+            slices.push((range.start, ho, hv));
+            rest_out = to;
+            rest_v = tv;
+        }
         textflow_kernels::runtime::install(|| {
-            output
-                .par_chunks_mut(k)
-                .zip(violations.par_iter_mut())
-                .with_min_len(64)
-                .enumerate()
-                .for_each(|(i, (row, v))| *v = work(i, row))
-        })
+            slices.into_par_iter().for_each(|(r0, chunk_out, chunk_v)| {
+                for (off, (row, v)) in chunk_out.chunks_mut(k).zip(chunk_v).enumerate() {
+                    *v = work(r0 + off, row);
+                }
+            });
+        });
     } else {
         for (i, row) in output.chunks_mut(k).enumerate() {
             violations[i] = work(i, row);
@@ -144,13 +164,22 @@ pub(super) fn fit(
     }
     let transposed = x.transpose();
     let mut v = vec![0.; x.len() + x.width];
+    let max_blocks = x.len().max(x.width).div_ceil(512);
+    let mut gram_scratch = vec![0.; max_blocks * k * k];
     let mut initial = 0.;
     let mut iterations = 0;
     let mut converged = false;
     for i in 1..=training.iterations {
         control.check()?;
-        update(x, k, &h, &mut w, &mut v[..x.len()]);
-        update(&transposed, k, &w, &mut h, &mut v[x.len()..]);
+        update(x, k, &h, &mut w, &mut v[..x.len()], &mut gram_scratch);
+        update(
+            &transposed,
+            k,
+            &w,
+            &mut h,
+            &mut v[x.len()..],
+            &mut gram_scratch,
+        );
         let error = v.iter().sum::<f64>();
         if i == 1 {
             initial = error;
@@ -225,5 +254,51 @@ mod tests {
         }
         assert!(fit.converged == Some(true) && residual < 1e-5, "{residual}");
         assert!(fit.h.iter().chain(&fit.w).all(|&v| v >= 0.));
+    }
+
+    #[test]
+    fn nmf_is_bitwise_identical_across_threads_above_1024_rows() {
+        let rows = 1200usize;
+        let width = 1050usize;
+        let mut ends = Vec::with_capacity(rows + 1);
+        ends.push(0);
+        let mut cols = Vec::new();
+        let mut values = Vec::new();
+        for i in 0..rows {
+            if i % 19 == 0 {
+                ends.push(cols.len());
+                continue;
+            }
+            for j in 0..5 {
+                cols.push(((i * 17 + j * 211) % width) as u32);
+                values.push(0.2 + ((i + j) % 7) as f64 * 0.13);
+            }
+            ends.push(cols.len());
+        }
+        let x = Csr {
+            width,
+            ends,
+            cols,
+            values,
+        };
+        let training = Training::new(crate::Algorithm::Nmf, &Default::default());
+        let run = |t| {
+            textflow_kernels::runtime::with_threads(t, || {
+                fit(&x, 6, training, &Default::default()).unwrap()
+            })
+            .unwrap()
+        };
+        let f1 = run(1);
+        let f6 = run(6);
+        assert_eq!(f1.iterations, f6.iterations);
+        assert_eq!(f1.converged, f6.converged);
+        assert_eq!(
+            f1.w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            f6.w.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            f1.h.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+            f6.h.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
+        );
     }
 }

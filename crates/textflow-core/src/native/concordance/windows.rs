@@ -185,9 +185,9 @@ pub(super) fn archive_table<T: serde::de::DeserializeOwned>(
         "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table'",
         [field(artifact,"artifact_id"),field(run,"run_id")],|r| Ok((r.get(0)?,r.get(1)?))
     ).with_context(||format!("找不到原运行中的 {key}"))?;
-    let mut plain = vec![];
-    GzDecoder::new(bytes.as_slice()).read_to_end(&mut plain)?;
-    let data: Vec<T> = serde_json::from_slice(&plain).with_context(|| format!("无法读取 {key}"))?;
+    let decoder = std::io::BufReader::new(GzDecoder::new(bytes.as_slice()));
+    let data: Vec<T> =
+        serde_json::from_reader(decoder).with_context(|| format!("无法读取 {key}"))?;
     ensure!(
         data.len() == usize::try_from(count)?,
         "归档表 {key} 数量不一致"

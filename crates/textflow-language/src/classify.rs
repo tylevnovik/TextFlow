@@ -178,8 +178,13 @@ pub(super) fn run(
             ],
             _ => vec![],
         };
+        let entailment_idx = if matches!(action, Action::Labels(_)) {
+            Some(label(spec, "entailment")?)
+        } else {
+            None
+        };
         let mut segments = 0;
-        for (offset, block) in records.chunks(64).enumerate() {
+        for (offset, block) in records.chunks(128).enumerate() {
             (session.check)()?;
             let mut ranges = vec![];
             let mut spans = vec![Vec::<Value>::new(); block.len()];
@@ -220,7 +225,7 @@ pub(super) fn run(
                 }
                 let preds = session.run(spec, &inputs, &mut |f, msg| {
                     if let Some(done) = batches.progress(f) {
-                        let p = (offset as f32 * 64. + block.len() as f32 * done)
+                        let p = (offset as f32 * 128. + block.len() as f32 * done)
                             / records.len() as f32;
                         progress((i as f32 + p) / n, msg)
                     }
@@ -262,8 +267,7 @@ pub(super) fn run(
                     }
                     let weight = chars as f32;
                     weights[doc] += weight;
-                    let values: Vec<f32> = if matches!(action, Action::Labels(_)) {
-                        let score = label(spec, "entailment")?;
+                    let values: Vec<f32> = if let Some(score) = entailment_idx {
                         group.iter().map(|p| p.values[score]).collect()
                     } else {
                         let probabilities = softmax(&group[0].values);

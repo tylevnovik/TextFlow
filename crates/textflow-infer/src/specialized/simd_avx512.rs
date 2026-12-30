@@ -73,10 +73,10 @@ pub(super) fn avx512_bf16_supported() -> bool {
 /// Fast Cody-Waite expf on AVX-512 using hardware `vscalefps` (< 1e-6 rel error).
 #[inline(always)]
 #[target_feature(enable = "avx512f")]
-pub(super) unsafe fn exp512_ps(x: __m512) -> __m512 {
+pub(super) unsafe fn exp512_ps(x_orig: __m512) -> __m512 {
     let hi = _mm512_set1_ps(88.376_26_f32);
     let lo = _mm512_set1_ps(-87.336_55_f32);
-    let x = _mm512_min_ps(_mm512_max_ps(x, lo), hi);
+    let x = _mm512_min_ps(_mm512_max_ps(x_orig, lo), hi);
     let log2e = _mm512_set1_ps(std::f32::consts::LOG2_E);
     let ln2_hi = _mm512_set1_ps(0.693_145_75_f32);
     let ln2_lo = _mm512_set1_ps(1.428_606_8e-6_f32);
@@ -97,7 +97,11 @@ pub(super) unsafe fn exp512_ps(x: __m512) -> __m512 {
     let p = _mm512_fmadd_ps(p, r, c2);
     let p = _mm512_fmadd_ps(p, r, one);
     let p = _mm512_fmadd_ps(p, r, one);
-    _mm512_scalef_ps(p, z)
+    let res = _mm512_scalef_ps(p, z);
+    // Flush underflowing lanes (including -inf masked attention scores) to exact 0.0
+    // so downstream scaling never generates subnormal floats.
+    let active = _mm512_cmp_ps_mask(x_orig, lo, _CMP_GE_OQ);
+    _mm512_maskz_mov_ps(active, res)
 }
 
 /// Exact-erf GELU on AVX-512 (Abramowitz & Stegun 7.1.26, < 5e-7 abs error).
@@ -595,9 +599,24 @@ pub(super) fn try_quantize_rows(
     codes: &mut [u8],
     zeros: &mut [u8],
     scales: &mut [f32],
+    parallel: bool,
 ) -> Option<Result<()>> {
     if !avx512_base_supported() {
         return None;
+    }
+    if parallel && x.len() >= 32_768 && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+        let chunk_rows = (x.len() / k).div_ceil(rayon::current_num_threads()).max(8);
+        return Some(
+            x.par_chunks(chunk_rows * k)
+                .zip(codes.par_chunks_mut(chunk_rows * k))
+                .zip(zeros.par_chunks_mut(chunk_rows))
+                .zip(scales.par_chunks_mut(chunk_rows))
+                .try_for_each(|(((xc, cc), zc), sc)| {
+                    // SAFETY: avx512f/bw/vl verified.
+                    unsafe { quantize_rows_avx512(xc, k, cc, zc, sc) }
+                }),
+        );
     }
     // SAFETY: avx512f/bw/vl verified.
     Some(unsafe { quantize_rows_avx512(x, k, codes, zeros, scales) })
@@ -609,9 +628,26 @@ pub(super) fn try_gelu_quantize_rows(
     codes: &mut [u8],
     zeros: &mut [u8],
     scales: &mut [f32],
+    parallel: bool,
 ) -> Option<Result<()>> {
     if !avx512_base_supported() || width > 4096 {
         return None;
+    }
+    if parallel && ff.len() >= 32_768 && rayon::current_num_threads() > 1 {
+        use rayon::prelude::*;
+        let chunk_rows = (ff.len() / width)
+            .div_ceil(rayon::current_num_threads())
+            .max(8);
+        return Some(
+            ff.par_chunks(chunk_rows * width)
+                .zip(codes.par_chunks_mut(chunk_rows * width))
+                .zip(zeros.par_chunks_mut(chunk_rows))
+                .zip(scales.par_chunks_mut(chunk_rows))
+                .try_for_each(|(((fc, cc), zc), sc)| {
+                    // SAFETY: avx512f/bw/vl verified and width <= 4096.
+                    unsafe { gelu_quantize_rows_avx512(fc, width, cc, zc, sc) }
+                }),
+        );
     }
     // SAFETY: avx512f/bw/vl verified and width <= 4096.
     Some(unsafe { gelu_quantize_rows_avx512(ff, width, codes, zeros, scales) })

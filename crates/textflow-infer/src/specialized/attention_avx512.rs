@@ -36,7 +36,7 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
     q_scale: f32,
     k_scale: f32,
     src: &[f32],
-    dst: &mut [f32],
+    dst_ptr: *mut f32,
     sc: &mut AttnScratch,
 ) {
     debug_assert_eq!(HP, V_BLOCKS * 16);
@@ -276,7 +276,7 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                 }
             }
             for (u, row_o) in o.iter().enumerate().take(mr) {
-                let op = dst.as_mut_ptr().add((r + u) * width + head_offset);
+                let op = dst_ptr.add((r + u) * width + head_offset);
                 for (j, &val) in row_o.iter().enumerate().take(V_BLOCKS) {
                     let c = j * 16;
                     if c + 16 <= H {
@@ -303,7 +303,7 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
     q_scale: f32,
     k_scale: f32,
     src: &[f32],
-    dst: &mut [f32],
+    dst_ptr: *mut f32,
     sc: &mut AttnScratch,
 ) {
     debug_assert_eq!(HP, V_BLOCKS * 16);
@@ -433,7 +433,7 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
                 }
             }
             for (u, row_o) in o.iter().enumerate().take(mr) {
-                let op = dst.as_mut_ptr().add((r + u) * width + head_offset);
+                let op = dst_ptr.add((r + u) * width + head_offset);
                 for (j, &val) in row_o.iter().enumerate().take(V_BLOCKS) {
                     let c = j * 16;
                     if c + 16 <= H {
@@ -453,6 +453,7 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
 #[target_feature(enable = "avx512f,avx512bw,avx512vl")]
 pub(super) unsafe fn attn_cls_avx512<const H: usize, const V_BLOCKS: usize>(
     n: usize,
+    queries: usize,
     width: usize,
     stride: usize,
     head_offset: usize,
@@ -460,10 +461,9 @@ pub(super) unsafe fn attn_cls_avx512<const H: usize, const V_BLOCKS: usize>(
     score_scale: f32,
     src: &[f32],
     cls: Option<&[f32]>,
-    dst: &mut [f32],
+    dst_ptr: *mut f32,
     sc: &mut AttnScratch,
 ) {
-    let queries = dst.len() / width;
     let n_pad16 = n.next_multiple_of(16);
     sc.scores.resize(n_pad16, f32::NEG_INFINITY);
 
@@ -580,7 +580,7 @@ pub(super) unsafe fn attn_cls_avx512<const H: usize, const V_BLOCKS: usize>(
                 }
                 t += 1;
             }
-            let op = dst.as_mut_ptr().add(row * width + head_offset);
+            let op = dst_ptr.add(row * width + head_offset);
             for (j, &val) in acc.iter().enumerate().take(V_BLOCKS) {
                 let c = j * 16;
                 if c + 16 <= H {
@@ -588,6 +588,151 @@ pub(super) unsafe fn attn_cls_avx512<const H: usize, const V_BLOCKS: usize>(
                 } else {
                     _mm512_mask_storeu_ps(op.add(c), h_mask, val);
                 }
+            }
+        }
+    }
+}
+
+/// Internal raw-pointer head runner so parallel callers never construct
+/// overlapping `&mut [f32]` slices over the same output buffer.
+#[allow(clippy::too_many_arguments)]
+unsafe fn run_head_raw(
+    head: usize,
+    use_bf16: bool,
+    n: usize,
+    queries: usize,
+    width: usize,
+    stride: usize,
+    head_offset: usize,
+    input_scale: Option<f32>,
+    score_scale: f32,
+    src: &[f32],
+    cls: Option<&[f32]>,
+    dst_ptr: *mut f32,
+    scratch: &mut AttnScratch,
+) {
+    assert!(super::simd_avx512::avx512_base_supported());
+    let q_scale = input_scale.unwrap_or(score_scale);
+    let k_scale = input_scale.unwrap_or(1.0);
+    // SAFETY: avx512 base (and bf16 when use_bf16) checked; caller validates shapes & disjointness.
+    unsafe {
+        if cls.is_some() || n < 16 {
+            match head {
+                32 => attn_cls_avx512::<32, 2>(
+                    n,
+                    queries,
+                    width,
+                    stride,
+                    head_offset,
+                    input_scale,
+                    score_scale,
+                    src,
+                    cls,
+                    dst_ptr,
+                    scratch,
+                ),
+                36 => attn_cls_avx512::<36, 3>(
+                    n,
+                    queries,
+                    width,
+                    stride,
+                    head_offset,
+                    input_scale,
+                    score_scale,
+                    src,
+                    cls,
+                    dst_ptr,
+                    scratch,
+                ),
+                64 => attn_cls_avx512::<64, 4>(
+                    n,
+                    queries,
+                    width,
+                    stride,
+                    head_offset,
+                    input_scale,
+                    score_scale,
+                    src,
+                    cls,
+                    dst_ptr,
+                    scratch,
+                ),
+                _ => unreachable!(),
+            }
+        } else if use_bf16 {
+            assert!(super::simd_avx512::avx512_bf16_supported());
+            match head {
+                32 => attn_bf16_head::<32, 32, 2>(
+                    n,
+                    width,
+                    stride,
+                    head_offset,
+                    q_scale,
+                    k_scale,
+                    src,
+                    dst_ptr,
+                    scratch,
+                ),
+                36 => attn_bf16_head::<36, 48, 3>(
+                    n,
+                    width,
+                    stride,
+                    head_offset,
+                    q_scale,
+                    k_scale,
+                    src,
+                    dst_ptr,
+                    scratch,
+                ),
+                64 => attn_bf16_head::<64, 64, 4>(
+                    n,
+                    width,
+                    stride,
+                    head_offset,
+                    q_scale,
+                    k_scale,
+                    src,
+                    dst_ptr,
+                    scratch,
+                ),
+                _ => unreachable!(),
+            }
+        } else {
+            match head {
+                32 => attn_fp32_head::<32, 32, 2>(
+                    n,
+                    width,
+                    stride,
+                    head_offset,
+                    q_scale,
+                    k_scale,
+                    src,
+                    dst_ptr,
+                    scratch,
+                ),
+                36 => attn_fp32_head::<36, 48, 3>(
+                    n,
+                    width,
+                    stride,
+                    head_offset,
+                    q_scale,
+                    k_scale,
+                    src,
+                    dst_ptr,
+                    scratch,
+                ),
+                64 => attn_fp32_head::<64, 64, 4>(
+                    n,
+                    width,
+                    stride,
+                    head_offset,
+                    q_scale,
+                    k_scale,
+                    src,
+                    dst_ptr,
+                    scratch,
+                ),
+                _ => unreachable!(),
             }
         }
     }
@@ -609,127 +754,24 @@ pub(super) fn run_head(
     dst: &mut [f32],
     scratch: &mut AttnScratch,
 ) {
-    assert!(super::simd_avx512::avx512_base_supported());
-    let q_scale = input_scale.unwrap_or(score_scale);
-    let k_scale = input_scale.unwrap_or(1.0);
-    // SAFETY: avx512 base (and bf16 when use_bf16) checked; caller validates shapes.
+    let queries = dst.len() / width;
+    // SAFETY: exclusive `&mut [f32]` ownership covers `queries * width` elements.
     unsafe {
-        if cls.is_some() || n < 16 {
-            match head {
-                32 => attn_cls_avx512::<32, 2>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    input_scale,
-                    score_scale,
-                    src,
-                    cls,
-                    dst,
-                    scratch,
-                ),
-                36 => attn_cls_avx512::<36, 3>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    input_scale,
-                    score_scale,
-                    src,
-                    cls,
-                    dst,
-                    scratch,
-                ),
-                64 => attn_cls_avx512::<64, 4>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    input_scale,
-                    score_scale,
-                    src,
-                    cls,
-                    dst,
-                    scratch,
-                ),
-                _ => unreachable!(),
-            }
-        } else if use_bf16 {
-            assert!(super::simd_avx512::avx512_bf16_supported());
-            match head {
-                32 => attn_bf16_head::<32, 32, 2>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    q_scale,
-                    k_scale,
-                    src,
-                    dst,
-                    scratch,
-                ),
-                36 => attn_bf16_head::<36, 48, 3>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    q_scale,
-                    k_scale,
-                    src,
-                    dst,
-                    scratch,
-                ),
-                64 => attn_bf16_head::<64, 64, 4>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    q_scale,
-                    k_scale,
-                    src,
-                    dst,
-                    scratch,
-                ),
-                _ => unreachable!(),
-            }
-        } else {
-            match head {
-                32 => attn_fp32_head::<32, 32, 2>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    q_scale,
-                    k_scale,
-                    src,
-                    dst,
-                    scratch,
-                ),
-                36 => attn_fp32_head::<36, 48, 3>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    q_scale,
-                    k_scale,
-                    src,
-                    dst,
-                    scratch,
-                ),
-                64 => attn_fp32_head::<64, 64, 4>(
-                    n,
-                    width,
-                    stride,
-                    head_offset,
-                    q_scale,
-                    k_scale,
-                    src,
-                    dst,
-                    scratch,
-                ),
-                _ => unreachable!(),
-            }
-        }
+        run_head_raw(
+            head,
+            use_bf16,
+            n,
+            queries,
+            width,
+            stride,
+            head_offset,
+            input_scale,
+            score_scale,
+            src,
+            cls,
+            dst.as_mut_ptr(),
+            scratch,
+        );
     }
 }
 
@@ -764,20 +806,20 @@ pub(super) fn run_heads_parallel(
         .collect();
     tasks.into_par_iter().for_each(|(si, hi)| {
         let (saddr, slen, qaddr, daddr, n) = job_addrs[si];
-        let qlen = if qaddr.is_some() { width } else { n * width };
+        let queries = if qaddr.is_some() { 1 } else { n };
         let stride = slen / n;
         // SAFETY: each (si, hi) task writes a strictly disjoint column range
-        // `[hi*head .. hi*head+head)` of `jobs[si].dst`; `src` and `q` are read-only.
+        // `[hi*head .. hi*head+head)` via raw pointer (no overlapping `&mut [f32]`).
         unsafe {
             let src = std::slice::from_raw_parts(saddr as *const f32, slen);
             let q = qaddr.map(|p| std::slice::from_raw_parts(p as *const f32, width));
-            let dst = std::slice::from_raw_parts_mut(daddr as *mut f32, qlen);
             head_scratch.with(|cell| {
                 let mut sc = cell.borrow_mut();
-                run_head(
+                run_head_raw(
                     head,
                     use_bf16,
                     n,
+                    queries,
                     width,
                     stride,
                     hi * head,
@@ -785,7 +827,7 @@ pub(super) fn run_heads_parallel(
                     score_scale,
                     src,
                     q,
-                    dst,
+                    daddr as *mut f32,
                     &mut sc,
                 );
             });

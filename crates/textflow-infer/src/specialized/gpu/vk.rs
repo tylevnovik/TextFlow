@@ -36,6 +36,7 @@ const VK_ACCESS_SHADER_WRITE_BIT: u32 = 0x0000_0040;
 const VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: u32 = 1;
 const VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: u32 = 2;
 const VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: u32 = 3;
+const VK_PHYSICAL_DEVICE_TYPE_CPU: u32 = 4;
 
 const VK_STRUCTURE_TYPE_APPLICATION_INFO: u32 = 0;
 const VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO: u32 = 1;
@@ -117,10 +118,21 @@ struct VkQueueFamilyProperties {
     min_image_transfer_granularity: [u32; 3],
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 struct VkPhysicalDeviceLimits {
-    _pad: [u64; 63], // exact 504 bytes (8-byte aligned)
+    _head: [u32; 7],
+    max_storage_buffer_range: u32,
+    max_push_constants_size: u32,
+    _mid: [u32; 45],
+    max_compute_shared_memory_size: u32,
+    _tail: [u32; 71],
 }
+
+const _: () = {
+    assert!(std::mem::size_of::<VkPhysicalDeviceLimits>() == 504);
+    assert!(std::mem::offset_of!(VkPhysicalDeviceLimits, max_storage_buffer_range) == 28);
+    assert!(std::mem::offset_of!(VkPhysicalDeviceLimits, max_compute_shared_memory_size) == 216);
+};
 
 #[repr(C)]
 struct VkPhysicalDeviceProperties {
@@ -835,6 +847,8 @@ pub(super) struct ContextInner {
     fences: [u64; 2],
     pub(super) coop_mat: bool,
     pub(super) subgroup_arith: bool,
+    pub(super) max_storage_buffer_range: u64,
+    pub(super) device_local_bytes: u64,
     pub(super) device_name: String,
     cache_profile: String,
 }
@@ -1017,9 +1031,15 @@ impl VkContext {
             queue: u32,
             coop_mat: bool,
             subgroup_arith: bool,
+            compute_full_subgroups: bool,
+            max_storage_buffer_range: u64,
+            max_compute_shared_memory_size: u32,
+            device_local_bytes: u64,
             device_name: String,
             cache_profile: String,
         }
+        let allow_software =
+            std::env::var_os("TEXTFLOW_GPU_ALLOW_SOFTWARE").is_some_and(|v| v == "1");
         let mut best: Option<Candidate> = None;
         for &pdev in &pdevs {
             let mut qcount = 0u32;
@@ -1068,8 +1088,23 @@ impl VkContext {
             };
             unsafe { get_props2(pdev, &mut props2) };
             let name = cstr_array(&props2.properties.device_name);
+            if props2.properties.device_type == VK_PHYSICAL_DEVICE_TYPE_CPU && !allow_software {
+                continue;
+            }
+            let max_storage_buffer_range =
+                u64::from(props2.properties.limits.max_storage_buffer_range);
+            let max_compute_shared_memory_size =
+                props2.properties.limits.max_compute_shared_memory_size;
             let has_sg_arith = (sg_ops.supported_stages & VK_SHADER_STAGE_COMPUTE_BIT) != 0
                 && (sg_ops.supported_operations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0;
+            let mut mprops: VkPhysicalDeviceMemoryProperties = unsafe { std::mem::zeroed() };
+            unsafe { get_mem_props(pdev, &mut mprops) };
+            let device_local_bytes: u64 = mprops.memory_heaps
+                [..mprops.memory_heap_count.min(16) as usize]
+                .iter()
+                .filter(|h| (h.flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0)
+                .map(|h| h.size)
+                .sum();
 
             let mut score = match props2.properties.device_type {
                 VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU => 1000,
@@ -1080,10 +1115,15 @@ impl VkContext {
 
             let force_tiled =
                 std::env::var_os("TEXTFLOW_GPU_FORCE_TILED").is_some_and(|v| v == "1");
+            let has_wave32 = sub_props.min_subgroup_size <= 32
+                && sub_props.max_subgroup_size >= 32
+                && (sub_props.required_subgroup_size_stages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
             let mut coop_ok = false;
+            let mut compute_full_subgroups = false;
             if !force_tiled
                 && api_version >= vk_make_version(1, 3, 0)
                 && props2.properties.api_version >= vk_make_version(1, 3, 0)
+                && max_compute_shared_memory_size >= 26 * 1024
                 && let Some(coop_fn) = get_coop_props
             {
                 let mut ecount = 0u32;
@@ -1097,9 +1137,6 @@ impl VkContext {
                 let has_coop_ext = exts
                     .iter()
                     .any(|e| cstr_array(&e.extension_name) == "VK_KHR_cooperative_matrix");
-                let has_wave32 = sub_props.min_subgroup_size <= 32
-                    && sub_props.max_subgroup_size >= 32
-                    && (sub_props.required_subgroup_size_stages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
                 if has_coop_ext && has_wave32 {
                     let mut f_ssc = VkSubgroupSizeControlFeatures {
                         s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
@@ -1147,6 +1184,7 @@ impl VkContext {
                         && f_vmm.vulkan_memory_model != 0
                         && f_vmm.vulkan_memory_model_device_scope != 0
                         && f_ssc.subgroup_size_control != 0;
+                    compute_full_subgroups = f_ssc.compute_full_subgroups != 0;
                     if feat_ok {
                         let mut ccount = 0u32;
                         if unsafe { coop_fn(pdev, &mut ccount, ptr::null_mut()) } == VK_SUCCESS
@@ -1194,9 +1232,37 @@ impl VkContext {
                 if props.api_version < vk_make_version(1, 1, 0) {
                     continue;
                 }
-                // Arithmetic can differ between drivers or subgroup reduction
-                // paths. No serial number, UUID or user-provided name is used.
-                let subgroup_arith = coop_ok && has_sg_arith;
+                // Decouple subgroup arithmetic from CoopMat so tiled Wave32 GPUs
+                // (and TEXTFLOW_GPU_FORCE_TILED=1) also benefit from subgroup reductions
+                // and tiled FlashAttention — but only when the device actually supports
+                // subgroupSizeControl.
+                let mut sg_ssc_ok = coop_ok;
+                if !sg_ssc_ok
+                    && has_wave32
+                    && has_sg_arith
+                    && props2.properties.api_version >= vk_make_version(1, 3, 0)
+                {
+                    let mut f_ssc = VkSubgroupSizeControlFeatures {
+                        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+                        p_next: ptr::null_mut(),
+                        subgroup_size_control: 0,
+                        compute_full_subgroups: 0,
+                    };
+                    let mut feats2 = VkPhysicalDeviceFeatures2 {
+                        s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                        p_next: (&raw mut f_ssc).cast(),
+                        features: [0; 55],
+                    };
+                    unsafe { get_feats2(pdev, &mut feats2) };
+                    sg_ssc_ok = f_ssc.subgroup_size_control != 0;
+                    if sg_ssc_ok {
+                        compute_full_subgroups = f_ssc.compute_full_subgroups != 0;
+                    }
+                }
+                let subgroup_arith = sg_ssc_ok
+                    && has_wave32
+                    && has_sg_arith
+                    && props2.properties.api_version >= vk_make_version(1, 3, 0);
                 let cache_profile = format!(
                     "{:04x}-{:04x}-{:08x}-{}",
                     props.vendor_id,
@@ -1210,6 +1276,10 @@ impl VkContext {
                     queue: qfi as u32,
                     coop_mat: coop_ok,
                     subgroup_arith,
+                    compute_full_subgroups,
+                    max_storage_buffer_range,
+                    max_compute_shared_memory_size,
+                    device_local_bytes,
                     device_name: name,
                     cache_profile,
                 });
@@ -1221,6 +1291,10 @@ impl VkContext {
             queue: qfi,
             coop_mat,
             subgroup_arith,
+            compute_full_subgroups,
+            max_storage_buffer_range,
+            max_compute_shared_memory_size: _,
+            device_local_bytes,
             device_name,
             cache_profile,
             ..
@@ -1248,7 +1322,7 @@ impl VkContext {
             s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
             p_next: ptr::null_mut(),
             subgroup_size_control: 1,
-            compute_full_subgroups: 1,
+            compute_full_subgroups: u32::from(compute_full_subgroups),
         };
         let mut f_vmm = VkVulkanMemoryModelFeatures {
             s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES,
@@ -1277,10 +1351,18 @@ impl VkContext {
             cooperative_matrix: 1,
             cooperative_matrix_robust_buffer_access: 0,
         };
+        let mut f_ssc_only = VkSubgroupSizeControlFeatures {
+            s_type: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES,
+            p_next: ptr::null_mut(),
+            subgroup_size_control: 1,
+            compute_full_subgroups: u32::from(compute_full_subgroups),
+        };
         let dci = VkDeviceCreateInfo {
             s_type: VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
             p_next: if coop_mat {
                 (&raw const f_coop).cast()
+            } else if subgroup_arith {
+                (&raw mut f_ssc_only).cast()
             } else {
                 ptr::null()
             },
@@ -1303,138 +1385,150 @@ impl VkContext {
             unsafe { destroy_instance(instance, ptr::null()) };
             bail!("创建 Vulkan 设备失败 ({rc})");
         }
-        let fns = unsafe { DevFns::load(get_dpa, device) }?;
+        let fns = match unsafe { DevFns::load(get_dpa, device) } {
+            Ok(fns) => fns,
+            Err(err) => {
+                unsafe { destroy_instance(instance, ptr::null()) };
+                return Err(err);
+            }
+        };
         let mut queue: *mut c_void = ptr::null_mut();
         unsafe { (fns.get_device_queue)(device, qfi, 0, &mut queue) };
 
         let mut pipe_cache = 0u64;
-        let pcci = VkPipelineCacheCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            initial_data_size: 0,
-            p_initial_data: ptr::null(),
-        };
-        ensure!(
-            unsafe { (fns.create_pipe_cache)(device, &pcci, ptr::null(), &mut pipe_cache) }
-                == VK_SUCCESS,
-            "创建 Vulkan PipelineCache 失败"
-        );
-
-        let bindings: [VkDescriptorSetLayoutBinding; NUM_BINDINGS] =
-            std::array::from_fn(|i| VkDescriptorSetLayoutBinding {
-                binding: i as u32,
-                descriptor_type: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                descriptor_count: 1,
-                stage_flags: VK_SHADER_STAGE_COMPUTE_BIT,
-                p_immutable_samplers: ptr::null(),
-            });
-        let dslci = VkDescriptorSetLayoutCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            binding_count: NUM_BINDINGS as u32,
-            p_bindings: bindings.as_ptr(),
-        };
         let mut dsl = 0u64;
-        ensure!(
-            unsafe { (fns.create_dsl)(device, &dslci, ptr::null(), &mut dsl) } == VK_SUCCESS,
-            "创建 Vulkan DescriptorSetLayout 失败"
-        );
-
-        let pcr = VkPushConstantRange {
-            stage_flags: VK_SHADER_STAGE_COMPUTE_BIT,
-            offset: 0,
-            size: PUSH_CONST_BYTES,
-        };
-        let plci = VkPipelineLayoutCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            set_layout_count: 1,
-            p_set_layouts: &dsl,
-            push_constant_range_count: 1,
-            p_push_constant_ranges: &pcr,
-        };
         let mut pipe_layout = 0u64;
-        ensure!(
-            unsafe { (fns.create_pipe_layout)(device, &plci, ptr::null(), &mut pipe_layout) }
-                == VK_SUCCESS,
-            "创建 Vulkan PipelineLayout 失败"
-        );
-
-        let dps = VkDescriptorPoolSize {
-            typ: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-            descriptor_count: (NUM_BINDINGS * 2) as u32,
-        };
-        let dpci = VkDescriptorPoolCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            max_sets: 2,
-            pool_size_count: 1,
-            p_pool_sizes: &dps,
-        };
         let mut desc_pool = 0u64;
-        ensure!(
-            unsafe { (fns.create_desc_pool)(device, &dpci, ptr::null(), &mut desc_pool) }
-                == VK_SUCCESS,
-            "创建 Vulkan DescriptorPool 失败"
-        );
-
-        let dsls = [dsl, dsl];
-        let dsai = VkDescriptorSetAllocateInfo {
-            s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-            p_next: ptr::null(),
-            descriptor_pool: desc_pool,
-            descriptor_set_count: 2,
-            p_set_layouts: dsls.as_ptr(),
-        };
         let mut desc_sets = [0u64; 2];
-        ensure!(
-            unsafe { (fns.alloc_desc_sets)(device, &dsai, desc_sets.as_mut_ptr()) } == VK_SUCCESS,
-            "分配 Vulkan DescriptorSet 失败"
-        );
-
-        let cpci = VkCommandPoolCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 2, // RESET_COMMAND_BUFFER_BIT
-            queue_family_index: qfi,
-        };
         let mut cmd_pool = 0u64;
-        ensure!(
-            unsafe { (fns.create_cmd_pool)(device, &cpci, ptr::null(), &mut cmd_pool) }
-                == VK_SUCCESS,
-            "创建 Vulkan CommandPool 失败"
-        );
-
-        let cbai = VkCommandBufferAllocateInfo {
-            s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-            p_next: ptr::null(),
-            command_pool: cmd_pool,
-            level: 0,
-            command_buffer_count: 2,
-        };
         let mut cmd_bufs: [*mut c_void; 2] = [ptr::null_mut(); 2];
-        ensure!(
-            unsafe { (fns.alloc_cmd_bufs)(device, &cbai, cmd_bufs.as_mut_ptr()) } == VK_SUCCESS,
-            "分配 Vulkan CommandBuffer 失败"
-        );
-
-        let fci = VkFenceCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-        };
         let mut fences = [0u64; 2];
-        for fence in &mut fences {
-            ensure!(
-                unsafe { (fns.create_fence)(device, &fci, ptr::null(), fence) } == VK_SUCCESS,
-                "创建 Vulkan Fence 失败"
-            );
-        }
 
+        let mut init_handles = || -> Result<()> {
+            let pcci = VkPipelineCacheCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                initial_data_size: 0,
+                p_initial_data: ptr::null(),
+            };
+            ensure!(
+                unsafe { (fns.create_pipe_cache)(device, &pcci, ptr::null(), &mut pipe_cache) }
+                    == VK_SUCCESS,
+                "创建 Vulkan PipelineCache 失败"
+            );
+
+            let bindings: [VkDescriptorSetLayoutBinding; NUM_BINDINGS] =
+                std::array::from_fn(|i| VkDescriptorSetLayoutBinding {
+                    binding: i as u32,
+                    descriptor_type: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    descriptor_count: 1,
+                    stage_flags: VK_SHADER_STAGE_COMPUTE_BIT,
+                    p_immutable_samplers: ptr::null(),
+                });
+            let dslci = VkDescriptorSetLayoutCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                binding_count: NUM_BINDINGS as u32,
+                p_bindings: bindings.as_ptr(),
+            };
+            ensure!(
+                unsafe { (fns.create_dsl)(device, &dslci, ptr::null(), &mut dsl) } == VK_SUCCESS,
+                "创建 Vulkan DescriptorSetLayout 失败"
+            );
+
+            let pcr = VkPushConstantRange {
+                stage_flags: VK_SHADER_STAGE_COMPUTE_BIT,
+                offset: 0,
+                size: PUSH_CONST_BYTES,
+            };
+            let plci = VkPipelineLayoutCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                set_layout_count: 1,
+                p_set_layouts: &dsl,
+                push_constant_range_count: 1,
+                p_push_constant_ranges: &pcr,
+            };
+            ensure!(
+                unsafe { (fns.create_pipe_layout)(device, &plci, ptr::null(), &mut pipe_layout) }
+                    == VK_SUCCESS,
+                "创建 Vulkan PipelineLayout 失败"
+            );
+
+            let dps = VkDescriptorPoolSize {
+                typ: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                descriptor_count: (NUM_BINDINGS * 2) as u32,
+            };
+            let dpci = VkDescriptorPoolCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                max_sets: 2,
+                pool_size_count: 1,
+                p_pool_sizes: &dps,
+            };
+            ensure!(
+                unsafe { (fns.create_desc_pool)(device, &dpci, ptr::null(), &mut desc_pool) }
+                    == VK_SUCCESS,
+                "创建 Vulkan DescriptorPool 失败"
+            );
+
+            let dsls = [dsl, dsl];
+            let dsai = VkDescriptorSetAllocateInfo {
+                s_type: VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                p_next: ptr::null(),
+                descriptor_pool: desc_pool,
+                descriptor_set_count: 2,
+                p_set_layouts: dsls.as_ptr(),
+            };
+            ensure!(
+                unsafe { (fns.alloc_desc_sets)(device, &dsai, desc_sets.as_mut_ptr()) }
+                    == VK_SUCCESS,
+                "分配 Vulkan DescriptorSet 失败"
+            );
+
+            let cpci = VkCommandPoolCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 2, // RESET_COMMAND_BUFFER_BIT
+                queue_family_index: qfi,
+            };
+            ensure!(
+                unsafe { (fns.create_cmd_pool)(device, &cpci, ptr::null(), &mut cmd_pool) }
+                    == VK_SUCCESS,
+                "创建 Vulkan CommandPool 失败"
+            );
+
+            let cbai = VkCommandBufferAllocateInfo {
+                s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                p_next: ptr::null(),
+                command_pool: cmd_pool,
+                level: 0,
+                command_buffer_count: 2,
+            };
+            ensure!(
+                unsafe { (fns.alloc_cmd_bufs)(device, &cbai, cmd_bufs.as_mut_ptr()) } == VK_SUCCESS,
+                "分配 Vulkan CommandBuffer 失败"
+            );
+
+            let fci = VkFenceCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+            };
+            for fence in &mut fences {
+                ensure!(
+                    unsafe { (fns.create_fence)(device, &fci, ptr::null(), fence) } == VK_SUCCESS,
+                    "创建 Vulkan Fence 失败"
+                );
+            }
+            Ok(())
+        };
+
+        let init_result = init_handles();
         #[allow(clippy::arc_with_non_send_sync)]
         let inner = Arc::new(ContextInner {
             _lib: lib,
@@ -1454,9 +1548,15 @@ impl VkContext {
             fences,
             coop_mat,
             subgroup_arith,
+            max_storage_buffer_range,
+            device_local_bytes,
             device_name,
             cache_profile,
         });
+        if let Err(err) = init_result {
+            drop(inner);
+            return Err(err);
+        }
         Ok(Self { inner })
     }
 
@@ -1466,6 +1566,14 @@ impl VkContext {
 
     pub(super) fn subgroup_arith(&self) -> bool {
         self.inner.subgroup_arith
+    }
+
+    pub(super) fn max_storage_buffer_range(&self) -> u64 {
+        self.inner.max_storage_buffer_range
+    }
+
+    pub(super) fn device_local_bytes(&self) -> u64 {
+        self.inner.device_local_bytes
     }
 
     pub(super) fn cache_profile(&self) -> &str {

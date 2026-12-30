@@ -106,6 +106,16 @@ struct FastWordPiece {
 
 impl FastWordPiece {
     fn from_tokenizer_json(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 2 * 1024 * 1024 {
+            return None;
+        }
+        let head = &bytes[..bytes.len().min(8192)];
+        if !head
+            .windows(b"BertNormalizer".len())
+            .any(|w| w == b"BertNormalizer")
+        {
+            return None;
+        }
         let root: Value = serde_json::from_slice(bytes).ok()?;
         let norm = root.get("normalizer")?;
         if norm.get("type")?.as_str()? != "BertNormalizer"
@@ -159,8 +169,20 @@ impl FastWordPiece {
         let vocab_obj = model.get("vocab")?.as_object()?;
         let unk_id = vocab_obj.get(unk_token)?.as_u64()? as u32;
 
-        // If any non-trivial added token exists outside standard special tokens,
-        // bail out (ASCII `[`/`]` are already excluded in the fast-path whitelist).
+        // Reject any added token that isn't a bracketed special token, since
+        // the fast path skips `[`/`]` and bypasses the added-token automaton.
+        if let Some(added) = root.get("added_tokens").and_then(Value::as_array) {
+            for entry in added {
+                let is_special = entry
+                    .get("special")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let content = entry.get("content").and_then(Value::as_str)?;
+                if !is_special || !content.starts_with('[') || !content.ends_with(']') {
+                    return None;
+                }
+            }
+        }
         let mut bmp = vec![u32::MAX; 65536].into_boxed_slice();
         let bmp_arr: &mut [u32; 65536] = (&mut *bmp).try_into().ok()?;
         let mut vocab = HashMap::with_capacity(vocab_obj.len());
@@ -207,6 +229,17 @@ impl FastWordPiece {
                 | '》'
                 | '【'
                 | '】'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '—'
+                | '…'
+                | '·'
         )
     }
 
@@ -368,6 +401,10 @@ impl FastWordPiece {
                 // Non-ASCII UTF-8 char
                 let ch = text[i..].chars().next()?;
                 let clen = ch.len_utf8();
+                if ch == '\u{3000}' {
+                    i += clen;
+                    continue;
+                }
                 if Self::is_cjk_char(ch) || Self::is_safe_cjk_punct(ch) {
                     let id = self.bmp[ch as usize];
                     let tok_id = if id != u32::MAX { id } else { self.unk_id };
@@ -580,13 +617,21 @@ impl Encoder {
         }
     }
 
+    #[allow(dead_code)]
     pub fn pad(&self, rows: &[Encoded]) -> Padded {
-        pad(rows, self.pad)
+        pad(rows, self.pad, 1, usize::MAX)
+    }
+
+    pub fn pad_aligned(&self, rows: &[Encoded], align: usize, max_tokens: usize) -> Padded {
+        pad(rows, self.pad, align, max_tokens)
     }
 }
 
-fn pad(rows: &[Encoded], pad: i32) -> Padded {
-    let t = rows.iter().map(|r| r.len()).max().unwrap_or_default();
+fn pad(rows: &[Encoded], pad: i32, align: usize, max_tokens: usize) -> Padded {
+    let mut t = rows.iter().map(|r| r.len()).max().unwrap_or_default();
+    if align > 1 && t > 0 {
+        t = t.next_multiple_of(align).min(max_tokens.max(t));
+    }
     let size = rows.len() * t;
     let mut ids = vec![pad; size];
     let mut segments = vec![0; size];
@@ -635,11 +680,22 @@ mod tests {
 
     #[test]
     fn padding_is_model_specific_and_not_counted() {
-        let m = pad(&[row(2), row(1)], 1);
+        let m = pad(&[row(2), row(1)], 1, 1, usize::MAX);
         assert_eq!(m.shape, [2, 2]);
         assert_eq!(m.ids, [42, 42, 42, 1]);
         assert_eq!(m.mask, [1, 1, 1, 0]);
         assert!(m.column("other").is_err());
+    }
+
+    #[test]
+    fn pad_aligned_rounds_up_within_max_tokens() {
+        let m = pad(&[row(17), row(5)], 0, 16, 512);
+        assert_eq!(m.shape, [2, 32]);
+        assert_eq!(m.mask[16], 1);
+        assert_eq!(m.mask[17], 0);
+        assert_eq!(m.ids[31], 0);
+        let capped = pad(&[row(509), row(1)], 0, 16, 512);
+        assert_eq!(capped.shape, [2, 512]);
     }
 
     #[test]
@@ -722,6 +778,7 @@ mod tests {
             "hel",
             "中文[CLS]北京",
             "中文“北京”",
+            "中文‘南京’「上海」『深圳』—…·\u{3000}Hello!",
             "🚄中文",
             "café中文",
             "中".repeat(20).leak(),
@@ -753,5 +810,9 @@ mod tests {
         assert!(fast.encode_single("中文[CLS]北京", 64, true).is_none());
         assert!(fast.encode_single("🚄中文", 64, true).is_none());
         assert!(fast.encode_single("中文", 3, true).is_none());
+        // Over-2MiB files and non-special added tokens must be rejected.
+        assert!(FastWordPiece::from_tokenizer_json(&vec![b' '; 2 * 1024 * 1024 + 1]).is_none());
+        let bad_added = br#"{"normalizer":{"type":"BertNormalizer","clean_text":true,"handle_chinese_chars":true,"strip_accents":null,"lowercase":true},"added_tokens":[{"id":1,"content":"foo","special":false}]}"#;
+        assert!(FastWordPiece::from_tokenizer_json(bad_added).is_none());
     }
 }

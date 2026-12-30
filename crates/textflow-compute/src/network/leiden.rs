@@ -4,8 +4,10 @@
 //! but keeps their full volume, so move gains still use the original null model.
 use super::{Graph, round};
 use crate::{AnalysisTuning, RunControl, stability::adjusted_rand};
+use rayon::prelude::*;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
+use textflow_kernels::runtime;
 
 // Reproducible SplitMix64 stream independent of task scheduling and hash seeds.
 struct Random(u64);
@@ -40,31 +42,45 @@ fn compact(labels: &mut [usize]) -> usize {
     groups
 }
 
-struct Level {
+struct Level<'a> {
+    adj: &'a [Vec<(usize, f64)>],
+    degree: &'a [f64],
+}
+struct OwnedLevel {
     adj: Vec<Vec<(usize, f64)>>,
     degree: Vec<f64>,
 }
-impl Level {
-    fn aggregate(&self, refined: &[usize], count: usize) -> Self {
+impl<'a> Level<'a> {
+    fn aggregate(&self, refined: &[usize], count: usize) -> OwnedLevel {
         let mut degree = vec![0.; count];
-        let mut rows = vec![BTreeMap::<usize, f64>::new(); count];
-        for (u, edges) in self.adj.iter().enumerate() {
-            let a = refined[u];
+        let mut buckets = vec![Vec::<usize>::new(); count];
+        for (u, &a) in refined.iter().enumerate() {
             degree[a] += self.degree[u];
-            for &(v, w) in edges {
-                let b = refined[v];
-                if a != b {
-                    *rows[a].entry(b).or_default() += w;
+            buckets[a].push(u);
+        }
+        let mut weights = vec![0.; count];
+        let mut touched = Vec::<usize>::new();
+        let mut adj = Vec::with_capacity(count);
+        for (a, members) in buckets.into_iter().enumerate() {
+            for u in members {
+                for &(v, w) in &self.adj[u] {
+                    let b = refined[v];
+                    if a != b {
+                        if weights[b] == 0. {
+                            touched.push(b);
+                        }
+                        weights[b] += w;
+                    }
                 }
             }
+            touched.sort_unstable();
+            let row = touched
+                .drain(..)
+                .map(|b| (b, std::mem::take(&mut weights[b])))
+                .collect();
+            adj.push(row);
         }
-        Self {
-            degree,
-            adj: rows
-                .into_iter()
-                .map(|row| row.into_iter().collect())
-                .collect(),
-        }
+        OwnedLevel { degree, adj }
     }
     fn volume(&self, labels: &[usize]) -> Vec<f64> {
         let mut volume = vec![0.; labels.len()];
@@ -115,6 +131,7 @@ impl Level {
             queued[u] = false;
             let old = labels[u];
             let k = self.degree[u];
+            let gk = gamma * k;
             for &(v, w) in &self.adj[u] {
                 let c = labels[v];
                 if weights[c] == 0. {
@@ -124,7 +141,7 @@ impl Level {
             }
             let tolerance = 32. * f64::EPSILON * k;
             let mut best = old;
-            let mut best_gain = weights[old] - gamma * k * (volume[old] - k).max(0.);
+            let mut best_gain = weights[old] - gk * (volume[old] - k).max(0.);
             if best_gain < -tolerance
                 && let Some(&single) = empty.last()
             {
@@ -132,7 +149,7 @@ impl Level {
                 best_gain = 0.;
             }
             for c in touched.drain(..) {
-                let gain = weights[c] - gamma * k * volume[c];
+                let gain = weights[c] - gk * volume[c];
                 weights[c] = 0.;
                 if c != old && gain > best_gain + tolerance {
                     best = c;
@@ -176,7 +193,7 @@ impl Level {
         let volume = self.volume(coarse);
         let mut groups = (0..n).collect::<Vec<_>>();
         let mut sizes = vec![1; n];
-        let mut mass = self.degree.clone();
+        let mut mass = self.degree.to_vec();
         let mut cut = self
             .adj
             .iter()
@@ -230,16 +247,19 @@ impl Level {
                 sum += *gain;
             }
             let mut target = rng.draw() * sum;
-            for &(c, probability, edge) in &choices {
-                target -= probability;
+            let mut chosen = *choices.last().expect("non-empty choices");
+            for &cand in &choices {
+                target -= cand.1;
                 if target < 0. {
-                    groups[u] = c;
-                    sizes[c] += 1;
-                    mass[c] += mass[u];
-                    cut[c] = (cut[c] + cut[u] - 2. * edge).max(0.);
+                    chosen = cand;
                     break;
                 }
             }
+            let (c, _, edge) = chosen;
+            groups[u] = c;
+            sizes[c] += 1;
+            mass[c] += mass[u];
+            cut[c] = (cut[c] + cut[u] - 2. * edge).max(0.);
         }
         groups
     }
@@ -248,11 +268,20 @@ impl Level {
         let gamma = resolution / self.degree.iter().sum::<f64>();
         let mut original = (0..self.adj.len()).collect::<Vec<_>>();
         let mut labels = original.clone();
-        let mut aggregated = None;
+        let mut aggregated: Option<OwnedLevel> = None;
         let mut levels = 0;
         loop {
             levels += 1;
-            let level = aggregated.as_ref().unwrap_or(self);
+            let level = match aggregated.as_ref() {
+                Some(owned) => Level {
+                    adj: &owned.adj,
+                    degree: &owned.degree,
+                },
+                None => Level {
+                    adj: self.adj,
+                    degree: self.degree,
+                },
+            };
             level.local(&mut labels, gamma, &mut rng, control);
             if control.should_abort_work() {
                 return (Vec::new(), levels);
@@ -309,28 +338,54 @@ pub(super) fn run(g: &Graph<'_>, cfg: &AnalysisTuning, details: &mut Value) -> V
     if g.edges.is_empty() {
         return Vec::new();
     }
+    let degrees: Vec<f64> = g
+        .adj
+        .iter()
+        .map(|edges| edges.iter().map(|p| p.1).sum())
+        .collect();
     let graph = Level {
-        degree: g
-            .adj
-            .iter()
-            .map(|edges| edges.iter().map(|p| p.1).sum())
-            .collect(),
-        adj: g.adj.clone(),
+        degree: &degrees,
+        adj: &g.adj,
     };
     let total = graph.degree.iter().sum::<f64>();
-    let mut candidates = Vec::<Vec<usize>>::new();
-    let mut scores = Vec::new();
-    let mut levels = Vec::new();
+    let runs: Vec<(Vec<usize>, f64, usize)> = if cfg.leiden_restarts > 1 && runtime::threads() > 1 {
+        runtime::install(|| {
+            (0..cfg.leiden_restarts)
+                .into_par_iter()
+                .map(|i| {
+                    let seed = cfg.leiden_seed.wrapping_add(i as u32);
+                    let (labels, n) = graph.partition(cfg.leiden_resolution, seed, &g.control);
+                    if g.control.should_abort_work() {
+                        return (Vec::new(), f64::NEG_INFINITY, n);
+                    }
+                    let quality = graph.modularity(&labels, cfg.leiden_resolution, total);
+                    (labels, quality, n)
+                })
+                .collect()
+        })
+    } else {
+        (0..cfg.leiden_restarts)
+            .map(|i| {
+                let seed = cfg.leiden_seed.wrapping_add(i as u32);
+                let (labels, n) = graph.partition(cfg.leiden_resolution, seed, &g.control);
+                if g.control.should_abort_work() {
+                    return (Vec::new(), f64::NEG_INFINITY, n);
+                }
+                let quality = graph.modularity(&labels, cfg.leiden_resolution, total);
+                (labels, quality, n)
+            })
+            .collect()
+    };
+    if g.control.should_abort_work() {
+        return Vec::new();
+    }
+    let mut candidates = Vec::<Vec<usize>>::with_capacity(runs.len());
+    let mut scores = Vec::with_capacity(runs.len());
+    let mut levels = Vec::with_capacity(runs.len());
     let mut best = 0;
     let mut stability = 0.;
     let mut pairs = 0;
-    for i in 0..cfg.leiden_restarts {
-        let seed = cfg.leiden_seed.wrapping_add(i as u32);
-        let (labels, n) = graph.partition(cfg.leiden_resolution, seed, &g.control);
-        if g.control.should_abort_work() {
-            return Vec::new();
-        }
-        let quality = graph.modularity(&labels, cfg.leiden_resolution, total);
+    for (i, (labels, quality, n)) in runs.into_iter().enumerate() {
         for previous in &candidates {
             if g.control.should_abort_work() {
                 return Vec::new();
@@ -352,11 +407,13 @@ pub(super) fn run(g: &Graph<'_>, cfg: &AnalysisTuning, details: &mut Value) -> V
     if pairs > 0 {
         details["stability_ari"] = json!(round(stability / pairs as f64));
     }
-    let mut result = BTreeMap::<usize, Vec<usize>>::new();
+    let max_group = candidates[best].iter().copied().max().unwrap_or(0);
+    let mut result = vec![Vec::<usize>::new(); max_group + 1];
     for (i, &group) in candidates[best].iter().enumerate() {
-        result.entry(group).or_default().push(i);
+        result[group].push(i);
     }
-    result.into_values().collect()
+    result.retain(|v| !v.is_empty());
+    result
 }
 
 #[cfg(test)]
@@ -392,5 +449,31 @@ mod tests {
     fn agreement_ignores_numbering_and_adjusts_chance() {
         assert_eq!(adjusted_rand(&[0, 0, 1, 1], &[1, 1, 0, 0]), 1.);
         assert!((adjusted_rand(&[0, 0, 1, 1], &[0, 1, 0, 1]) + 0.5).abs() < 1e-12);
+    }
+    #[test]
+    fn parallel_restarts_match_single_thread_bitwise() {
+        let names: Vec<String> = (0..36).map(|i| format!("n{i:02}")).collect();
+        let mut edges = Vec::new();
+        for i in 0..36 {
+            for j in i + 1..36 {
+                let same = i / 12 == j / 12;
+                if same && (i + j) % 2 == 0 {
+                    edges.push((names[i].as_str(), names[j].as_str(), 8));
+                } else if !same && (i * 7 + j * 11) % 23 == 0 {
+                    edges.push((names[i].as_str(), names[j].as_str(), 1));
+                }
+            }
+        }
+        let g = Graph::from_edges(&edges);
+        let cfg = AnalysisTuning {
+            leiden_restarts: 6,
+            ..Default::default()
+        };
+        let mut d1 = Value::Null;
+        let mut d6 = Value::Null;
+        let c1 = runtime::with_threads(1, || run(&g, &cfg, &mut d1)).unwrap();
+        let c6 = runtime::with_threads(6, || run(&g, &cfg, &mut d6)).unwrap();
+        assert_eq!(c1, c6);
+        assert_eq!(d1, d6);
     }
 }

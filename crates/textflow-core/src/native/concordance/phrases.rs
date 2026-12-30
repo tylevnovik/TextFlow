@@ -61,6 +61,21 @@ pub(super) struct Keyword {
 }
 
 fn append(out: &mut String, token: &str, spaced_alias: bool) {
+    if token.is_ascii()
+        && !token.is_empty()
+        && !token
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || (spaced_alias && b == b'_'))
+    {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.reserve(token.len());
+        for b in token.bytes() {
+            out.push(b.to_ascii_lowercase() as char);
+        }
+        return;
+    }
     for part in token
         .split(|c: char| c.is_whitespace() || (spaced_alias && c == '_'))
         .filter(|s| !s.is_empty())

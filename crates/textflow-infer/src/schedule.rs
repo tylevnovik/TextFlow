@@ -130,51 +130,69 @@ fn lpt_buckets(rows: &[Encoded], indices: &[usize], threads: usize) -> (Vec<Buck
     }
     let count = indices.len();
     if threads <= 1 || count == 1 {
-        let tokens: usize = indices.iter().map(|&i| rows[i].len()).sum();
-        let cells: usize = indices.iter().map(|&i| rows[i].len() * rows[i].len()).sum();
-        let cost = tokens * 24 + cells;
-        return (
-            vec![Bucket {
-                indices: indices.to_vec(),
-                tokens,
-                cells,
-                cost,
-            }],
-            threads > 1,
-        );
+        let mut buckets = Vec::new();
+        let mut cur = Bucket {
+            indices: Vec::new(),
+            tokens: 0,
+            cells: 0,
+            cost: 0,
+        };
+        for &idx in indices {
+            let n = rows[idx].len();
+            let c = n * n;
+            if !cur.indices.is_empty()
+                && (cur.tokens + n > PADDED_TOKENS || cur.cells + c > ATTENTION_CELLS)
+            {
+                buckets.push(cur);
+                cur = Bucket {
+                    indices: Vec::new(),
+                    tokens: 0,
+                    cells: 0,
+                    cost: 0,
+                };
+            }
+            cur.indices.push(idx);
+            cur.tokens += n;
+            cur.cells += c;
+            cur.cost += n * 512 + c;
+        }
+        if !cur.indices.is_empty() {
+            buckets.push(cur);
+        }
+        return (buckets, threads > 1);
     }
 
-    // Estimate per-sentence compute cost (dense + quadratic attention).
+    // Estimate per-sentence compute cost (dense GEMM + quadratic attention).
     let mut ranked: Vec<(usize, usize, usize)> = indices
         .iter()
         .map(|&idx| {
             let n = rows[idx].len();
-            let cost = n * 24 + n * n;
+            let cost = n * 512 + n * n;
             (idx, n, cost)
         })
         .collect();
     ranked.sort_by_key(|&(_, n, cost)| std::cmp::Reverse((cost, n)));
 
     let total_tokens: usize = ranked.iter().map(|&(_, n, _)| n).sum();
+    let total_cells: usize = ranked.iter().map(|&(_, n, _)| n * n).sum();
     let avg_len = total_tokens / count;
-    // Long paragraphs already fill a core's L2 cache: keep one document per bucket.
-    if avg_len >= 96 {
-        let intra_parallel = count * 2 <= threads;
-        let buckets = ranked
-            .into_iter()
-            .map(|(idx, n, cost)| Bucket {
-                indices: vec![idx],
-                tokens: n,
-                cells: n * n,
-                cost,
-            })
-            .collect();
-        return (buckets, intra_parallel);
-    }
-
-    let num_buckets = threads.min(count);
     let max_len = ranked[0].1;
-    if count * 2 <= threads && max_len >= 48 {
+    // When there are too few docs to saturate workers across buckets, merge them
+    // into one intra-parallel bucket (when within limits) so GEMM gets a wider M
+    // while Attention still parallelizes across (span, head).
+    if count * 2 <= threads && (avg_len >= 96 || max_len >= 48) {
+        if total_tokens <= PADDED_TOKENS && total_cells <= ATTENTION_CELLS {
+            let cost = ranked.iter().map(|&(_, _, c)| c).sum();
+            return (
+                vec![Bucket {
+                    indices: ranked.into_iter().map(|(idx, _, _)| idx).collect(),
+                    tokens: total_tokens,
+                    cells: total_cells,
+                    cost,
+                }],
+                true,
+            );
+        }
         let buckets = ranked
             .into_iter()
             .map(|(idx, n, cost)| Bucket {
@@ -186,6 +204,21 @@ fn lpt_buckets(rows: &[Encoded], indices: &[usize], threads: usize) -> (Vec<Buck
             .collect();
         return (buckets, true);
     }
+    // Long paragraphs already fill a core's L2 cache: keep one document per bucket.
+    if avg_len >= 96 {
+        let buckets = ranked
+            .into_iter()
+            .map(|(idx, n, cost)| Bucket {
+                indices: vec![idx],
+                tokens: n,
+                cells: n * n,
+                cost,
+            })
+            .collect();
+        return (buckets, false);
+    }
+
+    let num_buckets = threads.min(count);
 
     // Keep bucket_count an exact multiple of num_buckets so no trailing bucket
     // leaves most cores idle, while keeping per-bucket working set L2-resident.
@@ -225,8 +258,7 @@ fn bucket_wave(buckets: &[Bucket]) -> usize {
         tokens += b.tokens;
         cells += b.cells;
         if tokens > PADDED_TOKENS || cells > ATTENTION_CELLS {
-            debug_assert!(i > 0);
-            return i;
+            return i.max(1);
         }
     }
     buckets.len()
@@ -307,8 +339,17 @@ impl Frame<'_> {
         job: &Job,
         f: impl FnOnce(&Padded) -> Result<Vec<f32>>,
     ) -> Result<Vec<Prediction>> {
+        self.graph_aligned(job, 1, f)
+    }
+
+    fn graph_aligned(
+        &self,
+        job: &Job,
+        align: usize,
+        f: impl FnOnce(&Padded) -> Result<Vec<f32>>,
+    ) -> Result<Vec<Prediction>> {
         let rows = &self.rows[job.range.clone()];
-        let padded = self.encoder.pad(rows);
+        let padded = self.encoder.pad_aligned(rows, align, self.model.max_tokens);
         let values = f(&padded)?;
         let stride = padded.output_width(self.model);
         ensure!(
@@ -456,7 +497,7 @@ pub fn predict(
     engine: &mut Engine,
     model: &'static Model,
     encoder: &Encoder,
-    _backend: Backend,
+    backend: Backend,
     group: BatchGroup,
 ) -> Result<Vec<Prediction>> {
     let mut items = Vec::new();
@@ -490,7 +531,7 @@ pub fn predict(
                 .enumerate()
                 .filter_map(|(i, r)| (!r.truncated).then_some(i))
                 .collect();
-            let max_tokens = if gpu.width() >= 1024 { 8192 } else { 16384 };
+            let max_tokens = gpu.max_wave_tokens();
             let mut waves: Vec<&[usize]> = Vec::new();
             let mut pos = 0;
             while pos < valid.len() {
@@ -539,8 +580,9 @@ pub fn predict(
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
         Engine::Windows(w, _) => {
+            let align = if backend == Backend::Directml { 16 } else { 1 };
             for job in jobs(&frame.rows, &batches, None) {
-                let rows = frame.graph(&job, |batch| w.forward(batch))?;
+                let rows = frame.graph_aligned(&job, align, |batch| w.forward(batch))?;
                 for (dst, row) in output[job.range].iter_mut().zip(rows) {
                     *dst = row;
                 }
@@ -612,6 +654,32 @@ mod tests {
         let long_rows = [row(130, false), row(140, false)];
         let (buckets, intra) = lpt_buckets(&long_rows, &[0, 1], 6);
         assert!(intra);
-        assert_eq!(buckets.len(), 2);
+        assert_eq!(buckets.len(), 1);
+        assert_eq!(buckets[0].indices.len(), 2);
+    }
+
+    #[test]
+    fn single_thread_large_batch_splits_into_valid_buckets_and_terminates() {
+        let rows: Vec<_> = (0..40).map(|_| row(300, false)).collect();
+        let indices: Vec<_> = (0..rows.len()).collect();
+        let (buckets, intra) = lpt_buckets(&rows, &indices, 1);
+        assert!(!intra);
+        assert!(buckets.len() >= 2);
+        assert!(
+            buckets
+                .iter()
+                .all(|b| b.tokens <= PADDED_TOKENS && b.cells <= ATTENTION_CELLS)
+        );
+        let covered: usize = buckets.iter().map(|b| b.indices.len()).sum();
+        assert_eq!(covered, rows.len());
+        let mut pending = buckets.as_slice();
+        let mut waves = 0;
+        while !pending.is_empty() {
+            let take = bucket_wave(pending);
+            assert!(take >= 1);
+            pending = &pending[take..];
+            waves += 1;
+            assert!(waves <= buckets.len());
+        }
     }
 }

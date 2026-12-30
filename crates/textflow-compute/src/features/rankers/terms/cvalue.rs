@@ -135,7 +135,7 @@ fn counts(corpus: &Corpus, support: u32, control: &RunControl) -> Result<[Bucket
     }
     let mut total = single_active;
     let use_par = corpus.ids.len() >= 32_768 && runtime::threads() > 1;
-    let max_chunks = runtime::threads().clamp(1, 8);
+    let max_chunks = runtime::threads().clamp(1, 32);
 
     for width in 2..=WIDTH {
         let (shorter, current) = buckets.split_at_mut(width - 1);
@@ -274,6 +274,50 @@ fn c_values(buckets: &mut [Bucket], control: &RunControl) -> Result<()> {
     for index in (0..buckets.len()).rev() {
         let (shorter, current) = buckets.split_at_mut(index);
         let length_factor = ((index + 1).max(2) as f64).log2();
+        if index > 0 && current[0].len() >= 1024 && runtime::threads() > 1 {
+            let cur_items: Vec<(&Phrase, &mut Term)> = current[0].iter_mut().collect();
+            let local_updates: Vec<Vec<(usize, Phrase, u64)>> = runtime::install(|| {
+                cur_items
+                    .into_par_iter()
+                    .chunks(256)
+                    .map(|chunk| -> Result<Vec<(usize, Phrase, u64)>> {
+                        control.check()?;
+                        let mut loc = Vec::new();
+                        for (phrase, term) in chunk {
+                            let discount =
+                                term.nested_frequency as f64 / f64::from(term.parents.max(1));
+                            term.c = (f64::from(term.frequency) - discount) * length_factor;
+                            if term.c <= 0. {
+                                continue;
+                            }
+                            let words = phrase.words();
+                            for k in 0..index {
+                                for (position, sub) in words.windows(k + 1).enumerate() {
+                                    if words
+                                        .windows(k + 1)
+                                        .take(position)
+                                        .any(|earlier| earlier == sub)
+                                    {
+                                        continue;
+                                    }
+                                    loc.push((k, Phrase::new(sub), u64::from(term.frequency)));
+                                }
+                            }
+                        }
+                        Ok(loc)
+                    })
+                    .collect::<Result<_>>()
+            })?;
+            for part in local_updates {
+                for (k, key, freq) in part {
+                    if let Some(child) = shorter[k].get_mut(&key) {
+                        child.nested_frequency += freq;
+                        child.parents += 1;
+                    }
+                }
+            }
+            continue;
+        }
         for (i, (phrase, term)) in current[0].iter_mut().enumerate() {
             if i.is_multiple_of(1024) {
                 control.check()?;
@@ -325,72 +369,159 @@ fn context(
     let mut masks = vec![0u128; masks_len];
     let neighbor = |id: u32| if boundary(id) { GAP } else { id } as usize;
     let use_par = corpus.ids.len() >= 32_768 && runtime::threads() > 1;
-    let max_chunks = runtime::threads().clamp(1, 8);
-    for width in 1..=WIDTH {
-        let seeds: HashMap<Phrase, u128> = scores[..n]
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.phrase.words().len() == width)
-            .map(|(i, item)| (item.phrase, 1u128 << i))
-            .collect();
-        if !seeds.is_empty() {
-            if use_par {
-                let total_win = corpus.ids.len().saturating_sub(width + 1);
-                let step = total_win.div_ceil(max_chunks).max(1);
-                let hits: Vec<Vec<(usize, u128)>> = runtime::install(|| {
+    let max_chunks = runtime::threads().clamp(1, 32);
+    // Fuse Pass 1 across all widths into a single pass over corpus runs with
+    // a first-word bitmask for instant rejection.
+    let mut seed_by_width: [HashMap<Phrase, u128>; WIDTH] =
+        std::array::from_fn(|_| HashMap::default());
+    let mut first_word_mask = vec![0u8; masks_len];
+    for (i, item) in scores[..n].iter().enumerate() {
+        let w = item.phrase.words();
+        first_word_mask[w[0] as usize] |= 1u8 << (w.len() - 1);
+        seed_by_width[w.len() - 1].insert(item.phrase, 1u128 << i);
+    }
+    let mut run_left = 0usize;
+    let ids = &corpus.ids;
+    for (idx, &id) in ids.iter().enumerate() {
+        if idx.is_multiple_of(4096) {
+            control.check()?;
+        }
+        if !boundary(id) {
+            continue;
+        }
+        let run_start = run_left + 1;
+        let run_end = idx;
+        for pos in run_start..run_end {
+            let fmask = first_word_mask[ids[pos] as usize];
+            if fmask == 0 {
+                continue;
+            }
+            let max_w = (run_end - pos).min(WIDTH);
+            for width in 1..=max_w {
+                if fmask & (1u8 << (width - 1)) == 0 {
+                    continue;
+                }
+                let slice = &ids[pos..pos + width];
+                if let Some(&mask) = seed_by_width[width - 1].get(&Phrase::new(slice)) {
+                    let left = if pos == run_start {
+                        ids[run_left]
+                    } else {
+                        ids[pos - 1]
+                    };
+                    let right = if pos + width == run_end {
+                        ids[run_end]
+                    } else {
+                        ids[pos + width]
+                    };
+                    masks[neighbor(left)] |= mask;
+                    masks[neighbor(right)] |= mask;
+                }
+            }
+        }
+        run_left = idx;
+    }
+    masks[GAP as usize] = 0;
+    // Compact 1-byte popcount table (16x smaller cache footprint than u128 masks).
+    let mask_counts: Vec<u8> = masks.iter().map(|m| m.count_ones() as u8).collect();
+    // Pass 2: dense Vec<u64> for width == 1 eliminates HashMap hashing on single words.
+    let mut width1_ctx = if !buckets[0].is_empty() {
+        vec![0u64; masks_len]
+    } else {
+        Vec::new()
+    };
+    if !use_par {
+        let mut run_left = 0usize;
+        for (idx, &id) in ids.iter().enumerate() {
+            if idx.is_multiple_of(4096) {
+                control.check()?;
+            }
+            if !boundary(id) {
+                continue;
+            }
+            let run_start = run_left + 1;
+            let run_end = idx;
+            for pos in run_start..run_end {
+                let left_id = if pos == run_start {
+                    ids[run_left]
+                } else {
+                    ids[pos - 1]
+                };
+                let lw = u64::from(mask_counts[neighbor(left_id)]);
+                let max_w = (run_end - pos).min(WIDTH);
+                for width in 1..=max_w {
+                    let right_id = if pos + width == run_end {
+                        ids[run_end]
+                    } else {
+                        ids[pos + width]
+                    };
+                    let w = lw + u64::from(mask_counts[neighbor(right_id)]);
+                    if w == 0 {
+                        continue;
+                    }
+                    if width == 1 {
+                        if !width1_ctx.is_empty() {
+                            width1_ctx[ids[pos] as usize] += w;
+                        }
+                    } else if !buckets[width - 1].is_empty()
+                        && let Some(term) =
+                            buckets[width - 1].get_mut(&Phrase::new(&ids[pos..pos + width]))
+                    {
+                        term.context += w;
+                    }
+                }
+            }
+            run_left = idx;
+        }
+        if !width1_ctx.is_empty() {
+            for (phrase, term) in &mut buckets[0] {
+                term.context += width1_ctx[phrase.0[0] as usize];
+            }
+        }
+    } else {
+        for (index, bucket) in buckets.iter_mut().enumerate() {
+            if bucket.is_empty() {
+                continue;
+            }
+            let width = index + 1;
+            let total_win = corpus.ids.len().saturating_sub(width + 1);
+            let step = total_win.div_ceil(max_chunks).max(1);
+            if width == 1 {
+                let partials: Vec<Vec<u64>> = runtime::install(|| {
                     (0..total_win)
                         .into_par_iter()
                         .step_by(step)
-                        .map(|ws| -> Result<Vec<(usize, u128)>> {
+                        .map(|ws| -> Result<Vec<u64>> {
                             let we = (ws + step).min(total_win);
-                            let slice_end = (we + width + 1).min(corpus.ids.len());
-                            let mut local = Vec::new();
-                            for (rel, window) in
-                                corpus.ids[ws..slice_end].windows(width + 2).enumerate()
-                            {
+                            let slice_end = (we + 2).min(corpus.ids.len());
+                            let mut local = vec![0u64; masks_len];
+                            for (rel, window) in corpus.ids[ws..slice_end].windows(3).enumerate() {
                                 if rel.is_multiple_of(1024) {
                                     control.check()?;
                                 }
-                                let words = &window[1..=width];
-                                if words.iter().copied().any(boundary) {
+                                let wid = window[1];
+                                if boundary(wid) {
                                     continue;
                                 }
-                                if let Some(&mask) = seeds.get(&Phrase::new(words)) {
-                                    local.push((neighbor(window[0]), mask));
-                                    local.push((neighbor(window[width + 1]), mask));
+                                let w = u64::from(mask_counts[neighbor(window[0])])
+                                    + u64::from(mask_counts[neighbor(window[2])]);
+                                if w > 0 {
+                                    local[wid as usize] += w;
                                 }
                             }
                             Ok(local)
                         })
                         .collect::<Result<_>>()
                 })?;
-                for list in hits {
-                    for (idx, mask) in list {
-                        masks[idx] |= mask;
+                for part in partials {
+                    for (dst, src) in width1_ctx.iter_mut().zip(part) {
+                        *dst += src;
                     }
                 }
-            } else {
-                scan(corpus, width, control, |_, words, left, right| {
-                    if let Some(&mask) = seeds.get(&Phrase::new(words)) {
-                        masks[neighbor(left)] |= mask;
-                        masks[neighbor(right)] |= mask;
-                    }
-                    Ok(())
-                })?;
+                for (phrase, term) in bucket.iter_mut() {
+                    term.context += width1_ctx[phrase.0[0] as usize];
+                }
+                continue;
             }
-        }
-    }
-    masks[GAP as usize] = 0;
-    // Compact 1-byte popcount table (16x smaller cache footprint than u128 masks).
-    let mask_counts: Vec<u8> = masks.iter().map(|m| m.count_ones() as u8).collect();
-    for (index, bucket) in buckets.iter_mut().enumerate() {
-        if bucket.is_empty() {
-            continue;
-        }
-        let width = index + 1;
-        if use_par {
-            let total_win = corpus.ids.len().saturating_sub(width + 1);
-            let step = total_win.div_ceil(max_chunks).max(1);
             let b_ref: &Bucket = bucket;
             let partials: Vec<HashMap<Phrase, u64>> = runtime::install(|| {
                 (0..total_win)
@@ -431,18 +562,6 @@ fn context(
                     }
                 }
             }
-        } else {
-            scan(corpus, width, control, |_, words, left, right| {
-                let w = u64::from(mask_counts[neighbor(left)])
-                    + u64::from(mask_counts[neighbor(right)]);
-                if w == 0 {
-                    return Ok(());
-                }
-                if let Some(term) = bucket.get_mut(&Phrase::new(words)) {
-                    term.context += w;
-                }
-                Ok(())
-            })?;
         }
     }
     for (i, item) in scores.iter_mut().enumerate() {

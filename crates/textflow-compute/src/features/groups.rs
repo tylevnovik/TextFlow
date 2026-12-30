@@ -36,6 +36,28 @@ impl Matrix<'_> {
             if !transpose {
                 result.rows[i].reserve_exact(pair[1] - pair[0]);
             }
+        }
+        if transpose {
+            let mut col_counts = vec![0usize; terms];
+            for (p, &term) in self.indices.iter().enumerate() {
+                if self.values[p] <= 0. {
+                    continue;
+                }
+                if selected.map_or_else(
+                    || feature_limit.is_some_and(|k| self.ranks[term] >= k),
+                    |mask| !mask[term],
+                ) {
+                    continue;
+                }
+                col_counts[term] += 1;
+            }
+            for (row, count) in result.rows.iter_mut().zip(col_counts) {
+                if count > 0 {
+                    row.reserve_exact(count);
+                }
+            }
+        }
+        for (i, pair) in self.offsets.windows(2).enumerate() {
             for p in pair[0]..pair[1] {
                 let weight = self.values[p];
                 if weight <= 0. {
@@ -87,13 +109,19 @@ impl Matrix<'_> {
         let mut terms: Vec<Vec<Arc<str>>> = Vec::new();
         let mut labels: Vec<Arc<str>> = Vec::new();
         for center in &mut groups.centers {
-            center.sort_unstable_by(|&(i, a), &(j, b)| {
+            let order = |&(i, a): &(usize, f64), &(j, b): &(usize, f64)| {
                 b.total_cmp(&a)
                     .then_with(|| self.terms[i].cmp(self.terms[j]))
-            });
+            };
+            let take_n = 6.max(cfg.document_label_terms);
+            if center.len() > take_n {
+                center.select_nth_unstable_by(take_n, order);
+                center.truncate(take_n);
+            }
+            center.sort_unstable_by(order);
             let best = center
                 .iter()
-                .take(6.max(cfg.document_label_terms))
+                .take(take_n)
                 .map(|&(i, _)| Arc::from(self.terms[i]))
                 .collect::<Vec<Arc<str>>>();
             labels.push(label(&best, cfg.document_label_terms));

@@ -2,12 +2,15 @@
 //! same sparse index when they read the same metadata field and token stream.
 use crate::{Document, Options, StageRun, Tables, corpus, prepare::Prepared};
 use anyhow::{Result, ensure};
+use foldhash::HashMap;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     time::Instant,
 };
+use textflow_kernels::runtime;
 
 mod keyness;
 use keyness::Test;
@@ -239,7 +242,7 @@ fn base_status(name: &str, base: &Group<'_>) -> (&'static str, &'static str) {
     }
 }
 
-fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Projection {
+fn project<'a>(index: &Index<'a>, cfg: &Comparison, keyness: bool) -> Projection {
     let name = cfg.baseline_group.trim();
     let empty = Group::default();
     let base = index.get(name).unwrap_or(&empty);
@@ -274,73 +277,90 @@ fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Projection {
             "ratio_vs_baseline",
         )
     };
-    for label in chosen {
+    let chosen_vec: Vec<&str> = chosen.into_iter().collect();
+    let work_size: usize = chosen_vec
+        .iter()
+        .filter_map(|label| index.get(label).map(|g| g.terms.len()))
+        .sum();
+    let process_label = |label: &str| -> (
+        Option<String>,
+        Option<String>,
+        Vec<Value>,
+        usize,
+        usize,
+        usize,
+    ) {
         let Some(group) = index.get(label) else {
-            out.missing.push(label.to_string());
-            continue;
+            return (Some(label.to_string()), None, Vec::new(), 0, 0, 0);
         };
         if group.total == 0 {
-            out.empty.push(label.to_string());
-            continue;
+            return (None, Some(label.to_string()), Vec::new(), 0, 0, 0);
         }
         let self_row = name == label;
         let comparable = base.total > 0 && !(keyness && self_row);
-        let terms = group
-            .terms
-            .keys()
-            .chain(base.terms.keys().filter(|&s| !group.terms.contains_key(s)));
-        let mut estimates = terms
-            .filter_map(|&term| {
-                let (x, y) = (group.count(term), base.count(term));
-                // Count each document and occurrence only once on self rows.
-                let extra = if self_row { Count::default() } else { y };
-                if x.tf + extra.tf < cfg.minimum(keyness)
-                    || x.df + extra.df < cfg.min_documents.unwrap_or(1)
-                {
-                    return None;
+        let mut estimates =
+            Vec::with_capacity(group.terms.len() + if self_row { 0 } else { base.terms.len() / 2 });
+        let mut eval_term = |term: &'a str, x: Count, y: Count| {
+            // Count each document and occurrence only once on self rows.
+            let extra = if self_row { Count::default() } else { y };
+            if x.tf + extra.tf < cfg.minimum(keyness)
+                || x.df + extra.df < cfg.min_documents.unwrap_or(1)
+            {
+                return;
+            }
+            let (a, n) = group.cells(x, cfg.count_unit);
+            let (b, m) = base.cells(y, cfg.count_unit);
+            let p = a as f64 / n as f64;
+            let q = if comparable {
+                Some(b as f64 / m as f64)
+            } else {
+                None
+            };
+            let ratio = q.filter(|&q| q > 0.).map(|q| p / q);
+            // Use the common denominator so an exactly-on-threshold rate
+            // difference is not lost when subtracting similar fractions.
+            let difference = q.map(|_| {
+                let (a, n, b, m) = (a as f64, n as f64, b as f64, m as f64);
+                (a * m - b * n) * 10_000. / (n * m)
+            });
+            let smoothed = cfg.smoothing.alpha().filter(|_| comparable).map(|alpha| {
+                let rate =
+                    |hits: usize, total: usize| (hits as f64 + alpha) / (total as f64 + 2. * alpha);
+                rate(a, n) / rate(b, m)
+            });
+            let test = (keyness && comparable).then(|| Test::new(a, n, b, m));
+            estimates.push(Estimate {
+                term,
+                x,
+                y,
+                p,
+                q,
+                ratio,
+                difference,
+                smoothed,
+                test,
+            });
+        };
+        for (&term, &x) in &group.terms {
+            let y = if self_row { x } else { base.count(term) };
+            eval_term(term, x, y);
+        }
+        if !self_row {
+            for (&term, &y) in &base.terms {
+                if !group.terms.contains_key(term) {
+                    eval_term(term, Count::default(), y);
                 }
-                let (a, n) = group.cells(x, cfg.count_unit);
-                let (b, m) = base.cells(y, cfg.count_unit);
-                let p = a as f64 / n as f64;
-                let q = if comparable {
-                    Some(b as f64 / m as f64)
-                } else {
-                    None
-                };
-                let ratio = q.filter(|&q| q > 0.).map(|q| p / q);
-                // Use the common denominator so an exactly-on-threshold rate
-                // difference is not lost when subtracting similar fractions.
-                let difference = q.map(|_| {
-                    let (a, n, b, m) = (a as f64, n as f64, b as f64, m as f64);
-                    (a * m - b * n) * 10_000. / (n * m)
-                });
-                let smoothed = cfg.smoothing.alpha().filter(|_| comparable).map(|alpha| {
-                    let rate = |hits: usize, total: usize| {
-                        (hits as f64 + alpha) / (total as f64 + 2. * alpha)
-                    };
-                    rate(a, n) / rate(b, m)
-                });
-                let test = (keyness && comparable).then(|| Test::new(a, n, b, m));
-                Some(Estimate {
-                    term,
-                    x,
-                    y,
-                    p,
-                    q,
-                    ratio,
-                    difference,
-                    smoothed,
-                    test,
-                })
-            })
-            .collect::<Vec<_>>();
-        out.candidates += estimates.len();
+            }
+        }
+        let candidates = estimates.len();
+        let mut tests = 0usize;
+        let mut sparse = 0usize;
         if keyness {
-            out.tests += keyness::adjust(
+            tests = keyness::adjust(
                 estimates.iter_mut().filter_map(|e| e.test.as_mut()),
                 cfg.p_adjustment,
             );
-            out.sparse += estimates
+            sparse = estimates
                 .iter()
                 .filter(|e| {
                     e.test
@@ -360,8 +380,6 @@ fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Projection {
                         .is_some_and(|p| p <= cfg.significance_level))
         });
         if keyness && comparable {
-            // G² is meaningful even if the raw ratio is undefined. Both
-            // directions of a one-sided occurrence can be highly distinctive.
             estimates.sort_unstable_by(|a, b| {
                 let score = |e: &Estimate<'_>| e.test.as_ref().map_or(0., |t| six(t.g2));
                 score(b)
@@ -377,6 +395,7 @@ fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Projection {
         } else {
             estimates.sort_unstable_by(|a, b| b.p.total_cmp(&a.p).then_with(|| a.term.cmp(b.term)));
         }
+        let mut rows = Vec::with_capacity(estimates.len());
         for e in estimates {
             let (x, y) = (e.x, e.y);
             let (status, reason) = if base.total == 0 {
@@ -415,12 +434,31 @@ fn project(index: &Index<'_>, cfg: &Comparison, keyness: bool) -> Projection {
                 row["p_value"] = json!(test.and_then(|t| t.p));
                 row["adjusted_p_value"] = json!(test.and_then(|t| t.adjusted));
                 row["p_adjustment"] = json!(cfg.p_adjustment);
-                row["test_count"] = out.tests.into();
+                row["test_count"] = tests.into();
                 row["expected_min"] = json!(test.map(|t| six(t.expected_min)));
                 row["test_note"] = test.map_or("未检验", Test::note).into();
             }
-            out.rows.push(row);
+            rows.push(row);
         }
+        (None, None, rows, tests, sparse, candidates)
+    };
+    let results: Vec<_> =
+        if !keyness && chosen_vec.len() >= 2 && work_size >= 16_384 && runtime::threads() > 1 {
+            runtime::install(|| chosen_vec.par_iter().map(|&l| process_label(l)).collect())
+        } else {
+            chosen_vec.into_iter().map(process_label).collect()
+        };
+    for (miss, emp, rows, tests, sparse, candidates) in results {
+        if let Some(m) = miss {
+            out.missing.push(m);
+        }
+        if let Some(e) = emp {
+            out.empty.push(e);
+        }
+        out.tests += tests;
+        out.sparse += sparse;
+        out.candidates += candidates;
+        out.rows.extend(rows);
     }
     out
 }

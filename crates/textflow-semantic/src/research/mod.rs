@@ -6,6 +6,7 @@ mod trends;
 
 use crate::{Check, Document, Output, Progress, cluster, matrix::Unit};
 use anyhow::{Result, ensure};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -74,7 +75,18 @@ pub enum Kind {
 pub fn classify(kind: &str) -> Kind {
     // Exact aliases only. Substring matching would misclassify e.g. a paper
     // discussing patents. Empty and ambiguous values stay unclassified.
-    match kind.trim().to_ascii_lowercase().as_str() {
+    let trimmed = kind.trim();
+    if trimmed.is_empty() {
+        return Kind::Other;
+    }
+    let lowered;
+    let key = if trimmed.bytes().any(|b| b.is_ascii_uppercase()) {
+        lowered = trimmed.to_ascii_lowercase();
+        lowered.as_str()
+    } else {
+        trimmed
+    };
+    match key {
         "论文" | "学术论文" | "文献" | "期刊论文" | "会议论文" | "研究论文" | "学位论文"
         | "期刊" | "paper" | "article" | "journal article" | "journal_article"
         | "conference paper" | "review" | "publication" | "literature" | "wos"
@@ -164,7 +176,6 @@ pub fn analyze(
     let budget = super::budget::Budget::new()?;
     let mut ids = HashSet::with_capacity(records.len());
     let dim = records.first().map_or(0, |r| r.doc.vector.len());
-    let mut matrix = Vec::with_capacity(records.len());
     let mut years = Vec::with_capacity(records.len());
     let mut kinds = Vec::with_capacity(records.len());
     for (i, r) in records.iter().enumerate() {
@@ -178,11 +189,21 @@ pub fn analyze(
             i + 1
         );
         ensure!(d.vector.len() == dim, "文档 {} 的向量维数与语料不同", d.id);
-        matrix.push(Unit::new(d.vector, d.id)?);
         years.push(r.year.filter(|&y| (1..=9999).contains(&y)));
         kinds.push(classify(r.kind));
     }
     drop(ids);
+    let matrix: Vec<Unit<'_>> = if records.len() >= 1024 && rayon::current_num_threads() > 1 {
+        records
+            .par_iter()
+            .map(|r| Unit::new(r.doc.vector, r.doc.id))
+            .collect::<Result<_>>()?
+    } else {
+        records
+            .iter()
+            .map(|r| Unit::new(r.doc.vector, r.doc.id))
+            .collect::<Result<_>>()?
+    };
     let supplied = records.iter().any(|r| r.group.is_some());
     let mut group_audit = json!({"method":"supplied","positive_ids_only":true});
     let groups: Vec<_> = if supplied {

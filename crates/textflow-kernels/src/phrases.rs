@@ -1,7 +1,7 @@
 //! Multi-pattern prefilter. Only discard impossible rules. Priority, Unicode case matching
 //! and replacement stay in the respective literal matchers.
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder};
-use std::{borrow::Cow, collections::BTreeSet};
+use std::borrow::Cow;
 
 /// Repetitive patterns can make building case-insensitive failure links
 /// quadratic in pattern length. Index a necessary prefix, then let the
@@ -27,9 +27,43 @@ impl PhraseIndex {
             if s.is_empty() {
                 return Err("empty phrase".to_owned());
             }
-            if s.chars()
-                .all(|c| c.is_ascii() || ('一'..='鿿').contains(&c))
-            {
+            if s.chars().all(|c| {
+                c.is_ascii()
+                    || ('一'..='鿿').contains(&c)
+                    || matches!(
+                        c,
+                        '，' | '。'
+                            | '！'
+                            | '？'
+                            | '；'
+                            | '：'
+                            | '、'
+                            | '（'
+                            | '）'
+                            | '《'
+                            | '》'
+                            | '【'
+                            | '】'
+                            | '「'
+                            | '」'
+                            | '『'
+                            | '』'
+                            | '“'
+                            | '”'
+                            | '‘'
+                            | '’'
+                            | '—'
+                            | '…'
+                            | '·'
+                            | '～'
+                            | '￥'
+                            | '〔'
+                            | '〕'
+                            | '〈'
+                            | '〉'
+                            | '\u{3000}'
+                    )
+            }) {
                 priorities.push(i);
             } else {
                 // Delegate uncommon Unicode character classes to the reference matcher.
@@ -62,7 +96,7 @@ impl PhraseIndex {
         };
         // Legacy case-insensitive rules also match these four characters against a-z.
         // Rewriting for this existence test does not change offsets in the real input.
-        let input = if text.contains(['İ', 'ı', 'ſ', 'K']) {
+        let input = if !text.is_ascii() && text.contains(['İ', 'ı', 'ſ', 'K']) {
             Cow::Owned(
                 text.replace(['İ', 'ı'], "i")
                     .replace('ſ', "s")
@@ -71,11 +105,14 @@ impl PhraseIndex {
         } else {
             Cow::Borrowed(text)
         };
-        let mut ids: BTreeSet<_> = self.verify.iter().copied().collect();
+        let mut ids = Vec::with_capacity(self.verify.len() + 8);
+        ids.extend_from_slice(&self.verify);
         for hit in machine.find_overlapping_iter(input.as_bytes()) {
-            ids.insert(self.priorities[hit.pattern().as_usize()]);
+            ids.push(self.priorities[hit.pattern().as_usize()]);
         }
-        ids.into_iter().collect()
+        ids.sort_unstable();
+        ids.dedup();
+        ids
     }
 }
 

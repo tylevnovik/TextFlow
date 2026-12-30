@@ -163,7 +163,7 @@ impl Pipelines {
             (
                 Some(ctx.create_pipeline(
                     &spirv::emit_flash_attn_varlen(false, coop, sg_reduce),
-                    coop.then_some(32),
+                    (coop || sg_reduce).then_some(32),
                 )?),
                 None,
             )
@@ -172,7 +172,7 @@ impl Pipelines {
             (
                 Some(ctx.create_pipeline(
                     &spirv::emit_flash_attn_varlen(true, coop, sg_reduce),
-                    coop.then_some(32),
+                    (coop || sg_reduce).then_some(32),
                 )?),
                 Some(ctx.create_pipeline(&spirv::emit_gather_cls(coop), None)?),
             )
@@ -337,11 +337,11 @@ pub(crate) struct GpuEncoder {
     word_buf: Buffer,
 
     // Growable scratch & dual-slot IO buffers (overlapping CPU pack/decode with GPU execution)
-    act32_buf: Buffer,
-    act16_buf: Buffer,
-    meta_bufs: [Buffer; 2],
-    out_buf: Buffer,
-    readback_bufs: [Buffer; 2],
+    act32_buf: Option<Buffer>,
+    act16_buf: Option<Buffer>,
+    meta_bufs: Option<[Buffer; 2]>,
+    out_buf: Option<Buffer>,
+    readback_bufs: Option<[Buffer; 2]>,
 
     // Embedding metadata
     word_zero: u32,
@@ -662,10 +662,31 @@ impl GpuEncoder {
         drop(staging);
 
         // Initial scratch buffers sized for typical waves (grow monotonically if needed).
-        let init_tokens = 2048usize;
+        let init_tokens = 2048usize.min(
+            ((ctx.max_storage_buffer_range() / (d as u64 * 48).max(1)) as usize)
+                .max(64)
+                .next_multiple_of(64),
+        );
         let init_spans = 128usize;
-        let (act32_bytes, act16_bytes, meta_bytes, out_bytes) =
-            scratch_sizes(init_tokens, init_spans, d, model.dimensions, profile.cls);
+        let (act32_bytes, act16_bytes, meta_bytes, out_bytes) = scratch_sizes(
+            init_tokens,
+            init_spans,
+            d,
+            model.dimensions,
+            profile.cls,
+            ctx.coop_mat(),
+        );
+        let max_range = ctx.max_storage_buffer_range();
+        ensure!(
+            w16_buf.size <= max_range
+                && params_buf.size <= max_range
+                && word_buf.size <= max_range
+                && act32_bytes <= max_range
+                && act16_bytes <= max_range
+                && meta_bytes <= max_range
+                && out_bytes <= max_range,
+            "模型或工作缓冲超出设备 maxStorageBufferRange 上限 ({max_range} B)"
+        );
         let act32_buf = ctx.alloc_device_buffer(act32_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
         let act16_buf = ctx.alloc_device_buffer(act16_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
         let meta_bufs = [
@@ -705,11 +726,11 @@ impl GpuEncoder {
             w16_buf,
             params_buf,
             word_buf,
-            act32_buf,
-            act16_buf,
-            meta_bufs,
-            out_buf,
-            readback_bufs,
+            act32_buf: Some(act32_buf),
+            act16_buf: Some(act16_buf),
+            meta_bufs: Some(meta_bufs),
+            out_buf: Some(out_buf),
+            readback_bufs: Some(readback_bufs),
             word_zero,
             word_scale,
             pos_emb_off,
@@ -727,8 +748,33 @@ impl GpuEncoder {
         &self.name
     }
 
-    pub(crate) fn width(&self) -> usize {
-        self.profile.width
+    pub(crate) fn max_wave_tokens(&self) -> usize {
+        let base = if self.profile.width >= 1024 {
+            8192usize
+        } else {
+            16384usize
+        };
+        let d = self.profile.width as u64;
+        // act32 holds 10*m_pad*d f32 (~40*d B/tok); add headroom for b_pad*d*2.
+        let range_bytes_per_tok = (d * 42).max(1);
+        let range_cap = (self.ctx.max_storage_buffer_range() / range_bytes_per_tok) as usize;
+        let vram_bytes_per_tok = (d * if self.ctx.coop_mat() { 52 } else { 42 }).max(1);
+        let vram = self.ctx.device_local_bytes();
+        let vram_cap = if vram > 0 {
+            let budget = (vram / 4).saturating_sub(
+                self.w16_buf
+                    .size
+                    .saturating_add(self.params_buf.size)
+                    .saturating_add(self.word_buf.size),
+            );
+            (budget / vram_bytes_per_tok) as usize
+        } else {
+            base
+        };
+        base.min(range_cap)
+            .min(vram_cap.max(2048))
+            .max(512)
+            .min(base)
     }
 
     #[allow(dead_code)]
@@ -743,55 +789,74 @@ impl GpuEncoder {
             self.profile.width,
             self.model.dimensions,
             self.profile.cls,
+            self.ctx.coop_mat(),
         );
         let meta = meta.max(max_meta_bytes.max(64));
+        let max_range = self.ctx.max_storage_buffer_range();
+        ensure!(
+            a32 <= max_range && a16 <= max_range && meta <= max_range && out <= max_range,
+            "波次临时缓冲超出设备 maxStorageBufferRange 上限 ({max_range} B)"
+        );
         let mut dirty = false;
-        if a32 > self.act32_buf.size {
-            self.act32_buf = self
-                .ctx
-                .alloc_device_buffer(a32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
+        // Release each undersized buffer before allocating its replacement to avoid
+        // a 2x peak VRAM spike during wave growth.
+        if self.act32_buf.as_ref().is_none_or(|b| a32 > b.size) {
+            self.act32_buf = None;
+            self.act32_buf = Some(
+                self.ctx
+                    .alloc_device_buffer(a32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
+            );
             dirty = true;
         }
-        if a16 > self.act16_buf.size {
-            self.act16_buf = self
-                .ctx
-                .alloc_device_buffer(a16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
+        if self.act16_buf.as_ref().is_none_or(|b| a16 > b.size) {
+            self.act16_buf = None;
+            self.act16_buf = Some(
+                self.ctx
+                    .alloc_device_buffer(a16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
+            );
             dirty = true;
         }
-        if meta > self.meta_bufs[0].size {
-            self.meta_bufs = [
+        if self.meta_bufs.as_ref().is_none_or(|b| meta > b[0].size) {
+            self.meta_bufs = None;
+            self.meta_bufs = Some([
                 self.ctx
                     .alloc_host_upload_buffer(meta, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
                 self.ctx
                     .alloc_host_upload_buffer(meta, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
-            ];
+            ]);
             dirty = true;
         }
-        if out > self.out_buf.size {
-            self.out_buf = self.ctx.alloc_device_buffer(
+        if self.out_buf.as_ref().is_none_or(|b| out > b.size) {
+            self.out_buf = None;
+            self.readback_bufs = None;
+            self.out_buf = Some(self.ctx.alloc_device_buffer(
                 out,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            )?;
-            self.readback_bufs = [
+            )?);
+            self.readback_bufs = Some([
                 self.ctx
                     .alloc_host_readback_buffer(out, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?,
                 self.ctx
                     .alloc_host_readback_buffer(out, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?,
-            ];
+            ]);
             dirty = true;
         }
         if dirty {
-            for (slot, meta_buf) in self.meta_bufs.iter().enumerate() {
+            let act32_buf = self.act32_buf.as_ref().expect("act32_buf allocated");
+            let act16_buf = self.act16_buf.as_ref().expect("act16_buf allocated");
+            let meta_bufs = self.meta_bufs.as_ref().expect("meta_bufs allocated");
+            let out_buf = self.out_buf.as_ref().expect("out_buf allocated");
+            for (slot, meta_buf) in meta_bufs.iter().enumerate() {
                 self.ctx.update_bindings_slot(
                     slot,
                     [
                         &self.w16_buf,
                         &self.params_buf,
                         &self.word_buf,
-                        &self.act32_buf,
-                        &self.act16_buf,
+                        act32_buf,
+                        act16_buf,
                         meta_buf,
-                        &self.out_buf,
+                        out_buf,
                     ],
                 );
             }
@@ -947,7 +1012,7 @@ impl GpuEncoder {
             }
             cursor += len;
         }
-        let dst = self.meta_bufs[slot].mapped_slice_mut();
+        let dst = self.meta_bufs.as_mut().expect("meta_bufs allocated")[slot].mapped_slice_mut();
         for (chunk, &v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&self.meta_host) {
             *chunk = v.to_le_bytes();
         }
@@ -1307,9 +1372,12 @@ impl GpuEncoder {
         self.ctx.transfer_read_barrier_slot(slot);
         self.ctx.copy_buffer_slot(
             slot,
-            &self.out_buf,
+            self.out_buf.as_ref().expect("out_buf allocated"),
             0,
-            &self.readback_bufs[slot],
+            &self
+                .readback_bufs
+                .as_ref()
+                .expect("readback_bufs allocated")[slot],
             0,
             copy_bytes,
         );
@@ -1326,7 +1394,11 @@ impl GpuEncoder {
         out: &mut Vec<Prediction>,
     ) -> Result<()> {
         let stride = self.model.dimensions;
-        let raw_bytes = &self.readback_bufs[slot].mapped_slice()[..meta.copy_bytes as usize];
+        let raw_bytes = &self
+            .readback_bufs
+            .as_ref()
+            .expect("readback_bufs allocated")[slot]
+            .mapped_slice()[..meta.copy_bytes as usize];
         let chunks = raw_bytes.as_chunks::<4>().0;
         if self.model.task == Task::Embedding {
             for (i, &idx) in indices.iter().enumerate() {
@@ -1345,7 +1417,15 @@ impl GpuEncoder {
             }
             Ok(())
         } else {
-            let values: Vec<f32> = chunks.iter().copied().map(f32::from_le_bytes).collect();
+            let mut values = Vec::with_capacity(chunks.len());
+            for c in chunks {
+                let v = f32::from_le_bytes(*c);
+                ensure!(
+                    v.is_finite(),
+                    "GPU 推理输出包含非有限数值，请核对输入或更换后端"
+                );
+                values.push(v);
+            }
             for (i, &idx) in indices.iter().enumerate() {
                 let (s, len) = if self.profile.cls {
                     (i, 1)
@@ -1440,14 +1520,20 @@ fn scratch_sizes(
     d: usize,
     out_dim: usize,
     cls: bool,
+    coop: bool,
 ) -> (u64, u64, u64, u64) {
     let act32_elems = m_pad * d * 10 + b_pad * d * 2;
-    let act16_v4_elems = m_pad * (d / 4) * 5 + b_pad * (d / 4);
+    let act16_bytes = if coop {
+        let act16_v4_elems = m_pad * (d / 4) * 5 + b_pad * (d / 4);
+        (act16_v4_elems * 8).max(64) as u64
+    } else {
+        64
+    };
     let meta_elems = m_pad * 6 + b_pad * 2;
     let out_elems = if cls { b_pad } else { m_pad } * out_dim;
     (
         (act32_elems * 4).max(64) as u64,
-        (act16_v4_elems * 8).max(64) as u64,
+        act16_bytes,
         (meta_elems * 4).max(64) as u64,
         (out_elems * 4).max(64) as u64,
     )

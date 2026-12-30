@@ -17,25 +17,29 @@ fn pagerank_with(adj: &[Vec<(usize, f64)>], damping: f64, iterations: usize) -> 
     if n == 0 {
         return vec![];
     }
-    let strength = adj
+    let inv_strength = adj
         .iter()
-        .map(|edges| edges.iter().map(|&(_, w)| w).sum::<f64>())
+        .map(|edges| {
+            let s = edges.iter().map(|&(_, w)| w).sum::<f64>();
+            if s == 0. { 0. } else { damping / s }
+        })
         .collect::<Vec<_>>();
     let mut rank = vec![1. / (n as f64); n];
     let mut next = vec![0.; n];
     for _ in 0..iterations {
-        let missing = strength
+        let missing = inv_strength
             .iter()
             .zip(&rank)
-            .filter(|&(&s, _)| s == 0.)
+            .filter(|&(&inv, _)| inv == 0.)
             .map(|(_, &r)| r)
             .sum::<f64>();
         next.fill((restart + damping * missing) / (n as f64));
         for (u, edges) in adj.iter().enumerate() {
-            if strength[u] == 0. {
+            let inv = inv_strength[u];
+            if inv == 0. {
                 continue;
             }
-            let transfer = damping * rank[u] / strength[u];
+            let transfer = inv * rank[u];
             for &(v, w) in edges {
                 next[v] += transfer * w
             }
@@ -93,14 +97,44 @@ fn equal_length(a: f64, b: f64) -> bool {
     a == b || (a.is_finite() && b.is_finite() && (a - b).abs() <= 16. * f64::EPSILON * a.max(b))
 }
 
+struct Csr {
+    offsets: Vec<usize>,
+    nbrs: Vec<u32>,
+    eff_len: Vec<f64>,
+}
+impl Csr {
+    fn from_graph(g: &Graph<'_>, mode: Distance) -> Self {
+        let n = g.adj.len();
+        let total: usize = g.adj.iter().map(Vec::len).sum();
+        let mut offsets = Vec::with_capacity(n + 1);
+        let mut nbrs = Vec::with_capacity(total);
+        let mut eff_len = Vec::with_capacity(if mode == Distance::Steps { 0 } else { total });
+        offsets.push(0);
+        for edges in &g.adj {
+            for &(v, w) in edges {
+                nbrs.push(v as u32);
+                if mode != Distance::Steps {
+                    eff_len.push(mode.length(w));
+                }
+            }
+            offsets.push(nbrs.len());
+        }
+        Self {
+            offsets,
+            nbrs,
+            eff_len,
+        }
+    }
+}
+
 /// Reuse the same shortest path calculation for Brandes and the audit
 /// example. Equal-cost paths all count; the example keeps the first one.
 struct Dijkstra {
-    order: Vec<usize>,
+    order: Vec<u32>,
     length: Vec<f64>,
     prev: Vec<usize>,
     paths: Vec<f64>,
-    heap: BinaryHeap<Reverse<(Real, usize)>>,
+    heap: BinaryHeap<Reverse<(Real, u32)>>,
 }
 impl Dijkstra {
     fn new(n: usize) -> Self {
@@ -112,36 +146,45 @@ impl Dijkstra {
             heap: BinaryHeap::new(),
         }
     }
-    fn solve(&mut self, g: &Graph<'_>, source: usize, mode: Distance) {
-        for u in self.order.drain(..) {
-            self.length[u] = f64::INFINITY;
-            self.paths[u] = 0.;
+    fn solve(&mut self, csr: &Csr, source: usize) {
+        for &u in &self.order {
+            let ui = u as usize;
+            self.length[ui] = f64::INFINITY;
+            self.paths[ui] = 0.;
         }
+        self.order.clear();
         self.length[source] = 0.;
         self.paths[source] = 1.;
-        self.heap.push(Reverse((Real(0.), source)));
+        self.heap.push(Reverse((Real(0.), source as u32)));
         while let Some(Reverse((Real(dist), u))) = self.heap.pop() {
-            if dist != self.length[u] {
+            let ui = u as usize;
+            if dist != self.length[ui] {
                 continue;
             }
             self.order.push(u);
-            for &(v, w) in &g.adj[u] {
-                if dist >= self.length[v] {
+            let pu = self.paths[ui];
+            let start = csr.offsets[ui];
+            let end = csr.offsets[ui + 1];
+            let is_steps = csr.eff_len.is_empty();
+            for e in start..end {
+                let vi = csr.nbrs[e] as usize;
+                let cur = self.length[vi];
+                if dist >= cur {
                     continue;
                 }
-                let d = dist + mode.length(w);
-                if equal_length(d, self.length[v]) {
-                    self.paths[v] += self.paths[u];
-                    if self.paths[v] > 1e270 {
+                let d = dist + if is_steps { 1. } else { csr.eff_len[e] };
+                if cur == f64::INFINITY || d < cur && !equal_length(d, cur) {
+                    self.length[vi] = d;
+                    self.paths[vi] = pu;
+                    self.prev[vi] = ui;
+                    self.heap.push(Reverse((Real(d), vi as u32)));
+                } else if equal_length(d, cur) {
+                    self.paths[vi] += pu;
+                    if self.paths[vi] > 1e270 {
                         for p in &mut self.paths {
                             *p *= 1e-100;
                         }
                     }
-                } else if d < self.length[v] {
-                    self.length[v] = d;
-                    self.paths[v] = self.paths[u];
-                    self.prev[v] = u;
-                    self.heap.push(Reverse((Real(d), v)));
                 }
             }
         }
@@ -156,8 +199,9 @@ pub(super) fn audit(g: &Graph<'_>, cfg: &crate::AnalysisTuning) -> Value {
     if let Some(&(a, b, w)) = g.edges.first()
         && !g.control.should_abort_work()
     {
+        let csr = Csr::from_graph(g, mode);
         let mut work = Dijkstra::new(g.terms.len());
-        work.solve(g, a, mode);
+        work.solve(&csr, a);
         let mut at = b;
         let mut example = vec![g.terms[b]];
         while at != a {
@@ -176,43 +220,46 @@ pub(super) fn audit(g: &Graph<'_>, cfg: &crate::AnalysisTuning) -> Value {
     info
 }
 
-fn sources(g: &Graph<'_>, range: Range<usize>, mode: Distance) -> Centrality {
-    let n = g.adj.len();
+fn sources(
+    csr: &Csr,
+    range: Range<usize>,
+    mode: Distance,
+    control: &crate::RunControl,
+) -> Centrality {
+    let n = csr.offsets.len() - 1;
     let mut between = vec![0.; n];
-    let mut close = vec![];
-    let mut order = Vec::with_capacity(n);
-    let mut distance = vec![usize::MAX; n];
+    let mut close = Vec::with_capacity(range.len());
+    let mut order = Vec::<u32>::with_capacity(n);
+    let mut distance = vec![u32::MAX; n];
     let mut paths = vec![0f64; n];
     let mut dep = vec![0f64; n];
     let mut work = Dijkstra::new(if mode == Distance::Steps { 0 } else { n });
     for source in range {
-        if g.control.should_abort_work() {
+        if control.should_abort_work() {
             break;
         }
         if mode == Distance::Steps {
-            // Single-pass BFS computes distance, closeness, shortest-path counts,
-            // and reverse traversal order simultaneously (eliminates Dijkstra + heap).
             order.clear();
-            order.push(source);
+            order.push(source as u32);
             distance[source] = 0;
             paths[source] = 1.;
             let mut idx = 0;
-            let mut sum = 0usize;
+            let mut sum = 0u64;
             while idx < order.len() {
-                let u = order[idx];
+                let ui = order[idx] as usize;
                 idx += 1;
-                let du = distance[u];
-                let d_next = du + 1;
-                let pu = paths[u];
-                for &(v, _) in &g.adj[u] {
-                    if distance[v] == usize::MAX {
-                        distance[v] = d_next;
-                        sum += d_next;
-                        paths[v] = pu;
+                let d_next = distance[ui] + 1;
+                let pu = paths[ui];
+                for &v in &csr.nbrs[csr.offsets[ui]..csr.offsets[ui + 1]] {
+                    let vi = v as usize;
+                    if distance[vi] == u32::MAX {
+                        distance[vi] = d_next;
+                        sum += d_next as u64;
+                        paths[vi] = pu;
                         order.push(v);
-                    } else if distance[v] == d_next {
-                        paths[v] += pu;
-                        if paths[v] > 1e270 {
+                    } else if distance[vi] == d_next {
+                        paths[vi] += pu;
+                        if paths[vi] > 1e270 {
                             for p in &mut paths {
                                 *p *= 1e-100;
                             }
@@ -227,40 +274,44 @@ fn sources(g: &Graph<'_>, range: Range<usize>, mode: Distance) -> Centrality {
                 0.
             });
             for &u in order.iter().rev() {
-                if u == source {
+                let ui = u as usize;
+                if ui == source {
                     continue;
                 }
-                between[u] += dep[u];
-                let scale = (1. + dep[u]) / paths[u].max(f64::MIN_POSITIVE);
-                let prev_d = distance[u] - 1;
-                for &(v, _) in &g.adj[u] {
-                    if distance[v] == prev_d {
-                        dep[v] += scale * paths[v];
+                between[ui] += dep[ui];
+                let scale = (1. + dep[ui]) / paths[ui].max(f64::MIN_POSITIVE);
+                let prev_d = distance[ui] - 1;
+                for &v in &csr.nbrs[csr.offsets[ui]..csr.offsets[ui + 1]] {
+                    let vi = v as usize;
+                    if distance[vi] == prev_d {
+                        dep[vi] += scale * paths[vi];
                     }
                 }
             }
             for &u in &order {
-                distance[u] = usize::MAX;
-                paths[u] = 0.;
-                dep[u] = 0.;
+                let ui = u as usize;
+                distance[ui] = u32::MAX;
+                paths[ui] = 0.;
+                dep[ui] = 0.;
             }
             continue;
         }
-        work.solve(g, source, mode);
+        work.solve(csr, source);
         if mode == Distance::Raw {
-            // Legacy weighted workflows retain hop-count closeness.
             order.clear();
-            order.push(source);
+            order.push(source as u32);
             distance[source] = 0;
             let mut idx = 0;
-            let mut sum = 0usize;
+            let mut sum = 0u64;
             while idx < order.len() {
-                let u = order[idx];
+                let ui = order[idx] as usize;
                 idx += 1;
-                for &(v, _) in &g.adj[u] {
-                    if distance[v] == usize::MAX {
-                        distance[v] = distance[u] + 1;
-                        sum += distance[v];
+                let d_next = distance[ui] + 1;
+                for &v in &csr.nbrs[csr.offsets[ui]..csr.offsets[ui + 1]] {
+                    let vi = v as usize;
+                    if distance[vi] == u32::MAX {
+                        distance[vi] = d_next;
+                        sum += d_next as u64;
                         order.push(v);
                     }
                 }
@@ -272,11 +323,15 @@ fn sources(g: &Graph<'_>, range: Range<usize>, mode: Distance) -> Centrality {
                 0.
             });
             for &u in &order {
-                distance[u] = usize::MAX;
+                distance[u as usize] = u32::MAX;
             }
         } else {
             let reached = (work.order.len() - 1) as f64;
-            let sum = work.order.iter().map(|&u| work.length[u]).sum::<f64>();
+            let sum = work
+                .order
+                .iter()
+                .map(|&u| work.length[u as usize])
+                .sum::<f64>();
             close.push(if sum > 0. {
                 reached / sum * reached / (n - 1) as f64
             } else {
@@ -284,21 +339,23 @@ fn sources(g: &Graph<'_>, range: Range<usize>, mode: Distance) -> Centrality {
             });
         }
         for &u in work.order.iter().rev() {
-            if u == source {
+            let ui = u as usize;
+            if ui == source {
                 continue;
             }
-            between[u] += dep[u];
-            let scale = (1. + dep[u]) / work.paths[u].max(f64::MIN_POSITIVE);
-            for &(v, w) in &g.adj[u] {
-                if work.length[v] < work.length[u]
-                    && equal_length(work.length[v] + mode.length(w), work.length[u])
-                {
-                    dep[v] += scale * work.paths[v];
+            between[ui] += dep[ui];
+            let scale = (1. + dep[ui]) / work.paths[ui].max(f64::MIN_POSITIVE);
+            let lu = work.length[ui];
+            for e in csr.offsets[ui]..csr.offsets[ui + 1] {
+                let vi = csr.nbrs[e] as usize;
+                let lv = work.length[vi];
+                if lv < lu && equal_length(lv + csr.eff_len[e], lu) {
+                    dep[vi] += scale * work.paths[vi];
                 }
             }
         }
         for &u in &work.order {
-            dep[u] = 0.;
+            dep[u as usize] = 0.;
         }
     }
     Centrality { between, close }
@@ -310,7 +367,7 @@ pub(super) fn metrics(g: &Graph<'_>, cfg: &crate::AnalysisTuning) -> Vec<Value> 
         return vec![];
     }
     let page = pagerank_with(&g.adj, cfg.pagerank_damping, cfg.pagerank_iterations);
-    let block = n.div_ceil(16).max(32);
+    let block = n.div_ceil(32).max(16);
     let work = (0..n)
         .step_by(block)
         .map(|i| i..(i + block).min(n))
@@ -322,15 +379,16 @@ pub(super) fn metrics(g: &Graph<'_>, cfg: &crate::AnalysisTuning) -> Vec<Value> 
     } else {
         mode
     };
+    let csr = Csr::from_graph(g, effective);
     let chunks: Vec<_> = if runtime::threads() > 1 && work.len() > 1 {
         runtime::install(|| {
             work.into_par_iter()
-                .map(|range| sources(g, range, effective))
+                .map(|range| sources(&csr, range, effective, &g.control))
                 .collect()
         })
     } else {
         work.into_iter()
-            .map(|range| sources(g, range, effective))
+            .map(|range| sources(&csr, range, effective, &g.control))
             .collect()
     };
     if g.control.should_abort_work() {
@@ -422,8 +480,10 @@ mod tests {
         ]);
         let mut out_bfs = vec![0.; g.terms.len()];
         let mut out_dij = vec![0.; g.terms.len()];
-        let r_bfs = sources(&g, 0..g.terms.len(), Distance::Steps);
-        let r_dij = sources(&g, 0..g.terms.len(), Distance::Raw);
+        let csr_steps = Csr::from_graph(&g, Distance::Steps);
+        let csr_raw = Csr::from_graph(&g, Distance::Raw);
+        let r_bfs = sources(&csr_steps, 0..g.terms.len(), Distance::Steps, &g.control);
+        let r_dij = sources(&csr_raw, 0..g.terms.len(), Distance::Raw, &g.control);
         assert_eq!(r_bfs.close, r_dij.close);
         for (a, b) in out_bfs.iter_mut().zip(r_bfs.between) {
             *a += b;

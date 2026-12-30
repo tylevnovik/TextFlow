@@ -147,6 +147,8 @@ impl Batches<'_> {
         let mut duplicates = Vec::new();
         let mut hits = 0;
         let mut cache_warning = None;
+        let mut lookup_keys = Vec::new();
+        let mut lookup_indices = Vec::new();
         for (i, item) in items.iter().enumerate() {
             if i % 128 == 0 {
                 (self.check)()?;
@@ -167,22 +169,46 @@ impl Batches<'_> {
                         v.insert(i);
                     }
                 }
-                if !batch_cache
-                    && let Some(c) = &self.cache
-                    && let Some(row) = c.get(&key, spec.dimensions).unwrap_or_else(|e| {
-                        cache_warning = Some(e.to_string());
-                        None
-                    })
-                    && validate(&row, item, spec).is_ok()
-                {
-                    output[i] = Some(Arc::new(row));
-                    hits += 1;
+                if !batch_cache && self.cache.is_some() {
+                    lookup_keys.push(key);
+                    lookup_indices.push(i);
                     continue;
                 }
             }
             let len =
                 item.text.chars().count() + item.pair.as_ref().map_or(0, |s| s.chars().count());
             todo.push((i, key, len));
+        }
+        if !lookup_keys.is_empty()
+            && let Some(c) = &self.cache
+        {
+            match c.get_batch(&lookup_keys, spec.dimensions) {
+                Ok(found) => {
+                    for ((i, key), maybe) in lookup_indices.into_iter().zip(lookup_keys).zip(found)
+                    {
+                        let item = &items[i];
+                        if let Some(row) = maybe
+                            && validate(&row, item, spec).is_ok()
+                        {
+                            output[i] = Some(Arc::new(row));
+                            hits += 1;
+                            continue;
+                        }
+                        let len = item.text.chars().count()
+                            + item.pair.as_ref().map_or(0, |s| s.chars().count());
+                        todo.push((i, key, len));
+                    }
+                }
+                Err(e) => {
+                    cache_warning = Some(e.to_string());
+                    for (i, key) in lookup_indices.into_iter().zip(lookup_keys) {
+                        let item = &items[i];
+                        let len = item.text.chars().count()
+                            + item.pair.as_ref().map_or(0, |s| s.chars().count());
+                        todo.push((i, key, len));
+                    }
+                }
+            }
         }
         // Adjacent lengths reduce pad overhead. Stable restoration uses original index,
         // even when duplicate texts appear in different positions or labels.
@@ -196,6 +222,8 @@ impl Batches<'_> {
         let mut groups = 0;
         let mut begin = 0;
         let mut truncated = 0;
+        let mut pending_save: Vec<(usize, [u8; 32])> = Vec::new();
+        let mut pending_groups = 0usize;
         while begin < todo.len() {
             (self.check)()?;
             let start = begin;
@@ -256,18 +284,36 @@ impl Batches<'_> {
                 truncated += usize::from(row.truncated);
                 output[*i] = Some(Arc::new(row));
             }
-            if embedding
-                && let Some(cache) = self.cache.as_mut()
-                && let Err(e) = cache.save(
-                    queued
-                        .iter()
-                        .map(|(i, key, _)| (key, output[*i].as_deref().unwrap())),
-                )
-            {
-                self.cache = None;
-                cache_warning = Some(e.to_string());
+            if embedding && self.cache.is_some() {
+                pending_save.extend(queued.iter().map(|(i, key, _)| (*i, *key)));
+                pending_groups += 1;
+                if pending_groups >= 4 || begin >= todo.len() {
+                    if let Some(cache) = self.cache.as_mut()
+                        && let Err(e) = cache.save(
+                            pending_save
+                                .iter()
+                                .map(|(i, key)| (key, output[*i].as_deref().unwrap())),
+                        )
+                    {
+                        self.cache = None;
+                        cache_warning = Some(e.to_string());
+                    }
+                    pending_save.clear();
+                    pending_groups = 0;
+                }
             }
             progress(begin as f32 / todo.len() as f32, "分批推理并恢复文档顺序");
+        }
+        if !pending_save.is_empty()
+            && let Some(cache) = self.cache.as_mut()
+            && let Err(e) = cache.save(
+                pending_save
+                    .iter()
+                    .map(|(i, key)| (key, output[*i].as_deref().unwrap())),
+            )
+        {
+            self.cache = None;
+            cache_warning = Some(e.to_string());
         }
         if batches == 0 {
             progress(1., "已复用向量缓存");

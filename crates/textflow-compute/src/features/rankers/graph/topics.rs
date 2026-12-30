@@ -32,15 +32,15 @@ fn similarity(left: &Phrase, right: &Phrase) -> f64 {
 fn clusters(items: &[Candidate], control: &RunControl) -> Result<Vec<Vec<usize>>> {
     let n = items.len();
     let mut groups: Vec<_> = (0..n).map(|i| vec![i]).collect();
-    let mut matrix = vec![vec![0.; n]; n];
+    let mut matrix = vec![0.; n * n];
     let mut heap = BinaryHeap::new();
     // Positive finite similarities have the same bit order as their f64
     // order. Cluster sizes invalidate stale heap entries after each merge.
     for i in 0..n {
         for j in i + 1..n {
             let value = similarity(&items[i].key, &items[j].key);
-            matrix[i][j] = value;
-            matrix[j][i] = value;
+            matrix[i * n + j] = value;
+            matrix[j * n + i] = value;
             if value >= OVERLAP {
                 heap.push((value.to_bits(), Reverse((i, j, 1, 1))));
             }
@@ -59,9 +59,10 @@ fn clusters(items: &[Candidate], control: &RunControl) -> Result<Vec<Vec<usize>>
             }
             // Average linkage, including zero similarities from the two
             // original clusters. An overlap chain must not join all topics.
-            let value = (a as f64 * matrix[i][k] + b as f64 * matrix[j][k]) / (a + b) as f64;
-            matrix[i][k] = value;
-            matrix[k][i] = value;
+            let value =
+                (a as f64 * matrix[i * n + k] + b as f64 * matrix[j * n + k]) / (a + b) as f64;
+            matrix[i * n + k] = value;
+            matrix[k * n + i] = value;
             if value >= OVERLAP {
                 let (l, r) = (i.min(k), i.max(k));
                 heap.push((
@@ -95,11 +96,23 @@ impl Positions {
 
     fn weight(&self, other: &Self, window: usize) -> f64 {
         let mut total = 0.;
-        for &x in &self.values {
-            for &y in &other.values {
-                let distance = x.abs_diff(y);
-                if window == 0 || distance < window {
-                    total += 1. / distance.max(1) as f64;
+        if window == 0 {
+            for &x in &self.values {
+                for &y in &other.values {
+                    total += 1. / x.abs_diff(y).max(1) as f64;
+                }
+            }
+        } else {
+            let mut start = 0usize;
+            for &x in &self.values {
+                while start < other.values.len() && other.values[start] + window <= x {
+                    start += 1;
+                }
+                for &y in &other.values[start..] {
+                    if y >= x + window {
+                        break;
+                    }
+                    total += 1. / x.abs_diff(y).max(1) as f64;
                 }
             }
         }
@@ -111,7 +124,7 @@ impl Positions {
 fn positions(
     doc: &Document,
     items: &[Candidate],
-    tokens: &[String],
+    _tokens: &[String],
     gaps: &[bool],
     control: &RunControl,
 ) -> Result<Vec<Positions>> {
@@ -134,18 +147,10 @@ fn positions(
         return Ok(offsets);
     }
     let (mut a, mut b) = (GAP, GAP);
-    for index in 0..tokens.len() {
+    for (index, &id) in doc.stream_ids.iter().enumerate() {
         if index.is_multiple_of(512) {
             control.check()?;
         }
-        let id = if let Some(token) = Document::token_at(tokens, gaps, index) {
-            doc.words
-                .get_index_of(token)
-                .or_else(|| doc.words.get_index_of(normalize(token).as_str()))
-                .unwrap_or(GAP)
-        } else {
-            GAP
-        };
         if gaps.get(index).copied().unwrap_or(false) || id == b {
             (a, b) = (GAP, GAP);
         }

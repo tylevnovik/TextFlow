@@ -94,39 +94,144 @@ impl Vectors {
         }
     }
 
+    fn assign_all(
+        &self,
+        centers: &[Row],
+        best: &mut [f64],
+        labels: &mut [Option<usize>],
+        scratch: &mut Vec<f64>,
+    ) {
+        best.fill(-1.);
+        labels.fill(None);
+        if centers.is_empty() || self.width == 0 {
+            return;
+        }
+        let max_b = (2_097_152 / self.width).clamp(1, 8);
+        let b_cap = centers.len().min(max_b);
+        if b_cap <= 1 {
+            if scratch.len() < self.width {
+                scratch.resize(self.width, 0.);
+            }
+            for (id, c) in centers.iter().enumerate() {
+                self.offer(c, id, best, labels, &mut scratch[..self.width]);
+            }
+            return;
+        }
+        let buf_len = self.width * b_cap;
+        if scratch.len() < buf_len {
+            scratch.resize(buf_len, 0.);
+        }
+        let buf = &mut scratch[..buf_len];
+        let parallel = self.rows.len() >= 512 && runtime::threads() > 1;
+        for block_start in (0..centers.len()).step_by(b_cap) {
+            let block = &centers[block_start..(block_start + b_cap).min(centers.len())];
+            let bn = block.len();
+            for (k, c) in block.iter().enumerate() {
+                for &(col, v) in c {
+                    buf[col * bn + k] = v;
+                }
+            }
+            let dense: &[f64] = &buf[..self.width * bn];
+            type AssignChunk<'a> = (&'a [Row], (&'a mut [f64], &'a mut [Option<usize>]));
+            let scan_chunk = |(rows, (b_chunk, l_chunk)): AssignChunk<'_>| {
+                let mut acc = [0.0f64; 8];
+                for ((row, b), l) in rows.iter().zip(b_chunk).zip(l_chunk) {
+                    if row.is_empty() {
+                        continue;
+                    }
+                    acc[..bn].fill(0.0);
+                    for &(col, w) in row {
+                        let base = col * bn;
+                        for (a, &cv) in acc[..bn].iter_mut().zip(&dense[base..base + bn]) {
+                            *a += w * cv;
+                        }
+                    }
+                    for (k, &raw) in acc[..bn].iter().enumerate() {
+                        let s = raw.clamp(0., 1.);
+                        if s > *b {
+                            *b = s;
+                            *l = Some(block_start + k);
+                        }
+                    }
+                }
+            };
+            if parallel {
+                runtime::install(|| {
+                    self.rows
+                        .par_chunks(256)
+                        .zip(best.par_chunks_mut(256).zip(labels.par_chunks_mut(256)))
+                        .for_each(scan_chunk);
+                });
+            } else {
+                for pair in self
+                    .rows
+                    .chunks(256)
+                    .zip(best.chunks_mut(256).zip(labels.chunks_mut(256)))
+                {
+                    scan_chunk(pair);
+                }
+            }
+            for c in block {
+                for &(col, _) in c {
+                    let base = col * bn;
+                    buf[base..base + bn].fill(0.0);
+                }
+            }
+        }
+    }
+
     fn means(&self, assignments: &[Option<usize>], count: usize) -> Vec<Row> {
-        // Bucket the row references, retaining the exact order of additions
-        // within each group. Reuse one column-to-slot array across centers.
         let mut members = vec![Vec::new(); count];
+        let mut total_nnz = 0usize;
         for (row, &group) in self.rows.iter().zip(assignments) {
             if let Some(id) = group {
                 members[id].push(row);
+                total_nnz += row.len();
             }
         }
-        let mut slots = vec![usize::MAX; self.width];
-        let mut centers = Vec::with_capacity(count);
-        for members in members {
+        let width = self.width;
+        let build_one = |group_rows: Vec<&Row>, slots: &mut [u32]| -> Option<Row> {
             let mut center = Row::new();
-            for row in members {
+            for row in group_rows {
                 for &(column, value) in row {
                     let slot = &mut slots[column];
-                    if *slot == usize::MAX {
-                        *slot = center.len();
+                    if *slot == u32::MAX {
+                        *slot = center.len() as u32;
                         center.push((column, value));
                     } else {
-                        center[*slot].1 += value;
+                        center[*slot as usize].1 += value;
                     }
                 }
             }
-            if !center.is_empty() {
+            if center.is_empty() {
+                None
+            } else {
                 for &(c, _) in &center {
-                    slots[c] = usize::MAX;
+                    slots[c] = u32::MAX;
                 }
                 unit(&mut center);
-                centers.push(center);
+                Some(center)
             }
+        };
+        if count >= 2 && total_nnz >= 16_384 && runtime::threads() > 1 && width <= u32::MAX as usize
+        {
+            runtime::install(|| {
+                members
+                    .into_par_iter()
+                    .map_init(
+                        || vec![u32::MAX; width],
+                        |slots, group_rows| build_one(group_rows, slots),
+                    )
+                    .filter_map(|c| c)
+                    .collect()
+            })
+        } else {
+            let mut slots = vec![u32::MAX; width];
+            members
+                .into_iter()
+                .filter_map(|group_rows| build_one(group_rows, &mut slots))
+                .collect()
         }
-        centers
     }
 
     pub fn fit(&self, requested: usize, max_iterations: usize) -> Partition {
@@ -155,6 +260,7 @@ impl Vectors {
     fn fit_from(&self, requested: usize, max_iterations: usize, seed: Option<usize>) -> Partition {
         let n = self.rows.len();
         let mut labels = vec![None; n];
+        let mut next = vec![None; n];
         let mut cosine = vec![-1.; n];
         let mut scratch = vec![0.; self.width];
         // Choose the richest row, then the farthest remaining direction.
@@ -197,13 +303,9 @@ impl Vectors {
             iterations = step;
             centers = self.means(&labels, groups);
             groups = centers.len();
-            let mut next = vec![None; n];
-            cosine.fill(-1.);
-            for (id, c) in centers.iter().enumerate() {
-                self.offer(c, id, &mut cosine, &mut next, &mut scratch);
-            }
+            self.assign_all(&centers, &mut cosine, &mut next, &mut scratch);
             converged = next == labels;
-            labels = next;
+            std::mem::swap(&mut labels, &mut next);
             if converged {
                 break;
             }
@@ -221,14 +323,21 @@ impl Vectors {
             for g in labels.iter_mut().flatten() {
                 *g = mapping[*g].unwrap();
             }
-            for (id, c) in centers.iter().enumerate() {
+            if scratch.len() < self.width {
+                scratch.resize(self.width, 0.);
+            }
+            let mut by_group = vec![Vec::<usize>::new(); centers.len()];
+            for (i, g) in labels.iter().enumerate() {
+                if let Some(id) = *g {
+                    by_group[id].push(i);
+                }
+            }
+            for (c, members) in centers.iter().zip(by_group) {
                 for &(col, v) in c {
                     scratch[col] = v;
                 }
-                for (i, row) in self.rows.iter().enumerate() {
-                    if labels[i] == Some(id) {
-                        cosine[i] = dot(row, &scratch).clamp(0., 1.);
-                    }
+                for i in members {
+                    cosine[i] = dot(&self.rows[i], &scratch[..self.width]).clamp(0., 1.);
                 }
                 for &(col, _) in c {
                     scratch[col] = 0.;
@@ -264,8 +373,9 @@ impl Vectors {
         let mut scores = vec![0.; self.rows.len()];
         let mut axes = Vec::<Vec<f64>>::new();
         let mut result = vec![(0., 0.); self.rows.len()];
-        let use_col_csr = self.rows.len() >= 512 && self.rows.len() <= u32::MAX as usize;
-        let parallel = use_col_csr && runtime::threads() > 1;
+        let total_nnz: usize = self.rows.iter().map(Vec::len).sum();
+        let use_col_csr = total_nnz >= 16_384 && self.rows.len() <= u32::MAX as usize;
+        let parallel = use_col_csr && self.rows.len() >= 512 && runtime::threads() > 1;
         // Build a single column-major transpose once instead of allocating
         // `n_blocks * self.width` dense scratch vectors on every iteration.
         let (col_ends, col_rows, col_vals) = if use_col_csr {
@@ -326,6 +436,9 @@ impl Vectors {
                     }
                 }
                 let average = scores.iter().sum::<f64>() / n as f64;
+                for s in &mut scores {
+                    *s -= average;
+                }
                 if use_col_csr {
                     let sc: &[f64] = &scores;
                     let col_fn = |(c, out): (usize, &mut f64)| {
@@ -333,7 +446,7 @@ impl Vectors {
                         let end = col_ends[c + 1];
                         let mut acc = 0.0f64;
                         for (&ri, &v) in col_rows[start..end].iter().zip(&col_vals[start..end]) {
-                            acc += v * (sc[ri as usize] - average);
+                            acc += v * sc[ri as usize];
                         }
                         *out = acc;
                     };
@@ -351,7 +464,7 @@ impl Vectors {
                     axis.fill(0.);
                     for (row, &value) in self.rows.iter().zip(&scores) {
                         for &(c, v) in row {
-                            axis[c] += v * (value - average);
+                            axis[c] += v * value;
                         }
                     }
                 }

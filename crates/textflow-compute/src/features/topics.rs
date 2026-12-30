@@ -128,6 +128,15 @@ impl Model {
         selected: Option<&HashSet<&str>>,
     ) -> Result<Self> {
         let (x, terms) = Csr::project(matrix, selected);
+        Self::fit_csr(&x, &terms, spec, training, &matrix.control)
+    }
+    fn fit_csr(
+        x: &Csr,
+        terms: &[&str],
+        spec: TopicModel,
+        training: Training,
+        control: &crate::RunControl,
+    ) -> Result<Self> {
         let k = spec.topic_model_k.min(x.len()).min(x.width);
         let mut model = Model {
             spec,
@@ -150,8 +159,8 @@ impl Model {
             "主题矩阵过大，请降低主题数量或减少语料范围"
         );
         let fit = match spec.topic_algorithm {
-            Algorithm::Nmf => nmf::fit(&x, k, training, &matrix.control)?,
-            Algorithm::Lda => lda::fit(&x, k, training, &matrix.control)?,
+            Algorithm::Nmf => nmf::fit(x, k, training, control)?,
+            Algorithm::Lda => lda::fit(x, k, training, control)?,
         };
         ensure!(
             fit.w
@@ -162,17 +171,18 @@ impl Model {
         );
         model.details["iterations"] = fit.iterations.into();
         model.details["converged"] = json!(fit.converged);
-        for t in 0..fit.k {
-            let mut scores = fit
-                .h
-                .iter()
-                .skip(t)
-                .step_by(k)
-                .enumerate()
-                .filter(|&(_, s)| *s > 1e-12)
-                .collect::<Vec<_>>();
-            let order = |a: &(usize, &f64), b: &(usize, &f64)| {
-                b.1.total_cmp(a.1).then_with(|| terms[a.0].cmp(terms[b.0]))
+        // Single row-major pass over H to gather per-topic non-negligible entries.
+        let mut by_topic = vec![Vec::<(usize, f64)>::new(); fit.k];
+        for (term_idx, row) in fit.h.chunks_exact(fit.k).enumerate() {
+            for (t, &score) in row.iter().enumerate() {
+                if score > 1e-12 {
+                    by_topic[t].push((term_idx, score));
+                }
+            }
+        }
+        for (t, mut scores) in by_topic.into_iter().enumerate() {
+            let order = |a: &(usize, f64), b: &(usize, f64)| {
+                b.1.total_cmp(&a.1).then_with(|| terms[a.0].cmp(terms[b.0]))
             };
             let limit = spec.top_terms_per_topic.max(3);
             if limit < scores.len() {
@@ -187,7 +197,7 @@ impl Model {
                 .push(scores.iter().take(32).map(|&(i, _)| i).collect());
             let top = scores
                 .into_iter()
-                .map(|(i, &weight)| {
+                .map(|(i, weight)| {
                     let name = terms[i]
                         .replace('_', " ")
                         .split_whitespace()

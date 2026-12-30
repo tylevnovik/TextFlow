@@ -69,24 +69,54 @@ pub fn window_updates<E>(
         let expired = i - width;
         let old = ids[expired];
         let x = ids[i];
-        let drop = window
-            .binary_search_by_key(&old, |&(id, _)| id)
-            .expect("outgoing token is live");
-        if window[drop].1 == expired {
-            window.remove(drop);
-        }
-        let (at, from) = match window.binary_search_by_key(&x, |&(id, _)| id) {
-            Ok(j) => {
-                let previous = window[j].1;
-                window[j].1 = i;
-                if previous == i - 1 {
-                    continue;
-                }
-                (j, previous + 1)
+        let (at, from) = if old == x {
+            let j = window
+                .binary_search_by_key(&x, |&(id, _)| id)
+                .expect("outgoing token is live");
+            let previous = window[j].1;
+            window[j].1 = i;
+            if previous == i - 1 {
+                continue;
             }
-            Err(j) => {
-                window.insert(j, (x, i));
-                (j, expired + 1)
+            (j, previous + 1)
+        } else {
+            let drop = window
+                .binary_search_by_key(&old, |&(id, _)| id)
+                .expect("outgoing token is live");
+            let remove_old = window[drop].1 == expired;
+            match window.binary_search_by_key(&x, |&(id, _)| id) {
+                Ok(j) => {
+                    let previous = window[j].1;
+                    window[j].1 = i;
+                    let new_at = if remove_old {
+                        window.remove(drop);
+                        if drop < j { j - 1 } else { j }
+                    } else {
+                        j
+                    };
+                    if previous == i - 1 {
+                        continue;
+                    }
+                    (new_at, previous + 1)
+                }
+                Err(ins) => {
+                    if remove_old {
+                        // Fused in-place shift replacing remove(drop) + insert(ins).
+                        if drop < ins {
+                            let target = ins - 1;
+                            window.copy_within(drop + 1..=target, drop);
+                            window[target] = (x, i);
+                            (target, expired + 1)
+                        } else {
+                            window.copy_within(ins..drop, ins + 1);
+                            window[ins] = (x, i);
+                            (ins, expired + 1)
+                        }
+                    } else {
+                        window.insert(ins, (x, i));
+                        (ins, expired + 1)
+                    }
+                }
             }
         };
         // A new x only extends runs of valid starts beyond its own
@@ -156,13 +186,16 @@ impl Streams {
         };
         let dense = cells <= dense_limit && cells <= estimate / 2;
         if !dense
-            && terms <= 65_536
-            && (131_072..=PARTITION_BUDGET).contains(&estimate)
+            && terms <= u32::MAX as usize
+            && estimate >= 131_072
             && self.ids.len() <= u32::MAX as usize
             && parallel
             && runtime::threads() > 1
         {
-            return self.partitioned(width, min, estimate);
+            if terms <= 65_536 && estimate <= PARTITION_BUDGET {
+                return self.partitioned(width, min, estimate);
+            }
+            return self.partitioned_wide(width, min, estimate);
         }
         let mut rows = if dense {
             let chunks = if parallel && self.ids.len() >= 16_384 {
@@ -311,6 +344,103 @@ impl Streams {
             .map(|e| {
                 (
                     ((e.pair >> 16) as usize, (e.pair & 65535) as usize),
+                    e.n as usize,
+                )
+            })
+            .collect()
+    }
+
+    /// Handles large vocabularies (`terms > 65_536`) or high update estimates
+    /// (`estimate > PARTITION_BUDGET`) via u64 keys and bounded per-chunk
+    /// pre-aggregation before sharding into 128 buckets.
+    fn partitioned_wide(&self, width: usize, min: usize, estimate: usize) -> Vec<(Key, usize)> {
+        use std::collections::HashMap;
+        #[derive(Clone, Copy)]
+        struct Change64 {
+            pair: u64,
+            n: u32,
+            order: u64,
+        }
+        const BUCKETS: usize = 128;
+        let rows = runtime::install(|| {
+            let workers = runtime::threads()
+                .min(self.ends.len())
+                .min((estimate / 65_536).max(1));
+            let step = self.ends.len().div_ceil(workers);
+            let mut next = 0u64;
+            let ranges = self
+                .ends
+                .chunks(step)
+                .enumerate()
+                .map(|(i, chunk)| {
+                    let first = i * step;
+                    let initial = if first == 0 { 0 } else { self.ends[first - 1] };
+                    let size = updates(initial, chunk, width);
+                    let from = next;
+                    next = next.saturating_add(size as u64);
+                    (first..first + chunk.len(), from)
+                })
+                .collect::<Vec<_>>();
+            let chunks = ranges
+                .into_par_iter()
+                .map(|(range, mut order)| {
+                    let mut local = HashMap::<u64, (u32, u64), RandomState>::with_hasher(
+                        RandomState::default(),
+                    );
+                    self.rows(range, width, |(a, b), n| {
+                        let key = ((a as u64) << 32) | (b as u64);
+                        let entry = local.entry(key).or_insert((0, order));
+                        entry.0 += n as u32;
+                        order += 1;
+                    });
+                    let mut bins: Vec<Vec<Change64>> = (0..BUCKETS).map(|_| Vec::new()).collect();
+                    for (pair, (n, ord)) in local {
+                        let ix = (((pair >> 32) * 31 + (pair & 0xffff_ffff)) as usize) % BUCKETS;
+                        bins[ix].push(Change64 {
+                            pair,
+                            n,
+                            order: ord,
+                        });
+                    }
+                    bins
+                })
+                .collect::<Vec<_>>();
+            let bins = (0..BUCKETS)
+                .into_par_iter()
+                .map(|i| {
+                    let count = chunks.iter().map(|c| c[i].len()).sum::<usize>();
+                    let mut bin = Vec::<Change64>::with_capacity(count);
+                    let mut table = HashMap::<u64, usize, RandomState>::with_capacity_and_hasher(
+                        count.min(131_072),
+                        RandomState::default(),
+                    );
+                    for &e in chunks.iter().flat_map(|c| &c[i]) {
+                        let slot = *table.entry(e.pair).or_insert(bin.len());
+                        if slot == bin.len() {
+                            bin.push(e);
+                        } else {
+                            bin[slot].n += e.n;
+                            if e.order < bin[slot].order {
+                                bin[slot].order = e.order;
+                            }
+                        }
+                    }
+                    bin.retain(|e| e.n as usize >= min);
+                    bin
+                })
+                .collect::<Vec<_>>();
+            drop(chunks);
+            let mut out = Vec::with_capacity(bins.iter().map(Vec::len).sum());
+            for bin in bins {
+                out.extend(bin);
+            }
+            out.par_sort_unstable_by(|a, b| b.n.cmp(&a.n).then_with(|| a.order.cmp(&b.order)));
+            out
+        });
+        rows.into_iter()
+            .map(|e| {
+                (
+                    ((e.pair >> 32) as usize, (e.pair & 0xffff_ffff) as usize),
                     e.n as usize,
                 )
             })

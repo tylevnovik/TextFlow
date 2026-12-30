@@ -217,6 +217,8 @@ pub struct Session {
     workflows: crate::native::WorkflowSession,
     quick: Option<crate::quick::QuickResult>,
     reader: Option<(String, std::sync::Weak<crate::concordance::Concordance>)>,
+    concordance_cache: Option<crate::concordance::CorpusCache>,
+    manifest_cache: crate::native_index::ManifestCache,
     counts: Option<crate::native::SavedCounts>,
     audit: Option<(String, usize, crate::audit::AuditIndex)>,
 }
@@ -227,6 +229,8 @@ impl Session {
             source: None,
             quick: None,
             reader: None,
+            concordance_cache: None,
+            manifest_cache: Default::default(),
             counts: None,
             audit: None,
             workflows: Default::default(),
@@ -235,7 +239,7 @@ impl Session {
     pub fn using_database(&self) -> bool {
         self.source.is_some()
     }
-    fn concordance(&self, p: &Value) -> Result<crate::concordance::Concordance> {
+    fn concordance(&mut self, p: &Value) -> Result<crate::concordance::Concordance> {
         let source = self.source.as_ref().context("查找语境需使用标准 v2 项目")?;
         let target = serde_json::from_value(p["target"].clone()).context("无法识别选中的词项")?;
         if p["input_sha256"].is_string() {
@@ -244,7 +248,7 @@ impl Session {
                 .context("请重新快速统计")?
                 .concordance(source, p, target)
         } else {
-            crate::concordance::saved(source, p, target)
+            crate::concordance::saved_cached(source, p, target, &mut self.concordance_cache)
         }
     }
     fn read(&self, action: Action, p: &Value) -> Option<Result<Value>> {
@@ -304,6 +308,7 @@ impl Session {
             self.workflows = Default::default();
             self.workflows.control = control;
             self.reader = None;
+            self.concordance_cache = None;
             self.counts = None;
         }
         match action {
@@ -415,7 +420,8 @@ impl Session {
         self.source = None;
         self.audit = None;
         self.quick = None;
-        let mut index = crate::native_index::load(&self.config)?;
+        self.concordance_cache = None;
+        let mut index = crate::native_index::load_cached(&self.config, &mut self.manifest_cache)?;
         index["current_project"] = Value::Null;
         index["corpus"] = json!([]);
         Ok(index)
@@ -593,6 +599,21 @@ impl Session {
             }
         }
         let workspace = if action.refresh() {
+            if matches!(
+                action,
+                Action::DeleteProject
+                    | Action::OpenProject
+                    | Action::CreateProject
+                    | Action::CreateProjectFromTemplate
+                    | Action::DuplicateProject
+                    | Action::ImportProjectPackage
+            ) {
+                self.manifest_cache.clear();
+            } else if let Some(source) = &self.source {
+                self.manifest_cache.invalidate(source.root());
+            } else {
+                self.manifest_cache.clear();
+            }
             Some(
                 self.workspace()
                     .context("操作已提交，刷新失败。请重新加载工作区，勿重复提交")?,
@@ -612,14 +633,27 @@ impl Session {
 pub struct Engine(Sender<Request>);
 impl Engine {
     pub fn spawn(config: Config) -> Result<Self> {
-        let (tx, rx) = async_channel::bounded::<Request>(2);
+        let (tx, rx) = async_channel::bounded::<Request>(16);
         std::thread::Builder::new()
             .name("textflow-worker".into())
             .spawn(move || {
                 let mut session = Session::new(config);
                 while let Ok(req) = rx.recv_blocking() {
-                    if matches!(req.action, Action::LoadResult | Action::LoadQuickTable)
-                        && req.events.is_closed()
+                    if matches!(
+                        req.action,
+                        Action::LoadResult
+                            | Action::LoadQuickTable
+                            | Action::LoadTable
+                            | Action::LoadArtifactPreview
+                            | Action::LoadArtifactPayload
+                            | Action::ListRunArtifacts
+                            | Action::CompareRuns
+                            | Action::CompareCounts
+                            | Action::Concordance
+                            | Action::InspectSources
+                            | Action::GetNodeCatalog
+                            | Action::NativeIndex
+                    ) && req.events.is_closed()
                     {
                         continue;
                     }

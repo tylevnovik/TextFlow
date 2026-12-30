@@ -13,6 +13,8 @@ use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime},
 };
 
 fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
@@ -76,7 +78,7 @@ fn seed_if_absent(workspace: &Path, template: &Path, revision: u64) -> Result<()
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Manifest {
     id: String,
     name: String,
@@ -89,13 +91,47 @@ struct Manifest {
     results: Option<Storage>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Storage {
     storage: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
+struct ManifestStamp {
+    pj_mtime: Option<SystemTime>,
+    pj_len: u64,
+    db_mtime: Option<SystemTime>,
+    db_len: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct ManifestCache(HashMap<PathBuf, (ManifestStamp, Manifest)>);
+
+impl ManifestCache {
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
+    }
+    pub(crate) fn invalidate(&mut self, root: &Path) {
+        self.0.remove(root);
+    }
+}
+
+fn manifest_stamp(path: &Path) -> Option<ManifestStamp> {
+    if path.join("project.db-wal").exists() || path.join("project.db-journal").exists() {
+        return None;
+    }
+    let pj = fs::metadata(path.join("project.json")).ok()?;
+    let db = fs::metadata(path.join("project.db")).ok()?;
+    Some(ManifestStamp {
+        pj_mtime: pj.modified().ok(),
+        pj_len: pj.len(),
+        db_mtime: db.modified().ok(),
+        db_len: db.len(),
+    })
+}
+
 fn project_summaries(root: &Path, revision: u64) -> Result<Value> {
-    read_index(root, Some(revision))
+    read_index(root, Some(revision), None)
 }
 
 /// An absent recent list can be reconstructed from manifests. Do not
@@ -158,7 +194,11 @@ fn read_manifest(root: &Path, path: &Path, live: bool) -> Result<Manifest> {
     Ok(m)
 }
 
-fn read_index(root: &Path, revision: Option<u64>) -> Result<Value> {
+fn read_index(
+    root: &Path,
+    revision: Option<u64>,
+    mut cache: Option<&mut ManifestCache>,
+) -> Result<Value> {
     let state = read_state(&root.join("workspace.json"))?;
     if let Some(rev) = revision {
         ensure!(
@@ -183,16 +223,36 @@ fn read_index(root: &Path, revision: Option<u64>) -> Result<Value> {
     let mut remaining = Vec::new();
     let mut ambiguous = HashSet::new();
     for path in paths {
-        let m = match read_manifest(&canonical, &path, revision.is_none()) {
-            Ok(m) => m,
-            Err(err) if revision.is_none() => {
-                warnings.push(format!(
-                    "已跳过 {}。{err:#}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                ));
-                continue;
+        let m = if revision.is_none()
+            && let Some(c) = cache.as_deref()
+            && let Some(stamp) = manifest_stamp(&path)
+            && let Some((cached_stamp, cached_m)) = c.0.get(&path)
+            && *cached_stamp == stamp
+        {
+            cached_m.clone()
+        } else {
+            match read_manifest(&canonical, &path, revision.is_none()) {
+                Ok(m) => {
+                    if revision.is_none()
+                        && let Some(c) = cache.as_deref_mut()
+                        && let Some(stamp) = manifest_stamp(&path)
+                    {
+                        c.0.insert(path.clone(), (stamp, m.clone()));
+                    }
+                    m
+                }
+                Err(err) if revision.is_none() => {
+                    if let Some(c) = cache.as_deref_mut() {
+                        c.0.remove(&path);
+                    }
+                    warnings.push(format!(
+                        "已跳过 {}。{err:#}",
+                        path.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    continue;
+                }
+                Err(err) => return Err(err),
             }
-            Err(err) => return Err(err),
         };
         if records.contains_key(&m.id) || ambiguous.contains(&m.id) {
             ensure!(revision.is_none(), "检测到重复项目编号");
@@ -245,8 +305,34 @@ pub(crate) fn template(config: &Config) -> PathBuf {
     config.resources.join("bundled_sample_workspace")
 }
 
+struct CatalogCache {
+    path: PathBuf,
+    mtime: SystemTime,
+    len: u64,
+    value: Value,
+}
+
+static CATALOG_CACHE: OnceLock<Mutex<Option<CatalogCache>>> = OnceLock::new();
+
 pub(crate) fn catalog(config: &Config) -> Result<Value> {
     let catalog = config.resources.join("native-catalog.json");
+    let canonical = catalog.canonicalize().ok();
+    let meta = fs::metadata(&catalog).ok();
+    let stamp = canonical
+        .as_ref()
+        .zip(meta.as_ref())
+        .and_then(|(p, m)| Some((p.clone(), m.modified().ok()?, m.len())));
+    if let Some((ref path, mtime, len)) = stamp {
+        let cell = CATALOG_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cell.lock()
+            && let Some(c) = guard.as_ref()
+            && c.path == *path
+            && c.mtime == mtime
+            && c.len == len
+        {
+            return Ok(c.value.clone());
+        }
+    }
     let mut value = file(&catalog)?;
     ensure!(
         value["schema_version"] == "1.0"
@@ -270,20 +356,41 @@ pub(crate) fn catalog(config: &Config) -> Result<Value> {
             "内置节点类型为空或重复（{kind}）"
         );
     }
+    if let Some((path, mtime, len)) = stamp
+        && SystemTime::now()
+            .duration_since(mtime)
+            .is_ok_and(|age| age >= Duration::from_secs(2))
+    {
+        let cell = CATALOG_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(mut guard) = cell.lock() {
+            *guard = Some(CatalogCache {
+                path,
+                mtime,
+                len,
+                value: value.clone(),
+            });
+        }
+    }
     Ok(value)
 }
 
-pub(crate) fn load(config: &Config) -> Result<Value> {
+pub(crate) fn load_cached(config: &Config, cache: &mut ManifestCache) -> Result<Value> {
     let mut value = catalog(config)?;
     let revision = value["builtin_samples_revision"]
         .as_u64()
         .context("示例版本缺失")?;
     seed_if_absent(&config.workspace, &template(config), revision)?;
-    let mut index = read_index(&config.workspace.join("projects"), None)?;
+    let mut index = read_index(&config.workspace.join("projects"), None, Some(cache))?;
     value["index_warnings"] = index["index_warnings"].take();
     value["recent_projects"] = index["recent_projects"].take();
     value["current_project_id"] = index["current_project_id"].take();
     Ok(value)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn load(config: &Config) -> Result<Value> {
+    let mut cache = ManifestCache::default();
+    load_cached(config, &mut cache)
 }
 
 #[cfg(test)]

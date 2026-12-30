@@ -4,19 +4,34 @@ use rayon::prelude::*;
 use textflow_kernels::runtime;
 
 type Counts<'a> = HashMap<&'a str, usize>;
-fn add<'a>(mut counts: Counts<'a>, doc: &'a Prepared, distinct: bool) -> Counts<'a> {
+type TfDf<'a> = HashMap<&'a str, (usize, usize)>;
+fn add<'a>(
+    mut counts: Counts<'a>,
+    doc: &'a Prepared,
+    distinct: bool,
+    seen: &mut HashSet<&'a str>,
+) -> Counts<'a> {
     if distinct {
-        let seen = doc
-            .tokens
-            .iter()
-            .map(String::as_str)
-            .collect::<HashSet<_>>();
-        for t in seen {
-            *counts.entry(t).or_default() += 1;
+        seen.clear();
+        for t in &doc.tokens {
+            if seen.insert(t.as_str()) {
+                *counts.entry(t.as_str()).or_default() += 1;
+            }
         }
     } else {
         for t in &doc.tokens {
-            *counts.entry(t).or_default() += 1;
+            *counts.entry(t.as_str()).or_default() += 1;
+        }
+    }
+    counts
+}
+fn add_both<'a>(mut counts: TfDf<'a>, doc: &'a Prepared, seen: &mut HashSet<&'a str>) -> TfDf<'a> {
+    seen.clear();
+    for t in &doc.tokens {
+        let entry = counts.entry(t.as_str()).or_default();
+        entry.0 += 1;
+        if seen.insert(t.as_str()) {
+            entry.1 += 1;
         }
     }
     counts
@@ -27,6 +42,17 @@ fn merge<'a>(mut a: Counts<'a>, mut b: Counts<'a>) -> Counts<'a> {
     }
     for (t, n) in b {
         *a.entry(t).or_default() += n
+    }
+    a
+}
+fn merge_both<'a>(mut a: TfDf<'a>, mut b: TfDf<'a>) -> TfDf<'a> {
+    if b.len() > a.len() {
+        std::mem::swap(&mut a, &mut b)
+    }
+    for (t, (tf, df)) in b {
+        let e = a.entry(t).or_default();
+        e.0 += tf;
+        e.1 += df;
     }
     a
 }
@@ -63,42 +89,102 @@ impl BeforeFilter {
             && runtime::threads() > 1
             && docs.iter().map(|d| d.tokens.len()).sum::<usize>() >= 32768;
         let mut excluded = HashMap::<String, Rejection>::new();
-        let counts = |distinct: bool| {
-            // Thread-local keys borrow tokens. Only rejected types require
-            // owned keys while the document vectors are being edited.
-            if parallel {
+        let need_tf = o.min_term_frequency > 1 || o.filter_by_pos;
+        let need_df = o.min_document_frequency > 1;
+        let mut pos_candidates = Vec::<&str>::new();
+        if need_tf && need_df {
+            let combined = if parallel {
                 runtime::install(|| {
                     docs.par_iter()
                         .with_min_len(16)
-                        .fold(HashMap::new, |counts, d| add(counts, d, distinct))
-                        .reduce(HashMap::new, merge)
+                        .fold(
+                            || (HashMap::new(), HashSet::new()),
+                            |(counts, mut seen), d| {
+                                let counts = add_both(counts, d, &mut seen);
+                                (counts, seen)
+                            },
+                        )
+                        .map(|(counts, _)| counts)
+                        .reduce(HashMap::new, merge_both)
                 })
             } else {
+                let mut seen = HashSet::new();
                 docs.iter()
-                    .fold(HashMap::new(), |counts, d| add(counts, d, distinct))
-            }
-        };
-        if o.min_term_frequency > 1 || o.filter_by_pos {
-            for (term, tf) in counts(false) {
+                    .fold(HashMap::new(), |counts, d| add_both(counts, d, &mut seen))
+            };
+            for (term, (tf, df)) in combined {
                 if tf < o.min_term_frequency {
                     excluded.insert(term.to_owned(), Rejection::TermFrequency);
                     continue;
                 }
-                if o.filter_by_pos
-                    && !protected(term)
-                    && let Some(kind) = function_word(term)
-                {
-                    excluded.insert(term.to_owned(), Rejection::PartOfSpeech(kind));
+                if df < o.min_document_frequency {
+                    excluded.insert(term.to_owned(), Rejection::DocumentFrequency);
+                    continue;
+                }
+                if o.filter_by_pos && !protected(term) {
+                    pos_candidates.push(term);
+                }
+            }
+        } else {
+            let counts = |distinct: bool| {
+                if parallel {
+                    runtime::install(|| {
+                        docs.par_iter()
+                            .with_min_len(16)
+                            .fold(
+                                || (HashMap::new(), HashSet::new()),
+                                |(counts, mut seen), d| {
+                                    let counts = add(counts, d, distinct, &mut seen);
+                                    (counts, seen)
+                                },
+                            )
+                            .map(|(counts, _)| counts)
+                            .reduce(HashMap::new, merge)
+                    })
+                } else {
+                    let mut seen = HashSet::new();
+                    docs.iter().fold(HashMap::new(), |counts, d| {
+                        add(counts, d, distinct, &mut seen)
+                    })
+                }
+            };
+            if need_tf {
+                for (term, tf) in counts(false) {
+                    if tf < o.min_term_frequency {
+                        excluded.insert(term.to_owned(), Rejection::TermFrequency);
+                        continue;
+                    }
+                    if o.filter_by_pos && !protected(term) {
+                        pos_candidates.push(term);
+                    }
+                }
+            }
+            if need_df {
+                for (term, df) in counts(true) {
+                    if df < o.min_document_frequency {
+                        excluded
+                            .entry(term.to_owned())
+                            .or_insert(Rejection::DocumentFrequency);
+                    }
                 }
             }
         }
-        if o.min_document_frequency > 1 {
-            for (term, df) in counts(true) {
-                if df < o.min_document_frequency {
-                    excluded
-                        .entry(term.to_owned())
-                        .or_insert(Rejection::DocumentFrequency);
-                }
+        if o.filter_by_pos && !pos_candidates.is_empty() {
+            let tagged: Vec<_> = if parallel && pos_candidates.len() >= 256 {
+                runtime::install(|| {
+                    pos_candidates
+                        .par_iter()
+                        .filter_map(|&term| function_word(term).map(|kind| (term, kind)))
+                        .collect()
+                })
+            } else {
+                pos_candidates
+                    .into_iter()
+                    .filter_map(|term| function_word(term).map(|kind| (term, kind)))
+                    .collect()
+            };
+            for (term, kind) in tagged {
+                excluded.insert(term.to_owned(), Rejection::PartOfSpeech(kind));
             }
         }
         let filter = |doc: &mut Prepared| {
@@ -116,16 +202,32 @@ impl BeforeFilter {
             doc.tokens.retain(|t| {
                 let pos = index;
                 index += 1;
-                if t.chars().take(o.min_token_length).count() < o.min_token_length && !protected(t)
-                {
+                let too_short = if t.is_ascii() {
+                    t.len() < o.min_token_length
+                } else {
+                    t.chars().take(o.min_token_length).count() < o.min_token_length
+                };
+                if too_short && !protected(t) {
                     summary.min_length += 1;
                     return removed(t, "min_length");
                 }
-                if o.max_token_length > 0 && t.chars().nth(o.max_token_length).is_some() {
+                let too_long = o.max_token_length > 0
+                    && if t.is_ascii() {
+                        t.len() > o.max_token_length
+                    } else {
+                        t.chars().nth(o.max_token_length).is_some()
+                    };
+                if too_long {
                     summary.max_length += 1;
                     return removed(t, "max_length");
                 }
-                if o.filter_numeric_tokens && DIGITS.is_match(t) {
+                let is_numeric = o.filter_numeric_tokens
+                    && if t.is_ascii() {
+                        !t.is_empty() && t.as_bytes().iter().all(u8::is_ascii_digit)
+                    } else {
+                        DIGITS.is_match(t)
+                    };
+                if is_numeric {
                     summary.numeric += 1;
                     return removed(t, "numeric");
                 }

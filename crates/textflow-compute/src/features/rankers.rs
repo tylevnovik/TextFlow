@@ -9,9 +9,14 @@ use super::{
 };
 use crate::{Keyword, KeywordMethod, Options, RunControl, StageRun, Tables, prepare::Prepared};
 use anyhow::Result;
+use foldhash::HashSet;
 use rayon::prelude::*;
 use serde_json::json;
-use std::{sync::Arc, time::Instant};
+use std::{
+    borrow::Cow,
+    sync::{Arc, LazyLock},
+    time::Instant,
+};
 use textflow_kernels::runtime;
 use textflow_language::semantic::{
     KeywordRole, compact_script, is_reporting_boundary, keyword_role, token_boundaries,
@@ -87,9 +92,12 @@ const ZH_BOUNDARIES: &[&str] = &[
     "进一步",
 ];
 
+static ZH_BOUNDARY_SET: LazyLock<HashSet<&'static str>> =
+    LazyLock::new(|| ZH_BOUNDARIES.iter().copied().collect());
+
 fn is_content(token: &str) -> bool {
     keyword_role(token) != KeywordRole::Boundary
-        && (token.is_ascii() || !ZH_BOUNDARIES.contains(&token))
+        && (token.is_ascii() || !ZH_BOUNDARY_SET.contains(token))
 }
 
 impl KeywordMethod {
@@ -109,15 +117,24 @@ impl KeywordMethod {
     }
 }
 
-fn normalize(token: &str) -> String {
-    token.trim().to_lowercase()
+fn normalize(token: &str) -> Cow<'_, str> {
+    let s = token.trim();
+    if s.bytes().all(|b| !b.is_ascii_uppercase())
+        && (s.is_ascii()
+            || s.chars()
+                .all(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c) || c.is_lowercase()))
+    {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.to_lowercase())
+    }
 }
 
-fn join_terms(tokens: &[String]) -> String {
+fn join_terms(tokens: &[&str]) -> String {
     let mut phrase =
-        String::with_capacity(tokens.iter().map(String::len).sum::<usize>() + tokens.len());
+        String::with_capacity(tokens.iter().map(|s| s.len()).sum::<usize>() + tokens.len());
     let mut previous = None;
-    for token in tokens {
+    for &token in tokens {
         if let Some(last) = previous
             && !(compact_script(last) && token.starts_with(compact_script))
         {
@@ -245,7 +262,8 @@ mod tests {
     #[test]
     fn phrase_boundaries_keep_dictionary_terms_and_mixed_scripts() {
         let terms = ["  AI", "语义", "模型", "Solar Energy "].map(normalize);
-        assert_eq!(join_terms(&terms), "ai 语义模型 solar energy");
+        let refs: Vec<&str> = terms.iter().map(Cow::as_ref).collect();
+        assert_eq!(join_terms(&refs), "ai 语义模型 solar energy");
         for stop in ["the", "of", "的", "，", "20.5"] {
             assert!(!is_content(stop), "{stop}");
         }

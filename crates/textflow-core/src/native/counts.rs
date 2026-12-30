@@ -12,7 +12,7 @@ use flate2::read::GzDecoder;
 use serde_json::{Value, json};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{BufReader, Write},
     sync::{Arc, Weak},
 };
 
@@ -57,10 +57,9 @@ impl SavedCounts {
                 "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND node_id=?3 AND kind='table'",
                 [field(artifact,"artifact_id"),run,field(artifact,"node_id")],|r|Ok((r.get(0)?,r.get(1)?))
             ).context("对照表已移除或所属节点不符")?;
-            let mut plain = vec![];
-            GzDecoder::new(&bytes[..]).read_to_end(&mut plain)?;
+            let decoder = BufReader::new(GzDecoder::new(&bytes[..]));
             counts
-                .read(i, &plain, usize::try_from(n)?)
+                .read_reader(i, decoder, usize::try_from(n)?)
                 .with_context(|| format!("无法对照 {key}"))?;
         }
         tx.commit()?;
@@ -196,12 +195,16 @@ impl SavedCounts {
             let basis = extras
                 .each_ref()
                 .map(|(_, s)| textflow_files::spreadsheet_text(s));
+            let cols: Vec<(&[Value], &[u32])> = columns
+                .iter()
+                .map(|key| table.column(key).expect("column from table.names()"))
+                .collect();
             for i in &items.visible {
                 for v in &shared {
                     csv.write_field(v.as_bytes())?;
                 }
-                for key in &columns {
-                    match table.cell(*i, key) {
+                for &(vals, codes) in &cols {
+                    match &vals[codes[*i] as usize] {
                         Value::String(s) => {
                             csv.write_field(textflow_files::spreadsheet_text(s).as_bytes())?
                         }

@@ -115,7 +115,11 @@ pub fn top_pairs_by(
         return Err("expected finite nonnegative normalized features and a positive limit");
     }
     let mut order = (0..size).collect::<Vec<_>>();
-    order.sort_unstable_by_key(|&i| &doc_ids[i]);
+    if size >= 16_384 && runtime::threads() > 1 {
+        runtime::install(|| order.par_sort_unstable_by_key(|&i| &doc_ids[i]));
+    } else {
+        order.sort_unstable_by_key(|&i| &doc_ids[i]);
+    }
     if order.windows(2).any(|w| doc_ids[w[0]] == doc_ids[w[1]]) {
         return Err("document ids must be unique");
     }
@@ -132,7 +136,7 @@ pub fn top_pairs_by(
     };
     // Bounded worker memory even for requests retaining the entire triangle.
     let bytes = size
-        .saturating_mul(16)
+        .saturating_mul(if metric == Metric::Cosine { 16 } else { 12 })
         .saturating_add(limit.min(possible).saturating_mul(24))
         .max(1);
     let workers = if size >= 512 && work >= 131_072 {
@@ -143,8 +147,17 @@ pub fn top_pairs_by(
         1
     };
     let calculate = |part: usize| {
-        let mut best = BinaryHeap::new();
-        let mut scores = vec![0.; size];
+        let mut best: BinaryHeap<Candidate> = BinaryHeap::new();
+        let mut scores = if metric == Metric::Cosine {
+            vec![0f64; size]
+        } else {
+            Vec::new()
+        };
+        let mut counts = if metric == Metric::Cosine {
+            Vec::new()
+        } else {
+            vec![0u32; size]
+        };
         let mut touched = Vec::new();
         // Stripes balance the upper triangle without changing the order of
         // floating-point products inside any dot product.
@@ -153,31 +166,10 @@ pub fn top_pairs_by(
                 break;
             }
             let start = offsets[left];
-            for (index, &weight) in weights[start..offsets[left + 1]].iter().enumerate() {
-                if weight == 0. {
-                    continue;
-                }
-                for &(right, other) in postings.after(start + index) {
-                    let v = if metric == Metric::Cosine {
-                        weight * other
-                    } else {
-                        1.
-                    };
-                    if v == 0. {
-                        continue;
-                    }
-                    if scores[right] == 0. {
-                        touched.push(right);
-                    }
-                    scores[right] += v;
-                }
-            }
+            let end_off = offsets[left + 1];
             let mut offer = |right: usize, accumulated: f64| {
                 let score = if metric == Metric::Cosine && minimum == 1. {
-                    // A dot product of two identical normalized rows can be
-                    // just below one. Never use the display precision to admit
-                    // near matches, even if the dot product rounded up to one.
-                    let a = offsets[left]..offsets[left + 1];
+                    let a = start..end_off;
                     let b = offsets[right]..offsets[right + 1];
                     let error = (8. + 2. * a.len().min(b.len()) as f64) * f64::EPSILON;
                     if (accumulated - 1.).abs() > error || !same_direction(terms, weights, a, b) {
@@ -195,21 +187,117 @@ pub fn top_pairs_by(
                     }
                 };
                 if score >= minimum {
+                    if best.len() == limit
+                        && let Some(worst) = best.peek()
+                        && score * 1_000_000.0 < (worst.0.0 as f64) - 1.0
+                    {
+                        return;
+                    }
                     let item = Candidate(Reverse(millionths(score)), rank[left], rank[right]);
                     retain(&mut best, item, limit);
                 }
             };
-            if minimum <= 0. {
-                for (right, score) in scores.iter().enumerate().skip(left + 1) {
-                    offer(right, *score)
+            if metric == Metric::Cosine {
+                if size > 8192 && minimum > 0. {
+                    for tile_start in (left + 1..size).step_by(4096) {
+                        let tile_end = (tile_start + 4096).min(size);
+                        for (index, &weight) in weights[start..end_off].iter().enumerate() {
+                            if weight == 0. {
+                                continue;
+                            }
+                            let (pdocs, pweights) = postings.after_cos(start + index);
+                            let lo = pdocs.partition_point(|&d| (d as usize) < tile_start);
+                            let hi = pdocs[lo..].partition_point(|&d| (d as usize) < tile_end) + lo;
+                            for (&right_u, &other) in pdocs[lo..hi].iter().zip(&pweights[lo..hi]) {
+                                let right = right_u as usize;
+                                let v = weight * other;
+                                if v == 0. {
+                                    continue;
+                                }
+                                if scores[right] == 0. {
+                                    touched.push(right);
+                                }
+                                scores[right] += v;
+                            }
+                        }
+                        for &right in &touched {
+                            offer(right, scores[right]);
+                        }
+                        if touched.len() > (tile_end - tile_start) / 4 {
+                            scores[tile_start..tile_end].fill(0.);
+                            touched.clear();
+                        } else {
+                            for right in touched.drain(..) {
+                                scores[right] = 0.;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                for (index, &weight) in weights[start..end_off].iter().enumerate() {
+                    if weight == 0. {
+                        continue;
+                    }
+                    let (pdocs, pweights) = postings.after_cos(start + index);
+                    for (&right_u, &other) in pdocs.iter().zip(pweights) {
+                        let right = right_u as usize;
+                        let v = weight * other;
+                        if v == 0. {
+                            continue;
+                        }
+                        if scores[right] == 0. {
+                            touched.push(right);
+                        }
+                        scores[right] += v;
+                    }
+                }
+                if minimum <= 0. {
+                    for (right, &score) in scores.iter().enumerate().skip(left + 1) {
+                        offer(right, score);
+                    }
+                } else {
+                    for &right in &touched {
+                        offer(right, scores[right]);
+                    }
+                }
+                if touched.len() > (size - left) / 4 {
+                    scores[left + 1..].fill(0.);
+                    touched.clear();
+                } else {
+                    for right in touched.drain(..) {
+                        scores[right] = 0.;
+                    }
                 }
             } else {
-                for &right in &touched {
-                    offer(right, scores[right]);
+                for (index, &weight) in weights[start..end_off].iter().enumerate() {
+                    if weight == 0. {
+                        continue;
+                    }
+                    for &right_u in postings.after_set(start + index) {
+                        let right = right_u as usize;
+                        if counts[right] == 0 {
+                            touched.push(right);
+                        }
+                        counts[right] += 1;
+                    }
                 }
-            }
-            for right in touched.drain(..) {
-                scores[right] = 0.;
+                if minimum <= 0. {
+                    for (right, &c) in counts.iter().enumerate().skip(left + 1) {
+                        offer(right, c as f64);
+                    }
+                } else {
+                    for &right in &touched {
+                        offer(right, counts[right] as f64);
+                    }
+                }
+                if touched.len() > (size - left) / 4 {
+                    counts[left + 1..].fill(0);
+                    touched.clear();
+                } else {
+                    for right in touched.drain(..) {
+                        counts[right] = 0;
+                    }
+                }
             }
         }
         best
@@ -289,11 +377,14 @@ fn retain(best: &mut BinaryHeap<Candidate>, item: Candidate, limit: usize) {
     }
 }
 
-/// Transpose into contiguous posting lists. Store the suffix for each CSR
-/// entry so searches need neither hashing nor a binary search in inner loops.
+/// SoA posting lists: separate contiguous `u32` doc IDs and optional `f64`
+/// weights (empty for Jaccard/Dice). `tails` stores `pos + 1`, and `col_of`
+/// is avoided by looking up the column end via `starts` in a compact `ends`.
 struct PostingIndex {
-    postings: Vec<(usize, f64)>,
-    tails: Vec<(usize, usize)>,
+    posting_docs: Vec<u32>,
+    posting_weights: Vec<f64>,
+    tails: Vec<u32>,
+    tail_ends: Vec<u32>,
     products: usize,
     lengths: Vec<usize>,
 }
@@ -304,11 +395,13 @@ impl PostingIndex {
         weights: &[f64],
         metric: Metric,
     ) -> Result<Self, &'static str> {
+        let size = offsets.len() - 1;
+        if size > u32::MAX as usize || terms.len() > u32::MAX as usize {
+            return Err("similarity index exceeds u32 capacity");
+        }
         let compact;
         let columns =
             if terms.iter().copied().max().unwrap_or(0) > terms.len().saturating_mul(2).max(4096) {
-                // CSR column indices can be arbitrarily large. Compress sparse IDs
-                // before allocating storage based on their maximum.
                 let mut lookup = HashMap::new();
                 compact = terms
                     .iter()
@@ -334,15 +427,23 @@ impl PostingIndex {
             products = products.saturating_add(freq.saturating_mul(freq.saturating_sub(1)) / 2);
             starts[i + 1] += starts[i];
         }
-        let mut postings = vec![(0usize, 0f64); starts[n]];
+        let nnz = starts[n];
+        let mut posting_docs = vec![0u32; nnz];
+        let mut posting_weights = if metric == Metric::Cosine {
+            vec![0f64; nnz]
+        } else {
+            Vec::new()
+        };
         let mut write = starts[..n].to_vec();
-        let mut tails = vec![(0usize, 0usize); terms.len()];
+        let mut tails = vec![0u32; terms.len()];
+        let mut tail_ends = vec![0u32; terms.len()];
         let mut lengths = if metric == Metric::Cosine {
             Vec::new()
         } else {
-            Vec::with_capacity(offsets.len() - 1)
+            Vec::with_capacity(size)
         };
         for (left, bounds) in offsets.windows(2).enumerate() {
+            let left_u = left as u32;
             let mut count = 0;
             for offset in bounds[0]..bounds[1] {
                 if weights[offset] == 0. {
@@ -350,29 +451,45 @@ impl PostingIndex {
                 }
                 let column = columns[offset];
                 let pos = write[column];
-                if pos > starts[column] && postings[pos - 1].0 == left {
+                if pos > starts[column] && posting_docs[pos - 1] == left_u {
                     return Err("duplicate term in row");
                 }
-                postings[pos] = (left, weights[offset]);
+                posting_docs[pos] = left_u;
+                if metric == Metric::Cosine {
+                    posting_weights[pos] = weights[offset];
+                }
                 count += 1;
                 write[column] += 1;
-                tails[offset] = (pos + 1, starts[column + 1]);
+                tails[offset] = (pos + 1) as u32;
+                tail_ends[offset] = starts[column + 1] as u32;
             }
             if metric != Metric::Cosine {
                 lengths.push(count);
             }
         }
         Ok(Self {
-            postings,
+            posting_docs,
+            posting_weights,
             tails,
+            tail_ends,
             products,
             lengths,
         })
     }
     #[inline]
-    fn after(&self, offset: usize) -> &[(usize, f64)] {
-        let (begin, end) = self.tails[offset];
-        &self.postings[begin..end]
+    fn after_cos(&self, offset: usize) -> (&[u32], &[f64]) {
+        let begin = self.tails[offset] as usize;
+        let end = self.tail_ends[offset] as usize;
+        (
+            &self.posting_docs[begin..end],
+            &self.posting_weights[begin..end],
+        )
+    }
+    #[inline]
+    fn after_set(&self, offset: usize) -> &[u32] {
+        let begin = self.tails[offset] as usize;
+        let end = self.tail_ends[offset] as usize;
+        &self.posting_docs[begin..end]
     }
 }
 

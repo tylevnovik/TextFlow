@@ -2,7 +2,7 @@
 //! input. Model vectors have norm one. Arithmetic centroids usually do not.
 use crate::features::spherical::Row;
 use crate::tuning::EvaluationDistance as Metric;
-use std::collections::BTreeMap;
+use foldhash::HashMap;
 
 #[derive(Clone, Copy)]
 pub(super) enum Point<'a> {
@@ -86,7 +86,7 @@ pub(super) struct Sum {
     count: usize,
     x: f64,
     y: f64,
-    values: BTreeMap<usize, f64>,
+    values: HashMap<usize, f64>,
 }
 
 impl Sum {
@@ -107,11 +107,12 @@ impl Sum {
 
     pub fn finish(self) -> Mean {
         let n = self.count as f64;
-        let row = self
+        let mut row = self
             .values
             .into_iter()
             .map(|(i, v)| (i, v / n))
             .collect::<Row>();
+        row.sort_unstable_by_key(|&(i, _)| i);
         let norm = row.iter().map(|&(_, v)| v * v).sum::<f64>().sqrt();
         Mean {
             count: self.count,
@@ -135,6 +136,12 @@ impl Mean {
         } else {
             Point::Vector(&self.row, self.norm)
         }
+    }
+    pub fn row(&self) -> &[(usize, f64)] {
+        &self.row
+    }
+    pub fn norm(&self) -> f64 {
+        self.norm
     }
 }
 

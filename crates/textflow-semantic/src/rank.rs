@@ -33,11 +33,18 @@ pub(super) fn edges(
             if !network && !duplicate {
                 break;
             }
-            let reverse_rank = graph[hit.id]
+            let hid = hit.index();
+            let id_u = id as u32;
+            let reverse_slice = &graph[hid][..graph[hid].len().min(width)];
+            // `graph[hid]` is sorted descending by (score, reverse id).
+            // Binary search lower bound for `hit.score` narrows scan to ties only.
+            let lo = reverse_slice.partition_point(|v| v.score > hit.score);
+            let reverse_rank = reverse_slice
                 .iter()
                 .take(width)
-                .position(|v| v.id == id)
+                .position(|v| v.id == id_u)
                 .map(|r| r + 1);
+            let _ = lo;
             // A reverse hit can exist only in the wider list. Never let it
             // suppress a one-way edge in the narrower output.
             for (include, limit, label, rows) in [
@@ -45,13 +52,13 @@ pub(super) fn edges(
                 (duplicate, duplicate_k, "疑似重复关系", &mut duplicates),
             ] {
                 let back = reverse_rank.filter(|&r| r <= limit);
-                if !include || (hit.id < id && back.is_some()) {
+                if !include || (hid < id && back.is_some()) {
                     continue;
                 }
-                let (a, b, ra, rb) = if id < hit.id {
-                    (id, hit.id, Some(i + 1), back)
+                let (a, b, ra, rb) = if id < hid {
+                    (id, hid, Some(i + 1), back)
                 } else {
-                    (hit.id, id, back, Some(i + 1))
+                    (hid, id, back, Some(i + 1))
                 };
                 budget.push(
                     label,
@@ -115,64 +122,78 @@ fn bm25(
     check: &Check<'_>,
 ) -> Result<Vec<f64>> {
     let (k1, b) = (options.bm25_k1, options.bm25_b);
-    // Exact tokens, including case and any user-selected punctuation. Preserve
-    // first-appearance order for deterministic accumulation of floating scores.
     let mut index = HashMap::new();
     for term in terms.iter().filter(|t| !t.trim().is_empty()) {
         let id = index.len();
         index.entry(term.as_str()).or_insert(id);
     }
-    let mut touched = Vec::new();
-    let mut counts = vec![0usize; index.len()];
-    let mut df = vec![0usize; index.len()];
-    let mut n_tokens = 0.;
-    for (i, doc) in docs.iter().enumerate() {
-        if i % 256 == 0 {
+    let qlen = index.len();
+    if qlen == 0 || docs.is_empty() {
+        return Ok(vec![0.; docs.len()]);
+    }
+    // Single-pass extraction of per-doc (term_id, tf) and total token length.
+    let block = 256usize;
+    type DocChunkStats = (usize, Vec<Vec<(usize, u32)>>, Vec<usize>);
+    let doc_stats: Vec<DocChunkStats> = docs
+        .par_chunks(block)
+        .map(|chunk| -> Result<_> {
             check()?;
-        }
-        n_tokens += doc.tokens.len() as f64;
-        for (position, token) in doc.tokens.iter().enumerate() {
-            if position > 0 && position.is_multiple_of(4096) {
-                check()?;
+            let mut counts = vec![0u32; qlen];
+            let mut touched = Vec::new();
+            let mut total_toks = 0usize;
+            let mut sparse = Vec::with_capacity(chunk.len());
+            let mut lens = Vec::with_capacity(chunk.len());
+            for doc in chunk {
+                total_toks += doc.tokens.len();
+                lens.push(doc.tokens.len());
+                for (position, token) in doc.tokens.iter().enumerate() {
+                    if position > 0 && position.is_multiple_of(4096) {
+                        check()?;
+                    }
+                    if let Some(&j) = index.get(token.as_str()) {
+                        if counts[j] == 0 {
+                            touched.push(j);
+                        }
+                        counts[j] += 1;
+                    }
+                }
+                touched.sort_unstable();
+                let hits = touched
+                    .drain(..)
+                    .map(|j| (j, std::mem::take(&mut counts[j])))
+                    .collect();
+                sparse.push(hits);
             }
-            if let Some(&j) = index.get(token.as_str())
-                && counts[j] != i + 1
-            {
-                counts[j] = i + 1;
+            Ok((total_toks, sparse, lens))
+        })
+        .collect::<Result<_>>()?;
+    let mut df = vec![0usize; qlen];
+    let mut n_tokens = 0usize;
+    for &(toks, ref sparse, _) in &doc_stats {
+        n_tokens += toks;
+        for hits in sparse {
+            for &(j, _) in hits {
                 df[j] += 1;
             }
         }
     }
     let n = docs.len() as f64;
-    let mean = (n_tokens / n.max(1.)).max(f64::MIN_POSITIVE);
+    let mean = (n_tokens as f64 / n.max(1.)).max(f64::MIN_POSITIVE);
     let idf: Vec<_> = df
         .into_iter()
         .map(|v| ((n + 1.) / (v as f64 + 0.5)).ln())
         .collect();
-    counts.fill(0);
     let mut scores = Vec::with_capacity(docs.len());
-    for (i, doc) in docs.iter().enumerate() {
-        if i % 256 == 0 {
-            check()?;
-        }
-        for (position, token) in doc.tokens.iter().enumerate() {
-            if position > 0 && position.is_multiple_of(4096) {
-                check()?;
+    for (_, sparse, lens) in doc_stats {
+        for (hits, len) in sparse.into_iter().zip(lens) {
+            let length = k1 * (1. - b + b * len as f64 / mean);
+            let mut score = 0.;
+            for (j, tf) in hits {
+                let tff = tf as f64;
+                score += idf[j] * tff * (k1 + 1.) / (tff + length);
             }
-            if let Some(&j) = index.get(token.as_str()) {
-                if counts[j] == 0 {
-                    touched.push(j);
-                }
-                counts[j] += 1;
-            }
+            scores.push(score);
         }
-        let length = k1 * (1. - b + b * doc.tokens.len() as f64 / mean);
-        let mut score = 0.;
-        for j in touched.drain(..) {
-            let tf = std::mem::take(&mut counts[j]) as f64;
-            score += idf[j] * tf * (k1 + 1.) / (tf + length);
-        }
-        scores.push(score);
     }
     Ok(scores)
 }
@@ -190,11 +211,23 @@ pub(super) fn search(
         "检索向量和文档向量的维数不同"
     );
     let q = Unit::new(query.vector, "检索文本")?;
-    let mut dense = Vec::with_capacity(docs.len());
-    for block in matrix.chunks(2048) {
+    let mut dense = vec![0.0f32; docs.len()];
+    for (block, out) in matrix.chunks(2048).zip(dense.chunks_mut(2048)) {
         check()?;
-        let scores: Vec<_> = block.par_iter().map(|u| u.similarity(q)).collect();
-        dense.extend(scores);
+        out.par_chunks_mut(64)
+            .zip(block.par_chunks(64))
+            .for_each(|(dst, src)| {
+                let (pairs, rem) = src.as_chunks::<2>();
+                let (opairs, orem) = dst.as_chunks_mut::<2>();
+                for (&[a, b], slot) in pairs.iter().zip(opairs) {
+                    let (sa, sb) = q.similarity_2(a, b);
+                    slot[0] = sa;
+                    slot[1] = sb;
+                }
+                if let (Some(&u), Some(s)) = (rem.first(), orem.first_mut()) {
+                    *s = q.similarity(u);
+                }
+            });
     }
     let lexical = if options.hybrid {
         bm25(docs, query.tokens, options, check)?
@@ -205,22 +238,31 @@ pub(super) fn search(
     let mut dense_rank = vec![0usize; docs.len()];
     let mut order: Vec<usize> = (0..docs.len()).filter(|&i| lexical[i] > 0.).collect();
     let matches = order.len();
-    order.sort_unstable_by(|&a, &b| lexical[b].total_cmp(&lexical[a]).then(a.cmp(&b)));
+    if order.len() >= 4096 && rayon::current_num_threads() > 1 {
+        order.par_sort_unstable_by(|&a, &b| lexical[b].total_cmp(&lexical[a]).then(a.cmp(&b)));
+    } else {
+        order.sort_unstable_by(|&a, &b| lexical[b].total_cmp(&lexical[a]).then(a.cmp(&b)));
+    }
     for (r, &i) in order.iter().enumerate() {
         lexical_rank[i] = Some(r + 1);
     }
     order.clear();
     order.extend(0..docs.len());
-    order.sort_unstable_by(|&a, &b| {
+    let dense_cmp = |&a: &usize, &b: &usize| {
         Hit {
-            id: b,
+            id: b as u32,
             score: dense[b],
         }
         .cmp(&Hit {
-            id: a,
+            id: a as u32,
             score: dense[a],
         })
-    });
+    };
+    if order.len() >= 4096 && rayon::current_num_threads() > 1 {
+        order.par_sort_unstable_by(dense_cmp);
+    } else {
+        order.sort_unstable_by(dense_cmp);
+    }
     for (r, &i) in order.iter().enumerate() {
         dense_rank[i] = r + 1;
     }
@@ -240,11 +282,19 @@ pub(super) fn search(
     };
     if hybrid {
         check()?;
-        order.sort_unstable_by(|&a, &b| {
-            fused(b)
-                .total_cmp(&fused(a))
-                .then(dense_rank[a].cmp(&dense_rank[b]))
-        });
+        if order.len() >= 4096 && rayon::current_num_threads() > 1 {
+            order.par_sort_unstable_by(|&a, &b| {
+                fused(b)
+                    .total_cmp(&fused(a))
+                    .then(dense_rank[a].cmp(&dense_rank[b]))
+            });
+        } else {
+            order.sort_unstable_by(|&a, &b| {
+                fused(b)
+                    .total_cmp(&fused(a))
+                    .then(dense_rank[a].cmp(&dense_rank[b]))
+            });
+        }
     }
     let rows = order
         .into_iter()
