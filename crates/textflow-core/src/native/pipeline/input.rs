@@ -26,7 +26,7 @@ pub struct Scope {
 /// The corpus snapshot is the full original projection (including unknown
 /// metadata), whereas the compute query owns only the columns it needs. Once a
 /// row is serialized, move its large strings to the query without cloning.
-fn document(mut row: Value, expanded: bool, raw: bool) -> Document {
+pub(super) fn document(mut row: Value, expanded: bool, raw: bool) -> Document {
     fn take(v: &mut Value) -> Option<String> {
         match v.take() {
             Value::String(s) => Some(s),

@@ -28,6 +28,19 @@ pub(super) struct Identity {
     revision: i64,
     digest: String,
 }
+/// Only the position of a node is guaranteed irrelevant to computation AND file delivery.
+/// Unknown extensions, workflow identity, order, disabled flags and sink options stay in the key.
+pub(super) fn layout_independent_hash(graph: &crate::workflow::Workflow) -> Result<String> {
+    let mut v = serde_json::to_value(graph)?;
+    if let Some(nodes) = v["nodes"].as_array_mut() {
+        for node in nodes {
+            if let Some(n) = node.as_object_mut() {
+                n.remove("position");
+            }
+        }
+    }
+    store::digest(&v)
+}
 impl Identity {
     pub fn read(
         db: &Connection,

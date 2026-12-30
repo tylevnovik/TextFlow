@@ -319,42 +319,45 @@ impl Editor {
             }),
             _ => None,
         };
-        row()
-            .w_full()
-            .gap(px(10.))
-            .flex_shrink_0()
-            .child(
-                col()
-                    .min_w_0()
-                    .flex_1()
-                    .child(bold(item.label.clone(), 13.5, p.ink))
-                    .when_some(caption, |d, caption| d.child(tiny(caption, p))),
-            )
-            .child(
-                self.mark_probe(
-                    studio,
+        // Keep the caption, input and picker together when the orb needs to move.
+        studio.orb_form_action(
+            row()
+                .w_full()
+                .gap(px(10.))
+                .flex_shrink_0()
+                .child(
                     col()
-                        .w(px(252.))
                         .min_w_0()
-                        .child(Input::new(input).h(px(35.)).aria_label(item.label.clone())),
-                    format!("form-input-{}", item.key),
-                ),
-            )
-            .child(
-                self.mark_probe(
-                    studio,
-                    div().flex_shrink_0().child(
-                        ActionButton::new(
-                            ("form-choices", i),
-                            "选择",
-                            cx.listener(move |s, _, w, cx| s.open_choices(i, w, cx)),
-                        )
-                        .small()
-                        .icon(Icon::Search),
+                        .flex_1()
+                        .child(bold(item.label.clone(), 13.5, p.ink))
+                        .when_some(caption, |d, caption| d.child(tiny(caption, p))),
+                )
+                .child(
+                    self.mark_probe(
+                        studio,
+                        col()
+                            .w(px(252.))
+                            .min_w_0()
+                            .child(Input::new(input).h(px(35.)).aria_label(item.label.clone())),
+                        format!("form-input-{}", item.key),
                     ),
-                    id,
+                )
+                .child(
+                    self.mark_probe(
+                        studio,
+                        div().flex_shrink_0().child(
+                            ActionButton::new(
+                                ("form-choices", i),
+                                "选择",
+                                cx.listener(move |s, _, w, cx| s.open_choices(i, w, cx)),
+                            )
+                            .small()
+                            .icon(Icon::Search),
+                        ),
+                        id,
+                    ),
                 ),
-            )
+        )
     }
     pub(super) fn checklist(
         &self,

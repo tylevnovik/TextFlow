@@ -284,9 +284,13 @@ pub(super) fn create(cfg: &Config, projects: &Path, p: &Value) -> Result<Value> 
     Ok(summary(&dest, &m))
 }
 
-pub(super) fn save(db_dir: &Path, p: &Value) -> Result<Value> {
+pub(super) fn save(
+    db_dir: &Path,
+    p: &Value,
+    session: &mut super::WorkflowSession,
+) -> Result<Value> {
     let project_id = field(p, "id");
-    store::mutate(db_dir, project_id, |_, m| {
+    let edit = |m: &mut Value| {
         let project_rules = m["settings"]["dictionary_baseline"] == "project";
         for (key, v) in p.as_object().context("请检查项目设置")? {
             match key.as_str() {
@@ -315,7 +319,19 @@ pub(super) fn save(db_dir: &Path, p: &Value) -> Result<Value> {
             "请选择有效工作流"
         );
         Ok(summary(db_dir, m))
-    })
+    };
+    if p.as_object().is_some_and(|v| {
+        v.keys().all(|k| {
+            matches!(
+                k.as_str(),
+                "id" | "workflow_definitions" | "active_workflow_id"
+            )
+        })
+    }) {
+        session.save_graph(db_dir, project_id, edit)
+    } else {
+        store::mutate(db_dir, project_id, |_, m| edit(m))
+    }
 }
 
 pub(super) fn open(projects: &Path, key: &str) -> Result<Value> {

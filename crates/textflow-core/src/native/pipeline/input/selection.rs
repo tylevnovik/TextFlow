@@ -28,6 +28,7 @@ pub struct InputPreview {
     pub unknown_years: usize,
     pub examples: Vec<(String, String)>,
     pub has_later_steps: bool,
+    pub research_coverage: Vec<String>,
 }
 
 impl Selection {
@@ -186,6 +187,7 @@ impl Selection {
             unknown_years: 0,
             examples: Vec::new(),
             has_later_steps,
+            research_coverage: Vec::new(),
         };
         for doc in docs.iter().filter(|d| self.matches(d)) {
             p.matched += 1;

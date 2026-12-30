@@ -150,10 +150,18 @@ impl Job<'_> {
         })
     }
 
-    fn package(&self, report: Report, archive: &mut history::ArchiveCache) -> Result<Product> {
+    fn package(&self, mut report: Report, archive: &mut history::ArchiveCache) -> Result<Product> {
         let target = &self.target;
         let check = || target.control.check();
+        let views =
+            super::views::evaluate(target.plan, None, Some(&report.tables), target.control)?;
+        for view in &views {
+            view.record(&mut report);
+        }
         let mut files = exchange::analysis_report(&report, target.title)?;
+        for view in &views {
+            files.sheets.push(view.sheet()?);
+        }
         for table in &mut files.sheets {
             table.set_checkpoint(&check);
         }

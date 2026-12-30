@@ -333,7 +333,7 @@ catalog! {
          "无需连线", "画布分组", "分组 画布区域 分组框 可视分组 节点整理"),
     }
 
-    ("export", "导出与报告", FileDown, "保存表格、图片或网页报告") {
+    ("export", "图表与导出", FileDown, "映射表格、制作图形或保存报告") {
         ("save_csv", FileText, "导出 CSV 表格",
          "把表格存成纯文本，可选择逗号或制表符等分隔方式",
          "词频表 → 用逗号分隔各列的文本文件",
@@ -350,6 +350,22 @@ catalog! {
          "生成可在浏览器里打开的报告，可附图表和审计摘要",
          "分析表和图 → 浏览器可打开的报告",
          "分析结果", "HTML 报告", "保存 HTML 报告 网页导出 图文报告 离线报告 审计摘要"),
+        ("table_input", FolderInput, "读取数据表",
+         "选择历史结果或粘贴带列名的外部表格",
+         "历史词频表 → 可复用的数据行",
+         "CSV 或历史表","数据行","数据表输入 CSV TSV Excel 剪贴板 历史 结果 载入"),
+        ("map_terms", ListFilter, "映射词项与权重",
+         "选择两列，合并重复词并筛选数值",
+         "词项和次数 → 按权重排序的词",
+         "任意数据表","词项与权重","字段 映射 聚合 tf df 加总 词频表"),
+        ("word_cloud", ChartScatter, "绘制词云图",
+         "用字号表现词项权重，设置数量和配色",
+         "词项与权重 → 词云图",
+         "词项与权重","词云图","可视化 词云 word cloud 图表"),
+        ("ranking_chart", ChartColumn, "绘制排行图",
+         "按权重从高到低绘制横向条形图",
+         "词项与权重 → 词项排行图",
+         "词项与权重","排行图","可视化 排行图 柱状图 条形图 图表"),
     }
 }
 
@@ -369,13 +385,16 @@ mod tests {
             .iter()
             .map(|d| (d["type"].as_str().unwrap(), d["title"].as_str().unwrap()));
         let mut kinds = HashSet::new();
-        for (kind, title) in standard.chain(textflow_core::semantic::NODES.iter().copied()) {
+        for (kind, title) in standard
+            .chain(textflow_core::semantic::NODES.iter().copied())
+            .chain(textflow_core::views::NODES.iter().copied())
+        {
             assert!(kinds.insert(kind), "duplicate built-in {kind}");
             let card = entry(kind).unwrap_or_else(|| panic!("missing card for {kind}"));
             assert!(card.matches(title), "{kind} must match {title}");
             assert!(card.matches(kind));
         }
-        assert_eq!(kinds.len(), 63);
+        assert_eq!(kinds.len(), 63 + textflow_core::views::NODES.len());
         assert_eq!(ENTRIES.len(), kinds.len());
         assert!(entry("wasm_abc").is_none());
         assert!(entry("future_node").is_none());

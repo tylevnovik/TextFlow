@@ -331,11 +331,18 @@ impl Studio {
         };
         self.grid.scroll.scroll_to_item(0, ScrollStrategy::Top);
         reset(&self.inspector);
-        if (self.packed().is_some() || length >= 4096)
-            && (self.page == Page::Corpus
-                || self.page == Page::Dictionary
-                || self.page == Page::History && self.history.tab == 4
-                || self.page == Page::Results && self.analysis.active_table().is_some())
+        // SVG layout and rasterization stay on a worker even for a one-row chart.
+        let figure = self.page == Page::Results
+            && matches!(
+                textflow_core::result_base(&view.result),
+                "term_cloud" | "term_ranking"
+            );
+        if figure
+            || (self.packed().is_some() || length >= 4096)
+                && (self.page == Page::Corpus
+                    || self.page == Page::Dictionary
+                    || self.page == Page::History && self.history.tab == 4
+                    || self.page == Page::Results && self.analysis.active_table().is_some())
         {
             let ws = self.ws.clone();
             let values = if self.page == Page::Results {
@@ -346,6 +353,11 @@ impl Studio {
                 None
             };
             let dict = self.dict.loaded.clone();
+            let preview = if figure && values.is_none() {
+                records.iter().take(160).cloned().collect::<Vec<_>>()
+            } else {
+                vec![]
+            };
             let mut selection = self.grid.items.for_rebuild();
             // While the filter is pending, no operation can accidentally use
             // a stale selection, e.g. running quick statistics on all rows.
@@ -396,7 +408,7 @@ impl Studio {
                         let items = match view.page {
                             Page::Corpus => ws.corpus.as_slice(),
                             Page::Dictionary => rows(&dict["entries"]),
-                            _ => values.as_ref().map_or(&[][..], |table| {
+                            _ => values.as_ref().map_or(preview.as_slice(), |table| {
                                 table.index();
                                 rows(table.data())
                             }),

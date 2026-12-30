@@ -44,6 +44,17 @@ pub(super) fn parameter_changes(g: &Workflow, ws: &Workspace) -> String {
             let Some(actual) = node.config.get(key) else {
                 continue;
             };
+            if key == "table_text"
+                && let Some(text) = actual.as_str().filter(|s| !s.is_empty())
+            {
+                lines.push(format!(
+                    "{} · {}    已粘贴 {} 字节，内容随流程保存",
+                    node.label,
+                    p.label,
+                    text.len()
+                ));
+                continue;
+            }
             let default = &defaults[key];
             if default != actual {
                 lines.push(format!(

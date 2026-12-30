@@ -27,7 +27,10 @@ fn setup() -> Result<(tempfile::TempDir, Config, Session, Box<Workspace>)> {
     let ws = call(&mut s, CreateProject, json!({"name":"语义分析测试"}))?
         .workspace
         .unwrap();
-    assert_eq!(ws.node_definitions.len(), 63);
+    assert_eq!(
+        ws.node_definitions.len(),
+        63 + textflow_core::views::NODES.len()
+    );
     assert_eq!(ws.model_root, config.workspace.join("models"));
     Ok((dir, config, s, ws))
 }

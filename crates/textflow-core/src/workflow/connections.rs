@@ -74,6 +74,21 @@ impl Workflow {
         target: &Node,
         input: &Port,
     ) -> Result<ConnectionRoute> {
+        if crate::views::is_view(&source.node_type) {
+            ensure!(
+                matches!(
+                    target.node_type.as_str(),
+                    "map_terms"
+                        | "word_cloud"
+                        | "ranking_chart"
+                        | "save_png"
+                        | "save_html_report"
+                        | "save_csv"
+                        | "save_xlsx"
+                ),
+                "请把数据表连到字段映射、图表或导出节点"
+            );
+        }
         let tokens = needs_tokens(output, input);
         target.check_early_link(source, &output.port_id, &input.port_id, tokens)?;
         ensure!(

@@ -23,6 +23,11 @@ pub struct Workflow {
 }
 
 impl Workflow {
+    pub fn has_table_source(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| n.node_type == "table_input" && !n.bypassed())
+    }
     /// Same canonical identity as the workflow recorded by a successful run.
     pub fn snapshot_hash(&self) -> Result<String> {
         crate::native::snapshot_digest(&serde_json::to_value(self)?)
@@ -220,6 +225,12 @@ impl Compatibility {
                 ))
     }
     pub fn accepts(&self, source: &str, target: &str) -> bool {
+        if matches!(source, "ViewRows" | "WeightedTerms" | "TermFigure") {
+            return source == target
+                || target == "AnyAnalysisResult"
+                || target == "AnyTable"
+                || (source == "TermFigure" && target == "AnyRenderable");
+        }
         if target == "SemanticInput" {
             return matches!(source, "TokenCorpus" | "FilteredTokenCorpus");
         }

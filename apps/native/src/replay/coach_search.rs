@@ -88,6 +88,17 @@ impl Host {
             report.push(json!({"question":question, "manual":topic.reference().0, "answer":reply}));
         }
         self.frame("beginner-orb", cx).await?;
+        self.ask_orb("有词频表怎么做词云？", true, cx).await?;
+        let (_, reply) = self
+            .update(cx, |s, _, _| s.orb_readout())?
+            .context("missing figure answer")?;
+        ensure!(
+            ["映射词项与权重", "tf", "df", "排行图"]
+                .iter()
+                .all(|text| reply.contains(text)),
+            "figure explanation misses the meaning of the selected weight: {reply}"
+        );
+        self.frame("beginner-term-cloud", cx).await?;
         self.coach_card_button("coach-hide", cx)?;
         self.ready(cx).await?;
         for ((topic, question), row) in cases().zip(&mut report) {

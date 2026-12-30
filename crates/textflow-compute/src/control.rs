@@ -105,6 +105,22 @@ pub struct TableStep {
 }
 
 impl TableStep {
+    /// Resolve named fallbacks in one place for the compiler, inspector and executor.
+    /// An explicit input always wins, even when the table has no rows.
+    pub fn input_key<'a>(&'a self, port: &str) -> Option<&'a str> {
+        self.inputs
+            .get(port)
+            .map(String::as_str)
+            .or_else(|| match (&self.action, port) {
+                (Transform::JoinResults(c), "left_table_in") => Some(c.left_artifact.as_str()),
+                (Transform::JoinResults(c), "right_table_in") => Some(c.right_artifact.as_str()),
+                (Transform::ResultGate(c), "metric_table_in") => Some(c.metric_artifact.as_str()),
+                (Transform::ResultGate(_), "payload_in") => self.input_key("metric_table_in"),
+                _ => None,
+            })
+            .filter(|key| !key.trim().is_empty())
+    }
+
     pub(crate) fn run(
         &self,
         t: &mut Tables,
@@ -112,16 +128,17 @@ impl TableStep {
         preview: bool,
     ) -> Result<()> {
         let timer = Instant::now();
-        let read = |port: &str, fallback: &str| -> Result<Vec<Value>> {
-            let key = self.inputs.get(port).map_or(fallback, String::as_str);
-            ensure!(!key.is_empty(), "缺少表格端口 {port} 的输入");
+        let read = |port: &str| -> Result<Vec<Value>> {
+            let key = self
+                .input_key(port)
+                .ok_or_else(|| anyhow::anyhow!("缺少表格端口 {port} 的输入"))?;
             Ok(t.view(key, usize::MAX)?.1)
         };
         let (key, method, input, count, sample, summary) = match &self.action {
             Transform::WasmTable(config) => return self.run_wasm(config, t, ops, preview),
             Transform::JoinResults(config) => {
-                let left = read("left_table_in", &config.left_artifact)?;
-                let right = read("right_table_in", &config.right_artifact)?;
+                let left = read("left_table_in")?;
+                let right = read("right_table_in")?;
                 let joined = config.apply(&left, &right)?;
                 let output = joined.len();
                 let samples = if preview {
@@ -140,7 +157,7 @@ impl TableStep {
                 )
             }
             Transform::ConditionalRouter(cfg) => {
-                let rows = read("table_in", "")?;
+                let rows = read("table_in")?;
                 let test = cfg.compile()?;
                 let (yes, no): (Vec<_>, Vec<_>) = rows
                     .into_iter()
@@ -161,10 +178,10 @@ impl TableStep {
                 )
             }
             Transform::ResultGate(cfg) => {
-                let metrics = read("metric_table_in", &cfg.metric_artifact)?;
+                let metrics = read("metric_table_in")?;
                 let observed = cfg.observed(&metrics);
                 let rows = if self.inputs.contains_key("payload_in") {
-                    read("payload_in", "")?
+                    read("payload_in")?
                 } else {
                     metrics
                 };
@@ -187,7 +204,7 @@ impl TableStep {
                 )
             }
             Transform::ManualReviewGate(cfg) => {
-                let rows = read("payload_in", "")?;
+                let rows = read("payload_in")?;
                 let status = cfg.status.as_deref().unwrap_or("missing");
                 let expected = if cfg.required_status.is_empty() {
                     "resolved"

@@ -456,6 +456,10 @@ impl Studio {
         }
     }
 
+    /// Passive action bounds do not take over a field's click-to-explain target.
+    pub(crate) fn orb_form_action<T: ParentElement + Styled>(&self, control: T) -> T {
+        self.orb_register(control.relative(), Subject::Action, false)
+    }
     pub(crate) fn orb_exclusion<T: ParentElement + Styled>(&self, control: T) -> T {
         self.orb_register(control, Subject::Reading, false)
     }
@@ -812,6 +816,17 @@ mod tests {
             hits.reset();
             assert!(hits.table_dock(window, home, &avoid).is_none());
         }
+    }
+    #[test]
+    fn compact_selectors_keep_their_hit_area_before_focus() {
+        let hits = Targets::default();
+        let button = Bounds::new(point(px(49.), px(239.)), size(px(620.), px(35.)));
+        hits.record(Subject::Action, false, button);
+        let avoid = hits.obstacles(None, None, false, None);
+        let screen = size(px(724.), px(501.));
+        let home = placement::orb(screen, Some([0.94, 0.5]));
+        assert!(avoid.obstructed(home));
+        assert!(!avoid.obstructed(placement::clear_orb(screen, home, &avoid)));
     }
     #[test]
     fn file_footer_stays_clickable_even_when_the_saved_orb_covers_create() {

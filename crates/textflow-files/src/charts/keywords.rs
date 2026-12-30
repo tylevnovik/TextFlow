@@ -36,6 +36,21 @@ impl Label {
     }
 }
 pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
+    weighted_cloud(
+        words,
+        "关键词云",
+        "个项目关键词  ·  按综合得分优先排布",
+        "keyword_wordcloud",
+        &PALETTE,
+    )
+}
+pub(super) fn weighted_cloud(
+    words: &[(String, f64)],
+    title: &str,
+    caption: &str,
+    key: &str,
+    palette: &[&str],
+) -> Result<Option<Chart>> {
     let Some((_, peak)) = words.first() else {
         return Ok(None);
     };
@@ -69,7 +84,7 @@ pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
                 h: h * rate + 10.,
             };
             if let Some(hit) = label.place(&placed, 2.399_963 * i as f32) {
-                let color = PALETTE[i % PALETTE.len()];
+                let color = palette[i % palette.len()];
                 let x = hit.x - (bounds.x() + w * 0.5 - 60.) * rate;
                 let y = hit.y - (bounds.y() + h * 0.5 - 200.) * rate;
                 let _ = write!(
@@ -91,12 +106,8 @@ pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
     }
     Ok(Some(Chart {
         html_svg: None,
-        key: "keyword_wordcloud".into(),
-        svg: frame(
-            "关键词云",
-            &format!("{} 个项目关键词  ·  按综合得分优先排布", placed.len()),
-            &body,
-        ),
+        key: key.into(),
+        svg: frame(title, &format!("{} {caption}", placed.len()), &body),
     }))
 }
 pub(super) fn projects(

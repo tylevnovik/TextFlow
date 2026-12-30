@@ -346,7 +346,27 @@ impl Studio {
         let plot = &self.analysis.plot;
         let mut title = self.result_title(key);
         let mut selection = format!("选中原表第 {} 行", selected + 1);
-        let data = if base == "cooccurrence_table" || pair_key(key) {
+        let data = if matches!(base, "term_cloud" | "term_ranking") {
+            title = field(&r, "view_title").into();
+            let items = plot
+                .terms
+                .iter()
+                .map(|&(index, _)| {
+                    let value = self.cell(index, "weight").as_f64()?;
+                    Some(Bar {
+                        index,
+                        name: self.cell(index, "term").as_str()?.into(),
+                        value,
+                        quantity: value.to_string(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Figure::Terms {
+                cloud: base == "term_cloud",
+                palette: field(&r, "palette").into(),
+                items,
+            }
+        } else if base == "cooccurrence_table" || pair_key(key) {
             let network = self.network_view(&r, h)?;
             title = network_title(base).into();
             selection = format!("中心 · {}", network.identity);

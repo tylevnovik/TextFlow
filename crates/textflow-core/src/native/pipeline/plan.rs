@@ -60,20 +60,22 @@ pub(super) fn extended(k: &str) -> bool {
         || matches!(k, "focus_terms" | "cluster_evaluation")
 }
 fn supported(k: &str) -> bool {
-    matches!(
-        k,
-        "corpus_input"
-            | "dictionary_input"
-            | "clean_text"
-            | "normalize_text"
-            | "tokenize"
-            | "apply_dictionary_rules"
-            | "filter_terms"
-            | "institution_keyword_analysis"
-            | "focus_terms"
-            | "note"
-            | "group"
-    ) || RESOURCES.contains(&k)
+    crate::views::is_view(k)
+        || matches!(
+            k,
+            "corpus_input"
+                | "dictionary_input"
+                | "clean_text"
+                | "normalize_text"
+                | "tokenize"
+                | "apply_dictionary_rules"
+                | "filter_terms"
+                | "institution_keyword_analysis"
+                | "focus_terms"
+                | "note"
+                | "group"
+        )
+        || RESOURCES.contains(&k)
         || branches::BRANCHES.contains(&k)
         || CORPUS.contains(&k)
         || COUNTS.contains(&k)
@@ -112,6 +114,9 @@ pub struct Plan {
     pub options: Options,
 }
 
+pub(super) fn is_table_step(n: &Node) -> bool {
+    paths::table(n)
+}
 impl Plan {
     pub fn compile(graph: Workflow) -> Result<Self> {
         let n = graph.nodes.len();
@@ -163,6 +168,7 @@ impl Plan {
             }
             ensure!(
                 previous.is_none()
+                    || crate::views::is_view(&node.node_type)
                     || plugin(&node.node_type).is_some()
                     || SINKS.contains(&node.node_type.as_str())
                     || matches!(
@@ -220,9 +226,15 @@ impl Plan {
             ready = next;
         }
         ensure!(visited == n, "计算图存在环路，请检查连线");
-        let source = &graph.nodes[*kinds.get("corpus_input").context("请添加语料输入节点")?];
-        let selection = super::input::Selection::compile(&source.config)
-            .context(super::check::At(source.node_id.clone()))?;
+        let selection = if kinds.contains_key("table_input") {
+            super::input::Selection::All
+        } else {
+            let source = &graph.nodes[*kinds
+                .get("corpus_input")
+                .context("请添加语料输入节点或数据表输入节点")?];
+            super::input::Selection::compile(&source.config)
+                .context(super::check::At(source.node_id.clone()))?
+        };
         let mut plan = Self {
             graph,
             selection,
@@ -234,6 +246,11 @@ impl Plan {
             inputs,
             options: Options::default(),
         };
+        super::views::validate(&plan)?;
+        if plan.has("table_input") {
+            plan.validate_outputs()?;
+            return Ok(plan);
+        }
         // Sampling a token stream both before and after a filter creates two
         // paths even if each processing operator appears only once.
         if multiple_inputs || plan.endpoints().len() > 1 {
@@ -243,6 +260,44 @@ impl Plan {
         } else {
             plan.validate()?;
             plan.options = plan.configure()?;
+        }
+        // Named inputs in old graphs may refer to a base table with zero rows.
+        // Dynamic tables, however, cannot exist without their producer in this run.
+        if !plan.options.table_steps.is_empty() {
+            let owners = plan.owners();
+            let mut waiting: HashSet<_> = plan
+                .ordered()
+                .filter(|n| is_table_step(n))
+                .map(|n| n.node_id.as_str())
+                .collect();
+            for (n, step) in plan
+                .ordered()
+                .filter(|n| is_table_step(n))
+                .zip(&plan.options.table_steps)
+            {
+                for (port, name) in [
+                    ("left_table_in", "左表"),
+                    ("right_table_in", "右表"),
+                    ("metric_table_in", "指标表"),
+                ] {
+                    if !step.inputs.contains_key(port)
+                        && let Some(key) = step.input_key(port)
+                        && !textflow_compute::RESULT_KEYS.contains(&key)
+                        && owners
+                            .get(key)
+                            .is_none_or(|&i| waiting.contains(plan.graph.nodes[i].node_id.as_str()))
+                    {
+                        return Err(super::check::failure(
+                            n,
+                            format!(
+                                "「{}」的{name}（{port}）指定了 {key}，此时没有可用的来源。请连接对应的上游表。",
+                                n.label
+                            ),
+                        ));
+                    }
+                }
+                waiting.remove(n.node_id.as_str());
+            }
         }
         textflow_compute::validate_options(&plan.options)?;
         Ok(plan)
@@ -450,6 +505,7 @@ impl Plan {
                 self.ordered().all(|n| {
                     let kind = n.node_type.as_str();
                     kind == "corpus_input"
+                        || crate::views::is_view(kind)
                         || CORPUS.contains(&kind)
                         || branches::BRANCHES.contains(&kind)
                         || branches::TABLES.contains(&kind)

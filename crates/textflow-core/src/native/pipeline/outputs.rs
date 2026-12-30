@@ -55,6 +55,22 @@ fn sink(node: &Node) -> (&'static str, &'static str, &'static str, Formats) {
         }
     }
 }
+/// Table membership is shared by preflight, run history and actual delivery.
+pub(super) fn delivery_keys(plan: &Plan, node: &Node) -> std::collections::HashSet<String> {
+    let mut keys = plan.output_keys(node);
+    if node.node_type == "save_html_report" && node.config["include_audit"] == false {
+        keys.retain(|key| {
+            !matches!(
+                textflow_compute::result_base(key),
+                "audit_table" | "metadata_audit_table"
+            )
+        });
+    }
+    if keys.contains("clustering_result") && !plan.has("topic_modeling") {
+        keys.insert("topic_summary_table".to_string());
+    }
+    keys
+}
 pub(super) fn enabled(n: &Node) -> bool {
     let fmt = sink(n).3;
     fmt.csv || fmt.xlsx || fmt.html || fmt.png
@@ -192,18 +208,7 @@ pub(super) fn write<'a>(
         let start = Instant::now();
         let (format, folder, default, formats) = sink(node);
         let settings = options::parse(node)?;
-        let mut keys = plan.output_keys(node);
-        if formats.html && node.config["include_audit"] == false {
-            keys.retain(|key| {
-                !matches!(
-                    textflow_compute::result_base(key),
-                    "audit_table" | "metadata_audit_table"
-                )
-            });
-        }
-        if keys.contains("clustering_result") && !plan.has("topic_modeling") {
-            keys.insert("topic_summary_table".to_string());
-        }
+        let keys = delivery_keys(plan, node);
         let selected = report
             .sheets
             .iter()

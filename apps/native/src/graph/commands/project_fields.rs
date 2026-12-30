@@ -421,6 +421,57 @@ fn effective(kind: &str, key: &str, alias: &str, cfg: &Value) -> Vec<Value> {
         .collect()
 }
 
+/// Suggest only fields of this wire, without querying the database on the UI thread.
+pub(super) fn term_columns(g: &Workflow, id: &str, ws: &Workspace) -> Vec<(String, String)> {
+    let Some(edge) = g
+        .edges
+        .iter()
+        .find(|e| e.to_node == id && e.to_port == "table_in")
+    else {
+        return vec![];
+    };
+    let Some(src) = g.node(&edge.from_node) else {
+        return vec![];
+    };
+    match src.node_type.as_str() {
+        "table_input" => {
+            let artifact = field(&src.config, "artifact_id");
+            let names = if artifact.is_empty() {
+                textflow_core::views::pasted_columns(field(&src.config, "table_text"))
+                    .unwrap_or_default()
+            } else {
+                ws.current_project
+                    .iter()
+                    .flat_map(|p| p.run_history.iter().rev())
+                    .flat_map(|r| rows(&r["artifacts"]))
+                    .find(|a| a["artifact_id"] == artifact)
+                    .map(|a| {
+                        rows(&a["columns"])
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            names.into_iter().map(|name| (name.clone(), name)).collect()
+        }
+        "frequency_statistics" if edge.from_port == "frequency_table" => [
+            "term",
+            "tf",
+            "df",
+            "coverage_ratio",
+            "avg_per_doc",
+            "word_length",
+            "ratio",
+        ]
+        .into_iter()
+        .map(column)
+        .collect(),
+        _ => vec![],
+    }
+}
+
 pub(super) fn item(
     def: &CatalogEntry,
     p: &Param,
@@ -434,6 +485,44 @@ pub(super) fn item(
     }
     let ws = ws?;
     let label = p.label.as_str();
+    if kind == "table_input" {
+        match key {
+            "table_text" => return Some(Item::line(key, label, field(cfg, key)).multi(148.).hint(
+                "请连同第一行列名一起粘贴 CSV 或制表符分列的内容，最多 1 MiB。表格会随工作流保存。",
+            )),
+            "artifact_id" => {
+                let mut options = vec![(String::new(), "使用下面粘贴的表格".to_string())];
+                if let Some(pr) = &ws.current_project {
+                    for (index, run) in pr.run_history.iter().enumerate().rev() {
+                        for a in rows(&run["artifacts"])
+                            .iter()
+                            .filter(|a| a["kind"] == "table")
+                        {
+                            options.push((
+                                string(&a["artifact_id"]),
+                                format!(
+                                    "{} · {} · {} 行",
+                                    crate::research::run_name(run, index),
+                                    results::result_name(field(a, "result_key")),
+                                    a["row_count"]
+                                ),
+                            ));
+                        }
+                    }
+                }
+                let saved = field(cfg, key);
+                if !options.iter().any(|(id, _)| id == saved) {
+                    options.push((saved.into(), format!("原产物不可用 · {saved}")));
+                }
+                return Some(
+                    Item::pick(key, label, saved, options)
+                        .expandable()
+                        .hint("按运行编号选择整张表。选用历史结果时请清空粘贴区。"),
+                );
+            }
+            _ => {}
+        }
+    }
     if let Some(alias) = list_key(kind, key) {
         let route = kind == "conditional_router";
         let selected = effective(kind, key, alias, cfg)

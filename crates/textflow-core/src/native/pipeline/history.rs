@@ -83,7 +83,12 @@ impl Archive<'_> {
         let preview = rows(&t.preview).len();
         self.db.execute("INSERT INTO artifacts (artifact_id,run_id,node_id,kind,row_count,preview_json,payload_json_gz,created_at)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,self.run,node,kind,t.count as i64,t.preview.to_string(),t.data.as_slice(),self.now])?;
-        self.records.push(json!({"artifact_id":id,"result_key":t.key,"run_id":self.run,"node_id":node,"kind":kind,
+        let columns = rows(&t.preview)
+            .first()
+            .and_then(Value::as_object)
+            .map(|row| row.keys().take(256).collect::<Vec<_>>())
+            .unwrap_or_default();
+        self.records.push(json!({"columns":columns,"artifact_id":id,"result_key":t.key,"run_id":self.run,"node_id":node,"kind":kind,
             "path":format!("project.db:artifacts/{id}/payload"),"preview_path":format!("project.db:artifacts/{id}/preview"),
             "row_count":t.count,"preview_rows":preview}));
         Ok(self.records.last_mut().unwrap())
@@ -178,6 +183,18 @@ pub fn comparison(report: &Report, plan: &Plan) -> Value {
     let t = &report.tables;
     let owners = plan.owners();
     let mut summary = json!({"version":2});
+    for node in plan.ordered() {
+        let port = match node.node_type.as_str() {
+            "document_clustering" => "document_cluster_table",
+            "topic_modeling" => "document_topic_table",
+            _ => continue,
+        };
+        if let Some(coverage) =
+            t.document_coverage(plan.stream_of(node), &plan.result_key(node, port))
+        {
+            summary["coverage"][&node.node_id] = coverage;
+        }
+    }
     if owners.contains_key("frequency_table") {
         summary["frequency_table"] =
             json!(terms(t.frequency_table.iter().map(|r| r.term.as_str())));
@@ -341,6 +358,7 @@ impl Details<'_> {
             .collect::<HashMap<_, _>>();
         let mut records = vec![];
         let plan = self.plan;
+        let bindings = plan.bindings();
         for node in plan.ordered() {
             let kind = node.node_type.as_str();
             let export = self.exports.iter().find(|e| e.node == node.node_id);
@@ -446,6 +464,7 @@ impl Details<'_> {
             let mut record = json!({"node_id":node.node_id,"text_route":plan.stream_of(node),"label":node.label,"node_type":kind,"status":"completed",
                 "duration_ms":ms(duration),"timing_scope":scope,"cache_hit":local(kind)&&self.trace["cache_hits"].as_u64().unwrap_or(0)>0,
                 "output_ports":ports,"output_summary":counts.join("，"),"output_previews":previews,"sample_outputs":[]});
+            record["binding"] = json!(bindings.nodes.get(&node.node_id));
             if self.trace["result_reuse_source"].is_string() && super::memo::analysis(kind) {
                 record["timing_scope"] = "result_reuse".into();
                 record["duration_ms"] = 0.into();

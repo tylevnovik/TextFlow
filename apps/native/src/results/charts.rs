@@ -272,6 +272,8 @@ fn score_evidence<'a>(key: &str, get: impl Fn(&'static str) -> &'a Value) -> Str
 
 #[derive(Default)]
 pub struct Plot {
+    figure: Option<std::result::Result<std::sync::Arc<Image>, String>>,
+    terms: Vec<(usize, String)>,
     ranks: Vec<(String, u64, usize)>,
     title: &'static str,
     years: BTreeMap<String, Vec<(i64, u64, usize)>>,
@@ -292,6 +294,8 @@ pub fn supported(k: &str) -> bool {
             | "term_year_table"
             | "similarity_table"
             | "semantic_projection"
+            | "term_cloud"
+            | "term_ranking"
     ) || fields(k).is_some()
         || pair_key(k)
         || score_fields(k).is_some()
@@ -366,6 +370,7 @@ impl Analysis {
     pub fn plot_size(&self) -> usize {
         self.plot.ranks.len()
             + self.plot.scores.len()
+            + self.plot.terms.len()
             + self.plot.points.len()
             + self.plot.similar.len()
     }
@@ -382,6 +387,9 @@ impl Plot {
         cell: impl Fn(usize, &str) -> &'a Value + 'a,
     ) -> Box<dyn Iterator<Item = (usize, String)> + 'a> {
         let key = result_base(key);
+        if self.figure.is_some() {
+            return Box::new(self.terms.iter().cloned());
+        }
         if pair_key(key) {
             let [u, d, _] = endpoints(flip);
             let center = first_text(&[cell(selected, u), cell(selected, d)]);
@@ -554,6 +562,20 @@ impl Plot {
     ) -> Self {
         let key = result_base(key);
         let mut plot = Self::default();
+        if matches!(key, "term_cloud" | "term_ranking") {
+            let rows = indices.iter().take(if key=="term_cloud" {160} else {16}).map(|&i| {
+                let term=cell(i,"term");
+                let weight=cell(i,"weight");
+                plot.terms.push((i, format!("{} · {}", term.as_str().unwrap_or_default(), weight)));
+                serde_json::json!({"term":term, "weight":weight, "palette":cell(i,"palette"), "view_title":cell(i,"view_title")})
+            }).collect::<Vec<_>>();
+            plot.figure = Some(
+                textflow_core::figure::term_preview(key, &rows)
+                    .map(|png| std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+                    .map_err(|e| e.to_string()),
+            );
+            return plot;
+        }
         let unit = indices
             .first()
             .and_then(|&i| cell(i, "count_unit").as_str());
@@ -826,6 +848,26 @@ impl Studio {
             return div();
         };
         let key = result_base(&self.analysis.key);
+        if let Some(figure) = &plot.figure {
+            return match figure {
+                Ok(image) => wrap
+                    .relative()
+                    .child(
+                        img(image.clone())
+                            .object_fit(ObjectFit::Contain)
+                            .w_full()
+                            .h(px((h - 24.).max(1.))),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .right(px(10.))
+                            .bottom(px(8.))
+                            .child(self.save_chart_button(h, p, cx)),
+                    ),
+                Err(reason) => wrap.child(tiny(format!("图表预览失败 · {reason}"), p)),
+            };
+        }
         if key == "semantic_projection" {
             let method = field(r, "method").to_ascii_uppercase();
             return wrap

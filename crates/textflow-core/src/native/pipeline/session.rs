@@ -127,6 +127,17 @@ impl Session {
         })
     }
 
+    /// Saving only the graph is not an external edit to document/rule tables.
+    /// Keep the same SQLite connection so data_version still detects other writers.
+    pub(in crate::native) fn save_graph<T>(
+        &mut self,
+        root: &Path,
+        key: &str,
+        edit: impl FnOnce(&mut Value) -> Result<T>,
+    ) -> Result<T> {
+        self.mutate(root, key, |tx| edit(tx.m))
+    }
+
     fn mutate<T>(
         &mut self,
         root: &Path,

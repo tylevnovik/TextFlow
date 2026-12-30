@@ -1,5 +1,7 @@
 //! Execute compiled workflows without bringing up an external service.
+mod binding;
 mod cache;
+pub use binding::{BindingReport, NodeBinding};
 mod check;
 mod execution;
 pub use check::{Inspection, Issue, inspect_workflow};
@@ -10,6 +12,7 @@ pub use input::InputPreview;
 pub(super) mod outputs;
 mod plan;
 mod session;
+mod views;
 pub(crate) use session::Session;
 
 use super::store;
@@ -164,6 +167,28 @@ pub fn execute(
         let started = store::now()?;
         let clock = Instant::now();
         let mut plan = compile(m, variant, p)?;
+        if plan.has("table_input") {
+            *saved = None;
+            let title = field(m, "name").to_owned();
+            exports_cache.begin(key, true);
+            return views::run(
+                db,
+                m,
+                &outputs::Delivery {
+                    dir,
+                    run: &run_id,
+                    plan: &plan,
+                    title: &title,
+                    scope: "数据表工作流",
+                    cache: exports_cache,
+                    control: &control,
+                },
+                archive,
+                key,
+                variant,
+                emit,
+            );
+        }
         plan.options
             .bind_plugins(|hash| plugin_cache.load(&plugin_workspace, hash))?;
         plan.bind_reviews(m);
@@ -246,7 +271,8 @@ pub fn execute(
         let dictionary_changed =
             previous.is_some_and(|v| v["execution_plan"]["dictionary_hash"] != dictionary_hash);
         let title = field(m, "name");
-        let tag = memo::Identity::read(db, key, title, &workflow_hash, &request)?;
+        let execution_hash = memo::layout_independent_hash(wf)?;
+        let tag = memo::Identity::read(db, key, title, &execution_hash, &request)?;
         let last = rows(&m["run_history"])
             .last()
             .and_then(|r| r["run_id"].as_str());
@@ -285,6 +311,7 @@ pub fn execute(
             report_notes,
         } = &product;
         let mut trace = history::trace(&plan, report, &workflow_hash, &dictionary_hash, compile_ms);
+        trace["execution_hash"] = json!(execution_hash);
         trace["project_name"] = json!(title);
         trace["report_notes"] = json!(report_notes);
         trace["token_count"] = json!(report.token_count);

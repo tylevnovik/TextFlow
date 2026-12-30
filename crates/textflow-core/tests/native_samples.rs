@@ -128,6 +128,23 @@ fn native_teaching_workflows() -> Result<()> {
         assert_eq!(plan["operations"]["topic_modeling"]["input_count"], count);
         assert_eq!(p.result_counts["filtered_documents"], count);
         let modeled = count - expected.empty_ids.len();
+        let coverage = r["comparison_snapshot"]["coverage"]
+            .as_object()
+            .context("missing document coverage")?;
+        assert_eq!(coverage.len(), 2);
+        for detail in coverage.values() {
+            assert_eq!(detail["input"], count);
+            assert_eq!(detail["assigned"], modeled);
+            assert_eq!(detail["missing"], expected.empty_ids.len());
+            assert_eq!(detail["empty"], expected.empty_ids.len());
+            for id in expected.empty_ids.iter() {
+                assert!(
+                    rows(&detail["examples"])
+                        .iter()
+                        .any(|e| e["doc_id"] == *id && e["token_count"] == 0)
+                );
+            }
+        }
         assert_eq!(p.result_counts["document_topic_table"], modeled);
         assert_eq!(p.result_counts["clustering_result"], modeled);
         for format in ["csv", "xlsx", "png", "html"] {
@@ -202,6 +219,7 @@ fn catalog_connected_graph() -> Result<()> {
         .collect::<HashSet<_>>();
     for spec in &ws.node_definitions {
         if !kinds.contains(&spec.kind)
+            && !textflow_core::views::is_view(&spec.kind)
             && !textflow_core::semantic::NODES
                 .iter()
                 .any(|&(id, _)| id == spec.kind)
@@ -215,7 +233,7 @@ fn catalog_connected_graph() -> Result<()> {
         .map(|n| (n.node_type.clone(), n.node_id.clone()))
         .collect::<HashMap<_, _>>();
     assert_eq!(
-        keys.len() + textflow_core::semantic::NODES.len(),
+        keys.len() + textflow_core::semantic::NODES.len() + textflow_core::views::NODES.len(),
         ws.node_definitions.len()
     );
     assert_eq!(keys.len(), 49);
@@ -1170,7 +1188,12 @@ fn identical_incremental_runs_publish_independent_artifacts_and_link_the_computa
         .recent_projects
         .remove(0);
     let id = &project.id;
-    s.execute(OpenProject, &json!({"project_id":id}), |_| {})?;
+    let loaded = s
+        .execute(OpenProject, &json!({"project_id":id}), |_| {})?
+        .workspace
+        .unwrap();
+    let mut moved = loaded.workflow().unwrap().clone();
+    moved.nodes[0].position.x += 75.;
     let run = |s: &mut Session, mode: &str| -> Result<_> {
         let p = s
             .execute(
@@ -1195,8 +1218,26 @@ fn identical_incremental_runs_publish_independent_artifacts_and_link_the_computa
     let data = fs::read(&old)?;
     fs::write(&old, b"edited")?;
     let mut previous = source.to_string();
-    for _ in 0..2 {
+    for i in 0..2 {
+        if i == 1 {
+            s.execute(
+                SaveProject,
+                &loaded
+                    .current_project
+                    .as_ref()
+                    .unwrap()
+                    .workflow_patch(&moved),
+                |_| {},
+            )?;
+        }
         let (again, output, rows_now) = run(&mut s, "incremental")?;
+        if i == 1 {
+            assert_ne!(again["workflow_hash"], first["workflow_hash"]);
+            assert_eq!(
+                again["execution_plan"]["execution_hash"],
+                first["execution_plan"]["execution_hash"]
+            );
+        }
         let current = field(&again, "run_id");
         let t = &again["execution_plan"];
         assert_ne!(current, previous);
@@ -1502,5 +1543,235 @@ fn stop_preview_and_large_import_before_publish_then_retry() -> Result<()> {
     assert_eq!(docs[0]["title"], "卷首");
     assert_eq!(docs.last().unwrap()["doc_id"], "A2399");
     assert_eq!(std::fs::read_dir(&imported)?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn table_graph_snapshots_branch_export_and_reopen_without_documents() -> Result<()> {
+    use std::fs;
+    let (_tmp, mut session) = sandbox()?;
+    session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    let ws = session
+        .execute(
+            CreateProject,
+            &json!({"name":"表格管线验证","empty":true}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap();
+    let p = ws.current_project.as_ref().unwrap();
+    let mut g = p.workflow().context("empty graph")?.clone();
+    let mut add = |k| g.add(ws.definition(k).unwrap(), Default::default());
+    let source = add("table_input");
+    let mapping = add("map_terms");
+    let cloud = add("word_cloud");
+    let ranking = add("ranking_chart");
+    let report = add("save_html_report");
+    let png = add("save_png");
+    let sheet = add("save_csv");
+    let mut csv = String::from("词语,权重\n");
+    for i in 1..=377 {
+        csv.push_str(&format!("term{i},{i}\n"));
+    }
+    g.node_mut(&source).unwrap().config["table_text"] = csv.into();
+    g.node_mut(&mapping).unwrap().config["term_field"] = "词语".into();
+    g.node_mut(&mapping).unwrap().config["weight_field"] = "权重".into();
+    g.node_mut(&png).unwrap().config["chart_dpi"] = 96.into();
+    g.node_mut(&cloud).unwrap().config["view_title"] = "覆盖范围".into();
+    for (a, out, b, input) in [
+        (&source, "source_rows", &mapping, "table_in"),
+        (&mapping, "weighted_terms", &cloud, "terms_in"),
+        (&mapping, "weighted_terms", &ranking, "terms_in"),
+        (&mapping, "weighted_terms", &sheet, "table_in"),
+        (&cloud, "term_cloud", &report, "report_in"),
+        (&ranking, "term_ranking", &report, "report_in"),
+        (&cloud, "term_cloud", &png, "render_in"),
+        (&ranking, "term_ranking", &png, "render_in"),
+    ] {
+        g.connect(a, out, b, input, &ws.port_compatibility)?;
+    }
+    let mut typo = g.clone();
+    typo.node_mut(&mapping).unwrap().config["weight_field"] = "不存在的列".into();
+    let Err(issue) = textflow_core::inspect_workflow(&typo) else {
+        panic!("invalid pasted header passed inspection")
+    };
+    assert!(issue.message.contains("不存在的列"));
+    let preview = textflow_core::inspect_workflow(&g).unwrap();
+    assert!(preview.table_only);
+    assert_eq!(
+        preview.bindings.nodes[&mapping].outputs[0].consumers.len(),
+        3
+    );
+    let mut initial = String::new();
+    for pass in 0..2 {
+        session.execute(SaveProject, &p.workflow_patch(&g), |_| {})?;
+        let opened = session
+            .execute(OpenProject, &json!({"project_id":p.id}), |_| {})?
+            .workspace
+            .unwrap();
+        assert_eq!(opened.workflow(), Some(&g));
+        let next = session
+            .execute(
+                RunWorkflow,
+                &json!({"project_id":p.id,"execution_mode":"rust"}),
+                |_| {},
+            )?
+            .workspace
+            .unwrap();
+        assert!(next.corpus.is_empty());
+        let current = next.current_project.as_ref().unwrap();
+        let run = current.latest().unwrap();
+        assert_eq!(run["execution_plan"]["input_rows"], 377);
+        assert_eq!(current.result_counts["weighted_terms"], 377);
+        assert_eq!(
+            current.result_counts["term_cloud"],
+            if pass == 0 { 60 } else { 12 }
+        );
+        assert_eq!(current.result_counts["term_ranking"], 10);
+        assert_eq!(current.results["weighted_terms"][0]["term"], "term377");
+        let path = &next
+            .recent_projects
+            .iter()
+            .find(|r| r.id == p.id)
+            .unwrap()
+            .path;
+        let mut total = 0;
+        for f in rows(&current.results["report_files"]) {
+            let f = path.join(f.as_str().unwrap());
+            if f.extension().unwrap() == "html" {
+                let html = fs::read_to_string(&f)?;
+                assert!(
+                    html.contains("覆盖范围")
+                        && html.contains("按权重降序")
+                        && html.contains("term377")
+                );
+            }
+            if f.extension().unwrap() == "png" {
+                assert!(fs::read(&f)?.starts_with(b"\x89PNG"));
+            }
+            total += 1;
+        }
+        assert_eq!(total, 4);
+        if pass == 0 {
+            initial = field(run, "run_id").to_owned();
+            let a = rows(&run["artifacts"])
+                .iter()
+                .find(|a| a["result_key"] == "source_rows")
+                .unwrap();
+            let cfg = &mut g.node_mut(&source).unwrap().config;
+            cfg["artifact_id"] = a["artifact_id"].clone();
+            cfg["table_text"] = "".into();
+            g.node_mut(&cloud).unwrap().config["view_limit"] = 12.into();
+        } else {
+            assert_ne!(run["run_id"], initial);
+            assert_eq!(current.run_history.len(), 2);
+        }
+    }
+    g.node_mut(&mapping).unwrap().config["weight_field"] = "不存在的列".into();
+    session.execute(SaveProject, &p.workflow_patch(&g), |_| {})?;
+    assert!(
+        session
+            .execute(
+                RunWorkflow,
+                &json!({"project_id":p.id,"execution_mode":"rust"}),
+                |_| {}
+            )
+            .is_err()
+    );
+    let opened = session
+        .execute(OpenProject, &json!({"project_id":p.id}), |_| {})?
+        .workspace
+        .unwrap();
+    assert_eq!(
+        opened.current_project.as_ref().unwrap().run_history.len(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Runs the bundled NTRS reference project"]
+fn live_frequency_maps_tf_and_df_to_separate_figures() -> Result<()> {
+    let (_tmp, mut session) = sandbox()?;
+    let initial = session
+        .execute(LoadWorkspace, &json!({}), |_| {})?
+        .workspace
+        .unwrap();
+    let sample = initial
+        .recent_projects
+        .iter()
+        .find(|p| p.id == bundled::PAPERS)
+        .unwrap();
+    let ws = session
+        .execute(OpenProject, &json!({"project_id":sample.id}), |_| {})?
+        .workspace
+        .unwrap();
+    let project = ws.current_project.as_ref().unwrap();
+    let mut g = project.workflow().unwrap().clone();
+    let freq = g
+        .nodes
+        .iter()
+        .find(|n| n.node_type == "frequency_statistics")
+        .unwrap()
+        .clone();
+    let mut ids = vec![];
+    for (weight, chart) in [("tf", "word_cloud"), ("df", "ranking_chart")] {
+        let map = g.add(ws.definition("map_terms").unwrap(), Default::default());
+        let fig = g.add(ws.definition(chart).unwrap(), Default::default());
+        g.node_mut(&map).unwrap().config["weight_field"] = weight.into();
+        g.connect(
+            &freq.node_id,
+            &freq.outputs[0].port_id,
+            &map,
+            "table_in",
+            &ws.port_compatibility,
+        )?;
+        g.connect(
+            &map,
+            "weighted_terms",
+            &fig,
+            "terms_in",
+            &ws.port_compatibility,
+        )?;
+        ids.push(map);
+    }
+    session.execute(SaveProject, &project.workflow_patch(&g), |_| {})?;
+    let result = session
+        .execute(
+            RunWorkflow,
+            &json!({"project_id":sample.id,"run_mode":"incremental","execution_mode":"rust"}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    let history = result.latest().unwrap();
+    for id in ids {
+        let run = rows(&history["node_runs"])
+            .iter()
+            .find(|n| n["node_id"] == id)
+            .unwrap();
+        assert_eq!(run["timing_scope"], "node");
+        assert_eq!(
+            run["output_previews"]["weighted_terms"]["row_count"],
+            result.result_counts["frequency_table"]
+        );
+    }
+    for (mapped, figure, field) in [
+        ("weighted_terms", "term_cloud", "tf"),
+        ("weighted_terms__2", "term_ranking", "df"),
+    ] {
+        let top = &result.results[mapped][0];
+        assert!(top["weight"].as_f64().unwrap() > 0.);
+        assert_eq!(result.results[figure][0]["term"], top["term"]);
+        assert_eq!(result.results[figure][0]["weight"], top["weight"]);
+        if let Some(original) = rows(&result.results["frequency_table"])
+            .iter()
+            .find(|r| r["term"] == top["term"])
+        {
+            assert_eq!(top["weight"].as_f64(), original[field].as_f64());
+        }
+    }
     Ok(())
 }

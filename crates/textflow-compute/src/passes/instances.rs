@@ -62,6 +62,56 @@ typed!(
 );
 
 impl Tables {
+    /// Borrow the original typed rows without materializing a second JSON table.
+    /// Used while packaging results, before the complete rows leave memory.
+    pub fn document_coverage(&self, route: usize, members: &str) -> Option<serde_json::Value> {
+        let key = super::result_key("filtered_documents", route);
+        let docs = if route == 1 {
+            &self.filtered_documents
+        } else {
+            &self.instances.get(&key)?.rows.filtered_documents
+        };
+        if docs.is_empty() {
+            return None;
+        }
+        let base = super::result_base(members);
+        let table = if members == base {
+            self
+        } else {
+            &self.instances.get(members)?.rows
+        };
+        let ids: std::collections::HashSet<&str> = match base {
+            "clustering_result" => table
+                .clustering_result
+                .iter()
+                .map(|r| r.doc_id.as_ref())
+                .collect(),
+            "document_topic_table" => table
+                .extra
+                .get(base)?
+                .iter()
+                .filter_map(|v| v["doc_id"].as_str())
+                .collect(),
+            _ => return None,
+        };
+        let mut missing = 0;
+        let mut empty = 0;
+        let mut examples = Vec::new();
+        for doc in docs {
+            if !ids.contains(doc.doc_id.as_ref()) {
+                missing += 1;
+                empty += usize::from(doc.filtered_tokens.is_empty());
+                if examples.len() < 12 {
+                    examples.push(serde_json::json!({"doc_id":doc.doc_id,"token_count":doc.filtered_tokens.len()}));
+                }
+            }
+        }
+        Some(
+            serde_json::json!({"source":key,"members":members,"input":docs.len(),"assigned":docs.len()-missing,
+            "missing":missing,"empty":empty,"examples":examples}),
+        )
+    }
+
     pub(crate) fn publish_from(
         &mut self,
         src: &mut Self,

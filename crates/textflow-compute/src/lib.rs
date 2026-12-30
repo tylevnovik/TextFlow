@@ -8,6 +8,7 @@ pub use associations::sentence_segments;
 mod contrast;
 mod control;
 mod language;
+pub use language::research_field;
 pub mod resources;
 pub use textflow_language as semantic;
 pub use textflow_wasm as wasm;

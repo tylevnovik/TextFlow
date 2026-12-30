@@ -38,7 +38,16 @@ pub fn result_base(key: &str) -> &str {
     if let Some((base, index)) = key.rsplit_once("__")
         && index.parse::<usize>().is_ok_and(|n| n > 1)
         && !index.starts_with(['0', '+'])
-        && (operator(base).is_some() || matches!(base, "audit_table" | "filtered_documents"))
+        && (operator(base).is_some()
+            || matches!(
+                base,
+                "audit_table"
+                    | "filtered_documents"
+                    | "source_rows"
+                    | "weighted_terms"
+                    | "term_cloud"
+                    | "term_ranking"
+            ))
     {
         base
     } else {

@@ -62,6 +62,23 @@ impl Host {
                 .port_pair(&empty, "build_network", "graph_metrics", cx)
                 .await?;
             self.frame(&format!("{prefix}-sockets"), cx).await?;
+            let before = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+            self.click("node-output", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                    .form
+                    .title
+                    .ends_with("节点检查")
+                    && e.form.fields.iter().any(|f| f.label == "流程尚未就绪")))?,
+                "draft inspector unavailable"
+            );
+            self.frame(&format!("{prefix}-draft-inspector"), cx).await?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.editor.is_none()
+                && s.graph.draft == before
+                && !s.graph.dirty)?);
             // Preserve menu access and ensure that cancelling it does not edit anything.
             self.click("connect", 0, cx)?;
             self.ready(cx).await?;
@@ -239,6 +256,167 @@ impl Host {
                 "adapter not undone as one edit"
             );
         }
+        self.table_figures(&empty, cx).await
+    }
+
+    async fn table_figures(&self, empty: &Workflow, cx: &mut AsyncApp) -> Result<()> {
+        // Real counts from the versioned audit. The first three columns have no embedded commas.
+        let mut counts = std::collections::BTreeMap::new();
+        for line in include_str!("../../../../docs/node-audit/mapping.csv")
+            .lines()
+            .skip(1)
+        {
+            let domain = line.split(',').nth(2).context("missing domain")?;
+            *counts.entry(domain).or_insert(0_usize) += 1;
+        }
+        ensure!(counts.values().sum::<usize>() == 63);
+        let csv = counts
+            .iter()
+            .fold(String::from("分区,节点数"), |mut text, (name, n)| {
+                text.push_str(&format!("\n{name},{n}"));
+                text
+            });
+        let (source, mapping) = self.update(cx, |s, w, cx| -> Result<_> {
+            let mut g = empty.clone();
+            let mut add = |k: &str, x: f32, y: f32| {
+                g.add(s.ws.definition(k).unwrap(), workflow::Position { x, y })
+            };
+            let src = add("table_input", 100., 200.);
+            let map = add("map_terms", 430., 200.);
+            let cloud = add("word_cloud", 760., 100.);
+            let rank = add("ranking_chart", 760., 380.);
+            let report = add("save_html_report", 1090., 200.);
+            for id in [&cloud, &rank] {
+                g.node_mut(id).unwrap().config["view_title"] = "原有节点按目标分区统计".into();
+            }
+            for (a, out, b, input) in [
+                (&src, "source_rows", &map, "table_in"),
+                (&map, "weighted_terms", &cloud, "terms_in"),
+                (&map, "weighted_terms", &rank, "terms_in"),
+                (&cloud, "term_cloud", &report, "report_in"),
+                (&rank, "term_ranking", &report, "report_in"),
+            ] {
+                g.connect(a, out, b, input, &s.ws.port_compatibility)?;
+            }
+            s.graph.load(Some(&g), true);
+            s.graph.dirty = true;
+            s.graph.center(&src);
+            w.focus(&s.focus, cx);
+            cx.notify();
+            Ok((src, map))
+        })??;
+        self.ready(cx).await?;
+        self.key("enter", cx)?;
+        self.ready(cx).await?;
+        self.enter("table_text", &csv, cx)?;
+        self.frame("compact-table-parameters", cx).await?;
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .graph
+                .draft
+                .node(&source)
+                .is_some_and(|n| n.config["table_text"] == csv))?,
+            "pasted table changed"
+        );
+        self.update(cx, |s, w, cx| {
+            s.graph.center(&mapping);
+            w.focus(&s.focus, cx);
+            cx.notify();
+        })?;
+        self.ready(cx).await?;
+        self.key("enter", cx)?;
+        self.ready(cx).await?;
+        self.enter("term_field", "分区", cx)?;
+        self.enter("weight_field", "节点数", cx)?;
+        self.frame("compact-map-columns", cx).await?;
+        let orb = self.visible_target("coach-open", 0, cx)?;
+        for button in [
+            "form-choose-term_field",
+            "form-choose-weight_field",
+            "form-input-term_field",
+            "form-input-weight_field",
+        ] {
+            let area = self.visible_target(button, 0, cx)?;
+            ensure!(
+                !orb.intersects(&area),
+                "orb {orb:?} overlaps {button} {area:?}"
+            );
+        }
+        self.submit(cx).await?;
+        self.key("f5", cx)?;
+        self.ready(cx).await?;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.ready(cx).await?;
+            for key in ["term_cloud", "term_ranking"] {
+                self.update(cx, |s, w, cx| -> Result<()> {
+                    ensure!(
+                        s.project().is_some_and(|p| p.run_history.len() == 1),
+                        "table run failed, {:?}",
+                        s.notice.failure()
+                    );
+                    s.choose_result(key.into(), w, cx);
+                    if !s.showing_chart() {
+                        s.toggle_chart();
+                    }
+                    Ok(())
+                })??;
+                self.ready(cx).await?;
+                self.update(cx, |s, _, _| -> Result<()> {
+                    ensure!(
+                        s.analysis.plot_size() > 0 && s.analysis.plot_size() == s.record_count(),
+                        "missing {key} preview"
+                    );
+                    Ok(())
+                })??;
+                self.frame(&format!("{prefix}-{key}"), cx).await?;
+            }
+        }
+        self.click("save-current-chart", 0, cx)?;
+        self.ready(cx).await?;
+        let receipt = self
+            .update(cx, |s, _, _| s.export.clone())?
+            .context("missing ranking chart receipt")?;
+        ensure!(
+            receipt["chart_export"] == true,
+            "unexpected chart receipt {receipt}"
+        );
+        let dir = PathBuf::from(field(&receipt, "export_dir"));
+        let saved: Value = serde_json::from_slice(&fs::read(dir.join("当前图.json"))?)?;
+        ensure!(
+            saved["view"]["plot"]["kind"] == "terms"
+                && saved["view"]["plot"]["cloud"] == false
+                && fs::read(dir.join("当前图.png"))?.starts_with(b"\x89PNG\r\n\x1a\n")
+                && fs::read_to_string(dir.join("当前图.svg"))?.contains("统计")
+        );
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.update(cx, |s, w, cx| {
+            s.go(Page::Workflow, w, cx);
+            s.graph.center(&mapping);
+            w.focus(&s.focus, cx);
+            cx.notify();
+        })?;
+        self.ready(cx).await?;
+        self.click("node-output", 0, cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|editor| editor
+                .form
+                .fields
+                .iter()
+                .any(|f| f.key == "port_artifact")
+                && editor
+                    .form
+                    .fields
+                    .iter()
+                    .any(|f| f.label == "正在查看历史记录")))?,
+            "mapping inspector must expose both its input and output"
+        );
+        self.frame("compact-table-inspector", cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
         Ok(())
     }
 }

@@ -261,6 +261,7 @@ pub(crate) fn catalog(config: &Config) -> Result<Value> {
         .as_array_mut()
         .context("无法读取内置节点定义")?;
     nodes.extend(crate::semantic_nodes::definitions());
+    nodes.extend(crate::views::definitions());
     let mut kinds = HashSet::new();
     for node in nodes {
         let kind = node["type"].as_str().context("内置节点类型缺失")?;

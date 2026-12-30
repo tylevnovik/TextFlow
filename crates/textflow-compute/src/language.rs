@@ -15,6 +15,19 @@ use std::{
 };
 use textflow_kernels::runtime;
 
+/// Preserve array joining, metadata lookup and missing-value semantics in the UI preview.
+pub fn research_field(doc: &Document, field: &str) -> String {
+    let v = corpus::lookup(doc, field);
+    if let Some(values) = v.as_array() {
+        values
+            .iter()
+            .map(textflow_files::value_text)
+            .collect::<Vec<_>>()
+            .join(";")
+    } else {
+        textflow_files::value_text(&v)
+    }
+}
 impl Options {
     pub fn required_models(&self) -> std::collections::BTreeSet<&str> {
         let mut all = std::collections::BTreeSet::new();
@@ -88,20 +101,7 @@ impl Sources {
             if let Some(r) = &plan.research {
                 for field in [&r.kind_field, &r.discipline_field] {
                     data.fields.entry(field.clone()).or_insert_with(|| {
-                        docs.iter()
-                            .map(|doc| {
-                                let v = corpus::lookup(doc, field);
-                                if let Some(values) = v.as_array() {
-                                    values
-                                        .iter()
-                                        .map(textflow_files::value_text)
-                                        .collect::<Vec<_>>()
-                                        .join(";")
-                                } else {
-                                    textflow_files::value_text(&v)
-                                }
-                            })
-                            .collect()
+                        docs.iter().map(|doc| research_field(doc, field)).collect()
                     });
                 }
             }

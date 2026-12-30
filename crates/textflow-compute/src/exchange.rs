@@ -195,6 +195,10 @@ pub fn table_label(key: &str) -> &str {
         return title;
     }
     match key {
+        "source_rows" => "输入数据表",
+        "weighted_terms" => "词项与权重",
+        "term_cloud" => "词云",
+        "term_ranking" => "权重排行",
         "frequency_table" => "词频",
         "term_document_table" => "词与文档",
         "term_year_table" => "词与年份",

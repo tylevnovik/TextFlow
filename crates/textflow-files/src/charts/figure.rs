@@ -5,6 +5,20 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, fs, path::Path};
 
+/// Render only the filtered, bounded chart rows. Use the same marks as PNG and HTML output.
+pub fn term_preview(key: &str, rows: &[serde_json::Value]) -> Result<Vec<u8>> {
+    ensure!(
+        matches!(key, "term_cloud" | "term_ranking") && !rows.is_empty() && rows.len() <= 160,
+        "没有可绘制的词项或超出上限"
+    );
+    let sheet = crate::Sheet::json(key, "词项与权重", rows)?;
+    let chart =
+        super::mapped_chart(&sheet, key)?.ok_or_else(|| anyhow::anyhow!("没有正权重的词项"))?;
+    let mut bytes = Vec::new();
+    super::render_png(&chart, &mut bytes, 96)?;
+    Ok(bytes)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct View {
     pub key: String,
@@ -28,6 +42,11 @@ pub struct View {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Plot {
+    Terms {
+        cloud: bool,
+        palette: String,
+        items: Vec<Bar>,
+    },
     Network(Network),
     Bars {
         bars: Vec<Bar>,
@@ -345,45 +364,72 @@ impl View {
             "图表范围已失效，请刷新结果后再保存"
         );
         let mut body = String::new();
-        let description = match &self.plot {
-            Plot::Network(n) => network(&mut body, n)?,
-            Plot::Bars {
-                bars: list,
-                vertical,
-                metric,
-            } => {
-                bars(&mut body, list, *vertical, self.selected)?;
-                format!("{metric}    ·    共 {} 项", list.len())
-            }
-            Plot::Scatter {
-                points,
-                legend,
-                groups,
-                step,
-            } => {
-                scatter(&mut body, points, legend, *groups, self.selected)?;
-                if *step > 1 {
-                    format!(
-                        "每 {step} 项抽取一点，保留当前选中项    ·    显示 {} 点",
-                        points.len()
-                    )
-                } else {
-                    format!(
-                        "显示 {} 点    ·    颜色区分组别，外圈标注选中项",
-                        points.len()
-                    )
+        let description =
+            match &self.plot {
+                Plot::Terms {
+                    cloud,
+                    palette,
+                    items,
+                } => {
+                    let key = if *cloud { "term_cloud" } else { "term_ranking" };
+                    let max = if *cloud { 160 } else { 16 };
+                    ensure!(
+                        matches!(palette.as_str(), "ocean" | "earth" | "ink")
+                            && !items.is_empty()
+                            && items.len() <= max
+                            && items.len() == self.visible
+                            && items.iter().all(|t| t.index < self.loaded
+                                && !t.name.trim().is_empty()
+                                && t.value.is_finite()
+                                && t.value > 0.),
+                        "图表范围或词项权重已失效，请刷新后再保存"
+                    );
+                    let rows=items.iter().map(|t|serde_json::json!({
+                    "view_title":self.title,"palette":palette,"term":t.name,"weight":t.value
+                })).collect::<Vec<_>>();
+                    let sheet = crate::Sheet::json(key, &self.title, &rows)?;
+                    return Ok(super::mapped_chart(&sheet, key)?
+                        .ok_or_else(|| anyhow::anyhow!("没有可绘制的词项"))?
+                        .svg);
                 }
-            }
-            Plot::Pair {
-                a,
-                b,
-                method,
-                score,
-            } => {
-                pair(&mut body, a, b, method, *score)?;
-                "同一条结果记录中的两篇文档".to_owned()
-            }
-        };
+                Plot::Network(n) => network(&mut body, n)?,
+                Plot::Bars {
+                    bars: list,
+                    vertical,
+                    metric,
+                } => {
+                    bars(&mut body, list, *vertical, self.selected)?;
+                    format!("{metric}    ·    共 {} 项", list.len())
+                }
+                Plot::Scatter {
+                    points,
+                    legend,
+                    groups,
+                    step,
+                } => {
+                    scatter(&mut body, points, legend, *groups, self.selected)?;
+                    if *step > 1 {
+                        format!(
+                            "每 {step} 项抽取一点，保留当前选中项    ·    显示 {} 点",
+                            points.len()
+                        )
+                    } else {
+                        format!(
+                            "显示 {} 点    ·    颜色区分组别，外圈标注选中项",
+                            points.len()
+                        )
+                    }
+                }
+                Plot::Pair {
+                    a,
+                    b,
+                    method,
+                    score,
+                } => {
+                    pair(&mut body, a, b, method, *score)?;
+                    "同一条结果记录中的两篇文档".to_owned()
+                }
+            };
         let mut range = format!("筛选后 {} / {} 行", self.visible, self.total);
         if self.pending_only {
             range.push_str(" · 只看待确认");

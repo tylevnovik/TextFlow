@@ -1,4 +1,5 @@
 use super::*;
+mod inspector;
 #[derive(Default)]
 pub struct History {
     pub index: usize,
@@ -368,7 +369,8 @@ impl Studio {
         let Some(n) = rows(&r["node_runs"]).get(index) else {
             return;
         };
-        let mut fields = vec![
+        let mut fields = inspector::record(self, r, n);
+        fields.extend([
             Item::note(
                 "执行情况",
                 format!(
@@ -384,7 +386,7 @@ impl Studio {
                 ),
             ),
             Item::note("节点编号", field(n, "node_id")),
-        ];
+        ]);
         if let Some(stage) = plan::stage(n) {
             fields.push(Item::note(
                 "计时范围",
@@ -409,7 +411,11 @@ impl Studio {
         if let Some(ports) = n["output_previews"].as_object() {
             for (name, v) in ports {
                 fields.push(Item::note(
-                    &format!("端口 {name} · {} 条", v["row_count"]),
+                    &format!(
+                        "输出 {name} · 共 {} 条 · 预览 {} 条",
+                        v["row_count"],
+                        rows(&v["rows"]).len()
+                    ),
                     clip(&pretty(v), 4800),
                 ))
             }
@@ -421,16 +427,25 @@ impl Studio {
                 fields.push(Item::note(results::column_name(key), string(&n[key])))
             }
         }
+        let choices = inspector::artifacts(self, r, n);
+        let first = choices.first().map(|(id, _)| id.clone());
+        if choices.len() > 1 {
+            fields.insert(
+                1,
+                Item::pick(
+                    "port_artifact",
+                    "选择要预览的输入或输出",
+                    choices[0].0.clone(),
+                    choices,
+                )
+                .expandable(),
+            );
+        }
         let mut form = Form::new(format!("{} · 执行记录", field(n, "label")), fields)
             .detail(run_name(r, self.history.index));
-        let artifact = self.project().and_then(|pr| {
-            pr.artifact_records
-                .iter()
-                .find(|a| a["node_id"] == n["node_id"] && a["run_id"] == r["run_id"])
-        });
-        if let Some(a) = artifact {
-            let id = string(&a["artifact_id"]);
-            form = form.commit("预览产物", move |s, _, w, cx| {
+        if let Some(default) = first {
+            form = form.commit("预览产物", move |s, v, w, cx| {
+                let id = v["port_artifact"].as_str().unwrap_or(&default).to_owned();
                 s.history.artifact_id = id.clone();
                 s.send(
                     Op::LoadArtifactPreview,

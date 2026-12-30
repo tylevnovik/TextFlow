@@ -144,7 +144,24 @@ impl Plan {
         }
         let action = serde_json::from_value(json!({"step":n.node_type,"config":n.config}))
             .with_context(|| format!("请检查「{}」的放行条件或连接键", n.label))?;
-        Ok(TableStep { inputs, action })
+        let instruction = TableStep { inputs, action };
+        let required: &[(&str, &str)] = match n.node_type.as_str() {
+            "join_results" => &[("left_table_in", "左表"), ("right_table_in", "右表")],
+            "result_gate" => &[("metric_table_in", "指标表")],
+            _ => &[],
+        };
+        for &(port, label) in required {
+            if instruction.input_key(port).is_none() {
+                return Err(super::super::check::failure(
+                    n,
+                    format!(
+                        "「{}」缺少{label}（{port}）。请把上游表连到这个端口。",
+                        n.label
+                    ),
+                ));
+            }
+        }
+        Ok(instruction)
     }
     pub(super) fn compile_branches(&self, o: &mut Options) -> Result<()> {
         let root = self

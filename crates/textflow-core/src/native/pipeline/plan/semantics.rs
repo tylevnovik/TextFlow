@@ -297,6 +297,34 @@ mod tests {
         g
     }
     #[test]
+    fn research_preflight_uses_the_actual_kind_field_and_exact_aliases() {
+        let mut g = graph();
+        let docs = [
+            json!({"doc_id":"1","source":"NTRS","extra_metadata":{"research_kind":"patent"}}),
+            json!({"doc_id":"2","source":"paper about patents","extra_metadata":{"research_kind":"Conference Paper"}}),
+        ];
+        let preview = |g: &Workflow| {
+            crate::inspect_workflow(g)
+                .unwrap()
+                .preview_input(&docs)
+                .research_coverage
+                .join("")
+        };
+        let node = g
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_type == "semantic_research")
+            .unwrap();
+        node.config["kind_field"] = "source".into();
+        assert!(preview(&g).contains("未识别 2 篇"));
+        g.nodes
+            .iter_mut()
+            .find(|n| n.node_type == "semantic_research")
+            .unwrap()
+            .config["kind_field"] = "research_kind".into();
+        assert!(preview(&g).contains("论文 1 篇、专利 1 篇、未识别 0 篇"));
+    }
+    #[test]
     fn local_limits_bind_to_their_own_node_and_defaults_keep_the_input_digest() -> Result<()> {
         let digest = |graph: Workflow| -> Result<String> {
             let request = textflow_compute::Query {

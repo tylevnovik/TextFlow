@@ -1107,9 +1107,19 @@ impl Studio {
                                 ),
                         )
                         .child(
-                            mini("node-output", Icon::Eye, "节点产物与审计", p)
-                                .guided(self, p)
-                                .on_click(cx.listener(|s, _, w, cx| s.graph_preview(w, cx))),
+                            row()
+                                .flex_shrink_0()
+                                .on_children_prepainted(|_bounds, _, _cx| {
+                                    #[cfg(feature = "capture")]
+                                    gpui_liquid_glass::capture::record("node-output", &_bounds, _cx)
+                                })
+                                .child(
+                                    mini("node-output", Icon::Eye, "节点产物与审计", p)
+                                        .guided(self, p)
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| s.graph_preview(w, cx)),
+                                        ),
+                                ),
                         ),
                 )
                 .child(

@@ -52,6 +52,9 @@ fn graph(ws: &Workspace, flow: &mut Workflow, kind: &str) -> Result<[String; 2]>
     );
     flow.node_mut(&second).unwrap().config = json!({"min_tf":3,"show_count":false});
     let save = add(flow, "save_csv")?;
+    let map = add(flow, "map_terms")?;
+    let cloud = add(flow, "word_cloud")?;
+    flow.node_mut(&map).unwrap().config["weight_field"] = "share_percent".into();
     for (from, out, to, input) in [
         (&source, "corpus", &tokens, "corpus_in"),
         (&tokens, "token_corpus", &filter, "token_corpus_in"),
@@ -65,6 +68,8 @@ fn graph(ws: &Workspace, flow: &mut Workflow, kind: &str) -> Result<[String; 2]>
         (&frequency, "frequency_table", &second, "table_in"),
         (&first, "wasm_table", &save, "table_in"),
         (&second, "wasm_table", &save, "table_in"),
+        (&first, "wasm_table", &map, "table_in"),
+        (&map, "weighted_terms", &cloud, "terms_in"),
     ] {
         flow.connect(from, out, to, input, &ws.port_compatibility)?;
     }
@@ -181,6 +186,8 @@ fn wasm_plugins_round_trip_through_native_engine() -> Result<()> {
         .current_project
         .unwrap();
     let latest = saved.latest().context("No run")?;
+    assert_eq!(saved.results["term_cloud"][0]["term"], "river");
+    assert_eq!(saved.results["term_cloud"][1]["weight"], 33.33);
     let plan = &latest["execution_plan"];
     assert_eq!(latest["status"], "completed");
     assert_eq!(plan["mode"], "rust");

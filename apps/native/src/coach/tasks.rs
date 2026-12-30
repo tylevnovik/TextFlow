@@ -203,7 +203,7 @@ tasks! {
             "在词表中点表头按该列排序，再点同一列反转顺序。箭头标出当前排序方向。");
     }
     Workflow {
-        AddNode("添加工作流节点", "流程图 画布 开始 节点库 新增 输入 输出",
+        AddNode("添加工作流节点", "流程图 画布 开始 节点库 新增 输入 输出 词云图 排行图 外部表格 数据表输入 映射词项与权重",
             "点「添加节点」，选一个用途，看右边的输入和输出示例。点「添加到画布」后再连线。");
         EditNode("编辑选中节点参数", "双击 参数 配置 改名 跳过 旁路 禁用 启用",
             "双击节点，调整参数或「执行此节点」开关，点「应用修改」写入草稿，按 Ctrl+S 保存。");
@@ -249,8 +249,8 @@ tasks! {
             "在工作流点「保存」或按 Ctrl+S，把当前节点、参数与连接写入项目，保存不会启动计算。");
         Run("运行工作流", "开始计算 执行 流程 跑一遍 运行示例 F5",
             "按 F5 运行，未保存的流程改动会先写入项目。完成后查看分析结果，在运行记录核对本次输入。");
-        NodeOutput("查看选中节点的产物", "审计 节点输出 历史 样例 端口 耗时",
-            "选中运行过的节点，点「节点产物与审计」，核对最近一次记录的输入输出，有产物时可预览。");
+        NodeOutput("查看选中节点的产物", "审计 节点输出 历史 样例 端口 耗时 检查器 数据来源 生效参数 草稿",
+            "选中节点，点眼睛「节点产物与审计」。运行前核对来源，运行后按编号看输入输出。预览只显示部分行。");
         ResetZoom("恢复画布到原始比例", "缩放复位 重置缩放 100% 原始大小",
             "在工作流画布工具栏点击当前缩放百分比，视图恢复到 100%，节点位置保持不变。");
         MoveNode("移动所选节点", "位置 坐标 拖动节点 调整布局",
@@ -971,9 +971,10 @@ impl Task {
             {
                 Some("项目还没有来源文件，先按 Ctrl+I 导入语料。")
             }
-            AllDocuments | SaveView | ChooseView | WorkflowScope | Quick | Run | RunExperiment
-                if no_docs =>
-            {
+            Run | RunExperiment if no_docs && !draft.has_table_source() => {
+                Some("请导入语料，或在工作流加入「读取数据表」使用已有表格。")
+            }
+            AllDocuments | SaveView | ChooseView | WorkflowScope | Quick if no_docs => {
                 Some("先按 Ctrl+I 导入语料，或在语料库点「新建文档」。")
             }
             SaveView | WorkflowScope | Quick if s.page != Page::Corpus || !visible() => {
@@ -1044,7 +1045,6 @@ impl Task {
             {
                 Some("选中的节点还没有连接，请选择已有连线的节点。")
             }
-            NodeOutput if run_count == 0 => Some("请先运行工作流，生成节点的产物记录。"),
             Trace | Fit | Arrange | ZoomIn | ZoomOut | ResetZoom | PanCanvas | MoveNode
             | PreviousNode | NextNode
                 if s.page != Page::Workflow =>

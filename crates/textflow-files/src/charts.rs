@@ -280,6 +280,63 @@ pub(crate) fn configured_with_sources(
     }
     Ok(out)
 }
+fn mapped_chart(s: &Sheet<'_>, base: &str) -> Result<Option<Chart>> {
+    let first = s.row(0)?;
+    let title = escape(&clip(first["view_title"].as_str().unwrap_or(s.label), 18));
+    let palette: &[&str] = match first["palette"].as_str() {
+        Some("earth") => &["#953f21", "#b06c20", "#7f4c53", "#606f38"],
+        Some("ink") => &["#233752"],
+        _ => &["#1553ad", "#12766a", "#3951a3", "#016b89"],
+    };
+    let cloud = base == "term_cloud";
+    let mut items = vec![];
+    for i in 0..s.count.min(if cloud { 160 } else { 16 }) {
+        let row = s.row(i)?;
+        if let (Some(term), Some(w)) = (row["term"].as_str(), row["weight"].as_f64())
+            && w > 0.
+            && w.is_finite()
+        {
+            items.push((term.to_string(), w));
+        }
+    }
+    if items.is_empty() {
+        return Ok(None);
+    }
+    items.sort_by(|a, b| b.1.total_cmp(&a.1));
+    if cloud {
+        return keywords::weighted_cloud(
+            &items,
+            &title,
+            &format!("项已排入 · 候选 {} 项", items.len()),
+            base,
+            palette,
+        );
+    }
+    let mut body = String::new();
+    let step = (504 / items.len()).min(86);
+    let peak = items[0].1;
+    for (i, (term, w)) in items.iter().enumerate() {
+        let y = 390 + step * i - step * (items.len() - 1) / 2;
+        let width = 560. * (w / peak);
+        let color = palette[i % palette.len()];
+        let number = if w.to_string().len() > 12 {
+            format!("{w:.5e}")
+        } else {
+            w.to_string()
+        };
+        let _ = write!(
+            body,
+            r##"<g transform="translate(0,{y})"><title>{} · {w}</title><text x="45" y="7" font-size="21">{}</text><rect x="365" y="-10" height="20" width="560" fill="#eaf0f6" rx="5"/><rect x="365" y="-10" height="20" width="{width:.2}" fill="{color}" rx="5"/><text x="1150" y="7" text-anchor="end" font-size="20">{number}</text></g>"##,
+            escape(term),
+            escape(&clip(term, 13))
+        );
+    }
+    Ok(Some(Chart {
+        key: base.into(),
+        html_svg: None,
+        svg: frame(&title, "按权重降序", &body),
+    }))
+}
 fn render_sheet(
     s: &Sheet<'_>,
     base: &str,
@@ -288,6 +345,12 @@ fn render_sheet(
     options: ChartOptions,
 ) -> Result<()> {
     let top_n = options.top_n;
+    if matches!(base, "term_cloud" | "term_ranking") {
+        if let Some(chart) = mapped_chart(s, base)? {
+            out.push(chart);
+        }
+        return Ok(());
+    }
     let (key, title, unit, field, metric, color) = match base {
         "keyword_result" => {
             keywords::projects(s, out, cache, options)?;
@@ -442,6 +505,10 @@ pub fn png_workspace(dpi: u32) -> u64 {
 }
 
 pub(crate) fn png(chart: &Chart, path: &Path, dpi: u32) -> Result<()> {
+    render_png(chart, File::create_new(path)?, dpi)
+}
+
+fn render_png(chart: &Chart, out: impl std::io::Write, dpi: u32) -> Result<()> {
     let tree = usvg::Tree::from_str(&chart.svg, &svg_options())?;
     let (scale, width, height) = dimensions(dpi);
     let mut pixels = tiny_skia::Pixmap::new(width, height).context("无法分配图表像素")?;
@@ -452,7 +519,7 @@ pub(crate) fn png(chart: &Chart, path: &Path, dpi: u32) -> Result<()> {
         &mut pixels.as_mut(),
     );
     let pp_meter = (dpi as f64 / 0.0254).round() as u32;
-    let mut out = BufWriter::new(File::create_new(path)?);
+    let mut out = BufWriter::new(out);
     let mut png = png::Encoder::new(&mut out, width, height);
     png.set_pixel_dims(Some(png::PixelDimensions {
         xppu: pp_meter,

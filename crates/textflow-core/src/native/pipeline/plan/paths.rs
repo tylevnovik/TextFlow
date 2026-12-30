@@ -22,7 +22,7 @@ pub(super) struct Streams {
     pub passes: Vec<usize>,
 }
 
-fn table(n: &Node) -> bool {
+pub(super) fn table(n: &Node) -> bool {
     (branches::TABLES.contains(&n.node_type.as_str()) || plugin(&n.node_type).is_some())
         && !branches::is_route(n)
 }
@@ -172,7 +172,7 @@ impl Plan {
             if !analysis_outputs(k).is_empty() {
                 return path.analytics.contains(&i);
             }
-            !SINKS.contains(&k) && !table(n)
+            !SINKS.contains(&k) && !table(n) && !crate::views::is_view(k)
         });
         let keep = graph
             .nodes

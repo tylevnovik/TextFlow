@@ -1,0 +1,299 @@
+//! Same read-only inspector from the canvas and the run archive.
+use super::*;
+use textflow_core::NodeBinding;
+
+fn describe(fields: &mut Vec<Item>, b: &NodeBinding, run: Option<&Value>) {
+    if !b.notices.is_empty() {
+        fields.push(Item::note("请留意", b.notices.join("\n")));
+    }
+    let inputs = b
+        .inputs
+        .iter()
+        .map(|i| {
+            let count = i
+                .source
+                .as_ref()
+                .and_then(|id| {
+                    rows(&run?["node_runs"])
+                        .iter()
+                        .find(|r| r["node_id"] == *id)
+                })
+                .and_then(|p| p["output_previews"][&i.outlet]["row_count"].as_u64())
+                .map_or_else(String::new, |n| format!(" · {n} 条"));
+            let via = if i.via.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", i.via)
+            };
+            [
+                i.label.clone(),
+                format!(
+                    "{} · {}{count}{via}\n{}",
+                    i.upstream,
+                    i.key,
+                    i.source.as_deref().unwrap_or("无已确认的来源编号")
+                ),
+            ]
+        })
+        .collect::<Vec<_>>();
+    if !inputs.is_empty() {
+        fields.push(Item::paired_note("输入从哪里来", inputs));
+    }
+    if !b.settings.is_empty() {
+        fields.push(Item::paired_note(
+            "生效设置 · 关键项",
+            b.settings
+                .iter()
+                .map(|(k, v)| [k.clone(), v.clone()])
+                .collect(),
+        ));
+    }
+    let outputs = b
+        .outputs
+        .iter()
+        .map(|o| {
+            let next = if o.consumers.is_empty() {
+                "没有下游".into()
+            } else {
+                o.consumers.join("\n")
+            };
+            [
+                format!("{} · {}", o.label, o.kind),
+                format!("{}\n{next}", o.key),
+            ]
+        })
+        .collect::<Vec<_>>();
+    if !outputs.is_empty() {
+        fields.push(Item::paired_note("输出交给谁", outputs));
+    }
+    if !b.delivery.is_empty() {
+        fields.push(Item::note(
+            "写出范围 · 仅限已产生的表",
+            b.delivery.join("、"),
+        ));
+    }
+}
+
+fn binding(n: &Value) -> Option<NodeBinding> {
+    serde_json::from_value(n.get("binding")?.clone()).ok()
+}
+
+fn status(draft: &workflow::Workflow, r: &Value) -> &'static str {
+    if r["workflow_id"] != draft.workflow_id {
+        return "其他工作流的历史快照。";
+    }
+    let Some(hash) = r["workflow_hash"].as_str().filter(|h| !h.is_empty()) else {
+        return "旧记录未保存工作流摘要，无法确认是否与当前草稿一致。";
+    };
+    if draft.snapshot_hash().as_deref().ok() == Some(hash) {
+        "工作流与当前草稿一致。语料和词表以运行当时为准。"
+    } else {
+        "当前草稿与当时的工作流不同。以下为旧结果，重新运行后才能看到新结果。"
+    }
+}
+
+pub(super) fn record(s: &Studio, r: &Value, n: &Value) -> Vec<Item> {
+    let mut fields = vec![Item::note(
+        "正在查看历史记录",
+        format!("{}\n{}", field(r, "run_id"), status(&s.graph.draft, r)),
+    )];
+    let draft = &s.graph.draft;
+    let id = field(n, "node_id");
+    if s.page == Page::Workflow
+        && r["workflow_id"] == draft.workflow_id
+        && draft
+            .node(id)
+            .is_some_and(|node| n["node_type"] == node.node_type)
+        && draft
+            .snapshot_hash()
+            .ok()
+            .is_none_or(|h| r["workflow_hash"] != h)
+    {
+        fields.push(Item::note(
+            "当前草稿 · 尚未验证新结果",
+            "这里列出当前接线，供对照。下方产物仍来自所选历史运行。",
+        ));
+        match textflow_core::inspect_workflow(draft) {
+            Ok(plan) => {
+                if let Some(b) = plan.bindings.nodes.get(id) {
+                    describe(&mut fields, b, None);
+                } else {
+                    fields.push(Item::note("当前节点", "不在执行路径上。"));
+                }
+            }
+            Err(issue) => fields.push(Item::note("草稿尚未就绪", issue.message)),
+        }
+        fields.push(Item::note("以下为原运行记录", field(r, "run_id")));
+    }
+    let coverage = &r["comparison_snapshot"]["coverage"][id];
+    if coverage.is_object() {
+        fields.push(Item::note(
+            "有效样本 · 按文档编号核对",
+            format!(
+                "过滤后 {} 篇，分配到组或主题 {} 篇。未分配 {} 篇，其中 {} 篇没有保留词。",
+                coverage["input"], coverage["assigned"], coverage["missing"], coverage["empty"]
+            ),
+        ));
+        let examples = rows(&coverage["examples"])
+            .iter()
+            .map(|v| {
+                [
+                    string(&v["doc_id"]),
+                    format!("保留 {} 个词项", v["token_count"]),
+                ]
+            })
+            .collect::<Vec<_>>();
+        if !examples.is_empty() {
+            fields.push(Item::paired_note("未分配的文档 · 最多 12 篇", examples));
+            fields.push(Item::note("如何核对",format!("用文档编号在产物 {} 中查看保留词。空词能解释没有可用输入，具体删除原因需检查当次规则审计。",field(coverage,"source"))));
+        }
+    }
+    if let Some(b) = binding(n) {
+        describe(&mut fields, &b, Some(r));
+        fields.push(Item::note(
+            "执行位置",
+            format!("文字路径 {} · 分析轮次 {}", b.route, b.pass),
+        ));
+    } else {
+        fields.push(Item::note(
+            "旧版记录",
+            "未保存端口来源和生效设置。可查看当时的产物和执行记录。",
+        ));
+    }
+    fields
+}
+
+pub(super) fn artifacts(s: &Studio, r: &Value, n: &Value) -> Vec<(String, String)> {
+    let Some(project) = s.project() else {
+        return vec![];
+    };
+    // SQLite has identity, node and row counts. The immutable run manifest owns
+    // result keys, including aliases and branch suffixes. Never join by label.
+    let keys: std::collections::HashMap<_, _> = rows(&r["artifacts"])
+        .iter()
+        .map(|a| (field(a, "artifact_id"), field(a, "result_key")))
+        .collect();
+    let key_for = |a: &Value| keys.get(field(a, "artifact_id")).copied().unwrap_or("");
+    let info = binding(n);
+    let mut choices = vec![];
+    let mut inputs = vec![];
+    for a in project
+        .artifact_records
+        .iter()
+        .filter(|a| a["run_id"] == r["run_id"])
+    {
+        let key = key_for(a);
+        let name = if key.is_empty() {
+            field(a, "kind")
+        } else {
+            results::result_name(key)
+        };
+        let entry = |role: &str| {
+            (
+                string(&a["artifact_id"]),
+                format!("{role} · {name} · {} 条", a["row_count"]),
+            )
+        };
+        if a["node_id"] == n["node_id"] {
+            choices.push(entry("输出"));
+        } else if let Some(b) = &info
+            && let Some(i) = b
+                .inputs
+                .iter()
+                .find(|i| i.key == key && i.source.as_ref().is_some_and(|id| a["node_id"] == *id))
+        {
+            inputs.push(entry(&format!("输入 · {}", i.label)));
+        }
+    }
+    if let Some(key) = r["comparison_snapshot"]["coverage"][field(n, "node_id")]["source"].as_str()
+        && let Some(a) = project
+            .artifact_records
+            .iter()
+            .find(|a| a["run_id"] == r["run_id"] && key_for(a) == key)
+        && !inputs.iter().any(|(id, _)| a["artifact_id"] == *id)
+    {
+        inputs.push((
+            string(&a["artifact_id"]),
+            format!("核对样本 · {key} · {} 条", a["row_count"]),
+        ));
+    }
+    choices.extend(inputs);
+    choices
+}
+
+impl Studio {
+    pub(crate) fn draft_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let g = &self.graph.draft;
+        let Some(n) = g.node(&self.graph.selected) else {
+            self.notice.attention("先在画布上选择一个节点");
+            cx.notify();
+            return;
+        };
+        let mut fields = vec![Item::note(
+            "这是草稿",
+            "这个节点还没有本流程的执行记录。这里可核对接线与设置，按 F5 运行后才能查看真实数据。",
+        )];
+        match textflow_core::inspect_workflow(g) {
+            Ok(plan) if plan.bindings.nodes.contains_key(&n.node_id) => {
+                describe(&mut fields, &plan.bindings.nodes[&n.node_id], None)
+            }
+            check => {
+                if let Err(issue) = check {
+                    fields.push(Item::note("流程尚未就绪", issue.message));
+                } else {
+                    fields.push(Item::note("不执行", "该节点已停用或只用于组织画布。"));
+                }
+                let incoming = n
+                    .inputs
+                    .iter()
+                    .map(|p| {
+                        let sources = g
+                            .edges
+                            .iter()
+                            .filter(|e| e.to_node == n.node_id && e.to_port == p.port_id)
+                            .map(|e| format!("{} · {}", e.from_node, e.from_port))
+                            .collect::<Vec<_>>();
+                        [
+                            p.label.clone(),
+                            if sources.is_empty() {
+                                "未接线".into()
+                            } else {
+                                sources.join("\n")
+                            },
+                        ]
+                    })
+                    .collect::<Vec<_>>();
+                if !incoming.is_empty() {
+                    fields.push(Item::paired_note("画布上的输入", incoming));
+                }
+            }
+        }
+        fields.push(Item::note("节点编号", n.node_id.clone()));
+        self.show(
+            Form::new(format!("{} · 节点检查", n.label), fields)
+                .detail("只读预检 · 关闭后继续编辑"),
+            w,
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::status;
+    use serde_json::json;
+    use textflow_core::workflow;
+    #[test]
+    fn archive_never_assumes_matching_names_mean_matching_inputs() {
+        let mut draft = workflow::Workflow {
+            workflow_id: "flow".into(),
+            ..Default::default()
+        };
+        let run = json!({"workflow_id":"flow","workflow_hash":draft.snapshot_hash().unwrap()});
+        assert!(status(&draft, &run).contains("一致"));
+        draft.name = "changed".into();
+        assert!(status(&draft, &run).contains("旧结果"));
+        assert!(status(&draft, &json!({"workflow_id":"flow"})).contains("无法确认"));
+        assert!(status(&draft, &json!({"workflow_id":"other"})).contains("其他工作流"));
+    }
+}

@@ -179,7 +179,7 @@ impl Studio {
         for (id, title) in &input.examples {
             coverage.push_str(&format!("\n{}    {}", clip(id, 20), clip(title, 35)));
         }
-        if input.matched == 0 {
+        if input.matched == 0 && !plan.table_only {
             coverage.push_str(if input.total == 0 {
                 "\n先在语料库导入文档，再运行流程。"
             } else {
@@ -202,6 +202,34 @@ impl Studio {
             &format!("输入语料  ·  {}", input.label),
             coverage,
         )];
+        if !input.research_coverage.is_empty() {
+            items.push(Item::note(
+                "研究类型 · 按输入范围估计",
+                format!(
+                    "{}\n后续元数据处理和筛选可能改变实际分组。",
+                    input.research_coverage.join("\n")
+                ),
+            ));
+        }
+        let mut warnings = vec![];
+        for n in &self.graph.draft.nodes {
+            if let Some(b) = plan.bindings.nodes.get(&n.node_id) {
+                warnings.extend(b.notices.iter().map(|msg| format!("{} · {msg}", n.label)));
+            }
+        }
+        if !warnings.is_empty() {
+            items.push(Item::note("运行前请核对", warnings.join("\n")));
+        }
+        items.push(Item::note(
+            "怎样查看每一步",
+            "回到画布选中节点，点眼睛「节点产物与审计」。运行前可核对接线，运行后可查看当次数据。",
+        ));
+        if plan.table_only {
+            items[0] = Item::note(
+                "输入数据表",
+                "从保存的表格内容或本项目的历史产物读取，不需要语料和分词。运行时核对字段与权重。",
+            );
+        }
         let differences = quick_draft::parameter_changes(&self.graph.draft, &self.ws);
         if !differences.is_empty() {
             items.push(Item::note("与新节点默认参数的差异", differences));
@@ -302,7 +330,7 @@ impl Studio {
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));
-        let title = if input.matched == 0 {
+        let title = if input.matched == 0 && !plan.table_only {
             "流程结构有效，缺少输入语料"
         } else if blocked {
             "流程结构有效，需检查内存预留"

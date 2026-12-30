@@ -75,6 +75,19 @@ impl<'a> NodeInfo<'a> {
             "已旁路，依赖它的路径可能跳过。到「参数」勾选「执行此节点」可恢复。"
         } else if self.definition.is_none() {
             ""
+        } else if !live && selected && self.node.node_type == "table_input" {
+            "点「参数」，选本项目的历史表，或粘贴带列名的表格。两种方式选一种。再从右侧圆点连到「映射词项与权重」。"
+        } else if !live && selected && self.node.node_type == "map_terms" && incoming != 0 {
+            "点「参数」，填原表中的两列名。词频表里 term 是词项，tf 数出现次数，df 数出现过的文档。右侧可同时接词云图和排行图。"
+        } else if !live
+            && selected
+            && matches!(self.node.node_type.as_str(), "word_cloud" | "ranking_chart")
+        {
+            if incoming == 0 {
+                "先连接「映射词项与权重」的输出。权重决定词的大小或条的长短，换一列会改变图的含义。"
+            } else {
+                "按 F5 运行，到结果页选这张图。核对数值可切回表格。要保存图片，把右侧输出连到 PNG 导出节点。"
+            }
         } else if !self.node.inputs.is_empty() && incoming == 0 {
             "尚未接入数据。点左侧输入圆点，再点上游高亮的输出圆点。也可以选中上游节点，点「从选中节点连线」。"
         } else if matches!(phase, "failed" | "error") {
@@ -82,7 +95,7 @@ impl<'a> NodeInfo<'a> {
         } else if live {
             "运行时可查看节点产物，结束后再调整参数。"
         } else if selected {
-            "点「参数」调整设置，按 F 高亮上下游路径。"
+            "点「参数」调整设置。点眼睛「节点产物与审计」看数据从哪里来，按 F 高亮上下游路径。"
         } else {
             "单击选中，双击查看参数。按 F 高亮选中节点的上下游路径。"
         };

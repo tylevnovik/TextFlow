@@ -292,8 +292,22 @@ impl Studio {
             && g.edges
                 .iter()
                 .any(|e| e.to_node == id && e.to_port == "document_cluster_table_in");
+        let columns = if n.node_type == "map_terms" {
+            project_fields::term_columns(g, &id, &self.ws)
+        } else {
+            vec![]
+        };
         let controls = |config: &Value| {
             let mut items = fields::items(def, config, Some(&self.ws));
+            if !columns.is_empty() {
+                for item in &mut items {
+                    if matches!(item.key.as_str(), "term_field" | "weight_field") {
+                        *item = Item::combo(&item.key, &item.label, &item.value, columns.clone())
+                            .required()
+                            .hint(&item.hint);
+                    }
+                }
+            }
             if grouped {
                 items.retain(|item| {
                     !matches!(
@@ -716,17 +730,22 @@ impl Studio {
     pub fn graph_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(pr) = self.project() else { return };
         let found = pr.run_history.iter().enumerate().rev().find_map(|(i, r)| {
+            if r["workflow_id"] != self.graph.draft.workflow_id {
+                return None;
+            }
+            let selected = self.graph.draft.node(&self.graph.selected)?;
             rows(&r["node_runs"])
                 .iter()
-                .position(|n| n["node_id"] == self.graph.selected)
+                .position(|n| {
+                    n["node_id"] == self.graph.selected && n["node_type"] == selected.node_type
+                })
                 .map(|j| (i, j))
         });
         if let Some((i, j)) = found {
             self.history.index = i;
             self.node_detail(j, w, cx)
         } else {
-            self.notice.attention("此节点还没有运行产物");
-            cx.notify()
+            self.draft_inspector(w, cx);
         }
     }
 }

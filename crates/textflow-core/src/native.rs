@@ -14,7 +14,7 @@ mod packages;
 mod pipeline;
 pub(crate) mod plugins;
 pub(crate) use pipeline::Session as WorkflowSession;
-pub use pipeline::{InputPreview, Inspection, Issue, inspect_workflow};
+pub use pipeline::{BindingReport, InputPreview, Inspection, Issue, NodeBinding, inspect_workflow};
 mod projects;
 mod resources;
 mod reviews;
@@ -164,7 +164,7 @@ pub(crate) fn dispatch(
                 "项目目录已变更"
             );
             match action {
-                SaveProject => projects::save(dir, p),
+                SaveProject => projects::save(dir, p, session),
                 ImportProjectFiles => corpus::import(dir, p, emit, &session.control),
                 UpdateCorpusDocument if p.get("remap_source").is_some() => {
                     let request = &p["remap_source"];

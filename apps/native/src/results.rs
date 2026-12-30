@@ -223,6 +223,10 @@ pub fn column_name(s: &str) -> &str {
         "max_terms" => "最多词项",
         "on_empty" => "无匹配时",
         "average_topic_score" => "主题平均得分",
+        "source_count" => "合并行数",
+        "first_row" => "首个来源行",
+        "view_title" => "图名",
+        "palette" => "配色",
         "weight" => "权重",
         "community_id" => "社群编号",
         "community_size" => "社群规模",
@@ -378,6 +382,10 @@ pub(super) fn search_number(value: f64) -> String {
 pub fn result_name(key: &str) -> &str {
     match key {
         "filtered_documents" => "逐篇分词",
+        "source_rows" => "输入数据表",
+        "weighted_terms" => "词项与权重",
+        "term_cloud" => "词云图",
+        "term_ranking" => "排行图",
         "frequency_table" => "词频统计",
         "term_document_table" => "词项与文档",
         "term_year_table" => "词项与年份",
@@ -1087,6 +1095,8 @@ impl Studio {
                 + if has_method { 38. } else { 0. };
             let h = if self.chart_alone() {
                 (self.chart_space() - if wide { 203. } else { 174. } - reserve).clamp(148., 320.)
+            } else if matches!(result_base(key), "term_cloud" | "term_ranking") {
+                (self.chart_space() * 0.54 - reserve).clamp(180., 540.)
             } else {
                 (self.chart_space() * 0.295 - reserve).clamp(148., 320.)
             };

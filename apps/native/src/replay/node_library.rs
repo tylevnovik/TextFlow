@@ -388,6 +388,14 @@ impl Host {
                             .is_some_and(|entry| entry.group == id)),
                 "wrong group or stale selection for {id}: {state:?}"
             );
+            if id == "export" {
+                for expected in ["table_input", "map_terms", "word_cloud", "ranking_chart"] {
+                    ensure!(
+                        state.kinds.iter().any(|k| k == expected),
+                        "missing {expected} in library"
+                    );
+                }
+            }
             if id == "corpus" {
                 // Switch straight to terms after previewing a non-first item.
                 self.library_select("filter_by_metadata", cx).await?;

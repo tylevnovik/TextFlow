@@ -304,3 +304,136 @@ fn raw_frequency_shortcut_has_an_executable_atomic_repair() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn audited_graphs_keep_their_bindings_and_move_missing_tables_to_preflight() -> Result<()> {
+    let mut ws = workspace()?;
+    for d in crate::semantic_nodes::definitions() {
+        ws.node_definitions.push(serde_json::from_value(d)?);
+    }
+    let fixture = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/node-audit/graph-cases.csv"
+    ));
+    let rows = csv::Reader::from_reader(&fixture[..])
+        .records()
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut outcomes = (0, 0);
+    for group in rows.chunk_by(|a, b| a[0] == b[0]) {
+        let name = &group[0][0];
+        let mut g = Workflow::default();
+        for row in group {
+            let id = g.add(
+                ws.definition(&row[3]).context("缺节点")?,
+                Default::default(),
+            );
+            let n = g.node_mut(&id).unwrap();
+            n.node_id = row[2].to_owned();
+            n.config = serde_json::from_str(&row[4])?;
+            let pos: Value = serde_json::from_str(&row[5])?;
+            n.position = serde_json::from_value(pos[0].clone())?;
+            n.ui_state = pos[1].clone();
+            for edge in row[6].split(" / ").filter(|x| !x.is_empty()) {
+                let (source, input) = edge.split_once('→').context("缺输入")?;
+                let (parent, output) = source.split_once('.').context("缺输出")?;
+                g.edges.push(Edge {
+                    edge_id: format!("e{}", g.edges.len()),
+                    from_node: parent.into(),
+                    from_port: output.into(),
+                    to_node: row[2].into(),
+                    to_port: input.into(),
+                    extra: Default::default(),
+                });
+            }
+        }
+
+        let original = g.clone();
+        let result = crate::inspect_workflow(&g);
+        assert_eq!(g, original);
+        if matches!(
+            name,
+            "implicit"
+                | "focus-frequency"
+                | "repeat-join"
+                | "mode-contradiction"
+                | "two-source"
+                | "kw-as-feature"
+                | "topic-as-cluster"
+                | "semantic-evaluate"
+                | "cross-graph"
+                | "one-join"
+        ) {
+            let err = result.expect_err(name);
+            if name == "one-join" {
+                assert_eq!(err.node_id.as_deref(), Some("join_results4"));
+                assert!(err.message.contains("right_table_in"), "{}", err.message);
+            }
+            outcomes.1 += 1;
+            continue;
+        }
+        let report = result.unwrap_or_else(|e| panic!("{name} {e:?}")).bindings;
+        outcomes.0 += 1;
+        let find =
+            |k: &str| &report.nodes[&g.nodes.iter().find(|n| n.node_type == k).unwrap().node_id];
+        for node in report.nodes.values() {
+            for input in &node.inputs {
+                if let Some(source) = &input.source {
+                    assert!(report.nodes.contains_key(source), "{name} {source}");
+                }
+            }
+        }
+        match name {
+            "explicit-join" | "hidden-join" => {
+                let join = find("join_results");
+                let right = join
+                    .inputs
+                    .iter()
+                    .find(|i| i.port == "right_table_in")
+                    .unwrap();
+                assert_eq!(right.key, "term_document_table");
+                assert_eq!(right.via.is_empty(), name == "explicit-join");
+                assert!(right.source.is_some());
+                assert_eq!(find("term_document_analysis").outputs[0].consumers.len(), 1);
+            }
+            "inst-base" | "inst-after" => assert!(
+                find("institution_topic_analysis")
+                    .notices
+                    .iter()
+                    .any(|t| t.contains("重新拟合"))
+            ),
+            "cluster-alone" | "cluster-with-tm" => assert_eq!(
+                report
+                    .nodes
+                    .values()
+                    .any(|b| b.delivery.iter().any(|k| k == "topic_summary_table")),
+                name == "cluster-alone"
+            ),
+            _ => {}
+        }
+    }
+    assert_eq!(outcomes, (33, 10));
+    Ok(())
+}
+
+#[test]
+fn filtered_documents_are_accounted_for_even_when_their_vector_is_empty() -> Result<()> {
+    let ws = workspace()?;
+    let graph = ws.quick_workflow(
+        vec!["001".into(), "003".into(), "007".into()],
+        false,
+        &json!({"document_clusters":true,"cluster_k":2,"include_tokens":true,"min_token_length":1}),
+    )?;
+    let plan = Plan::compile(graph)?;
+    let mut q = query(serde_json::from_value(serde_json::to_value(
+        &plan.options,
+    )?)?)?;
+    q.documents[2].raw_text = Some(" ".into());
+    let r = analyze(q)?;
+    let summary = super::super::super::history::comparison(&r, &plan);
+    let value = &summary["coverage"][&plan.node("document_clustering").unwrap().node_id];
+    assert_eq!(value["input"], 3);
+    assert_eq!(value["assigned"], 2);
+    assert_eq!(value["empty"], 1);
+    assert_eq!(value["examples"][0]["doc_id"], "001");
+    Ok(())
+}

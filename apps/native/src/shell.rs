@@ -735,7 +735,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        if self.ws.corpus.is_empty() {
+        if self.ws.corpus.is_empty() && !self.graph.draft.has_table_source() {
             self.go(Page::Corpus, w, cx);
             self.notice.attention("请先添加文档或导入语料");
             return;

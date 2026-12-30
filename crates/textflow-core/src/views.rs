@@ -1,0 +1,179 @@
+//! Runtime catalog for portable, typed table and chart steps.
+use serde_json::{Value, json};
+pub const NODES: &[(&str, &str)] = &[
+    ("table_input", "数据表输入"),
+    ("map_terms", "映射词项与权重"),
+    ("word_cloud", "词云图"),
+    ("ranking_chart", "排行图"),
+];
+pub fn is_view(kind: &str) -> bool {
+    NODES.iter().any(|&(k, _)| k == kind)
+}
+fn param(key: &str, label: &str, default: Value, hint: &str) -> Value {
+    json!({
+        "param_id":key, "label":label, "default_value":default,
+        "kind": if default.is_number() {"number"} else {"string"}, "description":hint
+    })
+}
+
+fn choice(key: &str, label: &str, options: &[(&str, &str)]) -> Value {
+    let entries = options
+        .iter()
+        .map(|(value, label)| json!({"value":value,"label":label}))
+        .collect::<Vec<_>>();
+    json!({"param_id":key, "label":label, "kind":"enum","default_value":options[0].0,"options":entries})
+}
+
+fn definition(kind: &str, title: &str, order: usize) -> Value {
+    let (description, edge, output, ty, params) = match kind {
+        "table_input" => (
+            "从本项目历史记录选一张完整表，或粘贴带列名的 CSV、TSV。两种来源只选一个。",
+            None,
+            "source_rows",
+            "ViewRows",
+            vec![
+                param(
+                    "artifact_id",
+                    "历史表",
+                    json!(""),
+                    "选择已保存的运行产物，读取完整数据。",
+                ),
+                param(
+                    "table_text",
+                    "外部表格",
+                    json!(""),
+                    "从表格复制，含首行字段名。内容随工作流保存，不读取原路径。",
+                ),
+            ],
+        ),
+        "map_terms" => (
+            "指定词项列和数值列。先合并同名词，再按最低权重筛选。",
+            Some(("table_in", "AnyTable", "数据表")),
+            "weighted_terms",
+            "WeightedTerms",
+            vec![
+                param(
+                    "term_field",
+                    "词项列",
+                    json!("term"),
+                    "使用源表列名，例如 term 或 keyword。",
+                ),
+                param(
+                    "weight_field",
+                    "权重列",
+                    json!("tf"),
+                    "tf 是总次数，df 是覆盖篇数。也可用其他非负数值列。",
+                ),
+                choice(
+                    "combine",
+                    "重复词",
+                    &[
+                        ("sum", "合计"),
+                        ("max", "取最大值"),
+                        ("reject", "报告重复并停止"),
+                    ],
+                ),
+                param("minimum", "最低权重", json!(0.0), "只绘制大于零的权重。"),
+            ],
+        ),
+        "word_cloud" | "ranking_chart" => {
+            let cloud = kind == "word_cloud";
+            let hint = if cloud {
+                "1–160，空间不足的词保留在映射表中。"
+            } else {
+                "1–16，仅影响排行图。"
+            };
+            (
+                "读取同一份映射结果。可分别设置图名、数量与配色，再连接 PNG 或网页报告。",
+                Some(("terms_in", "WeightedTerms", "词项与权重")),
+                if cloud { "term_cloud" } else { "term_ranking" },
+                "TermFigure",
+                vec![
+                    param(
+                        "view_title",
+                        "图名",
+                        json!(title),
+                        "建议写清资料来源和度量单位。",
+                    ),
+                    param(
+                        "view_limit",
+                        "最多展示",
+                        json!(if cloud { 60 } else { 10 }),
+                        hint,
+                    ),
+                    choice(
+                        "palette",
+                        "配色",
+                        &[("ocean", "蓝绿"), ("earth", "暖色"), ("ink", "单色")],
+                    ),
+                ],
+            )
+        }
+        _ => unreachable!(),
+    };
+    let inputs = edge
+        .map(|(id, t, label)| json!({"port_id":id,"port_type":t,"label":label}))
+        .into_iter()
+        .collect::<Vec<_>>();
+    let layout = params
+        .iter()
+        .map(|p| {
+            let widget = match p["kind"].as_str() {
+                Some("enum") => "select",
+                Some("number") => "number",
+                _ => "text",
+            };
+            let mut item = json!({"config_key":p["param_id"],"label":p["label"],"widget":widget});
+            if p["param_id"] == "view_limit" {
+                item["min"] = json!(1);
+                item["max"] = json!(if kind == "word_cloud" { 160 } else { 16 });
+                item["step"] = json!(1);
+            }
+            item
+        })
+        .collect::<Vec<_>>();
+    json!({"type":kind,"title":title,"description":description,"category":"analysis","inputs":inputs,
+        "outputs":[{"port_id":output,"port_type":ty,"label":title,"artifact_kind":"table","result_bundle_key":output}],
+        "params":params,"ui":{"schema_version":"1.0","layout":layout},
+        "graph":{"size":{"w":320,"h":214},"toolbox_order":460+order},
+        "runtime":{"step_id":"analysis","executor":"rust.table_view","cacheable":false,"previewable":true}})
+}
+
+pub(crate) fn definitions() -> impl Iterator<Item = Value> {
+    NODES
+        .iter()
+        .enumerate()
+        .map(|(i, &(kind, title))| definition(kind, title, i))
+}
+
+/// Read only the first record for the editor. Full row validation happens on execution.
+pub fn pasted_columns(text: &str) -> anyhow::Result<Vec<String>> {
+    Ok(pasted_reader(text)?.1)
+}
+
+pub(crate) fn pasted_reader(text: &str) -> anyhow::Result<(csv::Reader<&[u8]>, Vec<String>)> {
+    use anyhow::ensure;
+    use std::collections::HashSet;
+    ensure!(text.len() <= 1 << 20, "粘贴的表格超过 1 MiB，请缩小范围");
+    let text = text.trim_start_matches('\u{feff}');
+    let delimiter = if text.lines().next().is_some_and(|v| v.contains('\t')) {
+        b'\t'
+    } else {
+        b','
+    };
+    let mut reader = csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .from_reader(text.as_bytes());
+    let columns = reader
+        .headers()?
+        .iter()
+        .map(|k| k.trim().to_owned())
+        .collect::<Vec<_>>();
+    ensure!(
+        (2..=256).contains(&columns.len())
+            && columns.iter().all(|k| !k.is_empty() && k.len() <= 256)
+            && columns.iter().collect::<HashSet<_>>().len() == columns.len(),
+        "首行应有 2 至 256 个不同的非空列名"
+    );
+    Ok((reader, columns))
+}

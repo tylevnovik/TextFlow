@@ -204,8 +204,37 @@ fn question(text: &str) -> Option<Question> {
 
 /// Read-only. Return None for non-questions and unrecognized questions so
 /// command search, field targeting and confirmation keep their normal paths.
+fn asks_for_figure(query: &str) -> bool {
+    ["词云", "排行图", "权重列", "映射词项"]
+        .iter()
+        .any(|s| query.contains(s))
+        && [
+            "怎么",
+            "如何",
+            "为什么",
+            "什么",
+            "能否",
+            "支持",
+            "可以",
+            "区别",
+            "哪一列",
+            "哪列",
+            "？",
+            "?",
+        ]
+        .iter()
+        .any(|s| query.contains(s))
+}
+
 pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
     use Question::*;
+    if s.editor.is_none() && asks_for_figure(query) {
+        let answer = Answer::new(
+            "从一张表做词云和排行",
+            "已有词频表就从它的输出连线。表在别处？用「数据表输入」选择历史表或粘贴带列名的表格。\n\n接上「映射词项与权重」。term 是词项。想知道出现几次，选 tf。想知道多少篇提到它，选 df。\n\n再接「词云图」或「排行图」，按 F5，在分析结果里选图。字越大，所选权重越高。精确比较请看排行和数值。",
+        );
+        return Some(answer.suggest(s, Task::AddNode));
+    }
     if s.editor.is_none()
         && let Some(topic) = super::language::topic(query)
     {
@@ -1401,6 +1430,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn figure_help_keeps_direct_commands_and_general_chart_questions_separate() {
+        assert!(asks_for_figure("已有词频表怎么做词云？"));
+        assert!(asks_for_figure("排行图的权重选哪列"));
+        assert!(!asks_for_figure("添加词云图"));
+        assert!(!asks_for_figure("如何保存当前图？"));
+    }
     #[test]
     fn mapping_distinguishes_detected_aliases_from_the_template() {
         let sample = json!({"examples":[{"text_sources":[]},{"text_sources":["title","text"]}]});

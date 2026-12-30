@@ -64,13 +64,14 @@ impl Options {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum Kind {
+pub enum Kind {
     Paper,
     Patent,
     Other,
 }
 
-fn classify(kind: &str) -> Kind {
+/// Same exact aliases for metadata preflight and study membership.
+pub fn classify(kind: &str) -> Kind {
     // Exact aliases only. Substring matching would misclassify e.g. a paper
     // discussing patents. Empty and ambiguous values stay unclassified.
     match kind.trim().to_ascii_lowercase().as_str() {
