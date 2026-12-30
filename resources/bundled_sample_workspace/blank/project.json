@@ -822,7 +822,12 @@
             {
               "port_id": "keyword_cluster_table_in",
               "port_type": "KeywordClusterTable",
-              "label": "主题输入"
+              "label": "关键词聚类 · 选择统计方式"
+            },
+            {
+              "port_id": "document_cluster_table_in",
+              "port_type": "DocumentClusterTable",
+              "label": "文档聚类 · 直接汇总"
             }
           ],
           "outputs": [
@@ -837,7 +842,8 @@
             }
           ],
           "config": {
-            "topic_model_k": 4
+            "topic_model_k": 4,
+            "institution_topic_basis": "refit"
           },
           "ui_state": {
             "collapsed": false,
