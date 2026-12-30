@@ -503,7 +503,7 @@ impl Serialize for Query {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Report {
     /// Host-only admission record, excluded from the canonical query.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -609,7 +609,7 @@ pub fn excludes_appended_ngrams(details: &serde_json::Value) -> bool {
     })
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Tables {
     pub frequency_table: Vec<Frequency>,
     pub term_document_table: Vec<TermDoc>,
@@ -644,7 +644,7 @@ pub struct Audit {
     pub action: std::borrow::Cow<'static, str>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TokenRow {
     pub doc_id: Arc<str>,
     pub filtered_tokens: Vec<String>,
@@ -658,7 +658,7 @@ fn year_cell<S: Serializer>(value: &Option<i64>, s: S) -> Result<S::Ok, S::Error
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Frequency {
     pub term: String,
     pub tf: usize,
@@ -675,7 +675,7 @@ pub struct Frequency {
     pub documents_in_scope: usize,
     pub coverage_ratio: f64,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TermDoc {
     pub term: Arc<str>,
     pub doc_id: Arc<str>,
@@ -685,7 +685,7 @@ pub struct TermDoc {
     pub source: Arc<str>,
     pub term_count_in_doc: usize,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct TermYear {
     pub term: Arc<str>,
     pub year: i64,
@@ -693,7 +693,7 @@ pub struct TermYear {
     pub df_in_year: usize,
     pub ratio_in_year: f64,
 }
-#[derive(Debug, Serialize, Default)]
+#[derive(Debug, Clone, Serialize, Default)]
 pub struct Cooccurrence {
     pub term_a: Arc<str>,
     pub term_b: Arc<str>,
@@ -706,7 +706,7 @@ pub struct Cooccurrence {
     pub unit_support_b: usize,
     pub total_units: usize,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Similarity {
     pub doc_id_a: Arc<str>,
     pub doc_id_b: Arc<str>,
@@ -720,7 +720,7 @@ pub struct Similarity {
     pub similarity_method: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct FeatureTerm {
     pub term: String,
     pub score: f64,
@@ -729,7 +729,7 @@ pub struct FeatureTerm {
     pub rank: usize,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Keyword {
     pub scope: &'static str,
     pub doc_id: Option<Arc<str>>,
@@ -744,7 +744,7 @@ pub struct Keyword {
     pub document_count: Option<usize>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct InstitutionKeyword {
     pub institution: Arc<str>,
     pub keyword: Arc<str>,
@@ -754,12 +754,12 @@ pub struct InstitutionKeyword {
     pub year: Option<i64>,
     pub score: f64,
 }
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Clusters {
     pub documents: Option<ClusterInfo>,
     pub terms: Option<ClusterInfo>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ClusterInfo {
     pub method: &'static str,
     pub requested: usize,
@@ -769,7 +769,7 @@ pub struct ClusterInfo {
     pub converged: bool,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DocumentCluster {
     pub doc_id: Arc<str>,
     pub cluster_id: usize,
@@ -783,7 +783,7 @@ pub struct DocumentCluster {
     pub distance_to_centroid: f64,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct KeywordCluster {
     pub term: String,
     pub cluster_id: usize,
@@ -792,7 +792,7 @@ pub struct KeywordCluster {
     pub topic_label: Arc<str>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Topic {
     pub topic_id: usize,
     pub topic_label: Arc<str>,
@@ -805,7 +805,7 @@ pub struct Topic {
     pub diagnostics: Option<TopicDiagnostics>,
 }
 
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct TopicDiagnostics {
     pub topic_coherence_npmi: Option<f64>,
     pub topic_pair_count: usize,
@@ -822,7 +822,7 @@ pub struct TopicDiagnostics {
     pub topic_year_counts: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct InstitutionTopic {
     pub institution: Arc<str>,
     pub topic_id: usize,

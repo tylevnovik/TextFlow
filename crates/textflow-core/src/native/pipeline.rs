@@ -287,6 +287,7 @@ pub fn execute(
                 && s.matches(&tag, last)
                 && !plan.has("table_input")
                 && plan.after.is_empty()
+                && memo::Analysis::safe(&plan)
         });
         exports_cache.begin(key, incremental);
         let job = execution::Job {
@@ -304,12 +305,13 @@ pub fn execute(
                 control: &control,
             },
         };
-        let result = job.run(db, request, prior, archive, &mut rule_cache.programs, emit)?;
+        let result = job.run(db, request, prior, archive, rule_cache, emit)?;
         let io = result.timings(input_ms, snapshot_ms, rules_reused, request_reused);
         let execution::Completed {
-            product,
+            mut product,
             cache,
             source,
+            analysis_source,
             ..
         } = result;
         let memo::Product {
@@ -334,6 +336,16 @@ pub fn execute(
         super::concordance::prefixes::save(dir, report, &mut trace)?;
         if let Some(id) = &source {
             memo::annotate(&mut trace, id, &plan);
+        } else if let Some(id) = &analysis_source {
+            trace["analysis_reuse_source"] = id.clone().into();
+            trace["shared_inputs"] = json!({});
+            trace["groups"] = json!([]);
+            for n in plan
+                .ordered()
+                .filter(|n| memo::analysis(&n.node_type) && !plan.post(n))
+            {
+                trace["analysis_checkpoints"][&n.node_id] = id.clone().into();
+            }
         }
         trace["io"] = io;
         let persist = Instant::now();
@@ -357,7 +369,7 @@ pub fn execute(
             if cache.finish().is_err() {
                 warnings.push("本次结果已计算，但无法写入下次可复用的预处理缓存。");
             }
-        } else if source.is_none() {
+        } else if source.is_none() && analysis_source.is_none() {
             warnings.push("无法打开预处理缓存，本次已完整复算。");
         }
         if report
@@ -393,6 +405,9 @@ pub fn execute(
         if let Some(previous) = &source {
             logs.push(log(&ended,"info","incremental",&format!(
                 "输入、工作流和词表与 {previous} 相同，复用该次计算的全库结果。已重新保存快照、历史表和输出文件。")));
+        } else if let Some(previous) = &analysis_source {
+            logs.push(log(&ended,"info","incremental",&format!(
+                "计算输入和分析参数与 {previous} 完全一致，复用该次分析。已逐项核对下游表格、图表和文件设置。")));
         } else if incremental {
             logs.push(log(&ended,"info","incremental",&format!(
                 "复用 {hits} 篇文档的预处理结果，重新处理 {} 篇。语料级过滤、统计与模型按当前全部文档重新计算。",
@@ -481,6 +496,13 @@ pub fn execute(
             .push(run);
         m["incremental_state"] = json!({});
         let processed = report.document_count;
+        if source.is_none() {
+            rule_cache.analysis = memo::Analysis::retain(
+                &plan,
+                &mut product.report,
+                analysis_source.as_deref().unwrap_or(&run_id),
+            );
+        }
         *saved = memo::Saved::remember(tag, &run_id, source, product);
         Ok(json!({
             "run_id":run_id, "project_id":key,

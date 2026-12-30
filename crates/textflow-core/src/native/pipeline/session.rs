@@ -48,6 +48,7 @@ pub(super) struct Rules {
     entry: Option<Entry>,
     pub(super) requests: textflow_compute::SnapshotCache,
     pub(super) programs: textflow_compute::ProgramCache,
+    pub(super) analysis: Option<Box<super::memo::Analysis>>,
 }
 impl Rules {
     pub(super) fn read(
@@ -92,7 +93,7 @@ impl Rules {
                 .iter()
                 .map(|r| crate::materialize::rule_heap(r) as usize)
                 .sum::<usize>();
-        if !rules.is_empty() && bytes <= LIMIT {
+        if bytes <= LIMIT {
             self.entry = Some(Entry {
                 revision,
                 selection,

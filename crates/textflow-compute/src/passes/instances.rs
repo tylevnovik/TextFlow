@@ -4,7 +4,7 @@ use super::*;
 use serde::{Serialize, Serializer};
 use serde_json::Value;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Instance {
     pub(crate) label: String,
     pub(crate) base: &'static str,

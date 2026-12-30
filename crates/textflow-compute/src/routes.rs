@@ -28,7 +28,7 @@ pub struct RouteOutput {
     pub binding: AnalysisBinding,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Clone)]
 pub struct RouteSummary {
     pub documents: usize,
     pub tokens: usize,

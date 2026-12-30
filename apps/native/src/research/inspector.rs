@@ -149,6 +149,22 @@ pub(super) fn record(s: &Studio, r: &Value, n: &Value) -> Vec<Item> {
         }
         fields.push(Item::note("以下为原运行记录", field(r, "run_id")));
     }
+    let plan = &r["execution_plan"];
+    if let Some(source) = n["reuse_source"].as_str() {
+        let why = if plan["result_reuse_source"] == source {
+            "输入、有效流程和输出设置都一致。当前运行另存一份结果。"
+        } else if plan["analysis_reuse_source"] == source {
+            "语料、规则、模型版本和分析参数一致。图表与导出按这次的设置处理。"
+        } else {
+            "逐个核对了输入数据、行序和计算设置。检查点来自已完成的步骤，来源尝试的其他步骤可能未完成。"
+        };
+        fields.push(Item::note("复用依据", format!("{why}\n来源编号 {source}")));
+    } else if n["cache_hit"] == true {
+        fields.push(Item::note(
+            "复用依据",
+            "逐篇核对了原文、词表和处理设置。语料级筛选单独判断。",
+        ));
+    }
     let coverage = &r["comparison_snapshot"]["coverage"][id];
     if coverage.is_object() {
         fields.push(Item::note(

@@ -210,7 +210,7 @@ impl Graph {
             || workflow.map(|g| g.workflow_id.as_str()).unwrap_or_default()
                 != self.draft.workflow_id;
         if reset {
-            self.incremental = false;
+            self.incremental = workflow.is_some_and(Workflow::native_profile);
             self.groups = components::Groups::default();
         }
         self.draft = workflow.cloned().unwrap_or_default();
@@ -1467,6 +1467,12 @@ mod tests {
         assert!(!g.incremental);
         g.incremental = true;
         g.load(Some(&flow), true);
+        assert!(!g.incremental);
+        flow.mark_native().unwrap();
+        g.load(Some(&flow), true);
+        assert!(g.incremental);
+        g.incremental = false;
+        g.load(Some(&flow), false);
         assert!(!g.incremental);
     }
     #[test]

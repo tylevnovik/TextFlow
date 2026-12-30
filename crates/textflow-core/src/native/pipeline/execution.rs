@@ -24,6 +24,7 @@ pub(super) struct Job<'a> {
 pub(super) struct Completed {
     pub product: Product,
     pub source: Option<String>,
+    pub analysis_source: Option<String>,
     pub cache: Option<cache::Cache>,
     reused_tables: usize,
     package_ms: f64,
@@ -56,7 +57,7 @@ impl Job<'_> {
         request: Snapshot,
         prior: Option<Box<Saved>>,
         archive: &mut history::ArchiveCache,
-        programs: &mut textflow_compute::ProgramCache,
+        rules: &mut super::session::Rules,
         emit: &mut dyn FnMut(Progress),
     ) -> Result<Completed> {
         let plan = self.target.plan;
@@ -84,6 +85,7 @@ impl Job<'_> {
                         reused_tables: product.tables.len(),
                         product,
                         source: Some(source),
+                        analysis_source: None,
                         cache: None,
                         package_ms: start.elapsed().as_secs_f64() * 1000.,
                     });
@@ -112,6 +114,36 @@ impl Job<'_> {
                 })
             });
         }
+        if let Some(available) = rules.analysis.take()
+            && self.incremental
+            && super::memo::Analysis::safe(plan)
+            && available.report.input_sha256 == request.input_sha256()
+        {
+            emit(Progress::admission(0.22, &cold));
+            notify(
+                emit,
+                0.70,
+                "语料、规则和分析参数未变，核对下游表格与图表",
+                plan,
+            );
+            control.check_memory_now()?;
+            drop(request);
+            let start = Instant::now();
+            let mut report = available.report;
+            report.parallelism = cold.estimate.threads;
+            report.resources = Some(cold.clone());
+            plan.label_primary_methods(&mut report);
+            let product = cold.run(|| self.package(db, report, archive))?;
+            return Ok(Completed {
+                product,
+                cache: None,
+                source: None,
+                analysis_source: Some(available.source),
+                reused_tables: archive.hits,
+                package_ms: start.elapsed().as_secs_f64() * 1000.,
+            });
+        }
+        let programs = &mut rules.programs;
         let mut cache = cache::Cache::open(
             self.root,
             &plan.graph.workflow_id,
@@ -145,6 +177,7 @@ impl Job<'_> {
             product,
             cache,
             source: None,
+            analysis_source: None,
             reused_tables: archive.hits,
             package_ms: start.elapsed().as_secs_f64() * 1000.,
         })

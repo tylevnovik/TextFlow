@@ -24,7 +24,7 @@ pub trait RowCache {
     fn put(&mut self, id: &str, key: &[u8; 32], record: &[u8]);
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Default, Debug, Serialize, Clone)]
 pub struct Reuse {
     pub hits: usize,
     pub program_reused: bool,

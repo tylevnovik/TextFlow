@@ -1,7 +1,6 @@
-//! A single committed computation, not a disk cache. Only a fully identical
-//! request can reuse all global operators. This retains compressed table bytes
-//! (shared with the existing archive cache) and bounded previews, never the
-//! original corpus or the typed result vectors.
+//! Session-local identity at two distinct boundaries. Exact runs can reissue
+//! whole files. A change to derived steps can still reuse a strictly bounded
+//! typed Compute result while re-checking the graph and running all sinks.
 use super::{
     Plan,
     history::Table,
@@ -57,6 +56,50 @@ impl Identity {
         let revision = db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
         let digest = store::digest(&json!([project, title, workflow, request.input_sha256()]))?;
         Ok(Self { revision, digest })
+    }
+}
+
+/// This checkpoint belongs to the same live SQLite session as the dictionary
+/// and request snapshot. A revision change, project switch, or full computation
+/// drops it. The request digest covers ordered documents, rules, effective
+/// options, model versions and routed analysis instances.
+pub(super) struct Analysis {
+    pub report: Report,
+    pub source: String,
+}
+impl Analysis {
+    pub(super) fn safe(plan: &Plan) -> bool {
+        !plan.ordered().any(|n| {
+            plan::plugin(&n.node_type).is_some()
+                || matches!(n.node_type.as_str(), "manual_review_gate" | "apply_review")
+        })
+    }
+    pub fn retain(plan: &Plan, report: &mut Report, source: &str) -> Option<Box<Self>> {
+        if !Self::safe(plan) || report.resources.as_ref().is_some_and(|d| d.tight()) {
+            return None;
+        }
+        // Move typed rows instead of making an extra live copy. The ordinary
+        // reissue cache already owns any independently packed output bytes.
+        let tables = std::mem::take(&mut report.tables);
+        let mut budget = Budget(8 << 20);
+        serde_json::to_writer(&mut budget, &tables).ok()?;
+        serde_json::to_writer(&mut budget, &report).ok()?;
+        let mut report = report.clone();
+        report.tables = tables;
+        for n in plan.ordered() {
+            if plan.post(n) {
+                report.operations.remove(&format!("@{}", n.node_id));
+            } else if let Some(info) = report.operations.get_mut(&n.node_type)
+                && let Some(fields) = info.details.as_object_mut()
+            {
+                fields.remove("output_label");
+            }
+        }
+        clear_work(&mut report);
+        Some(Box::new(Self {
+            report,
+            source: source.into(),
+        }))
     }
 }
 
@@ -219,6 +262,25 @@ fn clear_work(report: &mut Report) {
     for op in report.operations.values_mut() {
         op.duration_ms = 0.;
         if let Some(fields) = op.details.as_object_mut() {
+            if let Some(batches) = fields.get_mut("batches").and_then(Value::as_array_mut) {
+                for batch in batches.iter_mut().filter(|b| b["inferred"].is_number()) {
+                    let inputs = batch["inputs"].as_u64().unwrap_or_default();
+                    batch["checkpoint_inputs"] = inputs.into();
+                    for key in [
+                        "cache_hits",
+                        "inferred",
+                        "batches",
+                        "repeated",
+                        "duration_ms",
+                        "truncated",
+                    ] {
+                        batch[key] = 0.into();
+                    }
+                    batch["cache_policy"] = "checkpoint".into();
+                    batch["engine"] = Value::Null;
+                    batch["groups"] = json!([]);
+                }
+            }
             for key in ["scan_ms", "shared_group_index", "shared_model"] {
                 fields.remove(key);
             }
@@ -279,6 +341,7 @@ pub(super) fn record_reuse(run: &mut Value) {
             } else {
                 None
             }
+            .or_else(|| plan["analysis_checkpoints"][&id].as_str())
             .or_else(|| op["checkpoint_source"].as_str());
             if let Some(source) = source {
                 row["cache_hit"] = true.into();

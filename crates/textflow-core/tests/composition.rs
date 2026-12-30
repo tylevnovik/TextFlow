@@ -911,3 +911,80 @@ fn scores_truth_and_curves_use_separate_inputs_and_reject_an_unconfirmed_referen
     );
     Ok(())
 }
+
+#[test]
+fn color_and_file_changes_reuse_the_actual_compute_request_but_an_edit_cannot() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    let id =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "frequency_statistics")
+            .unwrap()
+            .node_id
+            .clone();
+    let mapped = c.node(
+        "map_terms",
+        json!({"term_field":"term","weight_field":"tf","combine":"sum"}),
+    );
+    c.wire(&id, &mapped)?;
+    let cloud = c.node("word_cloud", json!({"view_limit":20}));
+    c.edge(&mapped, "weighted_terms", &cloud, "terms_in")?;
+    c.run()?;
+    let first = c.last()["run_id"].clone();
+    let terms = c.ws.current_project.as_ref().unwrap().results["frequency_table"].clone();
+    c.g.node_mut(&cloud).unwrap().config["palette"] = json!("ink");
+    c.run()?;
+    let plan = &c.last()["execution_plan"];
+    assert_eq!(plan["total_compute_ms"], 0.0);
+    assert_eq!(plan["analysis_reuse_source"], first);
+    assert!(plan["result_reuse_source"].is_null());
+    for key in [&id, &mapped] {
+        assert_eq!(c.record(key)["reuse_source"], first);
+    }
+    assert_eq!(c.record(&cloud)["cache_hit"], false);
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["term_cloud"][0]["palette"],
+        "ink"
+    );
+    let colored = c.last()["run_id"].clone();
+    c.g.nodes
+        .iter_mut()
+        .find(|n| n.node_type == "save_png")
+        .unwrap()
+        .config["chart_dpi"] = 96.into();
+    c.run()?;
+    assert_eq!(c.last()["execution_plan"]["analysis_reuse_source"], first);
+    assert_eq!(c.record(&cloud)["reuse_source"], colored);
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["frequency_table"],
+        terms
+    );
+    c.g.node_mut(&id).unwrap().config["frequency_min_tf"] = 10.into();
+    c.run()?;
+    let changed = &c.last()["execution_plan"];
+    assert!(changed["analysis_reuse_source"].is_null());
+    assert_ne!(
+        c.ws.current_project.as_ref().unwrap().results["frequency_table"],
+        terms
+    );
+    assert_eq!(c.record(&mapped)["cache_hit"], false);
+    let latest = c.ws.current_project.as_ref().unwrap().results["term_cloud"].clone();
+    c.ws = c
+        .session
+        .execute(
+            RunWorkflow,
+            &json!({"project_id":c.pid,"run_mode":"full","execution_mode":"rust"}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap();
+    assert_eq!(c.last()["execution_plan"]["cache_hits"], 0);
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["term_cloud"],
+        latest
+    );
+    Ok(())
+}

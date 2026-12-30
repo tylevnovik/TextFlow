@@ -102,7 +102,7 @@ impl Graph {
         self.pending_camera = true;
         self.traced_from = None;
         self.tree.set_offset(point(px(0.), px(0.)));
-        self.incremental = false;
+        self.incremental = self.draft.native_profile();
         Ok(())
     }
     pub(super) fn include_prior_drafts(&self, patch: &mut Value) {
