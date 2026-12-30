@@ -601,6 +601,8 @@ impl Studio {
             Op::DeleteProject => self.go(Page::Projects, w, cx),
             Op::ListProjectTemplates => self.template_form(v, w, cx),
             Op::ListImportTemplates => self.import_template_form(v, w, cx),
+            Op::InspectTableSource => self.table_source_preview(v, w, cx),
+            Op::StoreTableSource => self.table_source_ready(v),
             Op::InspectSources => {
                 self.import.stale = false;
                 self.import.file = self

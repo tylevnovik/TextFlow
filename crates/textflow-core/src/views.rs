@@ -5,6 +5,7 @@ mod frame;
 mod schema;
 pub use frame::column_slot;
 pub use schema::input_columns;
+pub use textflow_compute::frame::STEPS as TABLE_STEPS;
 pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
     [
         ("table_input", "数据表输入"),
@@ -41,14 +42,14 @@ fn choice(key: &str, label: &str, options: &[(&str, &str)]) -> Value {
 fn definition(kind: &str, title: &str, order: usize) -> Value {
     let (description, edge, output, ty, params) = match kind {
         "table_input" => (
-            "从本项目历史记录选一张完整表，或粘贴带列名的 CSV、TSV。两种来源只选一个。",
+            "选择本地文件、已接入的数据源、历史结果，或粘贴带列名的 CSV、TSV。",
             None,
             "source_rows",
             "ViewRows",
             vec![
                 param(
                     "artifact_id",
-                    "历史表",
+                    "数据来源",
                     json!(""),
                     "选择已保存的运行产物，读取完整数据。",
                 ),

@@ -231,7 +231,7 @@ pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
     if s.editor.is_none() && asks_for_figure(query) {
         let answer = Answer::new(
             "从一张表做词云和排行",
-            "已有词频表就从它的输出连线。表在别处？用「数据表输入」选择历史表或粘贴带列名的表格。\n\n接上「映射词项与权重」。term 是词项。想知道出现几次，选 tf。想知道多少篇提到它，选 df。\n\n再接「词云图」或「排行图」，按 F5，在分析结果里选图。字越大，所选权重越高。精确比较请看排行和数值。",
+            "已有词频表就从它的输出连线。表在别处？用「数据表输入」选择本地文件、历史表，或粘贴带列名的表格。\n\n接上「映射词项与权重」。term 是词项。想知道出现几次，选 tf。想知道多少篇提到它，选 df。\n\n再接「词云图」或「排行图」，按 F5，在分析结果里选图。字越大，所选权重越高。精确比较请看排行和数值。",
         );
         return Some(answer.suggest(s, Task::AddNode));
     }

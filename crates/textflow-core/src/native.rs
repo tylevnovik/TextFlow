@@ -3,6 +3,7 @@ mod archived_workflow;
 mod compare;
 mod counts;
 pub(crate) mod current_chart;
+mod table_source;
 pub(crate) use counts::SavedCounts;
 pub mod concordance;
 mod corpus;
@@ -126,6 +127,8 @@ pub(crate) fn dispatch(
             | ImportDictionarySheet
             | ExportDictionarySheet
             | ImportProjectFiles
+            | InspectTableSource
+            | StoreTableSource
             | UpdateCorpusDocument
             | DeleteCorpusDocument
             | OpenProject
@@ -165,6 +168,14 @@ pub(crate) fn dispatch(
             );
             match action {
                 SaveProject => projects::save(dir, p, session),
+                InspectTableSource | StoreTableSource => table_source::select(
+                    &cfg.workspace,
+                    dir,
+                    p,
+                    action == StoreTableSource,
+                    &session.control,
+                    emit,
+                ),
                 ImportProjectFiles => corpus::import(dir, p, emit, &session.control),
                 UpdateCorpusDocument if p.get("remap_source").is_some() => {
                     let request = &p["remap_source"];

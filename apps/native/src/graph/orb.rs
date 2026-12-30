@@ -76,7 +76,17 @@ impl<'a> NodeInfo<'a> {
         } else if self.definition.is_none() {
             ""
         } else if !live && selected && self.node.node_type == "table_input" {
-            "点「参数」，选本项目的历史表，或粘贴带列名的表格。两种方式选一种。再从右侧圆点连到「映射词项与权重」。"
+            "点「参数」，选择本地文件、项目数据源或历史表，也可粘贴带列名的表。要做词云，再连到「映射词项与权重」。"
+        } else if selected
+            && matches!(
+                self.node.node_type.as_str(),
+                "aggregate_rows" | "pivot_rows"
+            )
+            && incoming > 0
+        {
+            "先决定一行代表什么，再选分组列。按年计数时用年份分组。若一篇文献有多行，统计篇数应选择文献编号的不同非空值个数。"
+        } else if selected && self.node.node_type == "join_results" && incoming > 0 {
+            "两边的键要同名且类型一致。编号有前导零时保留文本。重复键会把一行展开成多行，只想取交集时可用「按键回选」。"
         } else if !live && selected && self.node.node_type == "map_terms" && incoming != 0 {
             "点「参数」，填原表中的两列名。词频表里 term 是词项，tf 数出现次数，df 数出现过的文档。右侧可同时接词云图和排行图。"
         } else if !live

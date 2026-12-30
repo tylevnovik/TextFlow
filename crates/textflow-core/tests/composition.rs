@@ -220,3 +220,102 @@ fn partial_runs_keep_sibling_csv_and_gate_the_report_by_exact_run_id() -> Result
     assert!(html.contains("部分完成") && html.contains("missing_column") && html.contains("blue"));
     Ok(())
 }
+
+impl Case {
+    fn source_preview(&mut self, node: &str, path: &std::path::Path) -> Result<Value> {
+        Ok(self
+            .session
+            .execute(
+                InspectTableSource,
+                &json!({"project_id":self.pid,"node_id":node,"path":path}),
+                |_| {},
+            )?
+            .value)
+    }
+    fn store_source(&mut self, p: &Value, mode: &str) -> Result<String> {
+        let input = json!({"project_id":self.pid,"node_id":p["node_id"],"path":p["path"],"binding":p["binding"],
+            "sha256":p["info"]["sha256"],"options":p["info"]["options"],"storage":mode});
+        let r = self.session.execute(StoreTableSource, &input, |_| {})?;
+        self.ws = r.workspace.unwrap();
+        let id = field(&r.value["source"], "id").to_string();
+        self.g.node_mut(field(p, "node_id")).unwrap().config["artifact_id"] = id.clone().into();
+        Ok(id)
+    }
+}
+
+#[test]
+fn snapshots_survive_edits_and_checked_references_reject_same_size_changes() -> Result<()> {
+    use std::fs;
+    for mode in ["snapshot", "reference"] {
+        let mut c = Case::new()?;
+        let path = c._temp.path().join("columns.csv");
+        let a = c.node("table_input", json!({}));
+        let convert = c.node("convert_column", json!({"field":"n","data_type":"integer"}));
+        let sort = c.node(
+            "sort_rows",
+            json!({"field":"n","direction":"desc","order_type":"numeric","limit":1}),
+        );
+        c.wire(&a, &convert)?;
+        c.wire(&convert, &sort)?;
+        let initial = "word,n\nink,1\nblue,4\n";
+        let changed = "word,n\nink,9\nblue,4\n";
+        fs::write(&path, initial)?;
+        let p = c.source_preview(&a, &path)?;
+        assert_eq!(p["info"]["row_count"], 2);
+        assert_eq!(p["info"]["columns"], json!(["word", "n"]));
+        assert!(p["info"]["snapshot_bytes"].as_u64().unwrap() > 0);
+        fs::write(&path, changed)?;
+        assert!(c.store_source(&p, mode).is_err());
+        fs::write(&path, initial)?;
+        let id = c.store_source(&p, mode)?;
+        assert!(!serde_json::to_string(&c.g)?.contains("columns.csv"));
+        c.run()?;
+        c.open()?;
+        let project = c.ws.current_project.as_ref().unwrap();
+        assert_eq!(project.table_sources.len(), 1);
+        assert_eq!(project.table_sources[0]["id"], id);
+        assert_eq!(project.results["sorted_rows"][0]["word"], "blue");
+        assert_eq!(
+            project.result_counts.contains_key("source_rows"),
+            mode == "snapshot"
+        );
+        let prev = c.last()["run_id"].clone();
+        let root = &c
+            .ws
+            .recent_projects
+            .iter()
+            .find(|r| r.id == c.pid)
+            .unwrap()
+            .path;
+        let m = fs::read_to_string(root.join("project.json"))?;
+        assert!(
+            !m.contains(
+                &c._temp
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .to_string()
+            )
+        );
+        fs::write(&path, changed)?;
+        if mode == "snapshot" {
+            c.run()?;
+            assert_eq!(
+                c.ws.current_project.as_ref().unwrap().results["sorted_rows"][0]["word"],
+                "blue"
+            );
+            assert_ne!(c.last()["run_id"], prev);
+        } else {
+            let e = c.run().unwrap_err();
+            assert!(format!("{e:#}").contains("校验失败"), "{e:#}");
+            c.open()?;
+            assert_eq!(c.last()["run_id"], prev);
+            assert_eq!(
+                c.ws.current_project.as_ref().unwrap().results["sorted_rows"][0]["word"],
+                "blue"
+            );
+        }
+    }
+    Ok(())
+}

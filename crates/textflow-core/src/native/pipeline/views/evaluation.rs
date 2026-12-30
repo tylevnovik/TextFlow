@@ -106,8 +106,25 @@ pub(in crate::native::pipeline) struct Evaluation {
     pub(in crate::native::pipeline) problems: Problems,
 }
 impl Evaluation {
+    /// Path references retain the content digest and preview, not a duplicate
+    /// full input. Explicit exports can still write their requested files.
+    pub(in crate::native::pipeline) fn archive<'a>(&self, sheets: &[Sheet<'a>]) -> Vec<Sheet<'a>> {
+        sheets
+            .iter()
+            .filter(|s| {
+                !self
+                    .views
+                    .iter()
+                    .any(|v| v.key == s.key && v.frame.audit["storage"] == "reference")
+            })
+            .cloned()
+            .collect()
+    }
     pub(in crate::native::pipeline) fn attach(&self, tables: &mut [history::Table]) -> Result<()> {
         for v in &self.views {
+            if v.frame.audit["storage"] == "reference" {
+                continue;
+            }
             let table = tables
                 .iter_mut()
                 .find(|t| t.key == v.key)
@@ -204,6 +221,17 @@ impl Flow<'_> {
             step.apply_frames(&args[0], second, control)?
         } else {
             let data = match kind {
+                "table_input" if crate::native::table_source::is_input(field(c, "artifact_id")) => {
+                    let (workspace, project) =
+                        plan.access.as_ref().context("需要打开表格所属项目")?;
+                    crate::native::table_source::read(
+                        self.db,
+                        workspace,
+                        project,
+                        field(c, "artifact_id"),
+                        control,
+                    )?
+                }
                 "table_input" => {
                     let names = if field(c, "artifact_id").is_empty() {
                         crate::views::pasted_columns(field(c, "table_text"))?

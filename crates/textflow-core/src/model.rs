@@ -210,6 +210,8 @@ pub struct Project {
     pub description: String,
     pub updated_at: String,
     pub source_files: Vec<Value>,
+    #[serde(default)]
+    pub table_sources: Vec<Value>,
     pub settings: Value,
     pub workflow_definitions: Vec<Workflow>,
     pub active_workflow_id: String,

@@ -112,6 +112,7 @@ pub struct Plan {
     kinds: HashMap<String, usize>,
     inputs: Vec<Vec<usize>>,
     pub options: Options,
+    pub(super) access: Option<(std::path::PathBuf, String)>,
     /// A table that consumes derived or external rows executes after the text passes.
     /// Keep the exact node id (including second and later joins) beside each binding.
     pub(super) after: HashMap<String, textflow_compute::TableStep>,
@@ -250,6 +251,7 @@ impl Plan {
             batches,
             inputs,
             options: Options::default(),
+            access: None,
             after: HashMap::new(),
         };
         super::views::validate(&plan)?;

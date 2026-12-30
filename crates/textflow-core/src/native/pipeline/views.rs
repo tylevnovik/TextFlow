@@ -317,7 +317,7 @@ pub(super) fn run(
     for sheet in &mut files.sheets {
         sheet.set_checkpoint(&check);
     }
-    let mut tables = archive.pack(key, false, &files.sheets)?;
+    let mut tables = archive.pack(key, false, &evaluated.archive(&files.sheets))?;
     evaluated.attach(&mut tables)?;
     super::notify(emit, 0.72, "生成表格与图形", plan);
     let exports = outputs::write(target, &files, false, &evaluated.problems)?;

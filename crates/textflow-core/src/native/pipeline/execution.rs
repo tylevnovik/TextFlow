@@ -184,7 +184,8 @@ impl Job<'_> {
                 workers,
                 target.control.memory_budget()?.usable_bytes,
             );
-        let mut pack = || archive.pack(self.key, self.incremental, &files.sheets);
+        let keep = evaluated.archive(&files.sheets);
+        let mut pack = || archive.pack(self.key, self.incremental, &keep);
         let write = || outputs::write(target, &files, parallel, &evaluated.problems);
         let (packed, written) = if parallel {
             runtime::install(|| rayon::join(pack, write))
@@ -203,6 +204,7 @@ impl Job<'_> {
         // the full tables. A later engine version may explain them differently.
         let report_notes = std::mem::take(&mut files.notes);
         drop(files);
+        drop(keep);
         let comparison = history::comparison(&report, target.plan);
         Ok(Product {
             report,

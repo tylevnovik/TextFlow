@@ -28,6 +28,9 @@ pub(in crate::coach) fn home(b: &Browser) -> (&'static str, &'static str) {
         Kind::Corpus => {
             "单击文件夹进入。选中文件后点「打开」先看预览，确认导入才会写入项目。按住 Ctrl 或 Shift 可以多选。"
         }
+        Kind::Table => {
+            "选一张有列名的表，点「打开」先看行数和内容。确认前可以取消。保存快照后原文件可以移动，引用路径则每次都要核对原文件。"
+        }
         Kind::Project => {
             "选中备份文件（.tfproj），点「打开」。要迁移旧版项目，请从旧项目导入入口操作。"
         }
@@ -126,6 +129,11 @@ fn explain(kind: Kind, creating: bool, id: &str) -> Option<Help> {
                 "选择文件夹",
                 "选定地址栏所示的目录。",
                 "请先确认这个目录能写入，且有足够空间。",
+            ),
+            Kind::Table => (
+                "预览数据表",
+                "查看前几行、列名和保存快照需要的空间。",
+                "检查数字和标识列，确认选择后才写入项目。",
             ),
             Kind::Corpus => (
                 "打开预览",

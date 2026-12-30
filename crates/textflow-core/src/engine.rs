@@ -29,6 +29,8 @@ pub enum Action {
     DuplicateProject,
     DeleteProject,
     ImportProjectFiles,
+    InspectTableSource,
+    StoreTableSource,
     RunWorkflow,
     ExportProject,
     ExportProjectBackup,
@@ -89,6 +91,8 @@ impl Action {
         matches!(
             self,
             Self::InspectSources
+                | Self::InspectTableSource
+                | Self::StoreTableSource
                 | Self::InstallModel
                 | Self::VerifyModel
                 | Self::ImportProjectFiles
@@ -123,6 +127,7 @@ impl Action {
                     | Self::LoadArtifactPayload
                     | Self::ListRunArtifacts
                     | Self::InspectSources
+                    | Self::InspectTableSource
                     | Self::LoadTable
                     | Self::LoadResult
                     | Self::CompareCounts
@@ -472,7 +477,9 @@ impl Session {
                     None
                 };
                 let message = match action {
-                    Action::InspectSources => "已停止预览，尚未导入文件。".to_string(),
+                    Action::InspectSources
+                    | Action::InspectTableSource
+                    | Action::StoreTableSource => "已停止预览，尚未导入文件。".to_string(),
                     Action::InstallModel => "已停止安装，未改动原有模型。".to_string(),
                     Action::VerifyModel => "已停止校验，模型文件保持不变。".to_string(),
                     Action::ImportProjectFiles => "已停止导入，本批文档没有写入项目。".to_string(),

@@ -167,6 +167,7 @@ pub fn execute(
         let started = store::now()?;
         let clock = Instant::now();
         let mut plan = compile(m, variant, p)?;
+        plan.access = Some((plugin_workspace.clone(), key.to_owned()));
         plan.options
             .bind_plugins(|hash| plugin_cache.load(&plugin_workspace, hash))?;
         for task in plan.after.values_mut() {
@@ -281,9 +282,12 @@ pub fn execute(
         let last = rows(&m["run_history"])
             .last()
             .and_then(|r| r["run_id"].as_str());
-        let prior = saved
-            .take()
-            .filter(|s| incremental && s.matches(&tag, last));
+        let prior = saved.take().filter(|s| {
+            incremental
+                && s.matches(&tag, last)
+                && !plan.has("table_input")
+                && plan.after.is_empty()
+        });
         exports_cache.begin(key, incremental);
         let job = execution::Job {
             root,

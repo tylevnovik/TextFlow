@@ -12,6 +12,7 @@ use listing::{Entry, Place, Request, Response};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Corpus,
+    Table,
     Project,
     Migration,
     Dictionary,
@@ -26,6 +27,7 @@ impl Kind {
     pub(crate) fn caption(self) -> &'static str {
         match self {
             Self::Corpus => "导入语料",
+            Self::Table => "选择数据表",
             Self::Project => "导入项目包",
             Self::Migration => "选择旧项目",
             Self::Dictionary => "导入词表",
@@ -39,6 +41,7 @@ impl Kind {
     fn filter(self) -> &'static str {
         match self {
             Self::Corpus => "TXT、CSV、TSV、Excel、JSON、JSONL",
+            Self::Table => "CSV、TSV、Excel、JSON、JSONL",
             Self::Project => "TextFlow 项目包  ·  .tfproj",
             Self::Migration => "project.json、.tfproj、.zip",
             Self::Dictionary => "JSON 词表",
@@ -56,6 +59,10 @@ impl Kind {
             .unwrap_or("")
             .to_ascii_lowercase();
         match self {
+            Self::Table => matches!(
+                ext.as_str(),
+                "csv" | "tsv" | "xlsx" | "xls" | "json" | "jsonl"
+            ),
             Self::Corpus => matches!(
                 ext.as_str(),
                 "txt" | "csv" | "tsv" | "xls" | "xlsx" | "json" | "jsonl"

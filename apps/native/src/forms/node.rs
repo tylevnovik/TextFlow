@@ -138,6 +138,23 @@ impl Form {
             "textrank" | "positionrank" | "topicrank" | "multipartiterank"
         );
         match (panel.kind.as_str(), key) {
+            ("table_input", "table_text") => equals("artifact_id", ""),
+            ("fill_missing", "data_type" | "replacement") => equals("missing_mode", "fill"),
+            ("fill_missing", "new_field") => equals("missing_mode", "flag"),
+            ("aggregate_rows" | "pivot_rows", "value_field") => {
+                require(get("aggregation") != "count", "aggregation", "sum")
+            }
+            ("filter_rows", "values_text") => require(
+                !matches!(get("operator"), "missing" | "present"),
+                "operator",
+                "eq",
+            ),
+            ("derive_column", "other_field" | "constant") => require(
+                !matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase")
+                    && (key == "other_field" || get("other_field").is_empty()),
+                "calculation",
+                "add",
+            ),
             ("corpus_input", "selected_doc_ids" | "preserve_selection_order") => {
                 equals("mode", "selected_documents")
             }

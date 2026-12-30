@@ -426,9 +426,15 @@ pub(super) fn input_fields(g: &Workflow, id: &str, slot: usize, ws: &Workspace) 
     textflow_core::views::input_columns(g, id, slot, |artifact| {
         ws.current_project
             .iter()
-            .flat_map(|p| p.run_history.iter().rev())
-            .flat_map(|r| rows(&r["artifacts"]))
-            .find(|a| a["artifact_id"] == artifact)
+            .flat_map(|p| {
+                p.table_sources.iter().chain(
+                    p.run_history
+                        .iter()
+                        .rev()
+                        .flat_map(|r| rows(&r["artifacts"])),
+                )
+            })
+            .find(|a| a["artifact_id"] == artifact || a["id"] == artifact)
             .map(|a| {
                 rows(&a["columns"])
                     .iter()
@@ -462,8 +468,28 @@ pub(super) fn item(
                 "请连同第一行列名一起粘贴 CSV 或制表符分列的内容，最多 1 MiB。表格会随工作流保存。",
             )),
             "artifact_id" => {
-                let mut options = vec![(String::new(), "使用下面粘贴的表格".to_string())];
+                let mut options = vec![
+                    (String::new(), "使用下面粘贴的表格".to_string()),
+                    ("@choose_file".into(), "选择本地文件…".to_owned()),
+                ];
                 if let Some(pr) = &ws.current_project {
+                    for source in pr.table_sources.iter().rev() {
+                        let storage = if source["storage"] == "reference" {
+                            "校验引用"
+                        } else {
+                            "项目快照"
+                        };
+                        options.push((
+                            string(&source["id"]),
+                            format!(
+                                "{} · {} 行 · {} · {}",
+                                field(source, "filename"),
+                                source["row_count"],
+                                storage,
+                                clip(field(source, "sha256"), 8)
+                            ),
+                        ));
+                    }
                     for (index, run) in pr.run_history.iter().enumerate().rev() {
                         for a in rows(&run["artifacts"])
                             .iter()
@@ -488,7 +514,7 @@ pub(super) fn item(
                 return Some(
                     Item::pick(key, label, saved, options)
                         .expandable()
-                        .hint("按运行编号选择整张表。选用历史结果时请清空粘贴区。"),
+                        .hint("选择本地文件后点“应用修改”，可先预览再确认保存方式。也可以直接选择项目里的已存表。"),
                 );
             }
             _ => {}

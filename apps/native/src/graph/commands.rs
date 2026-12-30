@@ -6,6 +6,7 @@ use workflow::{CatalogEntry, ConnectionRoute, Edge, Param, Port};
 mod check;
 mod fields;
 pub(super) mod project_fields;
+mod sources;
 mod tables;
 
 fn keyword_hint(method: &str) -> &'static str {
@@ -385,12 +386,19 @@ impl Studio {
                 } else {
                     "应用修改"
                 },
-                move |s, v, _, _| {
+                move |s, v, w, cx| {
                     let node = s.graph.draft.node(&id).context("未找到节点")?;
+                    if node.node_type=="table_input"&&v["artifact_id"]=="@choose_file"{
+                        s.choose_table_file(id.clone(),v,w,cx);
+                        return Ok(());
+                    }
                     let label = field(&v, "_label").trim().to_owned();
                     let disabled = v["_enabled"] == false;
                     let def = s.ws.definition(&node.node_type).context("节点定义不可用")?;
-                    let config = update_config(def, &node.config, &v)?;
+                    let mut config = update_config(def, &node.config, &v)?;
+                    if node.node_type=="table_input"&&!field(&config,"artifact_id").is_empty(){
+                        config["table_text"]="".into();
+                    }
                     if copy {
                         let (mut candidate, new_id) = s.graph.draft.branch_analysis(
                             &id,
