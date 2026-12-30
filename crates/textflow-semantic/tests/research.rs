@@ -350,3 +350,56 @@ fn aliases_are_exact_and_empty_tables_distinguish_missing_candidates_from_thresh
     );
     assert_eq!(same.tables["research_novelty"][0]["status"], "无更早记录");
 }
+
+#[test]
+fn standalone_studies_reproduce_each_published_row_for_fixed_groups() {
+    use textflow_semantic::research::Metric;
+    let mut records = [
+        record("p1", 2016, "论文", 1, &[1., 0.]),
+        record("p2", 2017, "论文", 2, &[0., 1.]),
+        record("a", 2018, "专利", 1, &[1., 0.]),
+        record("b", 2019, "专利", 2, &[0., 1.]),
+        record("c", 2020, "专利", 2, &[0.6, 0.8]),
+        record("d", 2020, "论文", 0, &[0.6, 0.8]),
+        record("e", 0, "", 0, &[1., 0.]),
+    ];
+    for (i, row) in records.iter_mut().enumerate() {
+        row.discipline = if i % 2 == 0 {
+            "多媒体;机械"
+        } else {
+            "机械"
+        };
+        row.institution = if i < 3 { "甲" } else { "乙" };
+    }
+    for threshold in [-1., 0.85, 1.] {
+        for limit in [1, 2, 100] {
+            let o = Options {
+                min_similarity: threshold,
+                prior_limit: limit,
+                ..Default::default()
+            };
+            let all = run(&records, &o);
+            for m in Metric::ALL {
+                let one = m.analyze(&records, &o, &|| Ok(())).unwrap();
+                assert_eq!(one.tables.len(), 1);
+                assert_eq!(
+                    one.tables[m.key()],
+                    all.tables[m.key()],
+                    "{m:?} {threshold} {limit}"
+                );
+                assert_eq!(
+                    one.details["empty_reasons"][m.key()],
+                    all.details["empty_reasons"][m.key()]
+                );
+                for row in &one.tables[m.key()] {
+                    assert_eq!(
+                        row.as_object().unwrap().len(),
+                        m.columns().len(),
+                        "{m:?} {row}"
+                    );
+                    assert!(m.columns().iter().all(|&key| row.get(key).is_some()));
+                }
+            }
+        }
+    }
+}

@@ -151,3 +151,81 @@ fn strict_vector_shapes_model_units_and_empty_partitions() {
     assert!(run("matrix_evaluation", eval_params(), &m, Some(&g)).is_err());
     assert!(run("matrix_clusters", Value::Null, &m, None).is_err());
 }
+
+#[test]
+fn fixed_study_follows_explicit_metadata_ids_and_keeps_origins() {
+    let m = run("vector_matrix", dense_params(), &signed(), None).unwrap();
+    let meta = frame(json!([
+        {"no":"d","yr":2020,"grp":2,"ty":"P","org":"Y"},
+        {"no":"b","yr":2017,"grp":1,"ty":"A","org":"X"},
+        {"no":"c","yr":2018,"grp":1,"ty":"P","org":"X"},
+        {"no":"e","yr":2015,"grp":1,"ty":"A","org":"Y"},
+        {"no":"a","yr":2010,"grp":2,"ty":"A","org":"Y"}
+    ]));
+    let mut c = json!({"study_metric":"research_transfer","id_field":"no","match_policy":"exact",
+        "kind_field":"ty","kind_aliases":"A=论文\nP=专利","year_field":"yr","research_group_field":"grp","min_similarity":-1.0,"prior_limit":10,"top_k":2});
+    let study = |cfg: &Value, t: &Frame| run("matrix_study", cfg.clone(), &m, Some(t));
+    let pairs = study(&c, &meta).unwrap();
+    assert_eq!(pairs.rows.len(), 4);
+    assert_eq!(pairs.audit["exclusions"]["zero_vector"], 1);
+    for (row, origins) in pairs.rows.iter().zip(&pairs.origins) {
+        assert_eq!(origins.len(), 4);
+        for (j, key) in ["source_doc_id", "target_doc_id"].iter().enumerate() {
+            let Origin(0, i) = origins[j * 2] else {
+                panic!()
+            };
+            let Origin(1, k) = origins[j * 2 + 1] else {
+                panic!()
+            };
+            assert_eq!(m.rows[i]["object_id"], row[key]);
+            assert_eq!(meta.rows[k]["no"], row[key]);
+        }
+    }
+    c["min_similarity"] = json!(1.);
+    let empty = study(&c, &meta).unwrap();
+    assert!(empty.rows.is_empty());
+    assert!(empty.columns.contains(&"similarity".to_string()));
+    assert!(
+        empty.audit["empty_reason"]
+            .as_str()
+            .unwrap()
+            .contains("相似度")
+    );
+    c["study_metric"] = json!("research_gaps");
+    c["research_group_field"] = json!("");
+    assert!(study(&c, &meta).is_err());
+    c["study_metric"] = json!("research_institutions");
+    c["institution_field"] = json!("org");
+    c["kind_field"] = json!("missing");
+    c["year_field"] = json!("absent");
+    let orgs = study(&c, &meta).unwrap();
+    // The two Y vectors are antipodal. A zero centre is no observation.
+    assert!(orgs.rows.is_empty());
+    assert!(
+        orgs.audit["empty_reason"]
+            .as_str()
+            .unwrap()
+            .contains("重心为零")
+    );
+    assert_eq!(orgs.audit["origin_scope"], "representatives");
+    let mut altered = meta;
+    altered.rows[0]["org"] = json!("X");
+    let orgs = study(&c, &altered).unwrap();
+    assert_eq!(orgs.rows.len(), 1);
+    assert_eq!(orgs.origins[0].len(), 4);
+    altered.rows[0]["no"] = json!("xx");
+    assert!(study(&c, &altered).is_err());
+    c["match_policy"] = json!("intersection");
+    let reduced = study(&c, &altered).unwrap();
+    assert_eq!(
+        reduced.audit["exclusions"],
+        json!({"missing_metadata":1,"metadata_only":1,"zero_vector":1})
+    );
+    altered.rows[0]["no"] = json!("a");
+    assert!(
+        study(&c, &altered)
+            .unwrap_err()
+            .to_string()
+            .contains("重复")
+    );
+}

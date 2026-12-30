@@ -510,6 +510,7 @@ pub fn result_name(key: &str) -> &str {
         "matrix_coordinates" => "主成分坐标",
         "provided_members" => "固定成员",
         "matrix_metrics" => "原空间评价",
+        "matrix_study" => "矩阵研究指标",
         "group_summary" => "分组规模",
         "group_agreement" => "分组比较",
         "link_prediction_table" => "关联预测",

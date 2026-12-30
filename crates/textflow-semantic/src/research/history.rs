@@ -113,7 +113,10 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
     // Invalid years and the year zero sentinel both give an empty prefix.
     let year = stamp.unwrap_or_default();
     let limit = data.options.prior_limit;
-    let patent = data.kinds[id] == Kind::Patent;
+    use super::Metric;
+    let patent = data.kinds[id] == Kind::Patent && data.metric != Some(Metric::Novelty);
+    let transfer_only = data.metric == Some(Metric::Transfer);
+    let patents_only = matches!(data.metric, Some(Metric::Routes | Metric::Convergence));
     let all = Past::new(&timeline.all, year, limit);
     let papers = Past::new(&timeline.papers, if patent { year } else { 0 }, limit);
     let patents = Past::new(&timeline.patents, if patent { year } else { 0 }, limit);
@@ -158,8 +161,17 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
         }
         Ok(())
     };
-    score(all.rows, true)?;
-    if patent && let Some(&first) = all.rows.first() {
+    if transfer_only {
+        score(papers.rows, false)?;
+    } else if patents_only {
+        score(patents.rows, false)?;
+    } else {
+        score(all.rows, true)?;
+    }
+    if data.metric.is_none()
+        && patent
+        && let Some(&first) = all.rows.first()
+    {
         // A class-specific window can reach farther into the past, but never
         // excludes a same-class item already in the global window.
         for rows in [papers.rows, patents.rows] {
@@ -168,15 +180,19 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
         }
     }
     let best = links.earlier;
-    let novelty = json!({
-        "doc_id":doc.id,"title":doc.title,"year":stamp,
-        "prior_count":all.rows.len(),"earliest_year":all.rows.first().map(|v|v.0),
-        "matched_doc_id":best.map(|v|data.records[v.index()].doc.id),
-        "matched_year":best.and_then(|v|data.years[v.index()]),
-        "similarity":best.map(|v|v.score),"novelty":best.map(|v|1.-v.score as f64),
-        "horizon_capped":all.capped,
-        "status":if stamp.is_none() {"缺少年份"} else if best.is_none() {"无更早记录"} else {"已比较"}
-    });
+    let novelty = if data.needs(Metric::Novelty) {
+        json!({
+            "doc_id":doc.id,"title":doc.title,"year":stamp,
+            "prior_count":all.rows.len(),"earliest_year":all.rows.first().map(|v|v.0),
+            "matched_doc_id":best.map(|v|data.records[v.index()].doc.id),
+            "matched_year":best.and_then(|v|data.years[v.index()]),
+            "similarity":best.map(|v|v.score),"novelty":best.map(|v|1.-v.score as f64),
+            "horizon_capped":all.capped,
+            "status":if stamp.is_none() {"缺少年份"} else if best.is_none() {"无更早记录"} else {"已比较"}
+        })
+    } else {
+        Value::Null
+    };
     let transfer: Vec<_> = links
         .papers
         .into_sorted_vec()
@@ -196,7 +212,9 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
             "prior_count":patents.rows.len(),"horizon_capped":patents.capped,
         })
     });
-    data.budget.row("文献新颖度", &novelty)?;
+    if !novelty.is_null() {
+        data.budget.row("文献新颖度", &novelty)?;
+    }
     for v in &transfer {
         data.budget.row("论文与专利关联", v)?;
     }
@@ -261,7 +279,9 @@ pub(super) fn measure(
             for (n, incr) in pairs.iter_mut().zip(row.candidates) {
                 *n += incr;
             }
-            novelty.push(row.novelty);
+            if !row.novelty.is_null() {
+                novelty.push(row.novelty);
+            }
             transfer.extend(row.transfer);
             routes.extend(row.route);
             convergence.extend(row.convergence);
@@ -272,14 +292,24 @@ pub(super) fn measure(
     }
     out.details["history"] = json!({
         "strictly_earlier_years":true,"prior_limit_per_kind":data.options.prior_limit,
+        "route_hits":routes.len(),
         "paper_candidates":pairs[0],"patent_candidates":pairs[1],
         "dated_papers":timeline.papers.len(),"dated_patents":timeline.patents.len(),
         "novelty_capped":caps[0],"papers_capped":caps[1],"patents_capped":caps[2],
         "tie_break":"input_order","threshold_applies_to":["transfer","routes","convergence"],
     });
-    emit(out, "novelty", novelty);
-    emit(out, "transfer", transfer);
-    emit(out, "routes", routes);
-    emit(out, "convergence", convergence);
+    use super::Metric;
+    if data.needs(Metric::Novelty) {
+        emit(out, "novelty", novelty);
+    }
+    if data.needs(Metric::Transfer) {
+        emit(out, "transfer", transfer);
+    }
+    if data.needs(Metric::Routes) {
+        emit(out, "routes", routes);
+    }
+    if data.needs(Metric::Convergence) {
+        emit(out, "convergence", convergence);
+    }
     Ok(())
 }

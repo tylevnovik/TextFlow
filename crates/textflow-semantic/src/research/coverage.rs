@@ -43,7 +43,7 @@ pub(super) fn explain(data: &Data<'_, '_>, out: &mut Output) {
             "research_novelty" => "没有可比较的文档。".into(),
             "research_transfer" => base(true),
             "research_routes" => base(false),
-            "research_convergence" if out.tables["research_routes"].is_empty() => base(false),
+            "research_convergence" if count("history", "route_hits") == 0 => base(false),
             "research_convergence" => format!(
                 "未找到同时关联两个不同组的早期专利的目标专利。前例须有正组号，且相似度均须达到 {min}。"
             ),

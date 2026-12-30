@@ -183,6 +183,22 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         "textrank" | "positionrank" | "topicrank" | "multipartiterank"
     );
     match (kind, key) {
+        ("matrix_study", key) => {
+            use textflow_compute::semantic::semantic::research::Metric;
+            let m = Metric::find(get("study_metric")).unwrap_or(Metric::Novelty);
+            let show = match key {
+                "kind_field" | "kind_aliases" => m.needs_kind(),
+                "year_field" => m.needs_year(),
+                "title_field" | "prior_limit" => m.history(),
+                "research_group_field" => m.accepts_groups(),
+                "min_similarity" => m.history() && m != Metric::Novelty,
+                "top_k" => m.accepts_top_k(),
+                "discipline_field" => m == Metric::Disciplines,
+                "institution_field" => m == Metric::Institutions,
+                _ => true,
+            };
+            if show { Shown } else { Hidden }
+        }
         ("semantic_research", "cluster_k") => equals("research_group_field", ""),
         ("institution_topic_analysis", "topic_model_k" | "institution_topic_algorithm") => {
             equals("institution_topic_basis", "refit")

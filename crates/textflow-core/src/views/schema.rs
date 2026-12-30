@@ -61,6 +61,13 @@ impl Resolver<'_> {
     fn output(&mut self, n: &Node, port: &str, depth: usize) -> Vec<String> {
         let k = n.node_type.as_str();
         let cfg = &n.config;
+        if let Some(op) = frame::object::operation(k) {
+            return op
+                .output_columns(cfg)
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        }
         let known = frame::columns(match port {
             "keyword_table" => "keyword_result",
             "keyword_cluster_table" => "keyword_cluster_result",

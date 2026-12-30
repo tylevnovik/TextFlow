@@ -2,6 +2,8 @@
 //! alone cannot establish a citation, an invention or a transfer of knowledge.
 mod coverage;
 mod history;
+mod metric;
+pub use metric::Metric;
 mod portfolios;
 mod trends;
 
@@ -165,11 +167,18 @@ struct Data<'s, 'a> {
     records: &'s [Record<'a>],
     options: &'s Options,
     check: &'s Check<'s>,
+    metric: Option<Metric>,
     kinds: Vec<Kind>,
     years: Vec<Option<i64>>,
     groups: Vec<Option<i64>>,
     matrix: Vec<Unit<'a>>,
     budget: super::budget::Budget,
+}
+
+impl Data<'_, '_> {
+    fn needs(&self, m: Metric) -> bool {
+        self.metric.is_none_or(|goal| goal == m)
+    }
 }
 
 struct Summary {
@@ -232,6 +241,16 @@ pub fn analyze(
     check: &Check<'_>,
     progress: &mut Progress<'_>,
 ) -> Result<Output> {
+    selected(records, options, None, check, progress)
+}
+
+fn selected(
+    records: &[Record<'_>],
+    options: &Options,
+    metric: Option<Metric>,
+    check: &Check<'_>,
+    progress: &mut Progress<'_>,
+) -> Result<Output> {
     check()?;
     options.validate()?;
     progress(0., "检查文献年份、类型和语义向量");
@@ -266,7 +285,7 @@ pub fn analyze(
             .map(|r| Unit::new(r.doc.vector, r.doc.id))
             .collect::<Result<_>>()?
     };
-    let supplied = records.iter().any(|r| r.group.is_some());
+    let supplied = metric.is_some() || records.iter().any(|r| r.group.is_some());
     let mut group_audit = json!({"method":"supplied","positive_ids_only":true});
     let groups: Vec<_> = if supplied {
         records.iter().map(|r| r.group.filter(|&g| g > 0)).collect()
@@ -305,18 +324,30 @@ pub fn analyze(
         options,
         check,
         kinds,
+        metric,
         years,
         groups,
         matrix,
         budget,
     };
-    history::measure(&data, &mut result, progress)?;
-    progress(0.62, "估计学科距离和研究方向多样性");
-    portfolios::measure(&data, &mut result, true)?;
-    progress(0.72, "对照机构的语义重心和主题构成");
-    portfolios::measure(&data, &mut result, false)?;
-    progress(0.83, "核对年度语义变化和主题覆盖");
-    trends::measure(&data, &mut result)?;
+    if metric.is_none_or(Metric::history) {
+        history::measure(&data, &mut result, progress)?;
+    }
+    if data.needs(Metric::Disciplines) {
+        progress(0.62, "估计学科距离和研究方向多样性");
+        portfolios::measure(&data, &mut result, true)?;
+    }
+    if data.needs(Metric::Institutions) {
+        progress(0.72, "对照机构的语义重心和主题构成");
+        portfolios::measure(&data, &mut result, false)?;
+    }
+    if data.needs(Metric::Gaps) {
+        trends::gap(&data, &mut result)?;
+    }
+    if data.needs(Metric::Emerging) || data.needs(Metric::Drift) {
+        progress(0.83, "核对年度语义变化和主题覆盖");
+        trends::measure(&data, &mut result)?;
+    }
     check()?;
     coverage::explain(&data, &mut result);
     result.details["memory"] = data.budget.audit();

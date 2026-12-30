@@ -628,6 +628,10 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "network_contribution",
             "reference_year",
         ],
+        key if key.starts_with("research_") => {
+            crate::semantic::semantic::research::Metric::find(key)
+                .map_or(&[], |metric| metric.columns())
+        }
         other => object::OPS
             .iter()
             .find(|d| d.out == other)

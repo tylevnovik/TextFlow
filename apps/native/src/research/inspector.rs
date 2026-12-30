@@ -260,6 +260,9 @@ pub(super) fn record(r: &Value, n: &Value, review: Review) -> Vec<Item> {
             "逐篇核对了原文、词表和处理设置。语料级筛选单独判断。",
         ));
     }
+    if let Some(note) = plan["operations"][format!("@{id}")]["details"]["study_note"].as_str() {
+        fields.push(Item::note("矩阵研究 · 样本和来源", note));
+    }
     let study = &n["research_coverage"];
     if study.is_object() {
         let types = &study["types"];

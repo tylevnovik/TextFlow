@@ -24,6 +24,85 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
         )
     };
     match kind {
+        "matrix_study" => (
+            "按编号配对文档向量和元数据。只计算选中的一张表，沿用已有分组。没有编码或重新拟合。",
+            vec![
+                choice(
+                    "study_metric",
+                    "研究指标",
+                    &[
+                        ("research_novelty", "历年新颖度"),
+                        ("research_transfer", "论文与专利关联"),
+                        ("research_routes", "技术演化路径"),
+                        ("research_convergence", "技术融合线索"),
+                        ("research_disciplines", "学科语义距离"),
+                        ("research_institutions", "机构方向相似度"),
+                        ("research_gaps", "覆盖缺口线索"),
+                        ("research_emerging", "新兴主题"),
+                        ("research_drift", "年度语义漂移"),
+                    ],
+                ),
+                id(),
+                choice(
+                    "match_policy",
+                    "编号范围",
+                    &[
+                        ("exact", "两边编号须一致"),
+                        ("intersection", "明确取交集，并记录排除数量"),
+                    ],
+                ),
+                param(
+                    "year_field",
+                    "年份列",
+                    json!("year"),
+                    "使用 1 至 9999 的整数，同年不推断先后。",
+                ),
+                param(
+                    "title_field",
+                    "原文标题列",
+                    json!(""),
+                    "可选，用于展示候选。",
+                ),
+                param(
+                    "kind_field",
+                    "文献类型列",
+                    json!("source"),
+                    "只匹配完整值。请在运行前核对实际类别。",
+                ),
+                param(
+                    "kind_aliases",
+                    "文献类型映射",
+                    json!(""),
+                    "每行填写 原值=论文、原值=专利 或 原值=其他，优先使用自定义映射。",
+                ),
+                param(
+                    "research_group_field",
+                    "已有组号列",
+                    json!(""),
+                    "仅取正整数组号。融合、覆盖和新兴主题必须提供，其他指标可选。可先按编号连接成员表。",
+                ),
+                param(
+                    "institution_field",
+                    "机构列",
+                    json!("institution"),
+                    "多个标签用分号或竖线分隔，每篇权重合计为 1。",
+                ),
+                param(
+                    "discipline_field",
+                    "学科列",
+                    json!("discipline"),
+                    "多个标签用分号或竖线分隔，每篇权重合计为 1。",
+                ),
+                param("min_similarity", "最低相似度", json!(0.6), "取值 −1 至 1。"),
+                param("top_k", "保留关联数", json!(5), "取值 1 至 128。"),
+                param(
+                    "prior_limit",
+                    "前序候选上限",
+                    json!(4096),
+                    "每个窗口 1 至 100000 条。",
+                ),
+            ],
+        ),
         "class_scores" => (
             "每行一个对象。读取原始概率，保留类别先后、分差和原判定。外表请用类别名作列名，按明确的列顺序处理并列。",
             vec![

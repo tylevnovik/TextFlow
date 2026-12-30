@@ -224,6 +224,7 @@ impl Job<'_> {
         }
         for view in views {
             files.sheets.push(view.sheet()?);
+            files.notes.extend(view.study_note());
         }
         for table in &mut files.sheets {
             table.set_checkpoint(&check);

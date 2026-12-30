@@ -329,6 +329,9 @@ pub(super) fn run(
         ],
         sheets,
     };
+    files
+        .notes
+        .extend(views.iter().filter_map(View::study_note));
     for sheet in &mut files.sheets {
         sheet.set_checkpoint(&check);
     }
@@ -371,7 +374,7 @@ pub(super) fn run(
         "recipe_id":"table_views","run_mode":if incremental {"incremental"} else {"full"},"output_summary":format!("{} 张表 · {count} 个文件",tables.len()),
         "logs":[{"timestamp":started,"level":"info","step":"数据表","message":format!("从 {input} 行生成 {count} 个文件，未运行文本分析")}],
         "node_runs":records,"execution_plan":{"version":2,"mode":"table","workflow_hash":digest,"input_rows":input,"project_name":target.title,
-        "batches":plan.batches_json(),"total_compute_ms":0.0,"io":{}}});
+        "batches":plan.batches_json(),"total_compute_ms":0.0,"report_notes":files.notes,"io":{}}});
     for name in [
         "experiment_id",
         "experiment_name",

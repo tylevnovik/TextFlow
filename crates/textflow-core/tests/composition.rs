@@ -1493,3 +1493,60 @@ fn partial_empty_text_keeps_a_direct_external_export_and_never_bypasses_the_repo
     );
     Ok(())
 }
+
+#[test]
+fn document_matrix_accepts_independent_research_metadata_and_uses_stored_groups() -> Result<()> {
+    let mut c = Case::new()?;
+    let vectors = c.node(
+        "table_input",
+        json!({"table_text":"doc_id,x,y\na,2,1\nb,5,1\nc,1,3\nd,5,2"}),
+    );
+    let meta=c.node("table_input",json!({"table_text":"id,year,class,team\nd,2014,patent,4\nb,2011,paper,3\nc,2013,patent,4\na,2009,paper,3"}));
+    let matrix = c.node(
+        "vector_matrix",
+        json!({"id_field":"doc_id","unit":"document","vector_format":"wide","features":"x,y"}),
+    );
+    c.wire(&vectors, &matrix)?;
+    let mut ids = vec![];
+    for metric in ["research_gaps", "research_routes", "research_novelty"] {
+        let measure=c.node("matrix_study",json!({"study_metric":metric,"id_field":"id","kind_field":"class","research_group_field":"team","min_similarity":-1.0}));
+        c.edge(&matrix, "vector_space", &measure, "left_table_in")?;
+        c.edge(&meta, "source_rows", &measure, "right_table_in")?;
+        ids.push(measure);
+    }
+    c.ws.inspect_workflow(&c.g).unwrap();
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    let project = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(project.results["matrix_study"][0]["topic_id"], 3);
+    assert_eq!(project.results["matrix_study"][0]["gap_pp"], 100.);
+    assert_eq!(project.results["matrix_study__2"][0]["source_doc_id"], "c");
+    assert_eq!(project.results["matrix_study__2"][0]["target_doc_id"], "d");
+    assert_eq!(project.result_counts["matrix_study__3"], 4);
+    assert!(
+        c.last()["execution_plan"]["report_notes"]
+            .to_string()
+            .contains("覆盖缺口")
+    );
+    for id in &ids {
+        let audit = &c.last()["execution_plan"]["operations"][format!("@{id}")]["details"];
+        assert_eq!(audit["documents"], 4);
+        assert_eq!(audit["study_details"]["grouping"]["method"], "supplied");
+    }
+    c.g.node_mut(&ids[1]).unwrap().config["min_similarity"] = 1.into();
+    c.run()?;
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().result_counts["matrix_study__2"],
+        0
+    );
+    assert!(
+        c.last()["execution_plan"]["operations"][format!("@{}", ids[1])]["details"]["empty_reason"]
+            .as_str()
+            .unwrap()
+            .contains("相似度")
+    );
+    assert_eq!(c.record(&ids[0])["cache_hit"], true);
+    assert_eq!(c.record(&ids[2])["cache_hit"], true);
+    Ok(())
+}

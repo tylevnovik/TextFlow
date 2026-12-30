@@ -71,7 +71,12 @@ impl Columns {
                 if let Some(op) = frame::object::operation(kind) {
                     op.check(cfg, left, right)
                         .with_context(|| format!("「{}」请检查输入和参数", n.label))?;
-                    derived = Some(op.labels());
+                    derived = Some(
+                        op.output_columns(cfg)
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect(),
+                    );
                 } else {
                     let out = frame::transform(kind, cfg, left, right, &Default::default())
                         .with_context(|| format!("「{}」输入字段需要调整", n.label))?;

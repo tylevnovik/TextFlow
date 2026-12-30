@@ -223,6 +223,15 @@ pub const OPS: &[Operation] = &[
         columns: matrix::METRICS,
     },
     Operation {
+        kind: "matrix_study",
+        title: "按矩阵研究",
+        out: "matrix_study",
+        role: "ViewRows",
+        input: ("FeatureMatrix", "文档矩阵"),
+        second: Some(("AnyTable", "文档元数据")),
+        columns: &[],
+    },
+    Operation {
         kind: "edge_graph",
         title: "边表构建网络",
         out: "relation_edges",
@@ -290,11 +299,20 @@ pub fn role(name: &str) -> bool {
     OPS.iter().any(|o| o.role == name)
 }
 impl Operation {
+    pub fn output_columns(&self, c: &Value) -> &'static [&'static str] {
+        if self.kind == "matrix_study" {
+            return matrix::study::metric(c).map_or(&[], |m| m.columns());
+        }
+        self.columns
+    }
     pub fn labels(&self) -> Vec<String> {
         self.columns.iter().map(|s| s.to_string()).collect()
     }
     pub fn check(&self, c: &Value, left: &Frame, right: Option<&Frame>) -> Result<()> {
         match self.kind {
+            "matrix_study" => {
+                matrix::study::check(c, left, right)?;
+            }
             "edge_graph" => {
                 let get = |k: &str| super::text(c, k);
                 left.require(get("from_field"))?;

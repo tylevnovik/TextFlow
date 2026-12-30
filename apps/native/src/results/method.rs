@@ -43,8 +43,19 @@ fn operation<'a>(trace: &'a Value, key: &str) -> Option<&'a Value> {
     })
 }
 
+fn study<'a>(trace: &'a Value, key: &str) -> Option<&'a Value> {
+    trace["operations"]
+        .as_object()?
+        .values()
+        .map(|v| &v["details"])
+        .find(|d| d["result_key"] == key && d["study_note"].is_string())
+}
+
 fn empty_reason<'a>(trace: &'a Value, key: &str) -> Option<&'a str> {
     let base = result_base(key);
+    if base == "matrix_study" {
+        return study(trace, key)?["empty_reason"].as_str();
+    }
     if !base.starts_with("research_") {
         return None;
     }
@@ -81,11 +92,10 @@ pub(super) fn keys(project: &Project) -> Vec<&str> {
     if let Some(run) = project.latest() {
         let trace = &run["execution_plan"];
         empty_comparisons(trace, &mut keys);
-        for key in project
-            .result_counts
-            .iter()
-            .filter_map(|(k, &n)| (n == 0 && k.starts_with("research_")).then_some(k.as_str()))
-        {
+        for key in project.result_counts.iter().filter_map(|(k, &n)| {
+            (n == 0 && (k.starts_with("research_") || result_base(k) == "matrix_study"))
+                .then_some(k.as_str())
+        }) {
             if empty_reason(trace, key).is_some() && !keys.contains(&key) {
                 keys.push(key);
             }
@@ -159,6 +169,15 @@ fn comparison_summary(data: &Value) -> String {
 
 pub(super) fn for_table(trace: &Value, key: &str) -> Option<Description> {
     let base = result_base(key);
+    if base == "matrix_study" {
+        let d = study(trace, key)?;
+        let note = field(d, "study_note");
+        return Some(Description {
+            title: "矩阵研究 · 样本和来源".into(),
+            summary: d["empty_reason"].as_str().unwrap_or(note).to_owned(),
+            note: note.to_owned(),
+        });
+    }
     let kind = stage(base)?;
     let op = operation(trace, key).unwrap_or(&Value::Null);
     let data = &op["details"];

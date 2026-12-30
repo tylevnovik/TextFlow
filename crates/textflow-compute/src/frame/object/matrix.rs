@@ -1,6 +1,7 @@
 //! Typed document, term and embedding matrices. The in-memory handle is
 //! shared by sibling nodes. Its persisted scalar table contains every used
 //! coordinate (named sparse entries or a dense JSON array) and stable keys.
+pub(super) mod study;
 use super::Operation;
 use crate::{
     AnalysisTuning, RunControl,
@@ -813,6 +814,7 @@ pub(super) fn run(
         "group_summary" => summary(op, a, control),
         "compare_members" => compare(op, a, rhs()?, control),
         "matrix_evaluation" => evaluate(op, c, a, rhs()?, control),
+        "matrix_study" => study::run(c, a, b.context("缺少元数据表")?, control),
         _ => bail!("未知的矩阵处理方法"),
     }
 }

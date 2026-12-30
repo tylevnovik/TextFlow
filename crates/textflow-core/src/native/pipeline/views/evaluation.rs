@@ -107,6 +107,11 @@ impl View {
             .entry(format!("@{}", self.node))
             .or_insert_with(|| self.operation());
     }
+    pub(in crate::native::pipeline) fn study_note(&self) -> Option<String> {
+        self.frame.audit["study_note"]
+            .as_str()
+            .map(|msg| format!("{} · {msg}", self.label))
+    }
     pub(in crate::native::pipeline) fn sheet(&self) -> Result<Sheet<'_>> {
         let mut sheet = Sheet::json(&self.key, &self.label, &self.frame.rows)?;
         sheet.fields = self.frame.columns.clone();

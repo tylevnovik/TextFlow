@@ -13,7 +13,7 @@ struct Mix {
     patents: Vec<(usize, f64)>,
 }
 
-fn gap(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
+pub(super) fn gap(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
     let mut counts = BTreeMap::<i64, Mix>::new();
     let (mut papers, mut patents) = (0usize, 0usize);
     for (i, &kind) in data.kinds.iter().enumerate() {
@@ -67,7 +67,8 @@ fn gap(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
 }
 
 pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
-    gap(data, out)?;
+    let emerging = data.needs(super::Metric::Emerging);
+    let shifting = data.needs(super::Metric::Drift);
     let mut buckets = BTreeMap::<(Option<i64>, i64), Vec<(usize, f64)>>::new();
     let mut assigned = BTreeMap::<i64, usize>::new();
     for (id, &year) in data.years.iter().enumerate() {
@@ -77,7 +78,9 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
         let Some(year) = year else {
             continue;
         };
-        buckets.entry((None, year)).or_default().push((id, 1.));
+        if shifting {
+            buckets.entry((None, year)).or_default().push((id, 1.));
+        }
         if let Some(topic) = data.groups[id] {
             *assigned.entry(year).or_default() += 1;
             buckets
@@ -114,7 +117,7 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
             history.clear();
         }
         let size = ids.len();
-        if let Some(g) = topic {
+        if emerging && let Some(g) = topic {
             let total = assigned[&year];
             let prior_total: usize = assigned.range(year - 3..year).map(|(_, n)| *n).sum();
             let prior: usize = history.range(year - 3..year).map(|(_, n)| *n).sum();
@@ -137,6 +140,9 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
             }
             history.insert(year, size);
         }
+        if !shifting {
+            continue;
+        }
         let Some(current) = measured else {
             dropped += 1;
             continue;
@@ -158,7 +164,11 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
         "missing_prior_baseline":baseline_unavailable,"excluded_zero_centers":dropped,
         "growth_baseline_calendar_years":3,"drift_basis":"consecutive_observed_years",
     });
-    emit(out, "emerging", growing);
-    emit(out, "drift", drift);
+    if emerging {
+        emit(out, "emerging", growing);
+    }
+    if shifting {
+        emit(out, "drift", drift);
+    }
     Ok(())
 }
