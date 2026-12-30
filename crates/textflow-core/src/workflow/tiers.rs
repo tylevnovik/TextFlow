@@ -76,6 +76,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             | "remove_emoji"
             | "remove_special_chars",
         ) => Advanced,
+        ("group_institutions", "aliases") => Advanced,
         ("corpus_input", "preserve_selection_order") => Advanced,
         ("matrix_clusters", "start_mode") | ("vector_matrix", "model_name") => Advanced,
         (
@@ -186,6 +187,10 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         "textrank" | "positionrank" | "topicrank" | "multipartiterank"
     );
     match (kind, key) {
+        ("group_institutions", "year_field") => equals("time_scope", "year"),
+        ("group_institutions", "delimiters" | "aliases") => {
+            require(get("counting") != "whole", "counting", "fractional")
+        }
         ("matrix_study", key) => {
             use textflow_compute::semantic::semantic::research::Metric;
             let m = Metric::find(get("study_metric")).unwrap_or(Metric::Novelty);

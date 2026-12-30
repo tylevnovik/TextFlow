@@ -229,3 +229,74 @@ fn fixed_study_follows_explicit_metadata_ids_and_keeps_origins() {
             .contains("重复")
     );
 }
+
+#[test]
+fn credited_institution_totals_and_distinct_support_use_separate_denominators() -> Result<()> {
+    let input = frame(
+        json!([{"id":"01","g":"A"},{"id":"02","g":"A"},{"id":"03","g":"B"},{"id":"04","g":"B"}]),
+    );
+    let members = run(
+        "map_members",
+        json!({"id_field":"id","group_field":"g","unit":"document"}),
+        &input,
+        None,
+    )?;
+    let meta = frame(json!([
+        {"id":"02","name":"Y","y":2019},
+        {"id":"01","name":"X;X1;Y","y":2019},
+        {"id":"03","name":"X","y":2019},
+        {"id":"04","name":"X","y":2020}
+    ]));
+    let mut c = json!({"counting":"fractional","id_field":"id","institution_field":"name","match_policy":"exact",
+        "year_field":"y","time_scope":"year","missing_policy":"reject","delimiters":";","aliases":"X1=X"});
+    let by = |c: &Value, t: &Frame| run("group_institutions", c.clone(), &members, Some(t));
+    let out = by(&c, &meta)?;
+    assert_eq!(out.audit["model_fits"], 0);
+    assert_eq!(out.audit["eligible"], 4);
+    assert_eq!(out.audit["realigned"], 2);
+    assert_eq!(out.audit["credits"], 4.);
+    assert_eq!(out.rows.len(), 4);
+    let a = &out.rows[0];
+    assert_eq!(a["institution"], "X");
+    assert_eq!(a["group_id"], "A");
+    assert_eq!(a["document_count"], 1);
+    assert_eq!(a["credited_documents"], 0.5);
+    assert_eq!(a["group_coverage"], 0.5);
+    assert_eq!(a["group_documents"], 2);
+    assert_eq!(a["institution_credit"], 1.5);
+    assert_eq!(a["institution_share"], 1. / 3.);
+    assert_eq!(out.origins[0], [Origin(0, 0), Origin(1, 1)]);
+    assert_eq!(out.rows[2]["institution_share"], 1., "independent year");
+    assert_eq!(out.rows[3]["document_count"], 2);
+    assert_eq!(out.rows[3]["group_coverage"], 1.);
+    assert_eq!(out.rows[3]["credited_documents"], 1.5);
+    for (mode, sum) in [
+        ("whole", 4.),
+        ("full", 5.),
+        ("fractional", 4.),
+        ("first", 4.),
+    ] {
+        c["counting"] = mode.into();
+        assert_eq!(by(&c, &meta)?.audit["credits"], sum);
+    }
+    let mut bad = Frame::from_rows(meta.rows.clone())?;
+    bad.rows[0]["id"] = "04".into();
+    assert!(by(&c, &bad).is_err());
+    bad.rows[0]["id"] = "2".into();
+    assert!(by(&c, &bad).is_err());
+    c["match_policy"] = "intersection".into();
+    bad.rows[1]["name"] = json!(null);
+    bad.rows[2]["y"] = json!("invalid");
+    assert!(by(&c, &bad).is_err());
+    c["missing_policy"] = "exclude".into();
+    let out = by(&c, &bad)?;
+    assert_eq!(out.audit["eligible"], 1);
+    assert_eq!(out.audit["unused_metadata"], 1);
+    for k in ["missing_key", "missing_institution", "missing_year"] {
+        assert_eq!(out.audit["exclusions"][k], 1);
+    }
+    let mut wrong = members;
+    wrong.audit["unit"] = "term".into();
+    assert!(run("group_institutions", c, &wrong, Some(&meta)).is_err());
+    Ok(())
+}

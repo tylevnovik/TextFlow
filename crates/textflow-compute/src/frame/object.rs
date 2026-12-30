@@ -182,6 +182,26 @@ pub const OPS: &[Operation] = &[
         columns: matrix::MEMBERS,
     },
     Operation {
+        kind: "group_institutions",
+        title: "按机构统计文档分组",
+        out: "institution_members",
+        role: "ViewRows",
+        input: ("Membership", "文档成员"),
+        second: Some(("AnyTable", "文档字段表")),
+        columns: &[
+            "institution",
+            "year",
+            "group_id",
+            "counting",
+            "document_count",
+            "credited_documents",
+            "institution_credit",
+            "institution_share",
+            "group_documents",
+            "group_coverage",
+        ],
+    },
+    Operation {
         kind: "group_summary",
         title: "汇总分组规模",
         out: "group_summary",
@@ -310,6 +330,9 @@ impl Operation {
     }
     pub fn check(&self, c: &Value, left: &Frame, right: Option<&Frame>) -> Result<()> {
         match self.kind {
+            "group_institutions" => {
+                matrix::affiliations::check(c, left, right)?;
+            }
             "matrix_study" => {
                 matrix::study::check(c, left, right)?;
             }

@@ -310,6 +310,11 @@ pub fn column_name(s: &str) -> &str {
         "vector" => "向量",
         "exclusion" => "排除原因",
         "input_norm" => "归一化前长度",
+        "credited_documents" => "计入篇数",
+        "institution_credit" => "机构计入总篇数",
+        "institution_share" => "机构内占比",
+        "group_documents" => "组内有效文档数",
+        "group_coverage" => "组内覆盖率",
         "group_id" => "组号",
         "group_size" => "组内数量",
         "adjusted_rand" => "调整兰德指数",
@@ -530,6 +535,7 @@ pub fn result_name(key: &str) -> &str {
         "provided_members" => "固定成员",
         "matrix_metrics" => "原空间评价",
         "matrix_study" => "矩阵研究指标",
+        "institution_members" => "机构分组统计表",
         "group_summary" => "分组规模",
         "group_agreement" => "分组比较",
         "link_prediction_table" => "关联预测",
@@ -631,7 +637,9 @@ pub(super) fn metric_label(table: &str, field: &str, value: &str) -> Option<&'st
         ("graph_metric_table", "path_distance", "steps") => Some("边数"),
         ("graph_metric_table", "path_distance", "inverse") => Some("边权倒数"),
         (
-            "institution_keyword_cooccurrence" | "institution_topic_cooccurrence",
+            "institution_keyword_cooccurrence"
+            | "institution_topic_cooccurrence"
+            | "institution_members",
             "counting",
             mode,
         ) => match mode {

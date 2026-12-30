@@ -585,7 +585,8 @@ pub(super) fn item(
             } else {
                 "这是近期窗口的最后一年。请核对后保存，重跑会继续用这个年份。"
             }),
-        ("semantic_research" | "matrix_study", "kind_aliases") => Item::line(key, label, value)
+        ("group_institutions", "aliases")
+        | ("semantic_research" | "matrix_study", "kind_aliases") => Item::line(key, label, value)
             .multi(106.)
             .hint(p.description.as_str()),
         ("conditional_router", "field") => combo()

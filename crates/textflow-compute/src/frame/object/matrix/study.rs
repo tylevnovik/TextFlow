@@ -110,19 +110,7 @@ pub(super) fn run(c: &Value, t: &Frame, meta: &Frame, control: &RunControl) -> R
         data.unit == "document",
         "每行必须代表一篇文档。请检查矩阵单位，不能把词项、句子或段落当作文档。"
     );
-    let mut metadata = HashMap::with_capacity(meta.rows.len());
-    for (i, row) in meta.rows.iter().enumerate() {
-        check_step(control, i)?;
-        let key =
-            id(&row[text(c, "id_field")]).with_context(|| format!("元数据第 {} 行", i + 1))?;
-        if let Some(previous) = metadata.insert(key, i) {
-            bail!(
-                "元数据编号重复，见第 {} 行和第 {} 行。请先按文档汇总或去重。",
-                previous + 1,
-                i + 1
-            );
-        }
-    }
+    let mut metadata = metadata_index(c, meta, control)?;
     let mut entries = Vec::new();
     let mut positions = HashMap::new();
     let mut missing = 0;

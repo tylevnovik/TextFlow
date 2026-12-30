@@ -2456,6 +2456,12 @@ fn document_forward_hits_match_archived_counts_cloud_and_pairs_after_an_edit() -
     let rid = c.last()["run_id"].clone();
     let original = |key: &str| json!({"project_id":"project-open-papers-01","run_id":rid,"result_key":key,"index":0,"limit":50});
     let forward = |id: &str| json!({"project_id":"project-open-papers-01","run_id":rid,"mode":"downstream","doc_id":id});
+    let mut subset = original("source_rows");
+    subset["mode"] = "selected".into();
+    assert_eq!(
+        c.session.execute(TraceEvidence, &subset, |_| {})?.value["documents"],
+        0
+    );
     let query = forward(&doc_id);
     let before = c.session.execute(TraceEvidence, &query, |_| {})?.value;
     assert_eq!(before["in_scope"], true, "{before}");
@@ -2693,5 +2699,98 @@ fn document_fields_are_branch_specific_readable_with_no_tokens_and_keep_empty_sc
     let trace = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":from(&list)["result_key"],"index":0});
     let proof = c.session.execute(TraceEvidence, &trace, |_| {})?.value;
     assert_eq!(proof["rows"][0]["doc_id"], t[0]["doc_id"], "{proof}");
+    Ok(())
+}
+
+#[test]
+fn ntrs_fixed_institutions_use_the_archived_members_and_warn_before_an_intersection() -> Result<()>
+{
+    let mut c = Case::new()?;
+    c.pid = "project-open-patents-02".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    let node = |kind: &str| {
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == kind)
+            .unwrap()
+            .node_id
+            .clone()
+    };
+    let sample = node("sample_corpus");
+    let cluster = node("document_clustering");
+    let metadata = c.node(
+        "document_metadata",
+        json!({"fields_text":"institution,year"}),
+    );
+    c.edge(&sample, "sampled_corpus", &metadata, "corpus_in")?;
+    let members = c.node("map_members", json!({}));
+    c.edge(&cluster, "document_cluster_table", &members, "table_in")?;
+    let summary = c.node("group_institutions", json!({}));
+    c.edge(&members, "provided_members", &summary, "left_table_in")?;
+    c.edge(&metadata, "document_fields", &summary, "right_table_in")?;
+    c.run()?;
+    assert_eq!(c.last()["status"], "partial", "{:?}", c.last()["errors"]);
+    let docs = c.stored("document_fields")?;
+    assert_eq!(docs.len(), 180);
+    let labels = c.stored("provided_members")?;
+    assert_eq!(labels.len(), 179);
+    assert!(docs.iter().any(|d| d["doc_id"] == "NTRS-19780005931"));
+    assert!(labels.iter().all(|d| d["object_id"] != "NTRS-19780005931"));
+    assert!(c.stored("institution_members").is_err());
+    c.g.node_mut(&summary).unwrap().config["match_policy"] = "intersection".into();
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    let trace = &c.last()["execution_plan"]["operations"][format!("@{summary}")]["details"];
+    assert_eq!(trace["unused_metadata"], 1, "{trace}");
+    assert_eq!(trace["eligible"], 179);
+    assert_eq!(trace["model_fits"], 0);
+    assert_eq!(c.stored("provided_members")?, labels);
+    let stats = c.stored("institution_members")?;
+    let mut credits = std::collections::BTreeMap::<String, f64>::new();
+    let mut totals = 0;
+    for v in &stats {
+        let org = field(v, "institution");
+        let key = field(v, "group_id");
+        let mut ids = std::collections::HashSet::new();
+        for d in &docs {
+            if field(d, "institution") == org
+                && labels
+                    .iter()
+                    .any(|r| r["object_id"] == d["doc_id"] && r["group_id"] == key)
+            {
+                ids.insert(field(d, "doc_id"));
+            }
+        }
+        assert_eq!(v["document_count"], ids.len());
+        assert_eq!(v["credited_documents"], ids.len() as f64);
+        *credits.entry(org.into()).or_default() += v["institution_share"].as_f64().unwrap();
+        totals += ids.len();
+    }
+    assert_eq!(totals, 179);
+    assert!(credits.values().all(|s| (s - 1.).abs() < 1e-12));
+    let p = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"institution_members","index":0,"limit":50});
+    let trace = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+    assert_eq!(trace["documents"], stats[0]["document_count"]);
+    assert_eq!(
+        trace["row_count"],
+        stats[0]["document_count"].as_u64().unwrap() * 2
+    );
+    let first = field(&stats[0], "institution");
+    let observed = rows(&trace["rows"])
+        .iter()
+        .map(|r| field(r, "doc_id"))
+        .collect::<std::collections::HashSet<_>>();
+    assert!(observed.iter().all(|id| {
+        docs.iter()
+            .any(|d| field(d, "doc_id") == *id && field(d, "institution") == first)
+    }));
+    assert_eq!(stats[0]["document_count"], observed.len());
+    eprintln!(
+        "{} fixed group cells from {} institutions",
+        stats.len(),
+        credits.len()
+    );
     Ok(())
 }

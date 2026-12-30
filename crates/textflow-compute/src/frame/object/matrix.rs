@@ -1,6 +1,7 @@
 //! Typed document, term and embedding matrices. The in-memory handle is
 //! shared by sibling nodes. Its persisted scalar table contains every used
 //! coordinate (named sparse entries or a dense JSON array) and stable keys.
+pub(super) mod affiliations;
 pub(super) mod study;
 use super::Operation;
 use crate::{
@@ -209,6 +210,22 @@ fn id(v: &Value) -> Result<String> {
         "对象编号为空或超过 1024 字节"
     );
     Ok(s)
+}
+fn metadata_index(c: &Value, meta: &Frame, control: &RunControl) -> Result<HashMap<String, usize>> {
+    let mut metadata = HashMap::with_capacity(meta.rows.len());
+    for (i, row) in meta.rows.iter().enumerate() {
+        check_step(control, i)?;
+        let key =
+            id(&row[text(c, "id_field")]).with_context(|| format!("元数据第 {} 行", i + 1))?;
+        if let Some(previous) = metadata.insert(key, i) {
+            bail!(
+                "元数据编号重复，见第 {} 行和第 {} 行。请先按文档汇总或去重。",
+                previous + 1,
+                i + 1
+            );
+        }
+    }
+    Ok(metadata)
 }
 fn bounded(v: f64) -> bool {
     v.is_finite() && v.abs() <= 1e100 && (v == 0. || v.abs() >= 1e-100)
@@ -811,6 +828,9 @@ pub(super) fn run(
         "matrix_clusters" => fit(op, c, a, control),
         "matrix_projection" => projection(op, a, control),
         "map_members" => imported(op, c, a, control),
+        "group_institutions" => {
+            affiliations::run(op, c, a, b.context("请连接文档字段表")?, control)
+        }
         "group_summary" => summary(op, a, control),
         "compare_members" => compare(op, a, rhs()?, control),
         "matrix_evaluation" => evaluate(op, c, a, rhs()?, control),

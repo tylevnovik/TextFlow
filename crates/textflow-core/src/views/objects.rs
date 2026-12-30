@@ -338,6 +338,67 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
             ],
         ),
+        "group_institutions" => (
+            "按文档编号把已有分组与机构配对，分别列出机构内占比与组内覆盖率。沿用原始组号，不重新分组。",
+            vec![
+                id(),
+                param(
+                    "institution_field",
+                    "机构列",
+                    json!("institution"),
+                    "读取每篇文档的机构名称，多个机构可拆开计算。",
+                ),
+                choice(
+                    "match_policy",
+                    "编号范围",
+                    &[
+                        ("exact", "两边编号须一致"),
+                        ("intersection", "明确取交集，并记录排除数量"),
+                    ],
+                ),
+                choice(
+                    "counting",
+                    "一篇含多个机构时",
+                    &[
+                        ("whole", "保留整格为一个名称"),
+                        ("first", "只记第一家"),
+                        ("full", "每家各记一篇"),
+                        ("fractional", "在各家之间平均分摊"),
+                    ],
+                ),
+                param(
+                    "delimiters",
+                    "机构分隔符",
+                    json!(";；|"),
+                    "所填每个字符都是分隔符。先拆开再按别名归并，同一机构在一篇中只算一次。",
+                ),
+                param(
+                    "aliases",
+                    "机构别名",
+                    json!(""),
+                    "每行填写 别名=标准名。按完整名称匹配。",
+                ),
+                choice(
+                    "time_scope",
+                    "时间范围",
+                    &[("all", "合并全部年份"), ("year", "按年分别统计")],
+                ),
+                param(
+                    "year_field",
+                    "年份列",
+                    json!("year"),
+                    "请使用 1 至 9999 的整数。按年统计时每年的分母分开计算。",
+                ),
+                choice(
+                    "missing_policy",
+                    "机构或所需年份缺失",
+                    &[
+                        ("reject", "停下并检查字段"),
+                        ("exclude", "明确排除并记录数量"),
+                    ],
+                ),
+            ],
+        ),
         "group_summary" => (
             "按已归组对象数计算份额，分别列出总对象和有效对象。已有中心距离时列出组内最近的对象。",
             vec![],

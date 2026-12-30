@@ -45,7 +45,7 @@ impl Affiliations {
         )
         .context("机构与主题的机构拆分设置有误")
     }
-    fn new(mode: InstitutionCounting, delimiters: &str, aliases: &str) -> Result<Self> {
+    pub(crate) fn new(mode: InstitutionCounting, delimiters: &str, aliases: &str) -> Result<Self> {
         let mut names = HashMap::<Arc<str>, Arc<str>>::new();
         if mode != InstitutionCounting::Whole {
             ensure!(

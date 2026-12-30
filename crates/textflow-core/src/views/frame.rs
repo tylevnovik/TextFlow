@@ -316,6 +316,7 @@ pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
             | "institution_field"
             | "discipline_field",
         ) => Some(1),
+        ("group_institutions", "id_field" | "institution_field" | "year_field") => Some(1),
         ("class_evaluation" | "class_curve", "truth_id" | "truth_field") => Some(1),
         ("class_scores", "id_field") => Some(0),
         ("select_keys", "right_field") => Some(1),

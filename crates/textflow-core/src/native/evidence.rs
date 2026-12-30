@@ -282,7 +282,9 @@ pub(super) fn trace(
         },
     };
     task.step(0.15, "读取当次输入，定位贡献记录")?;
-    if matches!(mode, "selected" | "upstream") {
+    let raw_selection = matches!(mode, "selected" | "upstream");
+    let mut trusted = true;
+    if raw_selection {
         let (base, subset) = if mode == "upstream" {
             ensure!(a["has_origins"] == true, "这张表没有保存直接上游行号");
             let (keys, map) = links(&db, run, a)?;
@@ -298,6 +300,7 @@ pub(super) fn trace(
         } else {
             (start, ids)
         };
+        trusted = forward::native_source(run, &base);
         let mut original = data(&db, run, &base)?;
         walk.proof
             .steps
@@ -324,17 +327,27 @@ pub(super) fn trace(
     let names: BTreeSet<_> = proof
         .rows
         .iter()
+        .filter(|_| trusted)
         .filter_map(|r| {
-            r.get("doc_id")
-                .and_then(Value::as_str)
-                .map(|id| (field(r, "run_id"), id))
+            r.get("doc_id").and_then(Value::as_str).map(|id| {
+                (
+                    if raw_selection {
+                        rid
+                    } else {
+                        field(r, "run_id")
+                    },
+                    id,
+                )
+            })
         })
         .collect();
     let occurrences = proof
         .rows
         .iter()
+        .filter(|_| !raw_selection)
         .filter_map(|r| r["contribution"].as_u64())
-        .sum::<u64>();
+        .try_fold(0u64, u64::checked_add)
+        .context("贡献总数超过可表示范围")?;
     if !save {
         let offset = p["offset"]
             .as_u64()
