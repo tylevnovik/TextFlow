@@ -116,6 +116,15 @@ impl Scope {
         out.flush()?;
         control.check()?;
         let count = documents.len();
+        if count == 0
+            && plan.has("table_input")
+            && let Some(source) = plan.node("corpus_input")
+        {
+            return Err(super::recovery::failed_node(
+                source,
+                anyhow::anyhow!("未选中有效语料，请检查输入节点范围"),
+            ));
+        }
         ensure!(count > 0, "未选中有效语料，请检查输入节点范围");
         let total = if matches!(plan.selection, Selection::All) {
             count

@@ -12,6 +12,7 @@ mod memo;
 pub use input::InputPreview;
 pub(super) mod outputs;
 mod plan;
+mod recovery;
 mod session;
 mod target;
 mod views;
@@ -172,7 +173,11 @@ pub fn execute(
             detail: None,
         });
     }
-    let apply = |tx: session::Transaction<'_>, dir: &Path| -> Result<Value> {
+    let apply = |tx: session::Transaction<'_>,
+                 dir: &Path,
+                 failed: &recovery::Failures,
+                 emit: &mut dyn FnMut(Progress)|
+     -> Result<Value> {
         let session::Transaction {
             db,
             m,
@@ -184,15 +189,9 @@ pub fn execute(
         } = tx;
         let started = store::now()?;
         let clock = Instant::now();
-        let mut plan = compile(m, variant, p)?;
+        let mut plan =
+            compile(m, variant, p)?.bind_ready(&plugin_workspace, plugin_cache, failed)?;
         plan.access = Some((plugin_workspace.clone(), key.to_owned()));
-        plan.options
-            .bind_plugins(|hash| plugin_cache.load(&plugin_workspace, hash))?;
-        for task in plan.after.values_mut() {
-            if let textflow_compute::Transform::WasmTable(ref mut spec) = task.action {
-                spec.bind(plugin_cache.load(&plugin_workspace, &spec.sha256)?)?;
-            }
-        }
         plan.bind_reviews(m);
         let incremental = p["run_mode"] == "incremental"
             || variant["variant_index"].as_u64().is_some_and(|i| i > 0);
@@ -324,7 +323,9 @@ pub fn execute(
                 control: &control,
             },
         };
-        let result = job.run(db, request, prior, archive, rule_cache, emit)?;
+        let result = job
+            .run(db, request, prior, archive, rule_cache, emit)
+            .map_err(|e| plan.identify(e))?;
         let io = result.timings(input_ms, snapshot_ms, rules_reused, request_reused);
         let execution::Completed {
             mut product,
@@ -512,6 +513,7 @@ pub fn execute(
             }
         }
         control.check_memory_now()?;
+        plan.omitted_records(&mut run);
         problems.annotate(&mut run);
         memo::record_reuse(&mut run);
         plan.describe_scope(&mut run);
@@ -542,11 +544,39 @@ pub fn execute(
             "processed_document_count":processed, "status":status,"targeted":plan.target.is_some()
         }))
     };
-    let result = control.check().and_then(|()| {
-        stage_run(root, key, &run_id, session, apply, || {
-            control.check_memory_now()
-        })
-    });
+    let mut failed = recovery::Failures::new();
+    let result = loop {
+        let result = control.check().and_then(|()| {
+            stage_run(
+                root,
+                key,
+                &run_id,
+                session,
+                |tx, dir| apply(tx, dir, &failed, emit),
+                || control.check_memory_now(),
+            )
+        });
+        // Only replay unpublished, disposable stages, and only when we
+        // can remove at least one additional, exactly identified consumer.
+        if let Err(error) = &result
+            && let Some(fault) = error.downcast_ref::<recovery::Isolated>()
+        {
+            if let Err(stop) = control.check_memory_now() {
+                break Err(stop);
+            }
+            let count = failed.len();
+            failed.extend(fault.0.clone());
+            if failed.len() != count {
+                emit(Progress {
+                    progress: 0.,
+                    message: "有步骤失败，正在核对可独立完成的分支".into(),
+                    detail: None,
+                });
+                continue;
+            }
+        }
+        break result;
+    };
     if let (Err(error), Ok(record)) = (&result, journal) {
         // Keep the actual failure if writing an auxiliary receipt fails.
         let _ = record.reject(error, control.is_stopping());

@@ -11,6 +11,7 @@ pub struct Inspection {
     pub bindings: super::BindingReport,
     pub table_only: bool,
     pub models: Vec<String>,
+    pub independent: Vec<String>,
     pub levels: Vec<Vec<String>>,
     pub outputs: Vec<(String, usize)>,
     pub fused: Vec<Vec<String>>,
@@ -195,6 +196,41 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
         None
     };
     let mut bindings = plan.bindings();
+    let mut independent = vec![];
+    if let Some(ws) = ws {
+        let missing = plan
+            .options
+            .required_models()
+            .into_iter()
+            .filter(|id| {
+                !ws.models
+                    .iter()
+                    .any(|s| s.id == *id && s.state == textflow_models::State::Ready)
+            })
+            .map(str::to_owned)
+            .collect::<HashSet<_>>();
+        let mut unavailable = plan.unavailable_models(&missing);
+        for node in plan.ordered().filter(|n| {
+            super::plan::plugin(&n.node_type).is_some() && ws.definition(&n.node_type).is_none()
+        }) {
+            unavailable.insert(
+                node.node_id.clone(),
+                format!("「{}」所需的插件未安装或停用。", node.label),
+            );
+        }
+        for (id, msg) in &unavailable {
+            if let Some(b) = bindings.nodes.get_mut(id) {
+                b.notices.push(msg.clone());
+            }
+        }
+        if !unavailable.is_empty()
+            && Plan::compile(workflow.clone())
+                .and_then(|p| p.isolate(&unavailable))
+                .is_ok()
+        {
+            independent.extend(unavailable.into_values());
+        }
+    }
     let mut schemas = columns::Columns::default();
     let mut blocked = std::collections::BTreeMap::new();
     let mut viable = !plan.table_only();
@@ -237,6 +273,7 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
         return Err(error);
     }
     Ok(Inspection {
+        independent,
         bindings,
         table_only: plan.table_only(),
         dictionary,

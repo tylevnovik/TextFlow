@@ -69,10 +69,11 @@ pub(super) struct Analysis {
 }
 impl Analysis {
     pub(super) fn safe(plan: &Plan) -> bool {
-        !plan.ordered().any(|n| {
-            plan::plugin(&n.node_type).is_some()
-                || matches!(n.node_type.as_str(), "manual_review_gate" | "apply_review")
-        })
+        plan.partial.is_none()
+            && !plan.ordered().any(|n| {
+                plan::plugin(&n.node_type).is_some()
+                    || matches!(n.node_type.as_str(), "manual_review_gate" | "apply_review")
+            })
     }
     pub fn retain(plan: &Plan, report: &mut Report, source: &str) -> Option<Box<Self>> {
         if !Self::safe(plan) || report.resources.as_ref().is_some_and(|d| d.tight()) {

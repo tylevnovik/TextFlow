@@ -113,6 +113,16 @@ impl Studio {
             }
             Ok(plan) => plan,
         };
+        if !plan.independent.is_empty() {
+            if let Some(details) = input {
+                self.show_check(plan, details, w, cx);
+            } else {
+                self.notice
+                    .attention("部分模型或插件暂不可用，将运行独立分支。详情见运行记录。");
+                self.run_checked(w, cx);
+            }
+            return;
+        }
         if input.is_none() {
             let missing = plan
                 .models
@@ -236,6 +246,15 @@ impl Studio {
             &format!("输入语料  ·  {}", input.label),
             coverage,
         )];
+        if !plan.independent.is_empty() {
+            items.push(Item::note(
+                "可先运行独立分支",
+                format!(
+                    "{}\n下游会暂停。其他分支可以运行，整份报告须经确认。",
+                    plan.independent.join("\n")
+                ),
+            ));
+        }
         if !input.research_coverage.is_empty() {
             items.push(Item::note(
                 "研究类型 · 按输入范围估计",

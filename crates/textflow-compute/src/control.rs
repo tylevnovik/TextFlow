@@ -105,6 +105,35 @@ pub struct TableStep {
     pub action: Transform,
 }
 
+/// The host can isolate the exact step in its already verified graph.
+/// Standalone Compute remains strict and reports the original failure.
+#[derive(Debug)]
+pub struct TableFailure {
+    pub index: usize,
+    detail: String,
+}
+impl std::fmt::Display for TableFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "表格步骤 {} · {}", self.index + 1, self.detail)
+    }
+}
+pub(super) fn execute_steps(
+    options: &crate::Options,
+    tables: &mut Tables,
+    operations: &mut BTreeMap<String, StageRun>,
+    control: &crate::RunControl,
+) -> Result<()> {
+    for (index, step) in options.table_steps.iter().enumerate() {
+        control.check()?;
+        if let Err(e) = step.run(tables, operations, options.preview_stages, control) {
+            control.check_memory_now()?;
+            let detail = e.to_string();
+            return Err(e.context(TableFailure { index, detail }));
+        }
+    }
+    Ok(())
+}
+
 impl TableStep {
     /// Resolve named fallbacks in one place for the compiler, inspector and executor.
     /// An explicit input always wins, even when the table has no rows.

@@ -3,6 +3,32 @@
 //! corpus and get their own typed tables, vector axes and timing information.
 use super::*;
 
+/// A precise operator address within a Compute request. Indices count
+/// from one within the current route. The app resolves them to node IDs.
+#[derive(Debug)]
+pub struct AnalysisFailure {
+    pub operator: &'static str,
+    pub route: usize,
+    pub pass: usize,
+    message: String,
+}
+impl std::fmt::Display for AnalysisFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+pub(super) fn at(kind: &'static str) -> impl FnOnce(anyhow::Error) -> anyhow::Error {
+    move |e| {
+        let message = e.to_string();
+        e.context(AnalysisFailure {
+            operator: kind,
+            route: 1,
+            pass: 1,
+            message,
+        })
+    }
+}
+
 #[derive(Default, Clone, serde::Serialize)]
 pub(super) struct Computed {
     pub checkpoints: std::collections::BTreeMap<String, String>,
@@ -445,7 +471,8 @@ impl Execution<'_> {
         }
         if options.cooccurrence {
             progress(0.86, "汇总词对、覆盖篇数和关联强度");
-            let info = associations::project(docs, sources, options, &mut tables, control)?;
+            let info = associations::project(docs, sources, options, &mut tables, control)
+                .map_err(at("cooccurrence_analysis"))?;
             if info.details["focused"] == true
                 && let Some(run) = operations.get_mut("focused_statistics")
             {
@@ -468,13 +495,22 @@ impl Execution<'_> {
         if let Some(tech) = &options.technology {
             progress(0.92, "计算技术指标与分类依据");
             control.check()?;
-            tech.run(&mut tables, &mut operations, &options.tuning)?;
+            tech.run(&mut tables, &mut operations, &options.tuning)
+                .map_err(at("technology_indicators"))?;
             batches.push("technology");
         }
 
         if let Some(spec) = &options.semantic {
             let timer = Instant::now();
-            sources.project(spec, docs, control, &mut tables, &mut operations, &mut emit)?;
+            sources
+                .project(spec, docs, control, &mut tables, &mut operations, &mut emit)
+                .map_err(|e| {
+                    if let Some(failure) = e.downcast_ref::<crate::semantic::ConsumerFailure>() {
+                        at(failure.operator)(e)
+                    } else {
+                        e
+                    }
+                })?;
             batches.push("semantic_inference");
             vectors_ms += timer.elapsed().as_secs_f64() * 1000.;
         }

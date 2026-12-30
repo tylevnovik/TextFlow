@@ -444,7 +444,8 @@ pub(super) fn run(
                 session,
                 &budget,
                 &mut |v, s| progress(0.79 + 0.08 * v, s),
-            )?;
+            )
+            .map_err(crate::ConsumerFailure::at("semantic_rerank"))?;
             if plan.rerank_limit > 0 {
                 let candidates = ranked.len();
                 ranked.truncate(plan.rerank_limit);
@@ -503,10 +504,10 @@ pub(super) fn run(
                 }
             })
             .collect::<Vec<_>>();
-        let mut report =
-            research::analyze(&rows, &research.options, session.check, &mut |v, s| {
-                progress(0.87 + 0.13 * v, s)
-            })?;
+        let mut report = research::analyze(&rows, &research.options, session.check, &mut |v, s| {
+            progress(0.87 + 0.13 * v, s)
+        })
+        .map_err(crate::ConsumerFailure::at("semantic_research"))?;
         output.tables.append(&mut report.tables);
         output.details["research"] = report.details;
     }

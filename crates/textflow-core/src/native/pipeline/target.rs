@@ -52,6 +52,20 @@ pub(super) struct Scope {
     canvas: Workflow,
     summary: Value,
 }
+impl Scope {
+    pub(super) fn recompile(&self, keep: &std::collections::HashSet<String>) -> Result<Plan> {
+        let targets = crate::model::rows(&self.summary["outputs"])
+            .iter()
+            .filter(|r| keep.contains(field(r, "node_id")))
+            .map(|r| json!({"node_id":r["node_id"],"port_id":r["port_id"]}))
+            .collect::<Vec<_>>();
+        compile(
+            self.canvas.clone(),
+            &Value::Array(targets),
+            Some(&self.summary["canvas_hash"]),
+        )
+    }
+}
 pub(super) fn compile(canvas: Workflow, spec: &Value, expected: Option<&Value>) -> Result<Plan> {
     let targets: Vec<Target> =
         serde_json::from_value(spec.clone()).context("请指定节点编号和输出端口")?;
@@ -148,6 +162,7 @@ impl Plan {
     }
 
     pub(super) fn snapshot_scope(&self, params: &mut Value) {
+        self.snapshot_failures(params);
         if let Some(scope) = &self.target {
             params["canvas_definition"] = json!(scope.canvas);
             params["target_scope"] = scope.summary.clone();

@@ -5,7 +5,7 @@ use super::*;
 use std::{collections::BTreeMap, sync::Arc};
 use textflow_compute::{Tables, frame};
 
-#[derive(Default)]
+#[derive(Default, Debug, Clone)]
 pub(in crate::native::pipeline) struct Problems(BTreeMap<String, (&'static str, String)>);
 impl Problems {
     pub(in crate::native::pipeline) fn contains(&self, id: &str) -> bool {
@@ -14,7 +14,12 @@ impl Problems {
     pub(in crate::native::pipeline) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
-    fn mark(&mut self, node: &Node, status: &'static str, why: String) {
+    pub(in crate::native::pipeline) fn mark(
+        &mut self,
+        node: &Node,
+        status: &'static str,
+        why: String,
+    ) {
         self.0.insert(node.node_id.clone(), (status, why));
     }
     pub(in crate::native::pipeline) fn annotate(&self, run: &mut Value) {
@@ -355,6 +360,9 @@ pub(in crate::native::pipeline) fn evaluate(
         available: HashMap::new(),
     };
     let mut out = Evaluation::default();
+    if let Some(partial) = &plan.partial {
+        out.problems = partial.problems.clone();
+    }
     let mut success = false;
     let mut retained_cells = 0usize;
     for n in plan.ordered().filter(|n| plan.post(n)) {
@@ -389,7 +397,14 @@ pub(in crate::native::pipeline) fn evaluate(
                     out.views.push(view);
                 }
                 success |= n.node_type != "table_input"
-                    || !plan.graph.edges.iter().any(|e| e.from_node == n.node_id);
+                    || !plan.graph.edges.iter().any(|e| e.from_node == n.node_id)
+                    || plan.ordered().any(|s| {
+                        SINKS.contains(&s.node_type.as_str())
+                            && outputs::enabled(s)
+                            && plan
+                                .inputs(s)
+                                .any(|(source, _, _)| source.node_id == n.node_id)
+                    });
             }
             Err(e) => {
                 // Stops and memory pressure concern the whole run.

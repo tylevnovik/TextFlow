@@ -141,11 +141,12 @@ pub(super) fn run(
             .iter()
             .filter(|r| settings.source.input(r.title, r.text).trim().is_empty())
             .count();
-        ensure!(
-            skipped < records.len(),
-            "「{}」所选输入全部为空，请检查标题或导入正文。",
-            crate::title(key).unwrap_or(key)
-        );
+        if skipped >= records.len() {
+            return Err(crate::ConsumerFailure::at(key)(anyhow::anyhow!(
+                "「{}」所选输入全部为空，请检查标题或导入正文。",
+                crate::title(key).unwrap_or(key)
+            )));
+        }
         let spec = model(id)?;
         let mut table = Vec::new();
         let mut low_confidence = 0usize;
@@ -223,13 +224,15 @@ pub(super) fn run(
                         });
                     }
                 }
-                let preds = session.run(spec, &inputs, &mut |f, msg| {
-                    if let Some(done) = batches.progress(f) {
-                        let p = (offset as f32 * 128. + block.len() as f32 * done)
-                            / records.len() as f32;
-                        progress((i as f32 + p) / n, msg)
-                    }
-                })?;
+                let preds = session
+                    .run(spec, &inputs, &mut |f, msg| {
+                        if let Some(done) = batches.progress(f) {
+                            let p = (offset as f32 * 128. + block.len() as f32 * done)
+                                / records.len() as f32;
+                            progress((i as f32 + p) / n, msg)
+                        }
+                    })
+                    .map_err(crate::ConsumerFailure::at(key))?;
                 for ((doc, range), group) in ranges.iter().zip(preds.chunks_exact(width)) {
                     let doc = *doc;
                     let record = block[doc];

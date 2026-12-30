@@ -7,6 +7,7 @@ pub(crate) use rankers::align_keywords;
 pub(crate) mod spherical;
 pub(crate) mod topics;
 pub(crate) mod yake;
+use crate::projection::at;
 use crate::{
     Clusters, FeatureTerm, KeywordMethod, Options, Similarity, SimilarityMethod, Tables,
     prepare::Prepared, tuning::FeatureRanking,
@@ -443,9 +444,9 @@ pub(crate) fn project(
     if let Some(method) = keywords.filter(|&m| m != KeywordMethod::Tfidf) {
         progress(0.57, "按文档提取关键词与术语");
         let run = if method == KeywordMethod::Yake {
-            yake::extract(docs, options, tables, control)?
+            yake::extract(docs, options, tables, control).map_err(at("keyword_extraction"))?
         } else {
-            rankers::extract(docs, options, tables, control)?
+            rankers::extract(docs, options, tables, control).map_err(at("keyword_extraction"))?
         };
         operations.insert("keyword_extraction".into(), run);
         if !options.needs_matrix(keywords) {
@@ -498,7 +499,9 @@ pub(crate) fn project(
     control.check()?;
     if options.institution_keyword_members {
         progress(0.72, "沿用已有词簇，按机构统计覆盖文档");
-        matrix.count_keyword_groups(docs, options, tables)?;
+        matrix
+            .count_keyword_groups(docs, options, tables)
+            .map_err(at("institution_topic_analysis"))?;
     }
     if let Some(data) = evaluation {
         progress(0.73, "评估聚类分离度与稳定性");
@@ -512,7 +515,8 @@ pub(crate) fn project(
                 .as_ref()
                 .expect("document fit for evaluation"),
             matrix.document_dimensions(options),
-        )?;
+        )
+        .map_err(at("cluster_evaluation"))?;
         control.check()?;
     }
     if options.topic_model.is_some() || options.institution_topic_k.is_some() {
@@ -589,7 +593,7 @@ fn projections(
                 },
             )
         });
-        tables.similarity_table = similarity?;
+        tables.similarity_table = similarity.map_err(at("similarity_analysis"))?;
         (clusters.terms, tables.keyword_cluster_result) = terms;
         if let Some((info, vectors)) = documents.0 {
             clusters.documents = Some(info);
@@ -606,7 +610,9 @@ fn projections(
     if need_similarity {
         progress(0.61, "检索相似文档");
         matrix.control.check()?;
-        tables.similarity_table = matrix.related(docs, options)?;
+        tables.similarity_table = matrix
+            .related(docs, options)
+            .map_err(at("similarity_analysis"))?;
     }
     if need_docs {
         progress(0.66, "按文档聚类，汇总机构与主题");

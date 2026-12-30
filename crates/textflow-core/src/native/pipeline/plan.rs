@@ -89,6 +89,7 @@ pub(crate) use crate::workflow::key;
 #[derive(Debug)]
 pub struct Plan {
     pub graph: Workflow,
+    pub(super) partial: Option<Box<super::recovery::Partial>>,
     pub(super) target: Option<Box<super::target::Scope>>,
     pub(super) selection: super::input::Selection,
     pub batches: Vec<Vec<usize>>,
@@ -269,6 +270,7 @@ impl Plan {
         let mut plan = Self {
             graph,
             target: None,
+            partial: None,
             selection,
             indices,
             kinds,

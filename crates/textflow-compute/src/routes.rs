@@ -163,6 +163,12 @@ pub(super) fn run(
             control,
             &mut |done, msg| progress((i as f32 + done) * scale, msg),
         )
+        .map_err(|mut error| {
+            if let Some(scope) = error.downcast_mut::<crate::AnalysisFailure>() {
+                scope.route = i + 1;
+            }
+            error
+        })
     };
     // A new route is allowed to consume and reorder its input, or to select
     // a different subset. Never retain a raw corpus copy for every route.
@@ -227,15 +233,12 @@ pub(super) fn run(
     first.options.table_steps = controls;
     if !first.options.table_steps.is_empty() {
         progress(0.94, "汇总文本分支并执行表格操作");
-        for step in &first.options.table_steps {
-            control.check()?;
-            step.run(
-                &mut first.tables,
-                &mut first.operations,
-                first.options.preview_stages,
-                control,
-            )?;
-        }
+        crate::control::execute_steps(
+            &first.options,
+            &mut first.tables,
+            &mut first.operations,
+            control,
+        )?;
         first.batches.push("table_operations");
     }
     control.check()?;

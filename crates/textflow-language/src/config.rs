@@ -307,22 +307,34 @@ impl Plan {
             _ => false,
         }
     }
+    /// The model executed by this node. Consumers of an embedding do not
+    /// own another encoder and must not be marked as failed encoders.
+    pub fn model_for_operator(&self, kind: &str) -> Option<&str> {
+        match kind {
+            "semantic_embedding" => self.embedding.as_ref().map(|m| m.model.as_str()),
+            "semantic_rerank" if self.rerank => Some("mmarco-reranker"),
+            "semantic_sentiment" if self.sentiment => Some("chinese-sentiment-bert"),
+            "semantic_ner" if self.ner => Some("chinese-ner"),
+            "semantic_zero_shot" if !self.labels.is_empty() => Some("minilm-xnli"),
+            "semantic_stance" if !self.stance.is_empty() => Some("minilm-xnli"),
+            _ => None,
+        }
+    }
     pub fn required(&self) -> Vec<&str> {
         let mut models = Vec::new();
-        if let Some(embedding) = &self.embedding {
-            models.push(embedding.model.as_str());
-        }
-        if self.rerank {
-            models.push("mmarco-reranker");
-        }
-        if self.sentiment {
-            models.push("chinese-sentiment-bert");
-        }
-        if self.ner {
-            models.push("chinese-ner");
-        }
-        if !self.labels.is_empty() || !self.stance.is_empty() {
-            models.push("minilm-xnli");
+        for kind in [
+            "semantic_embedding",
+            "semantic_rerank",
+            "semantic_sentiment",
+            "semantic_ner",
+            "semantic_zero_shot",
+            "semantic_stance",
+        ] {
+            if let Some(id) = self.model_for_operator(kind)
+                && !models.contains(&id)
+            {
+                models.push(id);
+            }
         }
         if self.backend.needs_acceleration() {
             models.push("ort-directml-x64");

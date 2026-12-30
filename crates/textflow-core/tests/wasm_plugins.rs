@@ -383,5 +383,54 @@ fn wasm_plugins_round_trip_through_native_engine() -> Result<()> {
         .unwrap();
     assert_eq!(repaired.latest().unwrap()["status"], "completed");
     assert_eq!(fs::read(&installed)?, bytes);
+    // A disjoint CSV may complete, but the disabled module must neither
+    // execute nor publish an old row under the new attempt.
+    let mut sibling = repaired.workflow().unwrap().clone();
+    let freq = sibling
+        .nodes
+        .iter()
+        .find(|n| n.node_type == "frequency_statistics")
+        .unwrap()
+        .node_id
+        .clone();
+    let another = sibling.add(ws.definition("save_csv").unwrap(), Default::default());
+    sibling.connect(
+        &freq,
+        "frequency_table",
+        &another,
+        "table_in",
+        &ws.port_compatibility,
+    )?;
+    call(&mut session, SaveProject, repaired.workflow_patch(&sibling))?;
+    let without = call(&mut session, SetPluginEnabled, toggle(false))?
+        .workspace
+        .unwrap();
+    assert!(
+        !without
+            .inspect_workflow(&sibling)
+            .unwrap()
+            .independent
+            .is_empty()
+    );
+    let partial = call(&mut session, RunWorkflow, run("incremental"))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    let r = partial.latest().unwrap();
+    assert_eq!(r["status"], "partial", "{:?}", r["node_runs"]);
+    for node in rows(&r["node_runs"]) {
+        if nodes.iter().any(|id| node["node_id"] == *id) {
+            assert_eq!(node["status"], "failed");
+            assert!(field(node, "error_message").contains("停用"));
+        } else if node["node_id"] == another {
+            assert_eq!(node["status"], "completed");
+        } else if node["node_type"] == "word_cloud" || node["node_type"] == "save_csv" {
+            assert_eq!(node["status"], "blocked");
+        }
+    }
+    assert!(!partial.result_counts.contains_key("wasm_table"));
+    assert_eq!(rows(&partial.results["report_files"]).len(), 1);
+    assert_eq!(partial.workflow().unwrap().nodes.len(), sibling.nodes.len());
     Ok(())
 }

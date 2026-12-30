@@ -16,6 +16,33 @@ pub use classify::{WindowEvidence, input_digest, score_margin, withheld_reason};
 pub use config::*;
 pub use runtime::{Local, Runtime, active_worker_pids};
 pub use scores::ClassScores;
+
+/// A failed consumer inside a shared inference pass. The workflow owns
+/// decisions about independent consumers and retry, never the model.
+#[derive(Debug)]
+pub struct ConsumerFailure {
+    pub operator: &'static str,
+    message: String,
+}
+impl std::fmt::Display for ConsumerFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+impl ConsumerFailure {
+    fn at(kind: &'static str) -> impl FnOnce(anyhow::Error) -> anyhow::Error {
+        move |e| {
+            if e.is::<Self>() {
+                return e;
+            }
+            let message = e.to_string();
+            e.context(Self {
+                operator: kind,
+                message,
+            })
+        }
+    }
+}
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 pub use textflow_models as models;
@@ -167,7 +194,8 @@ pub fn analyze_with_token_order(
             &mut session,
             &mut output,
             &mut |n, s| progress(n * stop, s),
-        )?;
+        )
+        .map_err(ConsumerFailure::at("semantic_embedding"))?;
         session.stop();
     }
     if neural {

@@ -16,7 +16,7 @@ pub use textflow_language as semantic;
 pub use textflow_wasm as wasm;
 mod plugins;
 pub use contrast::{Comparison, CountUnit, PAdjustment, Smoothing};
-pub use control::{Condition, Operator, TableStep, Transform};
+pub use control::{Condition, Operator, TableFailure, TableStep, Transform};
 mod corpus;
 mod evaluation;
 pub use corpus::CorpusStep;
@@ -52,6 +52,7 @@ mod passes;
 mod prepare;
 pub use prepare::{PhrasePreview, ProgramCache, phrase_key, preview_phrase};
 mod projection;
+pub use projection::AnalysisFailure;
 mod routes;
 pub use model::*;
 pub use passes::{
@@ -600,15 +601,7 @@ fn run_impl(
     if !options.table_steps.is_empty() {
         progress(0.93, "连接结果并检查放行条件");
         control.check()?;
-        for step in &options.table_steps {
-            control.check()?;
-            step.run(
-                &mut tables,
-                &mut operations,
-                options.preview_stages,
-                control,
-            )?;
-        }
+        crate::control::execute_steps(&options, &mut tables, &mut operations, control)?;
         batches.push("table_operations");
     }
     progress(0.94, "整理统计表与审计记录");

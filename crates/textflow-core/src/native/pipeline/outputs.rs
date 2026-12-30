@@ -285,14 +285,50 @@ pub(super) fn write<'a>(
             format,
         })
     };
-    // A separate file per sink, with deterministic collection order. The shared
-    // pool bounds the number of open workbooks and concurrent memory users.
-    if parallel && sinks.len() > 1 && runtime::threads() > 1 {
-        runtime::install(|| sinks.par_iter().map(write).collect())
-    } else {
-        // Width inside one stream remains available when sinks take turns.
-        runtime::install(|| sinks.iter().map(write).collect())
+    // Stage independent file formats first. Never even start composing the
+    // full report if a file failed. The outer transaction drops every scratch
+    // file before retrying without the failed sinks. Preserve canvas order.
+    let prepare = |item: &(&'a Node, usize)| -> Result<Export> {
+        write(item).map_err(|error| super::recovery::failed_node(item.0, error))
+    };
+    let mut results = Vec::new();
+    for report in [false, true] {
+        let work = sinks
+            .iter()
+            .enumerate()
+            .filter(|(_, (n, _))| (n.node_type == "save_html_report") == report)
+            .collect::<Vec<_>>();
+        if work.is_empty() {
+            continue;
+        }
+        let produce = |(i, job)| prepare(job).map(|v| (i, v));
+        let batch: Vec<Result<_>> = if parallel && work.len() > 1 && runtime::threads() > 1 {
+            runtime::install(|| work.into_par_iter().map(produce).collect())
+        } else {
+            runtime::install(|| work.into_iter().map(produce).collect())
+        };
+        delivery.control.check_memory_now()?;
+        let mut errors = super::recovery::Failures::new();
+        for entry in batch {
+            match entry {
+                Ok(export) => results.push(export),
+                Err(e) => {
+                    if let Some(problem) = e.downcast_ref::<super::recovery::Isolated>() {
+                        errors.extend(problem.0.clone());
+                    } else {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(
+                anyhow::anyhow!("输出文件未完成").context(super::recovery::Isolated(errors))
+            );
+        }
     }
+    results.sort_by_key(|(i, _)| *i);
+    Ok(results.into_iter().map(|(_, v)| v).collect())
 }
 
 fn run_note(target: &Delivery<'_>) -> String {

@@ -1346,3 +1346,150 @@ fn attempts_preserve_the_last_commit_and_resume_only_matching_checkpoints() -> R
     assert_eq!(c.ws.current_project.as_ref().unwrap().run_history.len(), 2);
     Ok(())
 }
+
+#[test]
+fn partial_native_analysis_preserves_real_siblings_and_blocks_dependent_controls() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    let select = |kind: &str| {
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == kind)
+            .unwrap()
+            .node_id
+            .clone()
+    };
+    let freq = select("frequency_statistics");
+    let year = select("term_year_analysis");
+    let html = select("save_html_report");
+    let join = c.node(
+        "join_results",
+        json!({"join_keys_text":"no_matching_field"}),
+    );
+    c.edge(&freq, "frequency_table", &join, "left_table_in")?;
+    c.edge(&year, "term_year_table", &join, "right_table_in")?;
+    let blocked = c.node("save_csv", json!({"file_prefix":"unavailable"}));
+    c.edge(&join, "joined_table", &blocked, "table_in")?;
+    let plan = c.ws.inspect_workflow(&c.g).unwrap();
+    assert!(
+        plan.bindings.nodes[&join]
+            .notices
+            .iter()
+            .any(|s| s.contains("no_matching_field"))
+    );
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "partial");
+    assert_eq!(c.last()["report_pending"], true);
+    assert_eq!(c.record(&join)["status"], "failed");
+    assert!(field(c.record(&join), "error_message").contains("no_matching_field"));
+    assert_eq!(c.record(&html)["status"], "awaiting_confirmation");
+    assert_eq!(c.record(&blocked)["status"], "blocked");
+    assert_eq!(c.record(&freq)["status"], "completed");
+    assert_eq!(c.record(&year)["status"], "completed");
+    let project = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(project.run_history.len(), 1);
+    assert_eq!(project.result_counts["frequency_table"], 398);
+    assert!(!project.result_counts.contains_key("joined_table"));
+    assert!(project.workflow().unwrap().node(&join).is_some());
+    let files = rows(&project.results["report_files"]);
+    assert!(files.iter().any(|f| field_or_empty(f).ends_with(".csv")));
+    assert!(files.iter().all(
+        |f| !field_or_empty(f).contains("unavailable") && !field_or_empty(f).ends_with(".html")
+    ));
+    fn field_or_empty(v: &Value) -> &str {
+        v.as_str().unwrap_or_default()
+    }
+    let path =
+        c.ws.active_summary()
+            .unwrap()
+            .path
+            .join(field(c.last(), "params_snapshot_path"));
+    let snapshot: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    assert_eq!(
+        rows(&snapshot["requested_definition"]["nodes"]).len(),
+        c.g.nodes.len()
+    );
+    assert_eq!(
+        rows(&snapshot["workflow_definition"]["nodes"]).len(),
+        c.g.nodes.len() - 2
+    );
+    c.g.node_mut(&join).unwrap().config["join_keys_text"] = "term".into();
+    c.run()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    assert_eq!(c.record(&join)["status"], "completed");
+    assert_eq!(c.record(&blocked)["status"], "completed");
+    Ok(())
+}
+
+#[test]
+fn partial_missing_encoder_does_not_suppress_a_classical_sibling_or_publish_its_downstream()
+-> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    let tokens =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "filter_terms")
+            .unwrap()
+            .node_id
+            .clone();
+    let model = c.node(
+        "semantic_embedding",
+        json!({"model":"bge-small-zh-v1.5-int8"}),
+    );
+    c.edge(&tokens, "filtered_token_corpus", &model, "token_corpus_in")?;
+    let semantic = c.node("semantic_neighbors", json!({}));
+    c.edge(&model, "semantic_embedding", &semantic, "embedding_in")?;
+    let plan = c.ws.inspect_workflow(&c.g).unwrap();
+    if c.ws
+        .models
+        .iter()
+        .any(|m| m.id == "bge-small-zh-v1.5-int8" && m.state == textflow_models::State::Ready)
+    {
+        // Exercise the same diagnostic without touching a real installation.
+        c.ws.models.clear();
+        assert!(!c.ws.inspect_workflow(&c.g).unwrap().independent.is_empty());
+        return Ok(());
+    }
+    assert!(!plan.independent.is_empty());
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "partial");
+    assert_eq!(c.record(&model)["status"], "failed");
+    assert_eq!(c.record(&semantic)["status"], "blocked");
+    let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(p.result_counts["frequency_table"], 398);
+    assert!(!p.result_counts.contains_key("semantic_embedding"));
+    assert!(!p.result_counts.contains_key("semantic_neighbors"));
+    Ok(())
+}
+
+#[test]
+fn partial_empty_text_keeps_a_direct_external_export_and_never_bypasses_the_report() -> Result<()> {
+    let mut c = Case::new()?;
+    let corpus = c.node("corpus_input", json!({}));
+    let token = c.node("tokenize", json!({}));
+    c.edge(&corpus, "corpus", &token, "corpus_in")?;
+    let input = c.node("table_input", json!({"table_text":"name,n\nink,5"}));
+    let csv = c.node("save_csv", json!({}));
+    let html = c.node("save_html_report", json!({}));
+    c.wire(&input, &csv)?;
+    c.edge(&input, "source_rows", &html, "report_in")?;
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "partial");
+    assert_eq!(c.record(&corpus)["status"], "failed");
+    assert_eq!(c.record(&token)["status"], "blocked");
+    assert_eq!(c.record(&csv)["status"], "completed");
+    assert_eq!(c.record(&html)["status"], "awaiting_confirmation");
+    assert_eq!(
+        rows(&c.ws.current_project.as_ref().unwrap().results["report_files"]).len(),
+        1
+    );
+    Ok(())
+}

@@ -94,7 +94,7 @@ impl Plan {
         );
         Ok(sources)
     }
-    pub(super) fn table_instruction(&self, n: &Node) -> Result<TableStep> {
+    pub(in crate::native::pipeline) fn table_instruction(&self, n: &Node) -> Result<TableStep> {
         let mut inputs = BTreeMap::new();
         for (source, port, name) in self.inputs(n) {
             ensure!(!source.bypassed(), "「{}」的上游已停用", n.label);

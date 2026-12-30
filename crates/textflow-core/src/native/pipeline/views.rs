@@ -386,6 +386,7 @@ pub(super) fn run(
     for v in views {
         run["execution_plan"]["operations"][format!("@{}", v.node)] = json!(v.operation());
     }
+    plan.omitted_records(&mut run);
     evaluated.problems.annotate(&mut run);
     super::memo::record_reuse(&mut run);
     plan.describe_scope(&mut run);

@@ -168,6 +168,23 @@ pub(super) fn validate(o: &Options) -> Result<()> {
 }
 
 impl Execution<'_> {
+    fn project_at(
+        &self,
+        index: usize,
+        input: Rows<'_>,
+        options: &Options,
+        matrix: Option<&features::Shared<'_>>,
+        progress: &mut dyn FnMut(f32, &'static str),
+    ) -> Result<Computed> {
+        self.calculate(input, options, matrix, progress)
+            .map_err(|mut e| {
+                if let Some(scope) = e.downcast_mut::<crate::AnalysisFailure>() {
+                    scope.pass = index;
+                }
+                e
+            })
+    }
+
     pub fn analyze(
         &self,
         docs: &mut [prepare::Prepared],
@@ -211,7 +228,8 @@ impl Execution<'_> {
                         runtime::bind_pool(move || {
                             runtime::install(|| {
                                 let run = |index: usize, plan: &Options| {
-                                    self.calculate(
+                                    self.project_at(
+                                        index + 1,
                                         Rows::Shared(docs),
                                         plan,
                                         matrix,
@@ -244,7 +262,8 @@ impl Execution<'_> {
                 relay(fraction(step), msg)
             })?;
             relay(1., "处理第二条分析分支");
-            let other = self.calculate(
+            let other = self.project_at(
+                2,
                 Rows::Shared(docs),
                 &first.options,
                 matrix,
@@ -256,7 +275,8 @@ impl Execution<'_> {
             self.control.check()?;
             let before = (2 + i) as f32;
             relay(before, "处理其余分析分支");
-            let other = self.calculate(
+            let other = self.project_at(
+                i + 3,
                 Rows::Shared(docs),
                 &pass.options,
                 matrix,

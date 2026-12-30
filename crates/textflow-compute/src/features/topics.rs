@@ -323,8 +323,11 @@ pub(super) fn analyze(
     if let Some(spec) = options.topic_model {
         let start = Instant::now();
         let training = Training::new(spec.topic_algorithm, &options.tuning);
-        let model = Model::fit(matrix, spec, training, None)?;
-        let quality = model.publish(matrix, docs, &options.tuning, t)?;
+        let model =
+            Model::fit(matrix, spec, training, None).map_err(super::at("topic_modeling"))?;
+        let quality = model
+            .publish(matrix, docs, &options.tuning, t)
+            .map_err(super::at("topic_modeling"))?;
         let mut info = StageRun::elapsed(
             start,
             spec.topic_algorithm.method(),
@@ -369,12 +372,10 @@ pub(super) fn analyze(
                 .as_ref()
                 .is_some_and(|model| model.spec == spec && model.training == training);
         if !shared {
-            fitted = Some(Model::fit(
-                matrix,
-                spec,
-                training,
-                selected.as_ref().filter(|_| !full),
-            )?);
+            fitted = Some(
+                Model::fit(matrix, spec, training, selected.as_ref().filter(|_| !full))
+                    .map_err(super::at("institution_topic_analysis"))?,
+            );
         }
         let model = fitted.as_ref().unwrap();
         if options.topic_model.is_none() {
