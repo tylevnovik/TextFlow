@@ -58,6 +58,16 @@ fn sink(node: &Node) -> (&'static str, &'static str, &'static str, Formats) {
 /// Table membership is shared by preflight, run history and actual delivery.
 pub(super) fn delivery_keys(plan: &Plan, node: &Node) -> std::collections::HashSet<String> {
     let mut keys = plan.output_keys(node);
+    if node.node_type == "save_html_report" && node.config["include_charts"] != false {
+        // A layout has no data other than its panel descriptions. Resolve
+        // only its real, incoming figure edges, never user-supplied keys.
+        for (layout, _, _) in plan
+            .inputs(node)
+            .filter(|(n, _, _)| n.node_type == "compose_report" && !n.bypassed())
+        {
+            keys.extend(plan.output_keys(layout));
+        }
+    }
     if node.node_type == "save_html_report" && node.config["include_audit"] == false {
         keys.retain(|key| {
             !matches!(
@@ -214,12 +224,13 @@ pub(super) fn write<'a>(
             .filter(|t| keys.contains(t.key))
             .cloned()
             .collect::<Vec<_>>();
-        let view = textflow_files::Report {
+        let mut view = textflow_files::Report {
             title: options::report_title(node).unwrap_or(report.title),
             summary: report.summary.clone(),
             notes: notes.clone(),
             sheets: selected,
         };
+        panel_header(&mut view, delivery, node, None);
         // Each additional sink writes in its own namespace, even when
         // two nodes have identical file prefixes and input tables.
         let folder = if ordinal == 1 {
@@ -331,6 +342,38 @@ pub(super) fn write<'a>(
     Ok(results.into_iter().map(|(_, v)| v).collect())
 }
 
+/// A report of explicitly selected figures must not describe a separate
+/// analysis branch or put full-corpus headline counts above a filtered plot.
+/// Hot reissue and first publication use exactly the same selection logic.
+fn panel_header(view: &mut Report<'_>, target: &Delivery<'_>, node: &Node, previous: Option<&str>) {
+    if node.node_type != "save_html_report" {
+        return;
+    }
+    let mut panels = 0;
+    let mut sections = 0;
+    for (s, _, _) in target.plan.inputs(node).filter(|(n, _, _)| !n.bypassed()) {
+        if s.node_type != "compose_report" {
+            return;
+        }
+        sections += 1;
+        panels += target.plan.inputs(s).count();
+    }
+    if sections == 0 {
+        return;
+    }
+    view.summary = vec![("小节", sections.to_string()), ("面板", panels.to_string())];
+    view.notes = vec![
+        run_note(target),
+        format!(
+            "TextFlow Studio {}。各图分别注明统计口径和来源，面板位置按本次保存的图表顺序排列。",
+            env!("CARGO_PKG_VERSION")
+        ),
+    ];
+    if let Some(id) = previous {
+        view.notes
+            .push(format!("输入及分析参数相同，复用运行 {id} 的计算结果。"));
+    }
+}
 fn run_note(target: &Delivery<'_>) -> String {
     format!(
         "项目「{}」，工作流「{}」，运行编号 {}。原始运行范围 · {} 可在运行记录中核对词表、节点参数和规则命中。",

@@ -50,12 +50,16 @@ pub(in crate::native::pipeline) fn reissue(
             .plan
             .graph
             .node(&sink.node)
-            .and_then(options::report_title)
-            .map(|title| Report {
-                title,
-                summary: meta.summary.clone(),
-                notes: meta.notes.clone(),
-                sheets: vec![],
+            .filter(|n| n.node_type == "save_html_report")
+            .map(|node| {
+                let mut header = Report {
+                    title: options::report_title(node).unwrap_or(meta.title),
+                    summary: meta.summary.clone(),
+                    notes: meta.notes.clone(),
+                    sheets: vec![],
+                };
+                panel_header(&mut header, target, node, Some(source));
+                header
             });
         let header = custom.as_ref().unwrap_or(&meta);
         for (name, ticket) in sink.files.iter_mut().zip(&sink.tickets) {

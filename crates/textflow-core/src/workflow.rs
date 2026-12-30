@@ -239,8 +239,13 @@ impl Compatibility {
                 ))
     }
     pub fn accepts(&self, source: &str, target: &str) -> bool {
-        if matches!(source, "ViewRows" | "WeightedTerms" | "TermFigure")
-            || textflow_compute::frame::object::role(source)
+        if target == "FigureInput" {
+            return matches!(source, "Figure" | "TermFigure");
+        }
+        if matches!(
+            source,
+            "ViewRows" | "WeightedTerms" | "TermFigure" | "ReportLayout"
+        ) || textflow_compute::frame::object::role(source)
         {
             return source == target
                 || target == "AnyAnalysisResult"

@@ -53,6 +53,21 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
         .rsplit_once("__")
         .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
         .map_or(key, |(k, _)| k);
+    if key == "report_panels" {
+        return &[
+            ("panel", "位置"),
+            ("panel_title", "图名"),
+            ("caption", "图注"),
+            ("method", "统计口径"),
+            ("source_rows", "行数"),
+            ("scope", "来源"),
+            ("source_key", "结果表"),
+            ("source_sha256", "内容摘要"),
+            ("section", "小节"),
+            ("section_note", "本节说明"),
+            ("layout_columns", "每行图数"),
+        ];
+    }
     let Some(ty) = family(key) else {
         return &[];
     };

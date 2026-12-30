@@ -187,6 +187,11 @@ impl NodeBinding {
                 entry.active = false;
                 entry.source = "当前选项未启用".into();
                 entry.value = "不参与".into();
+            } else if let ParameterState::NeedsInput(_, hint) = state {
+                entry.source = "未启用".into();
+                entry.value = "不参与".into();
+                entry.active = false;
+                entry.condition = hint.into();
             } else if let ParameterState::Requires(k, shows) = state {
                 entry.source = "未启用".into();
                 entry.value = "不参与".into();

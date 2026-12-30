@@ -29,5 +29,21 @@ th,td{padding:11px 20px;white-space:nowrap;border-top:1px solid #e5edf5}
 th{color:#395573;background:#f4f7fd;font-weight:600}
 tr:hover td{background:#edf7ff}
 footer{margin:24px 0 10px}
+.run{background:#fff;border-radius:12px;padding:10px 18px;border:1px solid #dce6f2}
+.run summary,.panel-detail a{cursor:pointer;color:#1553ad;font-weight:600}
+.run summary{font-size:14px}
+.run p{margin:8px 0}
+section:target{outline:2px solid #12766a;outline-offset:2px}
+.panels.cols-1{grid-template-columns:1fr}
+.panels.cols-3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.panels figure{min-width:0;display:flex;flex-direction:column}
+.panels figcaption{display:flex;align-items:baseline;gap:12px;padding:18px 20px 6px;overflow-wrap:anywhere}
+.panel-number{color:#12696c;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+.panel-detail,.panel-missing{padding:14px 20px;color:#415b77;font-size:13px;overflow-wrap:anywhere}
+.panel-detail{border-top:1px solid #e5edf5;margin-top:auto}
+.section-note,.caption{white-space:pre-wrap}
+.panel-detail .caption{margin-bottom:10px;color:#182942;font-size:15px}
+.panel-detail summary{margin-top:8px;color:#1553ad;cursor:pointer}
+@media(max-width:900px),print{.panels.cols-3,.panels.cols-2{grid-template-columns:1fr}}
 @media(max-width:900px){main{padding:14px}.plots{grid-template-columns:1fr}header{padding:22px}}
 @media print{html{background:white}main{padding:0}header{color:#172a44;background:white}dt,.brand{color:#355477}.plots{grid-template-columns:1fr}th,td{padding:4px;white-space:normal;word-break:break-word;font-size:9px}.scroll{overflow:visible}table{table-layout:fixed}}

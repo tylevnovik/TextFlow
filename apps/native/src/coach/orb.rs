@@ -108,6 +108,9 @@ pub(super) struct Orb {
 impl Orb {
     pub fn rebind(&mut self) {
         // Rebind actions, never the window's expansion, position or motion.
+        // Asking for a page introduction in another project is not a request
+        // to pin an empty field-help card over the new project's editors.
+        self.explicitly_opened = false;
         self.card = None;
         self.previous = None;
         self.context = None;
@@ -191,6 +194,11 @@ impl Studio {
                 self.find = None;
             }
             let orb = &mut self.coach.orb;
+            // A manual introduction belongs to its own screen. Opening
+            // the next editor must not pin its generic home card.
+            if scope.id == "node-params" {
+                orb.explicitly_opened = false;
+            }
             orb.scope = Some(scope);
             orb.previous = w.focused(cx).filter(|f| orb.focus.as_ref() != Some(f));
             orb.menu = false;
@@ -228,6 +236,12 @@ impl Studio {
             .editor
             .as_ref()
             .and_then(|editor| editor.orb_focused_field(w, cx));
+        // A placeholder about F2 must not cover the settings that someone
+        // just opened. Keep real tours and field-specific help, including a
+        // manually opened ball and a coach destination reached via search.
+        if scope.id == "node-params" && self.passive_node_help() {
+            self.orb_yield_to_workbench(w, cx);
+        }
         // Opening field help gives the card keyboard focus. Once the user
         // returns to editing, follow the live field, not a stale highlight.
         let orb = &mut self.coach.orb;
@@ -361,6 +375,26 @@ impl Studio {
                     .focus
                     .as_ref()
                     .is_some_and(|f| f.contains_focused(w, cx)))
+    }
+    fn passive_node_help(&self) -> bool {
+        let orb = &self.coach.orb;
+        orb.expanded
+            && !orb.explicitly_opened
+            && !orb.settings
+            && !orb.menu
+            && matches!(orb.card, None | Some(Card::Home))
+            && self.coach.opening.is_none()
+            && !self.orb_touring()
+            && !self.orb_in_index()
+            && !self.coach.visible()
+            && !self.short_active()
+            && !self.has_reference_advice()
+            && self.coach.message.is_empty()
+            && orb.focused_field.is_none()
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.coach_index().is_none() && e.coach_hint().is_none())
     }
     /// Let a chart or its evidence use the whole viewport. Keep a course,
     /// an explicit question or a tour visible until the reader dismisses it.

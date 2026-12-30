@@ -61,6 +61,12 @@ impl Resolver<'_> {
     fn output(&mut self, n: &Node, port: &str, depth: usize) -> Vec<String> {
         let k = n.node_type.as_str();
         let cfg = &n.config;
+        if k == "compose_report" {
+            return textflow_files::ReportPanel::COLUMNS
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        }
         if k.starts_with("wasm_") {
             // Saved metadata helps edit a project even while the exact module is absent.
             // It is never used to authorize a run or to validate its output.

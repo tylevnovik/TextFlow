@@ -30,7 +30,7 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         g.connect(src, out, &id, "table_in", &ws.port_compatibility)?;
         Ok(id)
     };
-    add(
+    let trend = add(
         "trend_chart",
         json!({"series_field":"term","series_focus":"laser","view_title":"laser 的年度出现次数"}),
         &year,
@@ -60,7 +60,7 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         &counts,
         "frequency_table",
     )?;
-    add(
+    let value = add(
         "value_chart",
         json!({"measure_field":"df","view_title":"词项覆盖篇数","plot_labels":true,"y_caption":"篇数","x_caption":"覆盖篇数最高的 8 个词"}),
         &top,
@@ -108,9 +108,101 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         &pairs,
         "grouped_rows",
     )?;
+    let layout = g.add(
+        ws.definition("compose_report")
+            .context("missing composition")?,
+        workflow::Position { x: 7420., y: 2640. },
+    );
+    let export = g.add(
+        ws.definition("save_html_report").context("missing html")?,
+        workflow::Position { x: 7820., y: 2640. },
+    );
+    g.node_mut(&export).unwrap().config["file_prefix"] = "paper-panels".into();
+    g.connect(
+        &trend,
+        "trend_plot",
+        &layout,
+        "figures_in",
+        &ws.port_compatibility,
+    )?;
+    g.connect(
+        &value,
+        "value_plot",
+        &layout,
+        "figures_in",
+        &ws.port_compatibility,
+    )?;
+    g.connect(
+        &layout,
+        "report_panels",
+        &export,
+        "report_in",
+        &ws.port_compatibility,
+    )?;
     Ok(())
 }
 impl Host {
+    async fn panel_editor(&self, cx: &mut AsyncApp) -> Result<()> {
+        let before = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        let id = &before
+            .nodes
+            .iter()
+            .find(|n| n.node_type == "compose_report")
+            .context("no report layout")?
+            .node_id;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.update(cx, |s, w, cx| {
+                s.graph.center(id);
+                s.edit_node(w, cx);
+            })?;
+            self.ready(cx).await?;
+            self.enter("view_title", "光学会议论文的用词", cx)?;
+            self.enter(
+                "section_note",
+                "图 01 按篇统计，图 02 按出现次数统计，两个数字不能直接相加。",
+                cx,
+            )?;
+            self.enter("panel_place_0", "2", cx)?;
+            self.enter("panel_caption_0", "同一篇中的多次出现分别计算。", cx)?;
+            self.enter("panel_caption_1", "一个词在每篇论文中最多计一次。", cx)?;
+            self.click("form-submit", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .editor
+                    .as_ref()
+                    .and_then(|e| e.error.as_ref())
+                    .is_some_and(|msg| msg.contains("重复")))?,
+                "panel duplicate was accepted"
+            );
+            self.frame(&format!("{prefix}-panel-duplicate"), cx).await?;
+            ensure!(
+                self.visible_target("coach-panel", 0, cx).is_err(),
+                "generic help obscured the panel controls"
+            );
+            self.click("coach-open", 0, cx)?;
+            self.ready(cx).await?;
+            self.visible_target("coach-panel", 0, cx)?;
+            self.click("coach-open", 0, cx)?;
+            self.ready(cx).await?;
+            self.enter("panel_place_1", "1", cx)?;
+            self.frame(&format!("{prefix}-panel-editor"), cx).await?;
+            if prefix == "desktop" {
+                self.key("escape", cx)?;
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.graph.draft == before)?,
+                    "cancel changed layout"
+                );
+            } else {
+                self.submit(cx).await?;
+            }
+        }
+        self.update(cx, |s, w, cx| w.focus(&s.focus, cx))?;
+        Ok(())
+    }
+
     async fn figure_ctrl_click(&self, index: usize, cx: &mut AsyncApp) -> Result<()> {
         let id = format!("figure-hit-{index}");
         let click_count = 1;
@@ -172,6 +264,7 @@ impl Host {
             Ok(())
         })??;
         self.ready(cx).await?;
+        self.panel_editor(cx).await?;
         self.key("f5", cx)?;
         self.ready(cx).await?;
         self.update(cx, |s, _, _| -> Result<()> {
@@ -187,6 +280,33 @@ impl Host {
                 .filter(|n| n["status"] == "failed")
                 .collect::<Vec<_>>();
             ensure!(r["status"] == "completed", "failed figure: {issues:?}");
+            let p = s.project().unwrap();
+            let data = rows(&p.results["report_panels"]);
+            ensure!(
+                data.len() == 2
+                    && data[0]["source_key"] == "value_plot"
+                    && data[1]["source_key"] == "trend_plot",
+                "wrong panel order"
+            );
+            let root = &s
+                .ws
+                .recent_projects
+                .iter()
+                .find(|entry| entry.id == p.id)
+                .context("recent project")?
+                .path;
+            let file = rows(&p.results["report_files"])
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|name| name.ends_with("paper-panels.html"))
+                .context("missing composition")?;
+            let body = std::fs::read_to_string(root.join(file))?;
+            ensure!(
+                body.matches("<figcaption>").count() == 2
+                    && body.contains("一个词在每篇论文中最多计一次。")
+                    && body.contains("同一篇中的多次出现分别计算。"),
+                "missing panel captions"
+            );
             Ok(())
         })??;
         for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {

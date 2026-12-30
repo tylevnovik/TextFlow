@@ -268,6 +268,8 @@ impl Plan {
                         .iter()
                         .filter_map(|c| c.as_str().map(str::to_owned))
                         .collect();
+                    self.history_runs
+                        .insert(id.into(), field(a, "run_id").into());
                     self.history_headers.insert(id.into(), columns);
                     if wanted.is_empty() {
                         break;

@@ -202,22 +202,28 @@ impl Flow<'_> {
         } else {
             &["table_in"]
         };
-        let inputs = ports
-            .iter()
-            .map(|port| {
-                if let Some(s) = step {
-                    s.input_key(port)
-                        .map(str::to_owned)
-                        .with_context(|| format!("缺少输入 {port}"))
-                } else {
-                    let (src, key, _) = plan
-                        .inputs(n)
-                        .find(|v| v.2 == *port)
-                        .with_context(|| format!("缺少输入 {port}"))?;
-                    Ok(plan.result_key(src, key))
-                }
-            })
-            .collect::<Result<Vec<String>>>()?;
+        let inputs = if kind == "compose_report" {
+            plan.inputs(n)
+                .map(|(s, k, _)| plan.result_key(s, k))
+                .collect::<Vec<_>>()
+        } else {
+            ports
+                .iter()
+                .map(|port| {
+                    if let Some(s) = step {
+                        s.input_key(port)
+                            .map(str::to_owned)
+                            .with_context(|| format!("缺少输入 {port}"))
+                    } else {
+                        let (src, key, _) = plan
+                            .inputs(n)
+                            .find(|v| v.2 == *port)
+                            .with_context(|| format!("缺少输入 {port}"))?;
+                        Ok(plan.result_key(src, key))
+                    }
+                })
+                .collect::<Result<Vec<String>>>()?
+        };
         let args = inputs
             .iter()
             .map(|key| self.read(key))
@@ -303,6 +309,7 @@ impl Flow<'_> {
                     frame::transform(kind, c, &args[0], Some(ready), control)?
                 }
                 "map_terms" => map_frame(&args[0], c, control)?,
+                "compose_report" => panels::compose(plan, n, label, &inputs, &args, control)?,
                 "ranking_chart" | "word_cloud" => {
                     let input = &args[0];
                     let limit = c["view_limit"].as_u64().context("请设置数量")? as usize;

@@ -469,6 +469,10 @@ impl Studio {
         )
     }
 
+    pub(super) fn has_reference_advice(&self) -> bool {
+        self.reference_advice().is_some()
+    }
+
     fn reference_advice(&self) -> Option<Advice> {
         if !self.reference_active()
             || (self.page == Page::Results

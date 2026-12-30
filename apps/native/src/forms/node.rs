@@ -151,6 +151,7 @@ impl Form {
         }
         let find = |name: &str| self.fields.iter().position(|field| field.key == name);
         find(key).or_else(|| match (self.node_kind()?, key) {
+            ("compose_report", "panel_layout") => find("panel_place_0"),
             ("filter_by_metadata", "values_text") => find("values").or_else(|| find("conditions")),
             ("filter_by_metadata", "field" | "operator") => find("conditions"),
             ("filter_by_metadata", "conditions") => find("_additional_conditions"),
@@ -178,6 +179,19 @@ impl Form {
                 return self.conditional_destination(requested);
             }
             Visibility::Hidden => return None,
+            Visibility::NeedsInput(name, hint) => {
+                let i = self.fields.iter().position(|field| field.key == name)?;
+                if !self.active(i) {
+                    return None;
+                }
+                (
+                    i,
+                    Some(format!(
+                        "要设置「{}」，{hint}",
+                        self.fields[requested].label
+                    )),
+                )
+            }
             Visibility::Requires(name, value) => {
                 let i = self.fields.iter().position(|field| field.key == name)?;
                 if !self.active(i) {

@@ -1431,6 +1431,8 @@ impl Editor {
             Control::Multi(input, _) => input.update(cx, |s, cx| s.set_value(value, w, cx)),
             Control::Table(_) => anyhow::bail!("edit table {key} through its controls"),
             Control::Other => {
+                // Match the successful picker commit, including error reset.
+                self.error = None;
                 let item = &mut self.form.fields[i];
                 if let Kind::Checklist(_, selected) = &mut item.kind {
                     *selected = serde_json::from_str(&value)?;

@@ -49,6 +49,13 @@ impl Columns {
             } else if let Some(ws) = ws {
                 derived = Some(ws.artifact_columns(id));
             }
+        } else if kind == "compose_report" {
+            derived = Some(
+                textflow_files::ReportPanel::COLUMNS
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect(),
+            );
         } else if kind.starts_with("wasm_") {
             if let Some(def) = ws.and_then(|ws| ws.definition(kind)) {
                 if let Some(spec) = def.runtime.get("table_contract") {

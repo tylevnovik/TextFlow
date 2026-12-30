@@ -169,6 +169,9 @@ pub enum ParameterState {
     Shown,
     Hidden,
     Requires(&'static str, &'static str),
+    /// A prerequisite with no fixed enum value, e.g. an actual field of
+    /// the user's input. Offer an instruction, never a fabricated value.
+    NeedsInput(&'static str, &'static str),
 }
 
 pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str) -> ParameterState {
@@ -186,7 +189,7 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         ("matrix_study", key) => {
             use textflow_compute::semantic::semantic::research::Metric;
             let m = Metric::find(get("study_metric")).unwrap_or(Metric::Novelty);
-            let show = match key {
+            let applies = |m: Metric| match key {
                 "kind_field" | "kind_aliases" => m.needs_kind(),
                 "year_field" => m.needs_year(),
                 "title_field" | "prior_limit" => m.history(),
@@ -197,9 +200,20 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
                 "institution_field" => m == Metric::Institutions,
                 _ => true,
             };
-            if show { Shown } else { Hidden }
+            if applies(m) {
+                Shown
+            } else if let Some(example) = Metric::ALL.into_iter().find(|m| applies(*m)) {
+                Requires("study_metric", example.key())
+            } else {
+                Hidden
+            }
         }
-        ("semantic_research", "cluster_k") => equals("research_group_field", ""),
+        ("semantic_research", "cluster_k") if !get("research_group_field").is_empty() => {
+            NeedsInput(
+                "research_group_field",
+                "仅在需要重新拟合分组时，清空已有分组列。",
+            )
+        }
         ("institution_topic_analysis", "topic_model_k" | "institution_topic_algorithm") => {
             equals("institution_topic_basis", "refit")
         }
@@ -213,27 +227,38 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
                     || get("artifact_id").starts_with("table-src-")
                     || get("artifact_id") == "@choose_file") =>
         {
-            Hidden
+            NeedsInput(
+                "artifact_id",
+                "选择项目中已保存的历史表。尚无历史表时，先运行产生表格的流程。",
+            )
         }
         ("distribution_chart", "bins") => equals("plot_mode", "histogram"),
         ("trend_chart", "gap_policy" | "moving") => {
             require(get("plot_mode") != "ordered", "plot_mode", "line")
         }
         ("trend_chart", "y_log") => require(get("plot_mode") != "stacked", "plot_mode", "line"),
-        ("trend_chart", "series_focus") => {
-            require(!get("series_field").is_empty(), "series_field", "term")
-        }
-        ("scatter_chart", "keep_label") => {
-            require(!get("label_field").is_empty(), "label_field", "object_id")
-        }
-        ("network_chart", "depth" | "outgoing_only") => {
-            require(!get("centre").is_empty(), "centre", "")
-        }
-        ("value_chart", "lower_field" | "upper_field") => require(
-            get("plot_mode") == "grouped" && get("share") != "true" && get("combine") == "reject",
-            "plot_mode",
-            "grouped",
+        ("trend_chart", "series_focus") if get("series_field").trim().is_empty() => NeedsInput(
+            "series_field",
+            "先填写用于区分各条线的列名，再指定其中的一个值。",
         ),
+        ("scatter_chart", "keep_label") if get("label_field").trim().is_empty() => {
+            NeedsInput("label_field", "先设置对象标签列，才能按标签保留指定点。")
+        }
+        ("network_chart", "depth" | "outgoing_only") if get("centre").trim().is_empty() => {
+            NeedsInput(
+                "centre",
+                "先填写图中已有的中心节点名称，才能限定周围的关系范围。",
+            )
+        }
+        ("value_chart", "lower_field" | "upper_field") => {
+            if get("plot_mode") != "grouped" {
+                Requires("plot_mode", "grouped")
+            } else if get("share") == "true" {
+                Requires("share", "false")
+            } else {
+                equals("combine", "reject")
+            }
+        }
         ("fill_missing", "data_type" | "replacement") => equals("missing_mode", "fill"),
         ("fill_missing", "new_field") => equals("missing_mode", "flag"),
         ("aggregate_rows" | "pivot_rows", "value_field") => {
@@ -244,6 +269,12 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             "operator",
             "eq",
         ),
+        ("derive_column", "constant")
+            if !get("other_field").is_empty()
+                && !matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase") =>
+        {
+            NeedsInput("other_field", "如需使用常数，请先清空右侧列。")
+        }
         ("derive_column", "other_field" | "constant") => require(
             !matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase")
                 && (key == "other_field" || get("other_field").is_empty()),
@@ -363,5 +394,57 @@ mod tests {
             Tier::Expert
         );
         assert_eq!(parameter_tier("wasm_unrelated", "seed"), Tier::Basic);
+    }
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+    #[test]
+    fn a_metric_suggestion_actually_reveals_the_field() {
+        use textflow_compute::semantic::semantic::research::Metric;
+        for selected in Metric::ALL {
+            for key in [
+                "kind_field",
+                "kind_aliases",
+                "research_group_field",
+                "institution_field",
+                "discipline_field",
+                "title_field",
+                "year_field",
+                "prior_limit",
+                "min_similarity",
+                "top_k",
+            ] {
+                let state = |choice: Metric| parameter_state("matrix_study", key, |_| choice.key());
+                match state(selected) {
+                    ParameterState::Shown => {}
+                    ParameterState::Requires("study_metric", metric) => {
+                        assert_eq!(state(Metric::find(metric).unwrap()), ParameterState::Shown)
+                    }
+                    state => panic!("{selected:?}.{key} not reachable: {state:?}"),
+                }
+            }
+        }
+    }
+    #[test]
+    fn an_optional_text_field_requires_real_input_not_an_assumed_column() {
+        for (kind, key, parent) in [
+            ("trend_chart", "series_focus", "series_field"),
+            ("network_chart", "depth", "centre"),
+            ("scatter_chart", "keep_label", "label_field"),
+        ] {
+            assert!(
+                matches!(parameter_state(kind,key,|_|""),ParameterState::NeedsInput(k,_) if k==parent)
+            );
+            assert_eq!(
+                parameter_state(kind, key, |_| "我的列"),
+                ParameterState::Shown
+            );
+        }
+        assert!(matches!(
+            parameter_state("table_input", "history_rows", |_| ""),
+            ParameterState::NeedsInput("artifact_id", _)
+        ));
     }
 }

@@ -1,4 +1,6 @@
 mod options;
+mod panels;
+pub use panels::ReportPanel;
 mod reissue;
 use crate::{
     Sheet,
@@ -235,20 +237,16 @@ impl Report<'_> {
             let mut sources = vec![];
             let charts = if formats.png || options.include_charts {
                 charts::configured_with_sources(&self.sheets, cache, options, formats, |key| {
-                    if formats.png {
-                        sources.push(key.to_owned());
-                    }
+                    sources.push(key.to_owned());
                 })?
             } else {
                 vec![]
             };
             if formats.html {
                 let path = dir.join("report.html");
-                let embedded = if options.include_charts {
-                    &charts[..]
-                } else {
-                    &[]
-                };
+                let embedded = options
+                    .include_charts
+                    .then_some((&charts[..], &sources[..]));
                 let ticket = self.html(
                     &path,
                     embedded,
@@ -340,7 +338,7 @@ impl Report<'_> {
 
         Ok((files, hits.into_inner()))
     }
-    fn html_header(&self, file: &mut impl Write) -> Result<()> {
+    fn html_header(&self, file: &mut impl Write, panels: bool) -> Result<()> {
         let title = escape(self.title);
         write!(
             file,
@@ -361,11 +359,25 @@ impl Report<'_> {
         }
         write!(file, "</dl></header>")?;
         if !self.notes.is_empty() {
-            write!(file, "<section class=\"notes\"><h2>分析说明</h2>")?;
+            // The warning on an explicitly confirmed partial run always
+            // remains visible. Native details works offline without scripts.
+            let collapse = panels && !self.notes.iter().any(|n| n.contains("部分完成"));
+            if collapse {
+                write!(
+                    file,
+                    r#"<details class="notes run"><summary>运行信息和分析说明</summary>"#
+                )?;
+            } else {
+                write!(file, "<section class=\"notes\"><h2>分析说明</h2>")?;
+            }
             for note in &self.notes {
                 write!(file, "<p>{}</p>", escape(note))?;
             }
-            write!(file, "</section>")?;
+            write!(
+                file,
+                "{}",
+                if collapse { "</details>" } else { "</section>" }
+            )?;
         }
         Ok(())
     }
@@ -373,13 +385,14 @@ impl Report<'_> {
     fn html(
         &self,
         path: &Path,
-        charts: &[charts::Chart],
+        figures: Option<(&[charts::Chart], &[String])>,
         counts: &std::collections::HashMap<&str, usize>,
         preview_rows: usize,
         cache: Option<&ExportCache>,
     ) -> Result<Option<ExportTicket>> {
         let mut header = BufWriter::new(File::create_new(path)?);
-        self.html_header(&mut header)?;
+        let panels = self.sheets.iter().any(|s| ReportPanel::is_sheet(s.key));
+        self.html_header(&mut header, panels)?;
         // Keep only the body. Notes, timing and title belong to one run.
         let limit = if cache.is_some() {
             crate::cache::MAX_ITEM
@@ -387,24 +400,17 @@ impl Report<'_> {
             0
         };
         let mut file = BufWriter::new(crate::LimitedCopy::new(header, limit));
-        if !charts.is_empty() {
-            write!(
-                file,
-                "<p>图表按所选表的完整范围统计。超出预览的逐篇标签以行号或通用名称代替。词项、机构和类别等汇总标签可能含个人信息。</p><div class=\"plots\">"
-            )?;
-            for chart in charts {
-                write!(file, "<figure>{}</figure>", chart.embedded())?;
-            }
-            write!(file, "</div>")?;
+        if let Some((charts, sources)) = figures {
+            panels::write(&mut file, &self.sheets, charts, sources)?;
         }
         write!(
             file,
             "<h2>结果表</h2><p>每张表展示前 {preview_rows} 行，长文本在此处省略。表头右侧显示完整行数。</p>"
         )?;
-        for table in self.sheets.iter().filter(|t| t.count > 0) {
+        for (index, table) in self.sheets.iter().enumerate().filter(|(_, t)| t.count > 0) {
             write!(
                 file,
-                "<section><div class=\"cap\"><h3>{}</h3><b>{} 行</b></div><div class=\"scroll\" tabindex=\"0\"><table><thead><tr>",
+                "<section id=\"data-{index}\"><div class=\"cap\"><h3>{}</h3><b>{} 行</b></div><div class=\"scroll\" tabindex=\"0\"><table><thead><tr>",
                 escape(table.label),
                 counts.get(table.key).copied().unwrap_or(table.count)
             )?;
@@ -448,7 +454,7 @@ impl Report<'_> {
             "<footer>TextFlow Studio · 离线分析报告</footer></main></body></html>"
         )?;
         file.flush()?;
-        Ok(ExportTicket::html(file.get_mut().take(), cache))
+        Ok(ExportTicket::html(file.get_mut().take(), cache, panels))
     }
 }
 

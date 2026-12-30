@@ -65,6 +65,7 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
         "map_terms" => "weighted_terms",
         "word_cloud" => "term_cloud",
         "ranking_chart" => "term_ranking",
+        "compose_report" => "report_panels",
         _ => textflow_compute::frame::output(kind).context("请使用能读取数据表的节点")?,
     };
     ensure!(
@@ -72,6 +73,9 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
         "「{}」的输出端口已损坏",
         node.label
     );
+    if kind == "compose_report" {
+        return panels::validate(plan, node);
+    }
     if textflow_compute::frame::output(kind).is_some() {
         let ports: &[&str] = if textflow_compute::frame::binary(kind) {
             &["left_table_in", "right_table_in"]
@@ -285,6 +289,7 @@ fn map_frame(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> 
 mod checkpoints;
 pub(super) use checkpoints::Checkpoints;
 mod evaluation;
+mod panels;
 use evaluation::View;
 pub(super) use evaluation::{Problems, evaluate};
 

@@ -391,6 +391,9 @@ impl Workflow {
             new.label = n.label.clone();
             new.ui_state = n.ui_state.clone();
         }
+        for id in &selected {
+            crate::views::PanelSlot::remap(next.node_mut(id).context("缺少刚复制的节点")?, &ids)?;
+        }
         for edge in &f.edges {
             let resolve = |id: &str| ids.get(id).cloned().context("组合内部连线引用了外部节点");
             next.connect(

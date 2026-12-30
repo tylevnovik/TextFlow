@@ -1708,3 +1708,143 @@ fn cartesian_experiment_rejects_a_parameter_when_one_variant_turns_it_off() -> R
     );
     Ok(())
 }
+
+#[test]
+fn composed_html_follows_slots_and_restores_the_same_figures_from_history() -> Result<()> {
+    use textflow_core::views::PanelSlot;
+    let mut c = Case::new()?;
+    let src = c.node(
+        "table_input",
+        json!({"table_text":"term,tf,df,private\nink,9,2,DO_NOT_EMBED\nblue,5,3,unused"}),
+    );
+    let count = c.node("map_terms", json!({"weight_field":"tf"}));
+    let coverage = c.node("map_terms", json!({"weight_field":"df"}));
+    let cloud = c.node("word_cloud", json!({"view_title":"出现次数"}));
+    let rank = c.node("ranking_chart", json!({"view_title":"覆盖篇数"}));
+    let panel = c.node(
+        "compose_report",
+        json!({
+            "view_title":"两种统计口径","section_note":"两者不可相加 <script>",
+            "panel_layout":PanelSlot::encode(&[
+                PanelSlot{source:rank.clone(),caption:"每篇只计一次".into()},
+                PanelSlot{source:cloud.clone(),caption:"每次都计 <b>".into()},
+            ])?
+        }),
+    );
+    let html = c.node("save_html_report", json!({}));
+    for m in [&count, &coverage] {
+        c.wire(&src, m)?;
+    }
+    c.edge(&count, "weighted_terms", &cloud, "terms_in")?;
+    c.edge(&coverage, "weighted_terms", &rank, "terms_in")?;
+    assert!(
+        c.edge(&count, "weighted_terms", &panel, "figures_in")
+            .is_err()
+    );
+    c.edge(&cloud, "term_cloud", &panel, "figures_in")?;
+    c.edge(&rank, "term_ranking", &panel, "figures_in")?;
+    c.edge(&panel, "report_panels", &html, "report_in")?;
+    let mut bad = c.g.clone();
+    bad.edges.retain(|e| e.from_node != cloud);
+    let error = c.ws.inspect_workflow(&bad).unwrap_err();
+    assert!(error.message.contains("顺序和图注"), "{error:?}");
+    let group =
+        c.g.group("报告组合", &[cloud.clone(), rank.clone(), panel.clone()])?;
+    let (copy, second) = c.g.duplicate_component(&c.ws, &group, Default::default())?;
+    let node = second
+        .nodes
+        .iter()
+        .filter_map(|id| copy.node(id))
+        .find(|n| n.node_type == "compose_report")
+        .unwrap();
+    let links = PanelSlot::draft(&copy, node, &node.config);
+    assert_eq!(links.len(), 2);
+    assert_eq!(links[0].caption, "每篇只计一次");
+    assert_ne!(links[0].source, rank);
+    c.ws.inspect_workflow(&copy).unwrap();
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{}", c.last()["node_runs"]);
+    let p = c.ws.current_project.as_ref().unwrap();
+    let panels = rows(&p.results["report_panels"]);
+    assert_eq!(panels.len(), 2);
+    assert_eq!(panels[0]["source_key"], "term_ranking");
+    assert_eq!(panels[1]["source_key"], "term_cloud");
+    assert_eq!(
+        panels[0]["source_sha256"],
+        textflow_compute::fingerprint(&p.results["term_ranking"])?
+    );
+    let dir = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|p| p.id == c.pid)
+        .unwrap()
+        .path;
+    let output = rows(&p.results["report_files"])
+        .iter()
+        .find_map(Value::as_str)
+        .unwrap();
+    let body = std::fs::read_to_string(dir.join(output))?;
+    let check = |body: &str| {
+        let portion = body.split("<h2>结果表").next().unwrap();
+        assert!(portion.contains("两者不可相加 &lt;script&gt;"));
+        assert!(!portion.contains("<script>") && !portion.contains("DO_NOT_EMBED"));
+        assert_eq!(portion.matches("<figcaption>").count(), 2);
+        let (_, rest) = portion.split_once("每篇只计一次").unwrap();
+        assert!(rest.contains("每次都计 &lt;b&gt;"));
+        assert!(
+            portion
+                .split_once("每篇只计一次")
+                .unwrap()
+                .0
+                .contains("权重列 df")
+                && rest.contains("权重列 tf")
+        );
+        let gallery = portion.split_once("plots panels cols-2").unwrap().1;
+        assert_eq!(
+            gallery
+                .split("</figure>")
+                .take(2)
+                .map(|p| p.matches("<svg").count())
+                .collect::<Vec<_>>(),
+            [1, 1]
+        );
+    };
+    check(&body);
+    assert!(!body.contains("DO_NOT_EMBED"));
+    let id = c.last()["run_id"].clone();
+    let trace = json!({"project_id":c.pid,"run_id":id,"result_key":"report_panels","index":0});
+    let proof = c.session.execute(TraceEvidence, &trace, |_| {})?.value;
+    let steps = rows(&proof["steps"]);
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["key"] == "term_ranking" && s["selected"] == 2),
+        "{proof}"
+    );
+    assert!(!steps.iter().any(|s| s["key"] == "term_cloud"));
+    c.g.node_mut(&html).unwrap().config["include_charts"] = false.into();
+    c.run()?;
+    let p = c.ws.current_project.as_ref().unwrap();
+    let dir = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|p| p.id == c.pid)
+        .unwrap()
+        .path;
+    let output = rows(&p.results["report_files"])
+        .iter()
+        .find_map(Value::as_str)
+        .unwrap();
+    let body = std::fs::read_to_string(dir.join(output))?;
+    assert!(!body.contains("<svg") && !body.contains(">blue<") && body.contains("每篇只计一次"));
+    let params = json!({"project_id":c.pid,"scope":"rebuild","formats":["html"],"run_id":id});
+    let output = c.session.execute(ExportProject, &params, |_| {})?.value;
+    check(&std::fs::read_to_string(field(
+        &output["files"][0],
+        "path",
+    ))?);
+    Ok(())
+}

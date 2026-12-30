@@ -201,6 +201,7 @@ pub fn table_label(key: &str) -> &str {
         "source_rows" => "输入数据表",
         "weighted_terms" => "词项与权重",
         "term_cloud" => "词云",
+        "report_panels" => "报告面板",
         "trend_plot" => "年度趋势图",
         "scatter_plot" => "散点与投影图",
         "heatmap_plot" => "矩阵热图",

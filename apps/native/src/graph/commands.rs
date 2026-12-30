@@ -5,6 +5,7 @@ use workflow::{CatalogEntry, ConnectionRoute, Edge, Param, Port};
 
 mod check;
 mod fields;
+mod panels;
 pub(super) mod project_fields;
 mod promote;
 mod sources;
@@ -311,6 +312,9 @@ impl Studio {
         });
         let controls = |config: &Value| {
             let mut items = fields::items(def, config, Some(&self.ws));
+            if n.node_type == "compose_report" {
+                panels::edit(&mut items, g, n, config);
+            }
             for item in &mut items {
                 if let Some(slot) = column_slot(&item.key)
                     && !columns[slot].is_empty()
@@ -413,6 +417,9 @@ impl Studio {
                     let disabled = v["_enabled"] == false;
                     let def = s.ws.definition(&node.node_type).context("节点定义不可用")?;
                     let mut config = update_config(def, &node.config, &v)?;
+                    if node.node_type=="compose_report"{
+                        panels::save(&s.graph.draft,node,&v,&mut config)?;
+                    }
                     if node.node_type=="table_input"&&!field(&config,"artifact_id").is_empty(){
                         config["table_text"]="".into();
                     }

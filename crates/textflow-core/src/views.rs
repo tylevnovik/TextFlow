@@ -3,7 +3,9 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 mod frame;
 mod objects;
+mod panels;
 mod plots;
+pub use panels::PanelSlot;
 mod promote;
 pub(crate) mod reviews;
 pub use promote::{FigureEdit, chart_kinds, history_indices};
@@ -19,6 +21,7 @@ pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(||
         ("map_terms", "映射词项与权重"),
         ("word_cloud", "词云图"),
         ("ranking_chart", "排行图"),
+        ("compose_report", "组合报告"),
     ]
     .into_iter()
     .chain(object::OPS.iter().map(|op| (op.kind, op.title)))
@@ -105,6 +108,32 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                 param("minimum", "最低权重", json!(0.0), "只绘制大于零的权重。"),
             ],
         ),
+        "compose_report" => (
+            "将 1 至 8 张图排进同一节，双击核对顺序和图注。把结果接到「保存 HTML 报告」生成离线网页。",
+            Some(("figures_in", "FigureInput", "图表")),
+            "report_panels",
+            "ReportLayout",
+            vec![
+                param("view_title", "小节标题", json!(""), "留空时使用节点名称。"),
+                choice(
+                    "layout_columns",
+                    "每行图数",
+                    &[("2", "双列"), ("1", "单列"), ("3", "三列")],
+                ),
+                param(
+                    "section_note",
+                    "本节说明",
+                    json!(""),
+                    "说明研究问题、数据范围和比较限制。不要包含不便公开的信息。",
+                ),
+                param(
+                    "panel_layout",
+                    "面板顺序和图注",
+                    json!(""),
+                    "顺序由图表的编号决定。图注随每个来源保存。",
+                ),
+            ],
+        ),
         "word_cloud" | "ranking_chart" => {
             let cloud = kind == "word_cloud";
             let hint = if cloud {
@@ -176,6 +205,9 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
         .map(|(id, t, label)| json!({"port_id":id,"port_type":t,"label":label}))
         .into_iter()
         .collect::<Vec<_>>();
+    if kind == "compose_report" {
+        inputs[0]["allow_multiple"] = true.into();
+    }
     if textflow_compute::frame::binary(kind) {
         let (role, label) = object::operation(kind)
             .and_then(|d| d.second)

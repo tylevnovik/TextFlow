@@ -131,7 +131,7 @@ impl Checkpoints {
         // and any plugin's exact bytes and capabilities, including after undo.
         if keys.is_empty()
             || n.outputs.len() != 1
-            || n.node_type == "apply_review"
+            || matches!(n.node_type.as_str(), "apply_review" | "compose_report")
             || !crate::views::is_view(&n.node_type)
         {
             return None;

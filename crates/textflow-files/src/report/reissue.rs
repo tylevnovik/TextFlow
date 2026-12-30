@@ -12,7 +12,11 @@ impl OutputFile {
     pub(super) fn binary(path: PathBuf, key: Option<Key>) -> Self {
         Self {
             path,
-            ticket: key.map(|key| ExportTicket { key, html: false }),
+            ticket: key.map(|key| ExportTicket {
+                key,
+                html: false,
+                panels: false,
+            }),
             chart_table: None,
         }
     }
@@ -22,6 +26,7 @@ impl OutputFile {
 pub struct ExportTicket {
     key: Key,
     html: bool,
+    panels: bool,
 }
 impl ExportTicket {
     /// Only use after establishing an exact input and plan match. False
@@ -32,7 +37,7 @@ impl ExportTicket {
                 return Ok(false);
             };
             let mut file = BufWriter::new(File::create_new(path)?);
-            meta.html_header(&mut file)?;
+            meta.html_header(&mut file, self.panels)?;
             file.write_all(&body)?;
             file.flush()?;
             Ok(true)
@@ -43,10 +48,15 @@ impl ExportTicket {
 }
 
 impl ExportTicket {
-    pub(super) fn html(body: Option<Box<[u8]>>, cache: Option<&ExportCache>) -> Option<Self> {
+    pub(super) fn html(
+        body: Option<Box<[u8]>>,
+        cache: Option<&ExportCache>,
+        panels: bool,
+    ) -> Option<Self> {
         Some(ExportTicket {
             key: cache?.remember_html_body(body?)?,
             html: true,
+            panels,
         })
     }
 }

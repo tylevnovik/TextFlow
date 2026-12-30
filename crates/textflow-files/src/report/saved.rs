@@ -136,14 +136,17 @@ impl ArchiveWriter<'_> {
                 formats,
                 |_| {},
             )?;
-            if formats.png {
-                self.chart_sources
-                    .extend(rendered.iter().map(|_| sheet.key.to_owned()));
-            }
+            self.chart_sources
+                .extend(rendered.iter().map(|_| sheet.key.to_owned()));
             charts.extend(rendered);
         }
         if formats.html {
-            let visible = (0..sheet.count.min(ExportOptions::default().preview_rows))
+            let preview_limit = if ReportPanel::is_sheet(sheet.key) {
+                ReportPanel::MAX
+            } else {
+                ExportOptions::default().preview_rows
+            };
+            let visible = (0..sheet.count.min(preview_limit))
                 .map(|i| Ok(sheet.row(i)?.into_owned()))
                 .collect::<Result<Vec<_>>>()?;
             let preview_table = StoredTable {
@@ -220,7 +223,7 @@ impl ArchiveWriter<'_> {
             };
             report.html(
                 &path,
-                &charts,
+                Some((&charts, &chart_sources)),
                 &counts,
                 ExportOptions::default().preview_rows,
                 None,
