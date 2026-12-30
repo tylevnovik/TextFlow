@@ -340,10 +340,10 @@ impl Studio {
             let rejected = r["resolution"]["decision"] == "reject";
             body = body.child(
                 paper(p)
+                    .bg(rgb(wash(p)))
                     .flex_shrink_0()
                     .p(px(13.))
                     .gap(px(8.))
-                    .bg(rgb(wash(p)))
                     .child(
                         row()
                             .gap(px(8.))

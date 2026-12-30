@@ -178,6 +178,42 @@ fn moves(meta: &Value) -> String {
     lines.join("\n")
 }
 
+/// Use the same receipt for every workflow, including ones without a ranking.
+/// A missing output is distinct from a table that was saved with zero rows.
+fn artifact_counts(diffs: &Value) -> (String, String) {
+    let mut changed = Vec::new();
+    let mut stable = Vec::new();
+    let mut items = rows(diffs).iter().collect::<Vec<_>>();
+    items.sort_by_key(|d| !["left", "right"].iter().any(|k| d[*k]["kind"] == "table"));
+    for d in items {
+        let count = |side: &str| {
+            if d[side].is_null() {
+                "未生成".into()
+            } else {
+                string(&d[format!("{side}_record_count")])
+            }
+        };
+        let both = d["left"].is_object() && d["right"].is_object();
+        let delta = d["record_count_delta"].as_i64().filter(|_| both);
+        let title = results::result_name(field(d, "step"));
+        let export = ["right", "left"]
+            .into_iter()
+            .map(|side| &d[side])
+            .find(|a| a["kind"] == "export" && a["node_id"] == title)
+            .map_or("", |_| "导出 · ");
+        let line = format!("{export}{title}    {} → {}", count("left"), count("right"));
+        match delta {
+            Some(0) => stable.push(line),
+            Some(n) => changed.push(format!("{line}    ({n:+})")),
+            None => changed.push(line),
+        }
+    }
+    if changed.is_empty() {
+        return (stable.join("\n"), String::new());
+    }
+    (changed.join("\n"), stable.join("\n"))
+}
+
 pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
     let number = |key: &str| {
         ws.current_project
@@ -195,6 +231,10 @@ pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
         &format!("节点与输入变化 · {pair}"),
         changes(ws, v),
     )];
+    let (counts, unchanged) = artifact_counts(&v["artifact_diffs"]);
+    if !counts.is_empty() {
+        fields.push(Item::note("产物记录数", counts));
+    }
     topics::append(&mut fields, &v["topic_comparison"]);
     let example_row = &v["frequency_comparison"]["example"];
     if example_row.is_object() {
@@ -207,8 +247,14 @@ pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
         ("frequency_comparison", "top_term_diff", "词频表"),
         ("keyword_comparison", "top_keyword_diff", "项目关键词榜"),
     ];
+    let mut skipped = Vec::new();
     for (key, diff, title) in groups {
-        fields.push(Item::note(title, summary(&v[key], &v[diff])));
+        let detail = summary(&v[key], &v[diff]);
+        if detail == "未计算" {
+            skipped.push(title);
+        } else {
+            fields.push(Item::note(title, detail));
+        }
     }
     let clusters = &v["cluster_count_diff"];
     let count = |side: &str| {
@@ -217,10 +263,12 @@ pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
             |n| format!("{n} 组"),
         )
     };
-    fields.push(Item::note(
-        "关键词聚类数",
-        format!("{} → {}", count("left"), count("right")),
-    ));
+    let (a, b) = (count("left"), count("right"));
+    if a == "未计算" && b == "未计算" {
+        skipped.push("关键词聚类数");
+    } else {
+        fields.push(Item::note("关键词聚类数", format!("{a} → {b}")));
+    }
     // Changes in project rank are often the most useful part of the receipt.
     for (key, diff, title) in groups.into_iter().rev() {
         let meta = &v[key];
@@ -245,12 +293,18 @@ pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
         }
         fields.push(Item::note(&format!("{title} · 榜单与全表"), body));
     }
+    if !unchanged.is_empty() {
+        fields.push(Item::note("记录数不变的产物", unchanged));
+    }
+    if !skipped.is_empty() {
+        fields.push(Item::note("两次均未计算", skipped.join("、")));
+    }
     fields
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{example, moves, summary};
+    use super::{Workspace, example, fields, moves, summary};
     use serde_json::{Value, json};
     #[test]
     fn the_same_word_explains_both_denominators_and_project_rank() {
@@ -275,5 +329,48 @@ mod tests {
     fn uncomputed_tables_never_look_empty_or_unavailable() {
         let no = json!({"left":{"source":"未计算"},"right":{"source":"未计算"}});
         assert_eq!(summary(&no, &Value::Null), "未计算");
+    }
+
+    #[test]
+    fn comparison_prioritizes_changed_tables_without_hiding_unavailable_results() {
+        let table = json!({"kind":"table"});
+        let receipt = json!({
+            "artifact_diffs":[
+                {"step":"audit_table","left":table,"right":table,
+                  "left_record_count":10,"right_record_count":10,"record_count_delta":0},
+                {"step":"similarity_table","left":table,"right":table,
+                  "left_record_count":30,"right_record_count":0,"record_count_delta":-30},
+                {"step":"term_year_table","left":null,"right":table,
+                  "left_record_count":0,"right_record_count":2,"record_count_delta":2}
+            ],
+            "frequency_comparison":{"left":{"source":"未计算"},"right":{"source":"旧快照"}},
+            "keyword_comparison":{"left":{"source":"未计算"},"right":{"source":"未计算"}},
+            "cluster_count_diff":{"left_status":"未计算","right_status":"未计算"}
+        });
+        let items = fields(&Workspace::default(), &receipt);
+        assert_eq!(items[1].label, "产物记录数");
+        assert!(items[1].value.starts_with("相似文档    30 → 0    (-30)"));
+        assert!(items[1].value.ends_with("未生成 → 2"));
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == "记录数不变的产物"
+                    && i.value.contains("规则命中记录    10 → 10"))
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.label == "词频表" && i.value.contains("旧快照"))
+        );
+        assert_eq!(items.last().unwrap().value, "项目关键词榜、关键词聚类数");
+    }
+
+    #[test]
+    fn equal_counts_remain_visible_even_without_deltas() {
+        let diffs = json!([{"step":"frequency_table","left":{},"right":{},
+            "left_record_count":0,"right_record_count":0,"record_count_delta":0}]);
+        let (primary, rest) = super::artifact_counts(&diffs);
+        assert_eq!(primary, "词频统计    0 → 0");
+        assert!(rest.is_empty());
     }
 }

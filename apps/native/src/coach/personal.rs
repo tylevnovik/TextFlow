@@ -1,22 +1,19 @@
-//! The personal route never brings its own files, terms, or result values.
-//! Edits are additive, checked against the bound personal workflow. A saved
-//! draft is resumable without discarding its nodes or revising earlier runs.
-use super::{Bookmark, Track, plan};
+//! Personal practice follows the same importer, graph editor and results as
+//! ordinary work. Only the coach cursor and an optional reading acknowledgement
+//! change here. The learner makes every edit and confirms every operation.
+use super::{Bookmark, Stage, Track, plan, receipts::Formats};
 use crate::{
-    Context, Form, Item, Op, Page, Studio, Value, Window, Workflow, Workspace, clip,
+    Context, Op, Page, Studio, Value, Window, Workflow, Workspace, clip,
     corpus::Import as PreviewState, field, rows,
 };
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Result, ensure};
 use plan::Step as Edit;
 
 const TABLE: &str = "frequency_table";
 const PROTECT: &str =
-    "当前工作流已有其他内容。精灵会保留它，请按 Ctrl+N 新建空白项目，或按 F2 查找单项操作。";
-const EXAMPLE: &str = "这是示例练习。请按 Ctrl+N 新建空白项目，在新项目中分析自己的资料。";
-const MANUAL: &str = "已有独立修改或运行记录。请手动核对，按 Ctrl+S 保存后继续。";
+    "当前工作流与这条词频练习不一致。可以收起精灵继续自己的工作，或按 Ctrl+N 新建空白项目。";
 const EMPTY: &str = "没有词通过筛选。请检查正文，把「过滤词项」的最小词长和最小词频都设为 1。需要数字时关闭「过滤纯数字」，应用修改后按 F5。";
-const CHECK_FIELDS: &str =
-    "没有可导入的行。点「带我去」，用原文件的列名填写正文列，核对必填列和表头行，再更新预览。";
+const CHECK_FIELDS: &str = "没有可导入的行。点「字段映射与正文」，用原文件的列名填写正文列，核对必填列和表头行，再更新预览。";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -62,8 +59,13 @@ pub(crate) struct Personal {
     exported: String,
 }
 
-fn example(s: &Studio) -> bool {
-    s.teaching_project() || s.has_example_track()
+pub(super) fn example(s: &Studio) -> bool {
+    s.teaching_project()
+        || s.has_example_track()
+        || s.short_project()
+        // A copied exercise may have lost its local bookmark. The importer
+        // checks the source digest and all expected records, never its name.
+        || (0..super::COURSES.len()).any(|course| s.coach_imported(course))
 }
 
 fn blank(flow: &Workflow) -> bool {
@@ -83,46 +85,18 @@ fn bare_project(s: &Studio) -> bool {
         && s.ws.workflow().is_some_and(blank)
 }
 
-// A Ctrl+S between two steps must not penalize a methodical learner. Refuse
-// to silently undo a deletion, replace a changed configuration, rearrange
-// groups or overwrite a previous run. Course::check_path independently
-// checks the bound workflow ID, types, unique ports and allowed links.
-fn extends(original: &Workflow, draft: &Workflow) -> bool {
-    original.workflow_id == draft.workflow_id
-        && original.native_profile()
-        && draft.native_profile()
-        && original.name == draft.name
-        && original.meta == draft.meta
-        && original
-            .meta
-            .get("groups")
-            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
-        && original.edges.iter().all(|edge| draft.edges.contains(edge))
-        && original.nodes.iter().all(|node| {
-            draft.node(&node.node_id).is_some_and(|updated| {
-                node.node_type == updated.node_type
-                    && node.config == updated.config
-                    && node.inputs == updated.inputs
-                    && node.outputs == updated.outputs
-                    && node.label == updated.label
-                    && node.extra == updated.extra
-                    && node.ui_state == updated.ui_state
-            })
-        })
-}
-
-fn can_extend(s: &Studio) -> bool {
-    s.coach.personal.bound(s)
-        && s.project().is_some_and(|p| p.run_history.is_empty())
-        && s.ws.workflow().is_some_and(|w| extends(w, &s.graph.draft))
-}
-
-pub(crate) fn can_start(s: &Studio) -> bool {
+pub(super) fn can_start(s: &Studio) -> bool {
     !s.pid().is_empty()
         && !example(s)
         && bare_project(s)
         && !s.graph.dirty
+        && !s.import.active
+        && s.analysis.quick.is_none()
         && s.ws.workflow() == Some(&s.graph.draft)
+}
+
+pub(super) fn can_resume(s: &Studio) -> bool {
+    s.coach.personal.bound(s)
 }
 
 fn succeeded<'a>(ws: &'a Workspace, workflow: &str) -> Option<&'a Value> {
@@ -139,15 +113,12 @@ fn succeeded<'a>(ws: &'a Workspace, workflow: &str) -> Option<&'a Value> {
     .then_some(run)
 }
 
-fn export_matches(receipt: &Value, run: &str) -> bool {
-    let files = rows(&receipt["files"]);
-    !run.is_empty()
-        && receipt["chart_export"] != true
-        && receipt["run_id"] == run
-        && !field(receipt, "export_dir").is_empty()
-        && !files.is_empty()
-        && files.iter().all(|file| !field(file, "path").is_empty())
+fn export_matches(receipt: &Value, run: &str, count: usize) -> bool {
+    let mut formats = Formats::default();
+    !field(receipt, "export_dir").is_empty()
         && rows(&receipt["missing_formats"]).is_empty()
+        && formats.observe(receipt, run, 0)
+        && formats.matches(run, 0, count as u64)
 }
 
 impl Personal {
@@ -261,7 +232,14 @@ impl Personal {
                     .into();
                 self.exported.clear();
             }
-            Op::ExportProject if self.current(ws) && export_matches(v, &self.run) => {
+            Op::ExportProject
+                if self.current(ws)
+                    && ws
+                        .current_project
+                        .as_ref()
+                        .and_then(|p| p.result_counts.get(TABLE))
+                        .is_some_and(|&count| export_matches(v, &self.run, count)) =>
+            {
                 self.exported.clone_from(&self.run)
             }
             _ => {}
@@ -279,8 +257,7 @@ fn saved(s: &Studio) -> bool {
         && plan::status(s, 0, Edit::Wire).unwrap_or(false)
 }
 
-fn table_count(s: &Studio) -> Option<usize> {
-    let personal = &s.coach.personal;
+fn table_count(s: &Studio, personal: &Personal) -> Option<usize> {
     if !personal.current(&s.ws) || !saved(s) {
         return None;
     }
@@ -315,7 +292,7 @@ fn first(tables: &Value) -> Option<&Value> {
 }
 
 fn result(s: &Studio) -> Option<&Value> {
-    if table_count(s)? == 0 {
+    if table_count(s, &s.coach.personal)? == 0 {
         return None;
     }
     first(&s.project()?.results)
@@ -358,25 +335,6 @@ fn filtered_empty(s: &Studio) -> bool {
         && s.grid.items.visible.is_empty()
 }
 
-fn focus_term(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Result<()> {
-    if !on_table(s) {
-        s.choose_result(TABLE.to_owned(), w, cx);
-    }
-    if s.analysis.evidence.is_some() {
-        return Ok(());
-    }
-    let index = current_index(s).context("请等词频表加载完成，或修改搜索词再选一行。")?;
-    let slot = s
-        .grid
-        .items
-        .position(index)
-        .context("请在筛选结果中选一行。")?;
-    s.grid.items.select_at(slot);
-    s.reveal_result_row(index);
-    cx.notify();
-    Ok(())
-}
-
 fn evidence(s: &Studio) -> bool {
     let Some(reader) = &s.analysis.evidence else {
         return false;
@@ -393,37 +351,125 @@ fn evidence(s: &Studio) -> bool {
         && s.cell(index, "df") == data.documents.len()
 }
 
-pub(crate) fn resume_index(s: &Studio, saved_index: usize) -> usize {
-    let index = |step| {
-        PATH.iter()
-            .position(|&x| x == step)
-            .expect("personal lesson step")
-    };
-    if !imported(s) {
-        return if s.import.confirmation().is_ok() {
-            index(Map)
-        } else {
-            index(Preview)
-        };
+fn index(step: Step) -> usize {
+    PATH.iter()
+        .position(|&x| x == step)
+        .expect("personal lesson step")
+}
+
+fn import_step(state: &Personal, preview: &PreviewState, has_documents: bool) -> Option<Step> {
+    if preview.active {
+        Some(if state.approved(preview) { Import } else { Map })
+    } else if has_documents {
+        None
+    } else {
+        Some(Preview)
     }
-    // On workspace installation the live coach may still belong to the
-    // previous project. Only consult the newly installed workspace and prefs.
-    let state = Personal::bind(s);
-    let saved_index = saved_index.clamp(index(Graph(Edit::Sources)), index(Complete));
-    for (i, step) in PATH[..saved_index].iter().enumerate() {
-        match step {
-            Graph(edit) if !plan::status(s, 0, *edit).unwrap_or(false) => return i,
-            Save if !saved(s) => return i,
-            Run if !state.current(&s.ws)
-                || s.project().is_none_or(|p| first(&p.results).is_none()) =>
-            {
-                return i;
-            }
-            Export if state.exported != state.run => return i,
-            _ => {}
+}
+
+fn result_step(previous: Step, same_run: bool, reading: bool, exported: bool) -> Step {
+    if reading {
+        Evidence
+    } else if !same_run || !matches!(previous, Evidence | Export | Complete) {
+        Inspect
+    } else if exported {
+        Complete
+    } else {
+        Export
+    }
+}
+
+// A direct import, saving early, using ports instead of the menu and running
+// with F5 are all valid. Re-evaluate after undo and preview cancellation too.
+fn progress(s: &Studio, state: &Personal, previous: Step, same_run: bool, reading: bool) -> Step {
+    if let Some(step) = import_step(state, &s.import, !s.ws.corpus.is_empty()) {
+        return step;
+    }
+    for edit in [Edit::Sources, Edit::Prepare, Edit::Analyze, Edit::Wire] {
+        if !plan::status(s, 0, edit).unwrap_or(false) {
+            return Graph(edit);
         }
     }
-    saved_index
+    // Arrangement is optional. An already saved and usable workflow must not
+    // send someone back to change the placement of their own nodes.
+    if !saved(s) {
+        return if previous == Save || plan::status(s, 0, Edit::Arrange).unwrap_or(false) {
+            Save
+        } else {
+            Graph(Edit::Arrange)
+        };
+    }
+    if table_count(s, state).is_none_or(|n| n == 0)
+        || s.project().is_none_or(|p| first(&p.results).is_none())
+    {
+        return Run;
+    }
+    result_step(previous, same_run, reading, state.exported == state.run)
+}
+
+pub(crate) fn resume_index(s: &Studio, saved_index: usize) -> usize {
+    // On project activation the live coach can still refer to another project.
+    // Only consult the newly installed workspace and its own stored receipts.
+    let state = Personal::bind(s);
+    let previous = PATH.get(saved_index).copied().unwrap_or(Preview);
+    index(progress(s, &state, previous, state.current(&s.ws), false))
+}
+
+impl Studio {
+    pub(super) fn personal_update(&mut self, cx: &mut Context<Self>) {
+        if !self.orb_guiding()
+            || !self.coach_can_act()
+            || self.analysis.quick.is_some()
+            || self.grid.job.is_some()
+            || self.analysis.loading.is_some()
+            || !self.coach.lesson()
+        {
+            return;
+        }
+        let Some(book) = self
+            .coach
+            .book
+            .as_ref()
+            .filter(|b| b.track == Track::Personal)
+        else {
+            return;
+        };
+        let state = &self.coach.personal;
+        if !state.bound(self) {
+            return;
+        }
+        let next = progress(
+            self,
+            state,
+            PATH[book.index],
+            book.first == state.run,
+            self.analysis.evidence.is_some() && evidence(self),
+        );
+        let next = index(next);
+        let (run, exported) = if state.current(&self.ws) {
+            (state.run.as_str(), state.exported.as_str())
+        } else {
+            ("", "")
+        };
+        if next == book.index && book.first == run && book.exported == exported {
+            return;
+        }
+        if let Some(book) = self.coach.book.as_mut() {
+            book.index = next;
+            self.coach.personal.stamp(book, &self.ws);
+        }
+        self.coach.message.clear();
+        self.coach_store(cx);
+    }
+    pub(super) fn personal_confirmation(&self) -> Option<&'static str> {
+        (self.coach.active_stage() == Some(Stage::Personal(Map))
+            && self.page == Page::Corpus
+            && self.coach.personal.bound(self)
+            && self.import.confirmation().is_ok()
+            && self.import.blocked_file().is_none()
+            && !no_importable_rows(rows(&self.import.preview["samples"])))
+        .then_some("我已核对正文")
+    }
 }
 
 fn usable(row: &Value) -> bool {
@@ -440,89 +486,63 @@ fn no_importable_rows(samples: &[Value]) -> bool {
         })
 }
 
-fn review(s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Result<()> {
-    let request = s.import.confirmation()?;
-    let samples = rows(&s.import.preview["samples"]);
-    ensure!(
-        s.import.blocked_file().is_none() && !no_importable_rows(samples),
-        CHECK_FIELDS
-    );
-    let file = s.import.file.min(samples.len() - 1);
-    let sample = &samples[file];
-    let fields = textflow_core::ingest::field_list(&s.import.template).replace('\n', " → ");
-    let examples = rows(&sample["examples"]);
-    let example = examples.iter().find(|v| usable(v));
-    // Put the text first so it is legible above the fixed footer on a
-    // compact display. File aliases can differ from the template's names.
-    let mut items = Vec::new();
+fn preview_hint(import: &PreviewState) -> String {
+    if import.stale {
+        return "上次预览已失效。点「重新预览」，再看选中的列是否组成了预期正文。".into();
+    }
+    let samples = rows(&import.preview["samples"]);
+    if let Some(i) = import.blocked_file() {
+        let file = &samples[i];
+        let repair = if file["error"].is_string() || file["count"] == 0 {
+            "点「修正读取」，核对文件格式和表头行。"
+        } else if file["plans"]["none"]["kept"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+        {
+            "内容重复。点「调整去重」，核对哪些行确实需要保留。"
+        } else {
+            "点「选择正文列」，选出要分析的文字，再更新预览。"
+        };
+        return format!("第 {} 份文件没有可导入的行。{repair}", i + 1);
+    }
+    if import.confirmation().is_err() {
+        return "预览未完成。请检查「读取设置」，也可点「返回语料库」重新选文件。".into();
+    }
+    if no_importable_rows(samples) {
+        return CHECK_FIELDS.into();
+    }
+    let file = import.file.min(samples.len() - 1);
+    let example = rows(&samples[file]["examples"]).iter().find(|v| usable(v));
+    let mut detail = if samples.len() > 1 {
+        format!("第 {} / {} 份，请逐个核对正文。", file + 1, samples.len())
+    } else {
+        "核对「导入后」的正文。".to_string()
+    };
+    detail.push_str("要换列，点「字段映射与正文」。");
     if let Some(row) = example {
-        let mapped = &row["mapped"];
         let actual = rows(&row["text_sources"])
             .iter()
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(" → ");
-        items.push(Item::note(
-            "导入后的正文节选",
-            clip(field(mapped, "raw_text"), 150),
-        ));
-        items.push(Item::note(
-            "正文来源",
-            format!(
-                "实际列名    {}\n模板设置    {}",
-                clip(&actual, 100),
-                clip(&fields, 100)
-            ),
-        ));
-        let metadata = ["title", "year", "institution"].map(|k| {
-            let text = crate::string(&mapped[k]);
-            if text.trim().is_empty() {
-                "未填写".to_owned()
-            } else {
-                clip(&text, 26)
-            }
-        });
-        items.push(Item::note("标题 · 年份 · 机构", metadata.join(" · ")));
-    }
-    if examples.is_empty() || examples.iter().any(|row| !usable(row)) {
-        items.push(Item::note(
-            "请核对预览",
-            "当前文件有缺失字段或没有数据行。正文为空或缺少必填列的记录会被跳过。",
-        ));
-    }
-    items.push(Item::note(
-        &format!("逐文件核对 · {}", s.import.mode().label()),
-        s.import.review_summary(),
-    ));
-    let pid = s.pid().to_owned();
-    let detail = if samples.len() > 1 {
-        format!(
-            "第 {} / {} 个文件。请逐个核对预览。要改列，关闭此窗后点「带我去」。此步只确认映射。",
-            file + 1,
-            samples.len()
-        )
+        let template = textflow_core::ingest::field_list(&import.template).replace('\n', " → ");
+        // Collapse the title/body separator only in this short excerpt.
+        // The original text stays visible in the importer's own preview.
+        let excerpt = clip(field(&row["mapped"], "raw_text"), 80)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        detail.push_str(&format!("例「{}」。", clip(&excerpt, 23)));
+        if !actual.is_empty() {
+            detail.push_str(&format!("实际列 {}。", clip(&actual, 25)));
+        }
+        if !template.is_empty() && template != actual {
+            detail.push_str(&format!("模板列 {}。", clip(&template, 25)));
+        }
     } else {
-        "请核对正文和实际列名。要改列，关闭此窗后点「带我去」。此步只确认映射。".into()
-    };
-    s.show(
-        Form::new("核对正文与字段", items).detail(detail).commit(
-            "保留当前映射",
-            move |s, _, _, cx| {
-                ensure!(
-                    s.pid() == pid
-                        && s.coach.personal.bound(s)
-                        && s.import.confirmation()? == request,
-                    "项目或预览已改变，请重新核对正文。"
-                );
-                s.coach.personal.reviewed = Some(request.clone());
-                cx.notify();
-                Ok(())
-            },
-        ),
-        w,
-        cx,
-    );
-    Ok(())
+        detail.push_str("前几行没有可用正文，请核对列名和保留数。");
+    }
+    detail
 }
 
 impl Step {
@@ -552,155 +572,190 @@ impl Step {
             Inspect | Evidence | Export | Complete => Page::Results,
         }
     }
-    pub(crate) fn action_label(self) -> &'static str {
-        match self {
-            Preview => "选择文件",
-            Map => "核对映射",
-            Import => "确认导入",
-            Graph(Edit::Sources) => "添加输入",
-            Graph(Edit::Prepare) => "添加处理节点",
-            Graph(Edit::Analyze) => "添加分析节点",
-            Graph(Edit::Wire) => "连接节点",
-            Graph(Edit::Arrange) => "整理画布",
-            Graph(Edit::Tune) => "检查条件",
-            Save => "检查并保存",
-            Run => "运行分析",
-            Inspect => "选中当前词",
-            Evidence => "查看原文",
-            Export => "选择格式",
-            Complete => "完成",
-        }
-    }
     pub(super) fn available_label(self, s: &Studio) -> &'static str {
+        s.personal_confirmation().unwrap_or("查看提示")
+    }
+    pub(super) fn sheet_hint(self, s: &Studio, scene: &str) -> Option<String> {
         if !s.coach.personal.bound(s) {
-            return "查看流程";
+            return None;
         }
-        match self {
-            Graph(Edit::Sources | Edit::Prepare | Edit::Analyze) if !can_extend(s) => "打开节点库",
-            Graph(Edit::Wire) if !can_extend(s) => "手动连线",
-            Graph(_) | Save if !can_extend(s) => "检查流程",
-            Inspect | Evidence if filtered_empty(s) => "清空筛选",
-            Inspect | Evidence if !on_table(s) => "打开词频表",
-            _ => self.action_label(),
+        if self == Export
+            && s.editor
+                .as_ref()
+                .is_some_and(|e| e.form.title.starts_with("导出完成"))
+        {
+            return Some(
+                if s.coach.personal.exported == s.coach.personal.run {
+                    "请核对文件名和保存位置，按 Esc 返回结果表。"
+                } else {
+                    "没有核实完整词频表。按 Esc 回到「词频统计」，选择 CSV 或 XLSX 再导出。"
+                }
+                .into(),
+            );
+        }
+        match (scene, self) {
+            ("add-node", Graph(edit @ (Edit::Sources | Edit::Prepare | Edit::Analyze)))
+            | ("connect", Graph(edit @ Edit::Wire)) => plan::picker_hint(s, 0, edit),
+            ("export", Export) => {
+                let count = s.project()?.result_counts.get(TABLE)?;
+                Some(format!(
+                    "看「将包含和排除的表」，确认包含词频 {count} 行。选 CSV 或 XLSX，再点「开始导出」。分享前请核对个人信息。"
+                ))
+            }
+            _ => None,
         }
     }
-    pub(crate) fn target(self) -> Option<&'static str> {
+    pub(super) fn node_kind(self, s: &Studio) -> Option<&str> {
+        match self {
+            Graph(Edit::Wire) => {
+                let link = plan::practice::next_link(s, 0).ok()??;
+                let source = s.graph.draft.node(&link.from)?;
+                (source.node_id != s.graph.selected).then_some(source.node_type.as_str())
+            }
+            Run if s
+                .graph
+                .draft
+                .node(&s.graph.selected)
+                .is_none_or(|node| node.node_type != "filter_terms") =>
+            {
+                Some("filter_terms")
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn target(self, s: &Studio) -> Option<&'static str> {
+        if !s.coach.personal.bound(s) || s.analysis.quick.is_some() {
+            return None;
+        }
         Some(match self {
             Preview => "import",
+            Map if s.import.stale || s.import.blocked_file().is_some() => "confirm-import",
             Map => "mapping",
             Import => "confirm-import",
+            Graph(Edit::Sources | Edit::Prepare | Edit::Analyze | Edit::Wire)
+                if s.graph.tree_hidden =>
+            {
+                "workflow-objects"
+            }
             Graph(Edit::Sources | Edit::Prepare | Edit::Analyze) => "add-node",
+            Graph(Edit::Wire) if self.node_kind(s).is_some() => "matching-nodes",
             Graph(Edit::Wire) => "connect",
             Graph(Edit::Arrange) => "auto-arrange",
             Graph(Edit::Tune) => "edit-node",
             Save => "save-graph",
+            Run if table_count(s, &s.coach.personal) == Some(0) => {
+                if s.graph.tree_hidden {
+                    "workflow-objects"
+                } else if self.node_kind(s).is_some() {
+                    "matching-nodes"
+                } else {
+                    "edit-node"
+                }
+            }
             Run => "run",
-            Inspect => "row-details",
-            Evidence => "read-evidence",
+            Inspect | Evidence | Export if s.analysis.evidence.is_some() => "back-results",
+            Inspect | Evidence | Export if s.analysis.comparison.is_some() => return None,
+            Inspect | Evidence | Export if !on_table(s) => "result-picker",
+            Inspect | Evidence if filtered_empty(s) => "grid-search",
+            Inspect | Evidence if !selected(s) => return None,
+            Inspect | Evidence => "read-evidence",
             Export => "export",
             Complete => return None,
         })
     }
     pub(crate) fn how(self, s: &Studio) -> String {
         if example(s) {
-            return EXAMPLE.into();
+            return s.personal_intro();
         }
         if !s.coach.personal.bound(s) {
+            if s.page == Page::Workflow && s.graph.dirty {
+                return "当前画布和词频练习的步骤不同。若刚刚加错节点或连线，按 Ctrl+Z 可撤销。也可以收起精灵，继续自己的流程。".into();
+            }
             return PROTECT.into();
         }
-        if matches!(self, Preview | Map | Import) && imported(s) {
+        if s.analysis.quick.is_some() {
+            return s.personal_intro();
+        }
+        // The card already identifies and highlights the destination page.
+        // Do not name controls that cannot be seen until the user opens it.
+        if self.page() != s.page {
+            return match self {
+                Preview | Map | Import => "在这里选择资料，核对哪些文字会参与分析。".into(),
+                Graph(Edit::Sources) => format!(
+                    "语料库有 {} 篇文档。接下来让流程读取这些文档和项目词表。",
+                    s.ws.corpus.len()
+                ),
+                Graph(_) | Save | Run => "接着检查输入、处理与输出之间的连接。".into(),
+                Inspect | Evidence => "选一个词，回原文核对它在不同文档中的含义。".into(),
+                Export | Complete => "在这里查看并导出本次运行的词频表。".into(),
+            };
+        }
+        if self == Graph(Edit::Wire)
+            && !s.graph.tree_hidden
+            && let Ok(Some(link)) = plan::practice::next_link(s, 0)
+            && s.graph.selected != link.from
+        {
             return format!(
-                "语料库已有 {} 篇文档，将分析整个项目。直接继续即可，无需再次导入。",
-                s.ws.corpus.len()
+                "先在左侧「流程节点」中选「{}」。下一条线将从这里接到「{}」。",
+                clip(&link.source, 16),
+                clip(&link.target, 16)
             );
         }
-        if s.import.active && s.import.confirmation().is_err() {
-            return "预览未完成。请检查「读取设置」，也可点「返回语料库」后重新选择文件。".into();
-        }
-        if matches!(self, Map | Import) {
-            if !s.import.active {
-                return "当前没有可分析的文档。若导入时跳过了记录，点「查看原因」，再按 Ctrl+I 选文件并核对正文。".into();
-            }
-            if let Some(i) = s.import.blocked_file() {
-                return format!(
-                    "第 {} 份文件没有可导入的行。点「核对映射」检查正文和去重，或在预览中把它移出本批。",
-                    i + 1
-                );
-            }
-            if no_importable_rows(rows(&s.import.preview["samples"])) {
-                return CHECK_FIELDS.into();
-            }
-        }
         match self {
-            Preview => {
-                "按 Ctrl+I 选本地文件，或把文件拖入语料库。只有一段文字时，点「新建文档」填写标题和正文再保存。".into()
-            }
-            Map => {
-                "点「核对映射」看真实正文。若选错列，点「带我去」，每行填一个正文列名，更新预览后重新核对。".into()
-            }
-            Import if !s.coach.personal.approved(&s.import) => {
-                "预览已改变。请先重新核对映射，再确认导入。".into()
-            }
+            Preview => "点「选择文件」或按 Ctrl+I 预览本地文件，也可以直接拖进语料库。只有一段文字时，点「新建文档」填写正文再保存。".into(),
+            Map => preview_hint(&s.import),
             Import => format!(
-                "确认把 {} 个文件追加到当前项目。导入后请检查新增篇数和跳过的行，避免重复导入。",
+                "请看预览下方保留和跳过的篇数。点「确认导入」才会把这 {} 份文件的文档写入当前项目。想重新选文件，点「返回语料库」。",
                 s.import.paths.len()
             ),
+            Graph(Edit::Sources | Edit::Prepare | Edit::Analyze | Edit::Wire)
+                if s.graph.tree_hidden =>
+                "点「切换节点列表」，展开添加节点和连线工具。".into(),
             Graph(edit) => {
-                let mut hint = plan::next_hint(s, 0, edit).unwrap_or_else(|| edit.how(0));
-                if edit == Edit::Sources {
-                    hint.push_str("项目词表可以为空。");
+                let hint = plan::next_hint(s, 0, edit).unwrap_or_else(|| edit.how(0));
+                match edit {
+                    Edit::Sources => format!("语料库有 {} 篇文档，项目词表可以为空。{hint}", s.ws.corpus.len()),
+                    Edit::Prepare => format!("把正文拆成可统计的词。{hint}"),
+                    Edit::Analyze => format!("先数每个词，再保存成表。{hint}"),
+                    _ => hint,
                 }
-                if !can_extend(s) && !self.ready(s) {
-                    hint.push_str(MANUAL);
-                }
-                hint
             }
-            Save if !can_extend(s) && !saved(s) => MANUAL.into(),
             Save => "检查语料和词表两路是否接入「套用词表」，按 Ctrl+S 保存。原始文档会保留。".into(),
-            Run if table_count(s) == Some(0) => EMPTY.into(),
-            Run if !saved(s) => "请先检查工作流并按 Ctrl+S 保存修改，再按 F5 运行。".into(),
+            Run if table_count(s, &s.coach.personal) == Some(0) => EMPTY.into(),
             Run => format!(
-                "按 F5 处理项目中的 {} 篇文档。词频统计默认按总出现次数排序。",
+                "按 F5 或点「运行流程」，处理项目中的 {} 篇文档。完成后看词频和包含该词的篇数。",
                 s.ws.corpus.len()
             ),
+            Inspect | Evidence | Export if s.analysis.comparison.is_some() =>
+                "按 Esc 退出对照，在「分析结果」选择「词频统计」。".into(),
+            Inspect | Evidence | Export if s.analysis.evidence.is_some() && !evidence(s) =>
+                "按 Esc 回到结果表，选择本次运行的「词频统计」，选中一个词再查语境。".into(),
+            Inspect | Evidence | Export if !on_table(s) =>
+                "在「分析结果」的表格下拉框选「词频统计」。切换表格会清除当前筛选。".into(),
+            Inspect | Evidence if filtered_empty(s) =>
+                "当前筛选没有匹配的词。修改搜索词或清空搜索框，选中想核对的一行。".into(),
             Inspect | Evidence => {
-                if result(s).is_none() {
-                    return "请检查正文和过滤条件，按 F5 重新运行词频分析。".into();
-                }
-                if !on_table(s) {
-                    return "点「打开词频表」切换表格，会清除当前表的筛选。也可以先自行切换，再选想看的词。".into();
-                }
-                if filtered_empty(s) {
-                    return "当前筛选没有匹配的词。可修改搜索词，或点「清空筛选」回到全部词项。".into();
-                }
                 let Some(row) = current_index(s).and_then(|i| s.record(i)) else {
-                    return "请等词频表加载完成，然后选中要了解的词。".into();
+                    return "请等词频表加载完成，再点想了解的词。".into();
                 };
                 let term = field(row.as_ref(), "term");
-                let label = if s.query.is_empty() { "当前词" } else { "筛选中的词" };
+                let label = if !selected(s) { "例如" } else if s.query.is_empty() { "当前词" } else { "筛选中的词" };
                 let hint = if self == Evidence {
-                    if evidence(s) {
-                        "对照高亮上下文，检查各处含义是否相同。"
-                    } else {
-                        "按 Ctrl+E，逐篇看看这个词指什么。"
-                    }
-                } else if term.chars().all(char::is_numeric) {
-                    "若是编号，请检查正文列，或开启「过滤纯数字」后重跑。"
+                    "查看高亮词前后的句子，核对是否同义。按 Esc 返回结果。"
+                } else if !selected(s) {
+                    "选中想看的词，再点「查语境」或按 Ctrl+E。"
                 } else {
-                    "篇数只统计含这个词的文档。"
+                    "同一篇中可能重复出现。点「查语境」或按 Ctrl+E，看看每次出现时的原文。"
                 };
                 format!(
                     "{label}「{}」共出现 {} 次，分布在 {} 篇文档中。{hint}",
                     clip(term, 16), row["tf"], row["df"]
                 )
             }
-            Export if s.analysis.evidence.is_some() => {
-                let nav = if s.panel_width < 727. { "用上方箭头切换文档" } else { "点左侧文档" };
-                format!("{nav}，核对高亮词的含义。点「选择格式」导出本次运行的词频表，范围包含未显示的词项。")
-            }
-            Export => {
-                "选 CSV 或 Excel 查看完整数据，再点「开始导出」。文件写入项目的 exports 目录，分享前请检查原文和个人信息。".into()
-            }
+            Export if s.export.as_ref().is_some_and(|r| r["run_id"] == s.coach.personal.run)
+                && s.coach.personal.exported.is_empty() =>
+                "上次导出没有核实完整词频表。点「导出结果」，核对「词频统计」，选择 CSV 或 XLSX 再试。".into(),
+            Export => "点「导出结果」，核对「词频统计」，选 CSV 或 XLSX 再点「开始导出」。结果包含筛选外的词项，分享前请核对文件。".into(),
             Complete => "项目中已保留本次运行和导出。".into(),
         }
     }
@@ -724,132 +779,19 @@ impl Step {
         }
     }
 
-    fn visit(self, s: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> Result<()> {
-        ensure!(
-            s.busy.is_none() && !s.practice_locked(),
-            "请等当前操作完成后再开始。"
-        );
-        ensure!(s.analysis.quick.is_none(), "请先处理临时统计并返回语料库。");
-        ensure!(!example(s), EXAMPLE);
-        ensure!(s.coach.personal.bound(s), PROTECT);
-        if !matches!(self, Preview | Map | Import) {
-            ensure!(imported(s), "请先完成语料导入，或在语料库新建一篇文档。");
-        }
-        if s.page != self.page() {
-            s.go(self.page(), w, cx);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn locate(
-        self,
-        s: &mut Studio,
-        w: &mut Window,
-        cx: &mut Context<Studio>,
-    ) -> Result<()> {
-        self.visit(s, w, cx)?;
-        match self {
-            Map | Import
-                if s.import.active && (self == Map || !s.coach.personal.approved(&s.import)) =>
-            {
-                if let Some(i) = s.import.blocked_file() {
-                    s.import.select_file(i);
-                }
-                s.map_form(w, cx);
-                s.coach_field("body", w, cx);
-            }
-            Run if table_count(s) == Some(0) => {
-                s.coach_parameter("filter_terms", "min_token_length", w, cx)?
-            }
-            Inspect | Evidence if result(s).is_some() && !filtered_empty(s) => {
-                focus_term(s, w, cx)?
-            }
-            Export if s.analysis.evidence.is_some() => s.close_evidence(w, cx),
-            _ => {}
-        }
-        cx.notify();
-        Ok(())
-    }
-
+    /// The only lesson-specific action is acknowledging a reading. The
+    /// preview's ordinary confirmation is still required to write documents.
     pub(crate) fn perform(
         self,
         s: &mut Studio,
-        w: &mut Window,
-        cx: &mut Context<Studio>,
+        _w: &mut Window,
+        _cx: &mut Context<Studio>,
     ) -> Result<()> {
-        if !s.coach.personal.bound(s) {
-            // Inspect a modified workflow without dispatching a mutation.
-            if s.analysis.quick.is_none() && !s.practice_locked() {
-                s.go(Page::Workflow, w, cx);
-            }
-            return Ok(());
-        }
-        self.visit(s, w, cx)?;
-        if self.ready(s) {
-            return Ok(());
-        }
-        match self {
-            Preview | Map | Import if !s.import.active => s.pick_corpus(w, cx),
-            Preview | Map | Import if s.import.stale => s.inspect(w, cx),
-            Preview | Map | Import => {
-                if let Some(i) = s.import.blocked_file() {
-                    s.resolve_import(i, w, cx);
-                } else if self == Import && s.coach.personal.approved(&s.import) {
-                    s.confirm_import(w, cx);
-                } else {
-                    review(s, w, cx)?;
-                }
-            }
-            Graph(edit) if !can_extend(s) => match edit {
-                Edit::Sources | Edit::Prepare | Edit::Analyze => s.add_node(w, cx),
-                Edit::Wire => s.link_node(w, cx),
-                Edit::Arrange | Edit::Tune => {
-                    s.check_graph(true, w, cx);
-                }
-            },
-            Graph(edit) => {
-                ensure!(edit != Edit::Tune, "请自行核对过滤条件。");
-                plan::apply_personal(s, edit)?;
-            }
-            Save if !can_extend(s) => {
-                s.check_graph(true, w, cx);
-            }
-            Save => {
-                ensure!(
-                    plan::status(s, 0, Edit::Wire)?,
-                    "请先接好语料、词表和分析节点。"
-                );
-                if s.check_graph(false, w, cx) {
-                    s.save_graph(w, cx);
-                }
-            }
-            Run if table_count(s) == Some(0) => {
-                s.coach_parameter("filter_terms", "min_token_length", w, cx)?
-            }
-            Run => {
-                ensure!(saved(s), "请先检查工作流并手动保存修改。");
-                s.run(w, cx);
-            }
-            Inspect | Evidence | Export => {
-                result(s).context("请先按 F5 运行，并检查词频表是否有结果。")?;
-                if self == Export {
-                    if s.analysis.evidence.is_some() {
-                        s.close_evidence(w, cx);
-                    }
-                    s.export_form(w, cx);
-                } else if filtered_empty(s) {
-                    s.clear_query(w, cx);
-                } else {
-                    focus_term(s, w, cx)?;
-                    if self == Evidence {
-                        ensure!(selected(s), "未找到逐篇分词记录，请重新运行工作流。");
-                        s.open_evidence(w, cx);
-                    }
-                }
-            }
-            Complete => {}
-        }
-        cx.notify();
+        ensure!(
+            self == Map && s.personal_confirmation().is_some(),
+            "预览已改变，请重新核对正文。"
+        );
+        s.coach.personal.reviewed = Some(s.import.confirmation()?);
         Ok(())
     }
 }
@@ -874,33 +816,14 @@ mod tests {
     }
 
     #[test]
-    fn personal_extension_preserves_existing_nodes_and_links_through_early_saves() -> Result<()> {
-        let mut original = Workflow {
-            workflow_id: "draft".into(),
-            ..Default::default()
-        };
-        original.mark_native()?;
-        let mut node = textflow_core::workflow::Node {
-            node_id: "input".into(),
-            ..Default::default()
-        };
-        node.config = json!({"mode":"all_documents"});
-        original.nodes.push(node);
-        original.edges.push(Default::default());
-        let mut draft = original.clone();
-        assert!(extends(&original, &draft));
-        draft.nodes[0].position.x += 20.;
-        draft.nodes.push(Default::default());
-        assert!(extends(&original, &draft));
-        draft.nodes[0].config["mode"] = json!("selected");
-        assert!(!extends(&original, &draft));
-        let mut draft = original.clone();
-        draft.edges.clear();
-        assert!(!extends(&original, &draft));
-        draft = original.clone();
-        draft.nodes.clear();
-        assert!(!extends(&original, &draft));
-        Ok(())
+    fn evidence_and_export_only_count_for_the_same_run() {
+        assert_eq!(result_step(Inspect, true, false, false), Inspect);
+        assert_eq!(result_step(Inspect, true, true, false), Evidence);
+        assert_eq!(result_step(Evidence, true, false, false), Export);
+        assert_eq!(result_step(Export, true, false, true), Complete);
+        assert_eq!(result_step(Complete, false, false, false), Inspect);
+        assert_eq!(result_step(Inspect, true, false, true), Inspect);
+        assert_eq!(result_step(Evidence, true, false, true), Complete);
     }
 
     #[test]
@@ -910,8 +833,8 @@ mod tests {
         assert!(!PATH.contains(&Graph(Edit::Tune)));
         for (i, step) in PATH.iter().enumerate() {
             assert!(!PATH[..i].contains(step));
-            assert!(!step.title().is_empty() && !step.action_label().is_empty());
-            assert_eq!(step.target().is_some(), *step != Complete);
+            assert!(!step.title().is_empty());
+            assert_eq!(index(*step), i);
         }
     }
 
@@ -946,10 +869,17 @@ mod tests {
         };
         let mut personal = Personal::default();
         assert!(!personal.approved(&draft));
+        assert_eq!(import_step(&personal, &draft, false), Some(Map));
         personal.reviewed = Some(draft.confirmation()?);
         assert!(personal.approved(&draft));
+        assert_eq!(import_step(&personal, &draft, false), Some(Import));
+        draft.active = false;
+        assert_eq!(import_step(&personal, &draft, false), Some(Preview));
+        assert_eq!(import_step(&personal, &draft, true), None);
+        draft.active = true;
         draft.stale = true;
         assert!(!personal.approved(&draft));
+        assert_eq!(import_step(&personal, &draft, true), Some(Map));
         draft.stale = false;
         draft.template["text_build"]["fields"] = json!(["标题", "内容"]);
         assert!(!personal.approved(&draft));
@@ -960,6 +890,35 @@ mod tests {
         assert!(draft.confirmation().is_err());
         assert!(!personal.approved(&draft));
         Ok(())
+    }
+
+    #[test]
+    fn preview_description_follows_current_file_and_real_column_names() {
+        let mut draft = PreviewState {
+            active: true,
+            paths: vec!["甲.csv".into(), "乙.csv".into()],
+            template: json!({"text_build":{"fields":["title", "abstract"]}}),
+            preview: json!({"samples":[
+                {"count": 1, "examples":[{"mapped":{"raw_text":"题名\n\n第一份正文"},
+                "text_sources":["题名", "内容"]}]},
+                {"count": 1, "examples":[{"mapped":{"raw_text":"第二份正文"},
+                "text_sources":["标题", "摘要"]}]}
+            ]}),
+            ..Default::default()
+        };
+        let first = preview_hint(&draft);
+        assert!(first.contains("第一份正文") && first.contains("题名 → 内容"));
+        assert!(!first.contains('\n') && first.contains("字段映射与正文"));
+        assert!(first.contains("title → abstract") && !first.contains("第二份正文"));
+        draft.file = 1;
+        let second = preview_hint(&draft);
+        assert!(second.contains("第二份正文") && second.contains("标题 → 摘要"));
+        assert!(second.contains("2 / 2") && !second.contains("第一份正文"));
+        draft.stale = true;
+        assert!(preview_hint(&draft).contains("重新预览"));
+        draft.stale = false;
+        draft.preview["samples"][1]["error"] = "读取失败".into();
+        assert!(preview_hint(&draft).contains("修正读取"));
     }
 
     #[test]
@@ -998,7 +957,7 @@ mod tests {
                 "import_template":{},"dictionary_set":{"collections":{}},
                 "run_history":[{"status":"completed","project_id":"p","workflow_id":"wf",
                     "processed_document_count":1,"run_id":"run"}],
-                "results":{},"result_counts":{},"corpus_resources":[],"corpus_views":[],
+                "results":{},"result_counts":{"frequency_table":1},"corpus_resources":[],"corpus_views":[],
                 "ingestion_specs":[],"review_tasks":[],"experiment_specs":[],"artifact_records":[]
             }))?),
             ..Default::default()
@@ -1016,7 +975,9 @@ mod tests {
         assert!(personal.run.is_empty());
         personal.observe(Op::RunWorkflow, &json!({"run_id":"run"}), &ws);
         assert_eq!(personal.run, "run");
-        let mut receipt = json!({"run_id":"other","export_dir":"exports","files":[{"path":"frequency.csv"}],"missing_formats":[]});
+        let mut receipt = json!({"run_id":"other","export_dir":"exports",
+            "files":[{"path":"frequency.csv","format":"csv"}],"missing_formats":[],
+            "from_snapshot":true, "tables":[{"key":"frequency_table","rows":1}]});
         personal.observe(Op::ExportProject, &receipt, &ws);
         assert!(personal.exported.is_empty());
         receipt["run_id"] = "run".into();
@@ -1024,6 +985,14 @@ mod tests {
         personal.observe(Op::ExportProject, &receipt, &ws);
         assert!(personal.exported.is_empty());
         receipt["missing_formats"] = json!([]);
+        receipt["tables"][0]["key"] = "keyword_result".into();
+        personal.observe(Op::ExportProject, &receipt, &ws);
+        assert!(personal.exported.is_empty());
+        receipt["tables"][0]["key"] = TABLE.into();
+        receipt["tables"][0]["rows"] = 2.into();
+        personal.observe(Op::ExportProject, &receipt, &ws);
+        assert!(personal.exported.is_empty());
+        receipt["tables"][0]["rows"] = 1.into();
         personal.observe(Op::ExportProject, &receipt, &ws);
         assert_eq!(personal.exported, "run");
         let mut book = Bookmark {

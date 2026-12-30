@@ -1,8 +1,34 @@
 mod aurora;
+mod welcome;
 
 fn main() {
     println!("cargo:rerun-if-changed=aurora.rs");
     aurora::bake();
+    println!("cargo:rerun-if-changed=welcome");
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    welcome::bake(&out, |out, width, height, bg| {
+        let size = tiny_skia::IntSize::from_wh(width, height).unwrap();
+        let mut sky = tiny_skia::Pixmap::from_vec(bg, size).unwrap();
+        sky.save_png(out.join("welcome-sky.png")).unwrap();
+        // The reading field starts at the real navigation rail, never over
+        // it. Fade the edge out so the arrow can cross it without a seam.
+        for (y, line) in sky
+            .data_mut()
+            .chunks_exact_mut(width as usize * 4)
+            .enumerate()
+        {
+            let v = y as f32 / height as f32;
+            let opacity = 0.54 + 0.26 * (2. * v - 1.).powi(2);
+            for (x, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let t = (x as f32 / (width as f32 * 0.23)).min(1.);
+                let alpha = opacity * (t * t * (3. - 2. * t));
+                for channel in pixel {
+                    *channel = (*channel as f32 * alpha).round() as u8;
+                }
+            }
+        }
+        sky.save_png(out.join("reading-sky.png")).unwrap();
+    });
     println!("cargo:rerun-if-changed=assets/textflow.svg");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         #[cfg(windows)]

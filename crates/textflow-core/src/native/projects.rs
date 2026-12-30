@@ -119,7 +119,27 @@ pub(super) fn layout(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Assemble the three teaching databases in the unpublished staging tree.
+/// Only fresh bundled seeds are subject to the source checks. Existing projects
+/// may still contain older sample data or records imported by the user.
+fn check_seed_documents(db: &rusqlite::Connection, expected: &Value) -> Result<()> {
+    let (total, verified): (i64, i64) = db.query_row(
+        "SELECT count(*), count(DISTINCT doc_id) FILTER (
+            WHERE id = doc_id AND doc_id GLOB 'NTRS-[0-9]*'
+              AND substr(doc_id, 6) NOT GLOB '*[^0-9]*'
+              AND source_profile IN ('ntrs-paper', 'ntrs-patent')
+              AND CASE WHEN json_valid(extra_metadata_json)
+                  THEN json_extract(extra_metadata_json, '$.source_url') END
+                  = 'https://ntrs.nasa.gov/citations/' || substr(doc_id, 6)
+        ) FROM main.corpus_documents",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    ensure!(total > 0 && *expected == total, "示例语料数不一致");
+    ensure!(verified == total, "示例题录编号或来源链接无效");
+    Ok(())
+}
+
+/// Assemble the three reference databases in the unpublished staging tree.
 /// One immutable template supplies the common dictionary. No hard links:
 /// the projects must be completely independent once the tree is published.
 pub(crate) fn expand_teaching(template: &Path, staged: &Path) -> Result<()> {
@@ -156,12 +176,7 @@ pub(crate) fn expand_teaching(template: &Path, staged: &Path) -> Result<()> {
                 INSERT INTO main.corpus_documents SELECT * FROM seed.corpus_documents;
                 INSERT OR REPLACE INTO main.dictionary_entries SELECT * FROM seed.dictionary_entries;
                 INSERT INTO main.result_tables SELECT * FROM seed.result_tables;")?;
-            let docs: i64 = tx.query_row(
-                "SELECT count(*) FROM main.corpus_documents WHERE doc_id LIKE 'DEMO-%'",
-                [],
-                |r| r.get(0),
-            )?;
-            ensure!(m["document_count"] == docs && docs > 0, "示例语料数不一致");
+            check_seed_documents(&tx, &m["document_count"])?;
             tx.commit()?;
         }
         fs::remove_file(seed)?;
@@ -339,4 +354,32 @@ fn normal_names_and_windows_devices() {
     assert_eq!(slug("  /城市 (v2)  "), "城市-v2");
     assert_eq!(slug("COM1"), "tf-com1");
     assert_eq!(slug("..\\.."), "textflow-project");
+}
+
+#[test]
+fn fresh_seeds_require_unique_ids_and_matching_source_urls() -> Result<()> {
+    let db = rusqlite::Connection::open_in_memory()?;
+    db.execute(
+        "CREATE TABLE corpus_documents(id, doc_id, source_profile, extra_metadata_json)",
+        [],
+    )?;
+    let insert = |row: i64, id: &str, citation: &str| {
+        db.execute(
+            "INSERT OR REPLACE INTO corpus_documents(rowid,id,doc_id,source_profile,extra_metadata_json)
+             VALUES (?1,?2,?2,'ntrs-paper',json_object('source_url','https://ntrs.nasa.gov/citations/' || ?3))",
+            rusqlite::params![row, id, citation],
+        )
+    };
+    insert(1, "NTRS-123", "123")?;
+    check_seed_documents(&db, &json!(1))?;
+    assert!(check_seed_documents(&db, &json!(2)).is_err());
+    insert(2, "NTRS-123", "123")?;
+    assert!(check_seed_documents(&db, &json!(2)).is_err());
+    insert(2, "NTRS-456", "123")?;
+    assert!(check_seed_documents(&db, &json!(2)).is_err());
+    insert(2, "NTRS-456", "456")?;
+    check_seed_documents(&db, &json!(2))?;
+    insert(2, "NTRS-45X", "45X")?;
+    assert!(check_seed_documents(&db, &json!(2)).is_err());
+    Ok(())
 }

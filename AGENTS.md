@@ -50,6 +50,17 @@ The product must be install-and-run without manual configuration of language run
 - Do not couple project file format to transient UI state
 - Preserve the existing graph-based workflow schema, node ports, reproducible snapshots and historical artifacts.
 
+## Guided Samples and Coach Overlay (精灵球)
+- Follow [the first-use design](docs/first-use-design.md). Separate the purpose of the product, the workbench, the hands-on case and independent practice. Explain a field or a metric when the user encounters it. Keep learning actions visible and reversible. Do not abbreviate a real sequence by opening a hidden form or injecting a mapping from a lesson.
+- On first open, introduce the workbench with a dismissible window-wide coach overlay. Use large type, one idea at a time, and arrows and spotlights measured from the live UI. Allow back, skip and replay. Introduce unfamiliar terms where they matter. Do not put a course picker or a list of unexplained commands in front of a beginner.
+- Explain what Studio can do before offering a case. At each unfamiliar view in a guided case, orient the reader before asking for an action. Highlight one live area at a time, explain what changed, what the reader can ignore for now and why the next choice matters. Keep reading separate from executing. Respect reduced motion, allow direct interaction throughout and verify both wide and compact layouts.
+- Use real, verifiable, redistributable material in every shipped example and demonstration. Document the source, edition, rights, transformations and identifiers. Teach a specific question, let the user inspect the original evidence, and distinguish a count from an interpretation. Never present synthetic test fixtures as examples.
+- Keep TextFlow Studio a general-purpose analysis workbench. Do not add sample-only pages, controls, nodes, result views, execution paths or project fields to the workbench. New workbench features must also be useful with the coach off.
+- Samples supply data, questions and exercises. Launch each guided sample in a fresh project using the standard editor, task handlers and stored artifacts. Keep learning progress in local preferences.
+- Deliver all sample guidance through the coach overlay on the existing UI. Point to the real controls by their visible names, explain why the action matters and what to inspect, and let users perform it with the normal controls or shortcuts. Do not duplicate application actions in the overlay or bypass confirmations.
+- Advance guidance from the actual application state. Respect cancellations, errors and alternate ways to complete a step. Never lock the workbench to enforce a lesson sequence.
+- Verify that users can dismiss the coach at any step, continue in the same project without losing work, and repeat the task on their own data with the coach off.
+
 ## Code Quality Rules
 - Prefer typed interfaces and clear domain models
 - Every major module must include tests
@@ -70,7 +81,7 @@ The product must be install-and-run without manual configuration of language run
 - Expose presets/templates where possible
 - Make audit trails visible in the UI
 - Prefer the pinned gpui-liquid-glass controls, typography, focus, overlay and scrolling behavior. Check the component library before building a control locally.
-- New projects start with no documents, rules, nodes or runs. Keep presets opt-in. Launch each guided sample in a fresh project and operate on the same editor, task handlers and stored artifacts as the user. Keep learning progress in local preferences.
+- New projects start with no documents, rules, nodes or runs. Keep presets opt-in.
 
 ## Native Desktop Validation
 - Use `bun run lint`, `bun run test:desktop` and `bun run test:workflows` for the Rust workspace and bundled workflow tests.
@@ -78,6 +89,7 @@ The product must be install-and-run without manual configuration of language run
 - Use isolated workspaces for smoke tests. Packaging and verification commands are in `docs/development.md`.
 - For popup or positioning changes run `./scripts/smoke-native.ps1 -PickersOnly` and inspect transition frames. Exercise long lists at fractional desktop scaling.
 - For modal overlays and file drop zones run `./scripts/smoke-native.ps1 -ModalsOnly`. Check `modal-layout.csv` and the foreground and background tooltip frames in both window sizes.
+- For the first launch run `./scripts/smoke-native.ps1 -OpeningOnly` in a new workspace. Check both window sizes, keyboard traversal, skip, replay and cancellation. Verify that the pointer stops at the actual New Project button without opening the form. Check the two full-text views and the export, then repeat with a different file in a new project with the coach closed. Exercise the alternate and recovery paths with `-IntroductionOnly`. See [native validation](docs/development.md) for motion, scale and file-format checks.
 - For guided practice run `./scripts/smoke-native.ps1` separately with `-CoachOnly`, `-CoachToolsOnly`, `-CoachPathsOnly` and `-CoachSearchOnly`. Use `-ApplicationRoot <app> -ReleaseCapture -CoachLabsOnly` for workshops requiring packaged models and the sample plugin. Check both window sizes, saved progress, project isolation, and actual exported content.
 
 ## CI/CD Diagnosis Rules
@@ -88,7 +100,7 @@ The product must be install-and-run without manual configuration of language run
 
 ## Deliverables
 - Working native desktop app and independent Rust compute engine
-- Three synthetic teaching projects
+- Three reproducible teaching projects with source-attributed real records
 - Documentation
 - Packaging scripts
 - Automated tests for core logic

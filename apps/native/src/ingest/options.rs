@@ -105,7 +105,7 @@ pub(super) fn is_text(sample: &Value) -> bool {
 
 /// Use the actual mapped sources. A TXT file has synthetic columns whose
 /// names must remain available in the raw preview for custom mappings.
-pub(super) fn source_fields(sample: &Value, example: &Value) -> String {
+pub(crate) fn source_fields(sample: &Value, example: &Value) -> String {
     let txt = is_text(sample);
     rows(&example["text_sources"])
         .iter()
@@ -198,13 +198,19 @@ pub(super) fn label(sample: &Value, wide: bool) -> String {
     if sample["error"].is_string() {
         return "读取失败".into();
     }
+    let n = crate::model::rows(&sample["examples"]).len();
+    let summary = if n == 0 || rows <= n as u64 {
+        format!("{rows} 条")
+    } else {
+        format!("{rows} 条 · 预览前 {n} 条")
+    };
     if actual.is_empty() {
-        return format!("{rows} 行 · 预览前 3 行");
+        return summary;
     }
     if wide {
-        format!("{rows} 行 · 预览前 3 行      {actual}")
+        format!("{summary}      {actual}")
     } else {
-        format!("{rows} 行 · {actual}")
+        format!("{rows} 条 · {actual}")
     }
 }
 
@@ -385,11 +391,11 @@ impl Studio {
                         .map(|(id, text)| ((*id).into(), (*text).into()))
                         .collect(),
                 )
-                .hint("评论一行一条时选非空行。分篇会忽略空白段，保留段落内部换行。"),
+                .hint("一份文件只有一篇文章时选整个文件。一行一条评论时按非空行读。用空行分篇可以保留段落内的换行。"),
             );
             items.push(
                 Item::line("text_separator", "分隔符", field(init, "text_separator"))
-                    .hint("按原样匹配，例如 --- 。分隔符本身不进入正文。"),
+                    .hint("填写两篇之间的标记，例如 ---。软件会在每个相同的标记处断开，正文里不保留标记。"),
             );
             items.push(
                 Item::flag(
@@ -410,15 +416,15 @@ impl Studio {
                 .collect();
             items.push(
                 Item::combo("json_path", "记录路径", field(init, "json_path"), paths)
-                    .hint("可选择发现的记录数组，或输入 data.items、/data/items。留空读取最外层。"),
+                    .hint("留空读取最外层。若 data 里面的 items 才是逐篇排列的清单，选中它或填写 data.items。"),
             );
         }
         if is_sheet || is_csv {
             items.push(
                 Item::line("header_row", "表头行", string(&init["header_row"])).hint(if is_sheet {
-                    "按 Excel 左侧行号填写。留空使用工作表的首个已用行。"
+                    "填写列名所在的行号，以 Excel 左侧的数字为准。留空从第一行有内容的地方读取。"
                 } else {
-                    "从 1 开始，空行不计，引号内的换行仍算同一条。留空自动选择。"
+                    "填写列名所在的行号，从 1 开始。空行不计，引号内的换行仍算同一条。留空自动选择。"
                 }),
             );
         }

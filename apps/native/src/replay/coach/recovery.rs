@@ -16,7 +16,7 @@ impl Host {
         ensure!(
             self.update(cx, |s, _, cx| {
                 let probes = &cx.global::<capture::Preview>().rects;
-                !s.practice_locked()
+                !s.practice_visible()
                     && s.confirm.active()
                     && !probes.contains_key("practice-hit")
                     && !probes.contains_key("practice-exit")
@@ -46,18 +46,30 @@ impl Host {
             }
             self.coach_step(2, cx).await?;
             ensure!(
-                self.update(cx, |s, _, cx| s.practice_locked()
+                self.update(cx, |s, _, cx| s.practice_visible()
                     && !s.confirm.active()
                     && state(s, cx).as_ref() == Some(&before))?,
                 "cancelling close discarded the active mapping"
             );
             self.visible_target("practice-hit", 0, cx)?;
         }
-        // Remove the unimported source while the daily UI is available.
+        // Esc cancels the form. Dismissing just the coach has a different
+        // purpose and must preserve the same form and its uncommitted draft.
         self.key("escape", cx)?;
+        self.coach_step(2, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_visible()
+                && s.editor.is_none()
+                && s.coach_preview_ready(0)
+                && !s.coach_map_ready(0)
+                && s.ws.corpus.is_empty())?,
+            "Esc in the mapping form should cancel the edit and keep the original preview"
+        );
+        self.open_manual_mapping(cx).await?;
+        self.coach_card_button("practice-exit", cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, cx| !s.practice_locked()
+            self.update(cx, |s, _, cx| !s.practice_visible()
                 && state(s, cx).as_ref() == Some(&before))?,
             "exiting the guide must leave the ordinary draft open"
         );
@@ -96,25 +108,46 @@ impl Host {
         );
         self.resume_tool_practice(5, cx).await?;
         self.frame("coach-conflicting-phrase", cx).await?;
-        for _ in 0..2 {
-            self.key("enter", cx)?;
-            self.ready(cx).await?;
-            ensure!(
-                self.update(cx, |s, _, cx| s.practice_locked()
-                    && s.editor.is_none()
-                    && s.practice_caption()
-                        .is_some_and(|text| text.contains("别的词"))
-                    && !cx
-                        .global::<capture::Preview>()
-                        .rects
-                        .contains_key("practice-hit")
-                    && rows(&s.dict.loaded["entries"])
-                        == std::slice::from_ref(&conflict))?,
-                "the exercise tried to append a duplicate phrase"
-            );
-        }
+        let unresolved = |s: &Studio, cx: &App| {
+            s.practice_visible()
+                && s.coach.step_number() == 5
+                && s.practice_caption()
+                    .is_some_and(|text| text.contains("别的词"))
+                && !cx
+                    .global::<capture::Preview>()
+                    .rects
+                    .contains_key("practice-hit")
+                && rows(&s.dict.loaded["entries"]) == std::slice::from_ref(&conflict)
+        };
+        self.visible_target("coach-panel", 0, cx)?;
+        ensure!(
+            self.update(cx, |s, _, cx| s.editor.is_none() && unresolved(s, cx))?,
+            "the exercise should flag the conflict without suggesting a duplicate phrase"
+        );
+        self.key("home", cx)?;
+        self.key("enter", cx)?;
+        self.frame("coach-existing-phrase-edit", cx).await?;
+        self.visible_target("coach-panel", 0, cx)?;
+        ensure!(
+            self.update(cx, |s, _, cx| unresolved(s, cx)
+                && s.editor.as_ref().is_some_and(|e| e.form.title == "编辑词条"
+                    && e.guide_value("source", cx).as_deref() == Some("轨道交通")
+                    && e.guide_value("target", cx).as_deref() == Some("轨交")))?,
+            "Enter should open the existing phrase without suggesting that the user save a conflicting rule"
+        );
+        self.key("escape", cx)?;
+        self.coach_step(5, cx).await?;
+        self.visible_target("coach-panel", 0, cx)?;
+        ensure!(
+            self.update(cx, |s, _, cx| s.editor.is_none() && unresolved(s, cx))?,
+            "cancelling the edit should leave the conflict and the existing phrase unchanged"
+        );
         self.key("escape", cx)?;
         self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| !s.practice_visible() && !s.coach.visible())?,
+            "Esc on the workbench did not pause the guide after the editor closed"
+        );
         self.update(cx, |s, w, cx| {
             let mut entry = conflict.clone();
             entry["target"] = Value::Null;
@@ -156,8 +189,8 @@ impl Host {
             s.coach_install(Op::LoadWorkspace, true, cx);
             s.graph.draft = saved;
             ensure!(
-                s.coach.completed() && !s.practice_locked() && !s.coach.visible(),
-                "a completed lesson locked an edited project after reopening"
+                s.coach.completed() && !s.practice_visible() && !s.coach.visible(),
+                "a completed lesson reopened over an edited project"
             );
             s.coach_resume(w, cx);
             Ok(())
@@ -171,7 +204,7 @@ impl Host {
         self.key("ctrl-z", cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| !s.practice_locked()
+            self.update(cx, |s, _, _| !s.practice_visible()
                 && s.graph.draft.nodes.len() == 1)?,
             "undo after leaving the lesson did not remove exactly one source"
         );
@@ -200,7 +233,7 @@ impl Host {
                 self.key("escape", cx)?;
                 self.coach_step(12, cx).await?;
                 ensure!(
-                    self.update(cx, |s, _, _| s.practice_locked()
+                    self.update(cx, |s, _, _| s.practice_visible()
                         && s.project().is_some_and(|p| p.run_history.is_empty()))?,
                     "cancelling the upgrade ran the workflow or left the lesson"
                 );
@@ -216,10 +249,10 @@ impl Host {
         let receipt = self
             .update(cx, |s, _, _| s.export.clone())?
             .context("missing export receipt")?;
-        self.key("escape", cx)?;
+        self.coach_card_button("practice-exit", cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.editor.is_some() && !s.practice_locked())?,
+            self.update(cx, |s, _, _| s.editor.is_some() && !s.practice_visible())?,
             "exit should leave the receipt open"
         );
         self.key("escape", cx)?;

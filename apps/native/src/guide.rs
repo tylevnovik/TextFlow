@@ -108,10 +108,7 @@ impl Studio {
             previous,
             landing,
             page: self.page,
-            suggest: self.editor.is_none()
-                && self.files.is_none()
-                && !self.practice_locked()
-                && !self.prefs.orb_hidden,
+            suggest: self.editor.is_none() && self.files.is_none() && !self.prefs.orb_hidden,
             matches: (0..chapters().len()).collect(),
             words: Vec::new(),
             query: String::new(),
@@ -141,9 +138,6 @@ impl Studio {
         cx.notify();
     }
     pub(super) fn overlay_key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.practice_key(e, w, cx) {
-            return;
-        }
         if self.orb_key(e, w, cx) || self.orb_keys_owned(w, cx) || self.confirm.active() {
             return;
         }

@@ -7,6 +7,7 @@ pub(super) mod browser;
 mod fields;
 mod pages;
 mod sections;
+mod source;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Layer {
@@ -45,8 +46,12 @@ impl Scene {
             let has = |key: &str| e.form.fields.iter().any(|f| f.key == key);
             let key = if has("body") && has("skip_empty") {
                 "mapping"
+            } else if e.form.title == "读取设置" {
+                "reader"
             } else if has("starter") {
                 "create"
+            } else if has("preview_three") && has("min_token_length") {
+                "quick-options"
             } else if has("xlsx") && has("csv") && has("png") && has("html") {
                 "export"
             } else if has("left_run_id") && has("right_run_id") {
@@ -129,13 +134,17 @@ impl Scene {
         )
     }
     fn automatic(self) -> bool {
-        self.can_tour() && self.layer != Layer::Files && self.id != "editor"
+        self.can_tour()
+            && self.layer != Layer::Files
+            && !matches!(self.id, "editor" | "quick-options")
     }
     pub fn label(self) -> &'static str {
         match self.id {
             "mapping" => "字段映射与正文",
+            "reader" => "读取设置",
             "create" => "新建项目",
             "export" => "导出设置",
+            "quick-options" => "快速统计设置",
             "compare-runs" => "两次运行",
             "node-params" => "节点参数",
             "new-sheet" => "新建词表",
@@ -303,6 +312,9 @@ fn page_steps(scene: Scene, s: &Studio) -> Vec<StepCard> {
             continue;
         }
         let mut item = StepCard::from(stop);
+        if matches!(stop.id, "import-reading" | "import-fields") {
+            source::explain(s, stop.id, &mut item);
+        }
         // The page tour describes a control. Never suggest executing a
         // later course step just because its button happens to be visible.
         match stop.id {
@@ -329,23 +341,34 @@ fn page_steps(scene: Scene, s: &Studio) -> Vec<StepCard> {
                     item.how = format!("试着输入「{example}」。清空搜索可以恢复全部项目。");
                 }
             }
-            "import" if !practice => {
-                item.how =
-                    "点「导入语料」，选中文件再点「打开」。可同时选择多个文件，逐个核对列名。"
-                        .into()
+            "import" => {
+                item.how = if practice {
+                    "点「选择文件」，在「示例数据」里选本课的 CSV，点「打开」查看预览。"
+                } else {
+                    "点「选择文件」，选中文件再点「打开」。可同时选择多个文件，逐个核对列名。"
+                }
+                .into()
             }
             "new-document" if practice => item.how =
-                "本课用表格批量导入。点「返回练习」，再点「导入语料」，从「示例数据」里选择 CSV。"
+                "本课用表格批量导入。点「返回练习」，再点「选择文件」，从「示例数据」里选择 CSV。"
                     .into(),
             "import-fields" if s.lesson_needs_mapping() => {
-                item.how =
-                    "右侧粗体是文档标题。看「正文来源」一行，核对哪些列会真正参与分析。".into()
+                item.how = if s
+                    .coach
+                    .active_course()
+                    .is_some_and(|c| s.coach_suggestion_ready(c))
+                {
+                    "点「使用建议」更新预览，再看「正文来源」是否包含标题和摘要。"
+                } else {
+                    "在「字段映射与正文」选好标题和摘要，更新预览后看「正文来源」。"
+                }
+                .into()
             }
             "import-confirm-zone" if s.lesson_needs_mapping() => {
                 item.title = "确认导入前先检查正文".into();
-                item.what =
-                    "点这里会把预览中的文档写入项目。本课需要把标题和摘要都放进正文。".into();
-                item.how = "先别确认。点「返回练习」，检查「正文来源」，再调整字段映射。".into();
+                item.what = "「选择正文列」只会调整预览。点「确认导入」才写入项目。".into();
+                item.how =
+                    "点「返回练习」，更新预览后检查「正文来源」，确认包含标题和摘要。".into();
             }
             "dictionary-empty" if practice => {
                 item.how =
@@ -545,7 +568,7 @@ impl Studio {
                     ),
                     ("mapping", k) if k.starts_with("source-") && !example => {
                         example = true;
-                        ("左边是项目中字段的含义，下拉选项是文件中的原始列名。元数据可以单独用于按年或按机构统计。".into(),self.coach_mapping_hint(&key).unwrap_or_else(||"选择相应的源列，更新预览后再核对这一列的值。".into()))
+                        ("标题、作者和年份等描述文档的信息叫元数据。把它们和正文一起保存，就能按作者或年份查找原文。".into(),self.coach_mapping_hint(&key).unwrap_or_else(||"从列表里选出存放这项信息的列。只选作标题，不加入正文列，就不会把标题算进正文。".into()))
                     }
                     ("mapping", _) => continue,
                     ("compare-runs", "left_run_id") => (
@@ -599,7 +622,11 @@ impl Studio {
             if self.coach.orb.expanded
                 && scene.automatic()
                 && !self.prefs.manual_introductions
+                && !(self.coach.welcome && scene.id == "projects")
+                && !self.short_context()
                 && !self.short_active()
+                && !self.reference_active()
+                && !matches!(self.coach.active_stage(), Some(Stage::Personal(_)))
                 && !self.prefs.introductions.contains(scene.id)
                 && self.editor.as_ref().and_then(Editor::coach_index).is_none()
                 && !self.coach.orb.settings
@@ -773,7 +800,7 @@ impl Studio {
                         cx.listener(|s, _, w, cx| s.walk_by(false, w, cx)),
                     )
                     .small()
-                    .style(ButtonStyle::Tinted),
+                    .style(ButtonStyle::Glass),
                 ))
             })
             .child(probe(
@@ -790,7 +817,7 @@ impl Studio {
                     cx.listener(|s, _, w, cx| s.walk_by(true, w, cx)),
                 )
                 .small()
-                .style(ButtonStyle::Filled)
+                .style(ButtonStyle::Glass)
                 .when(!slim, |button| {
                     button.icon(if last { Icon::Check } else { Icon::ArrowRight })
                 }),

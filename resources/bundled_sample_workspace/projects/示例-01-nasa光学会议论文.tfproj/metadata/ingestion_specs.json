@@ -1,0 +1,13 @@
+[
+  {
+    "id": "ingestion-sample-01-open-papers",
+    "name": "示例 01 - NASA 光学会议论文 导入记录",
+    "created_at": "2026-12-29T13:00:00+00:00",
+    "source_profiles": [
+      "ntrs-paper"
+    ],
+    "source_file_count": 1,
+    "validation_issue_count": 0,
+    "raw_sources_retained": false
+  }
+]

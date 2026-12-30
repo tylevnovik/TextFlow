@@ -267,24 +267,22 @@ impl Studio {
         if let Some(reader) = &self.analysis.evidence {
             let doc = reader.current();
             self.show(
-                Form::new(
+                Form::document(
                     if doc.keyword_source.is_empty() {
                         "原始文档"
                     } else {
                         "候选来源"
                     },
-                    vec![
-                        Item::note("标题", &doc.title),
-                        Item::note("文档编号", &doc.id),
-                        Item::note(
-                            if doc.keyword_source.is_empty() {
-                                "正文"
-                            } else {
-                                doc.source_at(reader.occurrence)
-                            },
-                            doc.original_at(reader.occurrence),
-                        ),
-                    ],
+                    &doc.title,
+                    &doc.id,
+                    Item::note(
+                        if doc.keyword_source.is_empty() {
+                            "正文"
+                        } else {
+                            doc.source_at(reader.occurrence)
+                        },
+                        doc.original_at(reader.occurrence),
+                    ),
                 ),
                 w,
                 cx,
@@ -315,6 +313,11 @@ impl Studio {
                 self.search.update(cx, |s, cx| s.focus(w, cx))
             }
             _ => return false,
+        }
+        // Compact paging buttons disappear when the document list fits.
+        // Keep the reader's shortcuts alive across the layout change.
+        if !ctrl && matches!(key, "up" | "down" | "home" | "end" | "right" | "left") {
+            w.focus(&self.focus, cx);
         }
         reset(&self.inspector);
         cx.notify();
@@ -379,10 +382,11 @@ impl Studio {
                                                 if selected { brand(p) } else { teal(p) },
                                             )),
                                     )
-                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                    .on_click(cx.listener(move |s, _, w, cx| {
                                         if let Some(view) = &mut s.analysis.evidence {
                                             view.select(i)
                                         }
+                                        w.focus(&s.focus, cx);
                                         reset(&s.inspector);
                                         cx.notify()
                                     })),
@@ -478,11 +482,12 @@ impl Studio {
                                 .truncate()
                                 .child(reader.window_line(at, p, 18)),
                         )
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_click(cx.listener(move |s, _, w, cx| {
                             if let Some(view) = &mut s.analysis.evidence
                                 && i < view.current().positions.len()
                             {
                                 view.occurrence = i;
+                                w.focus(&s.focus, cx);
                                 reset(&s.inspector);
                                 cx.notify()
                             }
@@ -521,11 +526,12 @@ impl Studio {
                             .flex_shrink_0(),
                     )
                     .child(text(after, 12.5, muted(p)).flex_1().min_w_0().truncate())
-                    .on_click(cx.listener(move |s, _, _, cx| {
+                    .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(view) = &mut s.analysis.evidence
                             && i < view.current().positions.len()
                         {
                             view.occurrence = i;
+                            w.focus(&s.focus, cx);
                             reset(&s.inspector);
                             cx.notify()
                         }
@@ -757,6 +763,8 @@ impl Studio {
                 .child(div().w_full().text_color(rgb(ink(p))).text_size(px(15.)).line_height(px(28.))
                    .child(if data.count_unit.is_some(){reader.window_line(reader.offset(),p,55)}else{StyledText::new(near).with_highlights([(start..end,style(p,brand(p)))])})))
             .child(col().gap(px(9.)).px(px(3.))
+                .map(|d| self.orb_mark(d.relative(),crate::coach::Subject::Reading))
+                .map(|d| self.orb_subregion(d, "reading-original"))
                 .child(row().gap(px(8.)).child(dot(teal(p))).child(bold("原文片段",13.,ink(p)))
                     .when(found,|d|d.child(tiny(explanation,p))))
                 .when(!found,|d|d.child(text("原文中未逐字找到该词。这里显示开头，请核对规范化、近义词或短语规则。",13.,p.amber).line_height(px(21.))))

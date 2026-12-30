@@ -1,5 +1,5 @@
 //! The example lessons inspect the live draft for nodes, links and values.
-//! Only the ordinary editor and the personal workflow builder make edits.
+//! Personal and sample lessons both follow edits in the ordinary editor.
 pub(crate) mod practice;
 
 use super::{Graph, Node, Studio, Workflow, Workspace, arrange, clip};
@@ -79,7 +79,7 @@ impl Step {
             Self::Sources => "在工作流点“添加节点”加号，从节点库分别添加“语料输入”和“词表输入”。保留当前项目来源。".into(),
             Self::Prepare => "用加号依次添加基础清洗、统一写法、切词、套用词表、过滤词项。在切词节点保持“使用短语词典”和“保留领域短语”开启。".into(),
             Self::Analyze => format!("用加号依次添加 {} → 保存 CSV。", c.names),
-            Self::Wire => format!("选上游节点，点“从选中节点连线”，选下游再点“连接”。语料输入 → 基础清洗 → 统一写法 → 切词 → 套用词表 → 过滤词项 → {} → 保存 CSV。另将词表输入连到套用词表。", c.names),
+            Self::Wire => format!("从上游输出端口接到下游输入，也可用「从选中节点连线」。语料输入 → 基础清洗 → 统一写法 → 切词 → 套用词表 → 过滤词项 → {} → 保存 CSV。另将词表输入连到套用词表。", c.names),
             Self::Arrange => "点“按依赖整理节点”或在画布按 L。检查两条输入路径是否在“套用词表”汇合。Ctrl+Z 可撤销。".into(),
             Self::Tune => format!("双击“{}”，把“{}”改为 {}，点“应用修改”。保留其余设置。", c.node_label, c.param_label, c.trial),
         }
@@ -226,6 +226,7 @@ fn edge_link(edge: &textflow_core::workflow::Edge) -> Link<'_> {
     )
 }
 
+#[cfg(test)]
 fn linked(graph: &Workflow, ws: &Workspace, links: &[Link<'_>]) -> Result<Workflow> {
     let mut candidate = graph.clone();
     for &(from, out, to, input) in links {
@@ -239,6 +240,7 @@ fn linked(graph: &Workflow, ws: &Workspace, links: &[Link<'_>]) -> Result<Workfl
     Ok(candidate)
 }
 
+#[cfg(test)]
 fn install_links(graph: &mut Graph, candidate: Workflow) {
     graph.start_edit();
     graph.draft.edges = candidate.edges;
@@ -421,14 +423,16 @@ impl Course {
                 }
             }
             if let Some(next) = missing.first() {
+                let title = super::catalog::entry(&next.kind)
+                    .map_or(next.title.as_str(), |entry| entry.title);
                 if sheet.is_some() {
                     return Ok(Some(format!(
-                        "搜索「{}」，选中对应节点，自定义名称可留空。点「添加到画布」后找到它。",
+                        "搜索「{title}」，选中后点「添加到画布」。自定义名称可留空，画布上默认显示「{}」。",
                         next.title
                     )));
                 }
                 return Ok(Some(format!(
-                    "还需添加 {} 个节点。点「添加节点」，搜索「{}」，选中后点「添加到画布」。",
+                    "本步还需 {} 个节点。点「添加节点」，搜索「{title}」，选中后点「添加到画布」。默认名称是「{}」。",
                     missing.len(),
                     next.title
                 )));
@@ -438,7 +442,12 @@ impl Course {
             }
         }
         let links = self.missing(flow, ws)?;
-        if let Some(&(from, out, to, input)) = links.first() {
+        // Starting with another valid source is fine. While the ordinary
+        // connection dialog is open, describe its own available destination.
+        let next = sheet
+            .and_then(|start| links.iter().find(|link| link.0 == start))
+            .or_else(|| links.first());
+        if let Some(&(from, out, to, input)) = next {
             let a = flow.node(from).context("请检查连线起点")?;
             let b = flow.node(to).context("请检查连线终点")?;
             let output = a
@@ -481,7 +490,7 @@ impl Course {
                 }));
             }
             return Ok(Some(format!(
-                "还差 {} 条连线。选“{}”点连线，选“{} → {} · {}”，点“连接”。",
+                "还差 {} 条连线。选「{}」，点「从选中节点连线」，选「{} → {} · {}」，点「连接」。也可以直接连接这两个端口。",
                 links.len(),
                 clip(&a.label, 10),
                 output.label,
@@ -510,6 +519,7 @@ impl Course {
         }
     }
 
+    #[cfg(test)]
     fn build(&self, graph: &mut Graph, ws: &Workspace, step: Step) -> Result<()> {
         let flow = &graph.draft;
         if self.complete(flow, ws, step)? {
@@ -577,21 +587,6 @@ pub(crate) fn next_hint(s: &Studio, course: usize, step: Step) -> Option<String>
         .get(course)?
         .hint(&s.graph.draft, &s.ws, step, None)
         .unwrap_or_else(|e| Some(clip(&e.to_string(), 60)))
-}
-
-pub(crate) fn apply_personal(s: &mut Studio, step: Step) -> Result<()> {
-    ensure!(
-        s.coach.active_course().is_none(),
-        "请回到操作精灵，按提示点击圈出的控件继续练习。"
-    );
-    editable(s)?;
-    ensure!(
-        s.ws.workflow()
-            .is_some_and(|w| w.workflow_id == s.graph.draft.workflow_id),
-        "请先打开当前项目的工作流"
-    );
-    // The personal track creates a term-frequency workflow only.
-    COURSES[0].build(&mut s.graph, &s.ws, step)
 }
 
 #[cfg(test)]
@@ -832,6 +827,7 @@ mod tests {
         };
         assert_eq!(tune_target(0), ("filter_terms", "min_term_frequency"));
         assert_eq!(tune_target(10), ("", ""));
+        assert!(hint(&graph, Step::Sources).contains("选择项目语料"));
         assert!(hint(&graph, Step::Sources).contains("语料输入"));
         insert(&mut graph, &ws, &[ws.definition("corpus_input").unwrap()]);
         assert!(hint(&graph, Step::Sources).contains("词表输入"));
@@ -841,6 +837,11 @@ mod tests {
         }
         let text = hint(&graph, Step::Wire);
         assert!(text.contains("8 条") && text.contains("语料 → 基础清洗 · 语料输入"));
+        let dictionary = unique(&graph.draft, "dictionary_input")?.unwrap();
+        let alternate = course
+            .hint(&graph.draft, &ws, Step::Wire, Some(&dictionary.node_id))?
+            .unwrap();
+        assert!(alternate.contains("套用词表") && !alternate.contains("按 Esc"));
         let next = course.missing(&graph.draft, &ws)?[0];
         let candidate = linked(&graph.draft, &ws, &[next])?;
         install_links(&mut graph, candidate);

@@ -4,6 +4,8 @@ use super::*;
 use crate::files::Kind;
 use std::{cell::Cell, path::Path, rc::Rc};
 
+mod formats;
+
 const SAMPLE: &str = include_str!("../../../../fixtures/native-smoke.csv");
 const ORIGINAL: &[u8] = b"file that must survive a cancelled overwrite";
 
@@ -45,6 +47,7 @@ impl Host {
             self.file_cancel(&root, prefix, cx).await?;
             self.import_policies(&root, prefix, cx).await?;
             self.reader_settings(&root, prefix, cx).await?;
+            self.format_comparison(&root, prefix, cx).await?;
         }
         Ok(())
     }

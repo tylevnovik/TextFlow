@@ -35,16 +35,16 @@ macro_rules! tasks {
 
 tasks! {
     Projects {
-        Practice("从空白开始练习", "操作精灵 教学 新手 入门 自己动手 引导 模拟数据 F2",
-            "点精灵球里的「从空白项目练习」。选「三句短练习」先看词频和原文，或选主题后点「手动搭建」逐步练习。");
+        Practice("从空白开始练习", "操作精灵 教学 新手 入门 自己动手 引导 真实案例 退货 法条 消费者权益保护法 手动搭建 F2",
+            "在精灵球点「选择练习」。选「查法条里的“退货”」用原文核对词频，或选「从头搭一个工作流」自己导入、连线和运行。");
         NewProject("新建项目", "空白 创建 自己的数据 开始 Ctrl+N new project",
             "按 Ctrl+N，输入名称，点「创建项目」进入空语料库。需要预设时勾选「加入基础工作流和内置词表」。");
-        PaperLesson("参考流程 · 论文词频", "示例 教学 WoS 文档频次",
-            "在论文项目卡片点「进入」。打开概览的精灵球，先点「原文」，再点「运行」，比较词频和文档频次。");
-        PatentLesson("参考流程 · 专利共现", "示例 教学 IncoPat 专利 词对 窗口",
-            "在专利项目卡片点「进入」。打开概览的精灵球，先看原文再运行，观察窗口大小怎样影响词对共现。");
-        MixedLesson("参考流程 · 机构关键词", "示例 教学 论文 专利 融合 机构 分析",
-            "在融合项目卡片点「进入」。打开概览的精灵球，点「运行」后按机构和年份查词，对照论文和专利的原文。");
+        PaperLesson("参考流程 · 论文词频", "示例 教学 NASA NTRS 光学 会议论文 题名 词频 文档频次",
+            "进入论文项目，在「语料库」选读一个标题。按 F5 运行，到「分析结果」核对同一个词出现几次、分布在几篇论文中。");
+        PatentLesson("参考流程 · 专利共现", "示例 教学 NASA NTRS 光学 专利 标题 词对 窗口",
+            "进入专利项目，在「语料库」找同一个标题里的两个词。按 F5 运行，到「分析结果」核对这两个词一起出现了几次。");
+        MixedLesson("参考流程 · 机构关键词", "示例 教学 NASA NTRS 光学 论文 专利 融合 机构 分析",
+            "进入融合项目，在「语料库」核对标题、机构和年份。按 F5 运行，到「分析结果」按机构和年份查看关键词。");
         FromTemplate("从模板创建项目", "复用 配置 预设 template",
             "点「从模板创建」，选模板后点「下一步」，命名并创建。新项目复用配置，语料和历史为空。");
         SaveTemplate("把当前项目保存为模板", "复用 导入配置 词表 流程 template",
@@ -82,13 +82,13 @@ tasks! {
         MissingSource("筛选来源缺失的文档", "期刊 来源字段 补齐 元数据",
             "在「字段完整度」点有缺失的「来源」，到语料库查看记录，双击文档可补填来源。");
         LessonResult("回看当前参考流程结果", "教学 示例 目标表 查看结果",
-            "运行参考项目后，回到概览，打开精灵球点「结果」，查看本课的目标表。");
-        ReadTutorial("选读参考项目原文", "读原文 模拟语料 教学 示例",
-            "进入参考项目，在概览打开精灵球点「原文」，核对模拟资料里的词句，按 Esc 返回。");
+            "运行参考项目后，到「分析结果」选精灵球提示的表，先确认运行时间和表名，再读具体行。");
+        ReadTutorial("选读参考项目标题", "读原文 题名 公开语料 教学 示例 NTRS",
+            "进入参考项目，在「语料库」选中文档，点「全部字段」核对英文标题和来源，按 Esc 返回。");
         TuneTutorial("调整参考流程参数", "改参数 示例 教学 试一试",
-            "在参考项目概览打开精灵球，点「调参」。只改一个参数，应用修改后再次运行。");
+            "在「工作流」双击精灵球指出的节点。只改一个参数，点「应用修改」后按 F5 再次运行。");
         CompareTutorial("查看参考项目两次运行的变化", "看变化 示例 对比参数 教学",
-            "在概览打开精灵球，点「对比」。核对基准和对照两次运行，再点「对比」。");
+            "在「运行记录」选中最新一次运行，点「对比」。核对基准和对照的时间顺序，确认后看同一行的变化。");
     }
     Corpus {
         ImportCorpus("导入语料", "选择文件 数据 导入文本 批量 CSV TSV TXT Excel XLS XLSX JSON JSONL Ctrl+I",
@@ -701,7 +701,7 @@ impl Task {
         }
         if self.lesson().is_some() {
             return self.lesson_id(&s.ws).is_none().then_some(
-                "未找到这项参考流程。打开精灵球，选「从空白项目练习」也可以自己搭建流程。",
+                "未找到这项参考流程。可在精灵球点「选择练习」，选「从头搭一个工作流」。",
             );
         }
         let run_count = s.project().map_or(0, |p| p.run_history.len());
@@ -929,17 +929,20 @@ impl Task {
             ProjectFolder if s.ws.active_summary().is_none() => {
                 Some("请在「全部项目」重新打开要查看的项目。")
             }
-            LessonResult if !s.teaching_project() || run_count == 0 => {
-                Some("在「全部项目」进入带模拟数据的项目，点「运行流程」生成结果。")
+            LessonResult if overview::tutorial::active(s).is_none() || run_count == 0 => {
+                Some("在「全部项目」进入 NASA 参考项目，点「运行流程」生成结果。")
             }
             ReadTutorial | TuneTutorial | CompareTutorial => {
                 let project = s.project()?;
-                let Some(lesson) = overview::tutorial::project(project) else {
+                let Some(lesson) = overview::tutorial::active(s) else {
                     return Some("在「全部项目」找到随附的论文、专利或机构项目，点「进入」。");
                 };
                 match self {
                     ReadTutorial if no_docs => {
-                        Some("当前参考项目没有可选读的语料。请打开含模拟文档的示例。")
+                        Some("当前项目没有可读的标题。请到「全部项目」选择有文档的 NASA 参考项目。")
+                    }
+                    TuneTutorial if lesson.window_disabled(&s.graph.draft) => {
+                        Some("请先在工作流里把「共现单位」改为「滑动窗口」，窗口宽度才会生效。")
                     }
                     TuneTutorial if lesson.target(s).is_none() => {
                         Some("请先在工作流中检查示例的原始分析节点和参数。")
@@ -1725,7 +1728,7 @@ impl Task {
                 s.open_tutorial_result(w, cx);
             }
             ReadTutorial | TuneTutorial | CompareTutorial => {
-                if let Some(lesson) = s.project().and_then(overview::tutorial::project) {
+                if let Some(lesson) = overview::tutorial::active(s) {
                     match self {
                         ReadTutorial => s.read_tutorial(lesson, w, cx),
                         TuneTutorial => s.tune_tutorial(lesson, w, cx),
@@ -2621,7 +2624,7 @@ mod tests {
     #[test]
     fn never_choose_a_project_by_list_position_or_name_prefix() {
         let ws = Workspace {
-            recent_projects: ["personal", "project-0c3ee4912280"]
+            recent_projects: ["personal", "project-open-patents-02"]
                 .map(|id| crate::model::Summary {
                     id: id.into(),
                     name: "示例 01 - 我的论文".into(),
@@ -2637,7 +2640,7 @@ mod tests {
         assert_eq!(Task::PaperLesson.lesson_id(&ws), None);
         assert_eq!(
             Task::PatentLesson.lesson_id(&ws),
-            Some("project-0c3ee4912280")
+            Some("project-open-patents-02")
         );
         assert_eq!(Task::MixedLesson.lesson_id(&ws), None);
         assert!(!Task::Practice.needs_project());

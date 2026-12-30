@@ -1,4 +1,4 @@
-//! Locked practice, explicit handoff, project isolation and the in-form finder.
+//! Practice on ordinary controls, explicit handoff, project isolation and the in-form finder.
 use super::*;
 use crate::coach::Subject;
 use std::{fmt::Write as _, time::Instant};
@@ -31,15 +31,16 @@ impl Host {
     pub(super) async fn coach_tools(&self, cx: &mut AsyncApp) -> Result<()> {
         capture::resize(self.h, (1280., 800.), cx).await?;
         self.repair_partial_mapping(cx).await?;
-        self.practice_start("城市交通词频与原文核对", cx).await?;
+        self.practice_start("轨道交通条款词频与原文核对", cx)
+            .await?;
         self.coach_step(1, cx).await?;
         let lesson = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
-            self.update(cx, |s, _, _| s.practice_locked()
+            self.update(cx, |s, _, _| s.practice_visible()
                 && s.coach.active_course() == Some(0)
                 && s.page == Page::Corpus
                 && s.ws.corpus.is_empty())?,
-            "expected a locked, empty transport project"
+            "expected an empty transport project with the practice guide open"
         );
         self.drag_coach(cx).await?;
 
@@ -88,12 +89,12 @@ impl Host {
             self.update(cx, |s, _, _| -> Result<()> {
                 ensure!(
                     s.pid() == lesson
-                        && s.practice_locked() == (step < 18)
+                        && s.practice_visible() == (step < 18)
                         && (step < 3
                             || (s.ws.corpus.as_slice() == docs.as_slice()
                                 && !s.import.active
                                 && s.coach_imported(0))),
-                    "step {step} lost its lock, switched projects or changed imported data"
+                    "step {step} changed the guide state, project or imported data"
                 );
                 writeln!(
                     log,
@@ -129,7 +130,7 @@ impl Host {
         self.coach_step(step, cx).await?;
         ensure!(
             caption.is_some()
-                && self.update(cx, |s, _, _| s.practice_locked()
+                && self.update(cx, |s, _, _| s.practice_visible()
                     && s.practice_caption() == caption
                     && s.practice_target() == target)?,
             "the exercise changed its prompt without input at step {step}"
@@ -139,8 +140,7 @@ impl Host {
 
     async fn reveal_practice_receipt(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
         // The export form can require several explicit format choices.
-        // Its receipt is actionable, but opening the folder is not part of
-        // this replay. Only the highlighted close button may finish it.
+        // Check the receipt before using its normal close button.
         let receipt = |s: &Studio| {
             s.editor.as_ref().is_some_and(|e| match step {
                 17 => e.form.title == "运行对比",
@@ -148,7 +148,7 @@ impl Host {
                 _ => false,
             })
         };
-        for _ in 0..10 {
+        for _ in 0..24 {
             self.practice_press(cx).await?;
             if self.update(cx, |s, _, _| receipt(s))? {
                 break;
@@ -175,13 +175,38 @@ impl Host {
         Ok(())
     }
 
+    // Follow the ordinary manual route while the guide points to the shortcut.
+    pub(super) async fn open_manual_mapping(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.coach_step(2, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_target()
+                == Some(Subject::Control("import-suggest".into()))
+                && s.import_suggestion().is_some()
+                && s.editor.is_none()
+                && s.coach_preview_ready(0)
+                && !s.coach_map_ready(0)
+                && s.ws.corpus.is_empty())?,
+            "the original preview should offer a suggestion and wait for the user"
+        );
+        self.visible_target("import-suggest", 0, cx)?;
+        capture::checked_click(self.h, "mapping", 0, (24., 16.), cx)?;
+        self.coach_step(2, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_some()
+                && s.practice_target()
+                    == Some(Subject::Control("form-input-body".into())))?,
+            "opening the regular mapping form did not redirect guidance to its body field"
+        );
+        Ok(())
+    }
+
     // Paste a two-line body with a final newline, leave before mapping
     // metadata, import through the ordinary form, then resume in place.
     async fn repair_partial_mapping(&self, cx: &mut AsyncApp) -> Result<()> {
         self.practice_start("部分映射修复练习", cx).await?;
         let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
         self.practice_step(1, cx).await?;
-        self.practice_press(cx).await?;
+        self.open_manual_mapping(cx).await?;
         self.enter("body", "标题\n摘要\n", cx)?;
         self.frame("repair-trailing-newline", cx).await?;
         ensure!(
@@ -215,7 +240,7 @@ impl Host {
         ensure!(self.update(cx, |s, _, _| s.confirm.active() && !s.coach_imported(0))?);
         self.key("escape", cx)?;
         self.ready(cx).await?;
-        ensure!(self.update(cx, |s, _, _| s.practice_locked() && !s.coach_imported(0))?);
+        ensure!(self.update(cx, |s, _, _| s.practice_visible() && !s.coach_imported(0))?);
         self.coach_card_button("practice-repair", cx)?;
         self.ready(cx).await?;
         capture::checked_click(self.h, "dialog-actions", 1, (30., 20.), cx)?;
@@ -252,36 +277,28 @@ impl Host {
                 textflow_core::ingest::field_list(&s.import.template),
             )
         })?;
-        self.key("enter", cx)?;
-        self.coach_step(2, cx).await?;
+        self.open_manual_mapping(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.practice_locked()
-                && s.practice_target() == Some(Subject::Control("mapping".into()))
-                && s.editor.is_none()
-                && s.coach_preview_ready(0)
-                && !s.coach_map_ready(0)
-                && s.ws.corpus.is_empty())?,
-            "Enter replaced the required click on the mapping control"
-        );
-        self.practice_press(cx).await?;
-        ensure!(
-            self.update(cx, |s, _, cx| s.practice_target()
-                == Some(Subject::Control("form-input-body".into()))
-                && s.editor
-                    .as_ref()
-                    .and_then(|e| e.guide_value("body", cx))
-                    .as_ref()
-                    == Some(&body))?,
+            self.update(cx, |s, _, cx| s
+                .editor
+                .as_ref()
+                .and_then(|e| e.guide_value("body", cx))
+                .as_ref()
+                == Some(&body))?,
             "the mapping form did not open at the project's ordinary body value"
         );
         self.frame("compact-coach-enter-mapping", cx).await?;
         self.practice_press(cx).await?;
+        let focus = self
+            .update(cx, |_, w, cx| w.focused(cx))?
+            .context("the body field lost focus after typing")?;
         self.coach_card_button("practice-exit", cx)?;
         self.frame("compact-coach-paused-mapping", cx).await?;
         ensure!(
-            self.update(cx, |s, _, cx| !s.practice_locked()
+            self.update(cx, |s, w, cx| !s.practice_visible()
                 && !s.coach.visible()
                 && s.coach.step_number() == 2
+                && w.focused(cx).as_ref() == Some(&focus)
                 && s.import.template == template
                 && s.ws.corpus.is_empty()
                 && s.editor
@@ -289,10 +306,9 @@ impl Host {
                     .and_then(|e| e.guide_value("body", cx))
                     .as_deref()
                     == Some("标题\n摘要"))?,
-            "leaving the exercise lost or applied the uncommitted two-line input"
+            "dismissing the guide should retain keyboard focus and keep the two-line draft uncommitted"
         );
-        // The ordinary editor can still be cancelled separately. Reopen it
-        // through the lesson and finish the mapping with real field edits.
+        // Cancel the editor separately, then resume at the original suggestion.
         self.key("escape", cx)?;
         self.ready(cx).await?;
         ensure!(
@@ -302,14 +318,28 @@ impl Host {
                 && !s.coach_map_ready(0))?,
             "cancelling the mapping changed the preview"
         );
-        self.resume_tool_practice(2, cx).await
+        self.resume_tool_practice(2, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_target()
+                == Some(Subject::Control("import-suggest".into())))?,
+            "the guide did not return to the available mapping suggestion"
+        );
+        self.frame("compact-coach-import-suggestion", cx).await
     }
 
     async fn handoff_import(&self, cx: &mut AsyncApp) -> Result<Vec<Value>> {
+        ensure!(
+            self.update(cx, |s, _, _| s.coach_map_ready(0)
+                && s.ws.corpus.is_empty()
+                && s.practice_target()
+                    == Some(Subject::Control("confirm-import".into())))?,
+            "applying a suggestion must leave the final import decision to the user"
+        );
+        self.frame("compact-coach-import-review", cx).await?;
         self.key("escape", cx)?;
         self.frame("compact-coach-paused", cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| !s.practice_locked()
+            self.update(cx, |s, _, _| !s.practice_visible()
                 && !s.coach.visible()
                 && s.coach.step_number() == 3
                 && s.coach_map_ready(0)
@@ -322,7 +352,7 @@ impl Host {
         let docs = self.update(cx, |s, _, _| s.ws.corpus.as_slice().to_vec())?;
         ensure!(
             docs.len() == 18
-                && self.update(cx, |s, _, _| !s.practice_locked()
+                && self.update(cx, |s, _, _| !s.practice_visible()
                     && !s.import.active
                     && s.coach_imported(0))?,
             "manual import did not create one complete corpus"
@@ -343,18 +373,18 @@ impl Host {
             capture::checked_click(self.h, "coach-open", 0, (26., 26.), cx)?;
             self.ready(cx).await?;
             ensure!(
-                !self.update(cx, |s, _, _| s.practice_locked())?,
+                !self.update(cx, |s, _, _| s.practice_visible())?,
                 "opening the daily assistant must not restart an exited lesson"
             );
             self.visible_target("coach-resume", 0, cx)?;
         }
-        if !self.update(cx, |s, _, _| s.practice_locked())? {
+        if !self.update(cx, |s, _, _| s.practice_visible())? {
             self.coach_card_button("coach-resume", cx)?;
         }
         self.coach_step(step, cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.practice_locked())?,
-            "step {step} resumed without its input lock"
+            self.update(cx, |s, _, _| s.practice_visible())?,
+            "the practice guide did not return at step {step}"
         );
         Ok(())
     }
@@ -373,7 +403,7 @@ impl Host {
             prefs.welcome_seen
                 && saved["tracks"][0]["index"] == 3
                 && saved["tracks"][0]["closed"] == true
-                && self.update(cx, |s, _, _| !s.practice_locked())?,
+                && self.update(cx, |s, _, _| !s.practice_visible())?,
             "exiting practice did not save the step to the workspace"
         );
         self.find_project_fields(cx).await?;
@@ -392,7 +422,7 @@ impl Host {
                 && s.ws.corpus.as_slice() == docs
                 && !s.coach.welcome
                 && !s.coach.visible()
-                && !s.practice_locked()
+                && !s.practice_visible()
                 && s.coach.step_number() == 4
                 && s.coach_imported(0))?,
             "reopening the lesson lost its progress, closed state or imported data"
@@ -465,7 +495,7 @@ impl Host {
                     ] {
                         ensure!(
                             rects.get(id).is_none_or(Vec::is_empty),
-                            "a non-practice action is available while locked: {id}"
+                            "unexpected assistant action on the practice card: {id}"
                         );
                     }
                     Some(card)
@@ -474,7 +504,7 @@ impl Host {
                         ["coach-panel", "practice-hit", "practice-exit"]
                             .into_iter()
                             .all(|id| rects.get(id).is_none_or(Vec::is_empty)),
-                        "the dismissed exercise retained a card or an input blocker"
+                        "the dismissed exercise retained a card or a highlight"
                     );
                     None
                 };
@@ -503,7 +533,7 @@ impl Host {
         ensure!(
             self.update(cx, |s, _, _| s.coach.visible() == expanded
                 && s.coach.step_number() == 1
-                && s.practice_locked() == expanded
+                && s.practice_visible() == expanded
                 && s.page == Page::Corpus
                 && !s.import.active
                 && s.import.paths.is_empty()
@@ -580,12 +610,8 @@ impl Host {
             initial.orb,
             moved.orb
         );
-        // A plain click on the ball must not toggle the protected lesson.
+        // A click, unlike a drag, dismisses the guide without opening the picker.
         capture::checked_click(self.h, "coach-open", 0, (26., 26.), cx)?;
-        self.coach_position_frame(&frame("locked"), true, report, cx)
-            .await?
-            .unchanged_page(&initial)?;
-        self.coach_card_button("practice-exit", cx)?;
         let hidden = self
             .coach_position_frame(&frame("minimized"), false, report, cx)
             .await?;
@@ -658,7 +684,7 @@ impl Host {
         self.ready(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.editor.is_none()
-                && !s.practice_locked()
+                && !s.practice_visible()
                 && s.coach.step_number() == 3
                 && s.import.template == template
                 && s.coach_map_ready(0)

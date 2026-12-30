@@ -45,12 +45,19 @@ fn required(page: Page) -> (&'static str, &'static [&'static str]) {
 
 impl Host {
     pub(super) async fn page_tours(&self, cx: &mut AsyncApp) -> Result<()> {
-        // replay.rs clicks the actual first-launch "tour-stop" action.
+        // replay.rs opens the optional Projects tour, then clicks "tour-stop".
+        // That choice should return to the launcher and persist across pages.
+        let prefs = preferences::load();
         ensure!(
-            self.update(cx, |s, _, _| s.prefs.manual_introductions
-                && !s.orb_touring())?,
-            "page tours must start in manual mode"
+            prefs.manual_introductions
+                && prefs.introductions.contains("projects")
+                && self.update(cx, |s, _, _| s.page == Page::Projects
+                    && s.coach.welcome
+                    && s.prefs.manual_introductions
+                    && !s.orb_touring())?,
+            "stopping the optional project tour did not return to the launcher in manual mode"
         );
+        self.visible_target("coach-reference", 0, cx)?;
         capture::resize(self.h, (1280., 800.), cx).await?;
         self.open_reference(cx).await?;
         let (workspace, draft) =

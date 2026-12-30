@@ -10,6 +10,7 @@ param(
     [switch]$TutorialOnly,
     [switch]$CoachOnly,
     [switch]$OrbOnly,
+    [switch]$OpeningOnly,
     [switch]$IntroductionOnly,
     [switch]$FirstCourseOnly,
     [switch]$PageToursOnly,
@@ -53,7 +54,7 @@ try {
         $build += @('-p','textflow-infer')
         & (Join-Path $PSScriptRoot 'prepare-native.ps1')
     }
-    $coreReplay = $FirstCourseOnly -or $AssistantLayersOnly -or $PageToursOnly -or $IntroductionOnly -or $OrbOnly -or $RoutesOnly -or $TutorialOnly -or $CoachOnly -or $CoachToolsOnly -or $CoachPathsOnly -or
+    $coreReplay = $OpeningOnly -or $FirstCourseOnly -or $AssistantLayersOnly -or $PageToursOnly -or $IntroductionOnly -or $OrbOnly -or $RoutesOnly -or $TutorialOnly -or $CoachOnly -or $CoachToolsOnly -or $CoachPathsOnly -or
         $CoachSearchOnly -or $CoachManualExtraOnly -or $CoachManualOnly -or $CoachIndexOnly -or $NodeLibraryOnly -or $PortsOnly -or $FeedbackOnly -or $TopicsOnly -or $NodesOnly -or $PickersOnly -or $FilesOnly -or $ModalsOnly
     if (-not $coreReplay) { & (Join-Path $PSScriptRoot 'prepare-test-plugin.ps1') -ApplicationRoot $ApplicationRoot }
     & cargo @build
@@ -78,6 +79,7 @@ try {
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     }
     $scenario = if ($FirstCourseOnly) { '--first-course' } elseif ($AssistantLayersOnly) { '--assistant-layers' } elseif ($PageToursOnly) { '--page-tours' } elseif ($IntroductionOnly) { '--introduction' } elseif ($OrbOnly) { '--orb' } elseif ($CoachManualExtraOnly) { '--coach-manual-extra' } elseif ($CoachManualOnly) { '--coach-manual' } elseif ($CoachIndexOnly) { '--coach-index' } elseif ($CoachSearchOnly) { '--coach-search' } elseif ($CoachLabsOnly) { '--coach-labs' } elseif ($CoachPathsOnly) { '--coach-paths' } elseif ($CoachToolsOnly) { '--coach-tools' } elseif ($CoachOnly) { '--coach' } elseif ($TutorialOnly) { '--tutorial' } elseif ($NodeLibraryOnly) { '--node-library' } elseif ($PortsOnly) { '--ports' } elseif ($FeedbackOnly) { '--feedback' } elseif ($TopicsOnly) { '--topics' } elseif ($NodesOnly) { '--nodes' } elseif ($FilesOnly) { '--files' } elseif ($ModalsOnly) { '--modals' } elseif ($PickersOnly) { '--pickers' } elseif ($RoutesOnly) { '--branches' } elseif ($ExtensionsOnly) { '--extensions' } elseif ($ModelsOnly) { '--models' } elseif ($SemanticOnly) { '--semantic' } else { '--exercise' }
+    if ($OpeningOnly) { $scenario = '--opening' }
     $run = Start-Process -FilePath $program -WorkingDirectory $smoke -WindowStyle Hidden -PassThru -Wait -ArgumentList @(
         '--verify', ('"' + $frames + '"'), $scenario
     ) -RedirectStandardOutput (Join-Path $smoke 'replay.log') -RedirectStandardError (Join-Path $smoke 'replay.err')

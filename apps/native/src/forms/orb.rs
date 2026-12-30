@@ -46,9 +46,21 @@ impl Form {
     }
 
     pub(super) fn orb_mark_field(&self, i: usize, row: Div, studio: &Studio) -> Div {
+        // Keep the output counts legible when the assistant is open above
+        // a comparison. The ordinary form still owns scrolling and focus.
+        let row = if self.title == "运行对比"
+            && (self.fields[i].label == "产物记录数"
+                || self.fields[i].label.starts_with("节点与输入变化"))
+        {
+            studio.orb_exclusion(row.relative())
+        } else {
+            row
+        };
         if studio.orb_inspecting()
             || studio.orb_touring()
+            || studio.reference_marks_field(i)
             || studio.editor.as_ref().and_then(Editor::coach_index) == Some(i)
+            || studio.orb_needs_field(|| self.orb_key(i))
             || studio
                 .orb_focused_key()
                 .is_some_and(|key| key == self.orb_key(i))
@@ -154,8 +166,8 @@ impl Form {
                 "研究年份或编号的用词时，可以关掉它。单独映射的年份字段不受影响。",
             ),
             ("cooccurrence_analysis", "cooccurrence_window") => (
-                "窗口决定两个词要靠多近才算一次共现，单位是分词后的词项。",
-                "缩小窗口后，相隔较远的词对会减少。对照共现表和原文查看变化。",
+                "按窗口统计时，这个数决定每次连续看几个词。窗口沿着过滤后保留的词向前移动。",
+                "设为 2 时，只有过滤后相邻的两个词才算共现。用「查语境」核对它们在原文里是否也相邻。",
             ),
             ("cooccurrence_analysis", "min_cooccurrence") => (
                 "这是词对至少要共同出现的次数，和单个词的总词频不同。",
@@ -215,19 +227,19 @@ impl Form {
         }
         Some(match (title, key) {
             ("新建项目" | "从模板创建" | "项目设置", "name") => {
-                "项目列表用它区分不同研究。建议写清材料和时间范围，例如「校园问卷 2025 秋季」。以后可以在「项目设置」里改名。"
+                "建议写清材料和时间范围，例如「城市公共交通条例 · 2024」。以后可以在「项目设置」里改名。"
             }
             ("新建项目" | "从模板创建" | "项目设置", "description") => {
-                "可留空。建议记下语料来源和想回答的问题，例如「比较两届学生对实习安排的意见」。保存后可在项目详情中查看。"
+                "可留空。建议记下语料来源和想回答的问题，例如「哪些条文提到了轨道交通？」保存后可在项目详情中查看。"
             }
             ("新建项目", "starter") => {
                 "想导入自己的资料后直接试跑，可勾选以带入基础流程和词表。想自己添加节点和规则，就保持关闭。"
             }
             ("复制项目", "name") => {
-                "为副本起一个能与原项目区分的名称，例如「校园问卷 · 另一套清洗规则」，方便保留两种方案。"
+                "给副本起一个与原项目不同的名称。对照两种处理方法时，可在原名后注明改了哪一步。"
             }
             ("保存为项目模板", "name") => {
-                "下次从模板创建项目时会用这个名字查找。可写明适用的材料和处理方法，例如「问卷短答 · 清洗与词频」。"
+                "下次从模板创建项目时会用这个名字查找。可写明适用的材料和处理方法，例如「法规条文 · 清洗与词频」。"
             }
             ("保存为项目模板", "description") => {
                 "建议写清所需列名、采用的词表和流程用途，方便下次判断能否复用。"
@@ -236,6 +248,15 @@ impl Form {
                 "新项目会沿用模板的导入配置、词表和工作流。文档与运行记录保持为空，需要另行导入语料。"
             }
 
+            ("读取设置", "text_unit") => {
+                "一篇文档是一次单独统计的单位。例如一个人写了三行意见，按行读会算成三篇。想让每个人只算一篇，就按实际的分隔方式来读。"
+            }
+            ("读取设置", "json_path") => {
+                "JSON 可以在一条信息里再放一份清单。每一层都可以有自己的名字。这里要选的是逐篇列出原文的那一层。点「重新预览」核对篇数和第一条内容。"
+            }
+            ("读取设置", "filename_as_title") => {
+                "文件名可以帮你在结果里辨认来源。设置后再看「正文来源」，检查是否把文件名也拼进了要分析的文字。"
+            }
             ("读取设置", "worksheet") => {
                 "默认读取第一张工作表。如果第一页是说明或汇总，请改选每行一篇文档的明细表，再点「重新预览」。"
             }
@@ -256,13 +277,13 @@ impl Form {
             }
             ("字段映射与正文", k) if k.starts_with("source-") => match label {
                 "年份" => {
-                    "选出记录年份的列，例如「发表年份」，后续可按年统计词项。没有对应列时可选「不映射」。"
+                    "选择记录年份的列，供按年统计使用。先核对它指发表年、公布年还是其他年份。没有对应列时可选「不映射」。"
                 }
                 "标题" => {
                     "选择文章标题所在的列，方便从结果找到原文。若还要让标题参与分词，请把它加入「正文列与拼接顺序」。"
                 }
                 "机构" => {
-                    "选择作者单位或所属机构所在的列，供机构与关键词、主题分析使用。预览时检查单位名称是否完整。"
+                    "选择记录作者单位、发布机关等机构名称的列，供机构与关键词、主题分析使用。预览时检查名称是否完整。"
                 }
                 "原始正文" => {
                     "选择存放文章内容的原始列。若还要合并标题或摘要，请在「正文列与拼接顺序」里按行填写。"
@@ -302,7 +323,7 @@ impl Form {
                 "先确定要怎样处理词项。例如，过滤常见虚词可选「停用词」，想让多字词保持完整可选「短语保护」。"
             }
             ("新建词表", "name") => {
-                "可按来源或用途命名，例如「调查问卷常见套话」，方便区分同类词表和单独停用。"
+                "可按来源或用途命名，例如「交通短语」，方便区分同类词表和单独停用。"
             }
             ("添加词条" | "编辑词条", "source") if label == "正则表达式" => {
                 "填写要匹配的文本模式。例如 [0-9]+ 匹配一串数字。请先用少量样本检查匹配范围。"
@@ -348,7 +369,7 @@ impl Form {
                 "先按问题选任务，例如想找相似文章可选「查重与近邻」。下一步确认输入与模型，标有「内置」的模型可离线使用。"
             }
             ("导出快速统计", "scope") => {
-                "默认只存当前表的 CSV。汇总不含逐篇记录，完整复核会保留明细。勾选格式后核对下方表清单。"
+                "选「仅当前表」会保存整张表，搜索不会减少导出的行数。「汇总」不含逐篇记录。「完整复核」包含明细，分享前请检查内容。"
             }
             ("导出本次运行" | "导出所选运行" | "导出快速统计", k) => {
                 return export_purpose(k);
@@ -387,8 +408,12 @@ fn export_purpose(key: &str) -> Option<&'static str> {
 
 fn quick_purpose(key: &str) -> Option<&'static str> {
     Some(match key {
+        "preview_three" => {
+            "先检查人名、地名有没有被拆开。试切结果只代表这几篇，不能直接当作整批材料的结果。"
+        }
+        "short_reviews" => "如果要对比两种设置，分别导出两张词频表，再看哪些单字和短语多了出来。",
         "dictionary" => {
-            "把项目中启用的词表用于当前列表的临时统计。可分别开启和关闭试算，观察规则对词频的影响。"
+            "例如，词表可以把简称和全名合在一起计数。关闭这项再算一次，就能对比两种结果。"
         }
         "regex" => {
             "正则替换需要同时勾选「应用项目中已启用的词表」。想对照替换效果，可关闭此项再统计一次。"
@@ -425,6 +450,9 @@ fn note_purpose(title: &str, label: &str) -> Option<&'static str> {
     Some(match (title, label) {
         ("字段映射与正文", "识别到的原始列") => {
             "这是从预览文件里读出的列名。填正文列时可照着写，若列名被挤在一起，请先检查「读取设置」里的列分隔符。"
+        }
+        ("统计详情", "输入指纹 · SHA-256") => {
+            "这串字符由本次计算的输入生成。即使文档相同，换了词表或统计参数，指纹也可能改变。两次结果有出入时，先核对这三项。"
         }
         ("运行信息", "运行编号") => {
             "用于区分每一次执行。要复核结果，建议同时记录运行编号、工作流版本和词表版本。"
@@ -508,6 +536,41 @@ mod tests {
     use super::{Form, Item};
 
     #[test]
+    fn trial_search_and_input_identity_have_distinct_guidance() {
+        let form = Form::new(
+            "快速统计 · 7 篇",
+            vec![Item::flag("preview_three", "先试切前 3 篇", false)],
+        );
+        assert!(
+            form.orb_description("preview_three", None)
+                .unwrap()
+                .1
+                .contains("整批")
+        );
+        let export = Form::new(
+            "导出快速统计",
+            vec![Item::pick(
+                "scope",
+                "导出范围",
+                "current",
+                vec![("current".into(), "仅当前表".into())],
+            )],
+        );
+        assert!(
+            export
+                .orb_description("scope", None)
+                .unwrap()
+                .1
+                .contains("搜索不会减少")
+        );
+        assert!(
+            super::note_purpose("统计详情", "输入指纹 · SHA-256")
+                .unwrap()
+                .contains("词表")
+        );
+    }
+
+    #[test]
     fn assistant_explains_vulkan_and_directml_separately() {
         let choices = textflow_core::semantic::backend_choices(true)
             .into_iter()
@@ -541,7 +604,7 @@ mod tests {
             ],
         );
         for (key, example) in [
-            ("name", "校园问卷"),
+            ("name", "城市公共交通条例"),
             ("description", "语料来源"),
             ("starter", "基础流程和词表"),
         ] {
@@ -568,6 +631,7 @@ mod tests {
                 Item::line("delimiter", "字段分隔符", "私密字符").hint("留空则直接拼接。"),
                 Item::pick("source-2", "年份", "私密列", vec![]),
                 Item::flag("required-2", "此列必填", false),
+                Item::pick("source-3", "机构", "私密列", vec![]),
             ],
         );
         let (_, split) = reader.orb_description("delimiter", None).unwrap();
@@ -575,8 +639,16 @@ mod tests {
         assert!(split.contains("拆成列") && !split.contains("正文之间"));
         assert!(join.contains("正文之间") && join.contains("留空则直接拼接"));
         let (_, source) = mapping.orb_description("source-2", None).unwrap();
-        assert!(source.contains("按年统计") && source.contains("不映射"));
-        assert!(!source.contains("私密") && !join.contains("私密"));
+        assert!(
+            source.contains("按年统计") && source.contains("不映射") && source.contains("公布年")
+        );
+        let (_, institution) = mapping.orb_description("source-3", None).unwrap();
+        assert!(institution.contains("作者单位") && institution.contains("发布机关"));
+        assert!(
+            ![source, join, institution]
+                .iter()
+                .any(|hint| hint.contains("私密"))
+        );
         let (label, hint) = mapping.orb_description("required-2", None).unwrap();
         assert_eq!(label, "年份 · 此列必填");
         assert!(hint.contains("必须提供"));

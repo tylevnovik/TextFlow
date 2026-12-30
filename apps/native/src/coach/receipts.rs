@@ -5,43 +5,116 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use textflow_core::workflow::Workflow;
 
-const FORMATS: [&str; 4] = ["csv", "xlsx", "png", "html"];
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Formats {
     run: String,
-    written: [bool; 4],
+    table: String,
+    format: String,
+    row_count: u64,
 }
 impl Formats {
-    pub(super) fn observe(&mut self, receipt: &Value, run: &str) -> bool {
-        if run.is_empty() || receipt["run_id"] != run {
+    // A rebuilt export describes all its tables in 'tables'. A copy of the
+    // original output has a separate list per format under 'published'.
+    // Never infer table coverage from the active tab, file count or extension.
+    pub(super) fn observe(&mut self, receipt: &Value, run: &str, course: usize) -> bool {
+        *self = Self::default();
+        let target = readout::key(course);
+        if run.is_empty()
+            || target.is_empty()
+            || receipt["run_id"] != run
+            || receipt["chart_export"] == true
+            || receipt["review_export"] == true
+            || (receipt["scope"] == "current" && receipt["current_table"] != target)
+        {
             return false;
         }
-        if self.run != run {
-            self.run = run.to_owned();
-            self.written.fill(false);
-        }
-        for (flag, format) in self.written.iter_mut().zip(FORMATS) {
-            if rows(&receipt["files"])
+        for format in ["csv", "xlsx"] {
+            let tables = if receipt["from_snapshot"] == true {
+                &receipt["tables"]
+            } else {
+                &receipt["published"][format]
+            };
+            if let Some(count) = rows(tables)
                 .iter()
-                .any(|file| file["format"] == format && !field(file, "path").is_empty())
+                .find(|t| t["key"] == target)
+                .and_then(|t| t["rows"].as_u64())
+                && count > 0
+                && rows(&receipt["files"])
+                    .iter()
+                    .any(|file| file["format"] == format && !field(file, "path").is_empty())
                 && !rows(&receipt["missing_formats"])
                     .iter()
                     .any(|f| f == format)
             {
-                *flag = true;
+                self.run = run.to_owned();
+                self.table = target.to_owned();
+                self.format = format.to_uppercase();
+                self.row_count = count;
+                return true;
             }
         }
-        self.written.iter().all(|v| *v)
+        false
     }
-    pub(super) fn missing(&self, run: &str) -> String {
-        FORMATS
+    pub(super) fn matches(&self, run: &str, course: usize, row_count: u64) -> bool {
+        self.run == run
+            && !run.is_empty()
+            && self.table == readout::key(course)
+            && matches!(self.format.as_str(), "CSV" | "XLSX")
+            && row_count > 0
+            && self.row_count == row_count
+    }
+    pub(super) fn summary(&self, run: &str, course: usize) -> Option<String> {
+        self.matches(run, course, self.row_count).then(|| {
+            format!(
+                "「{}」的 {} 行已导出为 {}。",
+                results::result_name(&self.table),
+                self.row_count,
+                self.format
+            )
+        })
+    }
+    // Use the open receipt only. A local bookmark never stores the directory,
+    // file names or contents of an export.
+    pub(super) fn receipt(&self, export: &Value, course: usize) -> Option<String> {
+        let mut note = self.summary(field(export, "run_id"), course)?;
+        let files = rows(&export["files"]);
+        let formats = files
             .iter()
-            .enumerate()
-            .filter(|(i, _)| self.run != run || !self.written[*i])
-            .map(|(_, fmt)| fmt.to_uppercase())
-            .collect::<Vec<_>>()
-            .join("、")
+            .map(|f| field(f, "format"))
+            .filter(|fmt| !fmt.is_empty())
+            .collect::<std::collections::BTreeSet<_>>();
+        let names = files
+            .iter()
+            .filter(|f| field(f, "format").eq_ignore_ascii_case(&self.format))
+            .filter_map(|f| field(f, "path").rsplit(['/', '\\']).next())
+            .filter(|name| !name.is_empty())
+            .collect::<Vec<_>>();
+        if files.len() > 1 {
+            note.push_str(&format!(
+                "本次 {} 种格式，共 {} 个文件。",
+                formats.len(),
+                files.len()
+            ));
+        }
+        if let Some(name) = names.iter().find(|name| {
+            names.len() == 1
+                || (self.format == "CSV" && name.ends_with(&format!("{}.csv", self.table)))
+        }) {
+            note.push_str(&format!("核对 {name}。"));
+        } else {
+            note.push_str("请核对文件名和保存位置。");
+        }
+        Some(note)
+    }
+    pub(super) fn missing(&self, run: &str, course: usize) -> String {
+        if self.summary(run, course).is_some() {
+            return String::new();
+        }
+        format!(
+            "本次未核实「{}」的完整数据。请关闭回执，切到这张表，选「仅当前表」导出 CSV 或 Excel。",
+            results::result_name(readout::key(course))
+        )
     }
 }
 
@@ -99,7 +172,7 @@ impl Bookmark {
             .config[key] = param.default_value.clone();
         ensure!(
             from_graph(baseline, s.pid(), &original, s.ws.corpus.len()),
-            "还改动过其他节点或连线。请退出练习，恢复这些改动，或新建一套练习。"
+            "其他节点或连线也有变化。请在「工作流」核对改动。只改这一个参数，才能判断它的影响。"
         );
         Ok(())
     }
@@ -149,9 +222,9 @@ impl Bookmark {
                 (self.baseline(s), s.project().and_then(Project::latest))
             && !same_dictionary(first, current)
         {
-            return "两次运行用的词表不同。请退出练习，恢复原词表后再继续，或新建一套练习。".into();
+            return "两次运行用的词表不同。请在「词表中心」核对规则。恢复第一次的词表再运行，才能只比较参数的影响。".into();
         }
-        "已收到运行结果，但无法核对练习数据。请检查导入的 18 篇文档、工作流和结果表。".into()
+        "已收到运行结果，但无法核对练习数据。请检查导入的 18 条原文、工作流和结果表。".into()
     }
 }
 #[cfg(test)]
@@ -187,19 +260,69 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn four_formats_can_be_exported_separately_but_must_belong_to_one_run() {
+    fn one_data_format_for_the_target_table_of_the_current_run_is_enough() {
         let mut written = Formats::default();
-        let mut out = json!({"run_id":"a","files":[{"format":"csv","path":"a.csv"},{"format":"html","path":"a.html"}]});
-        assert!(!written.observe(&out, "a"));
-        out["files"] = json!([{"format":"xlsx","path":"a.xlsx"},{"format":"png","path":"a.png"}]);
-        out["missing_formats"] = json!(["png"]);
-        assert!(!written.observe(&out, "a"));
-        assert_eq!(written.missing("a"), "PNG");
-        out["missing_formats"] = json!([]);
-        assert!(!written.observe(&out, "b"));
-        assert!(written.observe(&out, "a"));
-        out["run_id"] = json!("b");
-        assert!(!written.observe(&out, "b"));
-        assert_eq!(written.missing("b"), "CSV、HTML");
+        let mut out = json!({"run_id":"a","scope":"current","current_table":"frequency_table",
+            "from_snapshot":true,"tables":[{"key":"frequency_table","rows":20}],
+            "files":[{"format":"csv","path":"a.csv"}]});
+        assert!(written.observe(&out, "a", 0));
+        assert!(written.matches("a", 0, 20));
+        assert!(!written.matches("a", 0, 19));
+        assert!(
+            written
+                .summary("a", 0)
+                .unwrap()
+                .contains("20 行已导出为 CSV")
+        );
+        assert!(!written.observe(&out, "b", 0));
+        assert!(!written.observe(&out, "a", 2));
+        assert!(written.missing("a", 2).contains("机构与关键词"));
+        out["current_table"] = json!("keyword_result");
+        assert!(!written.observe(&out, "a", 0));
+        out["scope"] = json!("include");
+        out["files"] = json!([{"format":"xlsx","path":"a.xlsx"}]);
+        assert!(written.observe(&out, "a", 0));
+        out["missing_formats"] = json!(["xlsx"]);
+        assert!(!written.observe(&out, "a", 0));
+        assert!(written.summary("a", 0).is_none());
+    }
+    #[test]
+    fn receipt_distinguishes_formats_files_and_the_target_table() {
+        let mut written = Formats::default();
+        let out = json!({"run_id":"b","scope":"include","from_snapshot":true,
+        "tables":[{"key":"institution_keyword_cooccurrence","rows":54},{"key":"keyword_result","rows":97}],
+        "files":[
+            {"format":"csv","path":"project/keyword_result.csv"},
+            {"format":"csv","path":r"project\institution_keyword_cooccurrence.csv"},
+            {"format":"xlsx","path":"project/tables.xlsx"},
+            {"format":"html","path":"project/report.html"},
+            {"format":"png","path":"project/a.png"},
+            {"format":"png","path":"project/b.png"}
+        ]});
+        assert!(written.observe(&out, "b", 2));
+        let note = written.receipt(&out, 2).unwrap();
+        assert!(note.contains("4 种格式，共 6 个文件"));
+        assert!(note.contains("54 行") && note.contains("institution_keyword_cooccurrence.csv"));
+        assert!(!note.contains("keyword_result.csv") && !note.contains("project"));
+        assert!(!serde_json::to_string(&written).unwrap().contains(".csv"));
+    }
+    #[test]
+    fn only_the_format_that_actually_contains_the_table_can_count() {
+        let mut written = Formats::default();
+        let mut out = json!({"run_id":"a","scope":"original","from_snapshot":false,
+            "published":{"xlsx":[{"key":"keyword_result","rows":97}],
+                         "csv":[{"key":"institution_keyword_cooccurrence","rows":54}]},
+            "files":[{"format":"xlsx","path":"a.xlsx"},{"format":"png","path":"a.png"}]});
+        assert!(!written.observe(&out, "a", 2));
+        out["files"] = json!([{"format":"csv","path":""}]);
+        assert!(!written.observe(&out, "a", 2));
+        out["files"][0]["path"] = json!("table.csv");
+        assert!(written.observe(&out, "a", 2));
+        assert!(written.summary("a", 2).unwrap().contains("54 行"));
+        out["published"]["csv"][0]["rows"] = json!(0);
+        assert!(!written.observe(&out, "a", 2));
+        let prior: Formats =
+            serde_json::from_value(json!({"run":"a","written":[true,true,true,true]})).unwrap();
+        assert!(prior.summary("a", 2).is_none());
     }
 }

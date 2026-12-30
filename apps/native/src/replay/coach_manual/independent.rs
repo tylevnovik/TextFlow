@@ -27,7 +27,7 @@ impl Walk<'_> {
 
     pub(super) fn snapshot(&self, step: usize, cx: &mut AsyncApp) -> Result<Value> {
         self.host.update(cx,|s,_,_|{
-            let key=["frequency_table","cooccurrence_table","institution_keyword_cooccurrence"][self.lesson as usize];
+            let key=self.lesson.practice().table;
             let flow=&s.graph.draft;
             // Compare the meaningful data, omitting fresh IDs, paths and times.
             let details=match step{
@@ -36,15 +36,23 @@ impl Walk<'_> {
                 4|5=>json!([s.dict.kind,rows(&s.dict.loaded["entries"]).iter().map(|v|json!([v["source"],v["enabled"]])).collect::<Vec<_>>()]),
                 12|16=>s.project().unwrap().results[key].clone(),
                 13=>s.selected().map(|v|v.into_owned()).unwrap_or_default(),
-                14=>json!(s.analysis.evidence.is_some()),
+                14=>{
+                    let reader = s.analysis.evidence.as_ref().context("no concordance")?;
+                    let data = &reader.data;
+                    json!([reader.doc, reader.occurrence, data.result_key, data.target,
+                        data.occurrences, data.window, data.documents])
+                }
                 18=>{
                     let report=s.export.as_ref().context("no export receipt")?;
                     super::super::coach::check_export(report)?;
-                    let mut extensions=rows(&report["files"]).iter().filter_map(|file|{
-                        std::path::Path::new(field(file,"path")).extension()?.to_str()
-                    }).collect::<Vec<_>>();
-                    extensions.sort_unstable();
-                    json!(extensions)
+                    let [file] = rows(&report["files"]) else {
+                        anyhow::bail!("expected one exported CSV")
+                    };
+                    let path = std::path::Path::new(field(file, "path"));
+                    // Compare all rows of the second run, including the ones
+                    // outside the project's small in-memory preview.
+                    json!([report["current_table"], report["tables"][0]["rows"],
+                        path.file_name().and_then(|n| n.to_str()), fs::read_to_string(path)?])
                 }
                 _=>Value::Null,
             };
@@ -94,17 +102,23 @@ impl Walk<'_> {
                         format!("ordinary step {step}.{controls} {:?}", gesture.target)
                     });
                 }
+                if gesture.target == control("form-select-scope") {
+                    host.key("home", cx)?;
+                    host.key("down", cx)?;
+                    host.key("enter", cx)?;
+                    host.ready(cx).await?;
+                }
                 if let Some(value) = &gesture.value {
                     host.type_value(value, cx).await?
                 }
                 ensure!(
-                    host.update(cx, |s, _, _| !s.practice_locked()
+                    host.update(cx, |s, _, _| !s.practice_visible()
                         && s.prefs.orb_hidden
                         && s.coach.active_course().is_none())?,
                     "the independent project unexpectedly activated the coach"
                 );
                 if matches!(&gesture.target,Subject::Control(t) if t.starts_with("file-place-"))
-                    || gesture.target == control("form-input-body")
+                    || gesture.target == control("import-suggest")
                     || (step == 6 && gesture.target == control("add-node") && controls < 4)
                 {
                     host.frame(
@@ -133,7 +147,7 @@ impl Walk<'_> {
                         .map(|e| e.form.title.clone()))?
                 );
             }
-            if matches!(step, 3 | 9 | 13 | 18) {
+            if matches!(step, 3 | 9 | 13 | 14 | 18) {
                 host.frame(&self.lesson.frame(&format!("independent-{step:02}")), cx)
                     .await?;
             }
@@ -149,7 +163,7 @@ impl Walk<'_> {
                 report.as_bytes(),
             )?;
         }
-        if self.lesson == Lesson::Patents {
+        if self.lesson == Lesson::Batteries {
             host.update(cx, |s, w, cx| {
                 s.prefs.orb_hidden = false;
                 s.coach_home(w, cx);
@@ -166,6 +180,18 @@ impl Host {
             Subject::Page(p) => format!("plain-page-{}", p.label()),
             Subject::Control(name) if name == "form-commit" => "form-submit".into(),
             Subject::Control(name) => format!("plain-{name}"),
+            Subject::Port(id, output, port) => {
+                let index = self
+                    .update(cx, |s, _, _| {
+                        let node = s.graph.draft.node(id)?;
+                        let side = if *output { &node.outputs } else { &node.inputs };
+                        side.iter().position(|p| p.port_id == *port)
+                    })?
+                    .context("no matching port in the ordinary graph")?;
+                return self
+                    .pin(id, if *output { "out" } else { "in" }, index, cx)
+                    .await;
+            }
             _ => anyhow::bail!("no ordinary equivalent for {target:?}"),
         };
         let virtual_group = [

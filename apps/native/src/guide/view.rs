@@ -220,11 +220,7 @@ impl Guide {
                 d.child(
                     link("guide-action", "查看对应操作", p).on_click(cx.listener(
                         move |s, _, w, cx| {
-                            if s.busy.is_none()
-                                && s.editor.is_none()
-                                && s.files.is_none()
-                                && !s.practice_locked()
-                            {
+                            if s.busy.is_none() && s.editor.is_none() && s.files.is_none() {
                                 s.close_guide(w, cx);
                                 s.coach_question(topic, w, cx);
                             }
@@ -266,7 +262,13 @@ impl Guide {
             .child(scroll("guide-reader", &self.reader, body))
     }
 
-    pub(crate) fn render(&self, w: &Window, p: Palette, cx: &Context<Studio>) -> Div {
+    pub(crate) fn render(
+        &self,
+        w: &Window,
+        p: Palette,
+        studio: &Studio,
+        cx: &Context<Studio>,
+    ) -> Div {
         let size = w.viewport_size();
         let width = (f32::from(size.width) - 44.).min(1000.);
         let height = (f32::from(size.height) - 42.).min(740.);
@@ -308,6 +310,7 @@ impl Guide {
             )
             .child(
                 mini("close-guide", Icon::X, "关闭使用指南  ·  Esc", p)
+                    .map(|b| studio.orb_exclusion(b.relative()))
                     .on_click(cx.listener(|s, _, w, cx| s.close_guide(w, cx))),
             );
         let content = row()
@@ -337,26 +340,29 @@ impl Guide {
         let footer = row()
             .flex_shrink_0()
             .px(px(18.))
-            .h(px(if small { 38. } else { 44. }))
+            // A full button height leaves a clear spot between the shortcuts
+            // and the chapter links, even at fractional desktop scaling.
+            .h(px(52.))
             .gap(px(10.))
             .border_t_1()
             .border_color(rgb(line(p)))
-            .child(tiny(
-                "↑ ↓  切换章节     PgUp  PgDn  翻页     Ctrl + F  搜索",
-                p,
+            .child(studio.orb_exclusion(
+                tiny("↑ ↓  切换章节     PgUp  PgDn  翻页     Ctrl + F  搜索", p).relative(),
             ))
             .child(gap())
             .when(n <= 1, |d| {
-                d.child(link("guide-reset", "返回全部章节", p).on_click(cx.listener(
-                    |s, _, w, cx| {
-                        if let Some(g) = s.guide.as_ref() {
-                            g.input.update(cx, |t, cx| {
-                                t.set_value("", w, cx);
-                                t.focus(w, cx)
-                            });
-                        }
-                    },
-                )))
+                d.child(
+                    studio
+                        .orb_exclusion(link("guide-reset", "返回全部章节", p).relative())
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            if let Some(g) = s.guide.as_ref() {
+                                g.input.update(cx, |t, cx| {
+                                    t.set_value("", w, cx);
+                                    t.focus(w, cx)
+                                });
+                            }
+                        })),
+                )
             })
             .when(n > 1, |d| {
                 d.children(
@@ -365,7 +371,8 @@ impl Guide {
                         ("guide-next", "下一节", true),
                     ]
                     .map(|(id, label, next)| {
-                        link(id, label, p)
+                        studio
+                            .orb_exclusion(link(id, label, p).relative())
                             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if let Some(g) = s.guide.as_mut() {
@@ -376,19 +383,15 @@ impl Guide {
                     }),
                 )
             });
-        let panel = col()
+        let panel = document_sheet(p)
             .id("guide-sheet")
             .role(Role::Dialog)
             .aria_label("离线使用指南")
             .w(px(width))
             .h(px(height))
-            .bg(rgb(area(p)))
-            .rounded(px(21.))
-            .shadow(p.floating_shadow(true))
-            .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(top)
-            .child(content)
+            .child(studio.orb_exclusion(content.relative()))
             .child(footer);
         col()
             .absolute()

@@ -1,6 +1,50 @@
 use super::*;
 use gpui_liquid_glass::{Form as GlassForm, empty_state};
 
+mod surfaces;
+pub(crate) use surfaces::{document_sheet, frosted_sheet, workbench_canvas, workbench_panel};
+
+// Studio inherits the pinned library's interface face for Latin labels
+// and digits. Use installed families for Chinese throughout the same tree,
+// including combo boxes, tables and floating sheets. Never ship a font or
+// replace the OS fallback for glyphs outside these families.
+fn chinese_families(cx: &App) -> &'static [&'static str] {
+    static FAMILIES: std::sync::OnceLock<Vec<&str>> = std::sync::OnceLock::new();
+    FAMILIES.get_or_init(|| {
+        let names = cx.text_system().all_font_names();
+        [
+            "PingFang SC",
+            "Noto Sans SC",
+            "Source Han Sans CN",
+            "Microsoft YaHei UI",
+            "Microsoft YaHei",
+            "Noto Sans CJK SC",
+        ]
+        .into_iter()
+        .filter(|family| names.iter().any(|n| n == family))
+        .collect()
+    })
+}
+
+pub(super) fn reader_family(cx: &App) -> &'static str {
+    chinese_families(cx)
+        .first()
+        .copied()
+        .unwrap_or_else(|| appearance::interface_font(cx))
+}
+
+pub(super) fn studio_typography(mut root: Div, cx: &App) -> Div {
+    static FALLBACKS: std::sync::OnceLock<FontFallbacks> = std::sync::OnceLock::new();
+    let families = chinese_families(cx);
+    if !families.is_empty() {
+        let fallback = FALLBACKS.get_or_init(|| {
+            FontFallbacks::from_fonts(families.iter().map(|s| s.to_string()).collect())
+        });
+        root.text_style().font_fallbacks = Some(fallback.clone());
+    }
+    root
+}
+
 pub fn clip(s: &str, n: usize) -> String {
     let mut chars = s.chars();
     let mut t = chars.by_ref().take(n).collect::<String>();
@@ -50,7 +94,7 @@ pub fn gradient(a: u32, b: u32, angle: f32) -> Background {
 }
 pub fn paper(p: Palette) -> Div {
     col()
-        .rounded(px(15.))
+        .rounded(p.radius(12., gpui_liquid_glass::surfaces::metrics::LIST_RADIUS))
         .border_1()
         .border_color(rgb(line(p)))
         .bg(rgb(area(p)))

@@ -1,15 +1,41 @@
 //! First-use walkthrough. All navigation and changes to introduction preferences
 //! go through the same visible controls as a new user's first session.
-use super::*;
+use super::{
+    coach::{blank_form, blank_project},
+    *,
+};
 use crate::coach::Subject;
 use std::fmt::Write as _;
+
+pub(super) mod notes;
+mod short;
 
 type Snapshot = (String, usize, usize, Subject, String);
 const DESKTOP: (f32, f32) = (1280., 800.);
 const SMALL: (f32, f32) = (724., 501.);
 const COLUMNS: &str = "frame,scene,index,total,subject,x,y,width,height,card_x,card_y,card_width,card_height,explanation\n";
 
+// Only the coach's own copy is checked. Research questions, the text of an
+// article, editable form fields and user searches may contain punctuation.
+pub(super) fn guide_copy(scene: &str, title: &str, body: &str) -> Result<()> {
+    for part in [title, body] {
+        ensure!(
+            !part.trim().is_empty()
+                && !part.contains(['？', '?', '…'])
+                && !part.contains("...")
+                && !part.trim_end().ends_with(['，', '、', '：', ',']),
+            "{scene}: the coach left a question or unfinished explanation: {part:?}"
+        );
+    }
+    Ok(())
+}
+
 impl Host {
+    pub(super) fn check_short_copy(&self, scene: &str, cx: &mut AsyncApp) -> Result<()> {
+        let (title, body) = self.update(cx, |s, _, _| s.short_story())?;
+        guide_copy(scene, &title, &body)
+    }
+
     /// Take the same first-launch path as an ordinary project up to the
     /// choice of a lesson. Only its own prompts should appear from then on.
     pub(super) async fn first_course(&self, cx: &mut AsyncApp) -> Result<()> {
@@ -17,16 +43,20 @@ impl Host {
         self.ready(cx).await?;
         let before = self.first_launch(cx)?;
         fs::write(self.output.join("introduction.csv"), COLUMNS)?;
-        self.follow_visit(cx).await?;
-        self.frame("first-choose-course", cx).await?;
         self.check_choices(before, cx)?;
+        self.frame("first-choose-course", cx).await?;
+        self.manual_choices(cx).await?;
         // Browse before committing. A tab must not create a project, start
         // the lesson, or silently consume another first-visit introduction.
         for index in [1, 2, 0] {
             capture::checked_click(self.h, "coach-courses", index, (24., 16.), cx)?;
             self.ready(cx).await?;
-            self.check_choices(before, cx)?;
-            ensure!(self.update(cx, |s, _, _| s.coach.course == index)?);
+            self.manual_choice(index, cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| s.ws.recent_projects.len() == before
+                    && s.prefs.introductions.is_empty())?,
+                "browsing a topic consumed an introduction or created a project"
+            );
         }
         let visited = self.update(cx, |s, _, _| s.prefs.introductions.clone())?;
         // The same manual replay also checks each individual target, form and
@@ -39,7 +69,7 @@ impl Host {
                 && prefs.introductions == visited
                 && self.update(cx, |s, _, _| s.coach.completed()
                     && s.coach.step_number() == 19
-                    && !s.practice_locked()
+                    && !s.practice_visible()
                     && s.ws.recent_projects.len() == before + 1
                     && !s.prefs.manual_introductions
                     && s.prefs.introductions == visited)?,
@@ -69,7 +99,7 @@ impl Host {
         self.ready(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.editor.is_none()
-                && !s.practice_locked()
+                && !s.practice_visible()
                 && s.pid() == project
                 && s.ws.recent_projects.len() == before + 1
                 && s.project().is_some_and(|p| p.run_history.len() == 2))?,
@@ -80,28 +110,19 @@ impl Host {
         self.follow_visit(cx).await?;
         self.frame("first-completed", cx).await?;
         self.coach_card_button("coach-own", cx)?;
+        self.personal_project_entry(cx).await?;
         self.ready(cx).await?;
-        self.follow_visit(cx).await?;
+        self.intro_idle(cx)?;
         self.frame("first-own-create", cx).await?;
-        ensure!(self.update(cx, |s, _, _| {
-            s.editor
-                .as_ref()
-                .is_some_and(|e| e.form.title == "我的资料")
-                && s.pid() == project
-        })?);
+        self.initial_project_name("我的资料", cx)?;
+        ensure!(self.update(cx, |s, _, _| s.pid() == project)?);
         self.submit(cx).await?;
-        self.follow_visit(cx).await?;
+        self.intro_idle(cx)?;
         self.frame("first-own-files", cx).await?;
+        self.check_personal_start(cx)?;
         ensure!(
             self.update(cx, |s, _, _| s.pid() != project
-                && s.page == Page::Corpus
                 && s.ws.recent_projects.len() == before + 2
-                && s.ws.corpus.is_empty()
-                && s.graph.draft.nodes.is_empty()
-                && !s.practice_locked()
-                && s.coach.lesson()
-                && s.coach.step_number() == 1
-                && !s.has_example_track()
                 && s.ws
                     .recent_projects
                     .iter()
@@ -115,11 +136,11 @@ impl Host {
         ensure!(
             self.update(cx, |s, _, _| s.page == Page::Projects
                 && s.coach.welcome
-                && s.orb_touring()
-                && !s.practice_locked()
+                && !s.orb_touring()
+                && !s.practice_visible()
                 && !s.prefs.manual_introductions
                 && s.prefs.introductions.is_empty())?,
-            "first launch must introduce the project list before course selection"
+            "first launch must offer real choices without requiring a project tour"
         );
         self.update(cx, |s, _, _| s.ws.recent_projects.len())
     }
@@ -128,22 +149,107 @@ impl Host {
         self.intro_idle(cx)?;
         for id in [
             "coach-blank",
-            "coach-start",
+            "coach-manual",
             "coach-reference",
             "coach-short",
         ] {
             self.visible_target(id, 0, cx)?;
         }
+        self.intro_absent(&["coach-start", "coach-courses", "coach-reference-1"], cx)?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.welcome
                 && s.page == Page::Projects
                 && s.ws.recent_projects.len() == before
-                && !s.practice_locked()
+                && !s.practice_visible()
                 && s.editor.is_none()
                 && !s.prefs.manual_introductions
-                && s.prefs.introductions.len() == 1
-                && s.prefs.introductions.contains("projects"))?,
+                && s.prefs.introductions.iter().all(|id| id == "projects"))?,
             "browsing the first-launch choices opened a project or changed another introduction"
+        );
+        Ok(())
+    }
+
+    /// Always draw a fresh frame. A probe from a previous chooser or a
+    /// dismissed form must not stand in for a currently available action.
+    fn intro_absent(&self, ids: &[&str], cx: &mut AsyncApp) -> Result<()> {
+        self.visible_target("coach-open", 0, cx)?;
+        self.update(cx, |_, _, cx| -> Result<()> {
+            let rects = &cx.global::<capture::Preview>().rects;
+            for &id in ids {
+                ensure!(
+                    rects.get(id).is_none_or(Vec::is_empty),
+                    "unexpected control {id}"
+                );
+            }
+            Ok(())
+        })?
+    }
+
+    fn manual_choice(&self, index: usize, cx: &mut AsyncApp) -> Result<()> {
+        self.intro_idle(cx)?;
+        self.visible_target("coach-start", 0, cx)?;
+        self.visible_target("coach-choices", 0, cx)?;
+        self.intro_absent(&["coach-short", "coach-reference", "coach-blank"], cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| s.coach.welcome
+                && s.coach.course == index
+                && !s.practice_visible()
+                && s.editor.is_none())?,
+            "manual topic {index} prematurely started a project or a lesson"
+        );
+        Ok(())
+    }
+
+    fn initial_project_name(&self, name: &str, cx: &mut AsyncApp) -> Result<()> {
+        ensure!(
+            self.update(cx, |s, _, cx| blank_form(s)
+                && !s.orb_touring()
+                && s.editor
+                    .as_ref()
+                    .and_then(|e| e.line_input("name"))
+                    .is_some_and(|input| input.read(cx).value().as_str() == name))?,
+            "expected the ordinary blank project form with an editable name {name:?}"
+        );
+        if !name.is_empty() {
+            self.guided_submit(cx)?;
+        }
+        Ok(())
+    }
+
+    fn guided_submit(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.check_short_copy("project or statistics form", cx)?;
+        self.intro_absent(&["short-do", "short-finish", "tour-next"], cx)?;
+        self.assistant_clear(true, &[("form-submit", 0)], cx)?;
+        let button = self.visible_target("form-submit", 0, cx)?;
+        let highlight = self.visible_target("orb-highlight", 0, cx)?;
+        ensure!(
+            button.contains(&highlight.center())
+                && self.update(cx, |s, _, _| s
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| s.short_instruction().contains(e.form.confirm)))?,
+            "the prompt must name and point at the form's actual submit action: {button:?}, {highlight:?}"
+        );
+        Ok(())
+    }
+
+    fn check_personal_start(&self, cx: &mut AsyncApp) -> Result<()> {
+        ensure!(
+            self.update(cx, |s, _, _| blank_project(s)
+                && s.accepts_files()
+                && !s.import.active
+                && s.import.paths.is_empty()
+                && s.analysis.quick.is_none()
+                && s.analysis.evidence.is_none()
+                && !s.practice_visible()
+                && !s.has_example_track()
+                && !s.prefs.short_lessons.contains(s.pid())
+                && s.coach.lesson()
+                && s.coach.active_course().is_none()
+                && s.coach.step_number() == 1
+                && s.coach_target() == Some("import")
+                && s.project().is_some_and(|p| p.name == "我的资料"))?,
+            "personal guidance must wait for a file in its own empty project"
         );
         Ok(())
     }
@@ -201,6 +307,8 @@ impl Host {
         capture::resize(self.h, DESKTOP, cx).await?;
         self.frame("intro-opening", cx).await?;
         let before = self.first_launch(cx)?;
+        self.check_choices(before, cx)?;
+        self.coach_card_button("orb-tour", cx)?;
         let projects = self.intro_walk("projects", &mut report, cx).await?;
         for anchor in [
             Subject::Region("navigation"),
@@ -212,17 +320,16 @@ impl Host {
         }
         self.frame("intro-courses", cx).await?;
         self.check_choices(before, cx)?;
-        self.coach_card_button("coach-blank", cx)?;
+        self.browse_choices(before, cx).await?;
+        // An ordinary Ctrl+N after cancelling the guided entry must still
+        // open the regular empty form and its optional first-use tour.
+        self.key("ctrl-n", cx)?;
         let create = self.intro_walk("create", &mut report, cx).await?;
+        self.initial_project_name("", cx)?;
         ensure!(
             create.contains(&Subject::Field("name".into()))
                 && create.contains(&Subject::Field("starter".into()))
-                && self.update(cx, |s, _, _| s.ws.recent_projects.len() == before
-                    && s.editor.as_ref().is_some_and(|e| e.form.title == "新建项目"
-                        && e.form
-                            .fields
-                            .iter()
-                            .any(|f| f.key == "starter" && f.value == "false")))?,
+                && self.update(cx, |s, _, _| s.ws.recent_projects.len() == before)?,
             "the project tour must leave the ordinary blank form open: {create:?}"
         );
         self.enter("name", "我的阅读笔记", cx)?;
@@ -235,33 +342,21 @@ impl Host {
             "empty corpus tour missed the import controls: {corpus:?}"
         );
         ensure!(
-            self.update(cx, |s, _, _| s.page == Page::Corpus
+            self.update(cx, |s, _, _| blank_project(s)
                 && s.ws.recent_projects.len() == before + 1
                 && s.project().is_some_and(|p| p.name == "我的阅读笔记")
                 && !s.has_example_track()
+                && !s.coach.lesson()
+                && !s.prefs.short_lessons.contains(s.pid())
+                && !s.prefs.lessons.contains_key(s.pid())
                 && s.accepts_files()
-                && s.ws.corpus.is_empty()
-                && s.graph.draft.nodes.is_empty()
                 && !s.import.active)?,
             "the blank project contains example data or does not accept files"
         );
         let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
         let path = self.output.join("阅读笔记.csv");
-        fs::write(
-            &path,
-            include_bytes!("../../../../fixtures/native-smoke.csv"),
-        )?;
-        let position = point(px(680.), px(424.));
-        capture::file_drop(
-            self.h,
-            FileDropEvent::Entered {
-                position,
-                paths: ExternalPaths(vec![path.clone()].into()),
-            },
-            cx,
-        )?;
-        capture::file_drop(self.h, FileDropEvent::Pending { position }, cx)?;
-        capture::file_drop(self.h, FileDropEvent::Submit { position }, cx)?;
+        notes::write(&path)?;
+        self.drop_reading_notes(&path, cx)?;
         let import = self.intro_walk("import", &mut report, cx).await?;
         for id in [
             "import-source",
@@ -279,7 +374,7 @@ impl Host {
         })?;
         let body = textflow_core::ingest::field_list(&template);
         ensure!(
-            preview["samples"][0]["count"] == 18
+            notes::preview(&preview)
                 && !body.is_empty()
                 && self.update(cx, |s, _, _| s.import.active
                     && s.import.paths == [path.clone()]
@@ -419,79 +514,87 @@ impl Host {
                     ))?,
             "reviewing a page changed project data or re-enabled automatic introductions"
         );
-        self.short_course(cx).await
+        self.short_course(&path, cx).await
     }
 
-    async fn short_course(&self, cx: &mut AsyncApp) -> Result<()> {
-        let before = self.update(cx, |s, _, _| s.ws.recent_projects.len())?;
-        self.coach_card_button("coach-home", cx)?;
-        self.frame("compact-short-choices", cx).await?;
-        self.coach_card_button("coach-short", cx)?;
-        self.submit(cx).await?;
-        let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
-        ensure!(
-            self.update(cx, |s, _, _| s.prefs.short_lessons.contains(&project)
-                && s.ws.recent_projects.len() == before + 1
-                && s.ws.corpus.is_empty()
-                && s.graph.draft.nodes.is_empty()
-                && !s.import.active
-                && !s.practice_locked())?,
-            "short practice must start in its own blank project"
-        );
-        self.coach_card_button("short-do", cx)?;
-        self.frame("compact-short-preview", cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.import.active
-                && s.import.preview["samples"][0]["count"] == 3
-                && s.ws.corpus.is_empty())?,
-            "short practice did not stop for confirmation"
-        );
-        self.coach_card_button("short-do", cx)?;
+    pub(super) fn drop_reading_notes(
+        &self,
+        path: &std::path::Path,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        let position = point(px(680.), px(424.));
+        capture::file_drop(
+            self.h,
+            FileDropEvent::Entered {
+                position,
+                paths: ExternalPaths(vec![path.to_owned()].into()),
+            },
+            cx,
+        )?;
+        capture::file_drop(self.h, FileDropEvent::Pending { position }, cx)?;
+        capture::file_drop(self.h, FileDropEvent::Submit { position }, cx)
+    }
+
+    async fn browse_choices(&self, before: usize, cx: &mut AsyncApp) -> Result<()> {
+        let original = self.update(cx, |s, _, _| s.pid().to_owned())?;
+        self.manual_choices(cx).await?;
+        for (i, name) in [(1, "batteries"), (2, "institutions")] {
+            capture::checked_click(self.h, "coach-courses", i, (24., 16.), cx)?;
+            self.frame(&format!("intro-manual-{name}"), cx).await?;
+            self.manual_choice(i, cx)?;
+        }
+        self.coach_card_button("coach-choices", cx)?;
         self.ready(cx).await?;
-        ensure!(self.update(cx, |s, _, _| s.ws.corpus.len() == 3 && !s.import.active)?);
-        self.coach_card_button("short-do", cx)?;
-        self.submit(cx).await?;
-        self.frame("compact-short-frequency", cx).await?;
+        self.check_choices(before, cx)?;
+        self.coach_card_button("coach-reference", cx)?;
+        self.frame("intro-references", cx).await?;
+        self.intro_absent(&["coach-short", "coach-courses", "coach-start"], cx)?;
+        for i in 1..=3 {
+            self.visible_target(&format!("coach-reference-{i}"), 0, cx)?;
+        }
+        self.coach_card_button("coach-reference-3", cx)?;
+        self.frame("intro-reference-selected", cx).await?;
+        let enter = self.visible_target("tutorial-open-3", 0, cx)?;
+        let highlight = self.visible_target("orb-highlight", 0, cx)?;
+        self.assistant_clear(true, &[("tutorial-open-3", 0)], cx)?;
         ensure!(
-            self.update(cx, |s, _, _| s.analysis.quick.is_some()
-                && s.page == Page::Results
-                && s.analysis.key == "frequency_table"
-                && s.selected().is_some_and(|r| r["term"] == "换乘"
-                    && r["tf"] == 3
-                    && r["df"] == 2))?,
-            "default settings must expose the repeated word and its document count"
+            enter.contains(&highlight.center())
+                && self.update(cx, |s, _, _| s.coach_target() == Some("tutorial-open-3")
+                    && s.pid() == original
+                    && s.page == Page::Projects
+                    && s.editor.is_none()
+                    && s.ws.recent_projects.len() == before)?,
+            "selecting a reference must point at its Enter action and leave the project untouched"
         );
-        capture::resize(self.h, DESKTOP, cx).await?;
-        self.frame("short-frequency", cx).await?;
-        self.coach_card_button("short-do", cx)?;
-        self.frame("short-evidence", cx).await?;
-        ensure!(
-            self.update(cx, |s, _, _| s.analysis.evidence.as_ref().is_some_and(
-                |e| {
-                    let d = &e.data;
-                    d.target.term == "换乘"
-                        && d.occurrences == 3
-                        && d.documents.len() == 2
-                        && ["很方便", "很久"]
-                            .iter()
-                            .all(|text| d.documents.iter().any(|r| r.original.contains(text)))
-                }
-            ))?,
-            "short practice must explain two different opinions from original comments"
-        );
-        capture::resize(self.h, SMALL, cx).await?;
-        self.frame("compact-short-evidence", cx).await?;
-        self.coach_card_button("short-do", cx)?;
+        self.coach_card_button("coach-choices", cx)?;
         self.ready(cx).await?;
+        self.check_choices(before, cx)?;
+        self.coach_card_button("coach-blank", cx)?;
+        self.personal_project_entry(cx).await?;
+        self.frame("intro-own-cancel", cx).await?;
+        self.initial_project_name("我的资料", cx)?;
+        self.select_starter(cx).await?;
+        self.frame("intro-own-starter", cx).await?;
+        self.check_short_copy("personal starter", cx)?;
         ensure!(
-            self.update(cx, |s, _, _| s.pid() == project
-                && s.ws.corpus.len() == 3
-                && s.analysis.evidence.is_some()
-                && s.analysis.quick.is_some()
-                && s.project().is_some_and(|p| p.run_history.is_empty())
-                && s.graph.draft.nodes.is_empty()
-                && !s.prefs.short_lessons.contains(&project))?,
-            "finishing the short practice cleared results or committed a workflow"
+            self.update(cx, |s, _, _| s.short_instruction().contains("预设")
+                && s.pid() == original
+                && s.ws.recent_projects.len() == before)?,
+            "the preset must be opt-in and explain why it changes the guided project"
+        );
+        capture::checked_click(self.h, "form-switch-starter", 0, (12., 12.), cx)?;
+        self.ready(cx).await?;
+        self.initial_project_name("我的资料", cx)?;
+        self.key("escape", cx)?;
+        self.frame("intro-own-back-to-choices", cx).await?;
+        self.check_choices(before, cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.is_none()
+                && s.pid() == original
+                && !s.coach.lesson()
+                && s.ws.recent_projects.len() == before
+                && !s.prefs.introductions.contains("create"))?,
+            "cancelling personal project creation started a lesson or consumed the blank form tour"
         );
         Ok(())
     }
@@ -635,10 +738,10 @@ impl Host {
                 w.draw(cx).clear(cx);
                 let s = self.view.read(cx);
                 ensure!(
-                    !s.practice_locked()
+                    !s.practice_visible()
                         && s.orb_touring()
                         && s.orb_tour_snapshot().as_ref() == Some(step),
-                    "tour moved or overlapped a locked practice step during {name}"
+                    "tour moved or overlapped an active practice step during {name}"
                 );
                 let target = capture::check_target("orb-highlight", 0, (10., 8.), w, cx)?;
                 let card = capture::check_target("coach-panel", 0, (48., 36.), w, cx)?;

@@ -28,36 +28,59 @@ const LESSON: [&str; 18] = [
     "export",
 ];
 
-struct Practice {
+pub(super) struct Practice {
     name: &'static str,
-    title: &'static str,
-    phrase: &'static str,
+    first_id: &'static str,
+    pub(super) title: &'static str,
+    excerpt: &'static str,
+    year: u64,
+    pub(super) institution: &'static str,
+    pub(super) dictionary: &'static str,
+    pub(super) phrase: &'static str,
+    first_mentions: usize,
     analysis: &'static str,
-    table: &'static str,
+    pub(super) table: &'static str,
+    pub(super) sizes: [usize; 2],
     nodes: usize,
     parameter: &'static str,
     initial: u64,
     trial: u64,
 }
 
-const PRACTICES: [Practice; 3] = [
+// Keep these expectations separate from the guide's own row lookup. The
+// first article, selected result, comparison and exported table must agree.
+pub(super) const PRACTICES: [Practice; 3] = [
     Practice {
         name: "transport",
-        title: "轨道交通早高峰换乘调查",
+        first_id: "T01",
+        title: "《城市轨道交通运营管理规定》第三条",
+        excerpt: "城市轨道交通运营管理应当遵循以人民为中心",
+        year: 2018,
+        institution: "交通运输部",
+        dictionary: "交通短语",
         phrase: "轨道交通",
+        first_mentions: 2,
         analysis: "frequency_statistics",
         table: "frequency_table",
+        sizes: [238, 31],
         nodes: 9,
         parameter: "min_term_frequency",
         initial: 1,
         trial: 3,
     },
     Practice {
-        name: "patents",
-        title: "电池液冷板的分流结构",
-        phrase: "液冷板",
+        name: "batteries",
+        first_id: "P01",
+        title: "《新能源汽车废旧动力电池回收和综合利用管理暂行办法》第五条",
+        excerpt: "国家建立和完善废旧动力电池综合利用标准体系",
+        year: 2025,
+        institution: "工业和信息化部、国家发展改革委、生态环境部、交通运输部、商务部、市场监管总局",
+        dictionary: "回收短语",
+        phrase: "综合利用",
+        first_mentions: 4,
         analysis: "cooccurrence_analysis",
         table: "cooccurrence_table",
+        sizes: [1023, 55],
         nodes: 9,
         parameter: "cooccurrence_window",
         initial: 5,
@@ -65,16 +88,82 @@ const PRACTICES: [Practice; 3] = [
     },
     Practice {
         name: "institutions",
-        title: "雨水花园的土壤渗透试验",
-        phrase: "雨水花园",
+        first_id: "R01",
+        title: "《杭州市海绵城市建设管理办法》第二十五条第一款",
+        excerpt: "城乡建设主管部门应当统筹开展海绵城市建设的宣传活动",
+        year: 2023,
+        institution: "杭州市人民政府",
+        dictionary: "海绵城市短语",
+        phrase: "海绵城市",
+        first_mentions: 4,
         analysis: "institution_keyword_analysis",
         table: "institution_keyword_cooccurrence",
+        sizes: [172, 51],
         nodes: 10,
         parameter: "top_k_per_doc",
         initial: 10,
         trial: 3,
     },
 ];
+
+impl Practice {
+    fn first_record(&self, row: &Value) -> bool {
+        let text = field(row, "raw_text");
+        row["doc_id"] == self.first_id
+            && row["title"] == self.title
+            && row["year"] == self.year
+            && row["institution"] == self.institution
+            && text.strip_prefix(self.title).is_some_and(|body| {
+                body.starts_with('\n') && body.trim_start().starts_with(self.excerpt)
+            })
+            && text.matches(self.phrase).count() == self.first_mentions
+    }
+
+    pub(super) fn sample(&self, document: bool, row: &Value) -> bool {
+        match self.table {
+            "frequency_table" => row["term"] == self.phrase && row["tf"] == 21 && row["df"] == 10,
+            "cooccurrence_table" => {
+                let pair = [field(row, "term_a"), field(row, "term_b")];
+                pair.contains(&"动力电池")
+                    && pair.contains(&self.phrase)
+                    && row["cooccurrence_count"] == 98
+                    && row["document_support"] == 18
+            }
+            "institution_keyword_cooccurrence" if document => {
+                row["scope"] == "doc"
+                    && row["doc_id"] == self.first_id
+                    && row["keyword"] == self.phrase
+                    && row["rank"] == 1
+            }
+            "institution_keyword_cooccurrence" => {
+                row["keyword"] == self.phrase
+                    && row["institution"] == self.institution
+                    && row["year"] == self.year
+                    && row["cooccurrence_count"] == 2
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn comparison(&self, caption: &str) -> bool {
+        match self.name {
+            "transport" => {
+                caption.contains("仍出现 21 次，覆盖 10 条")
+                    && caption.contains("21/546")
+                    && caption.contains("21/294")
+            }
+            "batteries" => {
+                caption.contains("从 98 次变为 6 次") && caption.contains("从 18 条变为 3 条")
+            }
+            "institutions" => {
+                caption.contains("从 3 行变为 2 行")
+                    && caption.contains("从 9 条变为 4 条")
+                    && caption.contains("R01 原排第 1")
+            }
+            _ => false,
+        }
+    }
+}
 
 fn table_rows(run: &Value, table: &str) -> Option<u64> {
     rows(&run["artifacts"])
@@ -83,7 +172,7 @@ fn table_rows(run: &Value, table: &str) -> Option<u64> {
         .as_u64()
 }
 
-fn blank_project(s: &Studio) -> bool {
+pub(super) fn blank_project(s: &Studio) -> bool {
     s.page == Page::Corpus
         && s.ws.corpus.is_empty()
         && s.graph.draft.nodes.is_empty()
@@ -102,7 +191,7 @@ fn blank_project(s: &Studio) -> bool {
         })
 }
 
-fn blank_form(s: &Studio) -> bool {
+pub(super) fn blank_form(s: &Studio) -> bool {
     s.editor.as_ref().is_some_and(|e| {
         e.form.title == "新建项目"
             && e.line_input("name").is_some()
@@ -120,18 +209,7 @@ fn selected_example(s: &Studio, course: &Practice) -> bool {
     if s.page != Page::Results || s.analysis.key != course.table || s.analysis.quick.is_some() {
         return false;
     }
-    match course.table {
-        "frequency_table" => row["term"] == course.phrase,
-        "cooccurrence_table" => {
-            let pair = [field(&row, "term_a"), field(&row, "term_b")];
-            pair.contains(&course.phrase) && pair.contains(&"电池")
-        }
-        _ => {
-            !field(&row, "keyword").is_empty()
-                && !field(&row, "institution").is_empty()
-                && row["cooccurrence_count"].as_u64().is_some_and(|n| n > 0)
-        }
-    }
+    course.sample(false, &row)
 }
 
 fn evidence(s: &Studio, course: &Practice, selected: &Value) -> bool {
@@ -163,7 +241,7 @@ fn evidence(s: &Studio, course: &Practice, selected: &Value) -> bool {
                 && data.documents.len() == 1
                 && selected["keyword"] == data.target.term
                 && s.selected().is_some_and(|row| {
-                    row["scope"] == "doc" && row["doc_id"] == data.documents[0].id
+                    course.sample(true, &row) && row["doc_id"] == data.documents[0].id
                 })
                 && s.ws.corpus.iter().any(|doc| {
                     doc["doc_id"] == data.documents[0].id
@@ -179,14 +257,24 @@ pub(super) fn check_export(export: &Value) -> Result<()> {
         rows(&export["missing_formats"]).is_empty(),
         "missing export format"
     );
-    for extension in ["csv", "xlsx", "png", "html"] {
-        let path = rows(&export["files"])
-            .iter()
-            .map(|file| std::path::Path::new(field(file, "path")))
-            .find(|path| path.extension().is_some_and(|ext| ext == extension))
-            .with_context(|| format!("missing {extension} export"))?;
-        ensure!(path.metadata()?.len() > 0, "empty {extension} export");
-    }
+    let [table] = rows(&export["tables"]) else {
+        anyhow::bail!("expected the selected analysis table only")
+    };
+    ensure!(
+        export["scope"] == "current"
+            && !field(export, "current_table").is_empty()
+            && table["key"] == export["current_table"],
+        "wrong table in CSV receipt"
+    );
+    let file = rows(&export["files"])
+        .iter()
+        .find(|f| f["format"] == "csv")
+        .context("missing CSV export")?;
+    let path = std::path::Path::new(field(file, "path"));
+    ensure!(
+        path.extension().is_some_and(|ext| ext == "csv") && path.metadata()?.len() > 0,
+        "no data in CSV export"
+    );
     Ok(())
 }
 
@@ -246,14 +334,15 @@ fn checkpoint(
                 && s.ws.corpus.is_empty()
                 && rows(&s.import.template["text_build"]["fields"]).len() == 2
                 && rows(&s.import.preview["samples"][0]["examples"][0]["text_sources"]).len() == 2
+                && course.first_record(&s.import.preview["samples"][0]["examples"][0]["mapped"])
         }
         3 => {
             !s.import.active
                 && s.ws.corpus.len() == 18
-                && s.ws.corpus.iter().any(|doc| {
-                    let text = field(doc, "raw_text");
-                    text.starts_with(course.title) && text.contains(course.phrase)
-                })
+                && s.ws
+                    .corpus
+                    .first()
+                    .is_some_and(|doc| course.first_record(doc))
         }
         4 => sheets().is_some_and(|sheet| sheet.entry_count == 0 && sheet.editable),
         5 => {
@@ -289,7 +378,7 @@ fn checkpoint(
             correct_run
                 && run["status"] == "completed"
                 && run["processed_document_count"] == 18
-                && n > 0
+                && n == course.sizes[usize::from(step == 16)] as u64
                 && !s.graph.dirty
         }
         13 => selected_example(s, course),
@@ -316,14 +405,7 @@ fn checkpoint(
                 && fields
                     .iter()
                     .any(|f| f.label == "流程配置" && f.value == "流程版本有变化")
-                && match course.name {
-                    "transport" => summary.contains("仍出现 17 次，覆盖 13 篇"),
-                    "patents" => summary.contains("从 24 次变为 8 次"),
-                    "institutions" => {
-                        summary.contains("从 8 行变为 0 行") && summary.contains("R01 原排第 7")
-                    }
-                    _ => false,
-                }
+                && course.comparison(&summary)
                 && count(&p.run_history[0])
                     .zip(count(&p.run_history[1]))
                     .is_some_and(|(a, b)| summary.contains(&format!("上次 {a}，本次 {b}")))
@@ -334,7 +416,17 @@ fn checkpoint(
                 })
         }),
         18 => {
-            check_export(s.export.as_ref().context("no saved export")?)?;
+            let receipt = s.export.as_ref().context("no saved export")?;
+            check_export(receipt)?;
+            let latest = p.latest().context("missing run for export")?;
+            ensure!(
+                receipt["current_table"] == course.table
+                    && receipt["run_id"] == latest["run_id"]
+                    && receipt["tables"][0]["rows"]
+                        .as_u64()
+                        .is_some_and(|n| n > 0 && Some(n) == count(latest)),
+                "receipt does not match the target table of the second run"
+            );
             s.editor
                 .as_ref()
                 .is_some_and(|editor| editor.form.title.starts_with("导出完成"))
@@ -394,7 +486,24 @@ impl Host {
     }
 
     pub(super) async fn open_reference(&self, cx: &mut AsyncApp) -> Result<()> {
+        let origin = self.update(cx, |s, _, _| s.page)?;
         self.coach_card_button("coach-reference", cx)?;
+        self.ready(cx).await?;
+        self.coach_card_button("coach-reference-1", cx)?;
+        self.ready(cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.page == origin && s.editor.is_none())?);
+        if origin != Page::Projects {
+            self.frame("reference-projects-entry", cx).await?;
+            self.press_tour_target(crate::coach::Subject::Page(Page::Projects), cx)
+                .await?;
+        }
+        let enter = self.visible_target("tutorial-open-1", 0, cx)?;
+        ensure!(
+            self.visible_target("orb-highlight", 0, cx)?
+                .contains(&enter.center()),
+            "the reference guide should point to the actual project Enter control"
+        );
+        capture::checked_click(self.h, "tutorial-open-1", 0, (12., 12.), cx)?;
         self.ready(cx).await?;
         self.visible_target("coach-open", 0, cx)?;
         self.visible_target("coach-panel", 0, cx)?;
@@ -439,6 +548,24 @@ impl Host {
         Ok(())
     }
 
+    // Inspect the rendered text, including the completion card. A complete
+    // caption in the model alone does not prove that its last line fits.
+    pub(super) fn check_practice_copy(&self, name: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.update(cx, |s, w, _| {
+            if s.coach.active_course().is_some() && (s.practice_visible() || s.coach.completed()) {
+                let overflow = s.practice_copy_overflow();
+                ensure!(
+                    overflow <= px(1.),
+                    "{name}: step {} at {:?} hides {overflow:?} of the practice text: {}",
+                    s.coach.step_number(),
+                    w.viewport_size(),
+                    s.coach_instruction()
+                );
+            }
+            Ok(())
+        })?
+    }
+
     async fn coach_frames(&self, name: &str, cx: &mut AsyncApp) -> Result<()> {
         // Keep the current size first so the subsequent click alternates
         // between a full desktop and the smallest supported window.
@@ -448,7 +575,9 @@ impl Host {
         }
         for (prefix, dimensions) in sizes {
             capture::resize(self.h, dimensions, cx).await?;
-            self.frame(&format!("{prefix}coach-{name}"), cx).await?;
+            let frame = format!("{prefix}coach-{name}");
+            self.frame(&frame, cx).await?;
+            self.check_practice_copy(&frame, cx)?;
             if name.ends_with("-01-preview") {
                 let card = self.visible_target("coach-panel", 0, cx)?;
                 let orb = self.visible_target("coach-open", 0, cx)?;
@@ -560,8 +689,28 @@ impl Host {
         Ok(())
     }
 
+    pub(super) async fn manual_choices(&self, cx: &mut AsyncApp) -> Result<()> {
+        if self.visible_target("coach-manual", 0, cx).is_ok() {
+            self.coach_card_button("coach-manual", cx)?;
+            self.ready(cx).await?;
+        }
+        self.visible_target("coach-start", 0, cx)?;
+        ensure!(
+            self.visible_target("coach-short", 0, cx).is_err()
+                && self.visible_target("coach-reference", 0, cx).is_err(),
+            "manual topic selection still offers an unrelated sample"
+        );
+        Ok(())
+    }
+
     pub(super) async fn practice_start(&self, name: &str, cx: &mut AsyncApp) -> Result<()> {
         use crate::coach::Subject;
+        self.manual_choices(cx).await?;
+        let course = self.update(cx, |s, _, _| s.coach.course + 1)?;
+        let capture_steps = std::env::var("TEXTFLOW_CAPTURE_MANUAL_ALL").as_deref() == Ok("1");
+        if capture_steps {
+            self.frame(&format!("course-{course}-topic"), cx).await?;
+        }
         let projects = self.update(cx, |s, _, _| {
             s.recent_folder = Some(s.workspace_dir.clone());
             s.ws.recent_projects.len()
@@ -569,7 +718,7 @@ impl Host {
         self.coach_card_button("coach-start", cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.practice_locked()
+            self.update(cx, |s, _, _| s.practice_visible()
                 && s.ws.recent_projects.len() == projects
                 && s.editor.is_none())?,
             "opening a lesson must not create a project or a form"
@@ -582,6 +731,9 @@ impl Host {
                 == Some(Subject::Control("create".into())))?,
             "the regular create button must be the first action"
         );
+        if capture_steps {
+            self.frame(&format!("course-{course}-create"), cx).await?;
+        }
         self.practice_press(cx).await?;
         ensure!(
             self.update(cx, |s, _, cx| blank_form(s)
@@ -592,9 +744,13 @@ impl Host {
                     ))?,
             "name, description and starter must use the ordinary blank form"
         );
-        self.frame("coach-real-new-project", cx).await?;
+        self.frame(&format!("course-{course}-blank-form"), cx)
+            .await?;
         capture::checked_click(self.h, "practice-hit", 0, (12., 12.), cx)?;
         self.type_value(name, cx).await?;
+        if capture_steps {
+            self.frame(&format!("course-{course}-confirm"), cx).await?;
+        }
         self.practice_press(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.ws.recent_projects.len() == projects + 1
@@ -615,6 +771,9 @@ impl Host {
             },
             cx,
         )?;
+        if let Some(movie) = &self.movie {
+            movie.wait(self, 550, cx)?;
+        }
         for c in value.chars() {
             if c == '\n' {
                 self.key("enter", cx)?;
@@ -635,6 +794,9 @@ impl Host {
                     Ok(())
                 })
             })??;
+            if let Some(movie) = &self.movie {
+                movie.wait(self, 210, cx)?;
+            }
         }
         self.ready(cx).await
     }
@@ -646,7 +808,7 @@ impl Host {
             Ok(match key {
                 "body" => "标题\n摘要".into(),
                 "delimiter" => "\\n".into(),
-                "name" => ["交通短语", "专利短语", "机构研究短语"][index].into(),
+                "name" => course.dictionary.into(),
                 "source" => course.phrase.into(),
                 param if param == course.parameter => course.trial.to_string(),
                 _ => anyhow::bail!("unexpected guided text {key}"),
@@ -662,6 +824,7 @@ impl Host {
                 s.editor.as_ref().map(|e| e.form.title.clone()),
                 s.practice_caption(),
                 s.practice_target(),
+                s.analysis.evidence.as_ref().map(|e| (e.doc, e.occurrence)),
                 s.graph.draft.nodes.len(),
                 s.graph.draft.edges.len(),
             )
@@ -695,6 +858,14 @@ impl Host {
         );
         capture::checked_click(self.h, "practice-hit", 0, (12., 12.), cx)?;
         self.ready(cx).await?;
+        if matches!(&before.4, Some(crate::coach::Subject::Control(id)) if id == "form-select-scope")
+        {
+            // The ordinary export picker lists all tables, then the current table.
+            self.key("home", cx)?;
+            self.key("down", cx)?;
+            self.key("enter", cx)?;
+            self.ready(cx).await?;
+        }
         if let Some(crate::coach::Subject::Control(id)) = &before.4
             && let Some(key) = id.strip_prefix("form-input-")
         {
@@ -731,62 +902,40 @@ impl Host {
         anyhow::bail!("exercise step {step} did not advance")
     }
 
-    async fn practice_blocked(&self, cx: &mut AsyncApp) -> Result<()> {
-        let state = |s: &Studio| {
-            (
-                s.pid().to_owned(),
-                s.page,
-                s.coach.step_number(),
-                s.practice_caption(),
-                s.graph.draft.nodes.len(),
-                s.graph.draft.edges.len(),
-                s.graph.selected.clone(),
-                s.editor.as_ref().map(|e| e.form.title.clone()),
-            )
-        };
-        let expected = self.update(cx, |s, _, _| state(s))?;
-        for key in [
-            "f1",
-            "f2",
-            "f5",
-            "ctrl-n",
-            "ctrl-p",
-            "ctrl-z",
-            "ctrl-enter",
-            "ctrl-v",
-            "pagedown",
-            "delete",
-        ] {
-            self.key(key, cx)?;
-            ensure!(
-                self.update(cx, |s, _, _| s.practice_locked()
-                    && !s.accepts_files()
-                    && s.guide.is_none()
-                    && s.find.is_none()
-                    && !s.confirm.active()
-                    && s.busy.is_none()
-                    && state(s) == expected)?,
-                "{key} escaped the exercise at {expected:?}"
-            );
-        }
-        if expected.7.is_none() {
-            self.press_tour_target(crate::coach::Subject::Page(Page::Projects), cx)
-                .await?;
-            ensure!(
-                self.update(cx, |s, _, _| s.practice_locked() && state(s) == expected)?,
-                "off-target click escaped the exercise at {expected:?}"
-            );
-        }
+    // Navigate with the actual sidebar while a prompt is visible. The guide
+    // should wait for the original data, even if the user changes page.
+    async fn practice_detour(&self, cx: &mut AsyncApp) -> Result<()> {
+        use crate::coach::Subject;
+        let pid = self.update(cx, |s, _, _| s.pid().to_owned())?;
+        self.press_tour_target(Subject::Page(Page::Projects), cx)
+            .await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.page == Page::Projects
+                && s.pid() == pid
+                && s.coach.step_number() == 1
+                && s.practice_target() == Some(Subject::Page(Page::Corpus)))?,
+            "the guide blocked a sidebar click or lost the import step"
+        );
+        self.frame("coach-detour", cx).await?;
+        self.key("ctrl-3", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| blank_project(s)
+                && s.pid() == pid
+                && s.coach.step_number() == 1
+                && s.practice_target() == Some(Subject::Control("import".into())))?,
+            "returning by keyboard changed the project or exercise"
+        );
         Ok(())
     }
-
     pub(super) async fn coach(&self, cx: &mut AsyncApp) -> Result<()> {
         self.coach_frames("welcome", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.welcome && s.coach.course == 0)?,
-            "a new workspace should start with the transport lesson highlighted"
+            "a new workspace should start with the task choices"
         );
         self.coach_card_button("coach-blank", cx)?;
+        self.click_project_entry(cx).await?;
         self.frame("coach-own-data", cx).await?;
         self.visible_target("coach-panel", 0, cx)?;
         ensure!(
@@ -801,6 +950,7 @@ impl Host {
         );
         let mut report = String::from(CHECKPOINT_COLUMNS);
         for (index, course) in PRACTICES.iter().enumerate() {
+            self.manual_choices(cx).await?;
             if index != 0 {
                 capture::checked_click(self.h, "coach-courses", index, (24., 16.), cx)?;
                 self.coach_frames(&format!("{}-welcome", course.name), cx)
@@ -846,12 +996,11 @@ impl Host {
         for (i, label) in LESSON.iter().enumerate() {
             let step = i + 1;
             self.coach_step(step, cx).await?;
-            if manual && matches!(step, 1 | 7 | 13) {
-                self.practice_blocked(cx).await?;
+            if manual && step == 1 {
+                self.practice_detour(cx).await?;
             }
             if manual && step == 2 {
-                self.practice_press(cx).await?;
-                self.practice_blocked(cx).await?;
+                self.open_manual_mapping(cx).await?;
                 self.coach_frames("mapping-confirm", cx).await?;
                 self.check_mapping_recovery(cx).await?;
             }
@@ -867,7 +1016,7 @@ impl Host {
                     .await?;
             }
             if matches!(step, 17 | 18) {
-                for _ in 0..10 {
+                for _ in 0..24 {
                     if self.update(cx, |s, _, _| {
                         s.editor.as_ref().is_some_and(|e| {
                             e.form.title == "运行对比" || e.form.title.starts_with("导出完成")
@@ -902,16 +1051,16 @@ impl Host {
         self.coach_frames(&format!("{}-done", course.name), cx)
             .await?;
         ensure!(
-            self.update(cx, |s, _, _| !s.practice_locked() && s.editor.is_none())?,
+            self.update(cx, |s, _, _| !s.practice_visible() && s.editor.is_none())?,
             "exercise still blocked after export"
         );
         self.coach_card_button("coach-home", cx)?;
         self.frame(&format!("coach-{}-finished", course.name), cx)
             .await?;
-        self.visible_target("coach-start", 0, cx)?;
+        self.visible_target("coach-manual", 0, cx)?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.welcome
-                && !s.practice_locked()
+                && !s.practice_visible()
                 && s.pid() == project
                 && !s.graph.dirty
                 && s.ws.corpus.len() == 18

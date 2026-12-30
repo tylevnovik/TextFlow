@@ -15,7 +15,7 @@ impl Lesson {
     fn outputs(self) -> &'static [&'static str] {
         match self {
             Self::Transport => &["frequency_statistics", "save_csv"],
-            Self::Patents => &["cooccurrence_analysis", "save_csv"],
+            Self::Batteries => &["cooccurrence_analysis", "save_csv"],
             Self::Institutions => &[
                 "keyword_extraction",
                 "institution_keyword_analysis",
@@ -27,7 +27,7 @@ impl Lesson {
     pub(super) fn change(self) -> (&'static str, &'static str, u64, u64) {
         match self {
             Self::Transport => ("filter_terms", "min_term_frequency", 1, 3),
-            Self::Patents => ("cooccurrence_analysis", "cooccurrence_window", 5, 2),
+            Self::Batteries => ("cooccurrence_analysis", "cooccurrence_window", 5, 2),
             Self::Institutions => ("keyword_extraction", "top_k_per_doc", 10, 3),
         }
     }
@@ -151,11 +151,17 @@ impl Walk<'_> {
                     "selecting the category for {kind} changed the graph or missed its row"
                 );
             }
-            // Even when the requested row has the initial keyboard focus,
-            // the learner must click it before the add button is offered.
-            let row = format!("node-option-{kind}");
-            self.host.visible_target(&row, 0, cx)?;
-            self.press(control(row), cx).await?;
+            // The ordinary library may already have this node selected.
+            // Previewing a selection should never require a redundant click.
+            if !self.host.update(cx, |s, _, _| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.node_library_selected() == Some(kind))
+            })? {
+                let row = format!("node-option-{kind}");
+                self.host.visible_target(&row, 0, cx)?;
+                self.press(control(row), cx).await?;
+            }
             self.host
                 .visible_target(&format!("node-detail-{kind}"), 0, cx)?;
             ensure!(
@@ -169,7 +175,15 @@ impl Walk<'_> {
                                     .any(|f| f.key == "kind" && f.value == kind)
                         })
                 })?,
-                "clicking {kind} must select and preview it without adding a node"
+                "the library must preview {kind} without adding a node"
+            );
+            ensure!(
+                self.host
+                    .update(cx, |s, _, _| s.ws.definition(kind).is_some_and(|def| {
+                        s.practice_caption()
+                            .is_some_and(|text| text.contains(title) && text.contains(&def.title))
+                    }))?,
+                "confirmation did not link the library name to the visible canvas name of {kind}"
             );
             self.commit(cx).await?;
             ensure!(
@@ -230,8 +244,6 @@ impl Walk<'_> {
             "dictionary_input",
             "apply_dictionary_rules",
         )));
-        let mut saw_choice = false;
-        let mut saw_only_option = false;
         for (from, to) in pairs {
             let before = self.host.update(cx, |s, _, _| s.graph.draft.clone())?;
             let a = before
@@ -244,100 +256,98 @@ impl Walk<'_> {
                 .iter()
                 .find(|n| n.node_type == to)
                 .context("missing downstream node")?;
-            // The normal link action leaves its destination selected. The
-            // first source and the separate dictionary branch need real clicks.
-            let picked = self.select_node(&a.node_id, cx).await?;
-            ensure!(
-                picked == INPUTS.contains(&from),
-                "unexpected automatic selection before {from} → {to}"
-            );
-            ensure!(
-                self.host
-                    .update(cx, |s, _, _| s.practice_caption().is_some_and(
-                        |caption| caption.contains(&a.label) && caption.contains(&b.label)
-                    ))?,
-                "the prompt omitted a connection endpoint for {from} → {to}"
-            );
-            self.press(control("connect"), cx).await?;
-            // Determine the unique legal ports for this pair from the live
-            // schema. Verify both the displayed option and the committed IDs.
-            let (output, input, value, multiple) =
-                self.host.update(cx, |s, _, _| -> Result<_> {
-                    let e = s.editor.as_ref().context("missing link dialog")?;
-                    let pair = e
-                        .form
-                        .fields
+            // Independently derive the unique compatible pair. A caption
+            // alone cannot distinguish the two inputs of the rules node.
+            let (output, input) = self.host.update(cx, |s, _, _| -> Result<_> {
+                let ports = &s.ws.port_compatibility;
+                let mut legal = a.outputs.iter().flat_map(|out| {
+                    b.inputs
                         .iter()
-                        .find(|f| f.key == "pair")
-                        .context("missing port pair")?;
-                    let Kind::Pick(options) = &pair.kind else {
-                        anyhow::bail!("link has no picker")
-                    };
-                    let ports = &s.ws.port_compatibility;
-                    let mut legal = a.outputs.iter().flat_map(|out| {
-                        b.inputs.iter().filter_map(move |input| {
-                            ports.can_link(out, input).then_some((out, input))
-                        })
-                    });
-                    let (out, input) = legal.next().context("no compatible ports")?;
-                    let description = format!("{} → {} · {}", out.label, b.label, input.label);
-                    let mut matches = options.iter().filter(|(_, text)| text == &description);
-                    let (value, _) = matches
-                        .next()
-                        .with_context(|| format!("no {description} in {options:?}"))?;
-                    let multiple = options.len() > 1;
+                        .filter_map(move |input| ports.can_link(out, input).then_some((out, input)))
+                });
+                let (out, input) = legal.next().context("no compatible ports")?;
+                ensure!(legal.next().is_none(), "ambiguous {from} → {to}");
+                Ok((out.port_id.clone(), input.port_id.clone()))
+            })??;
+            for (node, out, port) in [(a, true, &output), (b, false, &input)] {
+                // The compact canvas may need the list to locate either end.
+                // Recenter only when prompted and check that it made no edit.
+                if self.target(cx)? == control("workflow-objects") {
+                    self.press(control("workflow-objects"), cx).await?;
+                }
+                let tree = control(format!("tree-{}", node.node_id));
+                if self.target(cx)? == tree {
+                    self.press(tree, cx).await?;
+                }
+                let endpoint = Subject::Port(node.node_id.clone(), out, port.clone());
+                ensure!(
+                    self.target(cx)? == endpoint
+                        && self.host.update(cx, |s, _, _| s.graph.draft == before
+                            && s.editor.is_none()
+                            && s.practice_caption()
+                                .is_some_and(|caption| caption.contains(&a.label)
+                                    && caption.contains(&b.label)))?,
+                    "expected live {endpoint:?} with both node names, got {:?}",
+                    self.target(cx)?
+                );
+                if self.lesson == Lesson::Transport && from == "corpus_input" && out {
+                    // Exercise the standard Esc gesture before completing the
+                    // first connection. It must not exit practice or add an edge.
+                    capture::checked_click(self.host.h, "practice-hit", 0, (12., 12.), cx)?;
+                    self.host.ready(cx).await?;
+                    ensure!(self.target(cx)? != endpoint, "source port was not selected");
+                    self.host.key("escape", cx)?;
+                    self.host.ready(cx).await?;
                     ensure!(
-                        legal.next().is_none()
-                            && matches.next().is_none()
-                            && s.graph.draft == before
-                            && s.graph.selected == a.node_id
-                            && e.form.title.contains(&a.label)
-                            && (if multiple {
-                                pair.value.is_empty()
-                            } else {
-                                pair.value == *value
-                            }),
-                        "expected {from} → {to}, saw {options:?}"
+                        self.target(cx)? == endpoint
+                            && self.host.update(cx, |s, _, _| {
+                                s.graph.draft == before && s.practice_visible()
+                            })?,
+                        "Esc must cancel just the pending connection"
                     );
-                    // A second compatible branch must stay available on the
-                    // ordinary picker, even when the lesson names another one.
-                    let alternate = match from {
-                        "corpus_input" => Some("normalize_text"),
-                        "clean_text" => Some("tokenize"),
-                        "tokenize" => Some("filter_terms"),
-                        "normalize_text" | "apply_dictionary_rules" | "keyword_extraction" => {
-                            Some("save_csv")
-                        }
-                        _ => None,
-                    };
-                    if let Some(kind) = alternate {
-                        let other = before
+                    // Keyboard users can still select an unfiltered connection
+                    // from the normal menu, then dismiss it without submitting.
+                    let connect = self.host.visible_target("connect", 0, cx)?;
+                    let card = self.host.visible_target("coach-panel", 0, cx)?;
+                    if !card.contains(&connect.center()) {
+                        capture::checked_click(self.host.h, "connect", 0, (12., 12.), cx)?;
+                        self.host.ready(cx).await?;
+                        ensure!(
+                            self.target(cx)? == control("form-select-pair"),
+                            "ordinary connection picker not recognized"
+                        );
+                        let next = before
                             .nodes
                             .iter()
-                            .find(|n| n.node_type == kind)
-                            .context("missing alternative downstream node")?;
+                            .find(|n| n.node_type == "normalize_text")
+                            .context("missing alternative")?;
                         ensure!(
-                            options.iter().any(|(_, text)| text.contains(&other.label)),
-                            "ordinary compatible destinations were filtered out: {options:?}"
+                            self.host.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| {
+                                e.form.fields.iter().any(|f| f.key == "pair"
+                                    && matches!(&f.kind, Kind::Pick(choices) if choices.iter().any(|(_, name)| name.contains(&next.label))))
+                            }))?,
+                            "the menu no longer offers other compatible destinations"
+                        );
+                        self.host
+                            .manual_pick("pair", |_, name| name.contains(&b.label), None, cx)
+                            .await?;
+                        ensure!(
+                            self.target(cx)? == control("form-commit"),
+                            "keyboard selection did not reach the same input"
+                        );
+                        self.host.key("escape", cx)?;
+                        self.host.ready(cx).await?;
+                        ensure!(
+                            self.target(cx)? == endpoint
+                                && self.host.update(cx, |s, _, _| {
+                                    s.graph.draft == before && s.editor.is_none()
+                                })?,
+                            "canceling the menu changed the graph"
                         );
                     }
-                    Ok((
-                        out.port_id.clone(),
-                        input.port_id.clone(),
-                        value.clone(),
-                        multiple,
-                    ))
-                })??;
-            saw_choice |= multiple;
-            saw_only_option |= !multiple;
-            self.choose("pair", &value, cx).await?;
-            ensure!(
-                self.host.update(cx, |s, _, _| s.graph.draft == before
-                    && s.graph.selected == a.node_id
-                    && s.editor.is_some())?,
-                "choosing the destination committed {from} → {to} before confirmation"
-            );
-            self.commit(cx).await?;
+                }
+                self.press(endpoint, cx).await?;
+            }
             ensure!(
                 self.host.update(cx, |s, _, _| {
                     let flow = &s.graph.draft;
@@ -356,14 +366,11 @@ impl Walk<'_> {
                 "incorrect port connection for {from} → {to}"
             );
         }
-        ensure!(
-            saw_choice && saw_only_option,
-            "did not exercise both connection picker paths"
-        );
         Ok(())
     }
 
     async fn threshold(&mut self, cx: &mut AsyncApp) -> Result<()> {
+        self.read_more(cx).await?;
         let (kind, key, initial, trial) = self.lesson.change();
         self.press(Subject::Page(Page::Workflow), cx).await?;
         let baseline = self.host.update(cx, |s, _, _| s.graph.draft.clone())?;

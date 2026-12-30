@@ -107,10 +107,10 @@ mod tests {
     #[test]
     fn open_targets_follow_identity_in_one_searchable_list() {
         let projects = [
-            "project-2f274eb1bc08",
+            "project-open-mixed-03",
             "示例 01 - 个人论文",
-            "project-0c3ee4912280",
-            "project-1e552b90d841",
+            "project-open-patents-02",
+            "project-open-papers-01",
             "当前项目",
         ]
         .map(project);
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn current_project_actions_never_fall_back_to_another_card() {
-        let id = "project-0c3ee4912280";
+        let id = "project-open-patents-02";
         let projects = ["个人", id].map(project);
         for target in [
             "open-path",
@@ -161,17 +161,17 @@ mod tests {
 
     #[test]
     fn project_search_uses_only_the_saved_name_and_description() {
-        let mut sample = project("project-1e552b90d841");
-        assert!(!super::matches(&sample, "模拟数据"));
-        sample.description = "教学模拟数据，由 TextFlow 生成。".into();
-        assert!(super::matches(&sample, "模拟数据"));
+        let mut sample = project("project-open-papers-01");
+        assert!(!super::matches(&sample, "nasa"));
+        sample.description = "NASA 会议论文标题".into();
+        assert!(super::matches(&sample, "nasa"));
         let mut regular = project("我的论文");
         regular.description = "分析 WoS 文献".into();
         assert!(super::matches(&regular, "wos"));
-        assert!(!super::matches(&regular, "模拟数据"));
-        regular.description = "大家在谈论哪些出行问题？ 练习使用模拟数据，可以自由修改。".into();
-        assert!(super::matches(&regular, "模拟数据"));
+        assert!(!super::matches(&regular, "nasa"));
+        regular.description = "如何核对题名？ 练习通过来源网址核实。".into();
+        assert!(super::matches(&regular, "来源网址"));
         assert!(super::matches(&regular, "练习"));
-        assert!(super::matches(&regular, "出行问题"));
+        assert!(super::matches(&regular, "核对题名"));
     }
 }

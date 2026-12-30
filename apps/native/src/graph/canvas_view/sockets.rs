@@ -8,12 +8,13 @@ pub(super) struct Pin<'a> {
     pub linked: usize,
 }
 
-fn caption(label: &str) -> &str {
-    match label {
-        "规则处理后 Token" => "处理后词项",
-        "Token 输入" => "切词结果",
-        "Token 语料" => "切词结果",
-        _ => label,
+impl Graph {
+    pub(in crate::graph) fn socket_caption(label: &str) -> &str {
+        match label {
+            "规则处理后 Token" => "处理后词项",
+            "Token 输入" | "Token 语料" => "切词结果",
+            _ => label,
+        }
     }
 }
 
@@ -118,10 +119,11 @@ impl Studio {
                 }),
             );
         if labels {
+            let caption = Graph::socket_caption(name);
             let label = match target {
-                Some(true) => format!("+ {}", caption(name)),
-                _ if intake => format!("{} +", caption(name)),
-                _ => caption(name).to_string(),
+                Some(true) => format!("+ {caption}"),
+                _ if intake => format!("{caption} +"),
+                _ => caption.to_string(),
             };
             let font = (11.5 * z).max(9.5);
             let color = if active {
@@ -182,7 +184,7 @@ impl Studio {
             .absolute()
             .inset_0(),
         );
-        control.child(marker).when(self.orb_inspecting(), |d| {
+        control.child(marker).when(self.orb_on_page(), |d| {
             self.orb_mark(
                 d,
                 crate::coach::Subject::Port(node.node_id.clone(), output, port.port_id.clone()),

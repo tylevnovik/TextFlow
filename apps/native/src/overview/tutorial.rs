@@ -1,24 +1,69 @@
-//! Reference-project actions invoked by the assistant. The project overview
-//! stays the same as for any other project.
+//! The coach's reference material. Reading, editing and comparing use the
+//! same documents, workflow graph and history as any other project.
 use super::*;
 use std::sync::Arc;
 use textflow_core::result_base;
+
+/// Each question follows a single, checkable row across the live tables and
+/// the two archived runs. Rank alone never identifies a word, pair or source.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Focus {
+    Term(&'static str),
+    Pair(&'static str, &'static str),
+    Institution {
+        name: &'static str,
+        year: i64,
+        keyword: &'static str,
+    },
+}
+
+impl Focus {
+    pub(crate) fn query(self) -> &'static str {
+        match self {
+            Self::Term(term) | Self::Pair(term, _) => term,
+            Self::Institution { keyword, .. } => keyword,
+        }
+    }
+
+    /// Count the spelling a reader can see, independently of any tokenizer,
+    /// dictionary, sampling or filter. Never use this as a result-table count.
+    pub(crate) fn title_count(title: &str, term: &str) -> usize {
+        title
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| word.eq_ignore_ascii_case(term))
+            .count()
+    }
+
+    pub(crate) fn in_title(self, title: &str) -> bool {
+        let has = |term| Self::title_count(title, term) > 0;
+        match self {
+            Self::Pair(a, b) => has(a) && has(b),
+            _ => has(self.query()),
+        }
+    }
+
+    pub(crate) fn title_words(self) -> String {
+        match self {
+            Self::Pair(a, b) => format!("{a} 和 {b}"),
+            _ => self.query().to_owned(),
+        }
+    }
+}
 
 pub(crate) struct Lesson {
     pub(crate) number: usize,
     id: &'static str,
     slug: &'static str,
-    name: &'static str,
+    pub(crate) label: &'static str,
     pub(crate) question: &'static str,
-    anchor: &'static str,
-    read: &'static str,
-    look: &'static str,
+    pub(crate) document: &'static str,
+    pub(crate) focus: Focus,
     change: &'static str,
-    result: &'static str,
+    pub(crate) result: &'static str,
     port: &'static str,
     producer: &'static str,
-    node: &'static str,
-    parameter: &'static str,
+    pub(crate) node: &'static str,
+    pub(crate) parameter: &'static str,
     trial: u64,
     alternate: u64,
 }
@@ -26,14 +71,13 @@ pub(crate) struct Lesson {
 const LESSONS: [Lesson; 3] = [
     Lesson {
         number: 1,
-        id: "project-1e552b90d841",
-        slug: "sample-01-wos-paper-keyword-topic",
-        name: "示例 01 - WoS论文关键词与主题流程",
-        question: "稀土论文里，哪些高频词也出现在多篇论文中？",
-        anchor: "circular",
-        read: "数一数第一篇里的 circular。运行后在词频表选中它，按 Ctrl+E 核对原文。",
-        look: "看“词频”知道这个词出现了几次，看“文档频次”知道有几篇文章用了它。",
-        change: "对照词频表总行数。高频词不变时，低频词也可能被筛掉。",
+        id: "project-open-papers-01",
+        slug: "sample-01-open-papers",
+        label: "NASA 光学会议论文",
+        question: "统计 optical 出现的次数和含有它的论文篇数",
+        document: "NTRS-19930018521",
+        focus: Focus::Term("optical"),
+        change: "比较词表行数和同一个词的次数。最低词频决定哪些词能进表。",
         result: "frequency_table",
         port: "frequency_table",
         producer: "frequency_statistics",
@@ -44,14 +88,13 @@ const LESSONS: [Lesson; 3] = [
     },
     Lesson {
         number: 2,
-        id: "project-0c3ee4912280",
-        slug: "sample-02-incopat-patent-technology-graph",
-        name: "示例 02 - IncoPat专利技术识别与图分析",
-        question: "同一篇专利里，一对词能算几次共现？",
-        anchor: "维修网络",
-        read: "找出第一篇的“维修网络”。运行后选中“维修 × 网络”，按 Ctrl+E 查看命中的窗口。",
-        look: "共现次数统计包含两个词的滑动窗口。同一篇专利可以命中多个窗口。",
-        change: "比较同一词对的共现次数。缩小窗口后，相隔较远的词可能无法同时出现。",
+        id: "project-open-patents-02",
+        slug: "sample-02-open-patents",
+        label: "NASA 光学专利",
+        question: "统计专利标题中 method 和 apparatus 一起出现的次数",
+        document: "NTRS-19850021437",
+        focus: Focus::Pair("method", "apparatus"),
+        change: "对照同一词对的共现次数和覆盖篇数。窗口越窄，能同时看到的词越少。",
         result: "cooccurrence_table",
         port: "cooccurrence_table",
         producer: "cooccurrence_analysis",
@@ -62,100 +105,98 @@ const LESSONS: [Lesson; 3] = [
     },
     Lesson {
         number: 3,
-        id: "project-2f274eb1bc08",
-        slug: "sample-03-paper-patent-integrated-map",
-        name: "示例 03 - 论文专利融合分析流程",
-        question: "合并论文与专利后，各机构常出现哪些关键词？",
-        anchor: "North network",
-        read: "找到第一篇中的 North，记下机构和年份。对照另一来源的机构。运行后在表中查找 north。",
-        look: "在表格里按机构和年份查关键词。上方条形图按机构汇总，数值可能更大。",
-        change: "按同一机构、年份和词比较次数。每篇少选几个词，部分组合可能消失。",
+        id: "project-open-mixed-03",
+        slug: "sample-03-open-mixed",
+        label: "NASA 光学论文与专利",
+        question: "查找 1990 年把 optical 列为关键词的标题",
+        document: "NTRS-19930018521",
+        focus: Focus::Institution {
+            name: "NASA Langley Research Center",
+            year: 1990,
+            keyword: "optical",
+        },
+        change: "在机构表里对照同一年、同一机构和同一个词，比较贡献篇数。",
         result: "institution_keyword_cooccurrence",
         port: "institution_keyword_table",
         producer: "institution_keyword_analysis",
         node: "keyword_extraction",
         parameter: "top_k_per_doc",
-        trial: 3,
+        trial: 4,
         alternate: 6,
     },
 ];
 
-fn identify(id: &str, name: &str, description: &str, slug: &str) -> Option<&'static Lesson> {
-    // Project summaries have no settings. Match historical bundled identities
-    // explicitly, never a generic name prefix or a user's choice of import type.
-    LESSONS.iter().find(|t| {
-        id == t.id || slug == t.slug || (name == t.name && description.starts_with("教学模拟数据"))
-    })
+fn identify(id: &str, slug: &str) -> Option<&'static Lesson> {
+    // Summaries have only the project ID. A loaded project can also rule out
+    // stale or conflicting metadata. Existing user and legacy projects remain
+    // ordinary projects even when their visible names resemble a new bundle.
+    LESSONS
+        .iter()
+        .find(|t| id == t.id && (slug.is_empty() || slug == t.slug))
 }
 
 pub(crate) fn summary(pr: &model::Summary) -> Option<&'static Lesson> {
-    identify(&pr.id, &pr.name, &pr.description, "")
+    identify(&pr.id, "")
 }
 
 pub(crate) fn project(pr: &Project) -> Option<&'static Lesson> {
-    identify(
-        &pr.id,
-        &pr.name,
-        &pr.description,
-        field(&pr.settings["sample_project"], "slug"),
-    )
+    identify(&pr.id, field(&pr.settings["sample_project"], "slug"))
 }
 
-// Prefer a term near the start of the full document. Keep the lookup
-// bounded even when a reference project has grown into a much larger corpus.
-fn anchor_index(corpus: &[Value], anchor: &str) -> Option<usize> {
-    corpus
-        .iter()
-        .take(12)
-        .position(|doc| clip(field(doc, "raw_text"), 1600).contains(anchor))
-}
-
-fn examples<'a>(corpus: &'a [Value], anchor: &str) -> Vec<&'a Value> {
-    // Read from the live project, including edited documents. Rotate across
-    // source profiles before using another document from the same profile.
-    let mut selected = vec![];
-    let mut rest = vec![];
-    let start = anchor_index(corpus, anchor).unwrap_or(0);
-    let (head, tail) = corpus.split_at(start);
-    for doc in tail.iter().chain(head) {
-        if field(doc, "raw_text").trim().is_empty() {
-            continue;
-        }
-        if selected
-            .iter()
-            .all(|&other| field(other, "source_profile") != field(doc, "source_profile"))
-        {
-            selected.push(doc);
-        } else if rest.len() < 2 {
-            rest.push(doc);
-        }
-        if selected.len() == 3 || (selected.len() == 2 && !rest.is_empty()) {
-            break;
-        }
-    }
-    selected.extend(rest.into_iter().take(3 - selected.len()));
-    selected
+pub(crate) fn active(studio: &Studio) -> Option<&'static Lesson> {
+    let lesson = project(studio.project()?)?;
+    lesson
+        .owns_workflow(&studio.graph.draft.workflow_id)
+        .then_some(lesson)
 }
 
 impl Lesson {
-    pub(crate) fn read_hint(&self, studio: &Studio) -> String {
-        let tip = if anchor_index(&studio.ws.corpus, self.anchor).is_some() {
-            self.read
-        } else {
-            self.look
-        };
-        let sample = if studio
-            .graph
-            .draft
-            .nodes
-            .iter()
-            .any(|node| node.node_type == "sample_corpus" && !node.bypassed())
-        {
-            "流程会抽样，选读的原文未必入选。"
-        } else {
-            ""
-        };
-        format!("{}{tip}{sample}", self.question)
+    fn owns_workflow(&self, id: &str) -> bool {
+        id.strip_prefix("workflow-") == Some(self.slug)
+    }
+
+    pub(crate) fn anchor_index(&self, corpus: &[Value]) -> Option<usize> {
+        // IDs remain stable if users sort or edit their corpus. Don't recommend
+        // a specific title after it has been changed or removed. Bound work per
+        // render even if someone imports a large file into a reference project.
+        corpus.iter().take(512).position(|doc| {
+            field(doc, "doc_id") == self.document
+                && self.focus.in_title(&clip(field(doc, "raw_text"), 1600))
+                && match self.focus {
+                    Focus::Institution { name, year, .. } => {
+                        doc["institution"] == name && doc["year"] == year
+                    }
+                    _ => true,
+                }
+        })
+    }
+
+    /// Use the same keys on the live grid and both archived previews.
+    pub(crate) fn matches<'a>(&self, cell: impl Fn(&str) -> &'a Value) -> bool {
+        match self.focus {
+            Focus::Term(word) => cell("term") == word,
+            Focus::Pair(a, b) => {
+                (cell("term_a") == a && cell("term_b") == b)
+                    || (cell("term_a") == b && cell("term_b") == a)
+            }
+            Focus::Institution {
+                name,
+                year,
+                keyword,
+            } => cell("institution") == name && cell("year") == year && cell("keyword") == keyword,
+        }
+    }
+
+    pub(crate) fn observation(&self) -> String {
+        match self.focus {
+            Focus::Term(word) => word.to_owned(),
+            Focus::Pair(a, b) => format!("{a} × {b}"),
+            Focus::Institution {
+                name,
+                year,
+                keyword,
+            } => format!("{name} · {year} · {keyword}"),
+        }
     }
 
     pub(crate) fn change_hint(&self, studio: &Studio) -> String {
@@ -169,14 +210,18 @@ impl Lesson {
     }
 
     pub(crate) fn can_compare(&self, project: &Project) -> bool {
-        self.pair(
-            &project.run_history,
-            self.key(project).unwrap_or(self.result),
-        )
-        .is_some()
+        project
+            .latest()
+            .is_some_and(|run| self.owns_workflow(field(run, "workflow_id")))
+            && self
+                .pair(
+                    &project.run_history,
+                    self.key(project).unwrap_or(self.result),
+                )
+                .is_some()
     }
 
-    fn key<'a>(&self, project: &'a Project) -> Option<&'a str> {
+    pub(crate) fn key<'a>(&self, project: &'a Project) -> Option<&'a str> {
         // The primary branch may now be empty after raising a threshold.
         // A populated sibling is not evidence that the primary still matched.
         if project.latest().is_some_and(|run| {
@@ -227,6 +272,20 @@ impl Lesson {
         candidates.next().is_none().then_some(node)
     }
 
+    pub(crate) fn window_disabled(&self, graph: &Workflow) -> bool {
+        matches!(self.focus, Focus::Pair(..))
+            && self
+                .parameter_node(graph, None)
+                .is_some_and(Self::not_sliding)
+    }
+
+    fn not_sliding(node: &workflow::Node) -> bool {
+        matches!(
+            node.config["cooccurrence_unit"].as_str(),
+            Some("document" | "sentence")
+        )
+    }
+
     pub(crate) fn target(&self, studio: &Studio) -> Option<(String, String, u64, u64)> {
         let graph = &studio.graph.draft;
         let project = studio.project()?;
@@ -237,6 +296,9 @@ impl Lesson {
             .map(|s| s.node)
             .filter(|id| !id.is_empty());
         let node = self.parameter_node(graph, previous)?;
+        if matches!(self.focus, Focus::Pair(..)) && Self::not_sliding(node) {
+            return None;
+        }
         let param = studio.ws.definition(self.node)?.parameter(self.parameter)?;
         let value = node
             .config
@@ -277,11 +339,15 @@ impl Lesson {
                     .as_i64()
                     .map(|y| format!("{y} 年 · "))
                     .unwrap_or_default();
+                let measure = if row["contribution"].is_number() {
+                    format!("贡献 {} 篇", display(&row["contribution"]))
+                } else {
+                    format!("{} 次", row["cooccurrence_count"].as_u64()?)
+                };
                 format!(
-                    "{year}{} · {} · {} 次",
+                    "{year}{} · {} · {measure}",
                     name("institution")?,
-                    name("keyword")?,
-                    row["cooccurrence_count"].as_u64()?
+                    name("keyword")?
                 )
             }
         })
@@ -310,6 +376,7 @@ impl Lesson {
             count,
             documents: run["processed_document_count"].as_u64(),
             preview: &preview[..preview.len().min(count.min(5) as usize)],
+            observed: None,
         })
     }
 
@@ -375,7 +442,6 @@ impl Lesson {
             std::cmp::Ordering::Equal => "行数不变".to_owned(),
         };
         let title = format!("上次 {x} 行 → 本次 {y} 行，{diff}。");
-        let shared = self.shared_row(a, b).unwrap_or_default();
         let scope = if matches!((a.documents, b.documents), (Some(x), Some(y)) if x != y) {
             "两次处理篇数不同，请先核对语料和抽样。"
         } else {
@@ -383,50 +449,64 @@ impl Lesson {
         };
         (
             title,
-            format!("{scope}{shared}每次最多列出 5 条归档样例，未显示的条目仍可能在完整结果里。"),
+            format!("{scope}每次最多列出 5 条归档样例，未显示的条目仍可能在完整结果里。"),
         )
     }
     fn shared_row(&self, before: &Snapshot<'_>, after: &Snapshot<'_>) -> Option<String> {
         // Compare the same observation, never rows that merely share a rank.
-        let (keys, measure): (&[&str], _) = match self.result {
-            "frequency_table" => (&["term"], "tf"),
-            "cooccurrence_table" => (&["term_a", "term_b"], "cooccurrence_count"),
-            _ => (&["institution", "keyword", "year"], "cooccurrence_count"),
-        };
-        let mut first = None;
-        for old in before.preview.iter().take(5) {
-            if self.example(old).is_none() {
-                continue;
-            }
-            let Some(new) = after
-                .preview
-                .iter()
-                .take(5)
-                .find(|r| keys.iter().all(|&k| old[k] == r[k]))
-            else {
-                continue;
-            };
-            let (Some(a), Some(b)) = (old[measure].as_u64(), new[measure].as_u64()) else {
-                continue;
-            };
-            let name = keys
-                .iter()
-                .map(|&k| string(&old[k]))
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let unit = results::column_name(measure);
-            let line = if a == b {
-                format!("{}的{unit}仍为 {a}。", clip(&name, 55))
-            } else {
-                format!("{}的{unit}从 {a} 变为 {b}。", clip(&name, 55))
-            };
-            if a != b {
-                return Some(line);
-            }
-            first.get_or_insert(line);
+        // Missing from either five-row preview does not mean a zero count.
+        let example = |row: &&Value| self.matches(|k| &row[k]);
+        let old = before.preview.iter().chain(before.observed).find(example)?;
+        let new = after.preview.iter().chain(after.observed).find(example)?;
+        if matches!(self.focus, Focus::Pair(..)) && old["count_unit"] != new["count_unit"] {
+            return Some(format!(
+                "{} 的共现单位已改变，先核对两次运行的计数方式。",
+                self.observation()
+            ));
         }
-        first
+        let measure = if self.result == "frequency_table" {
+            "tf"
+        } else if self.number == 3
+            && old["contribution"].is_number()
+            && new["contribution"].is_number()
+        {
+            "contribution"
+        } else {
+            "cooccurrence_count"
+        };
+        if !old[measure].is_number() || !new[measure].is_number() {
+            return None;
+        }
+        let (x, y) = (display(&old[measure]), display(&new[measure]));
+        let mut line = format!(
+            "{} 的{} {x} → {y}",
+            self.observation(),
+            results::column_name(measure)
+        );
+        let coverage = if matches!(self.focus, Focus::Pair(..)) {
+            "document_support"
+        } else {
+            "df"
+        };
+        if let (Some(a), Some(b)) = (old[coverage].as_u64(), new[coverage].as_u64()) {
+            line.push_str(&format!("，覆盖 {a} → {b} 篇"));
+        }
+        line.push('。');
+        match self.focus {
+            Focus::Term(_) if x == y && before.count != after.count => {
+                line.push_str("词表行数变了，这个词的出现次数没变。");
+            }
+            Focus::Pair(..) if old["count_unit"] == "window" => {
+                line.push_str("一个标题可命中多个窗口，覆盖篇数只计一篇。");
+            }
+            Focus::Institution { .. }
+                if old["counting"] == "whole" && new["counting"] == "whole" =>
+            {
+                line.push_str("同一篇里重复出现，只要入选就按一篇计。");
+            }
+            _ => {}
+        }
+        Some(line)
     }
 }
 
@@ -436,6 +516,7 @@ struct Snapshot<'a> {
     count: u64,
     documents: Option<u64>,
     preview: &'a [Value],
+    observed: Option<&'a Value>,
 }
 
 impl Snapshot<'_> {
@@ -483,9 +564,15 @@ impl Studio {
         let Some(pr) = self.project() else {
             return false;
         };
-        let Some(lesson) = project(pr) else {
+        let Some(lesson) = active(self) else {
             return false;
         };
+        if !pr
+            .latest()
+            .is_some_and(|run| run["workflow_id"] == self.graph.draft.workflow_id)
+        {
+            return false;
+        }
         let Some(key) = lesson.key(pr).map(str::to_owned) else {
             self.notice.attention(format!(
                 "没有可查看的{}行，请核对输入、节点和筛选条件",
@@ -503,28 +590,21 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let docs = examples(&self.ws.corpus, lesson.anchor);
-        let Some(&doc) = docs.first() else {
+        let doc = lesson
+            .anchor_index(&self.ws.corpus)
+            .and_then(|i| self.ws.corpus.get(i))
+            .or_else(|| {
+                self.ws
+                    .corpus
+                    .iter()
+                    .find(|doc| !field(doc, "raw_text").trim().is_empty())
+            });
+        let Some(record) = doc.cloned() else {
             self.go(Page::Corpus, w, cx);
             return;
         };
-        let mut note = lesson.read_hint(self);
-        for doc in &docs {
-            let source = match field(doc, "source_profile") {
-                "wos" => "WoS",
-                "incopat" => "IncoPat",
-                other => other,
-            };
-            note.push_str(&format!(
-                "\n{} · {} · {}",
-                source,
-                field(doc, "doc_id"),
-                clip(field(doc, "raw_text"), 100)
-            ));
-        }
-        let record = doc.clone();
+        // Read exactly the same record and overlay as opening “全部字段”.
         self.document_info(&record, w, cx);
-        self.attach_reference_note(note);
     }
 
     pub(crate) fn tune_tutorial(
@@ -575,19 +655,35 @@ impl Studio {
         let Some(pr) = self.project() else {
             return;
         };
-        let Some(lesson) = project(pr) else {
+        let Some(lesson) = active(self) else {
             return;
         };
         let [.., left, right] = pr.run_history.as_slice() else {
             return;
         };
-        if result["left_run_id"] != left["run_id"] || result["right_run_id"] != right["run_id"] {
+        if result["left_run_id"] != left["run_id"]
+            || result["right_run_id"] != right["run_id"]
+            || right["workflow_id"] != self.graph.draft.workflow_id
+        {
             return;
         }
-        let Some((a, b)) = lesson.pair(&pr.run_history, lesson.key(pr).unwrap_or(lesson.result))
+        let Some((mut a, mut b)) =
+            lesson.pair(&pr.run_history, lesson.key(pr).unwrap_or(lesson.result))
         else {
             return;
         };
+        if a.count > 0 {
+            a.observed = self.reference_observation(left, a.node);
+        }
+        if b.count > 0 {
+            b.observed = self.reference_observation(right, b.node);
+        }
+        let observation = lesson.shared_row(&a, &b).unwrap_or_else(|| {
+            format!(
+                "预览中没有可核对的同一行。请在完整表查找「{}」。",
+                lesson.observation()
+            )
+        });
         let (summary, examples) = lesson.comparison(&a, &b);
         let summary = format!("{} · {summary}", results::result_name(lesson.result));
         let examples = format!(
@@ -597,7 +693,8 @@ impl Studio {
             b.time,
             b.lines(lesson)
         );
-        let Some(id) = self.attach_reference_note(format!("{summary}{examples}")) else {
+        let Some(id) = self.attach_reference_note(format!("{observation}{summary}{examples}"))
+        else {
             return;
         };
         let ws = self.ws.clone();
@@ -612,7 +709,7 @@ impl Studio {
             let _ = this.update(cx, move |s, cx| {
                 if Arc::ptr_eq(&s.ws, &ws) && s.editor.as_ref().is_some_and(|e| e.identity() == &id)
                 {
-                    s.attach_reference_note(format!("{summary}{parameter}{examples}"));
+                    s.attach_reference_note(format!("{observation}{parameter}{summary}{examples}"));
                     cx.notify();
                 }
             });
@@ -622,7 +719,7 @@ impl Studio {
 }
 #[cfg(test)]
 mod tests {
-    use super::{LESSONS, examples, identify};
+    use super::{Focus, LESSONS, identify};
     use serde_json::{Value, json};
     use textflow_core::workflow::{Edge, Node, Workflow};
 
@@ -711,61 +808,58 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(LESSONS[1].parameter_node(&co, None).unwrap().node_id, "co");
+        assert!(!LESSONS[1].window_disabled(&co));
+        co.nodes[0].config["cooccurrence_unit"] = json!("sentence");
+        assert!(LESSONS[1].window_disabled(&co));
+        co.nodes[0].config["cooccurrence_unit"] = json!("window");
+        assert!(!LESSONS[1].window_disabled(&co));
         co.nodes[0].ui_state = json!({"bypassed":true});
         assert!(LESSONS[1].parameter_node(&co, Some("co")).is_none());
     }
 
     #[test]
-    fn teaching_identity_uses_bundled_ids_or_explicit_sample_metadata() {
+    fn reference_projects_require_current_ids_and_matching_workflows() {
         for lesson in &LESSONS {
-            for visible in [
-                identify(lesson.id, "重命名后的示例", "", ""),
-                identify("legacy", "旧版教学项目", "", lesson.slug),
-                identify("new-id", lesson.name, "教学模拟数据，仅供练习", ""),
-            ] {
-                assert_eq!(visible.unwrap().number, lesson.number);
-            }
-            assert!(identify("ordinary", lesson.name, "自己的研究", "").is_none());
+            assert!(lesson.owns_workflow(&format!("workflow-{}", lesson.slug)));
+            assert!(!lesson.owns_workflow("workflow-own"));
+            assert!(!lesson.owns_workflow(&format!("workflow-{}-copy", lesson.slug)));
+            assert!(!lesson.owns_workflow(lesson.slug));
+            assert_eq!(identify(lesson.id, "").unwrap().number, lesson.number);
+            assert_eq!(
+                identify(lesson.id, lesson.slug).unwrap().number,
+                lesson.number
+            );
+            assert!(identify(lesson.id, "older-revision").is_none());
+            assert!(identify("ordinary", lesson.slug).is_none());
         }
-        assert!(identify("other", "示例 01", "教学模拟数据", "unknown").is_none());
+        assert!(identify("project-1e552b90d841", "").is_none());
     }
 
     #[test]
-    fn initial_reading_samples_different_sources_and_keeps_real_content() {
-        let corpus = vec![
-            json!({"source_profile":"wos","raw_text":"  "}),
-            json!({"source_profile":"wos","raw_text":"a"}),
-            json!({"source_profile":"wos","raw_text":"b"}),
-            json!({"source_profile":"wos","raw_text":"c"}),
-            json!({"source_profile":"incopat","raw_text":"专利"}),
-        ];
-        assert_eq!(examples(&corpus[..1], "missing").len(), 0);
+    fn reading_uses_the_original_record_and_checks_the_displayed_title() {
+        let lesson = &LESSONS[0];
+        let word = lesson.focus.query();
+        let mut docs = vec![json!({"doc_id":"other","raw_text":word}); 360];
+        assert_eq!(lesson.anchor_index(&docs), None);
+        docs[350] =
+            json!({"doc_id":lesson.document, "raw_text":format!("{} {word}", "a".repeat(1600))});
+        assert_eq!(lesson.anchor_index(&docs), None);
+        docs[350]["raw_text"] = json!(word.to_ascii_uppercase());
+        assert_eq!(lesson.anchor_index(&docs), Some(350));
         assert_eq!(
-            examples(&corpus[..4], "missing"),
-            vec![&corpus[1], &corpus[2], &corpus[3]]
+            Focus::title_count(
+                "Optical Disk Technology Spaceflight Optical Disk Recorder (SODR)",
+                "optical"
+            ),
+            2
         );
-        assert_eq!(
-            examples(&corpus, "missing"),
-            vec![&corpus[1], &corpus[4], &corpus[2]]
-        );
-        assert_eq!(
-            examples(&corpus, "c"),
-            vec![&corpus[3], &corpus[4], &corpus[1]]
-        );
-    }
-
-    #[test]
-    fn reading_hint_only_names_a_term_within_the_displayed_excerpt() {
-        let mut docs = vec![json!({"raw_text":"普通记录"}); 13];
-        docs[0] = json!({"raw_text":format!("{}轨道交通","文".repeat(1600))});
-        docs[12] = json!({"raw_text":"轨道交通"});
-        assert_eq!(super::anchor_index(&docs, "轨道交通"), None);
-        docs[11] = json!({"raw_text":"轨道交通"});
-        assert_eq!(super::anchor_index(&docs, "轨道交通"), Some(11));
-        assert_eq!(
-            examples(&docs, "轨道交通").first().copied(),
-            Some(&docs[11])
-        );
+        docs[350]["raw_text"] = json!(format!("{word}s"));
+        assert_eq!(lesson.anchor_index(&docs), None);
+        let Focus::Pair(a, b) = LESSONS[1].focus else {
+            unreachable!()
+        };
+        assert!(!LESSONS[1].focus.in_title(a));
+        assert!(LESSONS[1].focus.in_title(&format!("{a}–{b}")));
     }
 
     fn run(n: usize, node: &str, count: usize, rows: Value) -> Value {
@@ -796,25 +890,33 @@ mod tests {
     #[test]
     fn comparisons_match_actual_pairs_even_when_order_changes_or_a_table_empties() {
         let lesson = &LESSONS[1];
+        let Focus::Pair(a, b) = lesson.focus else {
+            unreachable!()
+        };
         let before = run(
             1,
             "paired",
             18,
-            json!([{"term_a":"磁体","term_b":"材料","cooccurrence_count":8}]),
+            json!([{"term_a":a,"term_b":b,"cooccurrence_count":8,"document_support":3}]),
         );
         let after = run(
             1,
             "paired",
             11,
             json!([
-                {"term_a":"专利","term_b":"材料","cooccurrence_count":7},
-                {"term_a":"磁体","term_b":"材料","cooccurrence_count":4},
+                {"term_a":"other","term_b":b,"cooccurrence_count":7},
+                {"term_a":b,"term_b":a,"cooccurrence_count":4,"document_support":2},
             ]),
         );
         let mut history = vec![before, after];
         let (a, b) = lesson.pair(&history, lesson.result).unwrap();
         assert_eq!((a.count, b.count), (18, 11));
-        assert!(lesson.shared_row(&a, &b).unwrap().contains("从 8 变为 4"));
+        assert!(
+            lesson
+                .shared_row(&a, &b)
+                .unwrap()
+                .contains("8 → 4，覆盖 3 → 2 篇")
+        );
         assert!(lesson.pair(&history, "cooccurrence_table__2").is_none());
         history.push(run(1, "paired", 0, json!([])));
         let (a, b) = lesson.pair(&history, lesson.result).unwrap();
@@ -822,6 +924,24 @@ mod tests {
         assert_eq!(b.count, 0);
         history.push(run(1, "other", 2, json!([])));
         assert!(lesson.pair(&history, lesson.result).is_none());
+    }
+
+    #[test]
+    fn selected_row_can_supply_a_missing_preview_but_never_override_it() {
+        let lesson = &LESSONS[0];
+        let word = lesson.focus.query();
+        let left = run(0, "output", 20, json!([{"term":word,"tf":7,"df":5}]));
+        let right = run(0, "output", 12, json!([{"term":"other","tf":4,"df":3}]));
+        let mut a = lesson.snapshot(&left, lesson.result).unwrap();
+        let mut b = lesson.snapshot(&right, lesson.result).unwrap();
+        assert!(lesson.shared_row(&a, &b).is_none());
+        let picked = json!({"term":word,"tf":6,"df":5});
+        b.observed = Some(&picked);
+        a.observed = Some(&picked);
+        assert!(lesson.shared_row(&a, &b).unwrap().contains("7 → 6"));
+        let unrelated = json!({"term":"other","tf":99,"df":5});
+        b.observed = Some(&unrelated);
+        assert!(lesson.shared_row(&a, &b).is_none());
     }
 
     #[test]
@@ -845,6 +965,97 @@ mod tests {
                 .example(&json!({"term":"tracking","tf":3,"df":2}))
                 .unwrap(),
             "tracking · 出现 3 次，覆盖 2 篇"
+        );
+    }
+
+    #[test]
+    fn institution_example_wins_over_a_changed_first_row_and_missing_means_unknown() {
+        let lesson = &LESSONS[2];
+        let Focus::Institution {
+            name,
+            year,
+            keyword,
+        } = lesson.focus
+        else {
+            unreachable!()
+        };
+        let item = |keyword, year, count| {
+            json!({
+                "institution":name,"year":year,"keyword":keyword,"cooccurrence_count":count
+            })
+        };
+        let before = run(
+            2,
+            "rel",
+            3,
+            json!([item("other", year, 1), item(keyword, year, 3)]),
+        );
+        let after = run(
+            2,
+            "rel",
+            3,
+            json!([item("other", year, 5), item(keyword, year, 1)]),
+        );
+        let missing = run(
+            2,
+            "rel",
+            3,
+            json!([item(keyword, year + 1, 7), item("other", year, 4)]),
+        );
+        let a = lesson.snapshot(&before, lesson.result).unwrap();
+        let b = lesson.snapshot(&after, lesson.result).unwrap();
+        let c = lesson.snapshot(&missing, lesson.result).unwrap();
+        let line = lesson.shared_row(&a, &b).unwrap();
+        assert!(line.contains(&lesson.observation()) && line.contains("3 → 1"));
+        assert!(!line.contains("other"));
+        assert!(lesson.shared_row(&a, &c).is_none());
+        assert!(lesson.shared_row(&c, &c).is_none());
+    }
+
+    #[test]
+    fn frequent_example_stays_visible_even_when_a_lower_ranked_term_changes() {
+        let lesson = &LESSONS[0];
+        let word = lesson.focus.query();
+        let item = |term, tf| json!({"term":term,"tf":tf,"df":180});
+        let before = run(0, "freq", 400, json!([item("other", 306), item(word, 360)]));
+        let after = run(0, "freq", 148, json!([item(word, 360), item("other", 300)]));
+        let a = lesson.snapshot(&before, lesson.result).unwrap();
+        let b = lesson.snapshot(&after, lesson.result).unwrap();
+        let line = lesson.shared_row(&a, &b).unwrap();
+        assert!(line.contains(word) && line.contains("360 → 360") && line.contains("180 → 180 篇"));
+    }
+
+    #[test]
+    fn institution_comparison_uses_the_visible_contribution_column_when_weights_differ() {
+        let lesson = &LESSONS[2];
+        let Focus::Institution {
+            name,
+            year,
+            keyword,
+        } = lesson.focus
+        else {
+            unreachable!()
+        };
+        let sample = |weight: f64| {
+            run(
+                2,
+                "rel",
+                1,
+                json!([{
+                    "institution":name, "year":year, "keyword":keyword,
+                    "cooccurrence_count":3, "contribution":weight
+                }]),
+            )
+        };
+        let left = sample(3.0);
+        let right = sample(1.5);
+        let a = lesson.snapshot(&left, lesson.result).unwrap();
+        let b = lesson.snapshot(&right, lesson.result).unwrap();
+        assert!(
+            lesson
+                .shared_row(&a, &b)
+                .unwrap()
+                .contains("贡献篇数 3 → 1.5")
         );
     }
 }

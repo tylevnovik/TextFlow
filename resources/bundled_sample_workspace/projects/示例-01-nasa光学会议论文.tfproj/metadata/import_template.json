@@ -1,0 +1,94 @@
+{
+  "id": "template-ntrs-papers",
+  "source_profile": "ntrs-paper",
+  "name": "NASA NTRS 题录",
+  "description": "使用真实英文题名作为分析文本。按 NTRS 编号和来源网址查证题录，机构为首位署名人的所属单位。",
+  "field_mappings": [
+    {
+      "source_field": "doc_id",
+      "target_field": "doc_id",
+      "required": true,
+      "aliases": []
+    },
+    {
+      "source_field": "title",
+      "target_field": "title",
+      "required": true,
+      "aliases": []
+    },
+    {
+      "source_field": "year",
+      "target_field": "year",
+      "required": true,
+      "aliases": []
+    },
+    {
+      "source_field": "institution",
+      "target_field": "institution",
+      "required": true,
+      "aliases": []
+    },
+    {
+      "source_field": "source",
+      "target_field": "source",
+      "required": false,
+      "aliases": []
+    },
+    {
+      "source_field": "category_or_tag",
+      "target_field": "category_or_tag",
+      "required": false,
+      "aliases": []
+    },
+    {
+      "source_field": "source_url",
+      "target_field": "extra_metadata",
+      "required": true,
+      "aliases": []
+    },
+    {
+      "source_field": "ntrs_id",
+      "target_field": "extra_metadata",
+      "required": false,
+      "aliases": []
+    },
+    {
+      "source_field": "publication_date",
+      "target_field": "extra_metadata",
+      "required": false,
+      "aliases": []
+    },
+    {
+      "source_field": "sti_type",
+      "target_field": "extra_metadata",
+      "required": false,
+      "aliases": []
+    },
+    {
+      "source_field": "institution_role",
+      "target_field": "extra_metadata",
+      "required": false,
+      "aliases": []
+    },
+    {
+      "source_field": "distribution",
+      "target_field": "extra_metadata",
+      "required": false,
+      "aliases": []
+    },
+    {
+      "source_field": "copyright",
+      "target_field": "extra_metadata",
+      "required": false,
+      "aliases": []
+    }
+  ],
+  "text_build": {
+    "mode": "single_field",
+    "fields": [
+      "title"
+    ],
+    "delimiter": "\n\n",
+    "skip_empty": true
+  }
+}

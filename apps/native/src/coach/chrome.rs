@@ -42,10 +42,12 @@ impl Studio {
             ""
         } else if self.orb_blocked() {
             "当前窗口"
+        } else if self.short_context() && self.editor.is_some() {
+            "跟着做"
         } else if self.editor.is_some() {
             "字段说明"
         } else if self.coach.welcome {
-            "从空白项目开始"
+            self.coach.choice.title()
         } else if task {
             if book.is_some() {
                 "跟着做"
@@ -184,6 +186,11 @@ impl Studio {
 
     fn exercise_sheet_copy(&self) -> Option<(String, String)> {
         let editor = self.editor.as_ref()?;
+        if let Some(Stage::Personal(step)) = self.coach.active_stage()
+            && let Some(note) = step.sheet_hint(self, Scene::current(self).id)
+        {
+            return Some((editor.form.title.clone(), note));
+        }
         let course = self.coach.active_course()?;
         let stage = self.coach.active_stage()?;
         // Read the live sheet without logging private fields or assuming the
@@ -194,7 +201,7 @@ impl Studio {
             ("add-node",Stage::Graph(step @ (Step::Sources|Step::Prepare|Step::Analyze))) |
             ("connect",Stage::Graph(step @ Step::Wire))=>plan::picker_hint(self,course,step)?,
             ("compare-runs",Stage::Compare)=>"基准选第一次运行，对照选第二次。点「对比」，先核对处理篇数，再看改动的参数。".into(),
-            ("export",Stage::Export)=>"保留 XLSX、CSV、PNG 和 HTML。若有「从已保存的数据表重新生成」，保持勾选。点「开始导出」后在项目的 exports 文件夹查看。".into(),
+            ("export",Stage::Export)=>"核对当前数据表，选择 CSV 或 XLSX，点「开始导出」。在项目的 exports 文件夹里查看文件。".into(),
             _ if editor.form.title.starts_with("导出完成")=>"这里列出已经生成的文件。可以打开文件夹核对，或按 Esc 回到结果表。".into(),
             _=>return None,
         };
@@ -311,15 +318,18 @@ impl Studio {
             .gap(px(10.))
             .justify_between()
             .flex_shrink_0();
+        if self.orb_on_page() {
+            links = links.child(self.opening_link(p, cx));
+        }
         links = links.child(probe(
             "coach-home",
-            link("coach-home", "从空白项目练习", p)
+            link("coach-home", "选择练习", p)
                 .on_click(cx.listener(|s, _, w, cx| s.coach_home(w, cx))),
         ));
         if self.can_use_my_files() {
             links = links.child(probe(
                 "coach-personal",
-                link("coach-personal", "用我的文件", p).on_click(
+                link("coach-personal", self.my_files_label(), p).on_click(
                     cx.listener(|s, _, w, cx| s.coach_choose_path(Track::Personal, w, cx)),
                 ),
             ));

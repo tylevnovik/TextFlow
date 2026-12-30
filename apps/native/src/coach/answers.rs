@@ -1,6 +1,6 @@
 //! Local explanations read the same selection and prerequisites as Studio.
 //! A suggested goal is inert. Only the user can choose to act on it.
-use super::{Goal, Stage, Track, personal, tasks::Task};
+use super::{Goal, Stage, Track, tasks::Task};
 use crate::{Page, Studio, Value, clip, dictionary::dictionary_label, field, results, rows};
 use textflow_core::{result_base, workflow::CatalogEntry};
 use textflow_models::{State, Task as ModelTask};
@@ -471,20 +471,13 @@ fn export_location(s: &Studio) -> Answer {
     .suggest(s, Task::ProjectFolder)
 }
 fn own_data(s: &Studio) -> Answer {
-    if personal::can_start(s) && s.analysis.quick.is_none() && s.busy.is_none() {
-        let mut answer = Answer::new(
-            "分析自己的资料",
-            "当前画布为空。按步骤选择本地文件、核对正文再导入。已有文档也可直接接入词频流程，不必再导一次。",
-        );
-        answer.next = Some(Goal::Path(Track::Personal));
-        return answer;
-    }
-    Answer::new("单独分析自己的资料","按 Ctrl+N 创建项目，保留空白工作流。选择「分析我自己的资料」后可逐步搭建词频流程，原项目会保留。")
-        .suggest(s,Task::NewProject)
+    let mut answer = Answer::new("分析自己的资料", s.personal_intro());
+    answer.next = Some(Goal::Path(Track::Personal));
+    answer
 }
 
 fn import_task(s: &Studio) -> Task {
-    if s.teaching_project() || s.has_example_track() {
+    if s.teaching_project() || s.has_example_track() || s.short_project() {
         Task::NewProject
     } else {
         Task::ImportCorpus
@@ -504,7 +497,7 @@ fn next(s: &Studio) -> Answer {
         && b.stage() != Stage::Complete
     {
         let step = b.stage();
-        let body = if b.ready(s) {
+        let body = if matches!(step, Stage::Workshop(..)) && b.ready(s) {
             format!(
                 "这一步已完成。点「返回练习」，再点「下一步」继续到「{}」。",
                 b.step(b.index + 1).title()
@@ -531,19 +524,19 @@ fn next(s: &Studio) -> Answer {
 
 fn project(s: &Studio) -> Answer {
     let Some(p) = s.project() else {
-        return Answer::new("先选一个项目","从「全部项目」进入已有项目，或创建空白项目。第一次使用可选「从空白练习」，按步骤导入模拟资料。")
+        return Answer::new("先选一个项目","从「全部项目」进入已有项目，或创建空白项目。第一次使用可在精灵球选「查法条里的“退货”」，对照词频与原文。")
             .suggest(s,Task::Practice);
     };
     let (hint, task) = if s.import.active {
         ("还有导入预览，先确认正文来源。", Task::Mapping)
     } else if s.teaching_project() {
         (
-            "这是教学参考，先读一篇原文，再运行示例。",
+            "参考项目已有 NASA 题录和工作流。先在「语料库」核对英文标题和来源，再按 F5 运行。",
             Task::ReadTutorial,
         )
     } else if s.ws.corpus.is_empty() {
         if s.has_example_track() {
-            ("请按练习步骤预览配套模拟资料。", Task::HowFirst)
+            ("跟随精灵提示，先预览随附的原始资料。", Task::HowFirst)
         } else {
             ("按 Ctrl+I 选文件，也可以手动新建文档。", Task::ImportCorpus)
         }
@@ -591,6 +584,17 @@ fn preview(s: &Studio) -> Answer {
     let sample = samples.get(s.import.file);
     let n = sample.and_then(|v| v["count"].as_u64());
     let size = n.map_or(String::new(), |n| format!("选中文件有 {n} 行。"));
+    if !s
+        .pending_body_columns(s.import_suggestion().as_ref())
+        .is_empty()
+    {
+        return Answer::new(
+            "先选正文列",
+            format!(
+                "{size}点「使用建议」，核对「导入后」的文字和底部的保留条数。也可以点列名自己选。"
+            ),
+        );
+    }
     Answer::new("文件还在预览",format!("共 {} 个文件。{size}对照「原始字段」和「导入后」。乱码或列错位时改「读取设置」，正文不对时改「字段映射与正文」。",samples.len()))
         .suggest(s,Task::Mapping)
 }

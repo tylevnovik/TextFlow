@@ -1,16 +1,16 @@
 {
   "version": "1.0.0",
-  "built_at": "2026-12-26T15:49:11.660110+08:00",
-  "source_set": "generated-teaching",
-  "builtin_samples_revision": 8,
+  "built_at": "2026-12-29T13:00:00+00:00",
+  "source_set": "nasa-ntrs-public",
+  "builtin_samples_revision": 9,
   "row_limit": null,
   "project_count": 3,
   "project_names": [
-    "示例 01 - WoS论文关键词与主题流程",
-    "示例 02 - IncoPat专利技术识别与图分析",
-    "示例 03 - 论文专利融合分析流程"
+    "示例 01 - NASA 光学会议论文",
+    "示例 02 - NASA 光学专利",
+    "示例 03 - NASA 光学论文与专利"
   ],
-  "starter_project_name": "示例 01 - WoS论文关键词与主题流程",
+  "starter_project_name": "示例 01 - NASA 光学会议论文",
   "sample_orders": [
     1,
     2,

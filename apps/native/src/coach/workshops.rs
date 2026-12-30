@@ -100,6 +100,21 @@ fn member(ids: &str, id: &str) -> bool {
 }
 
 impl Studio {
+    #[cfg(feature = "capture")]
+    pub(crate) fn workshop_ready(&self) -> Option<bool> {
+        let stop = self.workshop_stop()?;
+        Some(self.coach.witnessed || stop.ready(self, None))
+    }
+
+    pub(crate) fn workshop_navigation(&self) -> Option<Page> {
+        if !self.coach.lesson() {
+            return None;
+        }
+        let stop = self.workshop_stop()?;
+        let page = stop.task.page();
+        (self.page != page && !self.coach.witnessed && !stop.ready(self, None)).then_some(page)
+    }
+
     fn workshop_stop(&self) -> Option<Stop> {
         let Stage::Workshop(route, index) = self.coach.active_stage()? else {
             return None;
@@ -689,14 +704,14 @@ impl Stop {
         }
         match self.task {
             AllDocuments => format!("项目有 {} 篇文档。把语料范围切到「全部语料」，清空搜索，下一步再选研究范围。", s.ws.corpus.len()),
-            Quick => format!("当前列表有 {} 篇。可先按年份或搜索词缩小范围。点「快速统计」，核对最低词频和正则替换，再点「开始统计」。", s.grid.items.visible.len()),
+            Quick => format!("当前列表有 {} 篇。可先按年份或搜索词缩小范围。点「快速统计」。要保留只出现一次的词，把「最低词频」设为 1，再点「开始统计」。", s.grid.items.visible.len()),
             QuickDetails if let Some(meta) = &s.analysis.quick => format!(
-                "统计了 {} 篇，启用 {} 条规则。点「统计详情」核对最低词频和输入指纹。要保留结果，请在返回语料库前导出。",
+                "统计了 {} 篇，启用 {} 条规则。在「统计详情」里核对最低词频。两次统计的「输入指纹」不同，说明输入有变化。返回语料库前记得导出要保留的表。",
                 meta["document_count"], meta["enabled_rules"]
             ),
             SaveView => format!("当前有 {} 篇。按年份或关键词筛选后点「保存为语料视图」，填名称，勾选使用当前筛选的文档，点「保存视图」。", s.grid.items.visible.len()),
             ChooseView if let Some(view) = s.project().and_then(|p| p.corpus_views.iter().find(|v| v["id"] == subject(s))) =>
-                format!("在「语料范围」选「视图 · {}」。核对篇数，若为空请检查年份或其他筛选条件。",clip(field(view,"name"),16)),
+                format!("点「语料范围」，选刚保存的「{}」。核对篇数。如果列表是空的，先检查年份和其他筛选条件。",clip(field(view,"name"),16)),
             DocumentInfo => format!("视图中有 {} 篇。选一篇点「全部字段」，核对年份、标题和原文是否符合研究范围。", s.grid.items.visible.len()),
             Stopwords => "在词表中心切到「停用词」。先想一个高频却无助于区分主题的词，下一步单独建表。".into(),
             NewSheet => "点「新建词表」，选「停用词」，起一个能说明用途的名称再创建。内置表保持原样。".into(),

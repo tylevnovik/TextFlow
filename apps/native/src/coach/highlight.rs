@@ -248,6 +248,9 @@ impl Studio {
     }
 
     pub(crate) fn coach_result_row(&self) -> Option<usize> {
+        if let Some(row) = self.reference_result_row() {
+            return Some(row);
+        }
         if self.page != Page::Results
             || !self.coach.visible()
             || self.busy.is_some()
@@ -270,6 +273,11 @@ impl Studio {
         }
     }
     pub(crate) fn coach_node_kind(&self) -> Option<&str> {
+        if let Some(Stage::Personal(step)) = self.coach.active_stage()
+            && self.coach_target() == Some("matching-nodes")
+        {
+            return step.node_kind(self);
+        }
         if let Some(Goal::Parameter(kind, ..)) = &self.coach.goal
             && self.coach_target() == Some("matching-nodes")
         {
@@ -284,14 +292,23 @@ impl Studio {
         if !self.coach.visible() || self.busy.is_some() || self.page == page {
             return false;
         }
+        if matches!(self.coach.goal, Some(Goal::Path(Track::Personal))) {
+            return self.personal_entry_page() == Some(page);
+        }
         if let Some(goal) = &self.coach.goal {
             return goal.page() == page;
+        }
+        if matches!(self.coach.active_stage(), Some(Stage::Workshop(..))) {
+            return self.workshop_navigation() == Some(page);
         }
         self.coach
             .active_stage()
             .is_some_and(|stage| stage != Stage::Complete && stage.page() == page)
     }
     pub(crate) fn coach_target(&self) -> Option<&'static str> {
+        if self.coach.welcome {
+            return self.welcome_target();
+        }
         if !self.coach.visible()
             || self.busy.is_some()
             || self.editor.is_some()
@@ -302,6 +319,9 @@ impl Studio {
         {
             return None;
         }
+        if matches!(self.coach.goal, Some(Goal::Path(Track::Personal))) {
+            return self.personal_entry_target();
+        }
         if let Some(goal) = &self.coach.goal {
             return if goal.page() == self.page {
                 goal.target(self)
@@ -310,11 +330,16 @@ impl Studio {
             };
         }
         let stage = self.coach.active_stage()?;
+        if matches!(stage, Stage::Workshop(..))
+            && self.coach.book.as_ref().is_some_and(|b| b.ready(self))
+        {
+            return None;
+        }
         if stage.page() != self.page {
             return None;
         }
         Some(match stage {
-            Stage::Personal(step) => return step.target(),
+            Stage::Personal(step) => return step.target(self),
             Stage::Workshop(route, index) => {
                 return Goal::Action(route.steps()[index].action(self)).target(self);
             }

@@ -514,16 +514,12 @@ impl Studio {
             },
         };
         body = body.child(self.orb_region(workload.relative(), "monitor-forecast"));
-        let sheet = col()
+        let sheet = document_sheet(p)
             .id("resource-sheet")
             .role(Role::Dialog)
             .aria_label("资源监控")
             .w(px(width))
             .h(px(height))
-            .bg(rgb(area(p)))
-            .rounded(px(21.))
-            .shadow(p.floating_shadow(true))
-            .overflow_hidden()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 row()

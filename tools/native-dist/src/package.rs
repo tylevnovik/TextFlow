@@ -4,6 +4,8 @@ use regex::Regex;
 use std::io::{BufWriter, Write};
 use zip::{ZipArchive, ZipWriter, write::SimpleFileOptions};
 
+pub(super) mod examples;
+
 pub(super) const KEYWORD_CSV: &str = "keywords-windows-x64.csv";
 const KEYWORD_LINK: &str = "../tools/inference-bench/results/keywords-windows-x64.csv";
 
@@ -157,6 +159,8 @@ fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
     fs::write(app.join(KEYWORD_CSV), summary)?;
     let mut names = BTreeMap::from([
         ("compute.md", "COMPUTE.md"),
+        ("consumer-source.md", "CONSUMER-SOURCE.md"),
+        ("workshop-sources.md", "WORKSHOP-SOURCES.md"),
         ("workflow-parameters.md", "WORKFLOW-PARAMETERS.md"),
         ("word-analysis.md", "WORD-ANALYSIS.md"),
         ("cluster-topics.md", "CLUSTER-TOPICS.md"),
@@ -181,6 +185,7 @@ fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
         names.insert("native-start.md", "START.md");
         names.insert("first-analysis.md", "FIRST-ANALYSIS.md");
         names.insert("tutorial-samples.md", "TUTORIAL-SAMPLES.md");
+        names.insert("reference-data.md", "REFERENCE-DATA.md");
     }
     let link = Regex::new(r"\[([^\]\n]+)\]\(([^)\n#]+)(#[^)\n]*)?\)")?;
     for (source, target) in &names {
@@ -249,13 +254,9 @@ fn stage(root: &Path, work: &Path, bin: &Path, wasm: &Path, desktop: bool) -> Re
         check_binary(&source).with_context(|| format!("Checking {}", source.display()))?;
         fs::copy(source, folder.join(name))?;
     }
-    for (file, name) in [
-        ("LICENSE", "LICENSE"),
-        ("fixtures/native-smoke.csv", "example.csv"),
-        ("fixtures/compute-query.json", "example.json"),
-        ("fixtures/semantic-query.json", "example-semantic.json"),
-    ] {
-        fs::copy(root.join(file), folder.join(name))?;
+    fs::copy(root.join("LICENSE"), folder.join("LICENSE"))?;
+    for (name, contents) in examples::files(root)? {
+        fs::write(folder.join(name), contents)?;
     }
     ensure!(
         fs::read(wasm)?.starts_with(b"\0asm"),
@@ -463,9 +464,9 @@ mod tests {
         unpack(&zip, &unpacked)?;
         for file in [
             "transport.csv",
-            "patents.csv",
+            "batteries.csv",
             "institutions.csv",
-            "short.csv",
+            "consumer.csv",
         ] {
             let rel = Path::new("resources/coach").join(file);
             assert_eq!(

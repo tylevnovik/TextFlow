@@ -44,7 +44,7 @@ fn seed_if_absent(workspace: &Path, template: &Path, revision: u64) -> Result<()
     }
     let manifest = file(&template.join("bundled_workspace.json"))?;
     ensure!(
-        manifest["source_set"] == "generated-teaching"
+        manifest["source_set"] == "nasa-ntrs-public"
             && manifest["seed_format"] == "sqlite-delta-v1"
             && manifest["builtin_samples_revision"] == revision,
         "教学模板格式或版本不匹配，请检查原生资源目录"
@@ -315,7 +315,7 @@ mod tests {
         fs::write(projects.join("workspace.json"), state.to_string()).unwrap();
         assert!(seed_if_absent(&dest, &template, 8).is_err());
         assert!(!dest.exists());
-        spec["source_set"] = json!("generated-teaching");
+        spec["source_set"] = json!("nasa-ntrs-public");
         fs::write(&path, spec.to_string()).unwrap();
         assert!(seed_if_absent(&dest, &template, 8).is_err());
         assert!(!dest.exists());
@@ -335,6 +335,11 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(ids, ["b", "c", "a"]);
         assert!(project_summaries(&live, 9).is_err());
+        // Publishing the revision-9 resources must never replace an existing
+        // revision-8 workspace, even if it still has all three older examples.
+        seed_if_absent(&dest, &template, 9).unwrap();
+        assert_eq!(project_summaries(&live, 8).unwrap(), index);
+        assert_eq!(file(&live.join("workspace.json")).unwrap(), state);
         fs::write(live.join("workspace.json"), "changed").unwrap();
         // Existing workspaces don't need a valid template, even when the
         // resource revision is newer and the live index needs attention.

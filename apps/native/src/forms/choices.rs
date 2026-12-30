@@ -801,17 +801,13 @@ impl Chooser {
                     "choice-custom",
                 ))
             });
-        let panel = col()
+        let panel = frosted_sheet(p)
             .id("choose-project-value")
             .track_focus(&self.focus)
             .w(px(width))
             .h(px(height))
             .role(Role::Dialog)
             .aria_label(self.label.clone())
-            .glass_surface(p, Glass::Frosted, p.radius(13., 26.), rgb(p.sheet))
-            .shadow(p.floating_shadow(true))
-            .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
-            .overflow_hidden()
             .child(
                 row()
                     .px(px(18.))

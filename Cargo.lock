@@ -8025,9 +8025,11 @@ version = "0.4.5"
 dependencies = [
  "anyhow",
  "async-channel",
+ "csv",
  "dirs 6.0.0",
  "embed-resource",
  "gpui-liquid-glass",
+ "image",
  "resvg",
  "serde",
  "serde_json",

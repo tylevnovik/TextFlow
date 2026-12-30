@@ -414,6 +414,9 @@ impl Graph {
     pub(crate) fn reset_zoom(&mut self) {
         self.zoom(1. / self.camera.z);
     }
+    pub(crate) fn can_cancel_gesture(&self) -> bool {
+        self.drag.is_some() || self.wire.is_some() || self.traced_from.is_some()
+    }
     /// Temporary pointer state must not enter a snapshot or survive a page
     /// transition where mouse-up will go to another view.
     pub(crate) fn cancel_gesture(&mut self) {
@@ -827,7 +830,7 @@ impl Studio {
         let inspecting = self.orb_inspecting();
         // A pending scroll changes the visible range during prepaint. Keep
         // all anchors in that case so the newly revealed row is usable.
-        let mark_all = self.practice_locked() || cfg!(feature = "capture");
+        let mark_all = self.practice_visible() || cfg!(feature = "capture");
         let visible_rows = (!mark_all && g.tree.bounds_for_item(0).is_some())
             .then(|| g.tree.top_item()..=g.tree.bottom_item());
         for (index, n) in g.draft.nodes.iter().enumerate() {

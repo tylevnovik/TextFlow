@@ -3,8 +3,8 @@
 use super::*;
 use crate::overview::tutorial::probe;
 use gpui_liquid_glass::{
-    ActionButton, ActivityIndicator, ButtonStyle, ControlStyle, field_message,
-    gpui::base::FocusTrapElement, surfaces::metrics,
+    ActionButton, ActivityIndicator, ButtonStyle, field_message, gpui::base::FocusTrapElement,
+    surfaces::metrics,
 };
 
 pub(super) const FILE_ROW_HEIGHT: f32 = metrics::ROW;
@@ -499,7 +499,7 @@ impl Browser {
         let accept = probe(
             "file-accept",
             action("file-accept", self.action_label(), FileOp::Accept, cx)
-                .style(ButtonStyle::Filled)
+                .style(ButtonStyle::Glass)
                 .disabled(!self.can_accept(cx)),
         );
         footer
@@ -527,7 +527,6 @@ impl Studio {
         let narrow = viewport.width < px(820.) || viewport.height < px(610.);
         let width = (viewport.width - px(40.)).min(px(884.));
         let height = (viewport.height - px(40.)).min(px(590.));
-        let radius = p.radius(13., 26.);
         let notice = |message: &str| {
             div()
                 .id("file-error")
@@ -556,17 +555,13 @@ impl Studio {
             } else {
                 browser.entries(self, p, cx)
             });
-        let sheet = col()
+        let sheet = frosted_sheet(p)
             .id("file-browser")
             .role(Role::Dialog)
             .aria_label(browser.title)
             .track_focus(&browser.focus)
             .w(width)
             .h(height)
-            .glass_surface(p, Glass::Frosted, radius, rgb(p.sheet))
-            .shadow(p.floating_shadow(true))
-            .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
-            .overflow_hidden()
             .child(browser.heading(self, narrow, p, cx))
             .child(hairline(p))
             .child(

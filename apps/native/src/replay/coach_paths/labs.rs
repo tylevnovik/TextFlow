@@ -89,6 +89,7 @@ impl Host {
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
+        self.acknowledge_stop(cx).await?;
         self.path_action(4, "review-back-to-row", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.analysis.evidence.is_none()
@@ -139,8 +140,8 @@ impl Host {
         self.path_action(2, "compact-view-all", cx).await?;
         self.path_action(2, "compact-view-filter", cx).await?;
         self.expect_dialog("保存语料视图", cx)?;
-        self.enter("name", "2020 年样本", cx)?;
-        self.enter("year", "2020", cx)?;
+        self.enter("name", "2018 年轨道交通", cx)?;
+        self.enter("year", "2018", cx)?;
         self.submit(cx).await?;
         let id = self.update(cx, |s, _, _| -> Result<_> {
             let project = s.project().context("lost project after saving the view")?;
@@ -148,8 +149,8 @@ impl Host {
                 anyhow::bail!("expected one view")
             };
             ensure!(
-                view["name"] == "2020 年样本"
-                    && view["filter_spec"]["year"] == "2020"
+                view["name"] == "2018 年轨道交通"
+                    && view["filter_spec"]["year"] == "2018"
                     && rows(&view["doc_ids"]).len() == 18,
                 "fixed scope or year filter not saved"
             );
@@ -157,20 +158,20 @@ impl Host {
         })??;
         self.path_action(3, "compact-view-created", cx).await?;
         self.path_action(3, "compact-view-picker", cx).await?;
-        self.expect_dialog("语料范围", cx)?;
-        self.enter("option", "1", cx)?;
-        self.submit(cx).await?;
+        capture::checked_click(self.h, "sheet-options", 1, (24., 16.), cx)?;
+        self.ready(cx).await?;
         self.path_action(4, "compact-view-selected", cx).await?;
         let selected = self.update(cx, |s, _, _| -> Result<_> {
             let visible = &s.grid.items.visible;
             ensure!(
                 !id.is_empty()
                     && s.import.scope.view() == Some(id.as_str())
-                    && visible.len() == 3
-                    && visible.iter().all(|i| s.ws.corpus[*i]["year"] == 2020)
+                    && visible.len() == 6
+                    && visible.iter().all(|i| s.ws.corpus[*i]["year"] == 2018
+                        && field(&s.ws.corpus[*i], "doc_id").starts_with("NOTE-T"))
                     && s.ws.corpus.len() == 18
                     && s.ws.workflow() == Some(&s.graph.draft),
-                "the view must narrow the table to three documents while retaining all 18 inputs"
+                "the view must show the six transport excerpts while retaining all 18 inputs"
             );
             Ok(s.selected().context("missing view selection")?.into_owned())
         })??;
@@ -213,6 +214,7 @@ impl Host {
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
+        self.acknowledge_stop(cx).await?;
         self.path_action(3, "compact-monitor", cx).await?;
         for _ in 0..200 {
             if self.update(cx, |s, _, _| s.monitor.sampled())? {
@@ -230,6 +232,7 @@ impl Host {
         self.key("escape", cx)?;
         self.ready(cx).await?;
         capture::resize(self.h, (1280., 800.), cx).await?;
+        self.acknowledge_stop(cx).await?;
         self.path_action(4, "plugin-permissions", cx).await?;
         self.expect_dialog("确认安装插件", cx)?;
         let (path, digest) = self

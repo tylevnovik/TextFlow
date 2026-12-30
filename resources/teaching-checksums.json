@@ -1,32 +1,32 @@
 {
-  "示例-01-wos论文关键词与主题流程.tfproj": {
-    "schema_meta": "d9dd3f3ff56e8f4a304203d96fcfb8976ea64c31e8c360668ea61a339639e85b",
-    "dictionary_sets": "7ce4732b0bcc729b5e45cd7a99799f59a301f3ce38bdd49de011563b81523499",
-    "dictionary_collections": "ef4e1cc8f14a24cfbb1c8a81fc003d373aa94842d3175aa0074d18d8a76c2800",
-    "dictionary_tables": "899ac9ae6b94f45dcd4695a5ee4eeda4d21fada59299a1d516f357d06d6d0dc2",
+  "示例-01-nasa光学会议论文.tfproj": {
     "artifacts": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "corpus_documents": "a50c6449048acb23961b37e38b8ef8c16ecee8ceb52ce54f8cd5c7c55d87cf94",
-    "result_tables": "e66723a94960b30317b7bf5a139b851c3fc5ba82a9d74994c3a034d69a465fa9",
-    "dictionary_entries": "4db7436a9f27f16d2e1bab914989916ea2a11e87f142f2981b673dafc8392534"
+    "corpus_documents": "6dfb06948b2e33f058a725aa2c2c7cb1113d319ef9c89b52f73ba2c5d39286cf",
+    "dictionary_collections": "ef4e1cc8f14a24cfbb1c8a81fc003d373aa94842d3175aa0074d18d8a76c2800",
+    "dictionary_entries": "d3611a3ba4c2294903ce96f67116cc14f8155fbd3eb8be8d251ef5409a130833",
+    "dictionary_sets": "7ce4732b0bcc729b5e45cd7a99799f59a301f3ce38bdd49de011563b81523499",
+    "dictionary_tables": "899ac9ae6b94f45dcd4695a5ee4eeda4d21fada59299a1d516f357d06d6d0dc2",
+    "result_tables": "26c276a17d3aaa1fbbd0f3e0f1ab15b8d6e8e39f4dfc259b7bc5fdb4689fa33e",
+    "schema_meta": "d9dd3f3ff56e8f4a304203d96fcfb8976ea64c31e8c360668ea61a339639e85b"
   },
-  "示例-02-incopat专利技术识别与图分析.tfproj": {
-    "schema_meta": "d9dd3f3ff56e8f4a304203d96fcfb8976ea64c31e8c360668ea61a339639e85b",
-    "dictionary_sets": "7ce4732b0bcc729b5e45cd7a99799f59a301f3ce38bdd49de011563b81523499",
-    "dictionary_collections": "ef4e1cc8f14a24cfbb1c8a81fc003d373aa94842d3175aa0074d18d8a76c2800",
-    "dictionary_tables": "899ac9ae6b94f45dcd4695a5ee4eeda4d21fada59299a1d516f357d06d6d0dc2",
+  "示例-02-nasa光学专利.tfproj": {
     "artifacts": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "corpus_documents": "3ff0bc159c8c8b3789f1dc55ee32214362b7abe28eba70e62d3c595351ae9fd0",
-    "result_tables": "0204fbe240205b9411557cd4ba9ce5d0630167dcbc2b7e3e54e835d4a5157d49",
-    "dictionary_entries": "5dda1670bee454d1943883d95d4a50dc8dc6d7fcf824f575575b140ca22fef80"
+    "corpus_documents": "feb95acce3bfa342dd258ac18be364727e44a972f1aac621bf81e6811f5180c6",
+    "dictionary_collections": "ef4e1cc8f14a24cfbb1c8a81fc003d373aa94842d3175aa0074d18d8a76c2800",
+    "dictionary_entries": "d3611a3ba4c2294903ce96f67116cc14f8155fbd3eb8be8d251ef5409a130833",
+    "dictionary_sets": "7ce4732b0bcc729b5e45cd7a99799f59a301f3ce38bdd49de011563b81523499",
+    "dictionary_tables": "899ac9ae6b94f45dcd4695a5ee4eeda4d21fada59299a1d516f357d06d6d0dc2",
+    "result_tables": "26c276a17d3aaa1fbbd0f3e0f1ab15b8d6e8e39f4dfc259b7bc5fdb4689fa33e",
+    "schema_meta": "d9dd3f3ff56e8f4a304203d96fcfb8976ea64c31e8c360668ea61a339639e85b"
   },
-  "示例-03-论文专利融合分析流程.tfproj": {
-    "schema_meta": "d9dd3f3ff56e8f4a304203d96fcfb8976ea64c31e8c360668ea61a339639e85b",
-    "dictionary_sets": "7ce4732b0bcc729b5e45cd7a99799f59a301f3ce38bdd49de011563b81523499",
-    "dictionary_collections": "ef4e1cc8f14a24cfbb1c8a81fc003d373aa94842d3175aa0074d18d8a76c2800",
-    "dictionary_tables": "899ac9ae6b94f45dcd4695a5ee4eeda4d21fada59299a1d516f357d06d6d0dc2",
+  "示例-03-nasa光学论文与专利.tfproj": {
     "artifacts": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "corpus_documents": "77a8a4d7a840a3359431e71c2429605cf87c381f11d0378724cd11146ba9ac8c",
-    "result_tables": "38a02e9f6ff8a6955782c17d8043a18f6c4e03e3b52057a39321cc859890f937",
-    "dictionary_entries": "58a8b0123dffd6e243375b108c860524eaafad02ca41240928a14f99cfbf0248"
+    "corpus_documents": "f11122240fbc6a89e059f1a1859d224b8537e2478728911b6a4ca2832bddd00a",
+    "dictionary_collections": "ef4e1cc8f14a24cfbb1c8a81fc003d373aa94842d3175aa0074d18d8a76c2800",
+    "dictionary_entries": "d3611a3ba4c2294903ce96f67116cc14f8155fbd3eb8be8d251ef5409a130833",
+    "dictionary_sets": "7ce4732b0bcc729b5e45cd7a99799f59a301f3ce38bdd49de011563b81523499",
+    "dictionary_tables": "899ac9ae6b94f45dcd4695a5ee4eeda4d21fada59299a1d516f357d06d6d0dc2",
+    "result_tables": "26c276a17d3aaa1fbbd0f3e0f1ab15b8d6e8e39f4dfc259b7bc5fdb4689fa33e",
+    "schema_meta": "d9dd3f3ff56e8f4a304203d96fcfb8976ea64c31e8c360668ea61a339639e85b"
   }
 }

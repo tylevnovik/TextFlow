@@ -225,6 +225,7 @@ pub struct Form {
     live_hint: Option<LiveHint>,
     choice_preview: Option<(usize, ChoicePreview)>,
     dismiss_label: &'static str,
+    document: bool,
 }
 impl Form {
     pub fn new(title: impl Into<String>, fields: Vec<Item>) -> Self {
@@ -241,7 +242,22 @@ impl Form {
             live_hint: None,
             choice_preview: None,
             dismiss_label: "取消",
+            document: false,
         }
+    }
+    /// The source reader keeps the title and ID separately copyable. In short
+    /// windows they can share one row to leave more space for the source.
+    pub fn document(title: &str, name: &str, id: &str, body: Item) -> Self {
+        let mut form = Self::new(
+            title,
+            vec![Item::note("标题", name), Item::note("文档编号", id), body],
+        );
+        form.document = true;
+        form
+    }
+
+    pub fn is_document(&self) -> bool {
+        self.document
     }
     /// A shared rule for rendering and validation. Hidden text inputs keep
     /// their draft so toggling a switch back on does not lose an edit.
@@ -405,7 +421,7 @@ pub struct Editor {
     pub error: Option<String>,
     chooser: Option<Chooser>,
     expanded: Option<select::Expanded>,
-    guide: std::cell::RefCell<Option<String>>,
+    guide: Rc<std::cell::RefCell<Option<String>>>,
     coach: Option<CoachTarget>,
     // A switch, added rule or validation message must not move the dialog
     // under the pointer. The body scrolls inside this fixed frame.
@@ -424,7 +440,7 @@ impl Editor {
         // Text fields own their drafts. A guide or forecast reading those
         // drafts must also update when the input, not just Studio, changes.
         cx.observe(input, move |s, _, cx| {
-            if watch || s.editor.as_ref().is_some_and(Editor::has_guide) {
+            if watch || s.practice_visible() {
                 cx.notify();
             }
         })
@@ -671,6 +687,7 @@ impl Editor {
         if !self.form.detail.is_empty() && !compact_cards && !node.is_some_and(|n| n.details) {
             body = body.child(controls.hint(self.form.detail.clone()))
         }
+        let mut companion = None;
         for (i, (item, c)) in self.form.fields.iter().zip(&self.controls).enumerate() {
             if !self.form.visible(i) {
                 continue;
@@ -882,7 +899,22 @@ impl Editor {
             if let Some(target) = self.coach.as_ref().filter(|t| t.index == i) {
                 content = target.locate(content, &item.key, &self.scroll);
             }
-            body = body.child(self.form.orb_mark_field(i, content, studio));
+            let field = self.form.orb_mark_field(i, content, studio);
+            if compact && self.form.is_document() && i == 0 {
+                companion = Some(field.min_w_0().flex_1());
+            } else if let Some(first) = companion.take() {
+                body = body.child(
+                    row()
+                        .w_full()
+                        .items_start()
+                        .flex_shrink_0()
+                        .gap(px(14.))
+                        .child(first)
+                        .child(field.min_w_0().w(px(156.)).flex_shrink_0()),
+                );
+            } else {
+                body = body.child(field);
+            }
         }
         scroll("form-body", &self.scroll, body)
     }
@@ -944,8 +976,7 @@ impl Editor {
                 .expanded
                 .as_ref()
                 .map_or(0., |list| list.height(&self.form));
-        let radius = p.radius(13., 26.);
-        let sheet = col()
+        let sheet = frosted_sheet(p)
             .id("form")
             .track_focus(&self.focus)
             .when(library.is_some(), |d| {
@@ -957,13 +988,9 @@ impl Editor {
             .role(Role::Dialog)
             .aria_label(self.form.title.clone())
             .w(px(width))
-            .h(px(height.clamp(236., max_h)))
-            .glass_surface(p, Glass::Frosted, radius, rgb(p.sheet))
-            .shadow(p.floating_shadow(true))
-            .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
-            .overflow_hidden();
+            .h(px(height.clamp(236., max_h)));
         let sheet = if let Some(lib) = library {
-            sheet.child(lib.body(self, studio, p, cx).rounded(radius))
+            sheet.child(lib.body(self, studio, p, cx))
         } else {
             let body = self.ordinary_fields(compact, p, studio, cx);
             sheet
@@ -974,11 +1001,13 @@ impl Editor {
                         .px(px(22.))
                         .gap(px(8.))
                         .child(
-                            bold(self.form.title.clone(), 18., p.ink)
-                                .flex_1()
-                                .truncate(),
+                            studio.orb_form_title(
+                                bold(self.form.title.clone(), 18., p.ink)
+                                    .flex_1()
+                                    .truncate(),
+                            ),
                         )
-                        .when(self.form.searchable() && !studio.practice_locked(), |d| {
+                        .when(self.form.searchable(), |d| {
                             d.child(probe(
                                 col()
                                     .flex_shrink_0()
@@ -1040,11 +1069,35 @@ impl Editor {
                         .flex_shrink_0()
                         .px(px(22.))
                         .gap(px(10.))
+                        .when(self.form.is_document(), |d| {
+                            let offset = self.scroll.offset().y;
+                            let max = self.scroll.max_offset().y;
+                            let caption = if max <= px(0.5) {
+                                "Esc 返回"
+                            } else if max + offset > px(1.) {
+                                "向下滚动读完原文"
+                            } else {
+                                "已到原文末尾  ·  Esc 返回"
+                            };
+                            let scroll = self.scroll.clone();
+                            d.child(
+                                col()
+                                    .child(probe(
+                                        col().child(text(caption, 13., p.blue)),
+                                        "reader-position",
+                                    ))
+                                    .on_children_prepainted(move |_, w, _| {
+                                        if scroll.max_offset().y != max
+                                            || scroll.offset().y != offset
+                                        {
+                                            w.refresh();
+                                        }
+                                    }),
+                            )
+                        })
                         .when(edit && forecast.is_none() && node.is_none(), |d| {
                             d.child(tiny(
-                                if studio.practice_locked() {
-                                    "练习中请点亮起处"
-                                } else if self.form.choice_preview.is_some() {
+                                if self.form.choice_preview.is_some() {
                                     "向下滚动核对明细"
                                 } else {
                                     "Ctrl + Enter 确认"
@@ -1052,21 +1105,17 @@ impl Editor {
                                 p,
                             ))
                         })
-                        .when_some(node, |d, n| {
-                            if studio.practice_locked() {
-                                d.child(tiny("练习中请点亮起处", p))
-                            } else {
-                                d.child(n.footer(p, cx))
-                            }
-                        })
+                        .when_some(node, |d, n| d.child(n.footer(p, cx)))
                         .children(forecast)
                         .child(gap())
                         .when(edit, |d| {
-                            d.child(
-                                controls
-                                    .secondary("form-cancel", self.form.dismiss_label)
-                                    .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
-                            )
+                            let dismiss = controls
+                                .secondary("form-cancel", self.form.dismiss_label)
+                                .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx)));
+                            d.child(studio.orb_mark(
+                                div().relative().flex_shrink_0().child(dismiss),
+                                crate::coach::Subject::Control("form-cancel".into()),
+                            ))
                         })
                         .child(
                             studio.orb_form_commit(

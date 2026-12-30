@@ -11,6 +11,10 @@ pub(super) fn matches_field(key: &str, actual: &str, expected: &str) -> bool {
     use textflow_core::ingest::selected_fields;
     if key == "body" {
         selected_fields(actual) == selected_fields(expected)
+    } else if key == "delimiter" && expected == "\\n" {
+        // The default blank line and a single line break are both accepted
+        // by the lesson's actual document checks.
+        matches!(actual, "\\n" | "\\n\\n")
     } else {
         actual.replace("\r\n", "\n") == expected
     }
@@ -85,9 +89,12 @@ impl Example {
         self.preview(draft) && self.mapping_issue(draft).is_none()
     }
 
+    fn same_source(&self, sources: &[Value]) -> bool {
+        matches!(sources, [source] if source["sha256"] == self.digest)
+    }
+
     fn imported(&self, sources: &[Value], docs: &[Value]) -> bool {
-        sources.len() == 1
-            && sources[0]["sha256"] == self.digest
+        self.same_source(sources)
             && docs.len() == self.records.len()
             && docs
                 .iter()
@@ -132,7 +139,7 @@ impl Example {
             .collect::<Vec<_>>();
         (!fields.is_empty()).then(|| {
             format!(
-                "已导入 {} 篇，{}与课程要求不符。可按原文件修复，保留项目，不会重复导入。",
+                "已导入 {} 条，{}与课程要求不符。可按原文件修复，保留项目，不会重复导入。",
                 docs.len(),
                 fields.join("、")
             )
@@ -184,8 +191,8 @@ fn example(course: usize) -> Option<&'static Example> {
                 include_bytes!("../../../../resources/coach/transport.csv"),
             ),
             Example::new(
-                "patents.csv",
-                include_bytes!("../../../../resources/coach/patents.csv"),
+                "batteries.csv",
+                include_bytes!("../../../../resources/coach/batteries.csv"),
             ),
             Example::new(
                 "institutions.csv",
@@ -200,6 +207,20 @@ pub(crate) fn file_name(course: usize) -> Option<&'static str> {
     example(course).map(|e| e.filename)
 }
 
+/// Only used after checking the preview against these exact source bytes.
+/// Count literal appearances here, before tokenization or filtering.
+pub(super) fn first_row_note(course: usize) -> Option<String> {
+    let sample = example(course)?;
+    let [id, title, excerpt, ..] = sample.records.first()?;
+    let word = super::lexicon::phrase(course);
+    let title_count = title.matches(word).count();
+    let body_count = excerpt.matches(word).count();
+    Some(format!(
+        "{id} 的标题里有 {title_count} 处「{word}」，条文里有 {body_count} 处。合起来算一份文档，共导入 {} 条。",
+        sample.records.len()
+    ))
+}
+
 fn lesson_column(target: &str) -> Option<&'static str> {
     match target {
         "doc_id" => Some("编号"),
@@ -209,6 +230,22 @@ fn lesson_column(target: &str) -> Option<&'static str> {
         "institution" => Some("机构"),
         _ => None,
     }
+}
+
+// The general importer can also suggest a single column or a custom profile.
+// Only point at that action when it would produce the intended combination.
+fn matches_suggestion(template: &Value) -> bool {
+    let build = &template["text_build"];
+    build["fields"] == json!(["标题", "摘要"])
+        && matches!(field(build, "delimiter"), "\n" | "\n\n")
+        && ["doc_id", "title", "raw_text", "year", "institution"]
+            .into_iter()
+            .all(|target| {
+                rows(&template["field_mappings"]).iter().any(|rule| {
+                    rule["target_field"] == target
+                        && rule["source_field"].as_str() == lesson_column(target)
+                })
+            })
 }
 
 // Compare the live controls in display order. The body is multiline, but the
@@ -230,7 +267,9 @@ pub(crate) fn mapping_fields(template: &Value) -> Vec<(String, String)> {
 fn mapping_hint(template: &Value, key: &str) -> Option<String> {
     match key {
         "body" => Some("把原来的列名替换为两行，第一行填「标题」，第二行填「摘要」。".into()),
-        "delimiter" => Some("只填一个 \\n（反斜线和小写 n），让标题与摘要分行。".into()),
+        "delimiter" => {
+            Some("可保留默认分隔符。一个 \\n 换行，两个 \\n 在标题和摘要之间留一行。".into())
+        }
         "skip_empty" => Some("勾选「跳过空字段」，缺少某一列内容时就不会多出空行。".into()),
         _ => {
             let index = key.strip_prefix("source-")?.parse::<usize>().ok()?;
@@ -257,14 +296,27 @@ impl Coach {
 }
 
 impl Studio {
+    pub(crate) fn coach_suggestion_ready(&self, course: usize) -> bool {
+        self.coach_preview_ready(course)
+            && self
+                .import_suggestion()
+                .as_ref()
+                .is_some_and(matches_suggestion)
+    }
+
     // The regular preview may be confirmed independently of the lesson.
     pub(crate) fn lesson_needs_mapping(&self) -> bool {
-        self.coach
-            .import_lesson(self.pid())
-            .is_some_and(|c| self.coach_preview_ready(c) && !self.coach_map_ready(c))
+        self.practice_active()
+            && self
+                .coach
+                .import_lesson(self.pid())
+                .is_some_and(|c| self.coach_preview_ready(c) && !self.coach_map_ready(c))
     }
 
     pub(crate) fn coach_mapping_hint(&self, key: &str) -> Option<String> {
+        if !self.practice_active() {
+            return None;
+        }
         let c = self.coach.import_lesson(self.pid())?;
         if !self.coach_preview_ready(c) {
             return None;
@@ -300,6 +352,9 @@ impl Studio {
         if stage == Stage::Preview {
             return None;
         }
+        if self.coach_suggestion_ready(course) {
+            return Some("点「使用建议」预览标题和摘要合成的正文，核对后再确认导入。");
+        }
         e.mapping_issue(&self.import)
     }
 
@@ -322,6 +377,11 @@ impl Studio {
         self.project().is_some_and(|p| {
             example(course).is_some_and(|e| e.imported(&p.source_files, &self.ws.corpus))
         })
+    }
+
+    pub(super) fn lesson_source_matches(&self, course: usize) -> bool {
+        self.project()
+            .is_some_and(|p| example(course).is_some_and(|e| e.same_source(&p.source_files)))
     }
 
     pub(super) fn coach_repair_issue(&self, course: usize) -> Option<String> {
@@ -353,14 +413,16 @@ impl Studio {
         let Some(issue) = self.coach_repair_issue(course) else {
             return;
         };
-        if !self.practice_locked() {
+        if !self.practice_visible() {
             return;
         }
         let Some(project) = self.project() else {
             return;
         };
         let Ok(template) = repair_template(&project.import_template) else {
-            self.practice_failed("导入模板不完整，请退出后核对项目的字段映射。");
+            self.practice_failed(
+                "导入模板不完整。请到「语料库」核对字段映射，已导入的文档会保留。",
+            );
             cx.notify();
             return;
         };
@@ -395,6 +457,9 @@ mod tests {
             assert!(!matches_field("body", other, "标题\n摘要"));
         }
         assert!(!matches_field("delimiter", "\\n ", "\\n"));
+        assert!(matches_field("delimiter", "\\n", "\\n"));
+        assert!(matches_field("delimiter", "\\n\\n", "\\n"));
+        assert!(!matches_field("delimiter", "\\n\\n\\n", "\\n"));
     }
 
     #[test]
@@ -517,6 +582,25 @@ mod tests {
     }
 
     #[test]
+    fn file_picker_describes_the_actual_order_and_sources_in_each_csv() {
+        let groups: [&[&str]; 3] = [
+            &["《城市轨道交通运营管理规定》", "《城市公共交通条例》"],
+            &["《新能源汽车废旧动力电池回收和综合利用管理暂行办法》"],
+            &["杭州", "遂宁", "平凉"],
+        ];
+        for (course, names) in groups.into_iter().enumerate() {
+            let records = &example(course).unwrap().records;
+            let note = crate::coach::COURSES[course].source;
+            assert_eq!(records.len(), 18);
+            assert!(note.contains("18 条"));
+            for (source, block) in names.iter().zip(records.chunks(18 / names.len())) {
+                assert!(note.contains(*source));
+                assert!(block.iter().all(|row| row[1].contains(*source)));
+            }
+        }
+    }
+
+    #[test]
     fn lessons_use_real_csv_previews_and_preserve_the_reader_digest() -> anyhow::Result<()> {
         let resources = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../resources");
         let catalog: Value =
@@ -531,7 +615,7 @@ mod tests {
             resources: resources.clone(),
         });
         assert_eq!(file_name(3), None);
-        for (course, filename) in ["transport.csv", "patents.csv", "institutions.csv"]
+        for (course, filename) in ["transport.csv", "batteries.csv", "institutions.csv"]
             .into_iter()
             .enumerate()
         {
@@ -556,6 +640,39 @@ mod tests {
                 ""
             );
             assert_eq!(draft.confirmation()?["import_template"], *generic);
+            let suggested = draft.preview["samples"][0]["suggested_template"].clone();
+            assert!(matches_suggestion(&suggested), "{filename} {suggested}");
+            assert!(!matches_suggestion(&draft.template));
+            let mut incomplete = suggested.clone();
+            incomplete["text_build"]["fields"] = json!(["摘要"]);
+            assert!(!matches_suggestion(&incomplete));
+            incomplete = suggested.clone();
+            incomplete["field_mappings"][0]["source_field"] = json!("未知列");
+            assert!(!matches_suggestion(&incomplete));
+            // Follow the same explicit opt-in as the preview button. The
+            // reader, not the assistant, constructs the actual document.
+            draft.template = suggested;
+            draft.preview = reader.call(Op::InspectSources,
+                &json!({"file_paths":draft.paths, "import_template":draft.template, "interactive":true}),
+                |_| {})?;
+            assert!(example.mapped(&draft));
+            assert_eq!(
+                draft.confirmation()?["readers"][0]["sha256"],
+                example.digest
+            );
+            let first = &draft.preview["samples"][0]["examples"][0]["mapped"];
+            let [id, title, excerpt, ..] = example.records[0];
+            let term = crate::coach::lexicon::phrase(course);
+            let in_title = title.matches(term).count();
+            let in_body = excerpt.matches(term).count();
+            assert_eq!(
+                field(first, "raw_text").matches(term).count(),
+                in_title + in_body
+            );
+            let note = first_row_note(course).unwrap();
+            assert!(note.contains(id) && note.contains(term));
+            assert!(note.contains(&format!("标题里有 {in_title} 处")));
+            assert!(note.contains(&format!("条文里有 {in_body} 处")));
             for include_title in [false, true] {
                 draft.template = mapped_template(generic, include_title)?;
                 draft.preview = reader.call(Op::InspectSources,
@@ -606,6 +723,9 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let src = json!({"sha256":lesson.digest});
+        assert!(lesson.same_source(std::slice::from_ref(&src)));
+        assert!(!lesson.same_source(&[json!({"sha256":"other","filename":lesson.filename})]));
+        assert!(!lesson.same_source(&[src.clone(), src.clone()]));
         assert!(lesson.imported(std::slice::from_ref(&src), &docs));
         assert!(!lesson.imported(&[src.clone(), src.clone()], &docs));
         assert!(!lesson.imported(&[json!({"sha256":"private"})], &docs));

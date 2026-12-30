@@ -33,12 +33,21 @@ impl Host {
         let start = Instant::now();
         let at = |ms| capture::set_frame_time(Some(start + Duration::from_millis(ms)));
         at(0);
+        let newest = self
+            .update(cx, |s, _, _| {
+                s.ws.corpus
+                    .years()
+                    .iter()
+                    .filter_map(|(y, _)| y.parse::<i64>().ok())
+                    .max()
+            })?
+            .context("no year in the selected project")?;
         self.update(cx, |s, w, cx| {
             appearance::set_mode(Mode::Dark, w, cx);
             appearance::set_material(Surface::Glass, w, cx);
             appearance::set_motion(Motion::Full, w, cx);
             s.go(Page::Corpus, w, cx);
-            s.import.scope = Scope::Year(2023);
+            s.import.scope = Scope::Year(newest);
             s.clear_query(w, cx);
             cx.notify();
         })?;
@@ -53,11 +62,10 @@ impl Host {
                     .years()
                     .iter()
                     .filter_map(|(y, _)| y.parse::<i64>().ok())
-                    .filter(|y| *y <= 2023)
                     .collect::<Vec<_>>();
             years.sort_unstable();
             ensure!(
-                years.last() == Some(&2023) && years.len() > 2 && choices.len() > 12,
+                years.last() == Some(&newest) && years.len() > 2 && choices.len() > 12,
                 "Missing long year filter"
             );
             Ok((
@@ -74,7 +82,7 @@ impl Host {
         self.key("escape", cx)?;
         at(2300);
         self.frame("cancelled", cx).await?;
-        self.expect_scope(Scope::Year(2023), cx)?;
+        self.expect_scope(Scope::Year(newest), cx)?;
         // Cancel in-flight, reopen before the spring settles, then choose
         // the neighbouring year. The checked row and hit target must agree.
         self.click("corpus-view", 0, cx)?;

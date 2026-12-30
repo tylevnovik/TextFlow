@@ -248,6 +248,18 @@ pub(super) fn chapters() -> &'static [Chapter] {
             ),
             (Book::Compute, include_str!("../../../../docs/compute.md")),
             (
+                Book::Start,
+                include_str!("../../../../docs/consumer-source.md"),
+            ),
+            (
+                Book::Start,
+                include_str!("../../../../docs/workshop-sources.md"),
+            ),
+            (
+                Book::Start,
+                include_str!("../../../../docs/reference-data.md"),
+            ),
+            (
                 Book::Limits,
                 include_str!("../../../../docs/current-status.md"),
             ),
@@ -451,8 +463,8 @@ mod tests {
         assert_eq!(lesson.book, Book::Start);
         for (file, term) in [
             ("transport.csv", "轨道交通"),
-            ("patents.csv", "液冷板"),
-            ("institutions.csv", "雨水花园"),
+            ("batteries.csv", "综合利用"),
+            ("institutions.csv", "海绵城市"),
         ] {
             assert!(lesson.body.iter().any(|row| {
                 row.text.contains(&format!("resources/coach/{file}")) && row.text.contains(term)
@@ -500,7 +512,9 @@ mod tests {
             .iter()
             .filter_map(|part| part.label.parse::<usize>().ok());
         assert!(steps.eq(1..=14));
-        assert!(personal.copy.contains("保留当前映射"));
+        assert!(personal.copy.contains("我已核对正文"));
+        assert!(personal.copy.contains("确认导入"));
+        assert!(!personal.copy.contains("保留当前映射"));
         let workshops = start("八个进阶工坊");
         assert_eq!(
             workshops
@@ -587,6 +601,26 @@ mod tests {
             .expect("C-Value row");
         assert!(row.text.contains("中文 F1@10") && row.text.contains("英文 F1@10"));
         assert!(c.body.iter().any(|p| p.text.contains("百分比")));
+    }
+
+    #[test]
+    fn independent_practice_is_findable_after_closing_the_orb() {
+        let found = results(&["自己再做一次".into()]);
+        let task = &chapters()[found[0]];
+        assert_eq!(task.title, "自己再做一次");
+        for clue in [
+            "transport.csv",
+            "补充映射",
+            "乘客",
+            "9 次",
+            "6 篇",
+            "221 行",
+        ] {
+            assert!(
+                task.copy.contains(clue),
+                "missing independent check: {clue}"
+            );
+        }
     }
 
     #[test]

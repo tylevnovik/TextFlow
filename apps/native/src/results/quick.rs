@@ -279,8 +279,8 @@ impl Studio {
             return;
         }
         let mut fields = vec![
-            Item::flag("preview_three", "先试切前 3 篇，逐步核对词项", false).hint(
-                "只分析当前顺序的前 3 篇。确认后可继续统计全部，篇数和词频阈值会按整批重算。",
+            Item::flag("preview_three", "先试切前 3 篇", false).hint(
+                "只分析开头 3 篇。在结果页点「试切过程」看原文如何分成词。确认后可以用相同设置统计全部。",
             ),
             Item::flag("short_reviews", "中文短评预设 · 保留单字和否定搭配", false)
                 .hint("将最小词长设为 1，整体保留“不满意”等常见搭配。词频不能直接当作满意人数。"),
@@ -302,8 +302,12 @@ impl Studio {
                 "聚类文档与特征词，统计机构主题",
                 ids.len() >= 2 && ids.len() <= 5000,
             ),
-            Item::line("min_token_length", "最小词长", "2").required(),
-            Item::line("min_term_frequency", "最低词频", "1").required(),
+            Item::line("min_token_length", "最小词长", "2")
+                .required()
+                .hint("填 2 时，单个字不会单独计入统计。需要保留单字时填 1。"),
+            Item::line("min_term_frequency", "最低词频", "1")
+                .required()
+                .hint("按整批文档累计。填 2 时，只出现过一次的词会被过滤。"),
             Item::line("min_similarity", "最低相似度（0 至 1）", "0.2")
                 .hint("文档较多时，查找相似文档可能需要较长时间。"),
             Item::line("cluster_k", "聚类数（1 至 32）", "4")
@@ -406,14 +410,8 @@ impl Studio {
             ..Default::default()
         };
         self.go(Page::Results, w, cx);
-        if self
-            .analysis
-            .quick
-            .as_ref()
-            .is_some_and(|m| m["form_values"]["preview_three"] == true)
-        {
-            self.quick_trace(w, cx);
-        }
+        // The results page is the destination even for a trial. It exposes
+        // the sample size, the trace and the option to run on all documents.
     }
 
     pub fn back_to_corpus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -424,7 +422,9 @@ impl Studio {
 
     pub fn export_quick(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if let Some(meta) = &self.analysis.quick {
-            self.show(Self::quick_export_options(meta, &self.analysis.key), w, cx)
+            let form =
+                Self::quick_export_options(meta, &self.analysis.key, self.export_view_filtered());
+            self.show(form, w, cx)
         }
     }
     pub(crate) fn quick_details(&mut self, w: &mut Window, cx: &mut Context<Self>) {

@@ -5,6 +5,24 @@ use crate::coach::{Subject, Track};
 mod choices;
 mod index;
 
+fn shortcut_open(s: &Studio, key: &str, cx: &App) -> bool {
+    match key {
+        "f1" => s.guide.is_some() && !s.practice_visible(),
+        "f2" => !s.practice_visible() && s.find.as_ref().is_some_and(|f| f.in_orb()),
+        "ctrl-p" => s.find.as_ref().is_some_and(|f| !f.in_orb()),
+        "ctrl-n" => {
+            super::coach::blank_form(s)
+                && s.practice_target().is_none()
+                && s.editor
+                    .as_ref()
+                    .and_then(|e| e.guide_value("name", cx))
+                    .as_deref()
+                    == Some("")
+        }
+        _ => false,
+    }
+}
+
 impl Host {
     pub(super) async fn coach_search(&self, cx: &mut AsyncApp) -> Result<()> {
         capture::resize(self.h, (1280., 800.), cx).await?;
@@ -22,6 +40,7 @@ impl Host {
         self.beginner_questions(cx).await?;
         self.cancel_search_tasks(cx).await?;
         self.search_settings(cx).await?;
+        self.abandon_manual_start(cx).await?;
         self.start_protected_example(cx).await?;
         self.search_dependent_parameter(cx).await?;
         self.guard_example_graph(cx).await?;
@@ -107,6 +126,19 @@ impl Host {
             && s.analysis.quick.is_some()
             && s.analysis.key == "frequency_table"
             && !s.grid.items.visible.is_empty())?);
+        let (total, term, tf, df) = self
+            .update(cx, |s, _, _| {
+                let total =
+                    s.analysis.quick.as_ref()?["result_counts"]["frequency_table"].as_u64()?;
+                let i = *s.grid.items.visible.first()?;
+                Some((
+                    total,
+                    s.cell(i, "term").as_str()?.to_owned(),
+                    s.cell(i, "tf").as_u64()?,
+                    s.cell(i, "df").as_u64()?,
+                ))
+            })?
+            .context("missing visible frequency counts before quick export")?;
         self.do_task("怎么把现在的结果存下来", cx).await?;
         self.frame("beginner-export-confirm", cx).await?;
         ensure!(
@@ -128,13 +160,22 @@ impl Host {
             .update(cx, |s, _, _| s.export.clone())?
             .context("missing export receipt")?;
         let dir = PathBuf::from(field(&receipt, "export_dir"));
-        let csv = fs::read_to_string(dir.join("frequency_table.csv"))?;
+        let mut csv = csv::Reader::from_path(dir.join("frequency_table.csv"))?;
+        let mut count = 0;
+        let mut found = false;
+        for row in csv.deserialize::<std::collections::HashMap<String, String>>() {
+            let row = row?;
+            count += 1;
+            found |= row.get("term") == Some(&term)
+                && row.get("tf").and_then(|v| v.parse().ok()) == Some(tf)
+                && row.get("df").and_then(|v| v.parse().ok()) == Some(df);
+        }
         ensure!(
             self.update(cx, |s, _, _| s.analysis.quick.is_some())?
                 && rows(&receipt["files"]).len() == 1
                 && !dir.join("report.json").exists()
-                && csv.contains("circular")
-                && csv.lines().count() > 50,
+                && found
+                && count == total,
             "natural save should deliver the whole frequency table and no unrelated data"
         );
         self.key("escape", cx)?;
@@ -168,6 +209,22 @@ impl Host {
     }
 
     async fn search_choice(
+        &self,
+        text: &str,
+        scope: usize,
+        cx: &mut AsyncApp,
+    ) -> Result<(usize, Option<crate::coach::Goal>)> {
+        let candidates = self.select_search_result(text, scope, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.coach.visible() && s.editor.is_none())?,
+            "choosing {text} should open guidance before taking action"
+        );
+        Ok(candidates)
+    }
+
+    // A new project starts at the entry point. Its caller verifies the
+    // highlighted button, form and cancellation as separate interactions.
+    async fn select_search_result(
         &self,
         text: &str,
         scope: usize,
@@ -216,11 +273,8 @@ impl Host {
         self.key("enter", cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.find.is_none()
-                && s.coach.visible()
-                && !s.confirm.active()
-                && s.editor.is_none())?,
-            "choosing {text} should open guidance before taking action"
+            self.update(cx, |s, _, _| s.find.is_none() && !s.confirm.active())?,
+            "choosing {text} left the finder open or triggered a confirmation"
         );
         Ok(candidates)
     }
@@ -296,7 +350,7 @@ impl Host {
         capture::file_drop(self.h, FileDropEvent::Pending { position }, cx)?;
         capture::file_drop(self.h, FileDropEvent::Submit { position }, cx)?;
         self.ready(cx).await?;
-        // This project uses Web of Science fields. A generic CSV must first
+        // The NTRS template requires a source URL. A generic CSV must first
         // be repaired in the preview, even when the user requests import via F2.
         ensure!(
             self.update(cx, |s, _, _| s.import.blocked_file() == Some(0))?,
@@ -305,10 +359,40 @@ impl Host {
         self.frame("search-append-unmapped", cx).await?;
         capture::checked_click(self.h, "import-suggest", 0, (12., 9.), cx)?;
         self.ready(cx).await?;
+        // Suggestions may map known columns but must never silently waive a
+        // project requirement. Only the user can omit the unavailable URL.
+        let source = self
+            .update(cx, |s, _, _| {
+                let mappings = textflow_core::ingest::mapping_slots(&s.import.template);
+                let source = mappings
+                    .iter()
+                    .position(|r| r["source_field"] == "source_url" && r["required"] == true);
+                let repaired = mappings
+                    .iter()
+                    .any(|r| r["target_field"] == "doc_id" && r["source_field"] == "id");
+                source.filter(|_| {
+                    s.import.active
+                        && s.import.blocked_file() == Some(0)
+                        && !s.confirm.active()
+                        && repaired
+                })
+            })?
+            .context("a suggested mapping must repair the ID without bypassing the required URL")?;
+        self.frame("search-required-metadata", cx).await?;
+        capture::checked_click(self.h, "mapping", 0, (12., 9.), cx)?;
+        self.ready(cx).await?;
+        self.enter(&format!("source-{source}"), "", cx)?;
+        self.submit(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.import.blocked_file().is_none()
-                && !s.confirm.active())?,
-            "accepting the mapping should update the preview without committing it"
+                && s.import.active
+                && !s.confirm.active()
+                && s.project().is_some_and(|p| {
+                    rows(&p.import_template["field_mappings"])
+                        .iter()
+                        .any(|r| r["source_field"] == "source_url" && r["required"] == true)
+                }))?,
+            "the corrected preview must not commit the append or change the saved template"
         );
         let request = self.update(cx, |s, _, _| s.import.confirmation())??;
         self.reject_task("确认导入预览中的文件", "append", cx)
@@ -420,42 +504,156 @@ impl Host {
 
     async fn resume_example(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
         ensure!(
-            self.update(cx, |s, _, _| !s.practice_locked() && s.has_example_track())?,
+            self.update(cx, |s, _, _| !s.practice_visible() && s.has_example_track())?,
             "expected the original example to be available in F2"
         );
         self.search_choice(Track::Example.title(), 4, cx).await?;
         self.coach_step(step, cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.practice_locked()
+            self.update(cx, |s, _, _| s.practice_visible()
                 && s.coach.active_course() == Some(0))?,
             "the task finder did not resume the original lesson"
         );
         Ok(())
     }
 
+    async fn abandon_manual_start(&self, cx: &mut AsyncApp) -> Result<()> {
+        let ws = self.update(cx, |s, _, _| s.ws.clone())?;
+        let unchanged = |s: &Studio| {
+            std::sync::Arc::ptr_eq(&s.ws, &ws) && !s.has_example_track() && !s.confirm.active()
+        };
+        for key in ["f1", "f2"] {
+            self.do_task("从空白开始练习", cx).await?;
+            self.manual_choices(cx).await?;
+            self.coach_card_button("coach-start", cx)?;
+            self.ready(cx).await?;
+            if self.update(cx, |s, _, _| s.page != Page::Projects)? {
+                self.practice_press(cx).await?;
+            }
+            let target = Some(Subject::Control("create".into()));
+            self.frame(&format!("search-start-{key}-pending"), cx)
+                .await?;
+            ensure!(
+                self.update(cx, |s, _, _| unchanged(s)
+                    && s.page == Page::Projects
+                    && s.practice_target() == target
+                    && s.editor.is_none())?,
+                "selecting a manual exercise created a project or failed to show its first prompt"
+            );
+
+            // Esc only leaves the temporary help surface. Closing the orb
+            // from that same surface also cancels the pending exercise.
+            for dismiss in [false, true] {
+                self.key(key, cx)?;
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, cx| unchanged(s) && shortcut_open(s, key, cx))?,
+                    "{key} did not take precedence over the pending project prompt"
+                );
+                if !dismiss {
+                    self.key("escape", cx)?;
+                    self.ready(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| unchanged(s)
+                            && s.practice_target() == target
+                            && s.guide.is_none()
+                            && s.find.is_none()
+                            && s.editor.is_none())?,
+                        "Esc after {key} lost the pending project prompt"
+                    );
+                    continue;
+                }
+                self.frame(&format!("search-start-{key}"), cx).await?;
+                if key == "f1" {
+                    capture::checked_click(self.h, "coach-open", 0, (26., 26.), cx)?;
+                    self.ready(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.guide.is_some())?,
+                        "collapsing the orb also dismissed the manual"
+                    );
+                    self.key("escape", cx)?;
+                } else {
+                    self.coach_card_button("coach-hide", cx)?;
+                }
+            }
+            self.ready(cx).await?;
+            self.coach_collapsed(cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| unchanged(s)
+                    && !s.practice_visible()
+                    && s.guide.is_none()
+                    && s.find.is_none()
+                    && s.editor.is_none())?,
+                "dismissing the orb from {key} restarted a pending exercise"
+            );
+            self.key("ctrl-n", cx)?;
+            self.frame(&format!("search-start-{key}-ordinary-project"), cx)
+                .await?;
+            ensure!(
+                self.update(cx, |s, _, cx| unchanged(s)
+                    && !s.practice_visible()
+                    && shortcut_open(s, "ctrl-n", cx))?,
+                "Ctrl+N inherited the exercise dismissed from {key}"
+            );
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            self.coach_collapsed(cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| unchanged(s)
+                    && !s.practice_visible()
+                    && s.editor.is_none())?,
+                "cancelling an ordinary project after {key} changed the workspace"
+            );
+        }
+        Ok(())
+    }
+
     async fn check_practice_shortcuts(&self, step: usize, cx: &mut AsyncApp) -> Result<()> {
         ensure!(
-            self.update(cx, |s, _, _| s.practice_locked())?,
-            "expected a locked example before testing shortcuts at step {step}"
+            self.update(cx, |s, _, _| s.practice_visible())?,
+            "expected practice guidance before testing shortcuts at step {step}"
         );
-        let (ws, page, graph) =
-            self.update(cx, |s, _, _| (s.ws.clone(), s.page, s.graph.draft.clone()))?;
-        // Both shortcuts normally open a UI. Neither can write to the project
-        // even if a future regression lets the command through.
-        for key in ["f2", "ctrl-n"] {
+        let (ws, page, graph, dirty, target) = self.update(cx, |s, _, _| {
+            (
+                s.ws.clone(),
+                s.page,
+                s.graph.draft.clone(),
+                s.graph.dirty,
+                s.practice_target(),
+            )
+        })?;
+        let unchanged = |s: &Studio| {
+            s.coach.step_number() == step
+                && !s.confirm.active()
+                && s.page == page
+                && std::sync::Arc::ptr_eq(&s.ws, &ws)
+                && s.graph.draft == graph
+                && s.graph.dirty == dirty
+        };
+        // Each shortcut opens its regular surface. Esc belongs to that
+        // surface first, even with an unsaved graph behind the guide.
+        for key in ["f1", "f2", "ctrl-p", "ctrl-n"] {
             self.key(key, cx)?;
-            self.ready(cx).await?;
+            if step == 4 {
+                self.frame(&format!("search-practice-{key}"), cx).await?;
+            } else {
+                self.ready(cx).await?;
+            }
             ensure!(
-                self.update(cx, |s, _, _| s.practice_locked()
+                self.update(cx, |s, _, cx| unchanged(s) && shortcut_open(s, key, cx))?,
+                "{key} did not open its regular UI over the unchanged project at step {step}"
+            );
+            self.key("escape", cx)?;
+            self.coach_step(step, cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| unchanged(s)
+                    && s.practice_visible()
                     && s.coach.active_course() == Some(0)
-                    && s.coach.step_number() == step
+                    && s.practice_target() == target
+                    && s.guide.is_none()
                     && s.find.is_none()
-                    && s.editor.is_none()
-                    && !s.confirm.active()
-                    && s.page == page
-                    && std::sync::Arc::ptr_eq(&s.ws, &ws)
-                    && s.graph.draft == graph)?,
-                "{key} interrupted the locked example at step {step}"
+                    && s.editor.is_none())?,
+                "Esc after {key} did not return to the same guidance and draft at step {step}"
             );
         }
         Ok(())
@@ -478,7 +676,7 @@ impl Host {
         }
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| !s.practice_locked()
+            self.update(cx, |s, _, _| !s.practice_visible()
                 && s.has_example_track()
                 && s.coach.step_number() == step
                 && s.find.is_none()
@@ -488,6 +686,64 @@ impl Host {
                 && s.graph.draft == draft
                 && s.graph.dirty == dirty)?,
             "exiting example step {step} lost the bookmark or changed project data"
+        );
+        Ok(())
+    }
+
+    async fn preview_other_file(
+        &self,
+        directory: &std::path::Path,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        // Choosing another CSV is valid in the workbench. Keep its real
+        // preview until the user explicitly returns to the corpus.
+        let other = directory.join("batteries.csv");
+        let index = self
+            .update(cx, |s, _, _| s.files.as_ref()?.file_index(&other))?
+            .context("missing batteries.csv")?;
+        let target = self.update(cx, |s, _, _| s.practice_target())?;
+        capture::checked_click(self.h, &format!("file-entry-{index}"), 0, (16., 12.), cx)?;
+        self.coach_step(1, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .files
+                .as_ref()
+                .is_some_and(|b| b.picked(&other))
+                && s.practice_target() == target
+                && !s.import.active)?,
+            "the guide blocked a different CSV or treated it as the requested source"
+        );
+        self.key("enter", cx)?;
+        self.frame("search-other-preview", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.files.is_none()
+                && s.import.paths.as_slice() == std::slice::from_ref(&other)
+                && s.coach_preview_ready(1)
+                && s.coach.step_number() == 1
+                && s.practice_target()
+                    == Some(Subject::Control("back-corpus".into()))
+                && s.practice_caption()
+                    .is_some_and(|text| text.contains("transport.csv")))?,
+            "the other preview should stay open and identify the source needed for practice"
+        );
+        self.practice_press(cx).await?;
+        self.coach_step(1, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_target()
+                == Some(Subject::Control("import".into()))
+                && !s.import.active
+                && s.import.paths.is_empty()
+                && s.ws.corpus.is_empty()
+                && s.project().is_some_and(|p| p.source_files.is_empty()))?,
+            "returning to the corpus after the other preview changed the project or the step"
+        );
+        self.practice_press(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_target() == target
+                && s.files
+                    .as_ref()
+                    .is_some_and(|b| b.at(directory) && !b.picked(&other)))?,
+            "reopening the picker did not return to the original source prompt"
         );
         Ok(())
     }
@@ -504,6 +760,24 @@ impl Host {
             "practice did not start at the normal empty corpus"
         );
         self.practice_press(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.files.is_some())?,
+            "the import button did not open a file picker"
+        );
+        self.key("escape", cx)?;
+        self.frame("search-file-picker-cancelled", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.practice_visible()
+                && s.coach.step_number() == 1
+                && s.practice_target() == Some(Subject::Control("import".into()))
+                && s.files.is_none()
+                && !s.import.active
+                && s.import.paths.is_empty()
+                && s.ws.corpus.is_empty())?,
+            "cancelling the file picker left the practice or advanced without a source"
+        );
+        self.key("ctrl-i", cx)?;
+        self.coach_step(1, cx).await?;
         self.update(cx, |s, _, _| -> Result<()> {
             let browser = s
                 .files
@@ -537,6 +811,7 @@ impl Host {
             );
             Ok(())
         })??;
+        self.preview_other_file(&directory, cx).await?;
         self.practice_press(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s
@@ -548,7 +823,7 @@ impl Host {
                     == Some(Subject::Control("file-accept".into())))?,
             "choosing a CSV must wait for the Open button"
         );
-        self.leave_search_example(true, cx).await?;
+        self.leave_search_example(false, cx).await?;
         self.frame("search-file-selection-paused", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s
@@ -557,12 +832,12 @@ impl Host {
                 .is_some_and(|b| b.at(&directory) && b.picked(&csv))
                 && !s.import.active
                 && s.ws.corpus.is_empty())?,
-            "Esc lost the pending file selection or silently opened it"
+            "dismissing the guide lost the pending file selection or silently opened it"
         );
         capture::checked_click(self.h, "file-accept", 0, (24., 14.), cx)?;
         self.ready(cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| !s.practice_locked()
+            self.update(cx, |s, _, _| !s.practice_visible()
                 && s.files.is_none()
                 && s.import.paths.as_slice() == std::slice::from_ref(&csv)
                 && s.coach_preview_ready(0)
@@ -589,17 +864,18 @@ impl Host {
                 && s.graph.draft.nodes.is_empty()
                 && s.coach_paths().iter().any(|(track, hint)| *track
                     == Track::Personal
-                    && hint == "需要空白工作流"))?,
+                    && hint == "在新项目开始"))?,
             "the imported teaching data was offered as personal input"
         );
-        self.search_choice("分析我自己的资料", 4, cx).await?;
+        self.select_search_result("分析我自己的资料", 4, cx).await?;
         self.frame("search-protect-example", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| !s.coach.lesson()
                 && s.coach.step_number() == 4)?,
             "an example with an empty workflow was reassigned to the personal path"
         );
-        self.search_click(cx).await?;
+        self.click_project_entry(cx).await?;
+        self.frame("search-separate-project", cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.pid() == project
                 && s.coach_imported(0)
@@ -610,6 +886,15 @@ impl Host {
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.pid() == project
+                && s.coach_imported(0)
+                && s.coach.step_number() == 4
+                && s.graph.draft.nodes.is_empty()
+                && !s.graph.dirty
+                && s.editor.is_none())?,
+            "cancelling the new project changed the protected sample"
+        );
         self.resume_example(4, cx).await?;
         for step in 4..=5 {
             self.practice_step(step, cx).await?;
@@ -621,7 +906,7 @@ impl Host {
         self.search_choice("继续当前练习", 0, cx).await?;
         self.coach_step(6, cx).await?;
         ensure!(
-            self.update(cx, |s, _, _| s.practice_locked()
+            self.update(cx, |s, _, _| s.practice_visible()
                 && s.coach.active_course() == Some(0)
                 && s.pid() == project
                 && s.graph.draft.nodes.is_empty()

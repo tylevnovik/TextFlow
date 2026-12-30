@@ -5,9 +5,7 @@ use super::{
     orb::Card,
     *,
 };
-use gpui_liquid_glass::{
-    ActionButton, ButtonStyle, ListRow, ProgressView, surfaces::elevated_lens,
-};
+use gpui_liquid_glass::{ActionButton, ButtonStyle, ListRow, ProgressView};
 use overview::tutorial::probe;
 
 impl Studio {
@@ -48,7 +46,7 @@ impl Studio {
                 Stage::Complete => "完成",
                 _ if ready => "下一步",
                 Stage::Personal(step) => step.available_label(self),
-                Stage::Workshop(..) => "帮我做",
+                Stage::Workshop(..) => "下一步",
                 _ => "查看提示",
             };
             let detail = if ready
@@ -70,7 +68,13 @@ impl Studio {
                 } else {
                     String::new()
                 };
-                if self.coach.active_course().is_some() {
+                if let Stage::Workshop(route, _) = stage {
+                    format!(
+                        "先从左侧打开「{}」。{}",
+                        stage.page().label(),
+                        route.description()
+                    )
+                } else if self.coach.active_course().is_some() {
                     let why = match stage.page() {
                         Page::Dictionary => "在这里保存需要完整保留的词组。",
                         Page::Workflow if stage == Stage::Graph(Step::Tune) => {
@@ -139,8 +143,14 @@ impl Studio {
         // Fit complete text lines and leave the actions and input fixed.
         let max = if self.intro_column().is_some() {
             166.
-        } else if self.page == Page::Results && self.height < 620. && self.orb_guiding() {
+        } else if self.page == Page::Results
+            && self.height < 620.
+            && self.orb_guiding()
+            && self.coach.active_course().is_none()
+        {
             // Leave a top dock above compact charts and numeric columns.
+            // Manual lessons (including the final receipt) need room for
+            // the evidence. Let those cards use the usual content limit.
             66.
         } else if self.editor.is_some()
             && (self.coach.orb.focused_field.is_some()
@@ -195,7 +205,7 @@ impl Studio {
                 cx.listener(|s, _, w, cx| s.orb_pick(w, cx)),
             )
             .small()
-            .style(ButtonStyle::Tinted)
+            .style(ButtonStyle::Glass)
             .icon(Icon::TextSearch),
         )
     }
@@ -204,6 +214,16 @@ impl Studio {
         let (title, details, action, ready) = self.coach_details();
         let blocked = self.busy.is_some() || self.coach.pending.is_some();
         let complete = self.coach.active_stage() == Some(Stage::Complete);
+        let personal = matches!(self.coach.active_stage(), Some(Stage::Personal(_)));
+        let navigating = self.workshop_navigation().is_some();
+        let workshop = matches!(self.coach.active_stage(), Some(Stage::Workshop(..)));
+        let handoff = matches!(self.coach.goal, Some(Goal::Path(Track::Personal)));
+        let blocked_handoff = handoff && self.personal_blocked();
+        let confirmation = if personal {
+            self.personal_confirmation()
+        } else {
+            None
+        };
         let mut actions = row().w_full().gap(px(6.)).flex_shrink_0();
         if complete {
             actions = actions
@@ -218,6 +238,12 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.coach_home(w, cx))),
                 ))
                 .child(gap());
+        } else if personal
+            || handoff
+            || navigating
+            || (workshop && (ready || !matches!(self.page, Page::Models | Page::Settings)))
+        {
+            actions = actions.child(self.orb_pick_button(cx)).child(gap());
         } else {
             actions = actions
                 .child(self.orb_pick_button(cx))
@@ -226,34 +252,40 @@ impl Studio {
                     "coach-locate",
                     ActionButton::new(
                         "coach-locate",
-                        "带我去",
+                        if workshop {
+                            "定位控件"
+                        } else {
+                            "带我去"
+                        },
                         cx.listener(|s, _, w, cx| s.coach_locate(w, cx)),
                     )
                     .small()
                     .icon(Icon::Locate)
-                    .style(ButtonStyle::Tinted)
+                    .style(ButtonStyle::Glass)
                     .disabled(blocked),
                 ));
         }
         let mut main = ActionButton::new(
             "coach-do",
-            action,
+            confirmation.map(str::to_owned).unwrap_or(action),
             cx.listener(|s, _, w, cx| {
                 s.coach_do(w, cx);
             }),
         )
         .small()
-        .style(ButtonStyle::Filled)
+        .style(ButtonStyle::Glass)
         .disabled(blocked)
         .busy(self.coach.pending.is_some());
-        if !complete {
+        if !complete && !personal {
             main = main.icon(if ready {
                 Icon::Check
             } else {
                 Icon::WandSparkles
             })
         }
-        actions = actions.child(probe("coach-do", main));
+        if (!workshop || ready) && !blocked_handoff && (!personal || confirmation.is_some()) {
+            actions = actions.child(probe("coach-do", main));
+        }
         let mut body = col()
             .w_full()
             .gap(px(11.))
@@ -268,9 +300,9 @@ impl Studio {
         {
             body = body.child(probe(
                 "coach-own",
-                link("coach-own", "换成我的文件，在新项目里跟着做", p).on_click(cx.listener(
-                    |s, _, w, cx| s.request_lesson_project(short::Launch::Personal, w, cx),
-                )),
+                link("coach-own", self.my_files_label(), p).on_click(
+                    cx.listener(|s, _, w, cx| s.coach_choose_path(Track::Personal, w, cx)),
+                ),
             ));
         }
         if let Some(book) = self.coach.book.as_ref().filter(|_| self.coach.lesson()) {
@@ -298,7 +330,7 @@ impl Studio {
             cx.listener(|s, _, w, cx| s.orb_submit(w, cx)),
         )
         .small()
-        .style(ButtonStyle::Filled)
+        .style(ButtonStyle::Glass)
         .symbol_only(Icon::ArrowUp);
         row()
             .w_full()
@@ -324,7 +356,7 @@ impl Studio {
         let mut body = col().w_full().min_w_0().gap(px(11.));
         let mut actions = row().w_full().gap(px(6.)).flex_shrink_0();
         let editing = self.editor.is_some();
-        if matches!(card, Card::Home) && !editing && !self.orb_blocked() && self.short_active() {
+        if matches!(card, Card::Home) && !self.orb_blocked() && self.short_context() {
             return self.short_body(p, cx);
         }
         let busy = self.busy.is_some() || self.orb_blocked();
@@ -365,6 +397,11 @@ impl Studio {
         if matches!(card, Card::Home)
             && let Some(reference) = self.orb_reference(p, cx)
         {
+            if (self.page == Page::Results && !editing)
+                || (editing && self.reference_active() && self.reference_note().is_some())
+            {
+                return reference;
+            }
             body = body.child(reference);
         } else if let Some(info) = &hint {
             body = body.child(self.orb_copy(info.title.clone(), info.body.clone(), false, p));
@@ -405,7 +442,7 @@ impl Studio {
                         cx.listener(move |s, _, w, cx| s.orb_start(g.clone(), true, w, cx)),
                     )
                     .small()
-                    .style(ButtonStyle::Filled)
+                    .style(ButtonStyle::Glass)
                     .icon(Icon::WandSparkles)
                     .disabled(busy),
                 ));
@@ -463,7 +500,7 @@ impl Studio {
                         cx.listener(move |s, _, w, cx| s.orb_use_column(&target, w, cx)),
                     )
                     .small()
-                    .style(ButtonStyle::Filled)
+                    .style(ButtonStyle::Glass)
                     .icon(Icon::Locate)
                     .disabled(busy || self.grid.job.is_some()),
                 ));
@@ -484,7 +521,7 @@ impl Studio {
                     )
                     .small()
                     .icon(Icon::Files)
-                    .style(ButtonStyle::Filled)
+                    .style(ButtonStyle::Glass)
                     .disabled(busy),
                 ));
             } else if let Card::Describe(
@@ -511,7 +548,7 @@ impl Studio {
                     )
                     .small()
                     .icon(page.glyph())
-                    .style(ButtonStyle::Filled)
+                    .style(ButtonStyle::Glass)
                     .disabled(busy),
                 ));
             } else if let Card::Describe(
@@ -537,7 +574,7 @@ impl Studio {
                     )
                     .small()
                     .icon(Icon::Locate)
-                    .style(ButtonStyle::Filled)
+                    .style(ButtonStyle::Glass)
                     .disabled(busy),
                 ));
             } else if self.coach.visible() {
@@ -556,7 +593,7 @@ impl Studio {
                         }),
                     ),
                 ));
-            } else if home && self.teaching_project() && self.page == Page::Overview {
+            } else if home && self.reference_active() {
                 actions = actions.child(tiny("Shift+F1 指着问", p));
             } else if home && let Some(g) = next {
                 let label = clip(&g.title(self), 10);
@@ -569,7 +606,7 @@ impl Studio {
                     )
                     .small()
                     .icon(Icon::ArrowUpRight)
-                    .style(ButtonStyle::Tinted)
+                    .style(ButtonStyle::Glass)
                     .disabled(busy),
                 ));
             } else {
@@ -605,6 +642,9 @@ impl Studio {
         if !orb.expanded {
             return None;
         }
+        if let Some(step) = self.case_step() {
+            return Some(self.case_panel(step, p, w, cx));
+        }
         let card = orb.card.as_ref();
         let pick = matches!(card, Some(Card::Pick));
         let width = (w.viewport_size().width.as_f32() - 30.).clamp(
@@ -623,17 +663,9 @@ impl Studio {
             },
         );
         let height = (self.height - 103.).max(40.);
-        let mut wrap = col()
-            .relative()
+        let wrap = frosted_sheet(p)
             .w(px(width))
             .max_h(px(height))
-            .rounded(p.radius(12., if pick { 24. } else { 22. }))
-            .when(!p.glass, |d| {
-                d.shadow(p.floating_shadow(true))
-                    .bg(rgb(p.sheet))
-                    .border_1()
-                    .border_color(p.stroke())
-            })
             .occlude()
             .id("orb-panel")
             // Field help follows the editor's focused input. Moving focus on
@@ -648,19 +680,7 @@ impl Studio {
             })
             .role(Role::Dialog)
             .aria_label("操作精灵")
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .on_mouse_move(|_, w, _| w.refresh());
-        if p.glass {
-            wrap = wrap
-                .child(elevated_lens(p, if pick { 1. } else { 0.22 }, 0.87, 2.55))
-                .child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .rounded(px(if pick { 24. } else { 22. }))
-                        .bg(tint(p.sheet, if p.dark { 205 } else { 184 })),
-                );
-        }
+            .on_scroll(|_, _, cx| cx.stop_propagation());
         let content = if let Some(prompt) = practice {
             self.practice_body(prompt, p, cx)
         } else if self.practice_active() {

@@ -7,7 +7,7 @@ mod card;
 mod intent;
 mod orb;
 use gpui_liquid_glass::{
-    Autocomplete, ControlStyle, ListRow, SuggestionAction,
+    Autocomplete, ListRow, SuggestionAction,
     gpui::{base::FocusTrapElement, component::input::InputEvent},
 };
 
@@ -1049,14 +1049,11 @@ impl Finder {
         let header = header.on_children_prepainted(|bounds, _, cx| {
             gpui_liquid_glass::capture::record("find-header", &bounds, cx)
         });
-        let panel = col()
+        let panel = frosted_sheet(p)
             .id("find-sheet")
             .role(Role::Dialog)
             .aria_label("全局查找")
             .w(px(width))
-            .glass_surface(p, Glass::Frosted, p.radius(13., 26.), rgb(p.sheet))
-            .when(!p.glass, |d| d.border_1().border_color(p.stroke()))
-            .shadow(p.floating_shadow(true))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 header

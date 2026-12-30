@@ -210,8 +210,9 @@ function diskAndExampleSuite(app) {
   app.runs.bounded_cache = {
     documents: first.rows.length, database_bytes: fs.statSync(database).size, partial_hits: warm.hits, identical_to_disabled: true
   };
-  const bundled = path.join(path.dirname(app.args.exe), "example-semantic.json");
-  const file = fs.existsSync(bundled) ? bundled : path.join(root, "fixtures", "semantic-query.json");
+  // Keep the known duplicate and paper/patent contracts in development data.
+  // Do not inject duplicates or invented disciplines into the shipped articles.
+  const file = path.join(root, "fixtures", "semantic-query.json");
   const sample = parseJSON(app.call(["--input", file, "--threads", String(app.args.threads)]));
   check(sample.document_count === 12, "example count");
   const ids = sample.tables.semantic_search.slice(0, 2).map(row => row.doc_id);
@@ -219,7 +220,22 @@ function diskAndExampleSuite(app) {
   const pairs = sample.tables.semantic_duplicates;
   check(pairs.length === 1 && sameSet([pairs[0].source_doc_id, pairs[0].target_doc_id], ["C3", "C4"]), "example duplicate pair");
   check(RESEARCH.every(key => sample.tables[key]?.length), "missing research output in example");
-  app.runs.example = {documents: 12, example_sha256: fileDigest(file), first_results: ids, duplicate_pairs: 1, research_tables: RESEARCH.length};
+  app.runs.semantic_fixture = {documents: 12, example_sha256: fileDigest(file), first_results: ids, duplicate_pairs: 1, research_tables: RESEARCH.length};
+
+  const bundled = path.join(path.dirname(app.args.exe), "example-semantic.json");
+  if (!fs.existsSync(bundled)) return; // A bare developer build has no examples.
+  const result = parseJSON(app.call(["--input", bundled, "--threads", String(app.args.threads)]));
+  const rows = result.tables.semantic_search;
+  const top = rows.slice(0, 2).map(row => row.doc_id);
+  const term = result.tables.frequency_table.find(row => row.term === "退货");
+  check(result.document_count === 63 && result.operations.semantic_embedding.details.embedding.model === INT8,
+    "bundled article count or model");
+  check(rows.length === 5 && sameSet(top, ["A24", "A25"]) && rows.some(row => row.doc_id === "A54")
+    && rows.every(row => row.query === "哪些条文提到七日内退货？" && row.search_method === "bm25_rrf"),
+    "bundled article retrieval");
+  check(term?.tf === 13 && term.df === 6, "bundled article counts");
+  app.runs.example = {documents: result.document_count, example_sha256: fileDigest(bundled), first_results: top,
+    term_count: term.tf, article_count: term.df};
 }
 
 export function verify(args) {

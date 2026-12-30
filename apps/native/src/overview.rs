@@ -404,12 +404,18 @@ impl Studio {
     fn coverage(&self, p: Palette, cx: &Context<Self>) -> Div {
         let docs = &self.ws.corpus;
         let total = docs.len().max(1);
-        paper(p)
-            .on_children_prepainted(|_bounds, _, _cx| {
-                #[cfg(feature = "capture")]
-                gpui_liquid_glass::capture::record("coverage", &_bounds, _cx)
+        let card = paper(p);
+        #[cfg(feature = "capture")]
+        let card = {
+            // Only the heading and field rows belong to the coverage probe.
+            // The shared card may paint extra layers behind its content.
+            let count = 1 + docs.missing().len();
+            card.on_children_prepainted(move |bounds, _, cx| {
+                let content = &bounds[bounds.len().saturating_sub(count)..];
+                gpui_liquid_glass::capture::record("coverage", content, cx)
             })
-            .h_full()
+        };
+        card.h_full()
             .p(px(17.))
             .gap(px(7.))
             .child(
@@ -678,10 +684,10 @@ mod tests {
     #[test]
     fn captions_preserve_personal_and_legacy_notes_verbatim() {
         for notes in [
-            "  目标：稀土趋势报告。处理流程：先导入文档。  ",
-            "大家在谈论哪些出行问题？ 练习使用模拟数据，可以自由修改。",
-            "教学模拟数据，由 TextFlow 生成。仅供演示。\n目标：整理报告。",
-            "模拟数据 · 虚构记录",
+            "  目标：整理文献报告。处理流程：先导入文档。  ",
+            "哪些词在公开会议论文标题中最常出现？",
+            "来源为 NASA NTRS。\n目标：比对两次运行。",
+            "专利标题 · 机构信息",
         ] {
             assert_eq!(project_notes(notes), Some(notes));
         }

@@ -5,6 +5,24 @@ use shell::Confirm;
 use std::fmt::Write as _;
 
 impl Host {
+    fn guide_unobscured(&self, cx: &mut AsyncApp) -> Result<()> {
+        let ball = self.visible_target("coach-open", 0, cx)?;
+        self.update(cx, |_, _, cx| -> Result<()> {
+            let rects = &cx.global::<capture::Preview>().rects;
+            let protected = rects
+                .get("orb-reading-areas")
+                .context("missing bounds of guide text")?;
+            ensure!(protected.iter().any(|area| area.size.height > px(150.)));
+            for area in protected {
+                ensure!(
+                    !ball.intersects(area),
+                    "orb {ball:?} covers guide content {area:?}"
+                );
+            }
+            Ok(())
+        })?
+    }
+
     fn modal_drop(&self, cx: &mut AsyncApp) -> Result<()> {
         // Outside the dialog but inside the document on both window sizes.
         let position = self.update(cx, |_, w, _| {
@@ -32,6 +50,20 @@ impl Host {
             .await;
     }
 
+    async fn settle_confirmation(&self, opening: bool, cx: &mut AsyncApp) -> Result<()> {
+        // Dialog::active changes at the gesture, before the pixels settle.
+        // The pinned glass Dialog uses notice::rise on entry and its own exit.
+        if !cx.update(|cx| cx.reduce_motion()) {
+            let duration = if opening { 390 } else { 125 };
+            cx.background_executor()
+                .timer(Duration::from_millis(duration))
+                .await;
+        }
+        // Draw once before modal_probe checks the next frame, keeping the
+        // pointer on the initiating control for the tooltip checks.
+        self.ready(cx).await
+    }
+
     fn modal_probe(
         &self,
         key: &str,
@@ -42,15 +74,23 @@ impl Host {
     ) -> Result<(Vec<Bounds<Pixels>>, f32)> {
         cx.update(|cx| {
             self.h.update(cx, |_, w, cx| -> Result<_> {
-                cx.global_mut::<capture::Preview>().rects.remove(key);
+                let probes = &mut cx.global_mut::<capture::Preview>().rects;
+                probes.remove(key);
+                let previous = probes.remove("dialog-actions");
                 w.refresh();
                 w.draw(cx).clear(cx);
-                let rects = cx
-                    .global::<capture::Preview>()
-                    .rects
-                    .get(key)
-                    .context("Missing modal background")?
-                    .clone();
+                let probes = &cx.global::<capture::Preview>().rects;
+                let actions = probes.get("dialog-actions");
+                if state == "confirm" {
+                    ensure!(
+                        actions.is_some_and(|buttons| buttons.len() == 2)
+                            && actions == previous.as_ref(),
+                        "Confirmation buttons missing or still moving in {name}"
+                    );
+                } else if state == "closed" {
+                    ensure!(actions.is_none(), "Confirmation still drawn in {name}");
+                }
+                let rects = probes.get(key).context("Missing modal background")?.clone();
                 ensure!(!rects.is_empty(), "Empty background in {name}");
                 let check_tip = matches!(state, "hover" | "foreground-tip");
                 if check_tip || (screenshots && !state.starts_with("after-")) {
@@ -345,6 +385,7 @@ impl Host {
                     "Guide did not block drops"
                 );
                 sample("guide", cx)?;
+                self.guide_unobscured(cx)?;
                 self.key("escape", cx)?;
                 if page == Page::Overview {
                     self.click("page-bar", 4, cx)?;
@@ -362,6 +403,7 @@ impl Host {
                     "Guide did not cover editor"
                 );
                 sample("help", cx)?;
+                self.guide_unobscured(cx)?;
                 self.key("escape", cx)?;
                 self.key("escape", cx)?;
                 sample("after-edit", cx)?;
@@ -382,9 +424,10 @@ impl Host {
                     self.update(cx, |s, _, _| s.confirm.active() && !s.accepts_files())?,
                     "Confirmation did not block drops"
                 );
+                self.settle_confirmation(true, cx).await?;
                 sample("confirm", cx)?;
                 self.key("escape", cx)?;
-                self.ready(cx).await?;
+                self.settle_confirmation(false, cx).await?;
                 ensure!(
                     self.update(cx, |s, _, _| s.page == page && s.accepts_files())?,
                     "Drop target was not restored"
@@ -399,7 +442,7 @@ impl Host {
             self.update(cx, |s, _, _| s.import.active && s.import.paths.len() == 1)?,
             "Drop did not open a preview after closing"
         );
-        // The teaching project may require WoS columns (UT/TI/AB). Our CSV
+        // The saved profile may expect a different set of columns. Our CSV
         // has id/title/text. A zero-row preview must first open field repair.
         if self.update(cx, |s, _, _| s.import.blocked_file().is_some())? {
             self.click("confirm-import", 0, cx)?;
@@ -413,6 +456,7 @@ impl Host {
                     "doc_id" => "id",
                     "title" => "title",
                     "raw_text" => "text",
+                    "extra_metadata" if field(slot, "source_field") == "source_url" => "",
                     _ => continue,
                 };
                 self.enter(&format!("source-{i}"), source, cx)?;

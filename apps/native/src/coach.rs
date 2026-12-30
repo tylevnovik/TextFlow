@@ -9,6 +9,7 @@ mod assist;
 mod beacon;
 mod chrome;
 mod inspect;
+mod opening;
 mod orb;
 mod orientation;
 mod placement;
@@ -41,9 +42,15 @@ pub(crate) use tracks::{CourseHistory, Track, read_histories};
 #[derive(Default)]
 pub(crate) struct Coach {
     pub welcome: bool,
+    opening: Option<opening::Tour>,
+    opening_buttons: Option<opening::Buttons>,
+    opening_exit: Option<std::time::Instant>,
+    choice: welcome::Choice,
     pub course: usize,
     creating: Option<usize>,
     launch: Option<short::Launch>,
+    short_read: short::Reading,
+    reference: reference::Session,
     // Session state. None of this lives in the user's project or run record.
     project: String,
     book: Option<Bookmark>,
@@ -103,20 +110,24 @@ impl Coach {
 impl Studio {
     pub(crate) fn coach_install(&mut self, op: Op, changed: bool, cx: &mut Context<Self>) {
         if changed || op == Op::LoadWorkspace {
-            let starting = self
-                .coach
-                .creating
-                .take()
-                .filter(|_| changed && op == Op::CreateProject);
+            let fresh = changed
+                && op == Op::CreateProject
+                && self.ws.corpus.is_empty()
+                && self.graph.draft.nodes.is_empty()
+                && self.graph.draft.edges.is_empty()
+                && self.project().is_some_and(|p| p.run_history.is_empty());
+            let starting = self.coach.creating.take().filter(|_| fresh);
             let pid = self.pid().to_owned();
-            let launch = self
-                .coach
-                .launch
-                .take()
-                .filter(|_| changed && op == Op::CreateProject);
+            let launch = self.coach.launch.take().filter(|_| {
+                fresh
+                    && self.coach.short_read.opening.is_some()
+                    && self.coach.orb.expanded
+                    && !self.prefs.orb_hidden
+            });
             if launch == Some(short::Launch::Short) {
                 self.prefs.short_lessons.insert(pid.clone());
             }
+            self.personal_retain_valid_bookmarks();
             let mut book = starting
                 .map(|course| Bookmark {
                     course,
@@ -162,6 +173,11 @@ impl Studio {
                 orb.rebind();
             }
             self.coach = Coach {
+                opening: (first_load
+                    && welcome
+                    && orb.expanded
+                    && !self.prefs.manual_introductions)
+                    .then(opening::Tour::default),
                 orb,
                 showing,
                 welcome,
@@ -209,23 +225,17 @@ impl Studio {
         if self.busy.is_some() {
             return;
         }
+        self.coach.cancel();
+        self.coach.practice.advance();
         self.orb_follow();
         self.coach.orb.expanded = true;
         self.coach.orb.orientation.interrupt();
         self.coach.welcome = true;
+        self.coach.choice = welcome::Choice::default();
+        self.coach.message.clear();
         self.coach.course = self.coach.book.as_ref().map_or(0, |b| b.course);
         w.focus(&self.focus, cx);
         cx.notify()
-    }
-    fn leave_welcome(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let show_reference =
-            !self.prefs.welcome_seen && self.teaching_project() && self.page == Page::Projects;
-        if show_reference {
-            // Choosing a project is navigation. Keep the card on the new page.
-            self.go(Page::Overview, w, cx);
-        } else {
-            self.orb_close(w, cx);
-        }
     }
     pub(crate) fn coach_leave_courses(&mut self, cx: &mut Context<Self>) {
         if !self.coach.welcome {
@@ -238,7 +248,10 @@ impl Studio {
         }
     }
     fn start_lesson(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.coach_can_act() || !self.coach.welcome {
+        if !self.coach_can_act()
+            || !self.coach.welcome
+            || self.coach.choice != welcome::Choice::Manual
+        {
             return;
         }
         if self.analysis.quick.is_some() {
@@ -269,6 +282,11 @@ impl Studio {
         self.orb_toggle(w, cx);
     }
     fn coach_hide(&mut self, cx: &mut Context<Self>) {
+        self.coach.opening = None;
+        // Closing from Help or the task index also abandons the pending
+        // lesson. An ordinary Ctrl+N afterwards must start without a course.
+        self.coach.cancel();
+        self.coach.practice.advance();
         self.coach.welcome = false;
         self.prefs.welcome_seen = true;
         self.orb_follow();
@@ -277,6 +295,7 @@ impl Studio {
         self.coach.showing = false;
         self.coach.goal = None;
         self.coach.message.clear();
+        self.coach.comparison = None;
         if let Some(b) = &mut self.coach.book {
             b.closed = true;
         }
@@ -321,6 +340,7 @@ impl Studio {
             && let Some(b) = &self.coach.book
             && b.track == Track::Example
             && b.course == 2
+            && self.coach_imported(b.course)
             && !b.first.is_empty()
             && data["left_run_id"] == b.first
             && data["right_run_id"] == latest(self)
@@ -329,6 +349,7 @@ impl Studio {
         }
     }
     pub(crate) fn coach_observe(&mut self, op: Op, v: &Value) {
+        self.observe_short_export(op, v);
         self.workshop_observe(op, v);
         if matches!(op, Op::RunWorkflow | Op::CompareRuns) {
             self.coach.comparison = None;
@@ -341,6 +362,9 @@ impl Studio {
             && matches!(b.stage(), Stage::Run | Stage::Rerun)
         {
             self.coach.message = b.run_feedback(self, b.stage() == Stage::Rerun);
+            if b.track == Track::Example {
+                self.coach.pending = Some(b.stage());
+            }
         }
         if !matches!(op, Op::CompareRuns | Op::ExportProject) || v["chart_export"] == true {
             return;
@@ -352,6 +376,7 @@ impl Studio {
         if self.coach.project != pr.id {
             return;
         }
+        let visible = self.coach.lesson();
         let Some(b) = &mut self.coach.book else {
             return;
         };
@@ -370,14 +395,16 @@ impl Studio {
             }
             // Wait for the matched keyword rows from this very comparison,
             // even when the underlying lesson immediately advances to export.
-            self.coach.comparison = self.lesson_comparison(v);
-        } else if op == Op::ExportProject && b.formats.observe(v, &run) {
+            if visible {
+                self.coach.comparison = self.lesson_comparison(v);
+            }
+        } else if op == Op::ExportProject && b.formats.observe(v, &run, b.course) {
             b.exported = run;
-        } else if op == Op::ExportProject && b.stage() == Stage::Export {
-            self.coach.message = format!(
-                "本次运行还需导出{}。勾选缺少的格式和「从已保存的数据表重新生成」，或点「导出四种格式」。",
-                b.formats.missing(&run)
-            );
+            if visible {
+                self.coach.message.clear();
+            }
+        } else if visible && op == Op::ExportProject && b.stage() == Stage::Export {
+            self.coach.message = b.formats.missing(&run, b.course);
         }
     }
 
@@ -403,7 +430,13 @@ impl Studio {
         } else {
             None
         };
+        let tally = (stage == Stage::Inspect && self.coach.active_course() == Some(2))
+            .then(|| readout::institution_tally(self))
+            .flatten();
         if let Some(b) = &mut self.coach.book {
+            if let (Some(example), Some(tally)) = (&mut b.keyword_example, tally) {
+                example.tally = Some(tally);
+            }
             if stage == Stage::Run {
                 b.first = run;
                 b.keyword_example = keyword_example;

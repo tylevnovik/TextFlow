@@ -389,9 +389,9 @@ impl Studio {
             }
             body = body.child(
                 paper(p)
+                    .bg(rgb(wash(p)))
                     .flex_shrink_0()
                     .h(px((self.height * 0.26).min(234.)))
-                    .bg(rgb(wash(p)))
                     .child(
                         row()
                             .px(px(13.))

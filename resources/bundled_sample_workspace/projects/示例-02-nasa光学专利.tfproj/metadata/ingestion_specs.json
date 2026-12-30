@@ -1,0 +1,13 @@
+[
+  {
+    "id": "ingestion-sample-02-open-patents",
+    "name": "示例 02 - NASA 光学专利 导入记录",
+    "created_at": "2026-12-29T13:00:00+00:00",
+    "source_profiles": [
+      "ntrs-patent"
+    ],
+    "source_file_count": 1,
+    "validation_issue_count": 0,
+    "raw_sources_retained": false
+  }
+]

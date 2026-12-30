@@ -5,6 +5,8 @@ const COMMON: &[&str] = &[
     "ENGINE.md",
     "RESOURCES.md",
     "COMPUTE.md",
+    "CONSUMER-SOURCE.md",
+    "WORKSHOP-SOURCES.md",
     "WORKFLOW-PARAMETERS.md",
     "WORD-ANALYSIS.md",
     "CLUSTER-TOPICS.md",
@@ -64,7 +66,12 @@ fn check_links(manuals: &BTreeMap<&str, String>) -> Result<()> {
     Ok(())
 }
 
-const DESKTOP: &[&str] = &["START.md", "TUTORIAL-SAMPLES.md", "FIRST-ANALYSIS.md"];
+const DESKTOP: &[&str] = &[
+    "START.md",
+    "TUTORIAL-SAMPLES.md",
+    "FIRST-ANALYSIS.md",
+    "REFERENCE-DATA.md",
+];
 
 fn expected_files(studio: bool, installed: bool) -> BTreeSet<PathBuf> {
     let mut expected: BTreeSet<PathBuf> = [
@@ -153,12 +160,22 @@ pub(super) fn check(env: &Sandbox<'_>, source: Option<&Path>, installed: bool) -
         "Invalid native third-party inventory"
     );
     check_manuals(directory, studio)?;
+    // Verify all three inputs, including every original paragraph and the
+    // processing options. The standalone CLI has no Studio resources folder.
+    let checkout = workspace::current_root()?;
+    for (name, contents) in package::examples::files(&checkout)? {
+        ensure!(
+            fs::read_to_string(directory.join(name))? == contents,
+            "Compute example differs from the reviewed source: {name}"
+        );
+    }
     let sample = read_json(&directory.join("example-semantic.json"))?;
     ensure!(
         sample["documents"]
             .as_array()
-            .is_some_and(|docs| docs.len() == 12)
-            && sample["options"]["semantic"]["analysis"]["search"] == true,
+            .is_some_and(|docs| docs.len() == 63)
+            && sample["options"]["semantic"]["analysis"]["search"] == true
+            && sample["options"]["semantic"]["analysis"]["hybrid"] == true,
         "Invalid semantic search example"
     );
 

@@ -73,6 +73,35 @@ fn list<'a>(tables: impl IntoIterator<Item = &'a Table>) -> String {
     }
 }
 
+fn data_format(ext: &str) -> Option<&'static str> {
+    match ext {
+        "csv" => Some("CSV"),
+        "xlsx" => Some("Excel"),
+        "json" => Some("JSON"),
+        _ => None,
+    }
+}
+
+// Report only formats that actually include the complete active table. A
+// filtered grid may hold just a preview, so never count its visible rows.
+fn filter_notice(filtered: bool, current: Option<&Table>, formats: &[&str]) -> String {
+    let Some(table) = current.filter(|_| filtered) else {
+        return String::new();
+    };
+    let names = formats
+        .iter()
+        .filter_map(|ext| data_format(ext))
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!(
+        "搜索和筛选只影响显示，{} 导出当前表全部 {} 行。\n",
+        names.join("、"),
+        table.rows
+    )
+}
+
 fn breakdown(all: &[Table], selected: &[&Table], formats: &[&str]) -> String {
     let images_only = png_only(formats);
     let candidates = selected
@@ -132,6 +161,7 @@ fn quick_preview(
     all: &[Table],
     keywords: u64,
     documents: u64,
+    filtered: bool,
 ) -> (String, String) {
     let scope = match quick_scope(value(items, "scope"), active) {
         Ok(v) => v,
@@ -183,8 +213,18 @@ fn quick_preview(
         }
         QuickScope::Current(_) => "不含逐篇记录或规则命中，分享前仍请检查敏感词。".into(),
     };
+    // Summary can omit the current table or keep only project keywords.
+    let current = tables
+        .iter()
+        .find(|t| t.key == active && counts[active].as_u64() == Some(t.rows));
+    let notice = filter_notice(filtered, current, &formats);
     let size = if png_only(&formats) {
         "仅报告图".into()
+    } else if let Some(t) = current
+        && matches!(scope, QuickScope::Current(_))
+        && !notice.is_empty()
+    {
+        t.label.clone()
     } else if matches!(scope, QuickScope::Current(_)) {
         list(selected.iter().copied())
     } else {
@@ -192,7 +232,7 @@ fn quick_preview(
     };
     let files = estimate(&selected, &formats);
     (
-        format!("快速统计 · {documents} 篇 · {size} · {files}\n{warning}"),
+        format!("快速统计 · {documents} 篇 · {size} · {files}\n{notice}{warning}"),
         details,
     )
 }
@@ -200,6 +240,7 @@ fn quick_preview(
 struct ProjectPreview {
     inventory: Inventory,
     active: String,
+    filtered: bool,
     rebuild: bool,
     run: String,
 }
@@ -254,9 +295,10 @@ impl ProjectPreview {
             } else {
                 format!("{} 张表", tables.len())
             };
+            let notice = filter_notice(self.filtered, active, &formats);
             return (
                 format!(
-                    "{current} · {operation} · {size} · {}\n{warning}",
+                    "{current} · {operation} · {size} · {}\n{notice}{warning}",
                     estimate(&tables, &formats)
                 ),
                 format!("{}\n{details}", self.run),
@@ -272,6 +314,7 @@ impl ProjectPreview {
             lines.push(CLASSIFICATION_NOTE.into());
         }
         let mut missing = vec![];
+        let mut included = vec![];
         let mut unknown = false;
         let mut total = 0;
         for ext in &formats {
@@ -292,6 +335,8 @@ impl ProjectPreview {
             };
             if !self.active.is_empty() && !keys.contains(&self.active) {
                 missing.push(label.clone());
+            } else if keys.contains(&self.active) {
+                included.push(*ext);
             }
             let selected = self
                 .inventory
@@ -331,15 +376,33 @@ impl ProjectPreview {
         if formats.contains(&"png") {
             lines.push("原 PNG 可能含文档编号、标题或机构名，请核对后再分享。".into());
         }
+        let notice = filter_notice(self.filtered, active, &included);
         (
-            format!("{current} · 按原流程复制 {total} 个文件\n{warning}"),
+            format!("{current} · 按原流程复制 {total} 个文件\n{notice}{warning}"),
             lines.join("\n"),
         )
     }
 }
 
 impl Studio {
-    pub(super) fn quick_export_options(meta: &Value, current: &str) -> Form {
+    pub(super) fn export_view_filtered(&self) -> bool {
+        match self.page {
+            Page::History if self.history.tab == 4 => !self.query.trim().is_empty(),
+            Page::Results if self.analysis.comparison.is_none() => {
+                !self.query.trim().is_empty()
+                    || (self.grid.pending_only && self.is_classification())
+                    || (!self.analysis.all_frequencies
+                        && self.project().is_some_and(|pr| {
+                            self.analysis
+                                .frequency_limit(pr, self.record_count())
+                                .is_some()
+                        }))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn quick_export_options(meta: &Value, current: &str, filtered: bool) -> Form {
         let counts = meta["result_counts"].clone();
         let keywords = meta["project_keyword_count"].as_u64().unwrap_or_default();
         let documents = meta["document_count"].as_u64().unwrap_or_default();
@@ -366,7 +429,7 @@ impl Studio {
         let key = active.clone();
         Form::new("导出快速统计", fields)
             .choice_preview("非空表与行数", move |items| {
-                quick_preview(items, &active, &counts, &all, keywords, documents)
+                quick_preview(items, &active, &counts, &all, keywords, documents, filtered)
             })
             .commit("开始导出", move |s, v, w, cx| {
                 let formats = enabled(&v)?;
@@ -389,6 +452,7 @@ impl Studio {
         files: &[Value],
         history: bool,
         current: &str,
+        filtered: bool,
     ) -> Form {
         let run_id = field(run, "run_id").to_owned();
         let inventory = Inventory::read(run);
@@ -444,6 +508,7 @@ impl Studio {
         let preview = ProjectPreview {
             inventory,
             active: current.clone(),
+            filtered,
             rebuild,
             run: format!(
                 "{} · {}",
@@ -496,7 +561,7 @@ impl Studio {
     }
 }
 
-pub(super) fn receipt(export: &Value) -> Option<Item> {
+pub(super) fn receipt(export: &Value, filtered: bool) -> Option<Item> {
     if export["chart_export"] == true {
         return Some(Item::note(
             "已保存当前图",
@@ -541,7 +606,16 @@ pub(super) fn receipt(export: &Value) -> Option<Item> {
             _ if export["scope"] == "current" => "从运行记录重建当前表",
             _ => "从运行记录重建",
         };
-        return Some(Item::note(scope, labels(&export["tables"])));
+        let mut summary = labels(&export["tables"]);
+        if filtered
+            && (export["quick_scope"] == "current" || export["scope"] == "current")
+            && rows(&export["files"])
+                .iter()
+                .any(|file| data_format(field(file, "format")).is_some())
+        {
+            summary.push_str(" · 已导出整表，搜索和筛选只影响显示。");
+        }
+        return Some(Item::note(scope, summary));
     }
     let copied = export["published"].as_object()?;
     let active = field(export, "current_table");
@@ -573,12 +647,73 @@ mod tests {
     }
 
     #[test]
+    fn filtered_quick_table_explains_complete_rows_before_and_after_export() {
+        let meta = json!({"document_count":31,"project_keyword_count":5,
+            "result_counts":{"keyword_result":1248,"frequency_table":73}});
+        let mut form = Studio::quick_export_options(&meta, "keyword_result", true);
+        assert!(
+            form.detail
+                .contains("搜索和筛选只影响显示，CSV 导出当前表全部 1248 行。")
+        );
+        assert!(form.detail.contains("预计 1 个文件") && form.detail.contains("文档编号"));
+        set(&mut form, "scope", "summary");
+        assert!(!form.detail.contains("当前表全部"));
+        assert!(
+            form.fields
+                .last()
+                .unwrap()
+                .value
+                .contains("项目关键词 5 行")
+        );
+        set(&mut form, "scope", "current");
+        set(&mut form, "csv", "false");
+        set(&mut form, "html", "true");
+        assert!(!form.detail.contains("当前表全部"));
+        set(&mut form, "xlsx", "true");
+        assert!(form.detail.contains("Excel 导出当前表全部 1248 行。"));
+
+        let mut data = json!({"quick_scope":"current","tables":[
+            {"key":"keyword_result","label":"关键词","rows":1248}],
+            "files":[{"format":"csv"}]});
+        assert_eq!(
+            receipt(&data, true).unwrap().value,
+            "关键词 1248 行 · 已导出整表，搜索和筛选只影响显示。"
+        );
+        assert_eq!(receipt(&data, false).unwrap().value, "关键词 1248 行");
+        data["files"][0]["format"] = json!("html");
+        assert!(!receipt(&data, true).unwrap().value.contains("整表"));
+    }
+
+    #[test]
+    fn filtered_run_notice_uses_only_formats_known_to_include_the_active_table() {
+        let run = json!({"run_id":"r","artifacts":[
+            {"kind":"table","result_key":"frequency_table","row_count":322},
+            {"kind":"table","result_key":"term_year_table","row_count":495},
+            {"kind":"export","output_files":["counts.csv"],"output_keys":["frequency_table"]},
+            {"kind":"export","output_files":["years.xlsx"],"output_keys":["term_year_table"]}]});
+        let mut form =
+            Studio::export_options(&run, &[json!("counts.csv")], false, "frequency_table", true);
+        assert!(form.detail.contains("Excel、CSV 导出当前表全部 322 行。"));
+        set(&mut form, "scope", "original");
+        assert!(form.detail.contains("XLSX 缺少当前表"));
+        assert!(form.detail.contains("显示，CSV 导出当前表全部 322 行。"));
+        set(&mut form, "csv", "false");
+        assert!(!form.detail.contains("当前表全部"));
+        set(&mut form, "scope", "current");
+        assert!(form.detail.contains("Excel 导出当前表全部 322 行。"));
+        set(&mut form, "xlsx", "false");
+        assert!(!form.detail.contains("当前表全部"));
+        assert!(form.detail.contains("请选择至少一种格式"));
+    }
+
+    #[test]
     fn quick_preview_updates_the_exact_counts_of_tables_before_export() {
         let meta = json!({"document_count":13,"project_keyword_count":7,"result_counts":{
             "frequency_table":98,"keyword_result":65,"audit_table":66,"filtered_documents":13}});
-        let mut form = Studio::quick_export_options(&meta, "frequency_table");
+        let mut form = Studio::quick_export_options(&meta, "frequency_table", false);
         assert_eq!(checked(&form.fields), ["csv"]);
         assert_eq!(value(&form.fields, "scope"), "current");
+        assert!(!form.detail.contains("搜索和筛选"));
         assert!(form.detail.contains("预计 1 个文件"));
         set(&mut form, "scope", "summary");
         assert!(form.detail.contains("2 张表") && form.detail.contains("预计 2 个文件"));
@@ -610,7 +745,7 @@ mod tests {
             {"kind":"export","output_files":["words.csv","stance.csv"],"output_keys":["frequency_table","semantic_stance"]},
             {"kind":"export","output_files":["tables.xlsx"],"output_keys":["frequency_table"]}]});
         let mut form =
-            Studio::export_options(&run, &[json!("words.csv")], false, "semantic_stance");
+            Studio::export_options(&run, &[json!("words.csv")], false, "semantic_stance", false);
         assert!(form.detail.contains("自动重建") && form.detail.contains("立场识别 12 行"));
         assert!(form.fields.last().unwrap().value.contains("人工改判"));
         assert!(
@@ -635,14 +770,19 @@ mod tests {
                 .contains("包含 · 立场识别 12 行")
         );
         let copied = json!({"current_table":"semantic_stance","published":{"xlsx":[{"key":"frequency_table","label":"词频","rows":8}]}});
-        assert!(receipt(&copied).unwrap().value.contains("未包含当前表"));
+        assert!(
+            receipt(&copied, false)
+                .unwrap()
+                .value
+                .contains("未包含当前表")
+        );
         set(&mut form, "html", "true");
         let details = &form.fields.last().unwrap().value;
         assert!(details.contains("整次运行的方法说明") && details.contains("逐篇标签"));
         set(&mut form, "scope", "original");
         let details = &form.fields.last().unwrap().value;
         assert!(details.contains("原 HTML") && !details.contains("逐篇标签"));
-        let chart = receipt(&json!({"chart_export":true})).unwrap();
+        let chart = receipt(&json!({"chart_export":true}), false).unwrap();
         assert!(chart.value.contains("图中省略的文档编号"));
     }
 
@@ -657,13 +797,14 @@ mod tests {
             &[json!("frequency.png")],
             false,
             "term_document_table",
+            false,
         );
         set(&mut form, "xlsx", "false");
         assert!(form.detail.contains("当前表没有对应的 PNG"));
         set(&mut form, "scope", "original");
         assert!(form.detail.contains("PNG 缺少当前表"));
         let meta = json!({"document_count":24,"result_counts":{"frequency_table":7,"term_document_table":80}});
-        let mut quick = Studio::quick_export_options(&meta, "term_document_table");
+        let mut quick = Studio::quick_export_options(&meta, "term_document_table", false);
         set(&mut quick, "png", "true");
         set(&mut quick, "csv", "false");
         assert!(quick.detail.contains("当前表没有对应的 PNG"));
@@ -673,6 +814,6 @@ mod tests {
         assert!(!preview.contains("包含 · "));
         let data = json!({"tables":[{"key":"frequency_table","label":"词频","rows":7}],
             "files":[{"format":"png","chart_table":"frequency_table"}]});
-        assert_eq!(receipt(&data).unwrap().value, "词频");
+        assert_eq!(receipt(&data, true).unwrap().value, "词频");
     }
 }

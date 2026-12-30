@@ -4,8 +4,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use textflow_core::ingest::*;
 mod options;
 mod plans;
-pub(super) use options::source_detail;
+pub(super) use options::{source_detail, source_fields};
 pub(super) use plans::{conflicts, issue_text, source_summary};
+
+// A recognizable column name alone doesn't imply the row has usable text.
+fn has_body_candidate(fields: &[Value], row: &Value) -> bool {
+    fields.iter().filter_map(Value::as_str).any(|key| {
+        row["source"]
+            .get(key)
+            .is_some_and(|value| !value.is_null() && !string(value).trim().is_empty())
+    })
+}
 
 impl Studio {
     pub(crate) fn confirm_import(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -59,8 +68,7 @@ impl Studio {
             self.source_options_form(index, w, cx);
         } else if plans::number(&sample["plans"]["none"], "kept") > 0 {
             self.import_decisions(w, cx);
-        } else if !self.lesson_needs_mapping()
-            && !rows(&sample["fields"]).is_empty()
+        } else if !rows(&sample["fields"]).is_empty()
             && plans::number(self.import.plan(index), "missing") == 0
         {
             let suggested = self.import.suggestion(index);
@@ -187,7 +195,7 @@ impl Studio {
             Item::line("body", "正文列与拼接顺序", field_list(draft))
                 .multi(98.)
                 .required()
-                .hint(format!("{}。每行填一个列名。改动列表时，原始列按原名取值，空单元格不从别名补入。其余名称按模板映射。", plans::body_policy(draft))),
+                .hint(format!("{}。每行填一个列名，按从上到下的顺序拼成正文。填写文件里的列名时，就取这一列的内容，空白也保留为空。其他名称按模板查找对应列。", plans::body_policy(draft))),
             Item::line("delimiter", "字段分隔符", field(build,"delimiter").replace('\n',"\\n").replace('\t',"\\t"))
                 .hint("输入 \\n 换行，\\t 制表，留空则直接拼接。"),
             Item::flag("skip_empty", "跳过空字段", build["skip_empty"] != false),
@@ -338,6 +346,50 @@ impl Studio {
         );
     }
 
+    // Reading the available suggestion must never replace the current draft.
+    pub(crate) fn import_suggestion(&self) -> Option<Value> {
+        let sample = self.import.preview["samples"].get(self.import.file)?;
+        if self.import.stale || sample["error"].is_string() || sample["count"] == 0 {
+            return None;
+        }
+        let next = self.import.suggestion(self.import.file)?;
+        let template = &self.import.template;
+        let zero = plans::number(&sample["plans"]["none"], "kept") == 0;
+        let preset = || {
+            self.ws.profiles.iter().any(|p| {
+                p["text_build"] == template["text_build"]
+                    && p["field_mappings"] == template["field_mappings"]
+            })
+        };
+        if zero || (next["field_mappings"] != template["field_mappings"] && preset()) {
+            return Some(next);
+        }
+        plans::metadata_only(template, &next, sample)
+    }
+
+    /// A template mismatch is still a decision to make. Only describe it as
+    /// such if the proposed columns contain text and no required field failed.
+    pub(crate) fn pending_body_columns(&self, suggestion: Option<&Value>) -> Vec<Value> {
+        let Some(suggestion) = suggestion else {
+            return Vec::new();
+        };
+        let index = self.import.file;
+        let sample = &self.import.preview["samples"][index];
+        if plans::number(&sample["plans"]["none"], "kept") != 0
+            || plans::number(self.import.plan(index), "missing") != 0
+        {
+            return Vec::new();
+        }
+        let fields = rows(&suggestion["text_build"]["fields"]);
+        if rows(&sample["examples"])
+            .iter()
+            .any(|row| has_body_candidate(fields, row))
+        {
+            return fields.to_vec();
+        }
+        Vec::new()
+    }
+
     pub fn import_page(&self, p: Palette, cx: &Context<Self>) -> Div {
         let samples = rows(&self.import.preview["samples"]);
         let Some(sample) = samples.get(self.import.file) else {
@@ -349,18 +401,40 @@ impl Studio {
         let first_fields = options::source_fields(sample, &sample["examples"][0]);
         let txt_body = options::is_text(sample) && !first_fields.is_empty() && !self.import.stale;
         let profile = field(template, "source_profile");
-        let choices = self
+        let mut choices = self
             .ws
             .profiles
             .iter()
             .enumerate()
-            .map(|(i, t)| Choice::new(field(t, "name"), t["source_profile"] == profile, i))
-            .collect();
+            .map(|(i, t)| Choice::new(field(t, "name"), t["source_profile"] == profile, Some(i)))
+            .collect::<Vec<_>>();
+        // Project templates need not be one of the global presets. Display
+        // their actual name, never a blank source or a different preset.
+        if !self
+            .ws
+            .profiles
+            .iter()
+            .any(|t| t["source_profile"] == profile)
+        {
+            let name = field(template, "name").trim();
+            choices.push(Choice::new(
+                if name.is_empty() {
+                    "自定义配置".to_owned()
+                } else {
+                    clip(name, 16)
+                },
+                true,
+                None,
+            ));
+        }
         let profile_menu = Picker::new(
             "source-profile",
             "来源",
             choices,
-            cx.listener(|s, i: &usize, w, cx| {
+            cx.listener(|s, i: &Option<usize>, w, cx| {
+                let Some(i) = i else {
+                    return;
+                };
                 let mode = s.import.mode();
                 s.import.template = s.ws.profiles[*i].clone();
                 if s.import.mode() != mode {
@@ -418,21 +492,29 @@ impl Studio {
         let file_index = self.import.file;
         let plan = self.import.plan(file_index);
         let has_issues = plans::number(plan, "skipped") + plans::number(plan, "renamed") > 0;
-        let zero = plans::number(&sample["plans"]["none"], "kept") == 0;
-        let preset = self.ws.profiles.iter().any(|p| {
-            p["text_build"] == template["text_build"]
-                && p["field_mappings"] == template["field_mappings"]
-        });
-        let suggested = (!self.import.stale
-            && !self.lesson_needs_mapping()
-            && !sample["error"].is_string()
-            && (zero || preset))
-            .then(|| self.import.suggestion(file_index))
-            .flatten()
-            .filter(|next| zero || next["field_mappings"] != template["field_mappings"]);
+        let suggested = self.import_suggestion();
+        let candidates = self.pending_body_columns(suggested.as_ref());
+        let pending_body = !candidates.is_empty();
         if let Some(next) = suggested {
             let body = field_list(&next).replace('\n', " + ");
-            let example = plans::excerpt(&next, sample);
+            let supplementary = next["text_build"] == template["text_build"] && !pending_body;
+            let (heading, caption, example) = if supplementary {
+                let changes = plans::metadata_changes(template, &next);
+                (
+                    "还可以保留这些信息".to_owned(),
+                    "补充映射",
+                    format!(
+                        "{changes}。点「补充映射」可预览这些信息。正文仍取自「{}」。",
+                        clip(&body, 30)
+                    ),
+                )
+            } else {
+                (
+                    format!("建议正文 · {}", clip(&body, 30)),
+                    "使用建议",
+                    plans::excerpt(&next, sample),
+                )
+            };
             examples = examples.child(
                 paper(p)
                     .p(px(9.))
@@ -441,35 +523,41 @@ impl Studio {
                     .child(
                         row()
                             .gap(px(6.))
-                            .child(
-                                bold(format!("建议正文 · {}", clip(&body, 30)), 13., ink(p))
-                                    .truncate()
-                                    .flex_1(),
-                            )
+                            .child(bold(heading, 14., ink(p)).truncate().flex_1())
                             .child(overview::tutorial::probe(
                                 "import-suggest",
-                                link("import-suggest", "使用建议", p)
-                                    .guided(self, p)
-                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                link("import-suggest", caption, p).guided(self, p).on_click(
+                                    cx.listener(move |s, _, w, cx| {
                                         s.import.template.clone_from(&next);
                                         s.inspect(w, cx);
-                                    })),
+                                    }),
+                                ),
                             )),
                     )
-                    .child(text(example, 13., ink(p)).line_height(px(19.)))
+                    .child(text(example, 14., ink(p)).line_height(px(21.)))
                     .when(self.orb_on_page(), |d| self.orb_exclusion(d.relative())),
             );
         }
         if !self.import.stale
             && !sample["error"].is_string()
-            && !self.lesson_needs_mapping()
+            && !pending_body
             && (has_issues
                 || samples.len() > 1
                 || (mode == DedupMode::Id && plans::number(plan, "generated") > 0))
         {
             examples = examples.child(
                 text(
-                    format!("{} · {}", mode.label(), plans::summary(plan)),
+                    if let Some(reason) =
+                        conflicts(plan).find(|issue| issue["reason"] == "missing_required_fields")
+                        && plans::number(plan, "kept") == 0
+                    {
+                        format!(
+                            "缺少必填列 {}。请在「字段映射与正文」核对必填项，或切换「来源」。",
+                            clip(&display(&reason["missing_fields"]), 38)
+                        )
+                    } else {
+                        format!("{} · {}", mode.label(), plans::summary(plan))
+                    },
                     13.,
                     if has_issues { p.minus } else { ink(p) },
                 )
@@ -556,6 +644,12 @@ impl Studio {
                     "调整去重",
                     Icon::SlidersHorizontal,
                 )
+            } else if pending_body && i == file_index {
+                (
+                    format!("已读 {} 行 · 待选正文列", failed["count"]),
+                    "选择正文列",
+                    Icon::FileText,
+                )
             } else {
                 (
                     format!("「{title}」无有效正文"),
@@ -582,8 +676,12 @@ impl Studio {
                 DedupMode::Rows => "独立行",
             };
             let label = if wide { choice.label() } else { brief };
-            let total = self.import.total(choice);
-            (format!("{label} {total}"), mode == choice, choice)
+            let caption = if pending_body && samples.len() == 1 {
+                label.to_owned()
+            } else {
+                format!("{label} {}", self.import.total(choice))
+            };
+            (caption, mode == choice, choice)
         });
         let modes = Tabs::segments(
             "import-dedupe",
@@ -596,7 +694,7 @@ impl Studio {
                 cx.notify();
             }),
         )
-        .disabled(self.practice_locked() || self.import.stale);
+        .disabled(self.import.stale);
         for (i, example) in rows(&sample["examples"]).iter().enumerate() {
             let mapped = &example["mapped"];
             let missing = rows(&example["missing"]);
@@ -609,22 +707,27 @@ impl Studio {
                                 Some(s) => clip(s, 100).replace(['\n', '\r', '\t'], " "),
                                 None => clip(&display(v), 100),
                             };
-                            let key=k.clone();
+                            let key = k.clone();
                             row()
                                 .items_start()
                                 .gap(px(10.))
                                 .child(
-                                    bold(clip(k, 24), 12., if self.practice_locked(){muted(p)}else{teal(p)})
+                                    bold(clip(k, 24), 12., teal(p))
                                         .w(relative(0.33))
                                         .line_height(px(19.))
                                         .id(SharedString::from(format!("body-{i}-{k}")))
-                                        .when(!self.practice_locked(), |d|d.cursor_pointer()
-                                            .hover(|d|d.underline())
-                                            .tooltip(|w,cx|Tooltip::new("点击列名加入正文，再到「字段映射与正文」调整顺序").build(w,cx))
-                                            .on_click(cx.listener(move|s,_,w,cx| {
-                                                s.import.add_body(&key);
-                                                s.inspect(w,cx);
-                                            }))),
+                                        .cursor_pointer()
+                                        .hover(|d| d.underline())
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(
+                                                "点击列名加入正文，再到「字段映射与正文」调整顺序",
+                                            )
+                                            .build(w, cx)
+                                        })
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            s.import.add_body(&key);
+                                            s.inspect(w, cx);
+                                        })),
                                 )
                                 .child(text(label, 13., ink(p)).flex_1().line_height(px(20.)))
                         })
@@ -637,74 +740,89 @@ impl Studio {
                 .rounded(px(12.))
                 .bg(rgb(wash(p)))
                 .child(bold(
-                    format!(
-                        "第 {} 行  ·  {}",
-                        i + 1,
-                        if self.practice_locked() {
-                            "原始字段"
-                        } else {
-                            "点列名加入正文"
-                        }
-                    ),
+                    format!("第 {} 行  ·  点列名加入正文", i + 1),
                     13.,
                     muted(p),
                 ))
                 .children(original);
             let mapped_text = field(mapped, "raw_text");
-            let mapped = col()
-                .gap(px(if short { 4. } else { 9. }))
-                .p(px(if short { 9. } else { 14. }))
-                .child(
-                    row()
-                        .gap(px(7.))
-                        .child(icon(Icon::FileText, 17., teal(p)))
-                        .child(heading("导入后", p))
-                        .when(
-                            mapped["extra_metadata"]["_title_origin"] == "filename",
-                            |d| d.child(tiny("显示名取自文件名", p)),
-                        ),
-                )
-                .child(tiny(
-                    format!("正文来源   {}", options::source_fields(sample, example)),
-                    p,
-                ))
-                .when(!missing.is_empty(), |d| {
-                    d.child(text(
-                        format!("将跳过 · 缺少 {}", display(&example["missing"])),
-                        13.,
-                        p.minus,
-                    ))
-                })
-                .when(mapped_text.is_empty(), |d| {
-                    d.child(text("将跳过 · 正文为空", 13., p.minus))
-                })
-                .when_some(
-                    conflicts(plan).find(|v| v["row"] == i + 1 && v["retained_doc_id"].is_string()),
-                    |d, item| d.child(text(issue_text(item), 13., p.minus).line_height(px(19.))),
-                )
-                .child(bold(clip(field(mapped, "title"), 112), 15., ink(p)).line_height(px(22.)))
-                .child(
-                    text(
-                        format!(
-                            "{}    {}",
-                            string(&mapped["year"]),
-                            clip(field(mapped, "institution"), 78)
-                        ),
-                        12.5,
-                        muted(p),
+            let mapped = if mapped_text.is_empty() && has_body_candidate(&candidates, example) {
+                col()
+                    .gap(px(9.))
+                    .p(px(if short { 9. } else { 14. }))
+                    .child(heading("待选正文列", p))
+                    .child(
+                        text(
+                            "当前模板没有匹配到正文。点「使用建议」更新预览，或在「字段映射与正文」自行选列。核对后再确认导入。",
+                            13.,
+                            ink(p),
+                        )
+                        .line_height(px(21.)),
                     )
-                    .line_height(px(20.)),
-                )
-                .child(text(clip(mapped_text, 640), 13.5, ink(p)).line_height(px(21.)));
+            } else {
+                col()
+                    .gap(px(if short { 4. } else { 9. }))
+                    .p(px(if short { 9. } else { 14. }))
+                    .child(
+                        row()
+                            .gap(px(7.))
+                            .child(icon(Icon::FileText, 17., teal(p)))
+                            .child(heading("导入后", p))
+                            .when(
+                                mapped["extra_metadata"]["_title_origin"] == "filename",
+                                |d| d.child(tiny("显示名取自文件名", p)),
+                            ),
+                    )
+                    .child(tiny(
+                        format!("正文来源   {}", options::source_fields(sample, example)),
+                        p,
+                    ))
+                    .when(!missing.is_empty(), |d| {
+                        d.child(text(
+                            format!("将跳过 · 缺少 {}", display(&example["missing"])),
+                            13.,
+                            p.minus,
+                        ))
+                    })
+                    .when(mapped_text.is_empty(), |d| {
+                        d.child(text("将跳过 · 正文为空", 13., p.minus))
+                    })
+                    .when_some(
+                        conflicts(plan)
+                            .find(|v| v["row"] == i + 1 && v["retained_doc_id"].is_string()),
+                        |d, item| {
+                            d.child(text(issue_text(item), 13., p.minus).line_height(px(19.)))
+                        },
+                    )
+                    .child(
+                        bold(clip(field(mapped, "title"), 112), 15., ink(p)).line_height(px(22.)),
+                    )
+                    .child(
+                        text(
+                            format!(
+                                "{}    {}",
+                                string(&mapped["year"]),
+                                clip(field(mapped, "institution"), 78)
+                            ),
+                            12.5,
+                            muted(p),
+                        )
+                        .line_height(px(20.)),
+                    )
+                    .child(text(clip(mapped_text, 640), 13.5, ink(p)).line_height(px(21.)))
+            };
             examples = examples.child(
                 paper(p).flex_shrink_0().child(
                     row()
                         .items_stretch()
                         .w_full()
-                        .child(source.w(relative(0.43)))
-                        .child(mapped.flex_1().when(i == 0, |d| {
-                            self.orb_mark(d.relative(), coach::Subject::Reading)
-                        })),
+                        .child(self.orb_subregion(source.w(relative(0.43)), "import-columns"))
+                        .child(self.orb_subregion(
+                            mapped.flex_1().when(i == 0, |d| {
+                                self.orb_mark(d.relative(), coach::Subject::Reading)
+                            }),
+                            "import-body",
+                        )),
                 ),
             );
             if let Some(note) = estimate_after_first.take() {
@@ -834,7 +952,9 @@ impl Studio {
                             .bg(tint(teal(p), 18))
                             .child(icon(Icon::Layers, 15., teal(p)))
                             .child(bold(
-                                if txt_body {
+                                if pending_body {
+                                    "未匹配的正文模板"
+                                } else if txt_body {
                                     "首条正文取自"
                                 } else {
                                     "正文模板"
@@ -891,11 +1011,20 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.import_decisions(w, cx))),
                     )
                     .child(
-                        text(caption, 12., if bad.is_some() { p.minus } else { muted(p) })
-                            .line_height(px(18.))
-                            .truncate()
-                            .flex_1()
-                            .min_w_0(),
+                        text(
+                            caption,
+                            12.,
+                            if bad.is_some() && !(pending_body && bad == Some(file_index)) {
+                                p.minus
+                            } else {
+                                muted(p)
+                            },
+                        )
+                        .line_height(px(18.))
+                        .truncate()
+                        .flex_1()
+                        .min_w_0()
+                        .map(|d| self.orb_mark(d.relative(), coach::Subject::Number)),
                     )
                     .child(
                         row()
@@ -920,5 +1049,25 @@ impl Studio {
                     )
                     .map(|d| self.orb_region(d.relative(), "import-confirm-zone")),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{has_body_candidate, json};
+
+    #[test]
+    fn pending_body_only_replaces_empty_text_errors_for_rows_with_usable_suggestions() {
+        let fields = [json!("标题"), json!("摘要")];
+        for source in [
+            json!({"标题":"", "摘要":"  "}),
+            json!({"标题":null, "摘要":null}),
+            json!({"内容":"另一列"}),
+        ] {
+            assert!(!has_body_candidate(&fields, &json!({"source":source})));
+        }
+        let row = json!({"source":{"标题":"", "摘要":"第二列有内容"}});
+        assert!(has_body_candidate(&fields, &row));
+        assert!(!has_body_candidate(&[], &row));
     }
 }

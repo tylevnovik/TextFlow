@@ -40,6 +40,7 @@ impl Goal {
     }
     pub(super) fn how(&self, s: &Studio) -> String {
         match self {
+            Self::Path(Track::Personal) => s.personal_intro(),
             Self::Path(track) => track.how().into(),
             Self::Action(a) => a.blocked(s).unwrap_or_else(|| a.how()).into(),
             Self::Add(kind) => {
@@ -105,12 +106,7 @@ impl Goal {
     }
     pub(super) fn action_label(&self, s: &Studio) -> &'static str {
         match self {
-            Self::Path(Track::Personal)
-                if !personal::can_start(s) && Action::NewProject.blocked(s).is_none() =>
-            {
-                "新建空白项目"
-            }
-            Self::Path(Track::Personal) if Action::NewProject.blocked(s).is_some() => "检查条件",
+            Self::Path(Track::Personal) => s.my_files_label(),
             Self::Path(_) => "开始练习",
             Self::Add(_) => "添加到画布",
             Self::Parameter(kind, key, _) if graph::project_binding(kind, key).is_some() => {
@@ -155,11 +151,7 @@ impl Goal {
         cx: &mut Context<Studio>,
     ) -> Result<()> {
         if let Self::Path(track) = self {
-            if track == Track::Personal && !personal::can_start(s) {
-                return Self::Action(Action::NewProject).perform(s, w, cx);
-            } else {
-                s.coach_choose_path(track, w, cx)
-            }
+            s.coach_choose_path(track, w, cx);
             return Ok(());
         }
         if let Self::Action(action) = self {
@@ -303,7 +295,7 @@ impl Studio {
         }
     }
     pub(crate) fn coach_locate(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.coach_can_act() {
+        if !self.coach_can_act() || self.workshop_navigation().is_some() {
             return;
         }
         if self.coach.active_course().is_some() {
@@ -347,12 +339,7 @@ impl Studio {
             }
         } else if let Some(stage) = self.coach.active_stage() {
             match stage {
-                Stage::Personal(step) => {
-                    if let Err(e) = step.locate(self, w, cx) {
-                        self.coach_problem(format!("{e:#}"), cx);
-                    }
-                    return;
-                }
+                Stage::Personal(_) => return,
                 Stage::Workshop(..) => {
                     self.coach_page(stage.page(), w, cx);
                     match stage.page() {
@@ -376,13 +363,7 @@ impl Studio {
     ) -> Result<()> {
         match stage {
             Stage::Personal(step) => step.perform(self, w, cx),
-            Stage::Workshop(route, index) => {
-                let stop = route.steps().get(index).context("请重新选择练习步骤")?;
-                if let Some(reason) = stop.blocked(self) {
-                    anyhow::bail!(reason)
-                }
-                Goal::Action(stop.action(self)).perform(self, w, cx)
-            }
+            Stage::Workshop(..) => anyhow::bail!("请在工作台完成这一步。完成后可以继续阅读。"),
             _ => anyhow::bail!(EXAMPLE_HINT),
         }
     }

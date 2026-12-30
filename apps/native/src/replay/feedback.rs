@@ -16,7 +16,10 @@ impl Host {
         fs::write(&file, include_bytes!("../../../../fixtures/feedback.csv"))?;
         self.key("ctrl-3", cx)?;
         self.ready(cx).await?;
-        let position = point(px(390.), px(250.));
+        // A user can ignore the welcome card and create a project directly.
+        // Drop on the part of the corpus that the expanded card covers.
+        self.frame("feedback-before-drag", cx).await?;
+        let position = self.visible_target("coach-panel", 0, cx)?.center();
         capture::file_drop(
             self.h,
             FileDropEvent::Entered {
@@ -26,14 +29,28 @@ impl Host {
             cx,
         )?;
         capture::file_drop(self.h, FileDropEvent::Pending { position }, cx)?;
+        ensure!(
+            self.visible_target("coach-panel", 0, cx).is_err()
+                && self.visible_target("coach-open", 0, cx).is_err(),
+            "the assistant still intercepted the file drop"
+        );
+        capture::save_frame(self.h, self.output.join("feedback-drag.png"), cx)?;
         capture::file_drop(self.h, FileDropEvent::Submit { position }, cx)?;
         self.frame("feedback-unmapped", cx).await?;
+        self.assistant_clear(true, &[], cx)?;
         ensure!(
-            self.update(cx, |s, _, _| s.import.blocked_file() == Some(0))?,
+            self.update(cx, |s, _, _| s.import.blocked_file() == Some(0)
+                && !s
+                    .pending_body_columns(s.import_suggestion().as_ref())
+                    .is_empty())?,
             "a CSV without a recognized body should ask for a column"
         );
         capture::checked_click(self.h, "import-suggest", 0, (12., 9.), cx)?;
         self.frame("feedback-preview", cx).await?;
+        ensure!(self.update(cx, |s, _, _| {
+            s.pending_body_columns(s.import_suggestion().as_ref())
+                .is_empty()
+        })?);
         let plan = self.update(cx, |s, _, _| s.import.plan(0).clone())?;
         ensure!(
             plan["kept"] == 7 && plan["empty"] == 1 && plan["duplicate_text"] == 1,
@@ -195,7 +212,10 @@ impl Host {
         self.enter("min_term_frequency", "1", cx)?;
         self.enter("preview_three", "true", cx)?;
         self.submit(cx).await?;
-        self.key("escape", cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| s.page == Page::Results && s.editor.is_none())?,
+            "trial opened a second window"
+        );
         self.frame("feedback-trial", cx).await?;
         self.feedback_toolbar(&["quick-trace", "quick-all"], cx)?;
         self.do_task("查看试切过程", cx).await?;

@@ -2,18 +2,20 @@
 
 `textflow-compute.exe` 可在 Windows x64 独立运行，与 Studio 共用 Rust 分析库。中文分词和繁简转换词典编入程序。完整解压当前离线包，保留同目录的 `textflow-infer.exe` 和 `bundled-models`，即可离线运行统计和语义分析。Compute 仅处理显式传入的语料与词表，默认与 Studio 共用用户模型库设置。输出文件和目录必须使用新名称。
 
-## 先试两篇文档
+## 先试一份轨道交通文件
 
-在解压目录里打开 PowerShell，运行下面的命令。
+随包的 `example.json` 和 `example.csv` 都取自同一批 18 条公开条文，包括《城市轨道交通运营管理规定》和《城市公共交通条例》各 9 条摘录。两份文件使用的正文范围和词表不同。先在解压目录打开 PowerShell，运行下面的命令。
 
 ```powershell
 .\textflow-compute.exe --input example.json --export study
 .\textflow-compute.exe --input example.csv --all --reports --export full-study --threads 6
 ```
 
-第一条命令生成 `study\report.json` 和非空结果表的 CSV。在 `study\frequency_table.csv` 中查找“轨道交通”，两篇文档共出现 3 次。在 `audit_table.csv` 按 `synonym-01` 找到一次从“城市轨交”到“轨道交通”的替换。打开 `filtered_documents.csv` 核对每篇保留的词。
+第一条命令只统计条文，共保留 427 词次。每条的 `metadata.source_url` 可回查发布页。打开 `study\frequency_table.csv`，找到“轨道交通”，共 12 次、8 条。JSON 请求先把“城市轨道交通”保留为整词，再按本例的同义词规则归为“轨道交通”。在 `study\audit_table.csv` 搜 `synonym-01` 可找到 12 次替换，其中 T08 有 3 次。也可以打开 `filtered_documents.csv` 核对每条保留的词。
 
-第二条使用 18 篇合成语料。打开 `full-study\report.html` 浏览摘要，完整数据在 `tables.xlsx`、CSV 和报告 JSON 中。图表另存为 PNG。模板 JSON 中的规则只对第一条命令生效。
+第二条命令读取 CSV，默认拼接“标题”和“摘要”，共保留 546 词次。标题包括文件名和条号，摘要列保存原条文。T01 至 T09 的文件名都含“轨道交通”。这次在 `full-study\frequency_table.csv` 中可查到 21 次、10 条。对照 T06 就能看到，有的词只出现在文件名里。第二条命令不会继承第一条请求的词表。要单独验证标题的影响，请固定词表后只改正文列。
+
+打开 `full-study\report.html` 浏览摘要，完整数据在 `tables.xlsx`、CSV 和报告 JSON 中。图表另存为 PNG。
 
 | 参数 | 行为 |
 | --- | --- |
@@ -49,12 +51,14 @@
 .\textflow-compute.exe --input example-semantic.json --threads 6 --vector-cache .\vectors --export study-2
 ```
 
-随包的 `example-semantic.json` 含 12 篇合成资料。在 `study-1\semantic_search.csv` 中核对前两名 A2《公交接驳线路规划》和 A1《地铁换乘与通勤时间》。在 `study-1\semantic_duplicates.csv` 中核对 C3 与 C4，正文相同，相似度为 1。打开 `report.html` 和 `tables.xlsx` 查看主题、地图与研究指标。第二次计算复用向量，可在两份 `report.json` 中对比 `operations.semantic_embedding.details.batches` 的 `cache_hits`、`repeated` 与 `inferred`。`truncated` 记录超出模型或安全长度后交给上层拆分的条数。计数单位包括文档片段、查询和候选词。
+随包的 `example-semantic.json` 使用《中华人民共和国消费者权益保护法》2013 年修正文本的 63 条正文，检索“哪些条文提到七日内退货？”。在 `study-1\semantic_search.csv` 中核对 A25 和 A24。用随包 INT8 模型和原设置时，两条的融合分相同，语义排名与词面排名顺序相反。A54 也排在前面，原文有“退货”却没有“七日”。回到[原始条文](https://www.samr.gov.cn/zw/zfxxgk/fdzdgknr/fgs/art/2023/art_0a323e046fba43f0b6e9e977f1e8d5fc.html)核对每个条件，再判断该条是否回答了问题。
+
+打开 `report.html` 和 `tables.xlsx` 查看主题与地图。若没有符合条件的重复文档对，可能不会生成 `semantic_duplicates.csv`。第二次计算复用向量，可在两份 `report.json` 中对比 `operations.semantic_embedding.details.batches` 的 `cache_hits`、`repeated` 与 `inferred`。`truncated` 记录超出模型或安全长度后交给上层拆分的条数。计数单位包括文档片段、查询和候选词。
 
 对于没有配置语义任务的输入，可在命令行直接指定模型与查询，或只用 `--embed` 导出向量。
 
 ```powershell
-.\textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5-int8 --search "城市交通" --export matches
+.\textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5-int8 --search "乘客需要什么乘车凭证？" --export matches
 .\textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5 --backend specialized --threads 6 --export cpu-vectors
 ```
 
@@ -71,7 +75,7 @@
 {
   "embedding": {"model": "bge-small-zh-v1.5-int8", "source": "original", "unit": "document", "window_chars": 320, "export_vectors": false},
   "analysis": {"search": true, "hybrid": true, "top_k": 5},
-  "query": "怎样缩短地铁换乘时间？",
+  "query": "哪些条文提到七日内退货？",
   "backend": "rten",
   "batch_size": 16
 }

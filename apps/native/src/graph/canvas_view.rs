@@ -260,7 +260,7 @@ impl Studio {
                 wires.push((a, b, from, to));
             }
         }
-        div()
+        paper(p)
             .id("minimap")
             .absolute()
             .map(|d| self.orb_mark(d, crate::coach::Subject::Action))
@@ -268,11 +268,6 @@ impl Studio {
             .aria_label("工作流导航图，拖动蓝框平移视野，拖动顶端横条移动导航图")
             .right(px(right))
             .bottom(px(bottom))
-            .rounded(px(13.))
-            .overflow_hidden()
-            .border_1()
-            .border_color(rgb(line(p)))
-            .bg(rgb(area(p)))
             .shadow(p.floating_shadow(false))
             .w(px(MAP_W))
             .h(px(MAP_H))
@@ -468,14 +463,13 @@ impl Studio {
         } else {
             "workflow-canvas"
         };
-        let mut stage = div()
+        let stage = div()
             .id("dag-canvas")
             .relative()
             .map(|d| self.orb_region(d, region))
             .h_full()
             .flex_1()
             .overflow_hidden()
-            .bg(rgb(if p.dark { 0x181e28 } else { 0xf5f8fc }))
             .cursor(if g.drag.is_some() {
                 CursorStyle::ClosedHand
             } else {
@@ -549,107 +543,106 @@ impl Studio {
                 }
                 cx.stop_propagation();
                 cx.notify();
-            }))
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |b, _, w, _| {
-                        surface.set(b);
-                        let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
-                        let step = (24. * z).clamp(16., 36.);
-                        let mut y = camera.y.rem_euclid(step);
-                        while y < height {
-                            let mut x = camera.x.rem_euclid(step);
-                            while x < width {
-                                w.paint_quad(
-                                    fill(rect(b.origin, x, y, 1.45, 1.45), tint(muted(p), 49))
-                                        .corner_radii(px(0.7)),
-                                );
-                                x += step;
-                            }
-                            y += step;
-                        }
-                        for (a, target, start, finish, direction, broken) in arcs {
-                            let from = a.x + WIDTH * z;
-                            let to = target.x;
-                            let y = a.y + start * z;
-                            let end = target.y + finish * z;
-                            let arm = ports::arm(to - from, z);
-                            let on = broken || a.selected || target.selected || direction.is_some();
-                            let mut path = PathBuilder::stroke(px(
-                                if on { 2.35 } else { 1.12 } * z.clamp(0.52, 1.3)
-                            ));
-                            path.move_to(b.origin + coord(from, y));
-                            path.cubic_bezier_to(
-                                b.origin + coord(to, end),
-                                b.origin + coord(from + arm, y),
-                                b.origin + coord(to - arm, end),
+            }));
+        let mut scene = div().child(
+            canvas(
+                |_, _, _| (),
+                move |b, _, w, _| {
+                    surface.set(b);
+                    let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
+                    let step = (24. * z).clamp(16., 36.);
+                    let mut y = camera.y.rem_euclid(step);
+                    while y < height {
+                        let mut x = camera.x.rem_euclid(step);
+                        while x < width {
+                            w.paint_quad(
+                                fill(rect(b.origin, x, y, 1.45, 1.45), tint(muted(p), 49))
+                                    .corner_radii(px(0.7)),
                             );
-                            let tone = if broken {
-                                p.minus
-                            } else if target.selected
-                                || direction == Some(workflow::Direction::Upstream)
-                            {
-                                teal(p)
-                            } else {
-                                brand(p)
-                            };
-                            if let Ok(line) = path.build() {
-                                w.paint_path(
-                                    line,
-                                    if on {
-                                        tint(tone, 226)
-                                    } else {
-                                        tint(muted(p), if p.dark { 100 } else { 83 })
-                                    },
-                                );
-                            }
-                            if on && z >= labels::INDEX_ZOOM {
-                                // At t=1/2 the symmetric cubic has midpoint
-                                // (P0+P3)/2 and tangent proportional to P3-P0-(arm,0).
-                                let (dx, dy) = (to - from - arm, end - y);
-                                let len = dx.hypot(dy);
-                                if len > 4. {
-                                    let factor = (6. * z).clamp(3., 6.) / len;
-                                    let (dx, dy) = (factor * dx, factor * dy);
-                                    let middle =
-                                        b.origin + coord((from + to) * 0.5, (y + end) * 0.5);
-                                    let mut arrow = PathBuilder::fill();
-                                    arrow.move_to(middle + coord(dx, dy));
-                                    arrow.line_to(middle + coord(-dx - 0.85 * dy, -dy + 0.85 * dx));
-                                    arrow.line_to(middle + coord(-dx + 0.85 * dy, -dy - 0.85 * dx));
-                                    arrow.close();
-                                    if let Ok(mark) = arrow.build() {
-                                        w.paint_path(mark, tint(tone, 255));
-                                    }
-                                }
-                            }
+                            x += step;
                         }
-                        if let Some((anchor, cursor, output)) = preview
-                            && b.contains(&cursor)
+                        y += step;
+                    }
+                    for (a, target, start, finish, direction, broken) in arcs {
+                        let from = a.x + WIDTH * z;
+                        let to = target.x;
+                        let y = a.y + start * z;
+                        let end = target.y + finish * z;
+                        let arm = ports::arm(to - from, z);
+                        let on = broken || a.selected || target.selected || direction.is_some();
+                        let mut path = PathBuilder::stroke(px(
+                            if on { 2.35 } else { 1.12 } * z.clamp(0.52, 1.3)
+                        ));
+                        path.move_to(b.origin + coord(from, y));
+                        path.cubic_bezier_to(
+                            b.origin + coord(to, end),
+                            b.origin + coord(from + arm, y),
+                            b.origin + coord(to - arm, end),
+                        );
+                        let tone = if broken {
+                            p.minus
+                        } else if target.selected
+                            || direction == Some(workflow::Direction::Upstream)
                         {
-                            let anchor = b.origin + anchor;
-                            let (from, to) = if output {
-                                (anchor, cursor)
-                            } else {
-                                (cursor, anchor)
-                            };
-                            if f32::from(to.x - from.x).hypot(f32::from(to.y - from.y)) > 7. {
-                                let arm = coord(ports::arm(f32::from(to.x - from.x), z), 0.);
-                                let mut path = PathBuilder::stroke(px(2.));
-                                path.move_to(from);
-                                path.cubic_bezier_to(to, from + arm, to - arm);
-                                if let Ok(line) = path.build() {
-                                    w.paint_path(line, tint(brand(p), 194));
+                            teal(p)
+                        } else {
+                            brand(p)
+                        };
+                        if let Ok(line) = path.build() {
+                            w.paint_path(
+                                line,
+                                if on {
+                                    tint(tone, 226)
+                                } else {
+                                    tint(muted(p), if p.dark { 100 } else { 83 })
+                                },
+                            );
+                        }
+                        if on && z >= labels::INDEX_ZOOM {
+                            // At t=1/2 the symmetric cubic has midpoint
+                            // (P0+P3)/2 and tangent proportional to P3-P0-(arm,0).
+                            let (dx, dy) = (to - from - arm, end - y);
+                            let len = dx.hypot(dy);
+                            if len > 4. {
+                                let factor = (6. * z).clamp(3., 6.) / len;
+                                let (dx, dy) = (factor * dx, factor * dy);
+                                let middle = b.origin + coord((from + to) * 0.5, (y + end) * 0.5);
+                                let mut arrow = PathBuilder::fill();
+                                arrow.move_to(middle + coord(dx, dy));
+                                arrow.line_to(middle + coord(-dx - 0.85 * dy, -dy + 0.85 * dx));
+                                arrow.line_to(middle + coord(-dx + 0.85 * dy, -dy - 0.85 * dx));
+                                arrow.close();
+                                if let Ok(mark) = arrow.build() {
+                                    w.paint_path(mark, tint(tone, 255));
                                 }
                             }
                         }
-                    },
-                )
-                .absolute()
-                .inset_0()
-                .size_full(),
-            );
+                    }
+                    if let Some((anchor, cursor, output)) = preview
+                        && b.contains(&cursor)
+                    {
+                        let anchor = b.origin + anchor;
+                        let (from, to) = if output {
+                            (anchor, cursor)
+                        } else {
+                            (cursor, anchor)
+                        };
+                        if f32::from(to.x - from.x).hypot(f32::from(to.y - from.y)) > 7. {
+                            let arm = coord(ports::arm(f32::from(to.x - from.x), z), 0.);
+                            let mut path = PathBuilder::stroke(px(2.));
+                            path.move_to(from);
+                            path.cubic_bezier_to(to, from + arm, to - arm);
+                            if let Ok(line) = path.build() {
+                                w.paint_path(line, tint(brand(p), 194));
+                            }
+                        }
+                    }
+                },
+            )
+            .absolute()
+            .inset_0()
+            .size_full(),
+        );
         for (i, n) in g.draft.nodes.iter().enumerate() {
             let Some((t, _)) = positions.get(n.node_id.as_str()).copied() else {
                 continue;
@@ -661,7 +654,7 @@ impl Studio {
             {
                 continue;
             }
-            stage = stage.child(self.node_tile(n, t, i, p, cx));
+            scene = scene.child(self.node_tile(n, t, i, p, cx));
             if z >= 0.115 {
                 for output in [false, true] {
                     for (index, port) in ports::side(n, output).iter().enumerate() {
@@ -675,11 +668,16 @@ impl Studio {
                             index,
                             linked,
                         };
-                        stage = stage.child(self.socket_row(pin, t, p, cx));
+                        scene = scene.child(self.socket_row(pin, t, p, cx));
                     }
                 }
             }
         }
+        let mut stage = stage.child(workbench_canvas(
+            p,
+            if p.dark { 0x181e28 } else { 0xf5f8fc },
+            scene,
+        ));
         if g.draft.nodes.is_empty() {
             stage = stage.child(blank(
                 Icon::Workflow,

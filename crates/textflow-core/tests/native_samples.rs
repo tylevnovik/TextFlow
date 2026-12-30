@@ -1,4 +1,4 @@
-//! Run the bundled teaching graphs and replay their saved requests.
+//! Run the bundled NTRS reference graphs and replay their saved requests.
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use textflow_core::{
@@ -6,6 +6,8 @@ use textflow_core::{
     model::{field, rows},
 };
 
+#[path = "native_samples/bundled.rs"]
+mod bundled;
 #[path = "native_samples/ingest.rs"]
 mod ingest;
 
@@ -17,7 +19,7 @@ fn sandbox() -> Result<(tempfile::TempDir, Session)> {
 }
 
 #[test]
-#[ignore = "Runs the bundled native teaching projects"]
+#[ignore = "Runs the bundled NTRS reference projects"]
 fn native_teaching_workflows() -> Result<()> {
     let (temp, mut session) = sandbox()?;
     let ws = temp.path().join("workspace");
@@ -26,11 +28,38 @@ fn native_teaching_workflows() -> Result<()> {
         .workspace
         .unwrap()
         .recent_projects;
-    assert_eq!(projects.len(), 3);
+    assert_eq!(projects.len(), bundled::SAMPLES.len());
     let mut summary = vec![];
-    for project in projects {
+    let mut originals = std::collections::BTreeMap::new();
+    for expected in bundled::SAMPLES {
+        let project = projects
+            .iter()
+            .find(|p| p.id == expected.id)
+            .with_context(|| format!("Missing reference project {}", expected.id))?;
         let id = &project.id;
-        session.execute(OpenProject, &json!({"project_id":id}), |_| {})?;
+        let inputs = expected.check_inputs(
+            &session
+                .execute(OpenProject, &json!({"project_id":id}), |_| {})?
+                .workspace
+                .unwrap(),
+        )?;
+        assert_eq!(project.document_count, inputs.len());
+        if expected.id == bundled::MIXED {
+            for (doc_id, record) in inputs {
+                assert_eq!(
+                    originals.get(&doc_id),
+                    Some(&record),
+                    "Mixed record {doc_id} changed"
+                );
+            }
+        } else {
+            for (doc_id, record) in inputs {
+                ensure!(
+                    originals.insert(doc_id, record).is_none(),
+                    "Duplicate paper/patent ID"
+                );
+            }
+        }
         let clock = std::time::Instant::now();
         let snapshot = session
             .execute(
@@ -50,18 +79,11 @@ fn native_teaching_workflows() -> Result<()> {
         assert_eq!(rows(&r["node_runs"]).len(), 34);
         assert_eq!(rows(&plan["groups"]).len(), 1);
         assert_eq!(rows(&plan["groups"][0]["node_ids"]).len(), 3);
-        let count = if snapshot.corpus.len() == 360 {
-            260
-        } else {
-            180
-        };
+        assert_eq!(snapshot.corpus.len(), project.document_count);
+        let count = expected.sampled;
         assert_eq!(r["processed_document_count"], count);
         assert_eq!(plan["operations"]["sample_corpus"]["output_count"], count);
-        let algorithm = if project.name.contains("02") {
-            "lda"
-        } else {
-            "nmf"
-        };
+        let algorithm = expected.algorithm;
         assert_eq!(
             plan["operations"]["topic_modeling"]["details"]["algorithm"],
             algorithm
@@ -71,7 +93,13 @@ fn native_teaching_workflows() -> Result<()> {
             "{} · {elapsed} ms · {algorithm} · {count} docs\n{:?}",
             project.name, p.result_counts
         );
-        assert!(focus["tokens_after"].as_u64() < focus["tokens_before"].as_u64());
+        let before = focus["tokens_before"]
+            .as_u64()
+            .context("Missing input token count")?;
+        let after = focus["tokens_after"]
+            .as_u64()
+            .context("Missing focused token count")?;
+        assert!(after > 0 && after < before);
         for &key in textflow_core::model::RESULT_ORDER {
             ensure!(
                 p.result_counts.contains_key(key),
@@ -97,7 +125,11 @@ fn native_teaching_workflows() -> Result<()> {
             p.result_counts["graph_node_table"],
             p.result_counts["community_table"]
         );
-        assert_eq!(p.result_counts["document_topic_table"], count as usize);
+        assert_eq!(plan["operations"]["topic_modeling"]["input_count"], count);
+        assert_eq!(p.result_counts["filtered_documents"], count);
+        let modeled = count - expected.empty_ids.len();
+        assert_eq!(p.result_counts["document_topic_table"], modeled);
+        assert_eq!(p.result_counts["clustering_result"], modeled);
         for format in ["csv", "xlsx", "png", "html"] {
             ensure!(
                 rows(&p.results["report_files"]).iter().any(|f| f
@@ -110,6 +142,7 @@ fn native_teaching_workflows() -> Result<()> {
         let query = textflow_compute::exchange::load(&request)?;
         let independent = textflow_compute::analyze(query)?;
         assert_eq!(independent.input_sha256, plan["input_sha256"]);
+        expected.check_coverage(&independent, &snapshot.corpus);
         for (key, &expected) in &p.result_counts {
             if key == "report_files" {
                 continue;
@@ -122,7 +155,7 @@ fn native_teaching_workflows() -> Result<()> {
                 ensure!(*x == y, "{} {key} row {i} changed", project.name);
             }
         }
-        summary.push(json!({"name":project.name,"documents":count,"algorithm":algorithm,"nodes":34,"elapsed_ms":elapsed,
+        summary.push(json!({"id":id,"name":project.name,"source_records":project.document_count,"documents":count,"modeled_documents":modeled,"empty_document_ids":expected.empty_ids,"algorithm":algorithm,"nodes":34,"elapsed_ms":elapsed,
             "statistics_ms":plan["statistics_ms"],"vectors_ms":plan["vectors_ms"],"compute_ms":plan["total_compute_ms"],
             "io":plan["io"],"inner_ms":plan["elapsed_ms"],
             "workers":plan["workers"],"parallel":plan["parallel_branches"],"fused":3,"results":p.result_counts,"replayed":true}));
@@ -132,7 +165,7 @@ fn native_teaching_workflows() -> Result<()> {
     Ok(())
 }
 #[test]
-#[ignore = "Needs prepared catalog and teaching workspace"]
+#[ignore = "Needs prepared catalog and NTRS workspace"]
 fn catalog_connected_graph() -> Result<()> {
     use std::collections::{HashMap, HashSet};
     let (_temp, mut session) = sandbox()?;
@@ -143,17 +176,19 @@ fn catalog_connected_graph() -> Result<()> {
     let sample = ws
         .recent_projects
         .iter()
-        .find(|v| v.name.contains("01"))
+        .find(|v| v.id == bundled::PAPERS)
         .unwrap();
     let id = &sample.id;
     let ws = session
         .execute(OpenProject, &json!({"project_id":id}), |_| {})?
         .workspace
         .unwrap();
+    let original = ws.corpus.first().context("Missing paper")?;
+    let reviewed_id = field(original, "doc_id");
     let review = session.call(
         CreateReviewTask,
         &json!({"project_id":id,"task":{"review_type":"document_patch","payload":{
-            "doc_id":"DEMO-W-00001","document_patch":{"author":"Reviewed"}
+            "doc_id":reviewed_id,"document_patch":{"author":"Reviewed"}
         }}}),
         |_| {},
     )?["task"]["review_id"]
@@ -184,14 +219,21 @@ fn catalog_connected_graph() -> Result<()> {
         ws.node_definitions.len()
     );
     assert_eq!(keys.len(), 49);
+    let mut years = ws
+        .corpus
+        .iter()
+        .filter_map(|doc| doc["year"].as_i64())
+        .collect::<Vec<_>>();
+    years.sort_unstable();
+    let median = years.get(years.len() / 2).context("No publication years")?;
     for (kind, changes) in [
         (
             "conditional_router",
-            json!({"field":"year","operator":"gte","values_text":"2020"}),
+            json!({"field":"year","operator":"gte","values_text":median.to_string()}),
         ),
         (
             "filter_by_metadata",
-            json!({"field":"institution","operator":"contains","values_text":"Teaching"}),
+            json!({"field":"doc_id","operator":"contains","values_text":"NTRS-"}),
         ),
         (
             "select_dictionary_tables",
@@ -199,15 +241,15 @@ fn catalog_connected_graph() -> Result<()> {
         ),
         (
             "overlay_dictionary_rules",
-            json!({"overlay_rows_text":"standard_terms|teaching|instructional|true"}),
+            json!({"overlay_rows_text":"standard_terms|optical|optics|true"}),
         ),
         (
             "group_compare",
-            json!({"baseline_group":"North Teaching Lab","comparison_groups_text":"Spring Teaching Lab"}),
+            json!({"baseline_group":"NASA Goddard Space Flight Center","comparison_groups_text":"NASA Langley Research Center"}),
         ),
         (
             "keyness_analysis",
-            json!({"baseline_group":"North Teaching Lab","comparison_group":"Spring Teaching Lab"}),
+            json!({"baseline_group":"NASA Goddard Space Flight Center","comparison_group":"NASA Langley Research Center"}),
         ),
         ("result_gate", json!({"threshold":-1})),
         (
@@ -363,21 +405,41 @@ fn catalog_connected_graph() -> Result<()> {
     assert_eq!(outcomes["result_gate_summary"][0]["passed"], true);
     assert_eq!(outcomes["review_gate_summary"][0]["waiting"], true);
     assert_eq!(outcomes["review_gate_summary"][0]["status"], "open");
-    assert_eq!(
-        outcomes["conditional_route_summary"][0]["corpus_input_count"],
-        180
-    );
+    let route = &outcomes["conditional_route_summary"][0];
+    assert_eq!(route["corpus_input_count"], 180);
+    let hits = route["matched_count"]
+        .as_u64()
+        .context("Missing route hits")?;
+    let misses = route["unmatched_count"]
+        .as_u64()
+        .context("Missing route misses")?;
+    assert!(hits > 0 && misses > 0);
+    assert_eq!(hits + misses, 180);
     assert!(
         rows(&outcomes["audit_table"])
             .iter()
             .any(|v| v["rule_entry_id"] == "runtime-standard_terms-1")
     );
     let request = sample.path.join(field(plan, "request_path"));
-    session.execute(
-        ApplyReviewResolution,
-        &json!({"project_id":id,"review_id":review,"resolution":{"decision":"resolve"}}),
-        |_| {},
-    )?;
+    let resolved = session
+        .execute(
+            ApplyReviewResolution,
+            &json!({"project_id":id,"review_id":review,"resolution":{"decision":"resolve"}}),
+            |_| {},
+        )?
+        .workspace
+        .context("Missing reviewed workspace")?;
+    let reviewed = resolved
+        .corpus
+        .iter()
+        .find(|d| d["doc_id"] == reviewed_id)
+        .context("Reviewed paper missing")?;
+    assert_eq!(reviewed["author"], "Reviewed");
+    assert_eq!(
+        reviewed["extra_metadata"]["source_url"],
+        original["extra_metadata"]["source_url"]
+    );
+    drop(resolved);
     let second = run(&mut session)?;
     assert_eq!(
         second.results["review_gate_summary"][0]["status"],
@@ -409,7 +471,7 @@ fn catalog_connected_graph() -> Result<()> {
     Ok(())
 }
 #[test]
-#[ignore = "Runs the bundled native teaching projects"]
+#[ignore = "Runs the bundled NTRS reference projects"]
 fn repeated_analytics_follow_ports_through_export_and_replay() -> Result<()> {
     use textflow_core::workflow::Edge;
     let (_tmp, mut session) = sandbox()?;
@@ -420,7 +482,7 @@ fn repeated_analytics_follow_ports_through_export_and_replay() -> Result<()> {
     let sample = initial
         .recent_projects
         .iter()
-        .find(|p| p.name.contains("01"))
+        .find(|p| p.id == bundled::PAPERS)
         .unwrap();
     let id = &sample.id;
     let ws = session
@@ -585,7 +647,7 @@ fn repeated_analytics_follow_ports_through_export_and_replay() -> Result<()> {
     Ok(())
 }
 #[test]
-#[ignore = "Requires the generated teaching workspace"]
+#[ignore = "Requires the bundled NTRS reference workspace"]
 fn text_routes_share_only_safe_work_and_keep_their_own_sources() -> Result<()> {
     let (_tmp, mut session) = sandbox()?;
     let initial = session
@@ -595,7 +657,7 @@ fn text_routes_share_only_safe_work_and_keep_their_own_sources() -> Result<()> {
     let sample = initial
         .recent_projects
         .iter()
-        .find(|p| p.name.contains("01"))
+        .find(|p| p.id == bundled::PAPERS)
         .unwrap();
     let id = &sample.id;
     let ws = session
@@ -923,7 +985,7 @@ fn text_routes_share_only_safe_work_and_keep_their_own_sources() -> Result<()> {
     Ok(())
 }
 #[test]
-#[ignore = "Runs the bundled native teaching projects"]
+#[ignore = "Runs the bundled NTRS reference projects"]
 fn resource_reserve_rejects_early_and_refreshes_audit_on_reuse() -> Result<()> {
     use serde_json::Value;
     use std::{collections::BTreeSet, fs};
@@ -1096,7 +1158,7 @@ fn resource_reserve_rejects_early_and_refreshes_audit_on_reuse() -> Result<()> {
 }
 
 #[test]
-#[ignore = "Runs the bundled native teaching projects"]
+#[ignore = "Runs the bundled NTRS reference projects"]
 fn identical_incremental_runs_publish_independent_artifacts_and_link_the_computation() -> Result<()>
 {
     use std::fs;
@@ -1236,7 +1298,7 @@ fn identical_incremental_runs_publish_independent_artifacts_and_link_the_computa
     Ok(())
 }
 #[test]
-#[ignore = "Runs the bundled native teaching projects"]
+#[ignore = "Uses the bundled native catalog"]
 fn checked_file_options_cannot_silently_change_the_import() -> Result<()> {
     let (temp, mut session) = sandbox()?;
     let mut call = |op, p: &serde_json::Value| session.execute(op, p, |_| {});
@@ -1300,7 +1362,7 @@ fn checked_file_options_cannot_silently_change_the_import() -> Result<()> {
     Ok(())
 }
 #[test]
-#[ignore = "Runs the bundled native teaching projects"]
+#[ignore = "Uses the bundled native catalog"]
 fn selected_text_units_and_nested_records_reopen_with_their_exact_sources() -> Result<()> {
     let (dir, mut session) = sandbox()?;
     session.execute(LoadWorkspace, &json!({}), |_| {})?;
@@ -1366,7 +1428,7 @@ fn selected_text_units_and_nested_records_reopen_with_their_exact_sources() -> R
     Ok(())
 }
 #[test]
-#[ignore = "Runs the bundled native teaching projects"]
+#[ignore = "Uses the bundled native catalog"]
 fn stop_preview_and_large_import_before_publish_then_retry() -> Result<()> {
     use textflow_core::engine::RunControl;
     let (temp, mut session) = sandbox()?;

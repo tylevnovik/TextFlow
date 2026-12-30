@@ -282,19 +282,30 @@ fn exported_tables(env: &Sandbox<'_>) -> Result<Value> {
     let result = read_json(&dir.join("report.json"))?;
     let tables = &result["tables"];
     ensure!(
-        result["document_count"] == 2 && positive(&result["token_count"]),
+        result["document_count"] == 18 && positive(&result["token_count"]),
         "Unexpected JSON example counts"
     );
+    let changes: Vec<_> = tables["audit_table"]
+        .as_array()
+        .context("Missing audit table")?
+        .iter()
+        .filter(|row| row["rule_entry_id"] == "synonym-01")
+        .collect();
     ensure!(
-        tables["audit_table"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|r| r["rule_entry_id"] == "synonym-01")),
-        "Missing synonym audit"
+        changes.len() == 12
+            && changes
+                .iter()
+                .all(|row| row["source_term"] == "城市轨道交通"
+                    && row["target_term"] == "轨道交通"
+                    && row["action"] == "replace")
+            && changes.iter().filter(|row| row["doc_id"] == "T08").count() == 3,
+        "Unexpected article synonym audit"
     );
     ensure!(
-        tables["frequency_table"]
-            .as_array()
-            .is_some_and(|rows| rows.iter().any(|r| r["term"] == "轨道交通" && r["tf"] == 3)),
+        tables["frequency_table"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|r| r["term"] == "轨道交通" && r["tf"] == 12 && r["df"] == 8)
+        }),
         "Unexpected JSON example terms"
     );
     let mut sizes = json!({});
@@ -311,9 +322,13 @@ fn exported_tables(env: &Sandbox<'_>) -> Result<Value> {
             "Missing or empty {name}"
         );
     }
+    let closest = &tables["similarity_table"][0];
     ensure!(
-        tables["similarity_table"][0]["institution_b"] == "环境研究室",
-        "Unexpected similarity result"
+        closest["doc_id_a"] == "T10"
+            && closest["doc_id_b"] == "T14"
+            && closest["institution_a"] == "国务院"
+            && closest["institution_b"] == "国务院",
+        "Unexpected similarity result: {closest}"
     );
     Ok(sizes)
 }
@@ -324,10 +339,18 @@ pub(super) fn check(env: &Sandbox<'_>, inference: Value) -> Result<Value> {
     let mut native_examples = examples(env)?;
     let sizes = exported_tables(env)?;
     let raw = env.query(&["--input", "example.csv"], &[])?;
+    // Unlike raw_text in the JSON query, CSV input includes the title.
+    // The first nine titles each add one occurrence of the transit term.
     ensure!(
         raw["document_count"] == 18
             && positive(&raw["token_count"])
             && raw["engine"] == "textflow-compute"
+            && raw["tables"]["frequency_table"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .any(|r| r["term"] == "轨道交通" && r["tf"] == 21 && r["df"] == 10)
+                })
             && raw["tables"]["similarity_table"]
                 .as_array()
                 .is_some_and(Vec::is_empty),

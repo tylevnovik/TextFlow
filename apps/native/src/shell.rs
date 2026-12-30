@@ -484,7 +484,8 @@ impl Studio {
     }
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
         self.quick_session.pending = Value::Null;
-        self.practice_failed(&message);
+        // Keep engine errors in the normal dismissible status panel. They
+        // can come from a command unrelated to the current coach prompt.
         self.coach.cancel();
         self.monitor.finish();
         self.error = Some(message);
@@ -622,15 +623,9 @@ impl Studio {
                         .attention("没有记录入库，请在预览里检查正文列和去重方式。");
                 } else {
                     self.import = Default::default();
-                    let message = format!(
-                        "已导入 {} 篇，跳过 {} 行",
-                        v["imported_documents"], v["skipped_rows"]
-                    );
-                    if v["skipped_rows"] == 0 {
-                        self.notice.done(message);
-                    } else {
-                        self.notice.attention(message);
-                    }
+                    // The corpus already displays the counts and a link to
+                    // skipped or renamed rows. A toast covers the first text
+                    // the user needs to verify on a short display.
                     self.last_import = Some(v);
                 }
                 self.go(Page::Corpus, w, cx);
@@ -775,10 +770,7 @@ impl Studio {
     }
 
     fn start_workflow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        // Attach the comparison constraint before a dirty graph is saved
-        // so the deferred run has the same checks as the direct path.
-        let mut request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
-        self.practice_starting_run(&mut request.payload);
+        let request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
         if self.graph.dirty {
             self.run_after_save = Some(request);
             self.save_graph(w, cx)
@@ -820,7 +812,9 @@ impl Studio {
             if self.page == Page::Workflow {
                 self.graph.cancel_gesture();
             }
-            self.coach_leave_courses(cx);
+            if dest != Page::Projects || !self.reference_navigation() {
+                self.coach_leave_courses(cx);
+            }
         }
         self.page = dest;
         for h in [&self.scroll, &self.aux, &self.inspector] {
@@ -890,9 +884,6 @@ impl Studio {
         cx.notify()
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.practice_locked() {
-            return;
-        }
         if self.orb_keys_owned(w, cx) && (!self.orb_on_page() || self.orb_input_focused(w, cx)) {
             return;
         }
@@ -1005,6 +996,11 @@ impl Studio {
             self.exit_counts(w, cx);
             return;
         }
+        // Only use Escape for the coach after focused controls, overlays,
+        // searches, evidence and comparisons have had the key first.
+        if self.practice_key(e, w, cx) {
+            return;
+        }
         if k == "f5" && !e.is_held && self.page == Page::Models {
             self.send(Op::ListModels, json!({}), w, cx);
             return;
@@ -1027,7 +1023,8 @@ impl Studio {
                 | Page::History
                 | Page::Experiments
         ) {
-            self.grid_key(k, w, cx)
+            self.grid_key(k, w, cx);
+            self.practice_row_key(k, w, cx);
         }
     }
     fn collapse(&mut self, cx: &mut Context<Self>) {
@@ -1238,7 +1235,13 @@ impl Studio {
                     .on_click(cx.listener(|this, _, w, cx| this.go(Page::Overview, w, cx))),
             );
         }
-        bar = bar.child(gap());
+        bar = bar.child(
+            if page == Page::Corpus && (self.import.active || !self.ws.corpus.is_empty()) {
+                self.launcher_gap()
+            } else {
+                gap()
+            },
+        );
         if let Some(progress) = &self.progress {
             return bar
                 .child(
@@ -1644,13 +1647,9 @@ impl Render for Studio {
         } else {
             document.into_any_element()
         };
-        let body = col()
+        let body = workbench_panel(p)
             .h_full()
             .flex_1()
-            .rounded(p.radius(13., 22.))
-            .overflow_hidden()
-            .bg(rgb(area(p)))
-            .shadow(p.floating_shadow(false))
             .child(bar)
             .child(
                 div()
@@ -1727,7 +1726,7 @@ impl Render for Studio {
                 )
                 .child(layer)
         };
-        row()
+        studio_typography(row(), cx)
             .relative()
             .size_full()
             .bg(p.base())
@@ -1766,7 +1765,9 @@ impl Render for Studio {
                 add_modal,
             )
             .when_some(
-                self.guide.as_ref().map(|guide| guide.render(w, p, cx)),
+                self.guide
+                    .as_ref()
+                    .map(|guide| guide.render(w, p, self, cx)),
                 add_modal,
             )
             .when_some(self.file_layer(w, p, cx), add_modal)

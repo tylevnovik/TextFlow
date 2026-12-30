@@ -75,6 +75,9 @@ impl CourseHistory {
     fn get(&self, track: Track) -> Option<&Bookmark> {
         self.tracks.iter().find(|b| b.track == track && b.valid())
     }
+    fn exclude_personal(&mut self) {
+        self.tracks.retain(|b| b.track != Track::Personal);
+    }
 }
 
 impl Track {
@@ -89,7 +92,7 @@ impl Track {
         match self {
             Self::Example => "继续原来的示例，练习导入、编排、运行、查原文和导出。",
             Self::Personal => {
-                "使用当前空白项目。自己选择资料、核对字段，精灵可以帮你搭出一条词频分析流程。"
+                "用自己的资料做一次词频分析。精灵会指给你看在哪里导入、搭建工作流和核对原文。"
             }
             Self::Workshop(route) => route.description(),
         }
@@ -110,9 +113,122 @@ impl Track {
     }
 }
 
+/// Resolve every entry point from the same live state. In particular, the
+/// three warm-up rows are still example data after the quick session ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Entry {
+    Quick,
+    Preview,
+    Draft,
+    New,
+    Resume,
+    Empty,
+    Documents,
+}
+
+impl Entry {
+    fn blocked(self) -> bool {
+        matches!(self, Self::Quick | Self::Preview | Self::Draft)
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Quick => "先保留临时统计",
+            Self::Preview => "先处理导入预览",
+            Self::Draft => "先处理工作流修改",
+            Self::New => "在新项目用我的文件",
+            Self::Resume => "继续个人练习",
+            Self::Empty => "用我的文件",
+            Self::Documents => "分析已有文档",
+        }
+    }
+    fn pending_control(self, reading: bool) -> Option<(Page, &'static str)> {
+        match self {
+            Self::Quick if reading => Some((Page::Results, "back-results")),
+            Self::Quick => Some((Page::Results, "end-quick")),
+            Self::Preview => Some((Page::Corpus, "back-corpus")),
+            Self::Draft => Some((Page::Workflow, "save-graph")),
+            _ => None,
+        }
+    }
+}
+
 impl Studio {
+    // Earlier versions could attach a personal cursor to a sample. Only
+    // discard that cursor. Preserve every other route and all project data.
+    pub(super) fn personal_retain_valid_bookmarks(&mut self) {
+        if personal::example(self) {
+            let id = self.pid().to_owned();
+            if let Some(history) = self.prefs.lessons.get_mut(&id) {
+                history.exclude_personal();
+                if history.tracks.is_empty() {
+                    self.prefs.lessons.remove(&id);
+                }
+            }
+        }
+    }
+    fn personal_entry(&self) -> Entry {
+        if self.analysis.quick.is_some() {
+            return Entry::Quick;
+        }
+        let fresh = self.page == Page::Projects || self.pid().is_empty() || personal::example(self);
+        if !fresh && self.remembered(Track::Personal).is_some() && personal::can_resume(self) {
+            return Entry::Resume;
+        }
+        if self.import.active {
+            return Entry::Preview;
+        }
+        if self.graph.dirty {
+            return Entry::Draft;
+        }
+        if fresh || !personal::can_start(self) {
+            Entry::New
+        } else if self.ws.corpus.is_empty() {
+            Entry::Empty
+        } else {
+            Entry::Documents
+        }
+    }
+    pub(super) fn personal_blocked(&self) -> bool {
+        self.personal_entry().blocked()
+    }
+    pub(super) fn personal_entry_page(&self) -> Option<Page> {
+        self.personal_entry()
+            .pending_control(self.analysis.evidence.is_some())
+            .map(|(page, _)| page)
+    }
+    pub(super) fn personal_entry_target(&self) -> Option<&'static str> {
+        let (page, target) = self
+            .personal_entry()
+            .pending_control(self.analysis.evidence.is_some())?;
+        (self.page == page).then_some(target)
+    }
+    pub(super) fn my_files_label(&self) -> &'static str {
+        self.personal_entry().label()
+    }
+    pub(super) fn personal_intro(&self) -> String {
+        match self.personal_entry() {
+            Entry::Quick if self.analysis.evidence.is_some() =>
+                "按 Esc 或点「返回结果」回到临时统计。想留一份就先点「导出统计」，再点「返回语料库」。项目文档会保留。".into(),
+            Entry::Quick =>
+                "临时统计不会存进运行记录。需要留一份时先点「导出统计」，再点「返回语料库」。项目文档会保留。".into(),
+            Entry::Preview =>
+                "语料库还有导入预览。要把文件加到当前项目，核对正文后点「确认导入」。想换项目，点「返回语料库」放弃本次预览，原文件会保留。".into(),
+            Entry::Draft =>
+                "工作流有未保存的修改。要保留它们，按 Ctrl+S 保存。想撤销，到「工作流」按 Ctrl+Z。处理好再开始。".into(),
+            Entry::New =>
+                "在「新建项目」里确认名称，保持「加入基础工作流和内置词表」未勾选。创建后自己选文件，原项目会保留。".into(),
+            Entry::Resume =>
+                "从当前项目的实际进度继续。想换一批文件，请按 Ctrl+N 新建另一个空白项目。".into(),
+            Entry::Empty =>
+                "在当前空白项目里选择文件，核对正文，再按提示搭建词频工作流。".into(),
+            Entry::Documents => format!(
+                "将分析当前项目已有的 {} 篇文档。想换一批文件，请按 Ctrl+N 新建另一个空白项目。",
+                self.ws.corpus.len()
+            ),
+        }
+    }
     pub(crate) fn can_use_my_files(&self) -> bool {
-        !self.coach.visible() && self.coach.book.is_none() && personal::can_start(self)
+        !self.coach.visible() && self.coach.book.is_none() && !self.personal_blocked()
     }
     pub(crate) fn has_example_track(&self) -> bool {
         self.remembered(Track::Example).is_some()
@@ -129,17 +245,19 @@ impl Studio {
         available
             .into_iter()
             .map(|track| {
-                let detail = if let Some(b) = self.remembered(track) {
-                    if b.stage() == Stage::Complete {
-                        "已完成".to_owned()
-                    } else {
-                        format!("第 {} 步", b.progress_label())
-                    }
+                let detail = if let Some(b) = self.remembered(track)
+                    && b.stage() == Stage::Complete
+                {
+                    "已完成".to_owned()
+                } else if track == Track::Personal && self.personal_blocked() {
+                    self.my_files_label().to_owned()
+                } else if track == Track::Personal && self.personal_entry() == Entry::New {
+                    "在新项目开始".to_owned()
+                } else if let Some(b) = self.remembered(track) {
+                    format!("第 {} 步", b.progress_label())
                 } else {
                     match track {
-                        Track::Personal if !personal::can_start(self) => {
-                            "需要空白工作流".to_owned()
-                        }
+                        Track::Personal => self.my_files_label().to_owned(),
                         Track::Workshop(route) if route.blocked(self).is_some() => {
                             "查看准备条件".to_owned()
                         }
@@ -160,6 +278,23 @@ impl Studio {
         if !self.coach_can_act() {
             return;
         }
+        if track == Track::Personal {
+            match self.personal_entry() {
+                Entry::Quick | Entry::Preview | Entry::Draft => {
+                    self.coach_select(Goal::Path(track), w, cx);
+                    return;
+                }
+                Entry::New => {
+                    // F2 may have been opened with the card collapsed. Keep
+                    // the welcome choices until the user actually submits.
+                    self.orb_follow();
+                    self.coach.message.clear();
+                    self.request_lesson_project(short::Launch::Personal, w, cx);
+                    return;
+                }
+                Entry::Resume | Entry::Documents | Entry::Empty => {}
+            }
+        }
         if track == Track::Example && self.remembered(track).is_none() {
             self.coach_home(w, cx);
             return;
@@ -172,16 +307,9 @@ impl Studio {
             cx.notify();
             return;
         }
+        // Choosing or resuming a lesson is not a navigation command. Point
+        // at the sidebar first, including on the later workshop handoffs.
         self.coach_resume(w, cx);
-        if let Some(stage) = self.coach.active_stage()
-            && stage != Stage::Complete
-            && self.analysis.quick.is_none()
-        {
-            let dest = stage.page();
-            if self.page != dest {
-                self.go(dest, w, cx)
-            }
-        }
     }
     fn begin_track(&mut self, track: Track) -> Result<()> {
         ensure!(!self.pid().is_empty(), "请先创建或打开项目。");
@@ -189,18 +317,17 @@ impl Studio {
             track,
             ..Default::default()
         });
-        if track != Track::Example && book.stage() == Stage::Complete {
+        if matches!(track, Track::Workshop(_)) && book.stage() == Stage::Complete {
             book.index = 0;
         }
         match track {
             Track::Personal => {
                 ensure!(
-                    self.analysis.quick.is_none(),
-                    "请先处理临时统计并返回语料库。"
-                );
-                ensure!(
-                    self.remembered(track).is_some() || personal::can_start(self),
-                    "请先新建空白项目，不勾选基础工作流。当前项目和已有草稿会保留。"
+                    matches!(
+                        self.personal_entry(),
+                        Entry::Resume | Entry::Documents | Entry::Empty
+                    ),
+                    "请先处理当前项目，再继续个人练习。"
                 );
                 self.coach.personal = personal::Personal::bind(self);
                 book.recover(self);
@@ -249,7 +376,57 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bookmark, CourseHistory, Track};
+    use super::{Bookmark, CourseHistory, Entry, Page, Track};
+    #[test]
+    fn pending_work_has_no_start_action() {
+        for entry in [Entry::Quick, Entry::Preview, Entry::Draft] {
+            assert!(entry.blocked());
+            assert!(entry.label().starts_with("先"));
+        }
+        for entry in [Entry::Empty, Entry::Documents, Entry::New, Entry::Resume] {
+            assert!(!entry.blocked());
+        }
+        assert_ne!(Entry::Documents.label(), Entry::New.label());
+    }
+    #[test]
+    fn pending_work_guides_the_live_page_instead_of_switching_projects() {
+        assert_eq!(
+            Entry::Quick.pending_control(true),
+            Some((Page::Results, "back-results"))
+        );
+        assert_eq!(
+            Entry::Quick.pending_control(false),
+            Some((Page::Results, "end-quick"))
+        );
+        assert_eq!(
+            Entry::Preview.pending_control(false),
+            Some((Page::Corpus, "back-corpus"))
+        );
+        assert_eq!(
+            Entry::Draft.pending_control(false),
+            Some((Page::Workflow, "save-graph"))
+        );
+        assert_eq!(Entry::New.pending_control(false), None);
+        assert_eq!(Entry::Documents.pending_control(false), None);
+    }
+    #[test]
+    fn removing_a_stale_sample_cursor_preserves_other_lessons() {
+        let mut h = CourseHistory::default();
+        h.put(Bookmark {
+            workflow: "example".into(),
+            index: 5,
+            ..Default::default()
+        });
+        h.put(Bookmark {
+            track: Track::Personal,
+            index: 3,
+            ..Default::default()
+        });
+        h.exclude_personal();
+        assert!(h.get(Track::Personal).is_none());
+        assert_eq!(h.current().unwrap().workflow, "example");
+        assert_eq!(h.current().unwrap().index, 5);
+    }
     #[test]
     fn independent_positions_keep_only_latest_visit_per_course() {
         let mut h = CourseHistory::default();

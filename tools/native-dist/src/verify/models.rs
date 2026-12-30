@@ -71,6 +71,44 @@ fn check_search(output: &Value) -> Result<()> {
     Ok(())
 }
 
+fn check_articles(output: &Value) -> Result<()> {
+    let details = &output["operations"]["semantic_embedding"]["details"];
+    let tables = &output["tables"];
+    let rows = tables["semantic_search"]
+        .as_array()
+        .context("Missing article search results")?;
+    // The top two articles tie in reciprocal-rank fusion. Compare IDs, not
+    // tie-breaking order. Article 54 is relevant but lacks the time limit.
+    let top = rows
+        .iter()
+        .take(2)
+        .filter_map(|row| row["doc_id"].as_str())
+        .collect::<BTreeSet<_>>();
+    ensure!(
+        output["document_count"] == 63
+            && details["backend"] == "rten"
+            && details["embedding"]["model"] == "bge-small-zh-v1.5-int8"
+            && details["batches"][0]["precision"] == "int8"
+            && positive(&details["batches"][0]["inferred"])
+            && rows.len() == 5
+            && top == BTreeSet::from(["A24", "A25"])
+            && rows
+                .iter()
+                .all(|row| row["query"] == "哪些条文提到七日内退货？"
+                    && row["search_method"] == "bm25_rrf")
+            && rows.iter().any(|row| row["doc_id"] == "A54"),
+        "Unexpected article search results in the packaged INT8 example: {top:?}"
+    );
+    ensure!(
+        tables["frequency_table"].as_array().is_some_and(|rows| {
+            rows.iter()
+                .any(|row| row["term"] == "退货" && row["tf"] == 13 && row["df"] == 6)
+        }),
+        "Inconsistent article counts in the packaged example"
+    );
+    Ok(())
+}
+
 pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
     empty(&env.models())?;
     let listing = env.query(&["--models"], &[])?;
@@ -94,14 +132,8 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
     check_search(&output)?;
     // Run the exact example delivered to a user, including its INT8 workflow.
     let example = env.query(&["--input", "example-semantic.json"], &[])?;
+    check_articles(&example)?;
     let top = &example["tables"]["semantic_search"][0]["doc_id"];
-    ensure!(
-        example["document_count"] == 12
-            && example["operations"]["semantic_embedding"]["details"]["embedding"]["model"]
-                == "bge-small-zh-v1.5-int8"
-            && matches!(top.as_str(), Some("A1" | "A2" | "A3" | "A4")),
-        "Packaged Chinese search example did not return a transit document: {top}"
-    );
     empty(&env.models())?;
     Ok(json!({
         "bundled_models": count, "user_models_empty": true,

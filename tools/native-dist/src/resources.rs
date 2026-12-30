@@ -48,21 +48,59 @@ fn digest_tables(db: &Connection) -> Result<Value> {
     Ok(result)
 }
 
-fn validate_database(db: &Connection, expected: &Value, count: u64) -> Result<()> {
+fn validate_references(db: &Connection, manifest: &Value) -> Result<()> {
+    let sample = &manifest["settings"]["sample_project"];
+    let (papers, patents) = match sample["order"].as_u64() {
+        Some(1) => (240_i64, 0_i64),
+        Some(2) => (0, 240),
+        Some(3) => (180, 180),
+        _ => bail!("Unknown NTRS reference project"),
+    };
+    ensure!(
+        sample["data_revision"] == 9
+            && manifest["document_count"] == papers + patents
+            && manifest["import_template"]["text_build"]["fields"] == json!(["title"]),
+        "Unexpected NTRS reference revision, size or text mapping"
+    );
+    let (actual, verified, paper_count, patent_count): (i64, i64, i64, i64) = db.query_row(
+        "SELECT COUNT(*), COUNT(DISTINCT doc_id) FILTER (
+           WHERE id = doc_id AND doc_id GLOB 'NTRS-[0-9]*' AND length(doc_id) = 16
+             AND substr(doc_id, 6) NOT GLOB '*[^0-9]*'
+             AND title = raw_text AND length(trim(title)) > 0 AND author IS NULL
+             AND year BETWEEN 1973 AND 2004 AND length(trim(institution)) > 0
+             AND json_extract(extra_metadata_json, '$.ntrs_id') = substr(doc_id, 6)
+             AND json_extract(extra_metadata_json, '$.source_url')
+                 = 'https://ntrs.nasa.gov/citations/' || substr(doc_id, 6)
+             AND json_extract(extra_metadata_json, '$.distribution') = 'PUBLIC'
+             AND json_extract(extra_metadata_json, '$.copyright') = 'GOV_PUBLIC_USE_PERMITTED'
+         ), COUNT(*) FILTER (
+           WHERE source_profile = 'ntrs-paper'
+             AND json_extract(extra_metadata_json, '$.sti_type') = 'Conference Paper'
+             AND json_extract(extra_metadata_json, '$.patent_number') IS NULL
+         ), COUNT(DISTINCT json_extract(extra_metadata_json, '$.patent_number')) FILTER (
+           WHERE source_profile = 'ntrs-patent'
+             AND json_extract(extra_metadata_json, '$.sti_type') = 'Other - Patent'
+             AND json_extract(extra_metadata_json, '$.patent_number') GLOB 'US[0-9]*'
+         ) FROM corpus_documents",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    ensure!(
+        actual == papers + patents
+            && verified == actual
+            && (paper_count, patent_count) == (papers, patents),
+        "Invalid or untraceable NTRS reference documents"
+    );
+    Ok(())
+}
+
+fn validate_database(db: &Connection, expected: &Value, manifest: &Value) -> Result<()> {
     let integrity: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
     ensure!(
         integrity == "ok",
         "Teaching database failed integrity check: {integrity}"
     );
-    let (actual, teaching): (i64, i64) = db.query_row(
-        "SELECT COUNT(*), COUNT(*) FILTER (WHERE doc_id GLOB 'DEMO-*') FROM corpus_documents",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    ensure!(
-        actual == i64::try_from(count)? && actual == teaching && actual > 0,
-        "Teaching example contains unexpected documents"
-    );
+    validate_references(db, manifest)?;
     let found = digest_tables(db)?;
     for table in TABLES {
         ensure!(
@@ -92,44 +130,38 @@ pub(super) fn check_restored(source: &Path, projects: &Path) -> Result<Value> {
         let db =
             Connection::open_with_flags(dir.join("project.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         let manifest = read_json(&dir.join("project.json"))?;
-        validate_database(
-            &db,
-            &expected[name],
-            manifest["document_count"]
-                .as_u64()
-                .context("No document count")?,
-        )?;
+        validate_database(&db, &expected[name], &manifest)?;
         observed[name] = expected[name].clone();
     }
     ensure!(observed == expected, "Some teaching projects did not load");
     Ok(observed)
 }
 
-// Only reviewed synthetic input may accompany Studio. These are intentionally
+// Only reviewed, source-attributed public texts may accompany Studio. They are
 // separate from the restored projects, so a new learner can practice importing.
 fn coach_files(root: &Path) -> Result<BTreeSet<PathBuf>> {
     let dir = root.join("coach");
     ensure!(dir.symlink_metadata()?.is_dir(), "Invalid practice folder");
     let approved = [
         (
-            "short.csv",
-            134,
-            "907277bbac85f5a63a0fc61f3b62dd845867759a25526a5b955020d99bdc233e",
+            "consumer.csv",
+            23363,
+            "24e55926fd52dec4cdd5ae6010af85dab23e2c604b959cdb0860d5e837014c0e",
         ),
         (
             "transport.csv",
-            2870,
-            "0130af2deda87f584e6d14c10974b8021c84317413ead6ad4c3ab4bc7db4c013",
+            5036,
+            "b2ab25f234bd2d32b98a8e94fa6ca6d73ee3a296c22b526dcfe226091146bae3",
         ),
         (
-            "patents.csv",
-            2768,
-            "023201a47f5ea5e6767942ab6c5615192bfb67ee3e9c10beff6b1ca19cd7ab86",
+            "batteries.csv",
+            7715,
+            "01670ce0f4158a63df7773bfc84c5089ac24f1ad0499e7076d61ac6c8d196266",
         ),
         (
             "institutions.csv",
-            2870,
-            "d3cd0e2e7d328cb3e875a381f3a7329e25a4fcd91e8ebf0857a681b04b947dd8",
+            5567,
+            "25b948e81b12fe8b30f5062c85e915c11a28ad682389435f92949075b941e413",
         ),
     ];
     let files = file_list(&dir)?;
@@ -145,8 +177,8 @@ fn coach_files(root: &Path) -> Result<BTreeSet<PathBuf>> {
         );
         let source = fs::read_to_string(path)?;
         let mut lines = source.lines();
-        let (header, count) = if name == "short.csv" {
-            ("id,title,text", 3)
+        let (header, count) = if name == "consumer.csv" {
+            ("id,title,text", 63)
         } else {
             ("编号,标题,摘要,年份,机构", 18)
         };
@@ -187,9 +219,9 @@ pub(super) fn validate(root: &Path) -> Result<BTreeSet<PathBuf>> {
     }
     ensure!(types.len() == 49, "Expected 49 base entries");
     ensure!(
-        manifest["source_set"] == "generated-teaching"
+        manifest["source_set"] == "nasa-ntrs-public"
             && manifest["seed_format"] == "sqlite-delta-v1"
-            && manifest["builtin_samples_revision"].is_u64()
+            && manifest["builtin_samples_revision"] == 9
             && manifest["builtin_samples_revision"] == catalog["builtin_samples_revision"]
             && manifest["builtin_samples_revision"] == index["builtin_samples_revision"]
             && manifest["project_count"] == 3
@@ -232,9 +264,6 @@ pub(super) fn validate(root: &Path) -> Result<BTreeSet<PathBuf>> {
             "Unknown project directory: {name}"
         );
         let info = read_json(&path.join("project.json"))?;
-        let count = info["document_count"]
-            .as_u64()
-            .context("Missing document count")?;
         ensure!(
             info["run_count"] == 0
                 && info["run_history"] == json!([])
@@ -277,7 +306,7 @@ pub(super) fn validate(root: &Path) -> Result<BTreeSet<PathBuf>> {
             INSERT INTO main.result_tables SELECT * FROM seed.result_tables;
             COMMIT;",
         )?;
-        validate_database(&db, &expected[name], count)
+        validate_database(&db, &expected[name], &info)
             .with_context(|| format!("Restoring {name}"))?;
     }
     ensure!(
@@ -330,8 +359,40 @@ mod tests {
         let root = crate::workspace::current_root()?.join("resources");
         let approved = validate(&root)?;
         assert_eq!(approved.len(), 24);
-        assert!(approved.contains(Path::new("coach/short.csv")));
+        assert!(approved.contains(Path::new("coach/consumer.csv")));
         assert!(!approved.contains(Path::new("teaching-checksums.json")));
+        Ok(())
+    }
+
+    #[test]
+    fn reference_checks_reject_missing_source_and_wrong_text_even_before_digest() -> Result<()> {
+        let projects =
+            crate::workspace::current_root()?.join("resources/bundled_sample_workspace/projects");
+        let tmp = tempfile::tempdir()?;
+        let mut checked = 0;
+        for entry in fs::read_dir(projects)? {
+            let path = entry?.path();
+            if !path.join("seed.db").is_file() {
+                continue;
+            }
+            let manifest = read_json(&path.join("project.json"))?;
+            let copy = tmp.path().join(format!("{checked}.db"));
+            fs::copy(path.join("seed.db"), &copy)?;
+            let db = Connection::open(&copy)?;
+            validate_references(&db, &manifest)?;
+            for change in [
+                "extra_metadata_json = json_remove(extra_metadata_json, '$.source_url')",
+                "raw_text = ''",
+            ] {
+                db.execute_batch(&format!(
+                    "BEGIN; UPDATE corpus_documents SET {change} WHERE row_order = 0;"
+                ))?;
+                assert!(validate_references(&db, &manifest).is_err());
+                db.execute_batch("ROLLBACK")?;
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
         Ok(())
     }
 

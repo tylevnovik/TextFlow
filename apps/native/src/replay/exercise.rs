@@ -1,6 +1,8 @@
 use super::*;
 use capture::Pointer;
 
+mod volume;
+
 impl Host {
     pub(super) async fn saved_network(&self, cx: &mut AsyncApp) -> Result<()> {
         let (center, neighbors, run) = self.update(cx, |s, _, _| {
@@ -409,11 +411,20 @@ impl Host {
                         && rows(&m["all_doc_ids"]).len() == count
                         && rows(&m["doc_ids"]) == &rows(&m["all_doc_ids"])[..3]
                         && rows(&m["stage_previews"]).len() == 3
-                ) && s
+                ) && s.editor.is_none()
+                    && s.page == Page::Results)?,
+                "trial did not keep a separate full selection"
+            );
+            self.ready(cx).await?;
+            self.press_tour_target(crate::coach::Subject::Control("quick-trace".into()), cx)
+                .await?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
                     .editor
                     .as_ref()
                     .is_some_and(|e| e.form.confirm == "统计全部"))?,
-                "trial did not keep a separate full selection"
+                "open the trace to inspect before running on all documents"
             );
         }
         self.submit(cx).await?;
@@ -1247,24 +1258,23 @@ impl Host {
     }
 }
 impl Host {
-    /// A second real workflow covers the manual load path, parallel search
-    /// and sort, view columns, row detail, and reopening the stored artifact.
+    /// Size the storage and sorting exercise independently of the examples.
+    /// Branch comparisons still use the original reference graph and corpus.
     pub(super) async fn large_table(&self, cx: &mut AsyncApp) -> Result<()> {
-        let (prev, next) = self.update(cx, |s, _, _| {
+        let (prev, documents, runs, next) = self.update(cx, |s, _, _| {
             (
                 s.pid().to_owned(),
+                s.ws.corpus.len(),
+                s.project().map(|p| p.run_history.len()),
                 s.ws.recent_projects
                     .iter()
-                    .filter(|p| p.id != s.pid())
+                    .filter(|p| p.id != s.pid() && overview::tutorial::summary(p).is_some())
                     .max_by_key(|p| p.document_count)
                     .map(|p| p.id.clone()),
             )
         })?;
         let next = next.context("missing teaching project")?;
-        self.update(cx, |s, w, cx| {
-            s.send(Op::OpenProject, json!({"project_id":next}), w, cx)
-        })?;
-        self.ready(cx).await?;
+        self.volume_project(cx).await?;
         self.key("f5", cx)?;
         self.ready(cx).await?;
         let key = "term_document_table";
@@ -1273,7 +1283,10 @@ impl Host {
                 .and_then(|p| p.result_counts.get(key).copied())
                 .unwrap_or(0)
         })?;
-        ensure!(total > 12000, "missing large teaching table ({total})");
+        ensure!(
+            total > 12_000,
+            "insufficient term-document rows in the stress project ({total})"
+        );
         self.update(cx, |s, w, cx| s.choose_result(key.to_owned(), w, cx))?;
         self.frame("large-preview", cx).await?;
         ensure!(
@@ -1351,11 +1364,29 @@ impl Host {
                 && s.cell(total - 1, "doc_id") == query.as_str())?,
             "packed history failed"
         );
+        // Repeated input would invalidate the minimum-frequency comparison
+        // in parallel_text. Return to the untouched reference project first.
+        self.update(cx, |s, w, cx| {
+            s.send(Op::OpenProject, json!({"project_id":next}), w, cx)
+        })?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.pid() == next)?,
+            "reference project did not reopen"
+        );
+        self.key("f5", cx)?;
+        self.ready(cx).await?;
         self.parallel_nodes(cx).await?;
         self.update(cx, |s, w, cx| {
             s.send(Op::OpenProject, json!({"project_id":prev}), w, cx)
         })?;
         self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.pid() == prev
+                && s.ws.corpus.len() == documents
+                && s.project().map(|p| p.run_history.len()) == runs)?,
+            "the volume and branch exercises did not restore the original project"
+        );
         Ok(())
     }
 }

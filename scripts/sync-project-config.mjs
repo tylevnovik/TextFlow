@@ -18,7 +18,7 @@ const catalog = json("resources/native-catalog.json");
 const manifest = json("resources/bundled_sample_workspace/bundled_workspace.json");
 if (catalog.builtin_samples_revision !== manifest.builtin_samples_revision ||
     !Number.isInteger(catalog.builtin_samples_revision) ||
-    manifest.seed_format !== "sqlite-delta-v1" || manifest.source_set !== "generated-teaching" ||
+    manifest.seed_format !== "sqlite-delta-v1" || manifest.source_set !== "nasa-ntrs-public" ||
     manifest.project_count !== 3 || !catalog.node_definitions?.length) {
   throw new Error("The project templates and node catalog do not match");
 }
@@ -37,4 +37,4 @@ for (const [name, body] of updates) {
   fs.writeFileSync(path.join(root, name), body);
   console.log("Updated", name);
 }
-console.log(product.name, product.version, "·", manifest.project_count, "teaching projects");
+console.log(product.name, product.version, "·", manifest.project_count, "NTRS reference projects");

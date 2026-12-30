@@ -7,30 +7,34 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Course {
     pub name: &'static str,
     pub topic: &'static str,
+    pub source: &'static str,
     pub question: &'static str,
     pub change: &'static str,
     pub icon: Icon,
 }
 pub(super) const COURSES: [Course; 3] = [
     Course {
-        name: "城市交通",
+        name: "轨道交通",
         topic: "词频统计",
-        question: "大家在谈论哪些出行问题？",
-        change: "提高最低词频，观察哪些词还在表里。",
+        source: "18 条材料中，前 9 条摘自《城市轨道交通运营管理规定》，后 9 条摘自《城市公共交通条例》。",
+        question: "查出「轨道交通」的出现次数和涉及的条文数",
+        change: "先区分法规标题和正文里的用词，再排除少见的词，比较前后两次的统计。",
         icon: Icon::ChartColumn,
     },
     Course {
-        name: "电池专利",
-        topic: "共现分析",
-        question: "液冷板常和哪些词一起出现？",
-        change: "缩小共现窗口，检验词对是否仍相邻。",
+        name: "电池回收",
+        topic: "词项共现",
+        source: "这 18 条材料都摘自《新能源汽车废旧动力电池回收和综合利用管理暂行办法》。",
+        question: "比较「动力电池」和「综合利用」在原文里的距离",
+        change: "先找出两个词一起出现的地方，再只统计紧挨着的情况，比较两次结果。",
         icon: Icon::Network,
     },
     Course {
-        name: "机构研究",
-        topic: "机构关键词",
-        question: "哪些机构关注雨水花园？",
-        change: "减少每篇保留的关键词，再看机构分布。",
+        name: "海绵城市",
+        topic: "机构与关键词",
+        source: "杭州、遂宁、平凉的海绵城市规定各摘录 6 条，共 18 条。每条都保留公布年和发布机关。",
+        question: "按发布机关统计把「海绵城市」列为关键词的条文数",
+        change: "把每条保留的关键词减少到三个，再看哪些条文的统计结果变了。",
         icon: Icon::Building2,
     },
 ];
@@ -137,6 +141,12 @@ impl Bookmark {
         let c = self.course;
         let run = latest(s);
         if self.track == Track::Example
+            && !matches!(self.stage(), Preview | Map | Import | Complete)
+            && !s.coach_imported(c)
+        {
+            return false;
+        }
+        if self.track == Track::Example
             && matches!(self.stage(), Graph(_) | Save | Run | Rerun)
             && plan::example_graph(s, c, &self.workflow).is_err()
         {
@@ -153,11 +163,17 @@ impl Bookmark {
             Graph(edit) => plan::status(s, c, edit).unwrap_or(false),
             Save => !s.graph.dirty && plan::status(s, c, Step::Wire).unwrap_or(false),
             Run => self.matches_run(s, false),
-            Inspect => readout::has_result(s, c),
+            Inspect => readout::has_result(s, c) || (c != 2 && readout::has_evidence(s, c)),
             Evidence => readout::has_evidence(s, c),
             Rerun => self.matches_run(s, true),
             Compare => !run.is_empty() && self.compared == run && self.matches_run(s, true),
-            Export => !run.is_empty() && self.exported == run && self.matches_run(s, true),
+            Export => {
+                self.exported == run
+                    && s.project()
+                        .and_then(|pr| pr.result_counts.get(readout::key(c)))
+                        .is_some_and(|&n| self.formats.matches(run, c, n as u64))
+                    && self.matches_run(s, true)
+            }
             Complete => true,
         }
     }
@@ -183,6 +199,13 @@ impl Bookmark {
             Track::Example => {}
         }
         let c = self.course;
+        // A bookmark can outlive the version of the teaching file it used.
+        // Keep its saved position and documents intact. A matching current
+        // source with incomplete mappings still has its normal repair path.
+        if !s.ws.corpus.is_empty() && !s.lesson_source_matches(c) {
+            self.closed = true;
+            return;
+        }
         if self.index < Table.index() && s.coach_imported(c) {
             self.index = Table.index();
         }
@@ -233,16 +256,17 @@ impl Stage {
         Some(match self {
             Preview if !s.coach_imported(c) => {
                 if s.lesson_needs_mapping() {
-                    "这是预览。粗体标题只标识文档。请看「正文来源」，点「下一步」把标题和摘要都放进正文。".into()
+                    "看「正文来源」。点「使用建议」后，法规标题和「摘要」列的条文都会参加统计。"
+                        .into()
                 } else {
                     "预览中的正文已包含标题和摘要。请再核对首条记录的顺序。".into()
                 }
             }
             Map if !s.coach_imported(c) => {
-                "标题在前，摘要在后，中间换行。对照左右两栏，确认年份和机构仍单独保存。".into()
+                "标题在前，条文在后，中间换行。「年份」是公布年，「机构」是发布机关。".into()
             }
             Import => format!(
-                "已导入 {} 篇。打开第一篇检查正文，下一步为分词准备一张短语表。",
+                "已导入 {} 条。每行作为一份文档，接下来给分词准备一张短语表。",
                 s.ws.corpus.len()
             ),
             Table => format!(
@@ -264,7 +288,7 @@ impl Stage {
                     .into()
             }
             Graph(Step::Wire) => {
-                "看「套用词表」的两个输入端口，分别接收切词结果和词表。按下一步整理画布。".into()
+                "看「套用词表」的两个输入端口，分别接收切词结果和词表。按 L 整理画布。".into()
             }
             Graph(Step::Arrange) => {
                 "布局只改变节点的位置。沿箭头检查两条输入路径，再保存流程。".into()
@@ -275,14 +299,11 @@ impl Stage {
                 COURSES[c].topic
             ),
             Inspect => readout::explain(s, c),
-            Evidence => format!(
-                "{}按左右键查看命中位置，点「下一步」继续。",
-                readout::current_evidence(s, c)?
-            ),
+            Evidence => readout::current_evidence(s, c)?,
             Graph(Step::Tune) => format!("{}再次运行后，才能看到新参数的效果。", COURSES[c].change),
             Rerun => "两次运行都已保留。选第一次作基准，检查改动前后的差异。".into(),
             Compare => readout::difference(s, c)?,
-            Export => "已导出 CSV、XLSX、PNG 和 HTML。在项目的 exports 文件夹里查看。".into(),
+            Export => s.coach.book.as_ref()?.formats.summary(latest(s), c)?,
             _ => return None,
         })
     }
@@ -335,23 +356,23 @@ impl Stage {
                 Some(Track::Workshop(route)) => format!("已完成「{}」。按 F2 选择下一项练习，或继续操作当前项目。",route.title()),
                 _=>"练习完成。按 F2 选择下一项练习。".into()
             },
-            Preview => "点「导入语料」，在「示例数据」里选择 CSV，再点「打开」。预览时不会写入项目。".into(),
-            Map => "点「字段映射与正文」，把正文列改成两行，第一行填“标题”，第二行填“摘要”，再更新预览。".into(),
-            Import => "核对首篇的标题、摘要、年份和机构，点「确认导入」。完成后语料库中会有 18 篇文档。".into(),
+            Preview => format!("点「选择文件」，在「示例数据」里选 {}，点「打开」预览。", import::file_name(c).unwrap_or("本课的 CSV")),
+            Map => "点「使用建议」，核对标题在前、「摘要」里的条文在后。两列都会参加统计。".into(),
+            Import => "点「确认导入」。18 条材料各算一份文档，公布年和发布机关单独保存。".into(),
             Table => lexicon::table_hint(c),
             Phrase => lexicon::phrase_hint(c),
             Graph(step) => plan::next_hint(s,c,step).unwrap_or_else(||step.how(c)),
-            Save => "按 Ctrl+K 检查输入与输出，关闭检查结果后按 Ctrl+S 保存。代做时会先检查连接。".into(),
+            Save => "按 Ctrl+K 检查输入与输出，关闭检查结果后按 Ctrl+S 保存。".into(),
             Run => "点右上角「运行流程」或按 F5。每次运行都会保存当时的参数和结果。".into(),
-            Inspect if c==1=>"结果表选「词项共现」，找出“电池”和“液冷板”组成的词对，单击这一行。".into(),
-            Inspect if c==2=>"结果表选「机构与关键词」，搜“雨水花园”，选中清源生态研究院 2022 年的记录。".into(),
+            Inspect if c==1=>format!("在「词项共现」里选中「动力电池」和「{}」组成的词对。", lexicon::phrase(c)),
+            Inspect if c==2=>format!("在「机构与关键词」里选「{}」这一行，核对发布机关和公布年。", lexicon::phrase(c)),
             Inspect => format!("在「分析结果」切换至{}，选中含“{}”的行。", COURSES[c].topic, lexicon::phrase(c)),
             Evidence if c==2 => readout::keyword_hint(s),
             Evidence => format!("{} 选中这一行按 Ctrl+E，检查词在什么上下文出现。", readout::explain(s,c)),
             Rerun => format!("点「保存并运行」或按 F5。{}", COURSES[c].change),
             Compare => "点「对比」，基准选练习的第一次运行，对照选本次运行，再点「对比」。变化量为本次减去基准。".into(),
-            Export => "点「导出结果」，保留 XLSX、CSV、PNG 和 HTML。若显示「从已保存的数据表重新生成」则勾选，再点「开始导出」。".into(),
-            Complete => format!("{} 两次运行都已保存。现在可以自由操作了，按 F2 能查找其他功能。",readout::difference(s,c).unwrap_or_default()),
+            Export => format!("回到「{}」，点「导出结果」。范围选「仅当前表」，用 CSV 或 Excel 保存完整数据。",COURSES[c].topic),
+            Complete => readout::conclusion(s,c),
         }
     }
 }
@@ -381,6 +402,8 @@ mod tests {
             assert!(!course.question.is_empty());
             assert!(!lexicon::phrase(i).is_empty());
             assert!(!readout::key(i).is_empty());
+            assert_eq!(course.topic, crate::results::result_name(readout::key(i)));
+            assert!(course.question.contains(lexicon::phrase(i)));
         }
     }
     #[test]

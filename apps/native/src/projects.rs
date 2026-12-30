@@ -23,10 +23,14 @@ impl Studio {
         )
     }
     pub fn new_project(&mut self, template: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.show(Self::new_project_form(template, "", ""), w, cx)
+    }
+
+    pub(crate) fn new_project_form(template: &str, name: &str, description: &str) -> Form {
         let id = template.to_string();
         let mut fields = vec![
-            Item::line("name", "项目名称", "").required(),
-            Item::line("description", "研究目标与备注", "").multi(82.),
+            Item::line("name", "项目名称", name).required(),
+            Item::line("description", "研究目标与备注", description).multi(82.),
         ];
         let detail = if id.is_empty() {
             fields.push(
@@ -37,34 +41,30 @@ impl Studio {
         } else {
             "从模板复制导入配置、词表和工作流。文档与运行记录保持为空。"
         };
-        self.show(
-            Form::new(
-                if id.is_empty() {
-                    "新建项目"
-                } else {
-                    "从模板创建"
-                },
-                fields,
-            )
-            .detail(detail)
-            .commit("创建项目", move |s, mut data, w, cx| {
-                data["name"] = json!(field(&data, "name").trim());
-                if id.is_empty() {
-                    let starter = data["starter"] == true;
-                    if let Some(fields) = data.as_object_mut() {
-                        fields.remove("starter");
-                    }
-                    data["empty"] = json!(!starter);
-                    s.send(Op::CreateProject, data, w, cx)
-                } else {
-                    data["template_id"] = json!(id);
-                    s.send(Op::CreateProjectFromTemplate, data, w, cx)
-                }
-                Ok(())
-            }),
-            w,
-            cx,
+        Form::new(
+            if id.is_empty() {
+                "新建项目"
+            } else {
+                "从模板创建"
+            },
+            fields,
         )
+        .detail(detail)
+        .commit("创建项目", move |s, mut data, w, cx| {
+            data["name"] = json!(field(&data, "name").trim());
+            if id.is_empty() {
+                let starter = data["starter"] == true;
+                if let Some(fields) = data.as_object_mut() {
+                    fields.remove("starter");
+                }
+                data["empty"] = json!(!starter);
+                s.send(Op::CreateProject, data, w, cx)
+            } else {
+                data["template_id"] = json!(id);
+                s.send(Op::CreateProjectFromTemplate, data, w, cx)
+            }
+            Ok(())
+        })
     }
     pub fn edit_project(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(pr) = self.project() else { return };
@@ -364,12 +364,13 @@ impl Studio {
                     )),
                 ));
             let card = paper(p)
+                .when(active, |d| {
+                    d.bg(rgb(area(p)).blend(tint(brand(p), 7)))
+                        .border_color(rgb(area(p)).blend(tint(brand(p), 115)))
+                })
                 .p(px(17.))
                 .gap(px(9.))
                 .flex_shrink_0()
-                .when(active, |d| {
-                    d.border_color(tint(brand(p), 115)).bg(tint(brand(p), 7))
-                })
                 .child(summary)
                 .child(tools)
                 .when(total == 1, |card| {

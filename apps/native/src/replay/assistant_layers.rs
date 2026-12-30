@@ -193,12 +193,18 @@ impl Host {
             self.click("corpus-view", 0, cx)?;
             self.frame(&label("picker"), cx).await?;
             self.check_layers(&label("picker"), &mut log, cx)?;
-            let option = self.visible_target("sheet-options", 2, cx)?.center();
+            // The upper rows in the compact picker are directly over the
+            // selected document. Use a lower item so the live reading region
+            // and the highlighted footer can both stay clear of the card.
+            let index = if dims.0 < 800. { 5 } else { 2 };
+            let option = self.visible_target("sheet-options", index, cx)?;
+            let drop_at = point(option.left() + px(38.), option.center().y);
+            ensure!(option.contains(&drop_at));
             self.key("escape", cx)?;
             self.ready(cx).await?;
             self.gesture(
                 self.visible_target("coach-open", 0, cx)?.center(),
-                option,
+                drop_at,
                 cx,
             )?;
             self.click("corpus-view", 0, cx)?;
@@ -206,9 +212,9 @@ impl Host {
             self.check_layers(&label("over-picker"), &mut log, cx)?;
             let ball = self.visible_target("coach-open", 0, cx)?;
             ensure!(
-                self.visible_target("sheet-options", 2, cx)?
-                    .intersects(&ball),
-                "test did not overlap menu"
+                self.visible_target("sheet-options", index, cx)?
+                    .contains(&ball.center()),
+                "launcher did not cover picker item {index} at {drop_at:?}: {ball:?}"
             );
             self.click("coach-open", 0, cx)?;
             self.ready(cx).await?;
@@ -217,7 +223,7 @@ impl Host {
                     && self.update(cx, |s, _, _| s.import.scope == initial)?,
                 "menu intercepted an orb click"
             );
-            if self.visible_target("sheet-options", 2, cx).is_ok() {
+            if self.visible_target("sheet-options", index, cx).is_ok() {
                 self.key("escape", cx)?;
                 self.ready(cx).await?;
             }

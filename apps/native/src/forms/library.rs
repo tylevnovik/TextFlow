@@ -844,11 +844,7 @@ impl Library {
         cx: &Context<Studio>,
     ) -> Div {
         let b = &self.browser;
-        let panel = col()
-            .size_full()
-            .p(px(18.))
-            .gap(px(12.))
-            .when(p.glass, |d| d.bg(tint(p.sheet, 55)));
+        let panel = col().size_full().p(px(18.)).gap(px(12.));
         let choices = if let Some(current) = b.selected() {
             row()
                 .size_full()

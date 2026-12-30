@@ -728,7 +728,7 @@ impl Studio {
                 0.
             }
     }
-    fn chart_alone(&self) -> bool {
+    pub(crate) fn chart_alone(&self) -> bool {
         // Leave room for four fully visible records when sharing space
         // with a chart. Short windows switch between the two views.
         self.chart_space() < 534.
@@ -999,8 +999,14 @@ impl Studio {
                         cx,
                     )
                     .guided(self, p)
-                    .on_click(cx.listener(|s, _, _, cx| {
+                    .on_click(cx.listener(|s, _, w, cx| {
                         s.toggle_chart();
+                        // A chart-only view hands navigation back to the grid,
+                        // just like selecting a bar. In split view the toggle
+                        // stays focused so the user can hide or show it again.
+                        if s.chart_alone() && !s.showing_chart() {
+                            w.focus(&s.focus, cx);
+                        }
                         cx.notify()
                     })),
                 ))
@@ -1161,7 +1167,12 @@ impl Studio {
         } else {
             ""
         };
-        self.show(Self::export_options(run, files, history, active), w, cx)
+        let filtered = self.export_view_filtered();
+        self.show(
+            Self::export_options(run, files, history, active, filtered),
+            w,
+            cx,
+        )
     }
 
     pub fn export_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -1215,7 +1226,7 @@ impl Studio {
                 ),
             );
         }
-        if let Some(scope) = export::receipt(export) {
+        if let Some(scope) = export::receipt(export, self.export_view_filtered()) {
             fields.insert(0, scope);
         }
         let receipt =
@@ -1247,7 +1258,7 @@ mod tests {
                 vec!["xlsx", "png", "html"],
             ),
         ] {
-            let form = Studio::export_options(&run, &files, false, "");
+            let form = Studio::export_options(&run, &files, false, "", false);
             assert_eq!(form.title, "导出本次运行");
             assert_eq!(form.confirm, "开始导出");
             assert_eq!(
@@ -1276,8 +1287,8 @@ mod tests {
     fn archive_and_missing_files_rebuild_all_formats_with_audit_opt_in() {
         let run = json!({"workflow_name":"词频","run_id":"r1"});
         for form in [
-            Studio::export_options(&run, &[json!("output.csv")], true, ""),
-            Studio::export_options(&run, &[], false, ""),
+            Studio::export_options(&run, &[json!("output.csv")], true, "", false),
+            Studio::export_options(&run, &[], false, "", false),
         ] {
             assert_eq!(
                 form.fields

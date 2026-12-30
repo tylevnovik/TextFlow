@@ -47,6 +47,64 @@ pub(super) fn metadata(template: &Value, sample: &Value) -> String {
         .join("、")
 }
 
+/// Once the user has pinned every body field to an original column, an
+/// additional suggestion must not put a title back in the text. Reuse only
+/// unmatched metadata slots proposed by the reader. A slot the user removed
+/// is intentionally absent. Never recreate it or modify a required flag.
+pub(super) fn metadata_only(current: &Value, suggested: &Value, sample: &Value) -> Option<Value> {
+    let build = &current["text_build"];
+    let headers = rows(&sample["fields"]);
+    let pinned = rows(&build["source_columns"]);
+    let fields = rows(&build["fields"]);
+    if fields.is_empty()
+        || !fields
+            .iter()
+            .all(|f| pinned.contains(f) && headers.contains(f))
+    {
+        return None;
+    }
+    let mut next = current.clone();
+    let mut changed = false;
+    for m in next["field_mappings"].as_array_mut()? {
+        if m["target_field"] == "raw_text"
+            || headers.contains(&m["source_field"])
+            || rows(&m["aliases"]).iter().any(|v| headers.contains(v))
+        {
+            continue;
+        }
+        if let Some(proposal) = rows(&suggested["field_mappings"]).iter().find(|r| {
+            r["target_field"] == m["target_field"] && headers.contains(&r["source_field"])
+        }) {
+            m["source_field"] = proposal["source_field"].clone();
+            m["aliases"] = json!([]);
+            changed = true;
+        }
+    }
+    changed.then_some(next)
+}
+
+pub(super) fn metadata_changes(current: &Value, next: &Value) -> String {
+    rows(&next["field_mappings"])
+        .iter()
+        .filter(|rule| {
+            !rows(&current["field_mappings"]).iter().any(|m| {
+                m["target_field"] == rule["target_field"]
+                    && m["source_field"] == rule["source_field"]
+            })
+        })
+        .map(|r| {
+            let source = field(r, "source_field");
+            let target = results::column_name(field(r, "target_field"));
+            if source == target {
+                source.to_owned()
+            } else {
+                format!("「{source}」列作为{target}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("、")
+}
+
 pub(super) fn body_policy(template: &Value) -> String {
     let build = &template["text_build"];
     let literal = rows(&build["source_columns"]);
@@ -342,7 +400,35 @@ impl Import {
 
 #[cfg(test)]
 mod tests {
-    use super::{DedupMode, Import, Path, field_list, json};
+    use super::{DedupMode, Import, Path, field_list, json, rows};
+
+    #[test]
+    fn optional_metadata_does_not_change_a_custom_body_or_restore_removed_mappings() {
+        let draft = json!({"text_build":{"fields":["摘要"],"source_columns":["摘要"],"delimiter":" / "},
+            "field_mappings":[{"target_field":"title","source_field":"title","required":true,"aliases":["Heading"]},
+              {"target_field":"raw_text","source_field":"abstract"},
+              {"target_field":"year","source_field":"时间","aliases":["年份"]}],
+            "dedupe_rules":{"key":"none"}});
+        let file = json!({"fields":["摘要","标题","年份","机构"]});
+        let proposal = json!({"field_mappings":[
+            {"target_field":"title","source_field":"标题"},
+            {"target_field":"raw_text","source_field":"摘要"},
+            {"target_field":"year","source_field":"年份"},
+            {"target_field":"institution","source_field":"机构"}]});
+        let next = super::metadata_only(&draft, &proposal, &file).unwrap();
+        assert_eq!(next["text_build"], draft["text_build"]);
+        assert_eq!(next["dedupe_rules"], draft["dedupe_rules"]);
+        assert_eq!(rows(&next["field_mappings"]).len(), 3);
+        assert_eq!(next["field_mappings"][0]["required"], true);
+        assert_eq!(next["field_mappings"][1], draft["field_mappings"][1]);
+        assert_eq!(next["field_mappings"][2], draft["field_mappings"][2]);
+        let changes = super::metadata_changes(&draft, &next);
+        assert_eq!(changes, "标题");
+        assert!(super::metadata_only(&next, &proposal, &file).is_none());
+        let mut dynamic = draft.clone();
+        dynamic["text_build"]["source_columns"] = json!([]);
+        assert!(super::metadata_only(&dynamic, &proposal, &file).is_none());
+    }
 
     #[test]
     fn independent_mappings_survive_retry_and_switching_files() -> anyhow::Result<()> {

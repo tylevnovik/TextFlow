@@ -40,7 +40,7 @@ impl Targets {
     pub fn reset(&self) {
         self.0.borrow_mut().clear();
     }
-    fn record(&self, what: Subject, priority: bool, bounds: Bounds<Pixels>) {
+    pub(super) fn record(&self, what: Subject, priority: bool, bounds: Bounds<Pixels>) {
         if bounds.size.width >= px(1.) && bounds.size.height >= px(1.) {
             self.0.borrow_mut().push(Hit {
                 what,
@@ -139,10 +139,20 @@ impl Targets {
                             | "chart-switch"
                             | "columns"
                             | "read-evidence"
+                            | "back-results"
                             | "load-all"
                             | "review-result"
                             | "copy-result"
                     ) =>
+                {
+                    avoid.actions.push(t.bounds);
+                    continue;
+                }
+                // A read-only page overview must leave the preview itself
+                // readable. During a real import the actions take priority.
+                Subject::Control(id)
+                    if matches!(id.as_str(), "confirm-import" | "mapping" | "source-options")
+                        && !matches!(selected, Some(Subject::Region(_))) =>
                 {
                     avoid.actions.push(t.bounds);
                     continue;
@@ -154,7 +164,8 @@ impl Targets {
                 Subject::Control(id)
                     if matches!(
                         id.as_str(),
-                        "file-accept"
+                        "form-commit"
+                            | "file-accept"
                             | "file-cancel"
                             | "file-name"
                             | "file-new-folder-name"
@@ -170,6 +181,14 @@ impl Targets {
                     ) =>
                 {
                     avoid.actions.push(t.bounds);
+                    continue;
+                }
+                Subject::Region("reading-full") => {
+                    // Keep the beginning of the document heading and its ID
+                    // visible even when the other side has to host the card.
+                    let mut heading = t.bounds;
+                    heading.size.width = heading.size.width.min(px(136.));
+                    avoid.content.push(heading);
                     continue;
                 }
                 Subject::Reading => {
@@ -254,9 +273,66 @@ impl Targets {
             })
             .map(|h| h.bounds)
     }
+
+    /// A reading guide can group related controls (for example, a column
+    /// heading and its selected value) without creating another hit target.
+    pub(super) fn for_each_visible(&self, mut visit: impl FnMut(&Subject, Bounds<Pixels>)) {
+        for hit in self.0.borrow().iter() {
+            visit(&hit.what, hit.bounds);
+        }
+    }
+
+    pub(super) fn table_dock(
+        &self,
+        viewport: Size<Pixels>,
+        home: Point<Pixels>,
+        avoid: &placement::Obstacles,
+    ) -> Option<Point<Pixels>> {
+        // Use reserved blank space, never text, to park the collapsed
+        // launcher when a document is open or a file is being inspected.
+        if let Some(gap) = self.bounds_of(&Subject::Region("launcher-gap"), None) {
+            let d = px(placement::ORB);
+            let ball = Bounds::new(gap.center() - point(d / 2., d / 2.), size(d, d));
+            if ball.dilate(px(2.)).is_contained_within(&gap) && !avoid.obstructed(ball.origin) {
+                return Some(ball.origin);
+            }
+        }
+        if avoid.numbers.is_empty() {
+            return None;
+        }
+        let table = self.bounds_of(&Subject::Region("results-view"), None)?;
+        let search = self.bounds_of(&Subject::Control("grid-search".into()), None)?;
+        let adjust = self.bounds_of(&Subject::Control("quick-adjust".into()), None)?;
+        let ball = avoid.table_dock(viewport, home, table, search, adjust)?;
+        // The search field may have just a pixel to spare. Test real control
+        // bounds, without the cosmetic margins used by the general solver.
+        let hit = ball.dilate(px(0.5));
+        (!self.0.borrow().iter().any(|h| {
+            matches!(h.what, Subject::Page(_) | Subject::Control(_))
+                && h.bounds.size.height <= px(44.)
+                && h.bounds.intersects(&hit)
+        }))
+        .then_some(ball.origin)
+    }
 }
 
 impl Studio {
+    pub(crate) fn launcher_gap(&self) -> Div {
+        if !self.coach.orb.expanded
+            && self.prefs.orb_position.is_none()
+            && self.orb_available()
+            && self.orb_on_page()
+        {
+            self.orb_register(
+                gap().relative().h(px(60.)),
+                Subject::Region("launcher-gap"),
+                false,
+            )
+        } else {
+            gap()
+        }
+    }
+
     #[cfg(feature = "capture")]
     pub(crate) fn orb_control_bounds(&self, key: &'static str) -> Option<Bounds<Pixels>> {
         self.coach
@@ -266,8 +342,57 @@ impl Studio {
     }
 
     pub(crate) fn orb_region<T: Styled + ParentElement>(&self, child: T, id: &'static str) -> T {
-        if self.orb_inspecting() || self.orb_touring() || cfg!(feature = "capture") {
+        if self.orb_inspecting()
+            || self.orb_touring()
+            || id == "reading-full"
+            || (id == "results-view"
+                && !self.coach.orb.expanded
+                && self.prefs.orb_position.is_none())
+            || self.coach.orb.measuring == Some(Subject::Region(id))
+            || (id == "import-fields"
+                && matches!(
+                    self.coach.orb.measuring,
+                    Some(Subject::Region("import-columns" | "import-body"))
+                ))
+            || (id == "reading-docs" && self.short_active())
+            || (matches!(id, "corpus-table" | "reading-docs") && self.reference_active())
+            || cfg!(feature = "capture")
+        {
             self.orb_mark(child, Subject::Region(id))
+        } else {
+            child
+        }
+    }
+    /// Subregions are passive measurements. They don't replace the enclosing
+    /// help topic in the picker, or install a mouse or keyboard handler.
+    pub(crate) fn orb_subregion<T: Styled + ParentElement>(&self, child: T, id: &'static str) -> T {
+        if self.coach.orb.measuring == Some(Subject::Region(id)) {
+            self.orb_mark(child.relative(), Subject::Region(id))
+        } else {
+            child
+        }
+    }
+    pub(crate) fn orb_measure_grid(&self) -> bool {
+        matches!(
+            self.coach.orb.measuring,
+            Some(Subject::Column(..) | Subject::Region("corpus-table" | "first-terms"))
+        )
+    }
+    fn orb_measure_field(&self) -> Option<&str> {
+        match &self.coach.orb.measuring {
+            Some(Subject::Field(key)) => Some(key),
+            _ => None,
+        }
+    }
+    pub(crate) fn orb_needs_field(&self, key: impl FnOnce() -> String) -> bool {
+        self.orb_measure_field().is_some_and(|target| {
+            let key = key();
+            target == key || (target == "name" && key == "description")
+        })
+    }
+    pub(crate) fn orb_form_title<T: Styled + ParentElement>(&self, child: T) -> T {
+        if matches!(self.orb_measure_field(), Some("name" | "preview_three")) {
+            self.orb_register(child.relative(), Subject::Region("form-title"), false)
         } else {
             child
         }
@@ -322,9 +447,9 @@ impl Studio {
         };
         self.orb_register(control, subject, focused)
     }
-    // During exercises only, the real submit button can be the exclusive target.
+    // Name the real submit button for practice without changing its behavior.
     pub(crate) fn orb_form_commit<T: ParentElement + Styled>(&self, control: T) -> T {
-        if self.practice_locked() {
+        if self.practice_visible() {
             self.orb_register(control, Subject::Control("form-commit".into()), true)
         } else {
             self.orb_register(control.relative(), Subject::Action, false)
@@ -419,6 +544,20 @@ impl Studio {
                 "核对导入结果",
                 "按原始字段分组查看每份文件的保留数量、跳过原因和编号冲突。可选择整批的去重方式。",
             )),
+            "form-cancel" => Some((
+                "关闭当前窗口",
+                "返回上一个页面，不提交这次填写的内容。已经导出的文件会保留。",
+            )),
+            "import-suggest"
+                if self.import_suggestion().is_some_and(|next| {
+                    next["text_build"] == self.import.template["text_build"]
+                }) =>
+            {
+                Some((
+                    "补充映射",
+                    "文件里还识别出了描述文档的列。按卡片上的建议更新预览，只补充这些列的用途，正文保持原样。",
+                ))
+            }
             "import-suggest" => Some((
                 "使用建议",
                 "采用卡片中的正文列和元数据匹配，更新当前文件的预览。确认导入前仍可调整。",
@@ -565,7 +704,18 @@ mod tests {
         t.record(Subject::Control("source-options".into()), false, secondary);
         let avoid = t.obstacles(None, None, false, None);
         assert!(avoid.target.is_none());
-        assert!(avoid.other.iter().any(|b| b.contains(&secondary.center())));
+        assert_eq!(avoid.actions, [secondary]);
+        let region = Subject::Region("import-fields");
+        t.record(region.clone(), false, rect(200., 20.));
+        let overview = t.obstacles(Some(&region), None, false, None);
+        assert!(overview.actions.is_empty());
+        assert!(
+            overview
+                .other
+                .iter()
+                .any(|b| b.contains(&secondary.center()))
+        );
+        assert!(overview.target.unwrap().contains(&rect(200., 20.).center()));
     }
     #[test]
     fn compact_quick_controls_take_priority_over_numeric_columns() {
@@ -598,6 +748,69 @@ mod tests {
         for start in [point(px(465.), px(108.)), placement::orb(screen, None)] {
             assert!(avoid.obstructed(start));
             assert!(!avoid.obstructed(placement::clear_orb(screen, start, &avoid)));
+        }
+    }
+    #[test]
+    fn empty_toolbar_space_must_fit_the_whole_launcher() {
+        let screen = size(px(724.), px(501.));
+        let home = placement::orb(screen, None);
+        for (width, fits) in [(130., true), (40., false)] {
+            let hits = Targets::default();
+            let slot = Bounds::new(point(px(203.), px(11.)), size(px(width), px(60.)));
+            hits.record(Subject::Region("launcher-gap"), false, slot);
+            let mut avoid = placement::Obstacles::default();
+            let dock = hits.table_dock(screen, home, &avoid);
+            assert_eq!(dock.is_some(), fits);
+            if let Some(dock) = dock {
+                assert_eq!(dock, slot.center() - point(px(26.), px(26.)));
+            }
+            avoid.actions.push(slot);
+            assert_eq!(hits.table_dock(screen, home, &avoid), None);
+        }
+    }
+
+    #[test]
+    fn collapsed_table_dock_ignores_selection_scroll_and_search_focus() {
+        let window = size(px(724.), px(501.));
+        let home = placement::orb(window, None);
+        let area =
+            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let table = area(90., 169., 612., 310.);
+        let search = area(236., 129.25, 277., 34.);
+        let adjust = area(459., 91., 68., 28.);
+        let query = Subject::Control("grid-search".into());
+        let expected = point(px(370.), px(76.25));
+        for (y, offset, focused) in [(210., 0., false), (251., 0., false), (425., 15., true)] {
+            let hits = Targets::default();
+            hits.record(Subject::Region("results-view"), false, table);
+            hits.record(query.clone(), false, search);
+            hits.record(Subject::Control("quick-adjust".into()), false, adjust);
+            hits.record(Subject::Reading, false, area(90., y, 612., 39.));
+            hits.record(
+                Subject::Number,
+                false,
+                area(328., 219. - offset, 345., 255.),
+            );
+            let mut avoid = hits.obstacles(focused.then_some(&query), None, false, None);
+            if focused {
+                avoid.actions.push(search);
+            }
+            assert_eq!(hits.table_dock(window, home, &avoid), Some(expected));
+            // A short table, or a toolbar without enough free space, should
+            // defer to the normal solver instead of moving the launcher.
+            let short = placement::Obstacles {
+                numbers: vec![area(328., 219., 345., 24.)],
+                ..Default::default()
+            };
+            assert!(hits.table_dock(window, home, &short).is_none());
+            hits.record(
+                Subject::Control("extra".into()),
+                false,
+                area(400., 92., 54., 26.),
+            );
+            assert!(hits.table_dock(window, home, &avoid).is_none());
+            hits.reset();
+            assert!(hits.table_dock(window, home, &avoid).is_none());
         }
     }
     #[test]
@@ -653,8 +866,8 @@ mod tests {
             rect(300., 30.),
         );
         let avoid = hits.obstacles(None, None, false, None);
-        assert_eq!(avoid.other.len(), 1);
-        assert!(avoid.other[0].contains(&rect(300., 30.).center()));
+        assert!(avoid.other.is_empty());
+        assert_eq!(avoid.actions, [rect(300., 30.)]);
         let aimed = hits.obstacles(Some(&monitor), None, false, None);
         assert!(aimed.target.unwrap().contains(&rect(42., 32.).center()));
     }

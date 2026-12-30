@@ -28,13 +28,14 @@ bun run dev
 | `bun run test:tools` | 第三方清单、独立推理计时、语义与插件验收工具、Wiki 转换 |
 | `cargo test --locked --manifest-path plugins/rust/Cargo.toml` | 插件 SDK 和示例 |
 | `cargo test --locked -p gpui-liquid-glass --lib` | 组件库与长菜单回归 |
-| `cargo run --locked -p textflow-dist -- resources` | 校验三份完整练习 CSV 和一份短练习 CSV，从公共模板与分项目增量恢复三个参考项目并核对内容 |
+| `cargo run --locked -p textflow-dist -- resources` | 校验法条全文和三份法规摘录 CSV，从公共模板与分项目增量恢复三个 NASA 题录项目并核对内容 |
 | `bun run test:workflows` | 项目、迁移、三条教学流程、节点连接、增量、Wasm、重放和语义任务 |
 | `bun run smoke:desktop:real` | 需要图形桌面，执行窗口操作、工作流及项目读写对照 |
 
-图形回放使用带 `capture` 特性的专用程序和临时目录。查看末尾输出的 `frames` 目录、`verified.txt` 以及桌面和紧凑窗口的截图。正式发行程序不启用回放。每次给 `./scripts/smoke-native.ps1` 传入一个场景开关，分别检查对应的报告和截图。以下命令可直接从源码运行，前四组覆盖首次介绍、手动重看、弹窗交互和首次完整练习。`-CoachLabsOnly` 另需完整 Studio 包中的 `bundled-models` 和 `term-share.wasm`，按[Windows 分发](#windows-分发)中的命令传入 `-ApplicationRoot`。
+图形回放使用带 `capture` 特性的专用程序和临时目录。查看末尾输出的 `frames` 目录、`verified.txt` 以及桌面和紧凑窗口的截图。正式发行程序不启用回放。每次给 `./scripts/smoke-native.ps1` 传入一个场景开关，分别检查对应的报告和截图。以下命令可直接从源码运行，前五组覆盖开屏导览、法条练习、主动查看页面介绍、弹窗交互和首次完整练习。`-CoachLabsOnly` 另需完整 Studio 包中的 `bundled-models` 和 `term-share.wasm`，按[Windows 分发](#windows-分发)中的命令传入 `-ApplicationRoot`。
 
 ```powershell
+./scripts/smoke-native.ps1 -OpeningOnly
 ./scripts/smoke-native.ps1 -IntroductionOnly
 ./scripts/smoke-native.ps1 -PageToursOnly
 ./scripts/smoke-native.ps1 -AssistantLayersOnly
@@ -51,35 +52,44 @@ bun run dev
 ./scripts/smoke-native.ps1 -CoachIndexOnly
 ```
 
+要保存手动练习中每次指向控件时的截图，可在当前 PowerShell 会话将 `$env:TEXTFLOW_CAPTURE_MANUAL_ALL = '1'`，再运行 `-CoachManualOnly` 和 `-CoachManualExtraOnly`。按 `manual-targets.jsonl` 的 `frame` 字段查同名 PNG。默认只对节点搭建和连线阶段抽取部分截图，仍会核对每个目标。每次输入、滚动或按键不单独计为一个目标。
+
 | 开关 | 场景 |
 | --- | --- |
-| `-IntroductionOnly` | 首次认识“全部项目”后，选择新建普通空项目，拖入“阅读笔记.csv”。检查项目名、空语料库、18 条预览和正文映射，确认介绍不会提交数据。小窗口重看介绍、关闭自动介绍并手动打开“认识本页”。核对 `introduction.csv` 和 `intro-`、`compact-intro-` 截图 |
+| `-OpeningOnly` | 在 1280×800 和 724×501 核对欢迎动画、开屏导览、其他工具、查法条与独立分析。对照[开屏与案例截图](#从一句问题到第一张能解释的表)，检查阅读时工作台状态不变，操作后提示跟随真实结果。 |
+| `-IntroductionOnly` | 跳过开屏导览，核对“选择练习”的四个入口。点“认识本页”检查项目页，浏览练习后按 Ctrl+N 新建普通空项目。拖入“阅读笔记.csv”，核对 18 条法规摘录的预览和正文映射，确认取消后未导入。小窗口另查 63 条原文中的“退货”，检查取消、重开与临时统计。转到空白个人项目并收起精灵，独立导入阅读笔记，查“乘客”的 7 次命中和 4 条原文。核对 `introduction.csv` 和 `intro-`、`compact-intro-`、`compact-short-`、`independent-notes-` 截图 |
 | `-PageToursOnly` | 关闭自动介绍，在未运行的参考项目中分别以 1280×800 和 724×501 逐页点“认识本页”。逐站测量 11 个主页面的高亮区域、精灵卡和球的位置。再打开新建项目、两级复核和两级对照实验表单，逐个认识字段后取消。核对输入框、按钮全部露出，介绍期间未提交表单，工作区和草稿未改动。查看 `page-tours.csv` 和文件名含 `page-tour-`、`form-tour-` 的原生截图 |
 | `-AssistantLayersOnly` | 在两种窗口尺寸下打开表单、全局查找、指南、资源监控、确认框和下拉菜单。核对悬浮球与卡片的位置、拖动时没有误点底层按钮、查找字段保留草稿、隐藏球后 F2 能找回。检查 `layers.csv` 和 `layers-`、`compact-layers-` 截图 |
-| `-FirstCourseOnly` | 保留“首次自动介绍”，看完项目页后切换三门课，确认浏览课程不会创建项目。点“手动搭建”，自行命名并创建普通空项目，逐项完成“城市交通”，期间检查页面介绍不会打断练习。完成后按 Ctrl+N 检查普通介绍恢复，取消新建后仍保留两次运行。核对 `introduction.csv`、`coach-manual.csv`、`manual-targets.jsonl` 和 `first-choose-course` 截图 |
+| `-FirstCourseOnly` | 保留“首次自动介绍”，在“选择练习”里选“从头搭一个工作流”，切换三个主题，确认浏览不会创建项目或消耗页面介绍。点“搭建 · 轨道交通”，自行命名并创建空项目，完成 18 个阶段。按 Ctrl+N 检查普通介绍恢复，取消新建后仍保留两次运行。转入个人练习，核对新旧项目相互独立。查看 `introduction.csv`、`coach-manual.csv`、`manual-targets.jsonl` 和 `first-choose-course`、`first-own-files` 截图 |
 | `-OrbOnly` | 在真实窗口用悬浮球提问、查找、定位和代开设置。检查点选说明与连续点击不会操作底层控件，表单草稿和焦点保留，表格、页面和工作流说明对应实际所指元素。查看 `orb-` 和 `compact-orb-` 截图，覆盖浅色、深色、玻璃和纯色 |
 | `-NodeLibraryOnly` | 在两种窗口尺寸检查“常用”6 项和 8 个用途分组、跨组搜索、空结果、改名、左右切组和上下浏览。分别用按钮、Enter、Ctrl+Enter 添加节点，核对撤销和重做。切换 RTen 与并行 RTen，检查新方案和新节点读取默认值，已有流程保持不变。这组不执行模型推理。查看 `node-library.jsonl` 和 `node-library-common-tokenize`、`compact-node-library-search-preview`、`compact-node-library-enter`、`compact-node-library-ctrl-enter`、`node-library-complete` 截图 |
 | `-NodesOnly` | 打开已存模板与目录中的每个节点，验证原样应用、分页表单、有效参数、默认值、项目候选和小地图。查 `node-editors.csv` 及两种尺寸的 `controls-`、`compact-`、`map-` 截图。回放逐项检查表单焦点和目标可见性，定位结果写入 `node-coach.csv`。直接、依赖、组合、只读的总项数应与当次内置及动态节点的全部参数相符，不应出现“未找到” |
 | `-PortsOnly` | 点选端口，核对两组输入输出、条件路由的五个输出、反向发起连线、说明、取消、撤销、缩放和保存重开。撤销第二条连接，再用原菜单恢复，对照四个端点标识。查 `paired`、`menu`、`five-outputs`、`bridge`。 |
 | `-FeedbackOnly` | 向空项目拖入合成门店评价 `fixtures/feedback.csv`。从 9 行中导入 7 篇，筛出城东 3 篇，在快速统计和点选端口搭出的工作流中分别核对“充电”出现 2 次、涉及 2 篇。检查精灵让开重试按钮，并通过 F2 从三篇试切转为七篇统计、恢复单字评价、继续调整。 |
 | `-TopicsOnly` | 运行 NMF 和 LDA，核对主题质量、代表与边界文档、逐年分布和历史比较。查 `topic-`、`compact-topic-years`。 |
-| `-CoachOnly` | 三套示例各做 18 步，再核对完成状态。从普通新建项目开始，进入“导入语料 → 示例数据”，选择对应的 CSV 并打开，手填正文列。检查点错位置和无关快捷键不会跳步，取消关闭和升级确认会保留当前步骤，撤销节点后能继续，恢复已导出的练习不会再次写文件，核对 18 篇资料、两次运行、对比和四种格式的导出。同时回放已有短语被改写和停用两种情况，确认回看完成记录时不会锁住已改动的项目。查看 `coach-steps.csv` 和 `coach-`、`compact-coach-` 截图 |
-| `-CoachToolsOnly` | 检查拖动精灵球时主页面保持原位，练习时自动滚动到目标，按 Esc 或点“退出练习”后仍保留表单内容和进度。退出后测试表单内 F2 找字段、切换项目和继续练习。核对 `coach-placement.csv`、`coach-playback.csv`、`coach-playback-steps.csv` 和 `coach-resumed` 截图 |
-| `-CoachPathsOnly` | 将 `fixtures/native-smoke.csv` 复制为“自选语料.csv”模拟拖入。走个人资料 14 步，核对首行词频及语境、取消导出和只导出 CSV。再做历史产物、快速统计和项目停用词三个工坊。查 `coach-paths.json` 中四条进度和 `paths-`、`paths-compact-` 截图。这组回放仅覆盖八个工坊中的三项 |
-| `-CoachLabsOnly` | 用完整 Studio 包另测五个工坊。核对原文与待复核建议、保存的语料视图、资源与插件权限、BGE Small 中文 FP32 文件校验和语义流程预检、两组对照实验。检查 `coach-labs.json` 和 `paths-review-`、`paths-compact-view-`、`paths-plugin-permissions`、`paths-semantic-preflight`、`paths-experiment-comparison` 截图。此处取消安装示例插件，语义流程只做预检并撤销草稿 |
+| `-CoachOnly` | 三套法规练习各做 18 步。在空项目中选对应 CSV，核对正文、18 条摘录、两次运行、对比和目标表导出。练习期间点侧栏换页，用快捷键返回，确认仍可继续。检查取消确认、恢复映射、撤销节点和短语冲突，恢复已导出的练习不应再次写文件。查看 `coach-steps.csv` 和 `coach-`、`compact-coach-` 截图 |
+| `-CoachToolsOnly` | 在映射表单中输入两行正文列，点“收起引导”，确认表单、焦点和输入保留，预览未变。再按 Esc 取消编辑，恢复时应能点“使用建议”，等待用户确认导入。另查拖动精灵、表单内 F2 找字段、切换项目和恢复进度。核对 `coach-placement.csv`、`coach-playback.csv`、`coach-playback-steps.csv` 和 `compact-coach-paused-mapping` 截图 |
+| `-CoachPathsOnly` | 与“阅读笔记.csv”一样，“自选语料.csv”从 `resources/coach` 下的 `transport.csv`、`batteries.csv`、`institutions.csv` 各取前 6 条，编号加 `NOTE-`，列名统一为 `id,title,text,year,institution`。把这份独立文件拖入空白项目。用普通控件和快捷键完成个人资料 14 步，检查提前保存、收起后继续编辑、撤销与重做、筛选词项和原文。首行“城市”应为 33 次、12 篇，筛选“乘客”应为 7 次、4 篇。取消导出后重试并核对 CSV。再做历史产物、快速统计和项目停用词三个工坊。查 `coach-paths.json` 中四条进度和 `paths-`、`paths-compact-` 截图。另五项工坊见下一组 |
+| `-CoachLabsOnly` | 用完整 Studio 包另测五个工坊。核对原文与待复核建议。保存 2018 年语料视图，只显示 6 条轨道交通摘录，原项目仍有 18 条。另查资源与插件权限、BGE Small 中文 FP32 文件校验和语义流程预检、两组对照实验。检查 `coach-labs.json` 和 `paths-review-`、`paths-compact-view-`、`paths-plugin-permissions`、`paths-semantic-preflight`、`paths-experiment-comparison` 截图。此处取消安装示例插件，语义流程只做预检并撤销草稿 |
 | `-FilesOnly` | 在两种窗口尺寸下选择本地文件、搜索、多选、进入文件夹、重试错误路径、创建目录、保存、取消和确认覆盖。通过 F2 打开文件窗口的“认识本页”，分别检查打开、另存、创建目录和选目录的提示。用“指着问”点已启用的按钮和文件行，断言没有打开文件、更改选择或执行写入。检查 `files-` 和 `compact-files-` 截图 |
-| `-CoachManualOnly` | 用 1280×800 窗口完成“城市交通”，并抽查小窗口。使用与普通项目相同的表单。手动输入项目名和正文列，从应用内文件浏览器打开语料，选择短语词表、节点和下游端口，勾选导出格式。查看 `coach-manual.csv`。按 `manual-targets.jsonl` 里的步骤、点击序号、命中区域和截图逐次核对。再隐藏精灵，重建一个普通空项目，按同一顺序点击，通过滚轮查找屏外的控件。核对 `manual-independent.csv` 中的 18 处对照结果 |
-| `-CoachManualExtraOnly` | 用 724×501 窗口完成“电池专利”，用 1280×800 窗口完成“机构研究”并抽查小窗口。核对共现窗口、每文档关键词数和逐篇原文。查看 `coach-manual-extra.csv`、`manual-targets.jsonl` 和 `manual-patents-`、`manual-institutions-` 截图。另两个 `*-independent.csv` 分别记录这两课隐藏精灵后的逐步对照 |
+| `-CoachManualOnly` | 用 1280×800 窗口完成“轨道交通”，并抽查小窗口。手动输入项目名，从文件浏览器打开语料，点“使用建议”后检查标题和摘要。添加短语、节点和连线，查看 T08 和 T10，比较两次运行。选“仅当前表”，只留 CSV，核对 31 行数据和“轨道交通”的 21 次、10 篇。按 `coach-manual.csv` 和 `manual-targets.jsonl` 逐次核对操作、命中区域和截图。再收起精灵，在独立空项目复做，核对 `manual-independent.csv` 的 18 处对照结果 |
+| `-CoachManualExtraOnly` | 用 724×501 窗口完成“电池回收”，用 1280×800 窗口完成“海绵城市”并抽查小窗口。核对 P01 标题与条文里的词距、R01 逐篇排名和机构统计。查看 `coach-manual-extra.csv`、`manual-targets.jsonl` 和 `compact-manual-batteries-`、`manual-batteries-`、`manual-institutions-` 截图。另两个 `*-independent.csv` 分别记录这两课隐藏精灵后的逐步对照 |
 | `-CoachIndexOnly` | 独立运行，在宽窗口对全部操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将 63 种节点各添加到草稿一次并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
 | `-CoachSearchOnly` | 可独立运行。检查 `coach-index.json`，按操作或课程全名、“添加＋节点名”、“节点名 字段名”搜索时，目标都应排第一（`rank` 为 1）。参数另验“节点 ID 字段 ID”。回放取消删除和追加导入、保护练习草稿、中文提问、设置及依赖字段定位、撤销重做。核对数字、开关和下拉选项的定位、预填、取消及应用。查看 `verified.txt`、`search-` 和 `compact-search-` 截图 |
-| `-TutorialOnly` | 进入三个参考项目，核对首篇原文、教程给出的数字和目标表。在小窗口用键盘分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
+| `-TutorialOnly` | 在“全部项目”逐一打开三个 NASA 题录项目，检查提示与实际文档、运行和结果表一致。在小窗口分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
 | `-PickersOnly` | 逐帧检查语料库长菜单、取消、重开、鼠标、减少动画和键盘操作。175% 缩放下对照 `positions.csv` 和 `opening-040.png`。小窗口选择末项时，用 `last-positions.csv` 检查文字跟随展开边缘的轨迹 |
 | `-ModalsOnly` | 在项目概览和语料库检查弹窗开关、叠加指南、后台忙碌、延时提示和文件拖放。宽屏深色玻璃与紧凑浅色窗口的 `modal-layout.csv` 记录布局和相对弹窗打开前的最大边缘位移（物理像素）。`wide-home-hover.png` 应没有背景按钮提示，`wide-home-foreground-tip.png` 应显示查找框内的关闭提示 |
-| `-RoutesOnly` | 按[图解案例](native-tour.md)构造对照路径，保存 `routes.json.gz` |
+| `-RoutesOnly` | 按[多路径练习](native-tour.md)构造对照路径，保存 `routes.json.gz` |
 | `-ExtensionsOnly` | 迁移与复核、安装随包插件，在节点库按插件标识搜索并添加，核对 `plugin-node-library` 截图。从 YAKE 长菜单键盘选择 NC-Value、保存、执行并检查术语和 Wasm 结果 |
 | `-ModelsOnly`、`-SemanticOnly` | 模型中心或语义向导。提供测试模型后检查 EmbedRank、MMR、词序和原文查证 |
 
 全量回放也运行弹窗检查。概览和语料库的拖放区带有透明边框。打开弹窗或执行任务时，保留拖放区，只禁用拖放命中。这样可以维持页面尺寸、滚动位置和子控件状态。回放的 `left`、`top`、`width`、`height` 使用逻辑像素，概览记录首张卡片，语料库记录范围选择器。`drift_px` 还会比较其余概览区块的四条边。
+
+**核对圆角和材质**
+
+- 在 `-OpeningOnly` 里对照同一页“文档频次”的小窗截图。先看浅色主题下的流动玻璃 `compact-reading-21-documents.png`，再看 `compact-reading-documents-dark.png`（深色玻璃）、`compact-reading-documents-solid.png`（浅色主题、纯色材质）和 `compact-reading-documents-restored.png`（恢复浅色玻璃）。切换时卡片、精灵球和高亮列的位置应保持不变。三张补充截图都对应第 21 段，`reading.json` 分别记录两个窗口的 34 段讲解。
+- 对照 `-AssistantLayersOnly` 的 `layers-editor`、`layers-finder`、`layers-guide`、`layers-resources` 和带 `compact-` 前缀的小窗截图。再抽查 `-NodeLibraryOnly` 的 `compact-node-library-dark` 和 `node-library-common-added`（检查画布与主工作区相接的右下角）、`-NodesOnly` 的 `controls-years`、`-FilesOnly` 的 `files-open`，以及 `-ModalsOnly` 中主工作区与项目概览的卡片。
+- 先按原尺寸观察，再放大四角，尤其检查 175% 显示缩放下的画面。直边接入转角时应平顺，高光与描边没有断点、亮缝、重影或露底。对照短提示和换行后的长提示，检查转角是否因卡片高度变化而变形。
 
 插件与算法验收可使用完整或扩展回放的根目录。`--report` 必须是新文件。若同时传入 `--dist`，脚本会从发行物中提取 Compute 进行对照。示例程序以 [Wasm 指南](wasm.md)为准。
 
@@ -203,17 +213,34 @@ $app = 'D:\build\target\native-stage-xxxxxxxxxx\studio'
 
 ### 从一句问题到第一张能解释的表
 
-新增短练习文件为 `resources/coach/short.csv`，构建时核对文件清单、长度、摘要、表头和行数。原生回放用隔离工作区中的实际控件、表单和结果。
+法条练习使用 `resources/coach/consumer.csv`，构建时核对文件清单、长度、摘要、表头和行数。材料与校验方法见[消费者权益保护法](consumer-source.md)、[三课法规摘录](workshop-sources.md)和 [NASA 题录](reference-data.md)。原生回放在隔离工作区操作真实控件。检查提示时，同时核对表单、画布、运行记录和导出内容。收起精灵后，应能在同一项目继续编辑，并在另一个项目用自选资料复做。
+
+**开屏导览与首次操作**
+
+1. 检查 `welcome-0450`、`welcome-1200`、`welcome-2650`、`welcome-4250`、`welcome-5700`。对照 `welcome-complete` 和减弱动效的 `welcome-still`，再看 `read-title`、`read-first-line`、`read-all`。第 2 页解释 Text 和 Flow。到第 8 页才露出导航。桌面和小窗分别检查 `start-01` 至 `start-12`、`tools-01` 至 `tools-09`。只读不应切换项目。检查显示全文、回看、滚动、焦点、Esc 跳过和重新进入。
+2. 点“开始案例”，从 `compact-handoff-040` 到 `compact-handoff-3820` 看精灵指针移向“新建项目”。对照 `compact-pointer-paused`、`compact-pointer-replay` 和 `compact-pointer-still`。此时没有表单，用户点过新建才出现。取消后核对项目列表、当前项目和进度。查看 `opening-dismissed`、`opening-replay`、`opening-to-case` 和 `opening-cancelled`。
+3. 再次进入。按 `frames/reading.json` 把 `reading-01-project-name` 到 `reading-34-new-source` 的讲解与 `case-00-create` 到 `case-17-finished` 的操作画面对照。每条记录的 `case` 对应操作，`step` 和 `total` 表示当前讲解的页码和总页数。核对按钮、标题、正文、焦点和位置。切换 TXT、JSON 的对照读法不能修改 CSV 预览。另用 `-FilesOnly` 读取同一批条文实际生成的四种文件，核对整份、逐行、外层和记录路径的读数。
+4. 在文件浏览器亲自选文件，预览后把正文映射改成 `text`，确认导入。试切后主动点“试切过程”，检查“为”被过滤的实际原因，再点“统计全部”。讲解不能提交表单、运行统计或替用户切换条文。对照 `case-09-next`、`case-11-question` 和 `case-12-compare`，读过两条全文再点“对照两条原文”。取消导出后重开，读回 CSV 检查 629 行和“退货”的 13 次、6 篇。
+5. 对照 `independent-01-corpus` 至 `independent-17-receipt` 以及带 `compact-` 前缀的小窗版本。精灵收起后新建项目，拖入交通条文，仅取摘要。重点看 `independent-08-check`、`independent-08b-metadata` 和 `independent-09-imported`。补充映射保留编号、标题、年份和机构，不能改动正文。回读 221 行和“乘客”的 9 次、6 篇，确认上一份文件未改。
+6. 需要逐帧检查时，为 `-OpeningOnly` 单独设置 `TEXTFLOW_CAPTURE_WELCOME_MOVIE=1`（小窗，全程 30 帧每秒）、`desktop`（大窗，欢迎到命名项目）或 `check`（小窗，每秒 2 帧的预检）。`frames/welcome-motion/` 保存连续原生帧，`frames/chapters.tsv` 记录各段的起始帧、帧率和名称。录制时由回放脚本模拟阅读与点击，应用本身不会自动翻页。正常验证请清除此变量，另查 `frames/scales` 下两个窗口在 100%、125%、150% 的排版。
+
+| [词频与文档频次](screens/consumer-counts.png) | [定位查看全文](screens/consumer-context.png) | [核对完整条文](screens/consumer-original.png) |
+| --- | --- | --- |
+| ![选中退货一行，书本图标获得高亮](screens/consumer-counts.png) | ![第二十四条，箭头指向查看全文](screens/consumer-context.png) | ![第二十五条，能看到末句和返回键](screens/consumer-original.png) |
+
+三张图来自小窗的同一次开屏回放。对照 `compact-case-09-full-24` 和 `compact-case-11-full-25` 与同名的 `-end` 截图。回放将指针移到原文上，向下滚动检查最后一行。如果条文已经完整显示，滚动后画面应保持原位。关闭全文后，核对精灵先指出要读的内容，点击“继续”后再提示如何操作。
 
 | 回放 | 核验点 |
 | --- | --- |
-| `-IntroductionOnly` | 项目搜索命中与空搜恢复，短练习的空项目、预览、统计、命中原文和退出后保留结果。覆盖 1280×800 和 724×501。 |
+| `-IntroductionOnly` 导入与取消 | 在预览时收起再展开精灵，试“上一步”“继续”“直接操作”和“回看讲解”，再取消预览、重试。检查 `compact-short-preview`、`compact-short-discard-preview`。在快速统计中勾选试切，取消后重开并直接提交。对照 `compact-short-trial-option`、`compact-short-quick-cancelled`、`compact-short-quick-direct`。 |
+| `-IntroductionOnly` 词频与语境 | 看 `compact-short-unfiltered`、`compact-short-other-word`、`compact-short-no-match` 和 `compact-short-frequency`。全部 63 条中，“退货”排第 40，出现 13 次、涉及 6 条。对照 `short-evidence`、`short-same-article` 和 `short-other-article`，在同一条里切换位置或读 A56 都不能完成对照。 |
+| `-IntroductionOnly` 原文与导出 | 对照 `short-full-article-24`、`compact-short-article-25` 和 `compact-short-full-article-25`。A24、A25 各有 4 处。点“对照两条原文”再读解释。检查 `compact-short-compare`、`compact-short-finished`。提前退出案例也应能通过普通入口导出、换项目并独立查词。 |
 | `-FirstCourseOnly` | 手动搭建完整课程。核对两次正式运行，取消新建后转入个人练习，检查原项目未变，个人项目为空。 |
 | `-CoachSearchOnly` | 原问题、对应术语及其他说法的 F1 首篇、F2 首选与候选数、精灵回答，口语触发快速统计、实际导出，以及转为草稿时预览和取消。见 `beginner-questions.json`。 |
 | `-CoachToolsOnly` | 粘贴含末尾换行的正文列，暂停后只提交部分映射，再确认修复并建词表。 |
-| `-CoachPathsOnly` | 提前保存两个输入节点、继续补至 7 和 9 个节点，筛选非首词后核对次数、篇数与原文，导出实际 CSV。 |
+| `-CoachPathsOnly` | 提前保存两个输入节点，继续搭到 9 个节点、8 条线，筛选非首词后核对次数、篇数与原文，导出实际 CSV。 |
 
-完整手动搭建的校验仍走原有的三套课程与独立操作回放。
+完整搭建另跑 `-CoachManualOnly` 和 `-CoachManualExtraOnly`。第二次运行后，轨道交通的词频表有 31 行，电池回收的词对表有 55 行，海绵城市的机构与关键词表有 51 行，核对文件时另算一行表头。练习允许 CSV 或 XLSX，回放选单表 CSV 便于逐行检查。运行请求中的 `require_dictionary_from_run` 仅由调用方显式传入，练习根据实际运行记录核对词表和参数差异。
 
 ### 小窗口里的操作精灵
 

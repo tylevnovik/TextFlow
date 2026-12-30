@@ -65,7 +65,6 @@ impl Studio {
     }
     pub fn accepts_files(&self) -> bool {
         self.has_file_drop_zone()
-            && !self.practice_locked()
             && self.files.is_none()
             && self.monitor.panel.is_none()
             && self.editor.is_none()
@@ -573,7 +572,7 @@ impl Studio {
                     .rounded(px(9.))
                     .px(px(10.))
                     .gap(px(9.))
-                    .child(if n > 0 {
+                    .child(if n > 0 || renamed > 0 {
                         icon(Icon::TriangleAlert, 16., p.amber)
                     } else {
                         icon(Icon::CircleCheck, 16., teal(p))
@@ -705,6 +704,11 @@ impl Studio {
     fn document_preview(&self, doc: &Value, p: Palette, cx: &Context<Self>) -> Div {
         let title = field(doc, "title").to_owned();
         let raw = field(doc, "raw_text");
+        let profile = match field(doc, "source_profile") {
+            "generic" => "通用导入".to_owned(),
+            "manual" => "手动输入".to_owned(),
+            other => other.to_uppercase(),
+        };
         let mut body = col()
             .gap(px(12.))
             .p(px(16.))
@@ -712,7 +716,7 @@ impl Studio {
             .child(
                 row()
                     .gap(px(8.))
-                    .child(badge(field(doc, "source_profile").to_uppercase(), brand(p)))
+                    .when(!profile.is_empty(), |r| r.child(badge(profile, brand(p))))
                     .child(tiny(
                         format!(
                             "{}    {} 字",
@@ -742,9 +746,9 @@ impl Studio {
             ));
         }
         paper(p)
+            .bg(rgb(wash(p)))
             .w(relative(if self.panel_width < 800. { 0.44 } else { 0.365 }))
             .h_full()
-            .bg(rgb(wash(p)))
             .child(scroll("doc-preview", &self.inspector, body))
     }
 

@@ -13,7 +13,7 @@ const SMALL: (f32, f32) = (724., 501.);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Lesson {
     Transport,
-    Patents,
+    Batteries,
     Institutions,
 }
 
@@ -21,22 +21,18 @@ impl Lesson {
     fn frame(self, suffix: &str) -> String {
         let prefix = match self {
             Self::Transport => "manual",
-            Self::Patents => "manual-patents",
+            Self::Batteries => "manual-batteries",
             Self::Institutions => "manual-institutions",
         };
         format!("{prefix}-{suffix}")
     }
 
-    fn dictionary(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Transport => ("交通短语", "轨道交通"),
-            Self::Patents => ("专利短语", "液冷板"),
-            Self::Institutions => ("机构研究短语", "雨水花园"),
-        }
+    fn practice(self) -> &'static super::coach::Practice {
+        &super::coach::PRACTICES[self as usize]
     }
 
     fn compact(self) -> bool {
-        self == Self::Patents
+        self == Self::Batteries
     }
 }
 
@@ -72,7 +68,8 @@ impl Host {
 
     pub(super) async fn coach_manual_extra(&self, cx: &mut AsyncApp) -> Result<()> {
         let mut log = format!("mode,interaction,{}", super::coach::CHECKPOINT_COLUMNS);
-        for lesson in [Lesson::Patents, Lesson::Institutions] {
+        for lesson in [Lesson::Batteries, Lesson::Institutions] {
+            self.manual_choices(cx).await?;
             capture::checked_click(self.h, "coach-courses", lesson as usize, (24., 16.), cx)?;
             self.ready(cx).await?;
             self.manual_course(lesson, "coach-manual-extra.csv", &mut log, true, cx)
@@ -99,7 +96,8 @@ impl Host {
             "wrong course on the welcome screen"
         );
         let projects = self.update(cx, |s, _, _| s.ws.recent_projects.len())?;
-        self.practice_start(lesson.dictionary().0, cx).await?;
+        self.practice_start(lesson.practice().dictionary, cx)
+            .await?;
         let project = self.update(cx, |s, _, _| s.pid().to_owned())?;
         ensure!(
             self.update(cx, |s, _, _| s.coach.active_course()
@@ -154,7 +152,7 @@ impl Host {
             ensure!(
                 self.update(cx, |s, _, _| s.coach.step_number() == step + 1
                     && !s.orb_touring()
-                    && s.practice_locked() == (step < 18)
+                    && s.practice_visible() == (step < 18)
                     && s.editor.is_none())?,
                 "step {step} did not advance exactly once"
             );
@@ -170,7 +168,9 @@ impl Host {
                 && s.project().is_some_and(|p| p.run_history.len() == 2))?,
             "practice did not finish with exactly two saved runs"
         );
-        self.frame(&lesson.frame("19-complete"), cx).await?;
+        let complete = lesson.frame("19-complete");
+        self.frame(&complete, cx).await?;
+        self.check_practice_copy(&complete, cx)?;
         if repeat_without_orb {
             walk.independent(snapshots, cx).await?;
         }
@@ -258,23 +258,11 @@ impl Walk<'_> {
     async fn actions(&mut self, cx: &mut AsyncApp) -> Result<()> {
         match self.step {
             1 => {
-                if self.lesson == Lesson::Transport {
-                    capture::checked_click(self.host.h, "destinations", 0, (12., 12.), cx)?;
-                    self.host.key("ctrl-n", cx)?;
-                    self.host.ready(cx).await?;
-                    ensure!(
-                        self.host.update(cx, |s, _, _| s.page == Page::Corpus
-                            && !s.import.active
-                            && s.editor.is_none()
-                            && s.ws.corpus.is_empty())?,
-                        "unrelated input reached project"
-                    );
-                }
                 self.press(control("import"), cx).await?;
                 let samples = crate::files::examples().context("no samples")?;
                 let sample = samples.join(match self.lesson {
                     Lesson::Transport => "transport.csv",
-                    Lesson::Patents => "patents.csv",
+                    Lesson::Batteries => "batteries.csv",
                     Lesson::Institutions => "institutions.csv",
                 });
                 let place = self
@@ -294,23 +282,54 @@ impl Walk<'_> {
                             .and_then(|b| b.file_index(&sample))
                     })?
                     .context("missing CSV or automatic selection")?;
-                let other = (entry + 1) % 3;
-                capture::checked_click(
-                    self.host.h,
-                    &format!("file-entry-{other}"),
-                    0,
-                    (12., 12.),
-                    cx,
-                )?;
+                let other_path = samples.join(if self.lesson == Lesson::Transport {
+                    "batteries.csv"
+                } else {
+                    "transport.csv"
+                });
+                let other = self
+                    .host
+                    .update(cx, |s, _, _| {
+                        s.files.as_ref().and_then(|b| b.file_index(&other_path))
+                    })?
+                    .context("missing alternate CSV")?;
+                // A compact card may overlap the size column of a different
+                // file. Click its visible name, as a user would, and check the
+                // actual selection before returning to the exercise file.
+                let row = self
+                    .host
+                    .visible_target(&format!("file-entry-{other}"), 0, cx)?;
+                let name = point(row.left() + px(66.), row.center().y);
+                ensure!(
+                    row.contains(&name)
+                        && !self
+                            .host
+                            .visible_target("coach-panel", 0, cx)?
+                            .contains(&name)
+                        && !self
+                            .host
+                            .visible_target("coach-open", 0, cx)?
+                            .contains(&name),
+                    "an alternate file name is behind the assistant at {name:?}"
+                );
+                cx.update(|cx| {
+                    self.host.h.update(cx, |_, w, cx| {
+                        use capture::Pointer;
+                        for event in [Pointer::Move, Pointer::Down, Pointer::Up] {
+                            event.dispatch(name, w, cx);
+                            w.draw(cx).clear(cx);
+                        }
+                    })
+                })?;
                 self.host.ready(cx).await?;
                 ensure!(
                     self.host.update(cx, |s, _, _| s
                         .files
                         .as_ref()
-                        .is_some_and(|b| !b.picked(&sample))
+                        .is_some_and(|b| b.picked(&other_path) && !b.picked(&sample))
                         && !s.import.active
-                        && s.practice_locked())?,
-                    "unrelated file selection was not blocked"
+                        && s.practice_visible())?,
+                    "the guide must leave the ordinary file selection intact"
                 );
                 self.press(control(format!("file-entry-{entry}")), cx)
                     .await?;
@@ -325,26 +344,35 @@ impl Walk<'_> {
                 self.press(control("file-accept"), cx).await?;
                 ensure!(
                     self.host.update(cx, |s, _, _| s.import.paths == [sample]
-                        && s.files.is_none())?,
-                    "wrong input"
+                        && s.files.is_none()
+                        && s.ws.corpus.is_empty()
+                        && s.import.preview["samples"][0]["count"] == 18
+                        && s.import.template["text_build"]["fields"] == json!(["title", "abstract"])
+                        && s.import.preview["samples"][0]["suggested_template"]["text_build"]["fields"] == json!(["标题", "摘要"]))?,
+                    "expected an editable suggestion and no silent change or import"
                 );
                 Ok(())
             }
             2 => {
-                self.press(control("mapping"), cx).await?;
-                self.press(control("form-input-body"), cx).await?;
-                self.press(control("form-input-delimiter"), cx).await?;
-                for (index, value) in [
-                    (0, "编号"),
-                    (1, "标题"),
-                    (2, "摘要"),
-                    (3, "年份"),
-                    (6, "机构"),
-                ] {
-                    let key = format!("source-{index}");
-                    self.choose(&key, value, cx).await?;
-                }
-                self.commit(cx).await
+                self.press(control("import-suggest"), cx).await?;
+                ensure!(
+                    self.host.update(cx, |s, _, _| {
+                        let preview = &s.import.preview["samples"][0];
+                        let row = &preview["examples"][0];
+                        let body = field(&row["mapped"], "raw_text");
+                        s.ws.corpus.is_empty()
+                            && s.import.active
+                            && !s.import.stale
+                            && s.import.blocked_file().is_none()
+                            && s.import.plan(0)["kept"] == 18
+                            && row["text_sources"] == json!(["标题", "摘要"])
+                            && body.starts_with(field(&row["source"], "标题"))
+                            && body.ends_with(field(&row["source"], "摘要"))
+                            && row["mapped"]["institution"] == row["source"]["机构"]
+                    })?,
+                    "the reviewed title and abstract must be visible before confirmation"
+                );
+                Ok(())
             }
             3 => self.press(control("confirm-import"), cx).await,
             4 => {
@@ -409,11 +437,11 @@ impl Walk<'_> {
             .frame(&format!("{:02}-{:02}", self.step, self.click));
         let compact = self.lesson.compact();
         // Repeat only representative dialogs at both sizes. All clicks on
-        // the patent exercise, including every connection, use the small window.
+        // the battery exercise, including every connection, use the small window.
         if !compact
             && matches!(
                 (self.step, self.click),
-                (2, 2) | (6, 3) | (13, 2) | (15, 3) | (17, 4)
+                (2, 1) | (6, 3) | (13, 2) | (15, 3) | (17, 4)
             )
         {
             capture::resize(self.host.h, SMALL, cx).await?;
@@ -421,8 +449,10 @@ impl Walk<'_> {
                 .await?;
             capture::resize(self.host.h, LARGE, cx).await?;
         }
-        let photo =
-            !matches!(self.step, 7..=9) || self.click <= 2 || self.step == 7 && self.click == 6;
+        let photo = std::env::var("TEXTFLOW_CAPTURE_MANUAL_ALL").as_deref() == Ok("1")
+            || !matches!(self.step, 7..=9)
+            || self.click <= 2
+            || self.step == 7 && self.click == 6;
         let name = if compact {
             format!("compact-{name}")
         } else {
@@ -450,6 +480,7 @@ impl Walk<'_> {
             self.host.frame(name, cx).await?;
         }
         let hit = self.host.visible_target("practice-hit", 0, cx)?;
+        self.host.check_practice_copy(name, cx)?;
         let state = self.host.update(cx, |s, w, cx| -> Result<_> {
             let caption = self.check_hit(name, target, hit, s, cx)?;
             let library = s.editor.as_ref().and_then(|e| e.node_library_snapshot());
@@ -462,6 +493,7 @@ impl Walk<'_> {
             Ok(json!({
                 "course": self.lesson as usize + 1, "step": self.step, "click": self.click,
                 "frame": photo.then_some(name),
+                "text_overflow": s.practice_copy_overflow().as_f32(),
                 "size": [viewport.width.as_f32(), viewport.height.as_f32()],
                 "target": format!("{target:?}"), "caption": caption, "fallback": fallback,
                 "hit": [hit.left().as_f32(), hit.top().as_f32(),
@@ -494,7 +526,7 @@ impl Walk<'_> {
             .practice_caption()
             .context("practice has no visible guidance")?;
         ensure!(
-            s.practice_locked()
+            s.practice_visible()
                 && !s.orb_touring()
                 && s.pid() == self.project
                 && s.coach.active_course() == Some(self.lesson as usize)
@@ -523,6 +555,27 @@ impl Walk<'_> {
         let panel = rect("coach-panel").context("missing practice caption panel")?;
         let ball = rect("coach-open").context("missing assistant")?;
         let fallback = rect("orb-highlight").is_none();
+        if (s.analysis.evidence.is_some() && s.editor.is_none())
+            || s.editor
+                .as_ref()
+                .is_some_and(|e| e.form.title == "运行对比")
+        {
+            let areas = rects
+                .get("orb-reading-areas")
+                .context("missing visible context or comparison counts")?;
+            if s.editor.is_some() {
+                ensure!(
+                    areas.len() >= 2,
+                    "comparison needs visible inputs and outputs"
+                );
+            }
+            ensure!(
+                areas
+                    .iter()
+                    .all(|area| !area.intersects(&ball) && !area.intersects(&panel)),
+                "{name}: the assistant covers visible evidence {areas:?}, card {panel:?}, orb {ball:?}"
+            );
+        }
         ensure!(
             rects["practice-hit"].len() == 1 && !ball.contains(&hit.center()),
             "expected one reachable action at {name}"

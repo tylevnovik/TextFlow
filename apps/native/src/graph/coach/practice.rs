@@ -1,6 +1,8 @@
 //! Single steps for the assistant. Read the live draft each time so manual
 //! additions, undo and changes to the selected workflow are all respected.
-use super::super::commands::link_choices;
+use super::super::{
+    Graph, MAP_H, MAP_W, Position, ROW, WIDTH, commands::link_choices, labels, ports,
+};
 use super::{COURSES, Course, Link, Step, Studio, Workflow, Workspace, example_graph, unique};
 use anyhow::{Context as _, Result, ensure};
 
@@ -10,6 +12,102 @@ pub(crate) struct Connection {
     pub to: String,
     pub source: String,
     pub target: String,
+    pub output: String,
+    pub input: String,
+}
+
+pub(crate) enum PortStep {
+    Reveal {
+        output: bool,
+    },
+    Click {
+        output: bool,
+        caption: String,
+        started: bool,
+    },
+}
+
+impl Connection {
+    // Read the same camera, projected rows and port identifiers as the editor.
+    // A clipped endpoint needs locating via the ordinary node list first.
+    pub(crate) fn port_step(&self, graph: &Graph) -> Result<PortStep> {
+        let output = match &graph.wire {
+            None => true,
+            Some(w) if w.start.output && w.start.node == self.from && w.start.id == self.output => {
+                false
+            }
+            Some(w) if !w.start.output && w.start.node == self.to && w.start.id == self.input => {
+                true
+            }
+            Some(_) => anyhow::bail!(
+                "已选了另一处端口。按 Esc 取消这次连线，再接「{}」和「{}」。",
+                self.source,
+                self.target
+            ),
+        };
+        let (id, key) = if output {
+            (&self.from, &self.output)
+        } else {
+            (&self.to, &self.input)
+        };
+        let node = graph
+            .draft
+            .node(id)
+            .context("节点已变化，请核对当前工作流。")?;
+        let port = ports::side(node, output)
+            .iter()
+            .find(|p| p.port_id == *key)
+            .context("端口已变化，请核对当前工作流。")?;
+        if let Some(wire) = &graph.wire {
+            ensure!(
+                wire.targets.get(&ports::Socket::new(node, port, output)) == Some(&false),
+                "这个端口目前无法直连。按 Esc 取消，再检查输入是否已占用。"
+            );
+        }
+        let camera = graph.camera;
+        let (left, top) = camera.project(Position {
+            x: graph.axis.map(node.position.x),
+            y: graph.visual_y(node),
+        });
+        let z = camera.z;
+        let (x, y) = (
+            left + if output { WIDTH * z } else { 0. },
+            top + ports::anchor(node, output, key).context("找不到连线端口。")? * z,
+        );
+        let half_row = ROW * z * 0.5;
+        let (right, bottom) = graph.map_offset();
+        let map_left = graph.width - right - MAP_W;
+        let map_top = graph.height - bottom - MAP_H;
+        let under_map = !graph.map_hidden
+            && y + half_row >= map_top
+            && y - half_row <= map_top + MAP_H
+            && left + WIDTH * z + 10. * z >= map_left
+            && left - 10. * z <= map_left + MAP_W;
+        if z < labels::COMPACT_ZOOM
+            || x < 10. * z
+            || x > graph.width - 10. * z
+            || y - half_row < 42.
+            || y + half_row > graph.height - 42.
+            || under_map
+        {
+            ensure!(
+                graph.traced_from.is_none(),
+                "按 Esc 退出路径高亮，再从节点列表定位端口。"
+            );
+            let centered = (left + WIDTH * z * 0.5 - graph.width * 0.5).abs() < 1.
+                && (top + super::super::node_height(node) * z * 0.5 - graph.center_y()).abs() < 1.;
+            ensure!(
+                !centered || z < labels::COMPACT_ZOOM,
+                "端口被遮住了。可拖动画布，或在工具栏点「切换小地图」收起小地图。"
+            );
+            return Ok(PortStep::Reveal { output });
+        }
+        Ok(PortStep::Click {
+            output,
+            caption: Graph::socket_caption(ports::title(port)).into(),
+            started: graph.wire.is_some(),
+        })
+    }
 }
 
 pub(crate) fn trial(
@@ -81,7 +179,36 @@ fn first_link<'a>(c: &Course, flow: &'a Workflow, ws: &Workspace) -> Result<Opti
     Ok(c.missing(flow, ws)?.into_iter().next())
 }
 
-fn describe(flow: &Workflow, (from, _, to, _): Link<'_>) -> Result<Connection> {
+// Respect an in-progress connection on any unfinished branch. A selection
+// alone does not begin a connection, except in the native connection picker.
+fn active_link<'a>(
+    c: &Course,
+    graph: &'a Graph,
+    ws: &Workspace,
+    picker: bool,
+) -> Result<Option<Link<'a>>> {
+    let start = graph.wire.as_ref().map(|w| &w.start);
+    if !picker && start.is_none() {
+        return first_link(c, &graph.draft, ws);
+    }
+    let missing = c.missing(&graph.draft, ws)?;
+    let chosen = missing.iter().copied().find(|&(from, out, to, input)| {
+        if picker {
+            graph.selected == from
+        } else {
+            start.is_some_and(|pin| {
+                if pin.output {
+                    pin.node == from && pin.id == out
+                } else {
+                    pin.node == to && pin.id == input
+                }
+            })
+        }
+    });
+    Ok(chosen.or_else(|| missing.first().copied()))
+}
+
+fn describe(flow: &Workflow, (from, output, to, input): Link<'_>) -> Result<Connection> {
     let a = flow.node(from).context("找不到连线起点")?;
     let b = flow.node(to).context("找不到连线终点")?;
     Ok(Connection {
@@ -89,13 +216,14 @@ fn describe(flow: &Workflow, (from, _, to, _): Link<'_>) -> Result<Connection> {
         to: to.to_owned(),
         source: a.label.clone(),
         target: b.label.clone(),
+        output: output.to_owned(),
+        input: input.to_owned(),
     })
 }
 
 pub(crate) fn next_link(s: &Studio, course: usize) -> Result<Option<Connection>> {
-    let flow = &s.graph.draft;
-    first_link(checked(s, course)?, flow, &s.ws)?
-        .map(|link| describe(flow, link))
+    active_link(checked(s, course)?, &s.graph, &s.ws, s.editor.is_some())?
+        .map(|link| describe(&s.graph.draft, link))
         .transpose()
 }
 
@@ -121,7 +249,8 @@ fn candidate_value(
 
 pub(crate) fn pair_value(s: &Studio, course: usize) -> Result<String> {
     let flow = &s.graph.draft;
-    let link = first_link(checked(s, course)?, flow, &s.ws)?.context("本课需要的连线已经接好")?;
+    let link = active_link(checked(s, course)?, &s.graph, &s.ws, true)?
+        .context("本课需要的连线已经接好")?;
     candidate_value(flow, &s.ws, &s.graph.selected, link)
 }
 
@@ -152,6 +281,118 @@ mod tests {
 
     fn add(flow: &mut Workflow, ws: &Workspace, kind: &str) {
         flow.add_for_corpus(ws.definition(kind).unwrap(), Default::default(), &ws.corpus);
+    }
+
+    #[test]
+    fn ports_follow_the_actual_gesture_in_either_direction_and_do_not_edit_the_draft() -> Result<()>
+    {
+        let ws = workspace()?;
+        let course = &COURSES[0];
+        let mut draft = blank()?;
+        for step in [Step::Sources, Step::Prepare, Step::Analyze] {
+            for &kind in course.group(step) {
+                add(&mut draft, &ws, kind);
+            }
+        }
+        let edge = describe(&draft, first_link(course, &draft, &ws)?.unwrap())?;
+        let source = ports::Socket {
+            node: edge.from.clone(),
+            id: edge.output.clone(),
+            output: true,
+        };
+        let destination = ports::Socket {
+            node: edge.to.clone(),
+            id: edge.input.clone(),
+            output: false,
+        };
+        let mut graph = Graph {
+            draft: draft.clone(),
+            width: 416.,
+            height: 355.,
+            ..Default::default()
+        };
+        graph.refresh_projection();
+        assert!(matches!(
+            edge.port_step(&graph)?,
+            PortStep::Reveal { output: true }
+        ));
+        graph.center(&edge.from);
+        assert!(matches!(
+            edge.port_step(&graph)?,
+            PortStep::Click {
+                output: true,
+                started: false,
+                ..
+            }
+        ));
+        for (start, target) in [(&source, &destination), (&destination, &source)] {
+            graph.wire = Some(ports::Wire {
+                start: start.clone(),
+                cursor: Default::default(),
+                targets: [(target.clone(), false)].into(),
+            });
+            graph.center(&target.node);
+            assert!(
+                matches!(edge.port_step(&graph)?, PortStep::Click { output, started: true, .. } if output == target.output)
+            );
+            graph.camera.y -= 500.;
+            assert!(
+                matches!(edge.port_step(&graph)?, PortStep::Reveal { output } if output == target.output)
+            );
+            graph.wire.as_mut().unwrap().targets.clear();
+            assert!(edge.port_step(&graph).is_err());
+            graph.wire.as_mut().unwrap().start.id = "different".into();
+            assert!(
+                edge.port_step(&graph)
+                    .err()
+                    .unwrap()
+                    .to_string()
+                    .contains("Esc")
+            );
+        }
+        graph.cancel_gesture();
+        graph.center(&edge.from);
+        graph.camera.z = 0.5;
+        assert!(matches!(
+            edge.port_step(&graph)?,
+            PortStep::Reveal { output: true }
+        ));
+        graph.center(&edge.from);
+        assert!(matches!(
+            edge.port_step(&graph)?,
+            PortStep::Click {
+                output: true,
+                started: false,
+                ..
+            }
+        ));
+        assert_eq!(graph.draft, draft);
+        let later = *course.missing(&draft, &ws)?.last().unwrap();
+        let (from, out, to, input) = later;
+        graph.selected = from.to_owned();
+        assert_eq!(
+            active_link(course, &graph, &ws, false)?,
+            first_link(course, &draft, &ws)?
+        );
+        assert_eq!(active_link(course, &graph, &ws, true)?, Some(later));
+        for (node, id, output) in [(from, out, true), (to, input, false)] {
+            graph.wire = Some(ports::Wire {
+                start: ports::Socket {
+                    node: node.into(),
+                    id: id.into(),
+                    output,
+                },
+                cursor: Default::default(),
+                targets: Default::default(),
+            });
+            assert_eq!(active_link(course, &graph, &ws, false)?, Some(later));
+        }
+        graph.cancel_gesture();
+        assert_eq!(
+            active_link(course, &graph, &ws, false)?,
+            first_link(course, &draft, &ws)?
+        );
+        Ok(())
     }
 
     #[test]

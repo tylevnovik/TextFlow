@@ -63,19 +63,6 @@ impl Editor {
         }
     }
 
-    pub(crate) fn guide_text_focus(&self, key: &str, w: &Window, cx: &App) -> bool {
-        let Some(i) = self.form.field_index(key) else {
-            return false;
-        };
-        self.chooser.is_none()
-            && self.form.visible(i)
-            && match self.controls.get(i) {
-                Some(Control::Line(input)) => input.focus_handle(cx).is_focused(w),
-                Some(Control::Multi(input, _)) => input.focus_handle(cx).is_focused(w),
-                _ => false,
-            }
-    }
-
     pub(crate) fn guide_target(&self, key: &str, wanted: &str) -> Option<String> {
         if self.chooser.is_some() || self.form.library.is_some() {
             return None;
@@ -86,8 +73,10 @@ impl Editor {
 
     pub(crate) fn reveal_guide_target(&self, key: &str, wanted: &str) {
         let id = self.guide_target(key, wanted);
+        if *self.guide.borrow() == id {
+            return;
+        }
         if id.is_some()
-            && self.guide.borrow().as_deref() != id.as_deref()
             && let Some(list) = &self.expanded
             && let Some(item) = self.form.fields.get(list.index)
             && item.key == key
@@ -100,10 +89,6 @@ impl Editor {
         self.guide.replace(id);
     }
 
-    pub(super) fn has_guide(&self) -> bool {
-        self.guide.borrow().is_some()
-    }
-
     pub(super) fn mark_control<T: Styled + ParentElement>(
         &self,
         studio: &Studio,
@@ -112,7 +97,7 @@ impl Editor {
     ) -> T {
         // In the general inspector and first-visit tour the field owns its
         // explanation. A nested input must not steal the field's hit target.
-        if !(studio.practice_locked() || (cfg!(feature = "capture") && studio.prefs.orb_hidden)) {
+        if !(studio.practice_visible() || (cfg!(feature = "capture") && studio.prefs.orb_hidden)) {
             return view;
         }
         let mut view = view.relative();
@@ -125,12 +110,15 @@ impl Editor {
                 .is_some_and(select::Expanded::opening)
         {
             let scroll = self.scroll.clone();
+            let pending = self.guide.clone();
             view = view.child(
                 canvas(
                     move |bounds, w, cx| {
                         let offset = scroll.offset();
                         let viewport = scroll.bounds();
-                        if viewport.size.height <= px(0.) {
+                        // A usable layout consumes this reveal. Scrolling to
+                        // another field afterwards must not snap it back.
+                        if viewport.size.height <= px(0.) || pending.take().is_none() {
                             return;
                         }
                         let y = reveal_offset(

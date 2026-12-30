@@ -4,8 +4,8 @@ use crate::{Studio, Value, field, model::Sheet, rows};
 const KIND: &str = "phrase_lexicon";
 const LESSONS: [(&str, &str); 3] = [
     ("交通短语", "轨道交通"),
-    ("专利短语", "液冷板"),
-    ("机构研究短语", "雨水花园"),
+    ("回收短语", "综合利用"),
+    ("海绵城市短语", "海绵城市"),
 ];
 
 pub(crate) fn table_name(course: usize) -> &'static str {
@@ -136,17 +136,18 @@ mod tests {
     fn lessons_name_the_same_sheet_and_word_in_both_paths() {
         let examples = [
             include_str!("../../../../resources/coach/transport.csv"),
-            include_str!("../../../../resources/coach/patents.csv"),
+            include_str!("../../../../resources/coach/batteries.csv"),
             include_str!("../../../../resources/coach/institutions.csv"),
         ];
         for (course, (table, word)) in LESSONS.into_iter().enumerate() {
-            // Every lesson needs evidence in the title and the abstract of a
-            // single document to demonstrate term vs. document frequency.
-            assert!(examples[course].lines().skip(1).any(|line| {
-                let mut cells = line.split(',').skip(1);
-                cells.next().is_some_and(|s| s.contains(word))
-                    && cells.next().is_some_and(|s| s.contains(word))
-            }));
+            // A phrase must occur in the source excerpts themselves. A
+            // repeated regulation title alone is not evidence of body usage.
+            assert!(
+                examples[course]
+                    .lines()
+                    .skip(1)
+                    .any(|line| { line.split(',').nth(2).is_some_and(|s| s.contains(word)) })
+            );
             assert!(table_hint(course).contains(table) && table_hint(course).contains("短语保护"));
             assert!(phrase_hint(course).contains(table) && phrase_hint(course).contains(word));
             for hint in [table_hint(course), phrase_hint(course)] {

@@ -12,11 +12,13 @@ mod exercise;
 mod extensions;
 mod feedback;
 mod files;
+mod film;
 mod introduction;
 mod modals;
 mod models;
 mod node_edit;
 mod node_library;
+mod opening;
 mod orb;
 mod page_tours;
 mod pickers;
@@ -58,11 +60,13 @@ pub fn requested() -> bool {
     let coach_manual = source.as_deref() == Some(std::ffi::OsStr::new("--coach-manual"));
     let coach_index = source.as_deref() == Some(std::ffi::OsStr::new("--coach-index"));
     let orb = source.as_deref() == Some(std::ffi::OsStr::new("--orb"));
+    let opening = source.as_deref() == Some(std::ffi::OsStr::new("--opening"));
     let first_course = source.as_deref() == Some(std::ffi::OsStr::new("--first-course"));
     let introduction = source.as_deref() == Some(std::ffi::OsStr::new("--introduction"));
     let page_tours = source.as_deref() == Some(std::ffi::OsStr::new("--page-tours"));
     let layers = source.as_deref() == Some(std::ffi::OsStr::new("--assistant-layers"));
     let interactive = orb
+        || opening
         || introduction
         || first_course
         || page_tours
@@ -105,16 +109,37 @@ pub fn requested() -> bool {
         serde_json::from_slice::<Workspace>(&fs::read(path).expect("load snapshot"))
             .expect("workspace schema")
     });
+    let movie = opening.then(film::Movie::requested).flatten();
     capture::run(
         Settings {
             mode: Mode::Light,
-            motion: Motion::Reduced,
+            motion: if movie.is_some() {
+                Motion::Full
+            } else {
+                Motion::Reduced
+            },
             ..Default::default()
         },
         move |w, cx| Studio::new(loaded, w, cx),
         async move |h, view, cx| {
-            let host = Host { h, view, output };
+            let host = Host {
+                h,
+                view,
+                output,
+                movie,
+            };
             host.ready(cx).await?;
+            if opening {
+                host.opening(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI first launch tour complete",
+                )?;
+                return Ok(());
+            }
+            if host.update(cx, |s, _, _| s.opening_snapshot().is_some())? {
+                host.skip_to_choices(cx).await?;
+            }
             if first_course {
                 host.first_course(cx).await?;
                 fs::write(
@@ -131,8 +156,18 @@ pub fn requested() -> bool {
                 )?;
                 return Ok(());
             }
-            // The independent introduction scenario covers automatic tours.
-            // Exercise the same user preference to keep other paths manual.
+            // The per-page introduction is still independently available.
+            if host.update(cx, |s, _, _| {
+                s.coach.welcome && !s.orb_touring() && !s.prefs.manual_introductions
+            })? {
+                host.coach_card_button("orb-tour", cx)?;
+                host.ready(cx).await?;
+                host.ready(cx).await?;
+                ensure!(
+                    host.update(cx, |s, _, _| s.orb_touring())?,
+                    "a user-requested first project tour did not start"
+                );
+            }
             if host.update(cx, |s, _, _| s.orb_touring())? {
                 host.frame("first-introduction", cx).await?;
                 capture::checked_click(host.h, "tour-stop", 0, (24., 9.), cx)?;
@@ -154,14 +189,10 @@ pub fn requested() -> bool {
                 )?;
                 return Ok(());
             }
-            // These scenarios start by choosing a course or a reference.
-            // After stopping the automatic introduction the real launcher
-            // must restore the choices without re-enabling the tour.
+            // An explicitly opened tour returns to the user's exercise choices.
             if host.update(cx, |s, _, _| s.coach.welcome)? {
-                host.assistant_clear(false, &[], cx)?;
-                capture::checked_click(host.h, "coach-open", 0, (24., 24.), cx)?;
-                host.ready(cx).await?;
                 host.assistant_clear(true, &[], cx)?;
+                host.visible_target("coach-manual", 0, cx)?;
             }
             if topics {
                 host.topic_history(cx).await?;
@@ -379,6 +410,7 @@ struct Host {
     h: AnyWindowHandle,
     view: Entity<Studio>,
     output: PathBuf,
+    movie: Option<film::Movie>,
 }
 impl Host {
     async fn ready(&self, cx: &mut AsyncApp) -> Result<()> {

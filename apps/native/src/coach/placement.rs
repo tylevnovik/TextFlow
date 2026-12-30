@@ -147,6 +147,39 @@ impl Obstacles {
         self.covered(Bounds::new(at, diameter()), None) != Covered::default()
     }
 
+    /// In a dense result table a gap between numeric columns can in fact be
+    /// the term column. Use the middle of the quick toolbar, clear of its
+    /// title and actions. Anchor to the toolbar, never to the selected row.
+    pub(super) fn table_dock(
+        &self,
+        viewport: Size<Pixels>,
+        home: Point<Pixels>,
+        table: Bounds<Pixels>,
+        search: Bounds<Pixels>,
+        adjust: Bounds<Pixels>,
+    ) -> Option<Bounds<Pixels>> {
+        let resting = Bounds::new(home, diameter());
+        if !table.intersects(&resting) || !self.numbers.iter().any(|b| b.intersects(&resting)) {
+            return None;
+        }
+        let center = point(table.center().x, adjust.center().y);
+        let mut at = drag(viewport, center - point(px(ORB / 2.), px(ORB / 2.)), false);
+        // At compact height the measured search field can begin just above
+        // the 78 + 52 px inset. Borrow at most 3 px from the top margin.
+        at.y = at.y.min(search.top() - px(ORB + 1.)).max(px(TOP - 3.));
+        let ball = Bounds::new(at, diameter());
+        let hit = ball.dilate(px(0.5));
+        (hit.right() + px(GAP) <= adjust.left()
+            && hit.bottom() <= search.top()
+            && !hit.intersects(&table)
+            && !self
+                .actions
+                .iter()
+                .chain(&self.content)
+                .any(|r| hit.intersects(r)))
+        .then_some(ball)
+    }
+
     fn secondary(&self, ball: Bounds<Pixels>, panel: Option<Bounds<Pixels>>) -> (usize, f32) {
         self.other
             .iter()
@@ -342,9 +375,11 @@ pub(super) fn place(
                     }),
                     covered,
                     origin.y < inset,
-                    // Ordinary questions can change the card height by several
-                    // lines. Only a live target justifies moving the orb.
-                    !has_target && (pos - at).magnitude() > 0.5,
+                    // Keep the launcher where the user left it if the card can
+                    // clear the target, actions and reading area from there.
+                    // A newly highlighted sidebar item alone is no reason to
+                    // jump across the window to spare an unrelated control.
+                    (pos - at).magnitude() > 0.5,
                     count,
                     (pos - at).magnitude(),
                     text,
@@ -676,6 +711,21 @@ mod tests {
                 .chain(&avoid.content)
                 .all(|b| !b.intersects(&panel))
         );
+    }
+
+    #[test]
+    fn a_distant_hint_does_not_pull_the_launcher_off_its_saved_position() {
+        let viewport = size(px(1280.), px(800.));
+        let parked = point(px(1200.), px(610.));
+        let obstacles = Obstacles {
+            target: Some(rect(20., 172., 166., 40.)),
+            other: vec![rect(900., 530., 260., 178.)],
+            ..Default::default()
+        };
+        let panel = size(px(348.), px(242.));
+        let (ball, origin) = place(viewport, parked, panel, &obstacles);
+        assert_eq!(ball, parked);
+        assert!(!Bounds::new(origin, panel).intersects(&obstacles.target.unwrap()));
     }
 
     #[test]

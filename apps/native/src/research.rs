@@ -588,30 +588,6 @@ impl Studio {
                 "流程版本有变化"
             },
         ));
-        let diffs = rows(&v["artifact_diffs"])
-            .iter()
-            .map(|d| {
-                let count = |side: &str| {
-                    if d[side].is_null() {
-                        "未生成".into()
-                    } else {
-                        string(&d[format!("{side}_record_count")])
-                    }
-                };
-                let delta = if d["left"].is_object() && d["right"].is_object() {
-                    format!("    ({:+})", d["record_count_delta"].as_i64().unwrap_or(0))
-                } else {
-                    String::new()
-                };
-                let key = field(d, "step");
-                let title = results::result_name(key);
-                format!("{title}    {} → {}{delta}", count("left"), count("right"))
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        if !diffs.is_empty() {
-            fields.push(Item::note("产物记录数", diffs))
-        }
         Self::search_comparison(&mut fields, &v["search_comparison"]);
         fields.push(identities);
         self.show(Form::new("运行对比", fields), w, cx);

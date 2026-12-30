@@ -283,7 +283,7 @@ fn warning(meta: &Value) -> String {
         }
     } else if meta["form_values"]["preview_three"] == true {
         format!(
-            "试切 {} / {} 篇，仅展示样本结果。",
+            "试切了 {} / {} 篇。下方只显示试切结果。",
             meta["document_count"],
             rows(&meta["all_doc_ids"]).len()
         )
@@ -332,7 +332,19 @@ impl Studio {
         let Some(meta) = self.analysis.quick.as_ref() else {
             return;
         };
-        let mut fields = vec![Item::note("各步剩余文档与词次", summary(meta))];
+        let mut fields = Vec::new();
+        if let Some(first) = rows(&meta["stage_previews"]).first() {
+            let excerpt = |key| clip(&tokens(first, key), 42);
+            fields.push(Item::note(
+                "第 1 篇的开头 · 斜线分隔每个词",
+                format!(
+                    "原文　{}\n分词　{}\n保留　{}",
+                    clip(field(first, "raw_text"), 29),
+                    excerpt("tokens"),
+                    excerpt("filtered_tokens")
+                ),
+            ));
+        }
         for (i, sample) in rows(&meta["stage_previews"]).iter().take(3).enumerate() {
             let src = rows(&meta["keyword_sources"])
                 .iter()
@@ -354,9 +366,10 @@ impl Studio {
                 trace_lines(sample, src),
             ));
         }
+        fields.push(Item::note("各步剩余文档与词次", summary(meta)));
         let total = rows(&meta["all_doc_ids"]).len();
         let mut form=Form::new(format!("试切结果 · {} / {total} 篇",meta["document_count"]),fields)
-            .detail("每篇展示前 350 字、每步前 50 词、前 10 条词级命中和过滤示例。词序从 0 开始。阈值暂按样本计算，继续统计会按整批语料重新计算。");
+            .detail("先对照开头，再向下看每篇的处理过程。每篇最多显示 350 字，每步最多 50 个词，匹配与过滤各举 10 例。词的位置从 0 开始。");
         if Repeat::Full.available(meta) {
             form = form.commit("统计全部", |s, _, w, cx| {
                 s.repeat_quick(Repeat::Full, w, cx)

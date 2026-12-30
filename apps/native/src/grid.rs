@@ -587,6 +587,7 @@ impl Studio {
         }
         let id_width = px(43. + 8. * n.to_string().len().saturating_sub(5) as f32);
         let inspecting = self.orb_inspecting();
+        let measure_columns = inspecting || self.orb_measure_grid();
         if inspecting && *self.grid.orb_headings.borrow() != cols {
             self.grid.orb_headings.borrow_mut().clone_from(&cols);
         }
@@ -632,7 +633,7 @@ impl Studio {
                                 brand(p),
                             ))
                         })
-                        .when(inspecting, |header| {
+                        .when(measure_columns, |header| {
                             self.orb_mark(
                                 header.relative(),
                                 crate::coach::Subject::Column(key.clone(), None),
@@ -821,7 +822,7 @@ impl Studio {
                                             )
                                         },
                                     )
-                                    .when(inspecting, |cell| {
+                                    .when(measure_columns, |cell| {
                                         s.orb_mark(
                                             cell.relative(),
                                             crate::coach::Subject::Column(key.clone(), Some(at)),

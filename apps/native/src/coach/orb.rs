@@ -9,6 +9,9 @@ use super::{
 use gpui_liquid_glass::gpui::component::input::InputEvent;
 use std::{cell::Cell, rc::Rc};
 
+mod case_focus;
+pub(super) mod pointer;
+
 pub(super) enum Card {
     Home,
     Pick,
@@ -82,11 +85,15 @@ pub(super) struct Orb {
     pub menu: bool,
     pub settings: bool,
     pub light: beacon::Light,
+    pub(super) pointer: pointer::Guide,
     pub input: Option<Entity<InputState>>,
     pub scroll: ScrollHandle,
     pub targets: Targets,
+    // Recomputed before each document render so only the requested details
+    // need extra measurements. No screen coordinates survive a page change.
+    pub(super) measuring: Option<Subject>,
     pub(super) focused_field: Option<String>,
-    optics: sphere::Optics,
+    pub(super) optics: sphere::Optics,
     anchor: Rc<Cell<Point<Pixels>>>,
     pub(super) previous: Option<FocusHandle>,
     pub scope: Option<orientation::Scene>,
@@ -167,10 +174,12 @@ impl Studio {
             && !self.orb_touring()
     }
     pub(crate) fn orb_prepare(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.coach.orb.measuring = None;
         if !self.ready {
             return;
         }
         let scope = orientation::Scene::current(self);
+        self.reference_observe();
         if self.coach.reference_note.is_some() && self.reference_note().is_none() {
             self.coach.reference_note = None;
         }
@@ -199,9 +208,16 @@ impl Studio {
             self.coach.orb.targets.reset();
             return;
         }
-        if self.practice_active() {
+        self.observe_lesson_input(cx);
+        let returning = self.leaving_guided_creation();
+        self.short_observe();
+        self.personal_update(cx);
+        if self.coach.opening.is_some() {
+            self.coach.orb.orientation.interrupt();
+            self.opening_focus(w, cx);
+        } else if self.practice_active() {
             self.practice_prepare(w, cx);
-        } else if std::mem::take(&mut self.coach.practice.finished_here) {
+        } else if std::mem::take(&mut self.coach.practice.finished_here) || returning {
             self.coach.orb.orientation.interrupt();
         } else {
             self.orb_orient(scope, changed, w, cx);
@@ -234,6 +250,9 @@ impl Studio {
             self.coach.orb.card = Some(Card::Home);
         }
         self.orb_check_selection(w, cx);
+        if self.case_step().is_some() {
+            self.coach.orb.measuring = self.short_target();
+        }
         if self.coach.orb.input.is_none() {
             let input =
                 cx.new(|cx| InputState::new(w, cx).placeholder("提问或找操作，如“设置主题”"));
@@ -362,7 +381,11 @@ impl Studio {
         cx.notify();
     }
     pub(super) fn orb_toggle(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.orb_available() || self.practice_active() {
+        if !self.orb_available() {
+            return;
+        }
+        if self.practice_active() {
+            self.practice_exit(w, cx);
             return;
         }
         self.coach.orb.explicitly_opened = !self.coach.orb.expanded;
@@ -423,6 +446,10 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.coach.opening.is_some() {
+            self.opening_key(e, w, cx);
+            return true;
+        }
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
         if self.practice_active() {
@@ -639,7 +666,7 @@ impl Studio {
         if drag.moved {
             self.prefs.orb_position = Some(placement::relative(w.viewport_size(), drag.location));
             self.save_preferences(cx);
-        } else if !self.practice_locked() {
+        } else {
             self.coach_toggle(w, cx);
         }
         cx.stop_propagation();
@@ -652,9 +679,7 @@ impl Studio {
         let open = self.coach.orb.expanded;
         let face = self.coach.orb.optics.lens(held, p, w, cx);
         tap("textflow-orb")
-            .aria_label(if self.practice_locked() {
-                "拖动精灵"
-            } else if open {
+            .aria_label(if open {
                 "收起操作精灵"
             } else {
                 "打开操作精灵"
@@ -678,7 +703,7 @@ impl Studio {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::orb_up))
             .on_mouse_move(cx.listener(Self::orb_move))
             .on_click(cx.listener(|s, event: &ClickEvent, w, cx| {
-                if !s.practice_locked() && !matches!(event, ClickEvent::Mouse(_)) {
+                if !matches!(event, ClickEvent::Mouse(_)) {
                     s.coach_toggle(w, cx)
                 }
             }))
@@ -745,16 +770,37 @@ impl Studio {
     }
 
     pub(crate) fn orb_layer(&mut self, p: Palette, w: &Window, cx: &Context<Self>) -> Option<Div> {
-        if !self.orb_available() {
+        if let Some(tour) = self.coach.opening.filter(|_| self.orb_available()) {
+            return Some(self.opening_layer(tour, p, w, cx));
+        }
+        // The whole corpus drop zone must accept the drag, including the
+        // space normally covered by the card. Keep its state for drag exit.
+        if !self.orb_available() || (self.accepts_files() && cx.has_active_drag()) {
             return None;
         }
         let viewport = w.viewport_size();
         let saved = self.prefs.orb_position;
         let drag = self.coach.orb.drag;
         let moving = drag.is_some_and(|d| d.moved);
+        let auto_dock = !self.coach.orb.expanded && !moving && saved.is_none();
         let pick = matches!(self.coach.orb.card, Some(Card::Pick));
         let practice = self.practice_prompt();
-        let locked = practice.is_some();
+        let case_step = self.case_step();
+        let reading = case_step.is_some() && self.case_reading();
+        let pointer = self.coach.orb.pointer.clone();
+        let selected_record = self.grid.items.selected;
+        let observing = practice.is_some();
+        let demonstrate = !moving
+            && !pick
+            && !reading
+            && !cx.reduce_motion()
+            && (observing
+                || case_step.is_some()
+                || self.short_context()
+                || self.reference_navigation()
+                || self.welcome_target().is_some()
+                || self.reference_active()
+                || self.coach.lesson());
         let confirming = self.practice_active() && self.confirm.active();
         let tour = self.coach.orb.orientation.target();
         let explaining = tour.is_some() && self.orb_touring();
@@ -768,9 +814,18 @@ impl Studio {
             None
         } else if tour.is_some() {
             tour
+        } else if case_step.is_some() {
+            self.coach.orb.measuring.clone()
         } else {
             match &self.coach.orb.card {
                 Some(Card::Describe(what)) => Some(what.clone()),
+                Some(Card::Home) | None if self.editor.is_some() || !self.coach.welcome => {
+                    self.short_target().or_else(|| self.reference_target())
+                }
+                _ if self.reference_navigation() => Some(Subject::Page(Page::Projects)),
+                _ if self.coach.welcome => {
+                    self.welcome_target().map(|id| Subject::Control(id.into()))
+                }
                 _ => None,
             }
         };
@@ -780,6 +835,7 @@ impl Studio {
         let fallback = self.modal_tooltip.clone();
         let repeat_origin = self.coach.orb.repeat_origin.clone();
         let entries = self.coach.orb.targets.clone();
+        let arrow_obstacles = entries.clone();
         let focused_field = self.coach.orb.focused_field.clone();
         let search =
             (self.orb_on_page() && self.search.focus_handle(cx).is_focused(w)).then(|| {
@@ -809,7 +865,7 @@ impl Studio {
             canvas(
                 move |_, w, cx| {
                     let selected = description.or_else(|| {
-                        if !locked && show_primary && !pick {
+                        if !observing && case_step.is_none() && show_primary && !pick {
                             entries.priority()
                         } else {
                             None
@@ -821,10 +877,17 @@ impl Studio {
                         pick,
                         focused_field.as_deref(),
                     );
+                    if case_step.is_some() {
+                        case_focus::protect(&entries, &mut avoid);
+                    }
                     // A lesson may still point elsewhere when Ctrl+F puts
                     // the caret in the search box on the underlying page.
                     if let Some(input) = search.as_ref().and_then(|s| entries.bounds_of(s, None)) {
                         avoid.actions.push(input);
+                    }
+                    #[cfg(feature = "capture")]
+                    if !avoid.content.is_empty() {
+                        gpui_liquid_glass::capture::record("orb-reading-areas", &avoid.content, cx);
                     }
                     #[cfg(feature = "capture")]
                     if !avoid.numbers.is_empty() {
@@ -846,7 +909,17 @@ impl Studio {
                         // and buttons elsewhere should not push a tour across the window.
                         avoid.other.clear();
                     }
-                    let hovered = if pick {
+                    let focus = if reading {
+                        selected.as_ref().and_then(|target| {
+                            case_focus::resolve(&entries, target, selected_record)
+                        })
+                    } else {
+                        None
+                    };
+                    let hovered = if reading {
+                        avoid.target = focus.as_ref().map(|f| f.padded());
+                        selected.zip(focus.as_ref().map(|f| f.area()))
+                    } else if pick {
                         entries
                             .hit(w.mouse_position())
                             .map(|hit| (hit.what, hit.bounds))
@@ -855,8 +928,8 @@ impl Studio {
                             Some((subject.clone(), entries.bounds_of(&subject, picked_at)?))
                         })
                     };
-                    let hovered = hovered.filter(|(_, b)| {
-                        !locked || b.size.width >= px(12.) && b.size.height >= px(12.)
+                    let mut hovered = hovered.filter(|(_, b)| {
+                        !observing || b.size.width >= px(12.) && b.size.height >= px(12.)
                     });
                     if moving {
                         avoid = placement::Obstacles::default();
@@ -866,37 +939,48 @@ impl Studio {
                     let home = drag
                         .filter(|d| d.moved)
                         .map_or_else(|| placement::orb(viewport, saved), |d| d.location);
-                    // Derive a single resting spot for both the collapsed orb and
-                    // its open card. Honor saved positions until they would
-                    // block a real action or the user's current selection.
-                    let home = if !moving && (saved.is_none() || avoid.obstructed(home)) {
-                        placement::clear_orb(viewport, home, &avoid)
-                    } else {
-                        home
-                    };
+                    // Only the unparked launcher uses the spare toolbar space.
+                    // Honor a saved position until it would block a real action
+                    // or the user's current selection.
+                    let home =
+                        if auto_dock && let Some(at) = entries.table_dock(viewport, home, &avoid) {
+                            at
+                        } else if !moving && (saved.is_none() || avoid.obstructed(home)) {
+                            placement::clear_orb(viewport, home, &avoid)
+                        } else {
+                            home
+                        };
                     let max = size(AvailableSpace::MaxContent, AvailableSpace::MaxContent);
-                    let hit = if locked {
+                    let hit = if observing {
                         let hole = hovered.as_ref().map(|(_, b)| *b);
                         #[cfg(feature = "capture")]
                         if let Some(bounds) = hole {
                             gpui_liquid_glass::capture::record("practice-hit", &[bounds], cx);
                         }
-                        practice::shield(viewport, hole, w)
+                        practice::observe_target(viewport, hole, w)
                     } else {
                         None
                     };
+                    let mut card_bounds = None;
                     let at = if let Some(card) = &mut panel {
                         let measured = card.layout_as_root(max, w, cx);
                         // Aiming at a control cannot make the pick prompt chase the mouse.
                         if pick {
                             avoid.other.clear()
                         }
-                        let (ball, origin) = placement::place(viewport, home, measured, &avoid);
-                        let origin = w.pixel_snap_point(origin);
-                        if locked
-                            || pick
-                            || Bounds::new(origin, measured).contains(&w.mouse_position())
+                        let (ball, origin) = if let (Some(focus), Some((_, area))) =
+                            (focus.as_ref().filter(|_| !moving), &mut hovered)
                         {
+                            let (ball, card, actual) =
+                                focus.place(viewport, home, measured, &mut avoid);
+                            *area = actual;
+                            (ball, card)
+                        } else {
+                            placement::place(viewport, home, measured, &avoid)
+                        };
+                        let origin = w.pixel_snap_point(origin);
+                        card_bounds = Some(Bounds::new(origin, measured));
+                        if pick || Bounds::new(origin, measured).contains(&w.mouse_position()) {
                             w.set_tooltip(fallback.clone());
                         }
                         card.prepaint_at(origin, w, cx);
@@ -929,21 +1013,55 @@ impl Studio {
                         }
                         if let Some((_, b)) = &hovered {
                             gpui_liquid_glass::capture::record("orb-highlight", &[*b], cx);
+                            if let Some(focus) = focus {
+                                if let Some(row) = focus.pair {
+                                    gpui_liquid_glass::capture::record(
+                                        "case-preview-row",
+                                        &[row],
+                                        cx,
+                                    );
+                                }
+                                gpui_liquid_glass::capture::record(
+                                    "case-source",
+                                    &[focus.source],
+                                    cx,
+                                );
+                                gpui_liquid_glass::capture::record("case-focus", &[*b], cx);
+                            }
                         }
                     }
-                    (orb, panel, hovered, hit)
+                    (orb, panel, hovered, hit, card_bounds, at)
                 },
-                move |_, (mut orb, panel, hovered, hit), w, cx| {
+                move |screen, (mut orb, panel, hovered, hit, card_bounds, at), w, cx| {
                     // The first mouse-up removes the picker. Swallow only repeats
                     // belonging to that same physical double/triple click, so a
                     // double-click on a node or row cannot open its editor.
                     if let Some(at) = repeat_origin.get() {
                         guard_repeat_click(w, at, repeat_origin);
                     }
-                    if locked {
-                        practice::dim(viewport, hovered.as_ref().map(|(_, b)| *b), p, w);
+                    let cue = hovered.clone();
+                    if let (Some(step), Some(card)) = (case_step, card_bounds) {
+                        let ball = Bounds::new(at, size(px(ORB), px(ORB)));
+                        opening::light::case(
+                            screen,
+                            hovered.map(|(_, b)| b),
+                            step,
+                            reading,
+                            [card, ball],
+                            &arrow_obstacles,
+                            w,
+                        );
+                    } else {
+                        light.paint(hovered, p, w, cx);
                     }
-                    light.paint(hovered, p, w, cx);
+                    pointer.paint(
+                        cue.as_ref()
+                            .filter(|_| demonstrate && active && !explaining),
+                        at + point(px(ORB * 0.5), px(ORB * 0.5)),
+                        card_bounds,
+                        w,
+                        cx,
+                    );
                     if let Some(prompt) = practice {
                         practice::watch(w, hit, studio, prompt, gesture);
                     }
@@ -959,7 +1077,7 @@ impl Studio {
         if drag.is_some() {
             layer = layer.child(self.orb_drag_shield(cx))
         }
-        Some(layer)
+        Some(self.dissolve_opening(layer, case_step, w, cx))
     }
 }
 fn guard_repeat_click(w: &mut Window, at: Point<Pixels>, origin: Rc<Cell<Option<Point<Pixels>>>>) {
