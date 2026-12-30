@@ -38,6 +38,8 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
         (
             _,
             "seed"
+            | "cloud_seed"
+            | "show_brand"
             | "topic_seed"
             | "evaluation_seed"
             | "leiden_seed"
@@ -157,6 +159,17 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             | "scale_max"
             | "point_limit"
             | "palette"
+            | "figure_width_mm"
+            | "font_family"
+            | "font_weight"
+            | "font_scale"
+            | "show_legend"
+            | "point_scale"
+            | "line_style"
+            | "cloud_scale"
+            | "cloud_spacing"
+            | "rank_ascending"
+            | "rank_values"
             | "axis_label"
             | "annotate",
         ) => Advanced,

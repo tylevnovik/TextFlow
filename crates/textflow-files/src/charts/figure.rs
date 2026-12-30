@@ -1,8 +1,10 @@
 //! Save the exact marks chosen by the interactive chart. No re-ranking,
 //! access to a live result table, file paths or user-supplied SVG fragments.
 use super::{Chart, clip, escape, png};
+pub mod publication;
 pub mod scene;
 use anyhow::{Result, ensure};
+pub use publication::Publication;
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, fs, path::Path};
 
@@ -26,17 +28,47 @@ pub fn term_preview(key: &str, rows: &[serde_json::Value]) -> Result<Vec<u8>> {
 }
 /// Render only the filtered, bounded chart rows. Use the same marks as PNG and HTML output.
 pub fn term_scene(key: &str, rows: &[serde_json::Value]) -> Result<Preview> {
+    let (chart, marks) = term_chart(key, rows)?;
+    let mut bytes = Vec::new();
+    super::preview_png(&chart, &mut bytes)?;
+    Ok(Preview { png: bytes, marks })
+}
+/// Record the layout of the unfiltered snapshot. A later interactive filter
+/// may make room for other words and never overwrites this original evidence.
+pub fn mark_term_layout(key: &str, rows: &mut [serde_json::Value]) -> Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let (_, marks) = term_chart(key, rows)?;
+    for row in &mut *rows {
+        row["layout_status"] = "未排入，空间或字形受限".into();
+    }
+    for m in &marks {
+        rows[m.row]["layout_status"] = "已排入".into();
+    }
+    Ok(marks.len())
+}
+fn term_chart(key: &str, rows: &[serde_json::Value]) -> Result<(Chart, Vec<Mark>)> {
+    let max = if key == "term_cloud" { 160 } else { 16 };
     ensure!(
-        matches!(key, "term_cloud" | "term_ranking") && !rows.is_empty() && rows.len() <= 160,
+        matches!(key, "term_cloud" | "term_ranking") && !rows.is_empty() && rows.len() <= max,
         "没有可绘制的词项或超出上限"
+    );
+    ensure!(
+        rows.iter().all(|r| ["view_spec", "view_title", "palette"]
+            .into_iter()
+            .all(|k| rows[0][k] == r[k])
+            && r["term"].as_str().is_some_and(|t| !t.trim().is_empty())
+            && r["weight"]
+                .as_f64()
+                .is_some_and(|w| w.is_finite() && w > 0.)),
+        "图表规格或词项权重已失效"
     );
     let sheet = crate::Sheet::json(key, "词项与权重", rows)?;
     let mut marks = Vec::new();
     let chart = super::mapped_scene(&sheet, key, &mut marks)?
         .ok_or_else(|| anyhow::anyhow!("没有正权重的词项"))?;
-    let mut bytes = Vec::new();
-    super::render_png(&chart, &mut bytes, 96)?;
-    Ok(Preview { png: bytes, marks })
+    Ok((chart, marks))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -69,11 +101,6 @@ pub enum Plot {
     Mapped {
         indices: Vec<usize>,
         rows: Vec<serde_json::Value>,
-    },
-    Terms {
-        cloud: bool,
-        palette: String,
-        items: Vec<Bar>,
     },
     Network(Network),
     Bars {
@@ -382,10 +409,30 @@ fn pair(svg: &mut String, a: &Document, b: &Document, method: &str, score: f64) 
     Ok(())
 }
 
+/// Read the physical page of a bounded published figure without shaping
+/// its text or allocating an image. Other result tables have no page.
+pub fn page_width(row: &serde_json::Value) -> u16 {
+    row["view_spec"]
+        .as_str()
+        .filter(|s| s.len() <= 8192)
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+        .and_then(|spec| spec.get("publication").unwrap_or(&spec)["figure_width_mm"].as_u64())
+        .filter(|w| (60..=210).contains(w))
+        .unwrap_or_default() as u16
+}
+
 impl View {
-    fn marked(&self, mut chart: Chart, marks: &[Mark], indices: &[usize]) -> Result<String> {
+    pub fn png_workspace(&self, dpi: u32) -> u64 {
+        let mm = if let Plot::Mapped { rows, .. } = &self.plot {
+            rows.first().map_or(0, page_width)
+        } else {
+            0
+        };
+        super::png_workspace_for(dpi, mm)
+    }
+    fn marked(&self, mut chart: Chart, marks: &[Mark], indices: &[usize]) -> Result<Chart> {
         if self.highlighted.is_empty() {
-            return Ok(chart.svg);
+            return Ok(chart);
         }
         let mut selected = self
             .highlighted
@@ -412,9 +459,9 @@ impl View {
             .rfind("</svg>")
             .ok_or_else(|| anyhow::anyhow!("图形未完成"))?;
         chart.svg.insert_str(end, &overlay);
-        Ok(chart.svg)
+        Ok(chart)
     }
-    fn render(&self, project: &str, source: &str) -> Result<String> {
+    fn render(&self, project: &str, source: &str) -> Result<Chart> {
         ensure!(
             self.visible > 0
                 && self.visible <= self.loaded
@@ -423,102 +470,69 @@ impl View {
             "图表范围已失效，请刷新结果后再保存"
         );
         ensure!(
-            self.highlighted.is_empty()
-                || matches!(self.plot, Plot::Terms { .. } | Plot::Mapped { .. }),
+            self.highlighted.is_empty() || matches!(self.plot, Plot::Mapped { .. }),
             "当前图不支持独立选集"
         );
         let mut body = String::new();
-        let description =
-            match &self.plot {
-                Plot::Mapped { indices, rows } => {
-                    let key = self
-                        .key
-                        .rsplit_once("__")
-                        .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
-                        .map_or(self.key.as_str(), |(base, _)| base);
-                    ensure!(
-                        indices.len() == rows.len()
-                            && rows.len() == self.visible
-                            && indices.iter().all(|&i| i < self.loaded)
-                            && indices
-                                .iter()
-                                .collect::<std::collections::BTreeSet<_>>()
-                                .len()
-                                == rows.len(),
-                        "图表范围或记录顺序已失效"
-                    );
-                    let (chart, marks) = scene::draw(key, rows)?;
-                    return self.marked(chart, &marks, indices);
+        let description = match &self.plot {
+            Plot::Mapped { indices, rows } => {
+                let key = self
+                    .key
+                    .rsplit_once("__")
+                    .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
+                    .map_or(self.key.as_str(), |(base, _)| base);
+                ensure!(
+                    indices.len() == rows.len()
+                        && rows.len() == self.visible
+                        && indices.iter().all(|&i| i < self.loaded)
+                        && indices
+                            .iter()
+                            .collect::<std::collections::BTreeSet<_>>()
+                            .len()
+                            == rows.len(),
+                    "图表范围或记录顺序已失效"
+                );
+                let (chart, marks) = scene::draw(key, rows)?;
+                return self.marked(chart, &marks, indices);
+            }
+            Plot::Network(n) => network(&mut body, n)?,
+            Plot::Bars {
+                bars: list,
+                vertical,
+                metric,
+            } => {
+                bars(&mut body, list, *vertical, self.selected)?;
+                format!("{metric}    ·    共 {} 项", list.len())
+            }
+            Plot::Scatter {
+                points,
+                legend,
+                groups,
+                step,
+            } => {
+                scatter(&mut body, points, legend, *groups, self.selected)?;
+                if *step > 1 {
+                    format!(
+                        "每 {step} 项抽取一点，保留当前选中项    ·    显示 {} 点",
+                        points.len()
+                    )
+                } else {
+                    format!(
+                        "显示 {} 点    ·    颜色区分组别，外圈标注选中项",
+                        points.len()
+                    )
                 }
-                Plot::Terms {
-                    cloud,
-                    palette,
-                    items,
-                } => {
-                    let key = if *cloud { "term_cloud" } else { "term_ranking" };
-                    let max = if *cloud { 160 } else { 16 };
-                    ensure!(
-                        matches!(palette.as_str(), "ocean" | "earth" | "ink")
-                            && !items.is_empty()
-                            && items.len() <= max
-                            && items.len() == self.visible
-                            && items.iter().all(|t| t.index < self.loaded
-                                && !t.name.trim().is_empty()
-                                && t.value.is_finite()
-                                && t.value > 0.),
-                        "图表范围或词项权重已失效，请刷新后再保存"
-                    );
-                    let rows=items.iter().map(|t|serde_json::json!({
-                    "view_title":self.title,"palette":palette,"term":t.name,"weight":t.value
-                })).collect::<Vec<_>>();
-                    let sheet = crate::Sheet::json(key, &self.title, &rows)?;
-                    let mut marks = Vec::new();
-                    let chart = super::mapped_scene(&sheet, key, &mut marks)?
-                        .ok_or_else(|| anyhow::anyhow!("没有可绘制的词项"))?;
-                    return self.marked(
-                        chart,
-                        &marks,
-                        &items.iter().map(|i| i.index).collect::<Vec<_>>(),
-                    );
-                }
-                Plot::Network(n) => network(&mut body, n)?,
-                Plot::Bars {
-                    bars: list,
-                    vertical,
-                    metric,
-                } => {
-                    bars(&mut body, list, *vertical, self.selected)?;
-                    format!("{metric}    ·    共 {} 项", list.len())
-                }
-                Plot::Scatter {
-                    points,
-                    legend,
-                    groups,
-                    step,
-                } => {
-                    scatter(&mut body, points, legend, *groups, self.selected)?;
-                    if *step > 1 {
-                        format!(
-                            "每 {step} 项抽取一点，保留当前选中项    ·    显示 {} 点",
-                            points.len()
-                        )
-                    } else {
-                        format!(
-                            "显示 {} 点    ·    颜色区分组别，外圈标注选中项",
-                            points.len()
-                        )
-                    }
-                }
-                Plot::Pair {
-                    a,
-                    b,
-                    method,
-                    score,
-                } => {
-                    pair(&mut body, a, b, method, *score)?;
-                    "同一条结果记录中的两篇文档".to_owned()
-                }
-            };
+            }
+            Plot::Pair {
+                a,
+                b,
+                method,
+                score,
+            } => {
+                pair(&mut body, a, b, method, *score)?;
+                "同一条结果记录中的两篇文档".to_owned()
+            }
+        };
         let mut range = format!("筛选后 {} / {} 行", self.visible, self.total);
         if self.pending_only {
             range.push_str(" · 只看待确认");
@@ -533,8 +547,12 @@ impl View {
             write!(range, " · 搜索「{}」", clip(&self.query, 14))?;
         }
         write!(range, " · 表格{}", clip(&self.sort_label, 12))?;
-        Ok(format!(
-            r##"<svg width="1200" height="740" viewBox="0 0 1200 740" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{}">
+        Ok(Chart {
+            key: self.key.clone(),
+            html_svg: None,
+            width_mm: 0,
+            svg: format!(
+                r##"<svg width="1200" height="740" viewBox="0 0 1200 740" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{}">
 <rect width="1200" height="740" fill="#FFFFFF"/>
 <g font-family="Microsoft YaHei UI,Microsoft YaHei,PingFang SC,Noto Sans CJK SC,SimHei,Arial,sans-serif" fill="#172D43">
 <rect x="44" y="33" width="7" height="40" rx="3" fill="#145ED0"/>
@@ -548,23 +566,20 @@ impl View {
 <text x="46" y="711" font-size="17" fill="#56718C">{}</text>
 <text x="1154" y="711" font-size="17" text-anchor="end" fill="#56718C">TextFlow Studio · 当前图</text>
 </g></svg>"##,
-            label(&self.title, 20),
-            label(&self.title, 20),
-            label(project, 16),
-            label(&description, 51),
-            label(&self.selection, 55),
-            label(&range, 59),
-            label(source, 80)
-        ))
+                label(&self.title, 20),
+                label(&self.title, 20),
+                label(project, 16),
+                label(&description, 51),
+                label(&self.selection, 55),
+                label(&range, 59),
+                label(source, 80)
+            ),
+        })
     }
 
     /// Render once. Vector and raster files contain the same marks and labels.
     pub fn save(&self, stage: &Path, project: &str, source: &str) -> Result<()> {
-        let chart = Chart {
-            html_svg: None,
-            key: self.key.clone(),
-            svg: self.render(project, source)?,
-        };
+        let chart = self.render(project, source)?;
         fs::write(stage.join("当前图.svg"), &chart.svg)?;
         png(&chart, &stage.join("当前图.png"), 320)
     }
@@ -704,7 +719,7 @@ mod tests {
         };
         for chart in [bars(false), bars(true), scatter, pair] {
             let view = view(chart);
-            let svg = view.render("项目 & <test>", "run-a")?;
+            let svg = view.render("项目 & <test>", "run-a")?.svg;
             if matches!(view.plot, Plot::Scatter { .. }) {
                 assert!(svg.contains("原表第 2 行") && !svg.contains("仅限复核"));
                 assert!(serde_json::to_string(&view)?.contains("仅限复核-文档甲"));

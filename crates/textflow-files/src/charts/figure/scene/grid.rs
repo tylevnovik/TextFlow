@@ -73,11 +73,15 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
                 r##"<rect x="{x:.2}" y="{y:.2}" width="{width:.2}" height="{height:.2}" fill="{color}" stroke="white" stroke-width="2"><title>{unit}</title></rect>"##
             );
             let label = num(z);
-            if c.spec.labels && width > label.len() as f64 * 9. + 7. && height > 19. {
+            let text_size = c.spec.publication.size(16);
+            if c.spec.labels
+                && width > label.len() as f64 * f64::from(text_size) * 0.63 + 7.
+                && height > f64::from(text_size) + 3.
+            {
                 let fill = if f.abs() > 0.66 { "white" } else { "#203346" };
                 let _ = write!(
                     c.svg,
-                    r#"<text x="{}" y="{}" font-size="16" text-anchor="middle" fill="{fill}">{label}</text>"#,
+                    r#"<text x="{}" y="{}" font-size="{text_size}" text-anchor="middle" fill="{fill}">{label}</text>"#,
                     x + width / 2.,
                     y + height / 2. + 5.
                 );
@@ -86,6 +90,9 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
         c.hit(d.row, x, y, width, height);
     }
     c.text(left, 655., 16, "start", &c.spec.x_caption, 16);
+    if !c.spec.publication.show_legend {
+        return Ok(());
+    }
     let steps = if negative {
         vec![-1., -0.5, 0., 0.5, 1.]
     } else {
@@ -98,7 +105,7 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
             c.svg,
             r#"<rect x="{x}" y="641" width="21" height="15" rx="2" fill="{fill}"/>"#
         );
-        c.text(x + 26., 655., 15, "start", &num(peak * t), 9);
+        c.text(x + 26., 655., 15, "start", &num(peak * t), 10);
     }
     c.svg
         .push_str(r#"<rect x="1073" y="641" width="21" height="15" fill="url(#absent)"/>"#);

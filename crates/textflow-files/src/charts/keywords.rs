@@ -1,6 +1,7 @@
 //! Deterministic horizontal word cloud. Measure with the same fonts and
 //! shaper used for the final PNG, then pack padded rectangles along a spiral.
-use super::{Chart, PALETTE, Result, Sheet, clip, escape, frame, ranking, svg_options};
+use super::figure::{Publication, publication::Scaling};
+use super::{Chart, PALETTE, Result, Sheet, clip, escape, ranking, svg_options};
 use std::{cmp::Reverse, collections::BTreeMap, fmt::Write as _};
 
 #[derive(Clone, Copy)]
@@ -43,6 +44,7 @@ pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
         "keyword_wordcloud",
         &PALETTE,
         &mut Vec::new(),
+        &Publication::default(),
     )
 }
 pub(super) fn weighted_cloud(
@@ -52,19 +54,32 @@ pub(super) fn weighted_cloud(
     key: &str,
     palette: &[&str],
     marks: &mut Vec<super::figure::Mark>,
+    style: &Publication,
 ) -> Result<Option<Chart>> {
     let Some((_, peak)) = words.first() else {
         return Ok(None);
     };
     let mut metrics = String::new();
+    let weight = style.cloud_weight();
+    let rotation = if style.cloud_seed == 0 {
+        0.
+    } else {
+        // Use all 32 seed bits without adding a PRNG dependency.
+        let turn = style.cloud_seed.wrapping_mul(0x9e37_79b9);
+        ((f64::from(turn) / 4294967296.) * std::f64::consts::TAU) as f32
+    };
     for (i, (term, _)) in words.iter().enumerate() {
         let _ = write!(
             metrics,
-            r#"<text id="t{i}" font-size="48" font-weight="600" x="60" y="200">{}</text>"#,
+            r#"<text id="t{i}" font-size="48" font-weight="{weight}" x="60" y="200">{}</text>"#,
             escape(&clip(term, 36))
         );
     }
-    let tree = resvg::usvg::Tree::from_str(&frame("", "", &metrics), &svg_options())?;
+    let metrics_style = Publication {
+        figure_width_mm: 0,
+        ..style.clone()
+    };
+    let tree = resvg::usvg::Tree::from_str(&metrics_style.frame("", "", &metrics), &svg_options())?;
     let mut body = String::new();
     let mut placed = vec![];
     for (i, (term, score)) in words.iter().enumerate() {
@@ -74,25 +89,33 @@ pub(super) fn weighted_cloud(
         let bounds = node.abs_bounding_box();
         let w = bounds.width().max(1.);
         let h = bounds.height().max(1.);
-        let base = (score / peak.max(1e-10)).sqrt() as f32;
-        let priority = (1. + (i as f32) * 0.16).sqrt();
-        let mut size = (17. + 57. * base / priority).min(366. * 48. / w);
+        let relative = score / peak;
+        let base = match style.cloud_scale {
+            Scaling::Balanced => relative.sqrt() / (1. + i as f64 * 0.16).sqrt(),
+            Scaling::Root => relative.sqrt(),
+            Scaling::Linear => relative,
+            Scaling::Log => score.ln_1p() / peak.ln_1p(),
+        } as f32;
+        let mut size =
+            ((17. + 57. * base) * f32::from(style.font_scale) / 100.).min(366. * 48. / w);
+        let pad = f32::from(style.cloud_spacing);
         for _ in 0..4 {
             let rate = size / 48.;
             let label = Label {
                 x: 0.,
                 y: 0.,
-                w: w * rate * 1.08 + 12.,
-                h: h * rate + 10.,
+                w: w * rate * 1.08 + pad + 2.,
+                h: h * rate + pad,
             };
-            if let Some(hit) = label.place(&placed, 2.399_963 * i as f32) {
+            if let Some(hit) = label.place(&placed, rotation + 2.399_963 * i as f32) {
                 let color = palette[i % palette.len()];
                 let x = hit.x - (bounds.x() + w * 0.5 - 60.) * rate;
                 let y = hit.y - (bounds.y() + h * 0.5 - 200.) * rate;
                 let _ = write!(
                     body,
-                    r#"<g><title>{0} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="600" fill="{color}">{0}</text></g>"#,
-                    escape(&clip(term, 36))
+                    r#"<g><title>{1} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="{weight}" fill="{color}">{0}</text></g>"#,
+                    escape(&clip(term, 36)),
+                    escape(term)
                 );
                 marks.push(super::figure::Mark {
                     row: i,
@@ -114,9 +137,10 @@ pub(super) fn weighted_cloud(
         return Ok(None);
     }
     Ok(Some(Chart {
+        width_mm: style.figure_width_mm,
         html_svg: None,
         key: key.into(),
-        svg: frame(title, &format!("{} {caption}", placed.len()), &body),
+        svg: style.frame(title, &format!("{} {caption}", placed.len()), &body),
     }))
 }
 pub(super) fn projects(
@@ -152,6 +176,7 @@ pub(super) fn projects(
             .map(|(s, v, _)| (s.clone(), (v * 1e6).round() as u64))
             .collect::<Vec<_>>();
         out.push(Chart {
+            width_mm: 0,
             html_svg: None,
             key: "project_keywords".into(),
             svg: super::bars("项目关键词", "按综合得分降序", &ranks, PALETTE[1], true),
@@ -160,6 +185,7 @@ pub(super) fn projects(
         let mut list = coverage.into_iter().collect::<Vec<_>>();
         list.sort_by_key(|x| Reverse(x.1));
         out.push(Chart {
+            width_mm: 0,
             html_svg: None,
             key: "project_keywords".into(),
             svg: ranking(

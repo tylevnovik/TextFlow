@@ -40,38 +40,13 @@ pub(super) fn run(
     );
     // The display order may change. Each point must still belong to the
     // original archived table. A substituted row with the right count is stale.
-    if matches!(view.plot, Plot::Mapped { .. } | Plot::Terms { .. }) {
+    if let Plot::Mapped { indices, rows } = &view.plot {
         let source = super::evidence::data(&store::connect(root, false)?, run, &view.key)?;
-        let same = match &view.plot {
-            Plot::Mapped { indices, rows } => {
-                indices.len() == rows.len()
-                    && indices
-                        .iter()
-                        .zip(rows)
-                        .all(|(&i, r)| source.get(i) == Some(r))
-            }
-            Plot::Terms {
-                cloud,
-                palette,
-                items,
-            } => {
-                crate::result_base(&view.key) == if *cloud { "term_cloud" } else { "term_ranking" }
-                    && items
-                        .iter()
-                        .map(|b| b.index)
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .len()
-                        == items.len()
-                    && items.iter().all(|b| {
-                        source.get(b.index).is_some_and(|r| {
-                            r["term"] == b.name
-                                && r["weight"].as_f64() == Some(b.value)
-                                && r["palette"] == *palette
-                        })
-                    })
-            }
-            _ => unreachable!(),
-        };
+        let same = indices.len() == rows.len()
+            && indices
+                .iter()
+                .zip(rows)
+                .all(|(&i, r)| source.get(i) == Some(r));
         ensure!(same, "图表数据与原运行中的记录不一致，请刷新图表后再保存");
     }
     let plan = &run["execution_plan"];
@@ -195,7 +170,7 @@ fn save(
         task.control
             .memory_budget()?
             .usable_bytes
-            .is_none_or(|bytes| bytes >= textflow_files::png_workspace(320)),
+            .is_none_or(|bytes| bytes >= view.png_workspace(320)),
         "当前可用内存不足以保存 PNG，请稍后重试"
     );
     let target = store::directory(root, "exports")?.join(store::id("当前图"));

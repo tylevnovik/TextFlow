@@ -46,6 +46,7 @@ pub(crate) fn clip(s: &str, n: usize) -> String {
 pub(crate) struct Chart {
     pub key: String,
     pub svg: String,
+    pub width_mm: u16,
     // Only needed for simultaneous PNG and HTML. A separate PNG may show
     // individual document labels beyond the HTML table preview.
     html_svg: Option<String>,
@@ -264,16 +265,21 @@ pub(crate) fn configured_with_sources(
             record(s.key);
         }
         if let Some(index) = index {
-            let caption = escape(&clip(s.label, 44));
+            let caption = if figure::scene::family(base).is_some() {
+                format!("第 {index} 份")
+            } else {
+                escape(&clip(s.label, 42))
+            };
             for chart in &mut out[start..] {
                 chart.key.push_str("__");
                 chart.key.push_str(index);
                 for svg in std::iter::once(&mut chart.svg).chain(chart.html_svg.iter_mut()) {
-                    *svg = svg.replacen(
-                        ">TextFlow Studio</text>",
-                        &format!(">TextFlow Studio · {caption}</text>"),
-                        1,
-                    );
+                    // Never rewrite a user's title or a term named like the product.
+                    let footer =
+                        r##"<text x="46" y="710" font-size="18" fill="#5B7190">TextFlow Studio"##;
+                    if let Some(i) = svg.rfind(footer) {
+                        svg.insert_str(i + footer.len(), &format!(" · {caption}"));
+                    }
                 }
             }
         }
@@ -285,7 +291,11 @@ fn mapped_chart(s: &Sheet<'_>, base: &str) -> Result<Option<Chart>> {
 }
 fn mapped_scene(s: &Sheet<'_>, base: &str, marks: &mut Vec<figure::Mark>) -> Result<Option<Chart>> {
     let first = s.row(0)?;
-    let title = escape(&clip(first["view_title"].as_str().unwrap_or(s.label), 18));
+    let style = figure::Publication::terms(&first)?;
+    let title = escape(&clip(
+        first["view_title"].as_str().unwrap_or(s.label),
+        style.cap(18),
+    ));
     let palette: &[&str] = match first["palette"].as_str() {
         Some("earth") => &["#953f21", "#b06c20", "#7f4c53", "#606f38"],
         Some("ink") => &["#233752"],
@@ -318,6 +328,7 @@ fn mapped_scene(s: &Sheet<'_>, base: &str, marks: &mut Vec<figure::Mark>) -> Res
             base,
             palette,
             marks,
+            &style,
         )?;
         for mark in marks {
             mark.row = items[mark.row].2;
@@ -327,6 +338,10 @@ fn mapped_scene(s: &Sheet<'_>, base: &str, marks: &mut Vec<figure::Mark>) -> Res
     let mut body = String::new();
     let step = (504 / items.len()).min(86);
     let peak = items[0].1;
+    if style.rank_ascending {
+        items.sort_by(|a, b| a.1.total_cmp(&b.1));
+    }
+    let (label_size, value_size) = (style.size(21), style.size(20));
     for (i, (term, w, row)) in items.iter().enumerate() {
         let y = 390 + step * i - step * (items.len() - 1) / 2;
         marks.push(figure::Mark {
@@ -338,22 +353,33 @@ fn mapped_scene(s: &Sheet<'_>, base: &str, marks: &mut Vec<figure::Mark>) -> Res
         });
         let width = 560. * (w / peak);
         let color = palette[i % palette.len()];
-        let number = if w.to_string().len() > 12 {
+        let number = if !style.rank_values {
+            String::new()
+        } else if w.to_string().len() > 12 {
             format!("{w:.5e}")
         } else {
             w.to_string()
         };
         let _ = write!(
             body,
-            r##"<g transform="translate(0,{y})"><title>{} · {w}</title><text x="45" y="7" font-size="21">{}</text><rect x="365" y="-10" height="20" width="560" fill="#eaf0f6" rx="5"/><rect x="365" y="-10" height="20" width="{width:.2}" fill="{color}" rx="5"/><text x="1150" y="7" text-anchor="end" font-size="20">{number}</text></g>"##,
+            r##"<g transform="translate(0,{y})"><title>{} · {w}</title><text x="45" y="7" font-size="{label_size}">{}</text><rect x="365" y="-10" height="20" width="560" fill="#eaf0f6" rx="5"/><rect x="365" y="-10" height="20" width="{width:.2}" fill="{color}" rx="5"/><text x="1150" y="7" text-anchor="end" font-size="{value_size}">{number}</text></g>"##,
             escape(term),
-            escape(&clip(term, 13))
+            escape(&clip(term, style.cap(13)))
         );
     }
     Ok(Some(Chart {
+        width_mm: style.figure_width_mm,
         key: base.into(),
         html_svg: None,
-        svg: frame(&title, "按权重降序", &body),
+        svg: style.frame(
+            &title,
+            if style.rank_ascending {
+                "所选项按权重升序"
+            } else {
+                "按权重降序"
+            },
+            &body,
+        ),
     }))
 }
 fn render_sheet(
@@ -417,6 +443,7 @@ fn render_sheet(
             let mut ranks = counts.into_iter().collect::<Vec<_>>();
             ranks.sort_by_key(|r| std::cmp::Reverse(r.1));
             out.push(Chart {
+                width_mm: 0,
                 html_svg: None,
                 key: id.into(),
                 svg: ranking(name, caption, &ranks, PALETTE[2], top_n),
@@ -455,6 +482,7 @@ fn render_sheet(
         "clustering_result" => {
             if let Some(svg) = scatter(s)? {
                 out.push(Chart {
+                    width_mm: 0,
                     html_svg: None,
                     key: "clusters".into(),
                     svg,
@@ -486,6 +514,7 @@ fn render_sheet(
     }
     if !records.is_empty() {
         out.push(Chart {
+            width_mm: 0,
             html_svg: None,
             key: key.into(),
             svg: ranking(title, unit, &records, PALETTE[color], top_n),
@@ -514,17 +543,26 @@ fn svg_options() -> usvg::Options<'static> {
     }
 }
 
-fn dimensions(dpi: u32) -> (f32, u32, u32) {
-    let scale = dpi as f32 * 1.5 / 320.;
-    let width = (1200. * scale).ceil() as u32;
-    let height = (740. * scale).ceil() as u32;
-    (scale, width, height)
+fn dimensions(dpi: u32, width_mm: u16) -> (u32, u32) {
+    if width_mm == 0 {
+        let scale = dpi as f32 * 1.5 / 320.;
+        return ((1200. * scale).ceil() as u32, (740. * scale).ceil() as u32);
+    }
+    let pixels = f64::from(dpi) * f64::from(width_mm) / 25.4;
+    (
+        pixels.round() as u32,
+        (pixels * 740. / 1200.).round() as u32,
+    )
 }
 
 /// The RGBA raster and an allowance for encoder and rendering scratch.
 /// The vector tree and shared fonts depend on the actual chart.
 pub fn png_workspace(dpi: u32) -> u64 {
-    let (_, width, height) = dimensions(dpi);
+    png_workspace_for(dpi, 0)
+}
+
+pub fn png_workspace_for(dpi: u32, width_mm: u16) -> u64 {
+    let (width, height) = dimensions(dpi, width_mm);
     u64::from(width)
         .saturating_mul(u64::from(height))
         .saturating_mul(8)
@@ -536,15 +574,35 @@ pub(crate) fn png(chart: &Chart, path: &Path, dpi: u32) -> Result<()> {
 }
 
 fn render_png(chart: &Chart, out: impl std::io::Write, dpi: u32) -> Result<()> {
+    raster(chart, out, dpi, chart.width_mm)
+}
+
+/// Preview resolution stays constant across different print sizes.
+fn preview_png(chart: &Chart, out: impl std::io::Write) -> Result<()> {
+    raster(chart, out, 192, 0)
+}
+
+fn raster(chart: &Chart, out: impl std::io::Write, dpi: u32, width_mm: u16) -> Result<()> {
+    anyhow::ensure!(
+        (72..=1200).contains(&dpi) && (width_mm == 0 || (60..=210).contains(&width_mm)),
+        "请检查图表尺寸或 DPI"
+    );
     let tree = usvg::Tree::from_str(&chart.svg, &svg_options())?;
-    let (scale, width, height) = dimensions(dpi);
+    let (width, height) = dimensions(dpi, width_mm);
+    // usvg resolves millimetres to CSS pixels. Scale the resolved viewport
+    // once, independent of the global installation's logical DPI.
+    let transform = if chart.width_mm == 0 {
+        let scale = dpi as f32 * 1.5 / 320.;
+        tiny_skia::Transform::from_scale(scale, scale)
+    } else {
+        tiny_skia::Transform::from_scale(
+            width as f32 / tree.size().width(),
+            height as f32 / tree.size().height(),
+        )
+    };
     let mut pixels = tiny_skia::Pixmap::new(width, height).context("无法分配图表像素")?;
     pixels.fill(tiny_skia::Color::WHITE);
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(scale, scale),
-        &mut pixels.as_mut(),
-    );
+    resvg::render(&tree, transform, &mut pixels.as_mut());
     let pp_meter = (dpi as f64 / 0.0254).round() as u32;
     let mut out = BufWriter::new(out);
     let mut png = png::Encoder::new(&mut out, width, height);

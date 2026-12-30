@@ -468,6 +468,12 @@ impl Host {
             let cloud = add("word_cloud", 760., 100.);
             let rank = add("ranking_chart", 760., 380.);
             let report = add("save_html_report", 1090., 200.);
+            g.node_mut(&cloud).unwrap().config["cloud_seed"] = 177.into();
+            g.node_mut(&cloud).unwrap().config["cloud_scale"] = "root".into();
+            g.node_mut(&cloud).unwrap().config["figure_width_mm"] = 170.into();
+            g.node_mut(&rank).unwrap().config["rank_ascending"] = true.into();
+            g.node_mut(&rank).unwrap().config["font_family"] = "serif".into();
+            g.node_mut(&rank).unwrap().config["figure_width_mm"] = 85.into();
             for id in [&cloud, &rank] {
                 g.node_mut(id).unwrap().config["view_title"] = "原有节点按目标分区统计".into();
             }
@@ -605,11 +611,21 @@ impl Host {
         );
         let dir = PathBuf::from(field(&receipt, "export_dir"));
         let saved: Value = serde_json::from_slice(&fs::read(dir.join("当前图.json"))?)?;
+        let png = fs::read(dir.join("当前图.png"))?;
+        let svg = fs::read_to_string(dir.join("当前图.svg"))?;
         ensure!(
-            saved["view"]["plot"]["kind"] == "terms"
-                && saved["view"]["plot"]["cloud"] == false
-                && fs::read(dir.join("当前图.png"))?.starts_with(b"\x89PNG\r\n\x1a\n")
-                && fs::read_to_string(dir.join("当前图.svg"))?.contains("统计")
+            saved["view"]["plot"]["kind"] == "mapped"
+                && saved["view"]["key"] == "term_ranking"
+                && rows(&saved["view"]["plot"]["rows"])
+                    .iter()
+                    .all(|row| textflow_core::figure::page_width(row) == 85)
+                && png.starts_with(b"\x89PNG\r\n\x1a\n")
+                && png[16..20] == 1071u32.to_be_bytes()
+                && svg.contains("统计")
+                && svg.contains("按权重升序")
+                && svg.contains("SimSun")
+                && svg.contains("85mm"),
+            "ranking lost the physical page or font"
         );
         self.key("escape", cx)?;
         self.ready(cx).await?;

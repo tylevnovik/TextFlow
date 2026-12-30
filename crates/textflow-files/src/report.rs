@@ -23,9 +23,9 @@ pub(crate) const PREVIEW_CELL_CHARS: usize = 90;
 
 /// With no live reading keep the existing high-DPI fallback. One slot is
 /// always allowed to probe a cache hit, which needs no raster allocation.
-fn raster_slots(dpi: u32, workers: usize, available: Option<u64>) -> usize {
+fn raster_slots(dpi: u32, workers: usize, available: Option<u64>, width_mm: u16) -> usize {
     let limit = available.map_or(if dpi <= 420 { 3 } else { 1 }, |free| {
-        usize::try_from(free / charts::png_workspace(dpi)).unwrap_or(usize::MAX)
+        usize::try_from(free / charts::png_workspace_for(dpi, width_mm)).unwrap_or(usize::MAX)
     });
     limit.min(workers).max(1)
 }
@@ -346,7 +346,7 @@ impl Report<'_> {
             let path = dir.join(format!("{}.png", chart.key));
             let render = || {
                 if let Some(bytes) = available()? {
-                    let needed = charts::png_workspace(dpi);
+                    let needed = charts::png_workspace_for(dpi, chart.width_mm);
                     ensure!(
                         bytes >= needed,
                         "绘制一张 {dpi} DPI 图表预计需要 {} MiB，扣除系统预留后只剩 {} MiB。请释放内存或降低导出分辨率。",
@@ -372,7 +372,15 @@ impl Report<'_> {
         let workers = rayon::current_thread_index().map_or(1, |_| rayon::current_num_threads());
         let mut pending = charts;
         while !pending.is_empty() {
-            let slots = raster_slots(dpi, workers, available()?).min(pending.len());
+            // Upper bound across just this prospective batch. A wide print
+            // in the queue must not overcommit memory held by its siblings.
+            let widest = pending
+                .iter()
+                .take(workers)
+                .map(|c| c.width_mm)
+                .max_by_key(|&w| charts::png_workspace_for(dpi, w))
+                .unwrap_or_default();
+            let slots = raster_slots(dpi, workers, available()?, widest).min(pending.len());
             let (group, rest) = pending.split_at(slots);
             if let [one] = group {
                 files.push(draw(one)?);
@@ -537,12 +545,12 @@ mod tests {
     fn raster_width_follows_dpi_and_available_bytes_and_preserves_cache_hits() -> Result<()> {
         let frame = charts::png_workspace(320);
         assert_eq!(frame, 1800 * 1110 * 8 + (1 << 20));
-        assert_eq!(raster_slots(320, 16, Some(frame * 11)), 11);
-        assert_eq!(raster_slots(320, 4, Some(frame * 11)), 4);
-        assert_eq!(raster_slots(320, 16, Some(frame * 3 - 1)), 2);
-        assert_eq!(raster_slots(1200, 16, Some(frame * 11)), 1);
-        assert_eq!(raster_slots(320, 16, None), 3);
-        assert_eq!(raster_slots(1200, 16, None), 1);
+        assert_eq!(raster_slots(320, 16, Some(frame * 11), 0), 11);
+        assert_eq!(raster_slots(320, 4, Some(frame * 11), 0), 4);
+        assert_eq!(raster_slots(320, 16, Some(frame * 3 - 1), 0), 2);
+        assert_eq!(raster_slots(1200, 16, Some(frame * 11), 0), 1);
+        assert_eq!(raster_slots(320, 16, None, 0), 3);
+        assert_eq!(raster_slots(1200, 16, None, 0), 1);
         let d = tempfile::tempdir()?;
         let rows = [json!({"term":"统计","tf":12})];
         let table = Report {

@@ -319,12 +319,23 @@ impl Flow<'_> {
                     let input = &args[0];
                     let limit = c["view_limit"].as_u64().context("请设置数量")? as usize;
                     let mut f = input.project(0..limit.min(input.rows.len()), control)?;
-                    f.columns.extend(["palette".into(), "view_title".into()]);
+                    let style = crate::figure::Publication::from_config(c)?;
+                    let spec = serde_json::to_string(&style)?;
+                    f.columns.extend([
+                        "palette".into(),
+                        "view_title".into(),
+                        "view_spec".into(),
+                        "layout_status".into(),
+                    ]);
                     for r in &mut f.rows {
                         r["palette"] = c["palette"].clone();
                         r["view_title"] = label.into();
+                        r["view_spec"] = spec.clone().into();
                     }
-                    f.audit = json!({"limit":limit,"excluded_count":input.rows.len()-f.rows.len()});
+                    let placed =
+                        crate::figure::mark_term_layout(&n.outputs[0].port_id, &mut f.rows)?;
+                    f.audit = json!({"limit":limit,"excluded_count":input.rows.len()-f.rows.len(),
+                        "layout_count":placed,"layout_omitted":f.rows.len()-placed});
                     f
                 }
                 _ => frame::transform(kind, c, &args[0], second, control)?,

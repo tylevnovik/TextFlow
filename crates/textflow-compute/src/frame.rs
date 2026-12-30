@@ -606,6 +606,8 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "first_row",
             "palette",
             "view_title",
+            "view_spec",
+            "layout_status",
         ],
         "term_set_rows" => &["term", "source_count"],
         "graph_edge_table" => &["term_a", "term_b", "weight"],

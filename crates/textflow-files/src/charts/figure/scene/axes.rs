@@ -127,12 +127,13 @@ fn axes(c: &mut Canvas<'_>, x: Option<Scale>, y: Scale, years: bool) {
         }
     };
     let y_label = label(&c.spec.y_caption, c.spec.y_log);
+    let size = c.spec.publication.size(18);
     let x_label = label(&c.spec.x_caption, c.spec.x_log);
     c.text((LEFT + RIGHT) / 2., 648., 19, "middle", &x_label, 40);
     let _ = write!(
         c.svg,
-        r#"<text transform="translate(26 390) rotate(-90)" font-size="18" text-anchor="middle">{}</text>"#,
-        short(&y_label, 18)
+        r#"<text transform="translate(26 390) rotate(-90)" font-size="{size}" text-anchor="middle">{}</text>"#,
+        short(&y_label, c.spec.publication.cap(18))
     );
 }
 fn series(data: &[Datum]) -> Result<Vec<String>> {
@@ -195,6 +196,7 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
     let mut placed = Vec::<(f64, f64, f64)>::new();
     for (group, tag) in groups.iter().enumerate() {
         let color = c.color(group);
+        let dash = c.spec.publication.dash(group);
         let mut points = data.iter().filter(|p| p.series == *tag).collect::<Vec<_>>();
         if !scatter {
             if curve {
@@ -210,7 +212,7 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
                     let (x1, y1) = (x.x(first.x()?), y.y(first.y()?));
                     let _ = write!(
                         c.svg,
-                        r#"<path d="M{LEFT} {y1}H{x1}" stroke="{color}" stroke-width="3.5"/>"#
+                        r#"<path d="M{LEFT} {y1}H{x1}" stroke="{color}" stroke-width="3.5"{dash}/>"#
                     );
                 }
             } else {
@@ -236,13 +238,13 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
                 if curve && c.spec.mode == "pr" {
                     let _ = write!(
                         c.svg,
-                        r#"<path d="M{x1:.2} {y1:.2}V{y2:.2}H{x2:.2}" stroke="{color}" stroke-width="3.5"/>"#
+                        r#"<path d="M{x1:.2} {y1:.2}V{y2:.2}H{x2:.2}" stroke="{color}" stroke-width="3.5"{dash}/>"#
                     );
                     continue;
                 }
                 let _ = write!(
                     c.svg,
-                    r#"<path d="M{x1:.2} {y1:.2}L{x2:.2} {y2:.2}" stroke="{color}" stroke-width="3.5"/>"#
+                    r#"<path d="M{x1:.2} {y1:.2}L{x2:.2} {y2:.2}" stroke="{color}" stroke-width="3.5"{dash}/>"#
                 );
             }
         }
@@ -255,6 +257,7 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
                 .map_or(if scatter { 6. } else { 7. }, |w| {
                     4. + 10. * (w.max(0.) / maximum).sqrt()
                 });
+            let radius = radius * f64::from(c.spec.publication.point_scale) / 100.;
             let title = escape(&format!(
                 "{} {} · {} / {}",
                 tag,
@@ -437,9 +440,10 @@ pub(super) fn bars(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result<(
                     a + 18.
                 };
                 if stacked {
+                    let text_size = c.spec.publication.size(15);
                     let _ = write!(
                         c.svg,
-                        r#"<text x="{centre}" y="{ty}" font-size="15" text-anchor="middle" fill="white">{txt}</text>"#
+                        r#"<text x="{centre}" y="{ty}" font-size="{text_size}" text-anchor="middle" fill="white">{txt}</text>"#
                     );
                 } else {
                     c.text(centre, ty, 15, "middle", &txt, 10);

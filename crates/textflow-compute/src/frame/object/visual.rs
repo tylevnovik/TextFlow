@@ -38,6 +38,7 @@ fn fields(ty: Family) -> (&'static [&'static str], &'static [&'static str]) {
     }
 }
 pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
+    textflow_files::figure::Publication::from_config(c)?;
     let ty = family(op.out).context("图表输出未登记")?;
     let get = |k: &str| text(c, k);
     if op.kind == "curve_chart" {
@@ -384,6 +385,7 @@ pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) ->
         Family::Flow => ("from_field", "to_field"),
     };
     let spec = Spec {
+        publication: textflow_files::figure::Publication::from_config(c)?,
         key: op.out.into(),
         title: if get("view_title").is_empty() {
             op.title.into()

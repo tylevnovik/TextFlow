@@ -302,6 +302,7 @@ pub(super) fn render(
         None
     };
     Ok(Some(Chart {
+        width_mm: 0,
         key: key.to_owned(),
         svg,
         html_svg,

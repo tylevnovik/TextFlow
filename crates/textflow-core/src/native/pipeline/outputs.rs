@@ -161,7 +161,15 @@ fn package_scratch(
             bytes = bytes.saturating_add((token_count as u64).saturating_mul(8));
         }
     }
-    let raster = dpi.map(textflow_files::png_workspace).unwrap_or_default();
+    let raster = dpi.map_or(0, |dpi| {
+        report
+            .sheets
+            .iter()
+            .filter(|t| t.count > 0 && t.fields.iter().any(|f| f == "view_spec"))
+            .filter_map(|t| t.row(0).ok())
+            .map(|r| textflow_files::png_workspace_for(dpi, crate::figure::page_width(&r)))
+            .fold(textflow_files::png_workspace(dpi), u64::max)
+    });
     let per_worker = raster.saturating_add(1 << 20);
     bytes.saturating_add(per_worker.saturating_mul(workers as u64))
 }

@@ -154,6 +154,7 @@ pub fn column_name(s: &str) -> &str {
         "positives" => "正类数",
         "negatives" => "负类数",
         "view_spec" => "图表规格",
+        "layout_status" => "原图排版",
         "doc_id_b" => "文档编号 B",
         "year_a" => "年份 A",
         "year_b" => "年份 B",

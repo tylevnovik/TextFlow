@@ -17,7 +17,7 @@ mod cache;
 pub use cache::ExportCache;
 mod charts;
 pub use charts::figure;
-pub use charts::{png_workspace, warm_fonts};
+pub use charts::{png_workspace, png_workspace_for, warm_fonts};
 mod report;
 use anyhow::{Context, Result, ensure};
 pub use report::{

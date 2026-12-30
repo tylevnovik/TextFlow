@@ -5,6 +5,7 @@ mod frame;
 mod objects;
 mod panels;
 mod plots;
+mod publication;
 pub use panels::PanelSlot;
 mod promote;
 pub(crate) mod reviews;
@@ -54,7 +55,7 @@ fn choice(key: &str, label: &str, options: &[(&str, &str)]) -> Value {
 }
 
 fn definition(kind: &str, title: &str, order: usize) -> Value {
-    let (description, edge, output, ty, params) = match kind {
+    let (description, edge, output, ty, mut params) = match kind {
         "table_input" => (
             "选择本地文件、已接入的数据源、历史结果，或粘贴带列名的 CSV、TSV。",
             None,
@@ -145,7 +146,7 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                 "1–16，仅影响排行图。"
             };
             (
-                "读取同一份映射结果。可分别设置图名、数量与配色，再连接 PNG 或网页报告。",
+                "读取同一份映射结果。可分别设置图名、数量与配色，再连接 PNG、SVG 或网页报告。",
                 Some(("terms_in", "WeightedTerms", "词项与权重")),
                 if cloud { "term_cloud" } else { "term_ranking" },
                 "TermFigure",
@@ -204,6 +205,9 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
             )
         }
     };
+    if matches!(ty, "TermFigure" | "Figure") {
+        publication::controls(output, &mut params);
+    }
     let mut inputs = edge
         .map(|(id, t, label)| json!({"port_id":id,"port_type":t,"label":label}))
         .into_iter()

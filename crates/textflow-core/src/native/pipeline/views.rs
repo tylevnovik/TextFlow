@@ -150,6 +150,7 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
             source.node_type == "map_terms" && port == "weighted_terms" && inlet == "terms_in",
             "请先用「映射词项与权重」指定两列"
         );
+        crate::figure::Publication::from_config(c)?;
         let max = if kind == "word_cloud" { 160 } else { 16 };
         ensure!(
             c["view_limit"]

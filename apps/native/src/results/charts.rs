@@ -609,7 +609,7 @@ impl Plot {
                 let term=cell(i,"term");
                 let weight=cell(i,"weight");
                 plot.terms.push((i, format!("{} · {}", term.as_str().unwrap_or_default(), weight)));
-                serde_json::json!({"term":term, "weight":weight, "palette":cell(i,"palette"), "view_title":cell(i,"view_title")})
+                serde_json::json!({"term":term, "weight":weight, "palette":cell(i,"palette"), "view_title":cell(i,"view_title"),"view_spec":cell(i,"view_spec")})
             }).collect::<Vec<_>>();
             plot.figure = Some(
                 textflow_core::figure::term_scene(key, &rows)

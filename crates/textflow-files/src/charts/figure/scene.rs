@@ -1,7 +1,7 @@
 //! A data-bound figure is a bounded table of marks. File, GPUI and current
 //! view exports all consume the same marks. No arbitrary markup is accepted.
 use super::{Mark, Preview};
-use crate::charts::{self, Chart, clip, escape, frame};
+use crate::charts::{self, Chart, clip, escape};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -53,6 +53,16 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
         .rsplit_once("__")
         .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
         .map_or(key, |(k, _)| k);
+    if matches!(key, "term_cloud" | "term_ranking") {
+        return &[
+            ("term", "词项"),
+            ("weight", "权重"),
+            ("source_count", "合并行数"),
+            ("first_row", "首个来源行"),
+            ("layout_status", "原图排版"),
+            ("view_title", "图名"),
+        ];
+    }
     if key == "report_panels" {
         return &[
             ("panel", "位置"),
@@ -180,6 +190,7 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Spec {
+    pub publication: super::Publication,
     pub key: String,
     pub title: String,
     pub palette: String,
@@ -197,6 +208,7 @@ pub struct Spec {
 }
 impl Spec {
     pub fn checked(&self, key: &str) -> Result<Family> {
+        self.publication.check()?;
         let ty = family(key).context("未知的可视化类型")?;
         ensure!(
             key == self.key
@@ -338,6 +350,8 @@ impl Canvas<'_> {
         }
     }
     fn text(&mut self, x: f64, y: f64, size: u32, anchor: &str, txt: &str, cap: usize) {
+        let size = self.spec.publication.size(size);
+        let cap = self.spec.publication.cap(cap);
         let _ = write!(
             self.svg,
             r##"<text x="{x:.2}" y="{y:.2}" font-size="{size}" text-anchor="{anchor}">{}</text>"##,
@@ -345,7 +359,10 @@ impl Canvas<'_> {
         );
     }
     fn legend(&mut self, groups: &[String]) {
-        if groups.is_empty() || (groups.len() == 1 && groups[0].is_empty()) {
+        if !self.spec.publication.show_legend
+            || groups.is_empty()
+            || (groups.len() == 1 && groups[0].is_empty())
+        {
             return;
         }
         let dx = (1070. / groups.len() as f64).min(252.);
@@ -408,6 +425,9 @@ mod axes;
 mod graph;
 mod grid;
 pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<Mark>)> {
+    if matches!(key, "term_cloud" | "term_ranking") {
+        return super::term_chart(key, rows);
+    }
     ensure!(
         !rows.is_empty() && rows.len() <= 4096,
         "图表需要 1 至 4096 条标记"
@@ -437,8 +457,15 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
         Family::Flow => graph::flow(&mut c, &data)?,
     }
     ensure!(!c.marks.is_empty(), "没有可显示的记录");
-    c.text(1150., 710., 18, "end", &spec.note, 49);
-    let title = short(&spec.title, 18);
+    c.text(
+        1150.,
+        710.,
+        18,
+        "end",
+        &spec.note,
+        if spec.publication.show_brand { 43 } else { 57 },
+    );
+    let title = short(&spec.title, spec.publication.cap(18));
     let subtitle = format!(
         "{} 项{}",
         c.marks.len(),
@@ -451,13 +478,14 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
     let chart = Chart {
         key: key.into(),
         html_svg: None,
-        svg: frame(&title, &subtitle, &c.svg),
+        width_mm: spec.publication.figure_width_mm,
+        svg: spec.publication.frame(&title, &subtitle, &c.svg),
     };
     Ok((chart, c.marks))
 }
 pub fn preview(key: &str, rows: &[Value]) -> Result<Preview> {
     let (chart, marks) = draw(key, rows)?;
     let mut png = Vec::new();
-    charts::render_png(&chart, &mut png, 96)?;
+    charts::preview_png(&chart, &mut png)?;
     Ok(Preview { png, marks })
 }

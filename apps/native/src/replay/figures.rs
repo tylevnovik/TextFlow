@@ -32,7 +32,7 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
     };
     let trend = add(
         "trend_chart",
-        json!({"series_field":"term","series_focus":"laser","view_title":"laser 的年度出现次数"}),
+        json!({"series_field":"term","series_focus":"laser","view_title":"laser 的年度出现次数","figure_width_mm":85,"line_style":"dashed","point_scale":85}),
         &year,
         "term_year_table",
     )?;
@@ -62,7 +62,7 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
     )?;
     let value = add(
         "value_chart",
-        json!({"measure_field":"df","view_title":"词项覆盖篇数","plot_labels":true,"y_caption":"篇数","x_caption":"覆盖篇数最高的 8 个词"}),
+        json!({"measure_field":"df","view_title":"词项覆盖篇数","font_family":"serif","figure_width_mm":170,"show_brand":false,"font_scale":105,"plot_labels":true,"y_caption":"篇数","x_caption":"覆盖篇数最高的 8 个词"}),
         &top,
         "sorted_rows",
     )?;
@@ -466,7 +466,16 @@ impl Host {
             for file in vectors {
                 let plotted = std::fs::read_to_string(root.join(file))?;
                 ensure!(
-                    plotted.contains("<svg") && body.contains(plotted.trim()),
+                    plotted.contains("<svg")
+                        && body.contains(plotted.trim())
+                        && if plotted.contains("laser 的年度出现次数") {
+                            plotted.contains("85mm")
+                                && plotted.contains("stroke-dasharray=\"12 7\"")
+                        } else {
+                            plotted.contains("170mm")
+                                && plotted.contains("SimSun")
+                                && !plotted.contains("TextFlow Studio")
+                        },
                     "diagram differs between HTML and SVG"
                 );
             }
@@ -589,6 +598,7 @@ impl Host {
                         .as_array()
                         .is_some_and(|items| items.len() == 1)
                     && fs::read_to_string(dir.join("当前图.svg"))?.contains("词项覆盖篇数")
+                    && fs::read_to_string(dir.join("当前图.svg"))?.contains("170mm")
                     && fs::read_to_string(dir.join("当前图.svg"))?.contains("aria-label=\"选集\""),
                 "current plot differs from preview"
             );

@@ -725,7 +725,7 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
     let cases = [
         (
             "trend_chart",
-            json!({"series_field":"term","gap_policy":"zero"}),
+            json!({"series_field":"term","gap_policy":"zero","figure_width_mm":170,"font_family":"serif","show_legend":false,"show_brand":false,"line_style":"alternate"}),
         ),
         (
             "scatter_chart",
@@ -787,7 +787,11 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
     for file in rows(&p.results["report_files"]) {
         let path = dir.join(file.as_str().unwrap());
         if path.extension().unwrap() == "png" {
-            assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
+            let data = std::fs::read(path)?;
+            assert!(data.starts_with(b"\x89PNG\r\n\x1a\n"));
+            if file.as_str().unwrap().contains("trend_plot") {
+                assert_eq!(data[16..20], 643u32.to_be_bytes());
+            }
             figures += 1;
         } else if path.extension().unwrap() == "svg" {
             assert!(
@@ -811,6 +815,12 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
     assert_eq!(figures, 8);
     assert_eq!(embeds, 8);
     assert_eq!(vectors.len(), 8);
+    let trend = vectors.iter().find(|v| v.contains("170mm")).unwrap();
+    assert!(
+        trend.contains("SimSun")
+            && trend.contains("stroke-dasharray=\"12 7\"")
+            && !trend.contains("TextFlow Studio")
+    );
     let rerender=c.session.execute(ExportProject,&json!({"project_id":c.pid,"run_id":c.last()["run_id"],"scope":"rebuild","formats":["svg"]}),|_|{})?.value;
     for f in rows(&rerender["files"]) {
         let restored = std::fs::read_to_string(field(f, "path"))?;
@@ -1029,6 +1039,8 @@ fn color_and_file_changes_reuse_the_actual_compute_request_but_an_edit_cannot() 
     let first = c.last()["run_id"].clone();
     let terms = c.ws.current_project.as_ref().unwrap().results["frequency_table"].clone();
     c.g.node_mut(&cloud).unwrap().config["palette"] = json!("ink");
+    c.g.node_mut(&cloud).unwrap().config["cloud_seed"] = json!(37);
+    c.g.node_mut(&cloud).unwrap().config["figure_width_mm"] = json!(90);
     c.run()?;
     let plan = &c.last()["execution_plan"];
     assert_eq!(plan["total_compute_ms"], 0.0);
