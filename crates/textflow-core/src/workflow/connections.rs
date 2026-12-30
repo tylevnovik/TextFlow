@@ -200,6 +200,18 @@ impl Compatibility {
         {
             anyhow::bail!("共现没有引证方向。请选无向关系，或接入带方向的原始边表。");
         }
+        if source.node_type == "matrix_neighbors"
+            && target.node_type == "edge_graph"
+            && target.config["direction"] == "directed"
+            && matches!(
+                source.config["neighbor_mode"].as_str(),
+                Some("mutual" | "union")
+            )
+        {
+            anyhow::bail!(
+                "互选或合并后的近邻对按编号排列，没有箭头方向。请按无向边建图，或改用逐个列出的近邻。"
+            );
+        }
         if source.node_type == "edge_graph"
             && source.config["direction"] == "directed"
             && target.node_type == "graph_partition"

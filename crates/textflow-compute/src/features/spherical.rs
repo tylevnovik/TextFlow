@@ -31,7 +31,7 @@ fn unit(row: &mut Row) {
     }
 }
 
-fn dot(row: &Row, v: &[f64]) -> f64 {
+pub(crate) fn dot(row: &Row, v: &[f64]) -> f64 {
     row.iter().map(|&(c, w)| w * v[c]).sum()
 }
 

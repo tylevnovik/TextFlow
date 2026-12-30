@@ -3203,3 +3203,129 @@ fn promote_reuses_only_selected_keys_and_terms_and_leaves_ambiguous_inputs_open(
     assert_eq!(c.stored("term_set_rows")?[0]["term"], original[6]["term"]);
     Ok(())
 }
+
+#[test]
+fn ntrs_three_weights_two_group_counts_share_each_matrix_and_publish_its_neighbors() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    let input = c.node("corpus_input", json!({}));
+    let tok = c.node("tokenize", json!({}));
+    c.edge(&input, "corpus", &tok, "corpus_in")?;
+    let filter = c.node("filter_terms", json!({"min_token_length":2}));
+    c.edge(&tok, "token_corpus", &filter, "token_corpus_in")?;
+    let td = c.node("term_document_analysis", json!({}));
+    c.edge(&filter, "filtered_token_corpus", &td, "token_corpus_in")?;
+    let mut objects = Vec::new();
+    for weight in ["tfidf", "binary", "sqrt"] {
+        let matrix = c.node("term_matrix", json!({"weighting":weight}));
+        c.wire(&td, &matrix)?;
+        let mut variants = Vec::new();
+        for k in [3, 5] {
+            let group = c.node(
+                "matrix_clusters",
+                json!({"groups":k,"document_iterations":30}),
+            );
+            c.wire(&matrix, &group)?;
+            let stats = c.node(
+                "matrix_evaluation",
+                json!({"evaluation_distance":"euclidean"}),
+            );
+            c.edge(&matrix, "term_space", &stats, "left_table_in")?;
+            c.edge(&group, "matrix_members", &stats, "right_table_in")?;
+            variants.push((group, stats, k));
+        }
+        let neighbors = c.node(
+            "matrix_neighbors",
+            json!({"neighbor_mode":"mutual","neighbors":3,"min_cosine":0.01}),
+        );
+        c.wire(&matrix, &neighbors)?;
+        let edges = c.node(
+            "edge_graph",
+            json!({"direction":"undirected","weight_field":"similarity"}),
+        );
+        c.wire(&neighbors, &edges)?;
+        objects.push((weight, matrix, variants, neighbors, edges));
+    }
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    let mut unique = std::collections::BTreeSet::<String>::new();
+    for (weight, matrix, variants, neighbors, edges) in &objects {
+        let matrix_key = owning_key(&c, matrix, "term_space");
+        let table = c.stored(&matrix_key)?;
+        assert_eq!(table.len(), 240);
+        let first = &table[0];
+        assert_eq!(first["weighting"], *weight);
+        assert_eq!(first["dimensions"], 838);
+        assert!(unique.insert(field(first, "space_id").into()));
+        for (group, stats, k) in variants {
+            let members = c.stored(&owning_key(&c, group, "matrix_members"))?;
+            let values = c.stored(&owning_key(&c, stats, "matrix_metrics"))?;
+            assert_eq!(members.len(), table.len());
+            assert!(
+                members.iter().zip(&table).all(
+                    |(m, v)| m["object_id"] == v["object_id"] && m["space_id"] == v["space_id"]
+                )
+            );
+            assert_eq!(values[0]["cluster_count"], *k);
+            assert_eq!(values[0]["evaluation_dimensions"], first["dimensions"]);
+            assert_eq!(values[0]["space_id"], first["space_id"]);
+            let expected = match (*weight, *k) {
+                ("tfidf", 3) => 0.005212,
+                ("tfidf", 5) => 0.006168,
+                ("binary", 3) => 0.040356,
+                ("binary", 5) => 0.029030,
+                ("sqrt", 3) => 0.006354,
+                ("sqrt", 5) => 0.012583,
+                _ => unreachable!(),
+            };
+            assert!((values[0]["silhouette_score"].as_f64().unwrap() - expected).abs() <= 1e-6);
+        }
+        let pairs_key = owning_key(&c, neighbors, "neighbor_pairs");
+        let pairs = c.stored(&pairs_key)?;
+        let net = c.stored(&owning_key(&c, edges, "relation_edges"))?;
+        assert_eq!(
+            pairs.len(),
+            match *weight {
+                "tfidf" => 202,
+                "binary" => 174,
+                "sqrt" => 190,
+                _ => unreachable!(),
+            }
+        );
+        assert_eq!(pairs.len(), net.len());
+        let mut found = std::collections::BTreeSet::new();
+        for row in &pairs {
+            let a = field(row, "source");
+            let b = field(row, "target");
+            assert!(a < b && found.insert((a, b)));
+            assert_eq!(row["space_id"], first["space_id"]);
+            for key in ["neighbor_rank", "reverse_rank"] {
+                assert!((1..=3).contains(&row[key].as_u64().unwrap()));
+            }
+            assert!(net.iter().any(|r| r["source"] == a
+                && r["target"] == b
+                && r["weight"] == row["similarity"]
+                && r["directed"] == false));
+        }
+        let trace=c.session.execute(TraceEvidence,&json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":pairs_key,"index":0}),|_|{})?.value;
+        let step = rows(&trace["steps"])
+            .iter()
+            .find(|s| s["key"] == matrix_key)
+            .context("both matrix rows")?;
+        assert_eq!(rows(&step["examples"]).len(), 2);
+    }
+    let previous = c.last()["run_id"].clone();
+    let (_, matrix, _, nn, edges) = &objects[0];
+    let n = c.g.node_mut(edges).unwrap();
+    n.config["direction"] = "directed".into();
+    assert!(c.ws.inspect_workflow(&c.g).is_err());
+    c.g.node_mut(edges).unwrap().config["direction"] = "undirected".into();
+    c.g.node_mut(nn).unwrap().config["neighbors"] = 4.into();
+    c.run()?;
+    assert_eq!(c.record(matrix)["reuse_source"], previous);
+    assert_ne!(c.record(nn)["reuse_source"], previous);
+    assert_eq!(c.record(&objects[1].3)["reuse_source"], previous);
+    Ok(())
+}

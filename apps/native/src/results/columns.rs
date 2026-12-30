@@ -174,6 +174,17 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
             "source_rank",
             "target_rank",
         ]
+    } else if has("neighbor_rank") && has("reverse_rank") {
+        &[
+            "source",
+            "target",
+            "similarity",
+            "neighbor_rank",
+            "reverse_rank",
+            "direction",
+            "unit",
+            "space_id",
+        ]
     } else if has("source_mass") {
         &[
             "source",
@@ -568,6 +579,8 @@ pub(super) fn semantic_name(s: &str) -> &str {
         "target_doc_id" => "目标文档",
         "source_unit_id" => "来源单元",
         "target_unit_id" => "目标单元",
+        "neighbor_rank" => "正向近邻名次",
+        "reverse_rank" => "反向近邻名次",
         "source_rank" => "来源端名次",
         "target_rank" => "目标端名次",
         "query" => "检索内容",

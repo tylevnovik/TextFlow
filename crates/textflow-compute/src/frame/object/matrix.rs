@@ -2,6 +2,7 @@
 //! shared by sibling nodes. Its persisted scalar table contains every used
 //! coordinate (named sparse entries or a dense JSON array) and stable keys.
 pub(super) mod affiliations;
+mod neighbors;
 pub(super) mod study;
 use super::Operation;
 use crate::{
@@ -159,6 +160,7 @@ pub(super) fn check(kind: &str, c: &Value, t: &Frame) -> Result<()> {
                 _ => bail!("请选择向量列或多列特征"),
             }
         }
+        "matrix_neighbors" => neighbors::check(c)?,
         "matrix_clusters" => {
             integer(c, "groups", 1, 32, "期望组数")?;
             integer(c, "document_iterations", 1, 1000, "迭代上限")?;
@@ -826,6 +828,7 @@ pub(super) fn run(
         "term_matrix" => terms(c, a, control)?.build(op, control),
         "vector_matrix" => dense(c, a, control)?.build(op, control),
         "matrix_clusters" => fit(op, c, a, control),
+        "matrix_neighbors" => neighbors::run(op, c, a, control),
         "matrix_projection" => projection(op, a, control),
         "map_members" => imported(op, c, a, control),
         "group_institutions" => {

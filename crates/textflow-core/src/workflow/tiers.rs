@@ -187,6 +187,7 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         "textrank" | "positionrank" | "topicrank" | "multipartiterank"
     );
     match (kind, key) {
+        ("matrix_neighbors", "query_object") => equals("neighbor_mode", "single"),
         ("group_institutions", "year_field") => equals("time_scope", "year"),
         ("group_institutions", "delimiters" | "aliases") => {
             require(get("counting") != "whole", "counting", "fractional")

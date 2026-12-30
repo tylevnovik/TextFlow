@@ -300,3 +300,119 @@ fn credited_institution_totals_and_distinct_support_use_separate_denominators() 
     assert!(run("group_institutions", c, &wrong, Some(&meta)).is_err());
     Ok(())
 }
+
+#[test]
+fn neighbors_retain_both_origins_and_distinguish_direction_and_reciprocity() -> Result<()> {
+    // Three coincident vectors in reverse order exercise both tie directions,
+    // a zero and an antipodal vector guard the full support of cosine.
+    let v = frame(json!([
+        {"doc":"d","v":"[-1,0]"},{"doc":"c","v":"[1,0]"},{"doc":"a","v":"[1,0]"},
+        {"doc":"b","v":"[1,0]"},{"doc":"e","v":"[0,0]"}
+    ]));
+    let m = run("vector_matrix", dense_params(), &v, None)?;
+    let pairs = |mode: &str, k: usize, min: f64, key: &str| {
+        run(
+            "matrix_neighbors",
+            json!({"neighbor_mode":mode,"neighbors":k,"min_cosine":min,"query_object":key}),
+            &m,
+            None,
+        )
+    };
+    let edges = pairs("outgoing", 1, 0., "")?;
+    assert_eq!(edges.audit["eligible"], 4);
+    assert_eq!(edges.audit["comparisons"], 6);
+    assert_eq!(edges.audit["excluded_count"], 1);
+    assert_eq!(edges.audit["unlinked_queries"], 1);
+    assert_eq!(edges.audit["not_selected"], 3);
+    assert_eq!(edges.rows.len(), 3);
+    for (i, (a, b, r)) in [("a", "b", Some(1)), ("b", "a", Some(1)), ("c", "a", None)]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(edges.rows[i]["source"], *a);
+        assert_eq!(edges.rows[i]["target"], *b);
+        assert_eq!(edges.rows[i]["reverse_rank"], json!(r));
+        assert_eq!(edges.rows[i]["neighbor_rank"], 1);
+        assert_eq!(edges.rows[i]["space_id"], m.audit["space_id"]);
+    }
+    let mutual = pairs("mutual", 1, 1., "")?;
+    assert_eq!(mutual.rows.len(), 1);
+    assert_eq!(mutual.origins[0], [Origin(0, 0), Origin(0, 1)]);
+    let both = pairs("union", 1, 1., "")?;
+    assert_eq!(both.rows.len(), 2);
+    assert_eq!(both.rows[1]["direction"], "undirected");
+    assert!(both.rows[1]["neighbor_rank"].is_null());
+    assert_eq!(both.rows[1]["reverse_rank"], 1);
+    assert_eq!(both.origins[1], [Origin(0, 0), Origin(0, 2)]);
+    let single = pairs("single", 6, -1., "d")?;
+    assert_eq!(single.rows.len(), 3);
+    assert_eq!(single.audit["comparisons"], 3);
+    assert!(
+        single
+            .rows
+            .iter()
+            .all(|r| r["similarity"] == -1. && r["reverse_rank"].is_null())
+    );
+    assert_eq!(single.rows[2]["neighbor_rank"], 3);
+    assert!(pairs("single", 1, 0., "e").is_err());
+    assert!(pairs("single", 1, 0., "missing").is_err());
+    assert!(pairs("outgoing", 0, 0., "").is_err());
+    assert!(pairs("bad", 1, 0., "").is_err());
+    assert!(pairs("union", 1, 1.1, "").is_err());
+    let empty = pairs("single", 2, 0., "d")?;
+    assert!(empty.rows.is_empty());
+    assert!(empty.columns.iter().any(|v| v == "similarity"));
+    Ok(())
+}
+
+#[test]
+fn neighbors_agree_with_full_order_for_every_signed_query() -> Result<()> {
+    let rows = (0..83)
+        .map(|i| {
+            let v = (0..16)
+                .map(|j| ((i + 2) * (j + 3) * 7 % 23) as f64 - 10.)
+                .collect::<Vec<_>>();
+            json!({"doc":format!("v{i:02}"),"v":v})
+        })
+        .collect::<Vec<_>>();
+    let matrix = run("vector_matrix", dense_params(), &frame(json!(rows)), None)?;
+    let points = matrix
+        .rows
+        .iter()
+        .map(|r| serde_json::from_str::<Vec<f64>>(r["vector"].as_str().unwrap()).unwrap())
+        .collect::<Vec<_>>();
+    let cfg = json!({"neighbor_mode":"outgoing","neighbors":13,"min_cosine":-1.});
+    let nearest = run("matrix_neighbors", cfg, &matrix, None)?;
+    assert_eq!(nearest.rows.len(), 83 * 13);
+    let mut ranks = vec![vec![None; 83]; 83];
+    for (i, v) in points.iter().enumerate() {
+        let mut expected = points
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(j, w)| {
+                (
+                    j,
+                    v.iter()
+                        .zip(w)
+                        .map(|(a, b)| a * b)
+                        .sum::<f64>()
+                        .clamp(-1., 1.),
+                )
+            })
+            .collect::<Vec<_>>();
+        expected.sort_by(|(a, x), (b, y)| y.partial_cmp(x).unwrap().then(a.cmp(b)));
+        for (rank, &(j, sim)) in expected.iter().take(13).enumerate() {
+            ranks[i][j] = Some(rank + 1);
+            let h = &nearest.rows[13 * i + rank];
+            assert_eq!(h["source"], matrix.rows[i]["object_id"]);
+            assert_eq!(h["target"], matrix.rows[j]["object_id"]);
+            assert!((h["similarity"].as_f64().unwrap() - sim).abs() < 1e-12);
+            assert_eq!(nearest.origins[13 * i + rank], [Origin(0, i), Origin(0, j)]);
+        }
+    }
+    for (r, p) in nearest.rows.iter().zip(&nearest.origins) {
+        assert_eq!(r["reverse_rank"], json!(ranks[p[1].1][p[0].1]));
+    }
+    Ok(())
+}
