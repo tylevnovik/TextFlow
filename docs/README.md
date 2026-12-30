@@ -15,6 +15,7 @@
 - [操作精灵的 18 步练习](tutorial-samples.md) · 选轨道交通、电池回收或海绵城市的公开文件，导入、建表、连线、回查证据并比较两次运行
 - [分析我自己的资料](tutorial-samples.md#分析我自己的资料) · 14 步完成真实文件的预览、导入、词频分析和导出
 - [八个进阶工坊](tutorial-samples.md#八个进阶工坊) · 在已有项目练习筛选、停用词、复核、对照、语义分析和运行检查
+- [组合工作流与追溯原文](workflow-system.md) · 表格整理、矩阵、网络、跨图选择、可复用流程和分支状态
 - [工作流节点怎么调](workflow-parameters.md) · 按用途找节点、核对输入输出，调整处理步骤和分析参数
 - [从表格做词云和排行](workflow-parameters.md#从表格做词云和排行) · 直接接词频表、粘贴数据或复用历史表，选择权重并保存当前图
 - [三个参考项目](examples.md) · 用 NASA 光学论文和专利的英文题名检查抽样和分析结果
@@ -59,6 +60,7 @@
 
 ## 性能与选型
 
+- [四批算法审查与优化报告](algorithm-optimization-report-2026-12-30.md) · CPU、GPU、语义推理与核心文件读写的实测结果
 - [中英文关键词评测](benchmark-keywords.md) · 真实摘要命中率、MMR 去冗余和性能对照
 - [计算基准](benchmark.md) · 测试口径、复现命令与结果
 - [推理引擎评测](benchmark-inference.md) · ATEC、LCQMC、T2Retrieval 与 XNLI 的测试条件及结果
