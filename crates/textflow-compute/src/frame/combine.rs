@@ -107,6 +107,13 @@ pub(crate) fn join_keys(cfg: &Value) -> Vec<String> {
     keys
 }
 
+pub(super) fn joined_name(columns: &[String], name: &str) -> String {
+    let mut dest = name.to_owned();
+    while columns.contains(&dest) {
+        dest.push_str("_right");
+    }
+    dest
+}
 fn plan_join<'a>(
     a: &Frame,
     b: &'a Frame,
@@ -124,10 +131,7 @@ fn plan_join<'a>(
         if keys.contains(name) {
             continue;
         }
-        let mut dest = name.clone();
-        while columns.contains(&dest) {
-            dest.push_str("_right");
-        }
+        let dest = joined_name(&columns, name);
         fresh(&mut columns, &dest)?;
         extra.push((name, dest));
     }

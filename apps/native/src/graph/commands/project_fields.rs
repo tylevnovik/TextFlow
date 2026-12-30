@@ -423,9 +423,19 @@ fn effective(kind: &str, key: &str, alias: &str, cfg: &Value) -> Vec<Value> {
 
 /// Suggest only fields of this wire, without querying the database on the UI thread.
 pub(super) fn input_fields(g: &Workflow, id: &str, slot: usize, ws: &Workspace) -> Choices {
-    textflow_core::views::input_columns(g, id, slot, |id| ws.artifact_columns(id))
+    let schema = textflow_core::views::input_schema(g, id, slot, |id| ws.artifact_schema(id));
+    schema
+        .columns
         .iter()
-        .map(|s| column(s))
+        .map(|s| {
+            if let Some(metric) = schema.measures.get(s) {
+                let m = metric.meaning();
+                (s.clone(), format!("{} · {} · {s}", m.label, m.unit))
+            } else {
+                // Generic inputs do not inherit built-in interpretations by name.
+                (s.clone(), s.clone())
+            }
+        })
         .collect()
 }
 

@@ -114,7 +114,10 @@ impl View {
     }
     pub(in crate::native::pipeline) fn sheet(&self) -> Result<Sheet<'_>> {
         let mut sheet = Sheet::json(&self.key, &self.label, &self.frame.rows)?;
-        sheet.fields = self.frame.columns.clone();
+        if sheet.fields != self.frame.columns {
+            sheet.fields = self.frame.columns.clone();
+            sheet.measures = textflow_files::metrics::known(sheet.key, &sheet.fields).into();
+        }
         Ok(sheet)
     }
 }
@@ -274,7 +277,7 @@ impl Flow<'_> {
                     } else {
                         plan.history_headers
                             .get(field(c, "artifact_id"))
-                            .cloned()
+                            .map(|s| s.columns.clone())
                             .unwrap_or_default()
                     };
                     let mut data = super::source(self.db, c)?;

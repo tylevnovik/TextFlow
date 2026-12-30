@@ -426,6 +426,9 @@ pub const DICTIONARIES: [&str; 8] = [
 impl Workspace {
     /// Frozen column names from the selected source or historical artifact.
     pub fn artifact_columns(&self, artifact: &str) -> Vec<String> {
+        self.artifact_schema(artifact).columns
+    }
+    pub fn artifact_schema(&self, artifact: &str) -> crate::views::Schema {
         self.current_project
             .iter()
             .flat_map(|p| {
@@ -437,13 +440,7 @@ impl Workspace {
                 )
             })
             .find(|a| a["artifact_id"] == artifact || a["id"] == artifact)
-            .map(|a| {
-                rows(&a["columns"])
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
+            .map(crate::views::Schema::archive)
             .unwrap_or_default()
     }
 }

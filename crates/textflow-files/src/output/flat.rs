@@ -91,6 +91,7 @@ impl<'a> Sheet<'a> {
             count,
             chart_rows: 0..count,
             scan: Some((fields.clone(), scan)),
+            measures: crate::metrics::known(key, &fields).into(),
             fields,
             check: None,
             digest: Default::default(),

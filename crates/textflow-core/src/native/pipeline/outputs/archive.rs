@@ -15,6 +15,7 @@ struct Stored {
     key: String,
     label: String,
     rows: Rows,
+    measures: Option<std::sync::Arc<textflow_files::metrics::Measures>>,
 }
 enum TableSource {
     Snapshot,
@@ -30,6 +31,12 @@ impl Stored {
             let info = crate::retrieval::audit(&run["execution_plan"], &self.key);
             crate::retrieval::describe_legacy_scores(info, records);
         }
+        self.measures = rows(&run["artifacts"])
+            .iter()
+            .find(|a| {
+                a["result_key"] == self.key && a["kind"] == "table" && a["metric_codes"].is_object()
+            })
+            .map(|a| textflow_files::metrics::archived(a).into());
         let base = textflow_compute::result_base(&self.key);
         let keyword = matches!(
             base,
@@ -48,6 +55,15 @@ impl Stored {
 }
 impl ArchiveTable for Stored {
     fn sheet(&self) -> Result<Sheet<'_>> {
+        let mut sheet = self.contents()?;
+        if let Some(m) = &self.measures {
+            sheet.measures = m.clone();
+        }
+        Ok(sheet)
+    }
+}
+impl Stored {
+    fn contents(&self) -> Result<Sheet<'_>> {
         match &self.rows {
             Rows::Dynamic(v) => Sheet::json(&self.key, &self.label, v),
             Rows::Packed(rows) => {
@@ -111,6 +127,7 @@ fn decode_checked(
     Ok(Stored {
         key: key.to_string(),
         label: label.to_string(),
+        measures: None,
         rows,
     })
 }
@@ -441,6 +458,7 @@ mod tests {
         let plain = Stored {
             key: packed.key.clone(),
             label: packed.label.clone(),
+            measures: None,
             rows: Rows::Dynamic(data),
         };
         assert_eq!(packed.sheet()?.digest()?, plain.sheet()?.digest()?);

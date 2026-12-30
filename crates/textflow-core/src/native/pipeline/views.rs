@@ -289,6 +289,7 @@ fn map_frame(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> 
 mod checkpoints;
 pub(super) use checkpoints::Checkpoints;
 mod evaluation;
+mod metrics;
 mod panels;
 use evaluation::View;
 pub(super) use evaluation::{Problems, evaluate};
@@ -337,6 +338,7 @@ pub(super) fn run(
     files
         .notes
         .extend(views.iter().filter_map(View::study_note));
+    plan.name_measures(&mut files.sheets);
     for sheet in &mut files.sheets {
         sheet.set_checkpoint(&check);
     }

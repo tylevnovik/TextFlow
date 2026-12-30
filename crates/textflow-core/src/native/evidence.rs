@@ -372,9 +372,19 @@ pub(super) fn trace(
     } else {
         "证据"
     };
-    let info = json!({"id":id,"filename":format!("{title} · {key} · {} 行",n),"format":"evidence","storage":"snapshot",
+    let mut info = json!({"id":id,"filename":format!("{title} · {key} · {} 行",n),"format":"evidence","storage":"snapshot",
         "columns":frame.columns,"row_count":n,"sha256":sha,"source_bytes":bytes.len(),"snapshot_bytes":snapshot.len(),
         "created_at":store::now()?,"origin_run":rid,"origin_key":key,"origin_artifact":a["artifact_id"],"mode":mode});
+    if matches!(mode, "selected" | "upstream")
+        && let Some(base) = proof.steps.first().and_then(|s| s["key"].as_str())
+        && let Some(original) = header(run, base)
+    {
+        let mut measures = textflow_files::metrics::archived(original);
+        measures.retain(|k, _| frame.columns.contains(k));
+        if !measures.is_empty() {
+            info["metric_codes"] = json!(measures);
+        }
+    }
     task.commit("核对证据版本", "将原运行的记录固定到项目")?;
     store::mutate(source.root(), pid, |db, m| {
         if let Some(existing) = rows(&m["table_sources"])

@@ -1,6 +1,30 @@
 //! Discover dynamic columns once per loaded table. A later batch of rows
 //! can contain fields absent from the preview or selected rows.
 use super::*;
+use textflow_core::views::metrics;
+
+fn aliasable(key: &str) -> bool {
+    let base = textflow_core::result_base(key);
+    matches!(
+        base,
+        "source_rows"
+            | "joined_table"
+            | "matched_table"
+            | "unmatched_table"
+            | "passed_table"
+            | "blocked_table"
+            | "approved_payload"
+            | "blocked_payload"
+            | "wasm_table"
+    ) || base.starts_with("wasm_table__")
+        || textflow_core::views::TABLE_STEPS
+            .iter()
+            .any(|s| s.2 == base && s.0 != "term_set")
+}
+fn variable_title<'a>(name: &'a str, measures: &metrics::Measures) -> &'a str {
+    measures.get(name).map_or(name, |m| m.meaning().label)
+}
+
 use std::{
     borrow::Cow,
     collections::HashSet,
@@ -799,6 +823,21 @@ impl Studio {
             ),
         }
     }
+    fn active_measures(&self, keys: &[String]) -> metrics::Measures {
+        let key = &self.analysis.key;
+        self.ws
+            .current_project
+            .as_ref()
+            .filter(|_| self.analysis.quick.is_none())
+            .and_then(|p| p.latest())
+            .and_then(|r| {
+                rows(&r["artifacts"])
+                    .iter()
+                    .find(|a| a["result_key"] == *key && a["kind"] == "table")
+            })
+            .map(metrics::archived)
+            .unwrap_or_else(|| metrics::known(key, keys))
+    }
     pub(crate) fn result_columns(&self) -> grid::Columns {
         if self.analysis.comparison.is_some() {
             return self.count_columns();
@@ -817,6 +856,13 @@ impl Studio {
             keys.as_ref()
         };
         let mut columns = visible(order, self.panel_width, &self.analysis.columns);
+        if aliasable(&self.analysis.key) {
+            let measures = self.active_measures(&keys);
+            for (key, name, _) in &mut columns {
+                *name = variable_title(key, &measures).to_owned();
+            }
+            return columns;
+        }
         for (key, name, _) in &mut columns {
             if let Some((_, label)) = fields.iter().find(|(k, _)| k == key) {
                 *name = (*label).to_owned();
@@ -860,15 +906,19 @@ impl Studio {
             return;
         }
         let chosen = self.result_columns();
+        let measures = self.active_measures(&keys);
+        let variable = aliasable(&self.analysis.key);
         let plotted = self.figure_fields();
         let search = textflow_core::retrieval::is_search(&self.analysis.key);
         let cap = capacity(self.panel_width);
         let fields = keys
             .iter()
             .map(|k| {
-                Item::flag(
+                let item = Item::flag(
                     k,
-                    if k == "score" && search {
+                    if variable {
+                        variable_title(k, &measures)
+                    } else if k == "score" && search {
                         retrieval::label(self.retrieval_score())
                     } else {
                         plotted
@@ -877,7 +927,12 @@ impl Studio {
                             .map_or_else(|| heading(&keys, k), |(_, label)| *label)
                     },
                     chosen.iter().any(|(key, _, _)| key == k),
-                )
+                );
+                if let Some(metric) = measures.get(k) {
+                    item.hint(format!("{k} · {}", metric.explanation()))
+                } else {
+                    item
+                }
             })
             .collect();
         self.show(

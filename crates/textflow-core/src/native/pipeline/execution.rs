@@ -228,6 +228,7 @@ impl Job<'_> {
             files.sheets.push(view.sheet()?);
             files.notes.extend(view.study_note());
         }
+        target.plan.name_measures(&mut files.sheets);
         for table in &mut files.sheets {
             table.set_checkpoint(&check);
         }

@@ -12,6 +12,8 @@ mod combine;
 pub(crate) use combine::join_keys;
 pub use combine::{JoinForecast, forecast_join};
 mod derive;
+mod meaning;
+pub use meaning::Schema;
 pub mod object;
 #[cfg(test)]
 mod tests;

@@ -447,7 +447,28 @@ impl Report<'_> {
                 }
                 write!(file, "</tr>")?;
             }
-            write!(file, "</tbody></table></div></section>")?;
+            write!(file, "</tbody></table></div>")?;
+            if fields
+                .iter()
+                .any(|(key, _)| table.measures.contains_key(*key))
+            {
+                write!(
+                    file,
+                    "<details class=\"metrics\"><summary>指标、单位与分母</summary><dl>"
+                )?;
+                for &(key, _) in fields {
+                    if let Some(metric) = table.measures.get(key) {
+                        write!(
+                            file,
+                            "<dt>{}</dt><dd>{}</dd>",
+                            escape(key),
+                            escape(&metric.explanation())
+                        )?;
+                    }
+                }
+                write!(file, "</dl></details>")?;
+            }
+            write!(file, "</section>")?;
         }
         writeln!(
             file,

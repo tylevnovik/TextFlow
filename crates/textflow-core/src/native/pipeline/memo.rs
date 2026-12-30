@@ -359,6 +359,7 @@ mod tests {
         let mut t = Table {
             key: "table".into(),
             columns: vec![],
+            measures: Default::default(),
             lineage: None,
             count: 81,
             data: Arc::new(vec![0, 1, 2, 3]),

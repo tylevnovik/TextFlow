@@ -100,7 +100,7 @@ pub struct Plan {
     inputs: Vec<Vec<usize>>,
     pub options: Options,
     pub(super) history_runs: HashMap<String, String>,
-    pub(super) history_headers: HashMap<String, Vec<String>>,
+    pub(super) history_headers: HashMap<String, crate::views::Schema>,
     pub(super) review_sets:
         HashMap<String, std::result::Result<textflow_compute::frame::Frame, String>>,
     pub(super) access: Option<(std::path::PathBuf, String)>,

@@ -43,6 +43,7 @@ pub struct Table {
     pub(super) data: Arc<Vec<u8>>,
     pub(super) preview: Value,
     pub(super) columns: Vec<String>,
+    pub(super) measures: Arc<textflow_files::metrics::Measures>,
     pub(super) lineage: Option<Arc<Vec<u8>>>,
 }
 impl Table {
@@ -129,7 +130,11 @@ impl Archive<'_> {
         self.records.push(json!({"columns":columns,"has_origins":t.lineage.is_some(),"artifact_id":id,"result_key":t.key,"run_id":self.run,"node_id":node,"kind":kind,
             "path":format!("project.db:artifacts/{id}/payload"),"preview_path":format!("project.db:artifacts/{id}/preview"),
             "row_count":t.count,"preview_rows":preview}));
-        Ok(self.records.last_mut().unwrap())
+        let record = self.records.last_mut().unwrap();
+        if !t.measures.is_empty() {
+            record["metric_codes"] = json!(t.measures.as_ref());
+        }
+        Ok(record)
     }
 }
 
@@ -191,6 +196,7 @@ pub fn persist(
         let t = Table {
             key: e.node.clone(),
             columns: vec![],
+            measures: Default::default(),
             lineage: None,
             count: 1,
             data: Arc::new(compressed(&info)?),
@@ -205,6 +211,7 @@ pub fn persist(
     archive.table(&Table {
         key: "report_files".into(),
         columns: vec![],
+        measures: Default::default(),
         lineage: None,
         count: files.len(),
         preview: json!(files),
@@ -641,6 +648,7 @@ mod projection {
             Ok(Table {
                 key: "样本".to_string(),
                 columns: vec!["n".into()],
+                measures: Default::default(),
                 lineage: None,
                 count: rows.len(),
                 data: Arc::new(compressed(&json!(rows))?),

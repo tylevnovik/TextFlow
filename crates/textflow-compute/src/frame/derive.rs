@@ -1,5 +1,11 @@
 use super::*;
 
+pub(super) fn projection_names(entry: &str) -> (&str, &str) {
+    entry
+        .split_once('=')
+        .map_or((entry, entry), |(l, r)| (l.trim(), r.trim()))
+}
+
 pub(super) fn project(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
     let selected = list(cfg, "columns");
     let mut columns = vec![];
@@ -8,11 +14,7 @@ pub(super) fn project(input: &Frame, cfg: &Value, control: &RunControl) -> Resul
         return input.project(0..input.rows.len(), control);
     }
     for entry in &selected {
-        let (from, to) = entry
-            .split_once('=')
-            .map_or((entry.as_str(), entry.as_str()), |(l, r)| {
-                (l.trim(), r.trim())
-            });
+        let (from, to) = projection_names(entry);
         input.require(from)?;
         fresh(&mut columns, to)?;
         source.push(from);

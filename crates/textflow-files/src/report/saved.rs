@@ -18,6 +18,13 @@ impl ArchiveTable for StoredTable {
     }
 }
 
+struct Preview {
+    data: StoredTable,
+    count: usize,
+    fields: Vec<String>,
+    measures: std::sync::Arc<crate::metrics::Measures>,
+}
+
 /// Output state for a single private staging directory. The caller owns
 /// decoding, progress and scheduling. Each added sheet can be dropped before
 /// reading the next one, retaining only the chart and HTML preview.
@@ -31,7 +38,7 @@ pub struct ArchiveWriter<'a> {
     book: Option<StreamBook>,
     charts: Vec<charts::Chart>,
     chart_sources: Vec<String>,
-    preview: Vec<(StoredTable, usize, Vec<String>)>,
+    preview: Vec<Preview>,
     files: Vec<PathBuf>,
     seen: HashSet<String>,
 }
@@ -154,7 +161,12 @@ impl ArchiveWriter<'_> {
                 label: sheet.label.to_owned(),
                 rows: visible,
             };
-            preview.push((preview_table, sheet.count, sheet.fields));
+            preview.push(Preview {
+                data: preview_table,
+                count: sheet.count,
+                fields: sheet.fields,
+                measures: sheet.measures,
+            });
         }
 
         Ok(())
@@ -208,9 +220,16 @@ impl ArchiveWriter<'_> {
         if formats.html {
             let mut views = vec![];
             let mut counts = HashMap::new();
-            for (table, count, fields) in &preview {
+            for Preview {
+                data: table,
+                count,
+                fields,
+                measures,
+            } in &preview
+            {
                 let mut sheet = Sheet::json(&table.key, &table.label, &table.rows)?;
                 sheet.fields.clone_from(fields);
+                sheet.measures.clone_from(measures);
                 counts.insert(table.key.as_str(), *count);
                 views.push(sheet);
             }

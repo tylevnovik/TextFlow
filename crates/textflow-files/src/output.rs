@@ -50,6 +50,8 @@ pub struct Sheet<'a> {
     pub key: &'a str,
     pub label: &'a str,
     pub fields: Vec<String>,
+    /// Display metadata only. It must never affect the row stream or CSV/XLSX identity.
+    pub measures: std::sync::Arc<crate::metrics::Measures>,
     pub count: usize,
     row: std::sync::Arc<Fetch<'a>>,
     stream: std::sync::Arc<Stream<'a>>,
@@ -79,6 +81,7 @@ impl<'a> Sheet<'a> {
         Ok(Self {
             key,
             label,
+            measures: crate::metrics::known(key, &fields).into(),
             fields,
             count: records.len(),
             chart_rows: 0..records.len(),
@@ -103,6 +106,7 @@ impl<'a> Sheet<'a> {
         Ok(Self {
             key,
             label,
+            measures: crate::metrics::known(key, &fields).into(),
             fields,
             count: records.len(),
             chart_rows: 0..records.len(),

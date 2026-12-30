@@ -284,8 +284,17 @@ impl Plan {
             .iter()
             .filter(|n| !n.bypassed() && n.node_type == "table_input")
             .map(|n| field(&n.config, "artifact_id"))
-            .filter(|id| !id.is_empty() && !crate::native::table_source::is_input(id))
+            .filter(|id| !id.is_empty())
             .collect::<HashSet<_>>();
+        if !wanted.is_empty() {
+            for a in rows(&m["table_sources"]) {
+                let id = field(a, "id");
+                if wanted.remove(id) && a["format"] == "evidence" && a["metric_codes"].is_object() {
+                    self.history_headers
+                        .insert(id.into(), crate::views::Schema::archive(a));
+                }
+            }
+        }
         if !wanted.is_empty() {
             for a in rows(&m["run_history"])
                 .iter()
@@ -294,10 +303,7 @@ impl Plan {
             {
                 let id = field(a, "artifact_id");
                 if a["kind"] == "table" && wanted.remove(id) {
-                    let columns = rows(&a["columns"])
-                        .iter()
-                        .filter_map(|c| c.as_str().map(str::to_owned))
-                        .collect();
+                    let columns = crate::views::Schema::archive(a);
                     self.history_runs
                         .insert(id.into(), field(a, "run_id").into());
                     self.history_headers.insert(id.into(), columns);

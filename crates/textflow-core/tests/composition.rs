@@ -2316,3 +2316,103 @@ fn row_subset_export_reloads_full_archive_in_display_order_and_rejects_stale_ind
     assert_eq!(c.stored("source_rows")?[0]["label"], "other");
     Ok(())
 }
+
+#[test]
+fn column_units_survive_history_renames_and_reissued_reports_without_name_guessing() -> Result<()> {
+    use textflow_core::views::{input_schema, metrics::Metric};
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    c.run()?;
+    c.open()?;
+    let freq = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "frequency_table")
+        .unwrap();
+    let id = field(freq, "artifact_id").to_string();
+    assert_eq!(
+        c.ws.artifact_schema(&id).measures["avg_per_doc"],
+        Metric::TfPerHit
+    );
+    c.g = Workflow::default();
+    let root = c.node("table_input", json!({"artifact_id":id}));
+    let project = c.node(
+        "select_columns",
+        json!({"columns":"term,df=tf,tf=次数,avg_per_doc,coverage_ratio=比例"}),
+    );
+    let sort = c.node("sort_rows", json!({"field":"tf","limit":3}));
+    let chart = c.node("map_terms", json!({"weight_field":"tf","combine":"reject"}));
+    let cloud = c.node("word_cloud", json!({}));
+    let article = c.node("save_html_report", json!({}));
+    c.wire(&root, &project)?;
+    c.wire(&project, &sort)?;
+    c.wire(&sort, &chart)?;
+    c.edge(&chart, "weighted_terms", &cloud, "terms_in")?;
+    c.edge(&sort, "sorted_rows", &article, "report_in")?;
+    let spec = input_schema(&c.g, &chart, 0, |x| c.ws.artifact_schema(x));
+    assert_eq!(spec.measures["tf"], Metric::Df);
+    assert_eq!(spec.measures["次数"], Metric::Tf);
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{}", c.last()["errors"]);
+    let coded = |key: &str| {
+        rows(&c.last()["artifacts"])
+            .iter()
+            .find(|a| a["result_key"] == key)
+            .unwrap()
+    };
+    let sort_schema = textflow_core::views::Schema::archive(coded("sorted_rows"));
+    assert_eq!(sort_schema.measures, spec.measures);
+    assert_eq!(
+        textflow_core::views::Schema::archive(coded("term_cloud")).measures["weight"],
+        Metric::Df
+    );
+    let dir = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|p| p.id == c.pid)
+        .unwrap()
+        .path;
+    let output = rows(&c.ws.current_project.as_ref().unwrap().results["report_files"])
+        .iter()
+        .find_map(Value::as_str)
+        .unwrap();
+    let check = |body: &str| {
+        assert!(body.contains("<dt>tf</dt><dd>含词文档数（篇）"));
+        assert!(body.contains("<dt>次数</dt><dd>总词频（次）"));
+        assert!(body.contains("总词频 ÷ 含词文档数") && body.contains("含词文档数 ÷ 范围内文档数"));
+        assert!(!body.contains("<dt>tf</dt><dd>总词频"));
+    };
+    check(&std::fs::read_to_string(dir.join(output))?);
+    let params = json!({"project_id":c.pid,"scope":"current","current_table":"sorted_rows","formats":["html"],"run_id":c.last()["run_id"]});
+    let output = c.session.execute(ExportProject, &params, |_| {})?.value;
+    check(&std::fs::read_to_string(field(
+        &output["files"][0],
+        "path",
+    ))?);
+    let query = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"sorted_rows","mode":"selected","index":0});
+    let trace = c.session.execute(TraceEvidence, &query, |_| {})?.value;
+    let mut payload = trace["query"].clone();
+    payload["project_id"] = c.pid.clone().into();
+    payload["sha256"] = trace["sha256"].clone();
+    let pinned = c.session.execute(PinEvidence, &payload, |_| {})?.value;
+    let source = field(&pinned["source"], "id");
+    c.open()?;
+    assert_eq!(c.ws.artifact_schema(source).measures["tf"], Metric::Df);
+    c.g = Workflow::default();
+    let pinned_source = c.node("table_input", json!({"artifact_id":source}));
+    let passthrough = c.node("select_columns", json!({"columns":"term,tf"}));
+    c.wire(&pinned_source, &passthrough)?;
+    c.run()?;
+    let artifact = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "selected_rows")
+        .unwrap();
+    assert_eq!(
+        textflow_core::views::Schema::archive(artifact).measures["tf"],
+        Metric::Df
+    );
+    Ok(())
+}

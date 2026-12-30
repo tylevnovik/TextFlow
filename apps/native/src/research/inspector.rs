@@ -66,6 +66,34 @@ fn describe(fields: &mut Vec<Item>, b: &NodeBinding, run: Option<&Value>) {
     if !outputs.is_empty() {
         fields.push(Item::paired_note("输出交给谁", outputs));
     }
+    if let Some(r) = run {
+        for o in &b.outputs {
+            let Some(a) = rows(&r["artifacts"])
+                .iter()
+                .find(|a| a["result_key"] == o.key && a["kind"] == "table")
+            else {
+                continue;
+            };
+            let metrics = textflow_core::views::metrics::archived(a);
+            if !metrics.is_empty() {
+                let descriptions = rows(&a["columns"])
+                    .iter()
+                    .filter_map(|c| {
+                        let name = c.as_str()?;
+                        let m = metrics.get(name)?.meaning();
+                        Some([
+                            format!("{} · {name}", m.label),
+                            format!("{} · {}", m.unit, m.definition),
+                        ])
+                    })
+                    .collect();
+                fields.push(Item::paired_note(
+                    &format!("{} · 指标与分母", o.label),
+                    descriptions,
+                ));
+            }
+        }
+    }
     if !b.delivery.is_empty() {
         fields.push(Item::note(
             "写出范围 · 仅限已产生的表",

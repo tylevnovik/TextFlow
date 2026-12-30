@@ -9,6 +9,7 @@ pub use input::{
     Delimiter, FileReader, ReadOptions, Table, TextEncoding, TextUnit, from_json, read, value_text,
     visit, year,
 };
+pub mod metrics;
 mod output;
 pub use output::safe_text as spreadsheet_text;
 pub use output::{Cell, Sheet, clipboard_row, write_csv, write_workbook};

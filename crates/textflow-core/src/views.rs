@@ -12,9 +12,12 @@ pub use promote::{FigureEdit, chart_kinds, history_indices};
 pub use reviews::review_choices;
 mod schema;
 pub use frame::column_slot;
-pub use schema::input_columns;
+pub(crate) use schema::inherited_ports;
+pub use schema::{input_columns, input_schema};
 pub use textflow_compute::frame::STEPS as TABLE_STEPS;
+pub use textflow_compute::frame::Schema;
 use textflow_compute::frame::object;
+pub use textflow_files::metrics;
 pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
     [
         ("table_input", "数据表输入"),
