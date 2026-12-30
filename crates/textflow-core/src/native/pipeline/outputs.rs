@@ -45,6 +45,10 @@ fn sink(node: &Node) -> (&'static str, &'static str, &'static str, Formats) {
             fmt.xlsx = node.config["export_xlsx"] != false;
             ("xlsx", "outputs", "tables", fmt)
         }
+        "save_svg" => {
+            fmt.svg = node.config["export_svg"] != false;
+            ("svg", "charts", "charts", fmt)
+        }
         "save_png" => {
             fmt.png = node.config["export_png"] != false;
             ("png", "charts", "charts", fmt)
@@ -80,7 +84,7 @@ pub(super) fn delivery_keys(plan: &Plan, node: &Node) -> std::collections::HashS
 }
 pub(super) fn enabled(n: &Node) -> bool {
     let fmt = sink(n).3;
-    fmt.csv || fmt.xlsx || fmt.html || fmt.png
+    fmt.csv || fmt.xlsx || fmt.html || fmt.images()
 }
 
 pub(super) fn validate_sink(node: &Node) -> Result<()> {
@@ -258,7 +262,7 @@ pub(super) fn write<'a>(
             .iter()
             .filter(|s| {
                 s.count > 0
-                    && (!formats.png
+                    && (!formats.images()
                         || paths
                             .iter()
                             .any(|file| file.chart_table.as_deref() == Some(s.key)))
@@ -275,7 +279,7 @@ pub(super) fn write<'a>(
                 .to_string_lossy()
                 .to_string();
             if rename {
-                file = if matches!(format, "csv" | "png") {
+                file = if matches!(format, "csv" | "png" | "svg") {
                     format!("{prefix}-{file}")
                 } else {
                     format!("{prefix}.{format}")
@@ -457,7 +461,7 @@ pub(in crate::native) fn export(
         );
     }
     if !legacy && scope != "original" {
-        crate::export::check_current_png(&formats, current)?;
+        crate::export::check_current_chart(&formats, current)?;
     }
     let inventory = crate::export::Inventory::read(run);
     let from_snapshot =
@@ -503,7 +507,7 @@ pub(in crate::native) fn export(
                 files.push(json!({"path":dest.join(name),"format":fmt,"chart_table":chart_table}));
             }
             ensure!(
-                !crate::export::png_only(&formats)
+                !crate::export::images_only(&formats)
                     || current.is_empty()
                     || files.iter().any(|file| file["chart_table"] == current),
                 "当前表没有可绘制的数据，未保存其他表的图。请勾选 CSV、Excel 或 HTML。"

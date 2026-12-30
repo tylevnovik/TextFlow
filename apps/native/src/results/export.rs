@@ -3,15 +3,16 @@ use super::*;
 mod subsets;
 use subsets::Subsets;
 use textflow_core::export::{
-    Inventory, QuickScope, Table, chart_limit, check_current_png, is_audit, png_only, quick_scope,
-    quick_tables,
+    Inventory, QuickScope, Table, chart_limit, check_current_chart, images_only, is_audit,
+    quick_scope, quick_tables,
 };
 
-const FORMATS: [(&str, &str); 5] = [
+const FORMATS: [(&str, &str); 6] = [
     ("xlsx", "Excel 工作簿  ·  XLSX"),
     ("csv", "独立数据表  ·  CSV"),
     ("png", "批量报告图  ·  PNG"),
     ("html", "分析报告  ·  HTML"),
+    ("svg", "批量矢量图  ·  SVG"),
     ("json", "统计数据  ·  JSON"),
 ];
 
@@ -40,7 +41,7 @@ fn estimate(tables: &[&Table], formats: &[&str]) -> String {
     if formats.is_empty() {
         return "请选择至少一种格式".into();
     }
-    let images = if formats.contains(&"png") {
+    let images = if formats.contains(&"png") || formats.contains(&"svg") {
         tables.iter().map(|t| chart_limit(&t.key)).sum::<usize>()
     } else {
         0
@@ -49,16 +50,16 @@ fn estimate(tables: &[&Table], formats: &[&str]) -> String {
         .iter()
         .map(|ext| match *ext {
             "csv" => tables.len(),
-            "png" => images,
+            "png" | "svg" => images,
             _ => 1,
         })
         .sum::<usize>();
     if count == 0 {
-        "无适用的 PNG，请选其他格式".into()
+        "没有可绘图的数据，请选其他格式".into()
     } else if images > 0 {
         format!("预计至多 {count} 个文件")
-    } else if formats.contains(&"png") {
-        format!("预计 {count} 个文件，无适用的 PNG")
+    } else if formats.contains(&"png") || formats.contains(&"svg") {
+        format!("预计 {count} 个文件，没有可绘图的数据")
     } else {
         format!("预计 {count} 个文件")
     }
@@ -106,7 +107,7 @@ fn filter_notice(filtered: bool, current: Option<&Table>, formats: &[&str]) -> S
 }
 
 fn breakdown(all: &[Table], selected: &[&Table], formats: &[&str]) -> String {
-    let images_only = png_only(formats);
+    let images_only = images_only(formats);
     let candidates = selected
         .iter()
         .copied()
@@ -131,15 +132,15 @@ fn breakdown(all: &[Table], selected: &[&Table], formats: &[&str]) -> String {
         lines.push("HTML 每表预览前 12 行。内嵌图按所选整表统计，预览外的逐篇标签用行号或通用名称代替。请核对项目名和汇总标签。".into());
     }
     if images_only {
-        lines.push("只保存 PNG 图片，数据不足时跳过。需要表格请勾选 CSV 或 Excel。".into());
-    } else if formats.contains(&"png") {
+        lines.push("只保存图片，数据不足时跳过。需要表格请勾选 CSV 或 Excel。".into());
+    } else if formats.contains(&"png") || formats.contains(&"svg") {
         lines.push(format!(
             "可出报告图 · {}。数据不足时跳过，不采用屏幕上的中心词和筛选。",
             list(selected.iter().copied().filter(|t| chart_limit(&t.key) > 0))
         ));
     }
-    if formats.contains(&"png") {
-        lines.push("批量 PNG 按所选整表作图，图中可能含预览外的文档编号、标题或机构名。".into());
+    if formats.contains(&"png") || formats.contains(&"svg") {
+        lines.push("批量图片按所选整表作图，图中可能含预览外的文档编号、标题或机构名。".into());
     }
     if candidates.iter().any(|t| is_classification(&t.key)) {
         lines.push(CLASSIFICATION_NOTE.into());
@@ -175,12 +176,12 @@ fn quick_preview(
     let formats = checked(items);
     let mut details = breakdown(all, &selected, &formats);
     if let QuickScope::Current(key) = scope
-        && let Err(error) = check_current_png(&formats, key)
+        && let Err(error) = check_current_chart(&formats, key)
     {
         return (error.to_string(), details);
     }
     let warning = match scope {
-        _ if png_only(&formats) => "仅保存报告图。分享前请检查图中文字和数据。".into(),
+        _ if images_only(&formats) => "仅保存报告图。分享前请检查图中文字和数据。".into(),
         QuickScope::Full => format!(
             "逐篇分词 {} 行，规则命中 {} 行。{}，分享前核对明细。",
             counts["filtered_documents"].as_u64().unwrap_or_default(),
@@ -221,7 +222,7 @@ fn quick_preview(
         .iter()
         .find(|t| t.key == active && counts[active].as_u64() == Some(t.rows));
     let notice = filter_notice(filtered, current, &formats);
-    let size = if png_only(&formats) {
+    let size = if images_only(&formats) {
         "仅报告图".into()
     } else if let Some(t) = current
         && matches!(scope, QuickScope::Current(_))
@@ -266,7 +267,7 @@ impl ProjectPreview {
             |t| format!("当前表 · {} {} 行", t.label, t.rows),
         );
         if scope != "original"
-            && let Err(error) = check_current_png(&formats, &self.active)
+            && let Err(error) = check_current_chart(&formats, &self.active)
         {
             return (error.to_string(), current);
         }
@@ -286,14 +287,14 @@ impl ProjectPreview {
             } else {
                 "从运行记录重建"
             };
-            let warning = if png_only(&formats) && active.is_some() {
+            let warning = if images_only(&formats) && active.is_some() {
                 "仅保存报告图，当前表无法出图时会停止导出。"
             } else if tables.iter().any(|t| is_audit(&t.key)) {
                 "含逐篇词项或规则明细，分享前请核对原文。"
             } else {
                 "部分表可能含标题、原文片段或机构名。"
             };
-            let size = if png_only(&formats) {
+            let size = if images_only(&formats) {
                 "仅图片".into()
             } else {
                 format!("{} 张表", tables.len())
@@ -372,12 +373,14 @@ impl ProjectPreview {
         } else {
             "请核对表清单及逐篇内容后再分享。".to_owned()
         };
-        lines.push("原样复制所选格式，保留原格式设置。HTML 为预览，PNG 为已生成的报告图。".into());
+        lines.push(
+            "原样复制所选格式，保留原格式设置。HTML 为预览，PNG 和 SVG 为已生成的报告图。".into(),
+        );
         if formats.contains(&"html") {
             lines.push("原 HTML 可能在图中保留预览外的文档编号和标题。需要隐藏这些标签时，请从运行记录重建。".into());
         }
-        if formats.contains(&"png") {
-            lines.push("原 PNG 可能含文档编号、标题或机构名，请核对后再分享。".into());
+        if formats.contains(&"png") || formats.contains(&"svg") {
+            lines.push("原图可能含文档编号、标题或机构名，请核对后再分享。".into());
         }
         let notice = filter_notice(self.filtered, active, &included);
         (
@@ -449,7 +452,7 @@ impl Studio {
             .commit("开始导出", move |s, v, w, cx| {
                 let formats = enabled(&v)?;
                 if v["scope"] == "current" {
-                    check_current_png(&formats, &key)?;
+                    check_current_chart(&formats, &key)?;
                 }
                 let pick = subsets.request(field(&v, "scope"))?;
                 let scope = if pick.is_null() {
@@ -512,9 +515,9 @@ impl Studio {
             }
             fields.push(Item::pick("scope", "导出范围", "include", choices));
         }
-        for (key, label) in FORMATS.into_iter().take(4) {
+        for (key, label) in FORMATS.into_iter().filter(|(k, _)| *k != "json") {
             let on = key == "xlsx"
-                || rebuild
+                || (rebuild && key != "svg")
                 || inventory.published_files(key) > 0
                 || files
                     .iter()
@@ -595,7 +598,7 @@ impl Studio {
                 field(&v, "scope")
             };
             if scope != "original" {
-                check_current_png(&formats, &current)?;
+                check_current_chart(&formats, &current)?;
             }
             let from_snapshot = rebuild
                 || scope == "current"
@@ -646,7 +649,9 @@ pub(super) fn receipt(export: &Value, filtered: bool) -> Option<Item> {
         ));
     }
     let images_only = !rows(&export["files"]).is_empty()
-        && rows(&export["files"]).iter().all(|f| f["format"] == "png");
+        && rows(&export["files"])
+            .iter()
+            .all(|f| matches!(f["format"].as_str(), Some("png" | "svg")));
     let labels = |tables: &Value| {
         rows(tables)
             .iter()
@@ -662,10 +667,15 @@ pub(super) fn receipt(export: &Value, filtered: bool) -> Option<Item> {
     };
     if !rows(&export["tables"]).is_empty() {
         if images_only {
-            return Some(Item::note(
-                "已生成报告图 · 仅 PNG",
-                labels(&export["tables"]),
-            ));
+            let images = rows(&export["files"]);
+            let title = if images.iter().all(|f| f["format"] == "svg") {
+                "已生成报告图 · 仅 SVG"
+            } else if images.iter().all(|f| f["format"] == "png") {
+                "已生成报告图 · 仅 PNG"
+            } else {
+                "已生成报告图 · PNG 和 SVG"
+            };
+            return Some(Item::note(title, labels(&export["tables"])));
         }
         let scope = match field(export, "quick_scope") {
             "summary" => "快速统计汇总",
@@ -705,7 +715,7 @@ pub(super) fn receipt(export: &Value, filtered: bool) -> Option<Item> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, Studio, checked, receipt, value};
+    use super::{Form, Studio, Table, checked, estimate, receipt, value};
     use serde_json::json;
 
     fn set(form: &mut Form, key: &str, text: &str) {
@@ -869,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn png_only_cannot_silently_switch_to_another_table() {
+    fn images_only_cannot_silently_switch_to_another_table() {
         let run = json!({"run_id":"r","artifacts":[
             {"kind":"table","result_key":"frequency_table","row_count":7},
             {"kind":"table","result_key":"term_document_table","row_count":80},
@@ -899,5 +909,32 @@ mod tests {
         let data = json!({"tables":[{"key":"frequency_table","label":"词频","rows":7}],
             "files":[{"format":"png","chart_table":"frequency_table"}]});
         assert_eq!(receipt(&data, true).unwrap().value, "词频");
+        let mut vectors = data.clone();
+        vectors["files"][0]["format"] = "svg".into();
+        assert_eq!(
+            receipt(&vectors, true).unwrap().label,
+            "已生成报告图 · 仅 SVG"
+        );
+        vectors["files"]
+            .as_array_mut()
+            .unwrap()
+            .push(data["files"][0].clone());
+        assert!(
+            receipt(&vectors, true)
+                .unwrap()
+                .label
+                .ends_with("PNG 和 SVG")
+        );
+        assert_eq!(
+            estimate(
+                &[&Table {
+                    key: "frequency_table".into(),
+                    label: "词频".into(),
+                    rows: 7
+                }],
+                &["svg", "png"]
+            ),
+            "预计至多 2 个文件"
+        );
     }
 }

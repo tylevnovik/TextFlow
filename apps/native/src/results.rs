@@ -1469,6 +1469,7 @@ mod tests {
         let run = json!({"workflow_name":"词频","run_id":"r1"});
         for (files, checked) in [
             (vec![json!("output.csv")], vec!["xlsx", "csv"]),
+            (vec![json!("fig.svg")], vec!["xlsx", "svg"]),
             (
                 vec![json!("report.html"), json!("chart.png")],
                 vec!["xlsx", "png", "html"],
@@ -1488,6 +1489,7 @@ mod tests {
                     "csv",
                     "png",
                     "html",
+                    "svg",
                     "from_snapshot",
                     "include_audit",
                     ""
@@ -1500,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn archive_and_missing_files_rebuild_all_formats_with_audit_opt_in() {
+    fn archive_and_missing_files_rebuild_with_vectors_and_audit_opt_in() {
         let run = json!({"workflow_name":"词频","run_id":"r1"});
         for form in [
             Studio::export_options(
@@ -1524,6 +1526,7 @@ mod tests {
                     ("csv", "true"),
                     ("png", "true"),
                     ("html", "true"),
+                    ("svg", "false"),
                     ("include_audit", "false"),
                 ]
             );

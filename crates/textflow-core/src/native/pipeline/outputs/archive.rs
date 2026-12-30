@@ -31,12 +31,19 @@ impl Stored {
             let info = crate::retrieval::audit(&run["execution_plan"], &self.key);
             crate::retrieval::describe_legacy_scores(info, records);
         }
-        self.measures = rows(&run["artifacts"])
+        if let Some(artifact) = rows(&run["artifacts"])
             .iter()
-            .find(|a| {
-                a["result_key"] == self.key && a["kind"] == "table" && a["metric_codes"].is_object()
-            })
-            .map(|a| textflow_files::metrics::archived(a).into());
+            .find(|a| a["result_key"] == self.key && a["kind"] == "table")
+        {
+            if artifact["metric_codes"].is_object() {
+                self.measures = Some(textflow_files::metrics::archived(artifact).into());
+            }
+            let label = field(artifact, "sheet_label");
+            if !label.is_empty() {
+                self.label = label.to_owned();
+                return self;
+            }
+        }
         let base = textflow_compute::result_base(&self.key);
         let keyword = matches!(
             base,
@@ -480,6 +487,7 @@ mod tests {
                         csv: true,
                         xlsx: true,
                         png: false,
+                        svg: false,
                     },
                     96,
                     [Ok(source)],

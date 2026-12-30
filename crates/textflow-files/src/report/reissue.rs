@@ -79,7 +79,7 @@ mod tests {
             sheets: vec![Sheet::json("frequency_table", "词频", &rows)?],
         };
         let (files, _) = sheet.write_prepared(origin.path(), Formats::all(), 140, Some(&cache))?;
-        assert_eq!(files.len(), 4);
+        assert_eq!(files.len(), 5);
         sheet.title = "使用缓存";
         sheet.summary = vec![("耗时", "0 ms".into())];
         sheet.notes = vec!["run_B <x>".into()];

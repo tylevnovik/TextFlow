@@ -217,7 +217,10 @@ pub(super) fn validate(root: &Path) -> Result<BTreeSet<PathBuf>> {
             "Invalid or duplicate node {name}"
         );
     }
-    ensure!(types.len() == 49, "Expected 49 base entries");
+    ensure!(
+        types.len() == 50 && types.contains("save_svg"),
+        "Expected 50 base entries including SVG export"
+    );
     ensure!(
         manifest["source_set"] == "nasa-ntrs-public"
             && manifest["seed_format"] == "sqlite-delta-v1"

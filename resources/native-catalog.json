@@ -5027,6 +5027,110 @@
       }
     },
     {
+      "type": "save_svg",
+      "title": "保存 SVG",
+      "category": "output",
+      "description": "将可绘制的表或已配置图形分别导出为矢量图。保留真实文字和数据标记，可放大或插入论文。",
+      "inputs": [
+        {
+          "port_id": "render_in",
+          "port_type": "AnyRenderable",
+          "label": "图像输入",
+          "allow_multiple": true
+        }
+      ],
+      "outputs": [
+        {
+          "port_id": "artifact",
+          "port_type": "ExportArtifact",
+          "label": "导出产物",
+          "artifact_kind": "export"
+        }
+      ],
+      "params": [
+        {
+          "param_id": "file_prefix",
+          "label": "文件名前缀",
+          "kind": "string",
+          "default_value": "charts",
+          "description": ""
+        },
+        {
+          "param_id": "export_svg",
+          "label": "启用 SVG 导出",
+          "kind": "boolean",
+          "default_value": true,
+          "description": ""
+        },
+        {
+          "param_id": "chart_top_n",
+          "label": "排行榜条目上限",
+          "kind": "number",
+          "default_value": 10,
+          "description": "每张条形图最多显示的项目数。散点图、关系图、热图和词云单独排版。"
+        },
+        {
+          "param_id": "wordcloud_limit",
+          "label": "词云候选词上限",
+          "kind": "number",
+          "default_value": 52,
+          "description": "仅用于项目关键词词云。按得分选择候选词，实际显示数受画布空间限制。"
+        }
+      ],
+      "runtime": {
+        "step_id": "export",
+        "executor": "export.save_svg",
+        "cacheable": false,
+        "previewable": true,
+        "output_node": true,
+        "parallel_safe": true
+      },
+      "graph": {
+        "size": {
+          "w": 300,
+          "h": 220
+        },
+        "default_position": {
+          "x": 5340,
+          "y": 980
+        },
+        "toolbox_order": 431,
+        "starter_roles": []
+      },
+      "ui": {
+        "schema_version": "1.0",
+        "layout": [
+          {
+            "widget": "text",
+            "config_key": "file_prefix",
+            "label": "文件名前缀"
+          },
+          {
+            "widget": "switch",
+            "config_key": "export_svg",
+            "label": "启用 SVG 导出"
+          },
+          {
+            "widget": "number",
+            "config_key": "chart_top_n",
+            "label": "排行榜条目上限",
+            "min": 1,
+            "max": 15,
+            "step": 1
+          },
+          {
+            "widget": "number",
+            "config_key": "wordcloud_limit",
+            "label": "词云候选词上限",
+            "min": 1,
+            "max": 52,
+            "step": 1
+          }
+        ],
+        "summary_template": "SVG · {file_prefix}"
+      }
+    },
+    {
       "type": "save_xlsx",
       "title": "保存 XLSX",
       "category": "output",

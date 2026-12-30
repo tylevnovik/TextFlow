@@ -721,6 +721,7 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
     c.wire(&inputs, &network)?;
     let report = c.node("save_html_report", json!({}));
     let png = c.node("save_png", json!({"chart_dpi":96}));
+    let svg = c.node("save_svg", json!({"file_prefix":"矢量图"}));
     let cases = [
         (
             "trend_chart",
@@ -756,6 +757,7 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
             &chart,
         )?;
         c.edge(&chart, &out, &png, "render_in")?;
+        c.edge(&chart, &out, &svg, "render_in")?;
         c.edge(&chart, &out, &report, "report_in")?;
         ids.push(chart);
     }
@@ -765,6 +767,7 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
         assert_eq!(c.record(id)["status"], "completed", "{}", c.record(id));
     }
     let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(c.last()["status"], "completed", "{}", c.last()["errors"]);
     assert_eq!(p.result_counts["network_plot"], 2);
     assert_eq!(p.result_counts["distribution_plot__2"], 2);
     assert_eq!(p.result_counts["trend_plot"], 6);
@@ -780,11 +783,22 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
         .path;
     let mut figures = 0;
     let mut embeds = 0;
+    let mut vectors = vec![];
     for file in rows(&p.results["report_files"]) {
         let path = dir.join(file.as_str().unwrap());
         if path.extension().unwrap() == "png" {
             assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
             figures += 1;
+        } else if path.extension().unwrap() == "svg" {
+            assert!(
+                path.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("矢量图-")
+            );
+            let vector = std::fs::read_to_string(path)?;
+            assert!(vector.contains("<svg") && vector.contains("</svg>"));
+            vectors.push(vector);
         } else if path.extension().unwrap() == "html" {
             let html = std::fs::read_to_string(path)?;
             embeds += html.matches("<svg ").count();
@@ -796,6 +810,40 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
     }
     assert_eq!(figures, 8);
     assert_eq!(embeds, 8);
+    assert_eq!(vectors.len(), 8);
+    let rerender=c.session.execute(ExportProject,&json!({"project_id":c.pid,"run_id":c.last()["run_id"],"scope":"rebuild","formats":["svg"]}),|_|{})?.value;
+    for f in rows(&rerender["files"]) {
+        let restored = std::fs::read_to_string(field(f, "path"))?;
+        if !vectors.contains(&restored) {
+            let (n, a) = vectors
+                .iter()
+                .map(|s| {
+                    (
+                        s.chars()
+                            .zip(restored.chars())
+                            .take_while(|(a, b)| a == b)
+                            .count(),
+                        s,
+                    )
+                })
+                .max_by_key(|(n, _)| *n)
+                .unwrap();
+            let excerpt = |s: &str| {
+                s.chars()
+                    .skip(n.saturating_sub(22))
+                    .take(120)
+                    .collect::<String>()
+            };
+            anyhow::bail!(
+                "{} archived SVG changed at {n}, orig={} reissue={}",
+                f["chart_table"],
+                excerpt(a),
+                excerpt(&restored)
+            );
+        }
+        assert_eq!(f["format"], "svg");
+    }
+    assert_eq!(rows(&rerender["files"]).len(), 8);
     let mut save = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"current_chart":{
         "key":"trend_plot","title":"趋势","query":"","sort":null,"sort_label":"原顺序","visible":2,
         "loaded":6,"total":6,"selected":0,"selection":"测试",

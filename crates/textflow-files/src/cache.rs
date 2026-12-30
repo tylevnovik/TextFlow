@@ -256,6 +256,12 @@ impl Fingerprint {
         }
         Ok(value.0.finalize().into())
     }
+    pub(crate) fn svg(content: &str) -> Key {
+        let mut digest = Sha256::new();
+        digest.update(b"svg");
+        digest.update(content.as_bytes());
+        digest.finalize().into()
+    }
     pub(crate) fn png(svg: &str, dpi: u32) -> Key {
         let mut value = Sha256::new();
         value.update(b"png");

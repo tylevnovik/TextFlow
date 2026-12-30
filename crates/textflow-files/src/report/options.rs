@@ -86,7 +86,7 @@ impl ExportOptions {
             !formats.html || (1..=1000).contains(&self.preview_rows),
             "每表展示行数应在 1 到 1000 之间"
         );
-        if formats.png || (formats.html && self.include_charts) {
+        if formats.images() || (formats.html && self.include_charts) {
             ensure!(
                 (1..=ChartOptions::MAX_TOP_N).contains(&self.charts.top_n),
                 "排行榜条目上限应在 1 到 15 之间"

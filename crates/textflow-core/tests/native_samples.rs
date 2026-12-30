@@ -242,7 +242,7 @@ fn catalog_connected_graph() -> Result<()> {
             + textflow_core::views::NODES.len(),
         ws.node_definitions.len()
     );
-    assert_eq!(keys.len(), 49);
+    assert_eq!(keys.len(), 50);
     let mut years = ws
         .corpus
         .iter()
@@ -372,6 +372,12 @@ fn catalog_connected_graph() -> Result<()> {
             "result_gate",
             "metric_table_in",
         ),
+        (
+            "frequency_statistics",
+            "frequency_table",
+            "save_svg",
+            "render_in",
+        ),
         ("join_results", "joined_table", "result_gate", "payload_in"),
         (
             "result_gate",
@@ -401,7 +407,7 @@ fn catalog_connected_graph() -> Result<()> {
         .execute(SaveProject, &project.workflow_patch(&graph), |_| {})?
         .workspace
         .unwrap();
-    assert_eq!(save.workflow().unwrap().nodes.len(), 49);
+    assert_eq!(save.workflow().unwrap().nodes.len(), 50);
     let run = |s: &mut Session| -> Result<_> {
         Ok(s.execute(
             RunWorkflow,
@@ -416,7 +422,7 @@ fn catalog_connected_graph() -> Result<()> {
     let first = run(&mut session)?;
     let r = first.latest().unwrap();
     let plan = &r["execution_plan"];
-    assert_eq!(rows(&r["node_runs"]).len(), 47);
+    assert_eq!(rows(&r["node_runs"]).len(), 48);
     assert_eq!(plan["shared_inputs"]["group_index"], 1);
     let counts = &first.result_counts;
     assert_eq!(counts["time_bucket_assignments"], 180);

@@ -53,7 +53,7 @@ pub(super) fn parse(node: &Node) -> Result<ExportOptions> {
             options.workbook.autofilter,
         )?;
     }
-    if formats.png {
+    if formats.images() {
         options.charts.top_n = number("chart_top_n", "排行榜条目上限", options.charts.top_n)?;
         options.charts.wordcloud_limit = number(
             "wordcloud_limit",

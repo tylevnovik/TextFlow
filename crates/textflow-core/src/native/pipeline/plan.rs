@@ -39,7 +39,13 @@ pub(crate) const VECTORS: [&str; 7] = [
     "document_clustering",
     "institution_topic_analysis",
 ];
-pub(crate) const SINKS: [&str; 4] = ["save_csv", "save_xlsx", "save_png", "save_html_report"];
+pub(crate) const SINKS: [&str; 5] = [
+    "save_csv",
+    "save_xlsx",
+    "save_png",
+    "save_svg",
+    "save_html_report",
+];
 pub(crate) const RESOURCES: [&str; 3] = [
     "dictionary_input",
     "overlay_dictionary_rules",

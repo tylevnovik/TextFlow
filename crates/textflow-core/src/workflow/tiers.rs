@@ -372,10 +372,11 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             "term_source",
             "keywords",
         ),
-        ("save_csv" | "save_png" | "save_xlsx" | "save_html_report", _) => {
+        ("save_csv" | "save_png" | "save_svg" | "save_xlsx" | "save_html_report", _) => {
             let switch = match kind {
                 "save_csv" => "export_csv",
                 "save_png" => "export_png",
+                "save_svg" => "export_svg",
                 "save_xlsx" => "export_xlsx",
                 _ => "export_html_report",
             };

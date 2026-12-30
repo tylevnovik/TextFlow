@@ -364,6 +364,7 @@ mod tests {
             key: "table".into(),
             columns: vec![],
             measures: Default::default(),
+            sheet_label: None,
             audit_owner: None,
             lineage: None,
             count: 81,

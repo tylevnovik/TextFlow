@@ -46,6 +46,19 @@ fn html_limits_document_labels_without_changing_the_ranking_or_png() -> Result<(
         assert!(!html.contains("保密"), "{key}");
         assert!(chart.svg.contains("保密"), "{key}");
         assert_eq!(chart.svg, charts(key, &rows)?[0].svg, "{key}");
+        let with_svg = configured_with_sources(
+            &tables,
+            None,
+            options,
+            Formats {
+                svg: true,
+                html: true,
+                ..Default::default()
+            },
+            |_| {},
+        )?;
+        assert_eq!(with_svg[0].svg, chart.svg);
+        assert_eq!(with_svg[0].embedded(), html);
         if key.ends_with("__2") {
             assert!(html.contains("复核 &amp; 对照") && html.contains("可见"));
         }

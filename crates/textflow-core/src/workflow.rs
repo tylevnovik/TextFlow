@@ -395,7 +395,7 @@ impl Workflow {
                 && self.node(&link.to_node).is_some_and(|target| {
                     matches!(
                         target.node_type.as_str(),
-                        "save_csv" | "save_xlsx" | "save_png" | "save_html_report"
+                        "save_csv" | "save_xlsx" | "save_png" | "save_svg" | "save_html_report"
                     ) && target.inputs.iter().any(|port| {
                         port.port_id == link.to_port
                             && port.extra.get("allow_multiple") == Some(&Value::Bool(true))

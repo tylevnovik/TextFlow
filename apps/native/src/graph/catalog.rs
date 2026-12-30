@@ -367,6 +367,10 @@ catalog! {
          "把支持绘图的分析结果存成图片，可调整分辨率",
          "高频词排行 → 可插入文档的 PNG 图",
          "可绘图的结果", "PNG 图片", "保存 PNG 图表导出 图片导出 排行榜 词云 DPI"),
+        ("save_svg", PencilLine, "导出 SVG 图",
+         "保存能放大和编辑文字的图形，每幅图单独导出",
+         "词云和趋势 → 两个 SVG 文件",
+         "可绘图的结果", "SVG 矢量图", "保存 SVG 图表导出 矢量图片 论文 插图 词云"),
         ("save_html_report", FileChartColumn, "导出网页报告",
          "生成可在浏览器里打开的报告，可附图表和审计摘要",
          "分析表和图 → 浏览器可打开的报告",
@@ -460,7 +464,7 @@ mod tests {
         }
         assert_eq!(
             kinds.len(),
-            63 + textflow_core::workflow::DOCUMENT_NODES.len() + textflow_core::views::NODES.len()
+            64 + textflow_core::workflow::DOCUMENT_NODES.len() + textflow_core::views::NODES.len()
         );
         assert_eq!(ENTRIES.len(), kinds.len());
         assert!(entry("wasm_abc").is_none());

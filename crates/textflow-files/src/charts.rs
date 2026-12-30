@@ -255,7 +255,7 @@ pub(crate) fn configured_with_sources(
                 base,
                 options.charts.top_n,
                 preview,
-                formats.png,
+                formats.images(),
             )?);
         } else {
             render_sheet(s, base, &mut out, cache, options.charts)?;

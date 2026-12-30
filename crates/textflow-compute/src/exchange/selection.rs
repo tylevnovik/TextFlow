@@ -90,7 +90,7 @@ pub fn export_selected_cancellable(
         .collect())
 }
 
-/// As above, retaining the source key for every PNG (including word clouds).
+/// As above, retaining the source key for every PNG or SVG (including word clouds).
 pub fn export_selected_files(
     report: &Report,
     dir: &Path,
@@ -155,7 +155,7 @@ pub fn export_rows(
             if let Some(order) = rows {
                 anyhow::ensure!(
                     matches!(scope, QuickScope::Current(_))
-                        && !formats.png
+                        && !formats.images()
                         && !formats.html
                         && !include_json
                         && selected.len() == 1,
@@ -190,7 +190,7 @@ pub fn export_rows(
                 Ok(Some(path))
             };
             let render = || -> Result<Vec<textflow_files::OutputFile>> {
-                if !(formats.csv || formats.xlsx || formats.html || formats.png) {
+                if !(formats.csv || formats.xlsx || formats.html || formats.images()) {
                     return Ok(vec![]);
                 }
                 let (files, _) = view.write_scheduled(stage, formats, 320, None, &|| {

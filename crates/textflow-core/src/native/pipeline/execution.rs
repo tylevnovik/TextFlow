@@ -106,7 +106,7 @@ impl Job<'_> {
         if cold.mode == crate::resources::Mode::Normal
             && !cold.tight()
             && cold.estimate.threads > 1
-            && (plan.has("save_png") || plan.has("save_html_report"))
+            && (plan.has("save_png") || plan.has("save_svg") || plan.has("save_html_report"))
         {
             runtime::install(|| {
                 rayon::spawn(|| {

@@ -19,7 +19,7 @@ pub(crate) fn parse_formats(p: &Value, allow_json: bool) -> Result<Vec<&str>> {
             && selected.len() == formats.len()
             && formats
                 .iter()
-                .all(|s| matches!(*s, "csv" | "xlsx" | "png" | "html")
+                .all(|s| matches!(*s, "csv" | "xlsx" | "png" | "svg" | "html")
                     || (allow_json && *s == "json")),
         "请至少选择一种有效格式"
     );
@@ -32,6 +32,7 @@ pub(crate) fn formats(names: &[&str]) -> textflow_files::Formats {
         xlsx: names.contains(&"xlsx"),
         html: names.contains(&"html"),
         png: names.contains(&"png"),
+        svg: names.contains(&"svg"),
     }
 }
 
@@ -182,16 +183,16 @@ pub fn chart_limit(key: &str) -> usize {
     }
 }
 
-pub fn png_only(formats: &[&str]) -> bool {
-    !formats.is_empty() && formats.iter().all(|&ext| ext == "png")
+pub fn images_only(formats: &[&str]) -> bool {
+    !formats.is_empty() && formats.iter().all(|&ext| matches!(ext, "png" | "svg"))
 }
 
 /// Check before dispatching and again on the worker. A supported table may
 /// still have no usable data, so staging checks the rendered images too.
-pub fn check_current_png(formats: &[&str], current: &str) -> Result<()> {
+pub fn check_current_chart(formats: &[&str], current: &str) -> Result<()> {
     ensure!(
-        !png_only(formats) || current.is_empty() || chart_limit(current) > 0,
-        "当前表没有对应的 PNG 报告图。请勾选 CSV、Excel 或 HTML 保存当前表。"
+        !images_only(formats) || current.is_empty() || chart_limit(current) > 0,
+        "当前表没有对应的 PNG 或 SVG 报告图。请勾选 CSV、Excel 或 HTML 保存当前表。"
     );
     Ok(())
 }
@@ -202,7 +203,10 @@ pub(crate) fn delivered<'a>(
     files: &[Value],
 ) -> Vec<&'a Table> {
     let mut tables = tables.into_iter().collect::<Vec<_>>();
-    if files.iter().all(|file| file["format"] == "png") {
+    if files
+        .iter()
+        .all(|file| matches!(file["format"].as_str(), Some("png" | "svg")))
+    {
         tables.retain(|t| files.iter().any(|file| file["chart_table"] == t.key));
     }
     tables
@@ -280,7 +284,7 @@ impl Inventory {
         formats.iter().any(|&ext| {
             self.published_files(ext) == 0
                 || (!current.is_empty()
-                    && (ext != "png" || chart_limit(current) > 0)
+                    && (!matches!(ext, "png" | "svg") || chart_limit(current) > 0)
                     && !self
                         .published_keys(ext)
                         .is_some_and(|keys| keys.contains(current)))

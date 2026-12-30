@@ -431,7 +431,7 @@ impl QuickResult {
         };
         let scope = crate::export::quick_scope(scope_name, field(p, "current_table"))?;
         if let crate::export::QuickScope::Current(key) = scope {
-            crate::export::check_current_png(&formats, key)?;
+            crate::export::check_current_chart(&formats, key)?;
         }
         let control = &control.clone().guard_memory();
         control.start();

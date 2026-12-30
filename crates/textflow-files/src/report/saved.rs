@@ -135,7 +135,7 @@ impl ArchiveWriter<'_> {
                 workbook.add(&sheet)?;
             }
         }
-        if formats.png || formats.html {
+        if formats.images() || formats.html {
             let rendered = charts::configured_with_sources(
                 std::slice::from_ref(&sheet),
                 None,
@@ -254,6 +254,10 @@ impl ArchiveWriter<'_> {
             .into_iter()
             .map(|path| OutputFile::binary(path, None))
             .collect::<Vec<_>>();
+        if formats.svg {
+            let (svg, _) = Report::svg_files(dir, &charts, &chart_sources, None, check)?;
+            files.extend(svg);
+        }
         if formats.png {
             let (mut png, _) = Report::png_files(dir, &charts, dpi, None, available, check)?;
             Report::bind_chart_sources(&mut png, chart_sources)?;
@@ -296,7 +300,7 @@ mod tests {
                 rows,
             })],
         )?;
-        assert_eq!(files.len(), 4);
+        assert_eq!(files.len(), 5);
         let html = std::fs::read_to_string(root.path().join("report.html"))?;
         assert!(
             html.contains("99 行") && html.contains("<th>extra</th>") && !html.contains("last row")

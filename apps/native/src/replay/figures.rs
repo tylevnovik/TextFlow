@@ -118,6 +118,14 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         workflow::Position { x: 7820., y: 2640. },
     );
     g.node_mut(&export).unwrap().config["file_prefix"] = "paper-panels".into();
+    let svg = g.add(
+        ws.definition("save_svg").context("missing vector output")?,
+        workflow::Position { x: 7820., y: 2940. },
+    );
+    g.node_mut(&svg).unwrap().config["file_prefix"] = "paper-plots".into();
+    for (source, port) in [(&trend, "trend_plot"), (&value, "value_plot")] {
+        g.connect(source, port, &svg, "render_in", &ws.port_compatibility)?;
+    }
     g.connect(
         &trend,
         "trend_plot",
@@ -449,6 +457,19 @@ impl Host {
                 .find(|name| name.ends_with("paper-panels.html"))
                 .context("missing composition")?;
             let body = std::fs::read_to_string(root.join(file))?;
+            let vectors = rows(&p.results["report_files"])
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|file| file.contains("paper-plots-") && file.ends_with(".svg"))
+                .collect::<Vec<_>>();
+            ensure!(vectors.len() == 2, "linked SVG files missing");
+            for file in vectors {
+                let plotted = std::fs::read_to_string(root.join(file))?;
+                ensure!(
+                    plotted.contains("<svg") && body.contains(plotted.trim()),
+                    "diagram differs between HTML and SVG"
+                );
+            }
             ensure!(
                 body.matches("<figcaption>").count() == 2
                     && body.contains("一个词在每篇论文中最多计一次。")

@@ -39,6 +39,7 @@ fn compressed(v: &Value) -> Result<Vec<u8>> {
 
 pub struct Table {
     pub(super) key: String,
+    pub(super) sheet_label: Option<String>,
     /// Historical-only audit data, excluded from the active result tables.
     pub(super) audit_owner: Option<String>,
     pub(super) count: usize,
@@ -78,6 +79,7 @@ impl Table {
             preview: serde_json::to_value(&changes.rows[..changes.rows.len().min(50)])?,
             measures: Default::default(),
             lineage: None,
+            sheet_label: None,
             audit_owner: Some(owner.node_id.clone()),
         })
     }
@@ -165,6 +167,9 @@ impl Archive<'_> {
             "path":format!("project.db:artifacts/{id}/payload"),"preview_path":format!("project.db:artifacts/{id}/preview"),
             "row_count":t.count,"preview_rows":preview}));
         let record = self.records.last_mut().unwrap();
+        if let Some(label) = &t.sheet_label {
+            record["sheet_label"] = json!(label);
+        }
         if !t.measures.is_empty() {
             record["metric_codes"] = json!(t.measures.as_ref());
         }
@@ -239,6 +244,7 @@ pub fn persist(
             key: e.node.clone(),
             columns: vec![],
             measures: Default::default(),
+            sheet_label: None,
             audit_owner: None,
             lineage: None,
             count: 1,
@@ -255,6 +261,7 @@ pub fn persist(
         key: "report_files".into(),
         columns: vec![],
         measures: Default::default(),
+        sheet_label: None,
         audit_owner: None,
         lineage: None,
         count: files.len(),
@@ -703,6 +710,7 @@ mod projection {
                 key: "样本".to_string(),
                 columns: vec!["n".into()],
                 measures: Default::default(),
+                sheet_label: None,
                 audit_owner: None,
                 lineage: None,
                 count: rows.len(),

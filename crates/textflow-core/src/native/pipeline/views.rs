@@ -52,11 +52,11 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
         for (s, _, _) in links.filter(|(s, _, _)| is_view(&s.node_type)) {
             ensure!(!s.bypassed(), "「{}」的上游已停用", node.label);
             ensure!(
-                kind != "save_png"
+                !matches!(kind, "save_png" | "save_svg")
                     || matches!(s.node_type.as_str(), "word_cloud" | "ranking_chart")
                     || textflow_compute::frame::object::operation(&s.node_type)
                         .is_some_and(|o| o.role == "Figure"),
-                "请先连接可绘图的视图节点，再导出 PNG"
+                "请先连接可绘图的视图节点，再导出图片"
             );
         }
         return Ok(());

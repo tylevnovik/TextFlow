@@ -19,7 +19,7 @@ pub(super) fn choosing(k: &str) -> bool {
 pub(super) fn non_tabular(k: &str) -> bool {
     matches!(
         k,
-        "png" | "html" | "json" | "confirm_partial" | "include_audit" | "from_snapshot"
+        "png" | "svg" | "html" | "json" | "confirm_partial" | "include_audit" | "from_snapshot"
     )
 }
 impl Studio {

@@ -36,14 +36,19 @@ pub struct Formats {
     pub xlsx: bool,
     pub html: bool,
     pub png: bool,
+    pub svg: bool,
 }
 impl Formats {
+    pub fn images(self) -> bool {
+        self.png || self.svg
+    }
     pub fn all() -> Self {
         Self {
             csv: true,
             xlsx: true,
             html: true,
             png: true,
+            svg: true,
         }
     }
     pub fn csv() -> Self {
@@ -137,7 +142,7 @@ impl Report<'_> {
         if parallel
             && (formats.csv as usize
                 + formats.xlsx as usize
-                + (formats.html || formats.png) as usize)
+                + (formats.html || formats.images()) as usize)
                 > 1
         {
             use rayon::prelude::*;
@@ -152,6 +157,7 @@ impl Report<'_> {
                 },
                 Formats {
                     png: formats.png,
+                    svg: formats.svg,
                     html: formats.html,
                     ..Default::default()
                 },
@@ -233,9 +239,9 @@ impl Report<'_> {
             }
             files.push(OutputFile::binary(path, ticket));
         }
-        if formats.html || formats.png {
+        if formats.html || formats.images() {
             let mut sources = vec![];
-            let charts = if formats.png || options.include_charts {
+            let charts = if formats.images() || options.include_charts {
                 charts::configured_with_sources(&self.sheets, cache, options, formats, |key| {
                     sources.push(key.to_owned());
                 })?
@@ -260,6 +266,16 @@ impl Report<'_> {
                     chart_table: None,
                 });
             }
+            if formats.svg {
+                let (svg, n) = Self::svg_files(dir, &charts, &sources, cache, &|| {
+                    for s in &self.sheets {
+                        s.checkpoint()?;
+                    }
+                    Ok(())
+                })?;
+                hits.fetch_add(n, Ordering::Relaxed);
+                files.extend(svg);
+            }
             if formats.png {
                 let (mut png, n) = Self::png_files(dir, &charts, dpi, cache, available, &|| {
                     for sheet in &self.sheets {
@@ -282,6 +298,37 @@ impl Report<'_> {
             file.chart_table = Some(key);
         }
         Ok(())
+    }
+    fn svg_files(
+        dir: &Path,
+        charts: &[charts::Chart],
+        sources: &[String],
+        cache: Option<&ExportCache>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<(Vec<OutputFile>, usize)> {
+        ensure!(charts.len() == sources.len(), "图表与数据表清单不一致");
+        let mut files = Vec::with_capacity(charts.len());
+        let mut reused = 0;
+        for (chart, source) in charts.iter().zip(sources) {
+            check()?;
+            let path = dir.join(format!("{}.svg", chart.key));
+            let render = || -> Result<()> {
+                File::create_new(&path)?.write_all(chart.svg.as_bytes())?;
+                Ok(())
+            };
+            let ticket = if let Some(cache) = cache {
+                let key = Fingerprint::svg(&chart.svg);
+                reused += usize::from(cache.write(key, &path, render)?);
+                Some(key)
+            } else {
+                render()?;
+                None
+            };
+            let mut file = OutputFile::binary(path, ticket);
+            file.chart_table = Some(source.clone());
+            files.push(file);
+        }
+        Ok((files, reused))
     }
     fn png_files(
         dir: &Path,
@@ -561,7 +608,7 @@ mod tests {
         v.notes = vec!["再次运行".into()];
         assert_eq!(
             v.write_reusing(&next, Formats::all(), 160, Some(&cache))?.1,
-            3
+            4
         );
         assert_eq!(fs::read(next.join("frequency_table.csv"))?, original);
         assert_eq!(fs::read_to_string(&path)?, "手工修改");
@@ -574,7 +621,7 @@ mod tests {
         assert_eq!(
             v.write_reusing(&dir("three")?, Formats::all(), 240, Some(&cache))?
                 .1,
-            2
+            3
         );
         v.sheets = vec![Sheet::json("frequency_table", "词频", &changed)?];
         assert_eq!(
@@ -601,7 +648,7 @@ mod tests {
             sheets: vec![Sheet::json("frequency_table", "词频", &entries).unwrap()],
         };
         let exported = view.write(path.path(), Formats::all()).unwrap();
-        assert_eq!(exported.len(), 4);
+        assert_eq!(exported.len(), 5);
         let html = std::fs::read_to_string(path.path().join("report.html")).unwrap();
         assert!(html.contains("&amp;中文") && html.contains("<svg") && html.contains("&lt;img"));
         assert!(!html.contains("<script>") && !html.contains("<img "));
