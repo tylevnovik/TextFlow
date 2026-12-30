@@ -8,6 +8,7 @@ mod execution;
 pub use check::{Inspection, Issue, inspect_workflow};
 mod history;
 mod input;
+mod keyword_scopes;
 mod memo;
 pub use input::InputPreview;
 pub(super) mod outputs;
@@ -339,6 +340,7 @@ pub fn execute(
             exports,
             comparison,
             report_notes,
+            keyword_previews,
         } = &product;
         let mut trace = history::trace(&plan, report, &workflow_hash, &dictionary_hash, compile_ms);
         trace["execution_hash"] = json!(execution_hash);
@@ -385,6 +387,7 @@ pub fn execute(
         control.publish()?;
         notify(emit, 0.95, "记录节点预览和历史产物", &plan);
         let records = history::Details {
+            keyword_previews,
             plan: &plan,
             report,
             tables,

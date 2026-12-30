@@ -407,7 +407,7 @@ impl Report<'_> {
             file,
             "<h2>结果表</h2><p>每张表展示前 {preview_rows} 行，长文本在此处省略。表头右侧显示完整行数。</p>"
         )?;
-        for (index, table) in self.sheets.iter().enumerate().filter(|(_, t)| t.count > 0) {
+        for (index, table) in self.sheets.iter().filter(|t| t.count > 0).enumerate() {
             write!(
                 file,
                 "<section id=\"data-{index}\"><div class=\"cap\"><h3>{}</h3><b>{} 行</b></div><div class=\"scroll\" tabindex=\"0\"><table><thead><tr>",

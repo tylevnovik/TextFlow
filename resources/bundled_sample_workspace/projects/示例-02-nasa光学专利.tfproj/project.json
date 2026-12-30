@@ -969,12 +969,24 @@
             {
               "port_id": "keyword_table",
               "port_type": "KeywordTable",
-              "label": "关键词表",
+              "label": "全部关键词（含逐篇与项目）",
               "result_bundle_key": "keyword_result",
               "png_chart_ids": [
                 "project_keywords",
                 "keyword_wordcloud"
               ]
+            },
+            {
+              "port_id": "document_keyword_rows",
+              "port_type": "DocumentKeywords",
+              "label": "逐篇关键词",
+              "result_bundle_key": "document_keyword_rows"
+            },
+            {
+              "port_id": "project_keyword_rows",
+              "port_type": "ProjectKeywords",
+              "label": "项目关键词",
+              "result_bundle_key": "project_keyword_rows"
             }
           ],
           "config": {

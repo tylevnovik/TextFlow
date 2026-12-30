@@ -26,6 +26,8 @@ pub use corpus::branches::{
 };
 pub mod exchange;
 mod features;
+mod keyword_scopes;
+pub use keyword_scopes::{KEYWORD_SCOPES, KeywordRows};
 pub mod frame;
 pub use features::topics::{Algorithm, TopicModel};
 pub use features::yake::yake_field_tokens;
@@ -665,6 +667,9 @@ impl Tables {
             "similarity_table" => page(&self.similarity_table, limit),
             "selected_feature_terms" => page(&self.selected_feature_terms, limit),
             "keyword_result" => page(&self.keyword_result, limit),
+            _ if KEYWORD_SCOPES.contains(&result_base(key)) => {
+                page(self.scoped_keywords(key)?.rows, limit)
+            }
             "institution_keyword_cooccurrence" => {
                 page(&self.institution_keyword_cooccurrence, limit)
             }

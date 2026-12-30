@@ -46,6 +46,27 @@ pub struct Table {
     pub(super) lineage: Option<Arc<Vec<u8>>>,
 }
 impl Table {
+    /// Write a contiguous projection without allocating a Vec per source row.
+    pub(super) fn attach_range(&mut self, source: &str, start: usize) -> Result<()> {
+        struct Consecutive(std::ops::Range<usize>);
+        impl serde::Serialize for Consecutive {
+            fn serialize<S: serde::Serializer>(
+                &self,
+                s: S,
+            ) -> std::result::Result<S::Ok, S::Error> {
+                s.collect_seq(
+                    self.0
+                        .clone()
+                        .map(|index| [textflow_compute::frame::Origin(0, index)]),
+                )
+            }
+        }
+        let entries = Consecutive(start..start + self.count);
+        self.lineage = Some(Arc::new(gzip(|w| {
+            Ok(serde_json::to_writer(w, &([source], entries))?)
+        })?));
+        Ok(())
+    }
     pub(super) fn attach(
         &mut self,
         inputs: &[String],
@@ -367,6 +388,7 @@ pub fn ms(ms: f64) -> f64 {
     (ms * 1000.).round() / 1000.
 }
 pub struct Details<'a> {
+    pub(super) keyword_previews: &'a super::keyword_scopes::Previews,
     pub plan: &'a Plan,
     pub report: &'a Report,
     pub tables: &'a [Table],
@@ -444,6 +466,10 @@ impl Details<'_> {
                         t.count,
                         Value::Array(rows(&t.preview).iter().take(5).cloned().collect()),
                     )
+                } else if kind == "keyword_extraction"
+                    && let Some(scope) = self.keyword_previews.get(&plan.result_key(node, alias))
+                {
+                    scope.clone()
                 } else if let Some(info) = op
                     && alias == "unmatched_corpus"
                     && info.details.get("unmatched_count").is_some()

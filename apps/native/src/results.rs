@@ -502,6 +502,8 @@ pub fn result_name(key: &str) -> &str {
         "selected_feature_terms" => "特征词筛选",
         "focus_term_summary" => "关注词汇总",
         "keyword_result" => "关键词提取",
+        "document_keyword_rows" => "逐篇关键词",
+        "project_keyword_rows" => "项目关键词",
         "keyword_cluster_result" => "关键词聚类",
         "institution_keyword_cooccurrence" => "机构与关键词",
         "institution_topic_cooccurrence" => "机构与主题",
@@ -584,7 +586,11 @@ pub(super) fn metric_value(table: &str, key: &str, row: &Value) -> String {
 /// Presentation only. The row inspector, clipboard and file exports keep the
 /// stable schema; unrelated reports may reuse the same column names.
 pub(super) fn metric_label(table: &str, field: &str, value: &str) -> Option<&'static str> {
-    match (result_base(table), field, value) {
+    let base = match result_base(table) {
+        "document_keyword_rows" | "project_keyword_rows" => "keyword_result",
+        other => other,
+    };
+    match (base, field, value) {
         ("document_topic_table", "example_role", "representative") => Some("代表"),
         ("document_topic_table", "example_role", "boundary") => Some("边界"),
         ("document_topic_table", "example_role", "representative_boundary") => Some("代表及边界"),
@@ -680,6 +686,14 @@ fn lexical_label(method: &str) -> Option<&'static str> {
 /// Resolve the operation that published this table. The unsuffixed stage
 /// belongs to the primary output only, never to a missing secondary branch.
 fn keyword_method(trace: &Value, key: &str) -> Option<&'static str> {
+    let key = if matches!(
+        result_base(key),
+        "document_keyword_rows" | "project_keyword_rows"
+    ) {
+        trace["analysis_outputs"][key]["source"].as_str()?
+    } else {
+        key
+    };
     let base = result_base(key);
     let stage = match base {
         "keyword_result" => "keyword_extraction",
@@ -719,8 +733,10 @@ fn keyword_method(trace: &Value, key: &str) -> Option<&'static str> {
 fn keyword_branch(trace: &Value, key: &str, route: Option<&str>) -> Option<String> {
     let base = result_base(key);
     let outputs = &trace["analysis_outputs"];
-    if !matches!(base, "keyword_result" | "semantic_keywords")
-        || (key == base && outputs.get(format!("{base}__2")).is_none())
+    if !matches!(
+        base,
+        "keyword_result" | "document_keyword_rows" | "project_keyword_rows" | "semantic_keywords"
+    ) || (key == base && outputs.get(format!("{base}__2")).is_none())
     {
         return None;
     }
@@ -747,8 +763,10 @@ fn keyword_branch(trace: &Value, key: &str, route: Option<&str>) -> Option<Strin
 
 fn picker_title(key: &str, title: String, wide: bool) -> String {
     let base = result_base(key);
-    if (!matches!(base, "keyword_result" | "semantic_keywords")
-        && !textflow_core::retrieval::is_search(key))
+    if (!matches!(
+        base,
+        "keyword_result" | "document_keyword_rows" | "project_keyword_rows" | "semantic_keywords"
+    ) && !textflow_core::retrieval::is_search(key))
         || title == result_name(base)
     {
         return title;

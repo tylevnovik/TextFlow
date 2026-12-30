@@ -184,7 +184,9 @@ impl Plan {
             return textflow_compute::result_key(base, self.stream_of(node));
         }
         if let Some(slot) = self.slots.get(&node.node_id)
-            && analysis_outputs(&node.node_type).contains(&base)
+            && (analysis_outputs(&node.node_type).contains(&base)
+                || node.node_type == "keyword_extraction"
+                    && textflow_compute::KEYWORD_SCOPES.contains(&base))
         {
             return textflow_compute::result_key(base, slot.ordinal);
         }
@@ -229,6 +231,19 @@ impl Plan {
     pub fn published(&self) -> Value {
         let mut out = serde_json::Map::new();
         for n in self.ordered() {
+            if n.node_type == "keyword_extraction" {
+                for port in n
+                    .outputs
+                    .iter()
+                    .filter(|p| textflow_compute::KEYWORD_SCOPES.contains(&p.port_id.as_str()))
+                {
+                    let key = self.result_key(n, &port.port_id);
+                    let primary = self.result_key(n, "keyword_table");
+                    let ordinal = self.slots.get(&n.node_id).map_or(1, |slot| slot.ordinal);
+                    out.insert(key,json!({"pass":self.pass(n),"ordinal":ordinal,"route":self.stream_of(n),"node_id":n.node_id,
+                        "base":port.port_id,"label":n.label,"source":primary,"scope":if port.port_id=="document_keyword_rows"{"doc"}else{"project"}}));
+                }
+            }
             if let Some(hash) = super::plugin(&n.node_type) {
                 let i = self.plugin_ordinal(n);
                 out.insert(

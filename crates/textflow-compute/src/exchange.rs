@@ -217,6 +217,8 @@ pub fn table_label(key: &str) -> &str {
         "similarity_table" => "相似文档",
         "selected_feature_terms" => "特征词",
         "keyword_result" => "关键词",
+        "document_keyword_rows" => "逐篇关键词",
+        "project_keyword_rows" => "项目关键词",
         "institution_keyword_cooccurrence" => "机构与关键词",
         "clustering_result" => "文档聚类",
         "keyword_cluster_result" => "关键词聚类",
@@ -268,7 +270,7 @@ pub fn is_default_branch_label(base: &str, label: &str, ordinal: u64) -> bool {
         return true;
     }
     let node = match base {
-        "keyword_result" => "关键词提取",
+        "keyword_result" | "document_keyword_rows" | "project_keyword_rows" => "关键词提取",
         "semantic_keywords" | "semantic_search" | "semantic_rerank" => title,
         _ => return false,
     };

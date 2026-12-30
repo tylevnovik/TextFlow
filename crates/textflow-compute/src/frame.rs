@@ -513,7 +513,7 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "similarity_method",
         ],
         "selected_feature_terms" => &["term", "score", "selected", "source", "rank"],
-        "keyword_result" => &[
+        "keyword_result" | "document_keyword_rows" | "project_keyword_rows" => &[
             "scope",
             "doc_id",
             "keyword",

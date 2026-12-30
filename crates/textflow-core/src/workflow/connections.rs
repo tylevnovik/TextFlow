@@ -167,6 +167,20 @@ impl Compatibility {
                 "该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源"
             );
         }
+        if source.node_type == "keyword_extraction"
+            && output.port_id == "keyword_table"
+            && (target.node_type == "map_terms"
+                || textflow_compute::frame::object::operation(&target.node_type)
+                    .is_some_and(|op| op.role == "Figure"))
+            && source
+                .outputs
+                .iter()
+                .any(|p| p.port_id == "document_keyword_rows")
+        {
+            anyhow::bail!(
+                "全部关键词含两种统计范围。请改接逐篇关键词或项目关键词，避免把逐篇分数与汇总分数相加。"
+            )
+        }
         if target.node_type == "select_partition" {
             ensure!(
                 matches!(

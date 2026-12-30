@@ -21,6 +21,7 @@ pub(super) struct Product {
     pub exports: Vec<Export>,
     pub comparison: Value,
     pub report_notes: Vec<String>,
+    pub keyword_previews: super::keyword_scopes::Previews,
 }
 
 #[derive(Eq, PartialEq)]
@@ -223,7 +224,12 @@ impl Saved {
             clear_work(report);
             serde_json::to_writer(
                 &mut metadata,
-                &(&*report, &product.comparison, &product.report_notes),
+                &(
+                    &*report,
+                    &product.comparison,
+                    &product.report_notes,
+                    &product.keyword_previews,
+                ),
             )
             .ok()?;
         }

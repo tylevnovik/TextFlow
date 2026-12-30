@@ -1818,6 +1818,20 @@ fn composed_html_follows_slots_and_restores_the_same_figures_from_history() -> R
                 && rest.contains("权重列 tf")
         );
         let gallery = portion.split_once("plots panels cols-2").unwrap().1;
+        let anchors = gallery
+            .split("href=\"#data-")
+            .skip(1)
+            .map(|link| link.split('"').next().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(anchors.len(), 2);
+        assert_ne!(anchors[0], anchors[1]);
+        for anchor in anchors {
+            assert_eq!(
+                body.matches(&format!("<section id=\"data-{anchor}\">"))
+                    .count(),
+                1
+            );
+        }
         assert_eq!(
             gallery
                 .split("</figure>")
@@ -2097,5 +2111,147 @@ fn partition_duplicates_bind_their_own_tables_and_empty_group_only_stops_one_rou
             .count(),
         3
     );
+    Ok(())
+}
+
+#[test]
+fn keyword_scope_projections_reuse_order_scores_and_correct_archived_route() -> Result<()> {
+    use textflow_core::concordance::Target;
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    c.g.nodes.clear();
+    c.g.edges.clear();
+    let root = c.node("corpus_input", json!({}));
+    let mut extraction = vec![];
+    for k in [3, 7] {
+        let token = c.node("tokenize", json!({"enable_ngrams":k==7}));
+        c.edge(&root, "corpus", &token, "corpus_in")?;
+        let terms = c.node(
+            "keyword_extraction",
+            json!({"top_k_project":k,"top_k_per_doc":k}),
+        );
+        c.edge(&token, "token_corpus", &terms, "token_corpus_in")?;
+        extraction.push(terms);
+    }
+    c.run()?;
+    for n in &extraction {
+        let preview = &c.record(n)["output_previews"];
+        let doc = preview["document_keyword_rows"]["row_count"]
+            .as_u64()
+            .unwrap();
+        let all = preview["keyword_table"]["row_count"].as_u64().unwrap();
+        let project = preview["project_keyword_rows"]["row_count"]
+            .as_u64()
+            .unwrap();
+        assert!(doc > project && project > 0);
+        assert_eq!(all, doc + project);
+        assert_eq!(c.g.node(n).unwrap().config["top_k_project"], project);
+    }
+    assert!(
+        !rows(&c.last()["artifacts"])
+            .iter()
+            .any(|r| field(r, "result_key").starts_with("document_keyword_rows"))
+    );
+    let no_link = c.last()["node_runs"].clone();
+    c.run()?;
+    for n in &extraction {
+        assert_eq!(
+            c.record(n)["output_previews"],
+            rows(&no_link).iter().find(|r| r["node_id"] == *n).unwrap()["output_previews"]
+        );
+    }
+    let export = c.node("save_csv", json!({}));
+    for n in &extraction {
+        for p in ["document_keyword_rows", "project_keyword_rows"] {
+            c.edge(n, p, &export, "table_in")?;
+        }
+    }
+    let mapping = c.node(
+        "map_terms",
+        json!({"term_field":"keyword","weight_field":"score"}),
+    );
+    let first = c.g.node(&extraction[0]).unwrap();
+    let map = c.g.node(&mapping).unwrap();
+    assert!(
+        c.g.connection_route(&c.ws, first, &first.outputs[0], map, &map.inputs[0])
+            .is_err()
+    );
+    c.edge(&extraction[0], "project_keyword_rows", &mapping, "table_in")?;
+    c.run()?;
+    c.open()?;
+    let run = c.last()["run_id"].clone();
+    let plan = c.ws.inspect_workflow(&c.g).unwrap();
+    let mut routes = std::collections::BTreeSet::new();
+    for n in &extraction {
+        let binding = &plan.bindings.nodes[n];
+        let get = |key: &str| {
+            binding
+                .outputs
+                .iter()
+                .find(|s| s.port == key)
+                .unwrap()
+                .key
+                .as_str()
+        };
+        let full = get("keyword_table");
+        let single = get("document_keyword_rows");
+        let overall = get("project_keyword_rows");
+        let all = c.stored(full)?;
+        let docs = c.stored(single)?;
+        let total = c.stored(overall)?;
+        assert!(!total.is_empty() && !docs.is_empty());
+        assert!(
+            docs.iter()
+                .all(|r| r["scope"] == "doc" && r["doc_id"].is_string())
+        );
+        assert!(
+            total
+                .iter()
+                .all(|r| r["scope"] == "project" && r["doc_id"].is_null())
+        );
+        assert!(docs.iter().chain(&total).eq(all.iter()));
+        for (alias, data) in [(single, &docs), (overall, &total)] {
+            let info = &c.last()["execution_plan"]["analysis_outputs"][alias];
+            assert_eq!(info["source"], full);
+            assert_eq!(info["route"], binding.route);
+            routes.insert(binding.route);
+            let project = c.ws.current_project.as_ref().unwrap();
+            let path = rows(&project.results["report_files"])
+                .iter()
+                .find_map(|p| p.as_str().filter(|s| s.ends_with(&format!("{alias}.csv"))))
+                .context("scope export missing")?;
+            let records = csv::Reader::from_path(c.ws.active_summary().unwrap().path.join(path))
+                .with_context(|| format!("范围表 {path}"))?
+                .records()
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            assert_eq!(records.len(), data.len());
+            let trace = json!({"project_id":c.pid,"run_id":run,"result_key":alias,"index":0});
+            let proof = c.session.execute(TraceEvidence, &trace, |_| {})?.value;
+            assert!(proof["documents"].as_u64().unwrap() > 0);
+            let query = Target::for_row(alias, &data[0]).unwrap();
+            let p = json!({"project_id":c.pid,"run_id":run,"result_key":alias,"target":query});
+            let hits = c
+                .session
+                .execute(Concordance, &p, |_| {})?
+                .concordance
+                .unwrap();
+            assert_eq!(hits.result_key, alias);
+            assert!(hits.occurrences > 0);
+            if alias == single {
+                assert_eq!(hits.documents.len(), 1);
+            }
+        }
+    }
+    assert_eq!(routes.len(), 2);
+    let request = json!({"project_id":c.pid,"run_mode":"incremental","execution_mode":"rust","targets":[{"node_id":extraction[1],"port_id":"project_keyword_rows"}]});
+    c.ws = c
+        .session
+        .execute(RunWorkflow, &request, |_| {})?
+        .workspace
+        .unwrap();
+    assert_eq!(c.stored("project_keyword_rows")?.len(), 7);
+    assert!(rows(&c.last()["report_files"]).is_empty());
     Ok(())
 }

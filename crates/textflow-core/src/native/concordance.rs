@@ -36,7 +36,9 @@ impl Target {
                 ("term", None, false)
             }
             "term_document_table" | "semantic_keywords" => ("term", None, true),
-            "keyword_result" => ("keyword", None, field(row, "scope") == "doc"),
+            "keyword_result" | "document_keyword_rows" | "project_keyword_rows" => {
+                ("keyword", None, field(row, "scope") == "doc")
+            }
             "cooccurrence_table" => (
                 "term_a",
                 Some(row.get("term_b")?.as_str()?.to_owned()),
@@ -341,6 +343,24 @@ pub(crate) fn saved_cached(
         .iter()
         .find(|r| field(r, "run_id") == id && matches!(field(r, "status"), "completed" | "partial"))
         .context("找不到原运行记录")?;
+    let requested = field(p, "result_key");
+    let mut request = std::borrow::Cow::Borrowed(p);
+    let base = textflow_compute::result_base(requested);
+    if textflow_compute::KEYWORD_SCOPES.contains(&base) {
+        // Resolve phrase boundaries, YAKE text and N-gram prefix counts by
+        // the original extractor, never by a similarly named neighboring run.
+        let owner = format!("keyword_result{}", &requested[base.len()..]);
+        let out = &run["execution_plan"]["analysis_outputs"][requested];
+        ensure!(
+            out["source"] == owner
+                && rows(&run["artifacts"])
+                    .iter()
+                    .any(|a| a["result_key"] == requested),
+            "找不到本次运行中对应的关键词范围表"
+        );
+        request.to_mut()["result_key"] = owner.into();
+    }
+    let p = request.as_ref();
     let key = field(p, "result_key");
     let stream = run["execution_plan"]["analysis_outputs"][key]["route"]
         .as_u64()
@@ -433,13 +453,15 @@ pub(crate) fn saved_cached(
         }
         matched_words.push((doc_id.clone(), tokens.clone()));
     }
-    collect(
+    let mut result = collect(
         target,
         Some(id.to_owned()),
         matched_docs,
         basis,
         matched_words,
-    )
+    )?;
+    requested.clone_into(&mut result.result_key);
+    Ok(result)
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -504,7 +526,10 @@ impl Concordance {
                 "结束词序",
                 if matches!(
                     textflow_compute::result_base(&self.result_key),
-                    "keyword_result" | "semantic_keywords"
+                    "keyword_result"
+                        | "document_keyword_rows"
+                        | "project_keyword_rows"
+                        | "semantic_keywords"
                 ) {
                     "命中词项 JSON"
                 } else {

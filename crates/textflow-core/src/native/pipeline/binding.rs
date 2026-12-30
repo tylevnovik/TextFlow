@@ -77,6 +77,9 @@ impl Plan {
             b.configuration = textflow_compute::fingerprint(&(kind, &n.config)).unwrap_or_default();
             b.explain(n, opt);
             b.resolve(n, opt);
+            if kind == "keyword_extraction" {
+                b.notices.push("逐篇关键词按文档分别排名，项目关键词在整批语料中排名。全部关键词同时包含两种范围，不可直接相加。分范围端口未连接时保存预览，接入下游或单独运行该端口可保存完整表。".into());
+            }
             if kind == "select_partition"
                 && let Some((group, _)) = self.producer_of(n, "assignment_in")
                 && let Some((base, port)) = self.producer_of(group, "corpus_in")

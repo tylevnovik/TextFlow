@@ -104,7 +104,8 @@ pub(super) fn write(
             }
             if let Some(index) = sheets
                 .iter()
-                .position(|s| s.key == p.source_key && s.count > 0)
+                .filter(|s| s.count > 0)
+                .position(|s| s.key == p.source_key)
             {
                 write!(
                     file,

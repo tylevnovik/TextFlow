@@ -215,7 +215,9 @@ impl Job<'_> {
         for view in views {
             view.record(&mut report);
         }
+        let scopes = target.plan.keyword_scopes(&report.tables)?;
         let mut files = exchange::analysis_report(&report, target.title)?;
+        scopes.write(&report.tables, &mut files.sheets)?;
         if target.plan.target.is_some() {
             let producers = target.plan.owners();
             files
@@ -258,6 +260,7 @@ impl Job<'_> {
         check()?;
         let (mut tables, exports) = (packed?, written?);
         evaluated.attach(&mut tables)?;
+        scopes.attach(&report.tables, &mut tables)?;
         // Keep the exact method/convergence notes even after the memo drops
         // the full tables. A later engine version may explain them differently.
         let report_notes = std::mem::take(&mut files.notes);
@@ -265,6 +268,7 @@ impl Job<'_> {
         drop(keep);
         let comparison = history::comparison(&report, target.plan);
         Ok(Product {
+            keyword_previews: scopes.previews,
             report,
             problems: evaluated.problems,
             tables,

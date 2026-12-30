@@ -31,7 +31,13 @@ impl Stored {
             crate::retrieval::describe_legacy_scores(info, records);
         }
         let base = textflow_compute::result_base(&self.key);
-        let keyword = matches!(base, "keyword_result" | "semantic_keywords");
+        let keyword = matches!(
+            base,
+            "keyword_result"
+                | "document_keyword_rows"
+                | "project_keyword_rows"
+                | "semantic_keywords"
+        );
         // The missing-workbook path historically uses the raw keys for other branches.
         if !keyword && matches!(source, TableSource::CurrentWorkbook) {
             return self;

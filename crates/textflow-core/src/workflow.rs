@@ -246,7 +246,12 @@ impl Compatibility {
         }
         if matches!(
             source,
-            "ViewRows" | "WeightedTerms" | "TermFigure" | "ReportLayout"
+            "ViewRows"
+                | "WeightedTerms"
+                | "TermFigure"
+                | "ReportLayout"
+                | "DocumentKeywords"
+                | "ProjectKeywords"
         ) || textflow_compute::frame::object::role(source)
         {
             return source == target

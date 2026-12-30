@@ -44,6 +44,11 @@ pub fn result_base(key: &str) -> &str {
             || matches!(
                 base,
                 "joined_table"
+                    | "split_assignments"
+                    | "time_bucket_assignments"
+                    | "document_keyword_rows"
+                    | "project_keyword_rows"
+                    | "report_panels"
                     | "matched_table"
                     | "unmatched_table"
                     | "conditional_route_summary"
