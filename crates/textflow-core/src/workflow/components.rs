@@ -1,9 +1,14 @@
 //! A component owns a set of real graph nodes, never an executable proxy.
 //! Its boundary is derived from real sockets. Collapse is local to the editor.
 //! Copies carry a pinned revision and independent configs, with no recursion.
+mod library;
 use super::{ConnectionRoute, Edge, Node, Position, Workflow};
 use crate::model::Workspace;
 use anyhow::{Context, Result, ensure};
+pub use library::{
+    ComponentField, ComponentPackage, ComponentRelease, LibraryLink, PublishedComponent,
+    VersionChange,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,6 +21,10 @@ pub struct Component {
     pub nodes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub based_on: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library: Option<LibraryLink>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub controls: Vec<ComponentField>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Socket {
@@ -199,6 +208,8 @@ impl Workflow {
         for g in &mut groups {
             if g.nodes.iter().any(|m| m == id) {
                 g.nodes.retain(|m| m != id);
+                g.controls.retain(|p| p.node != id);
+                g.library = None;
                 g.revision = g.revision.saturating_add(1);
             }
         }
@@ -273,6 +284,8 @@ impl Workflow {
             revision: 1,
             nodes,
             based_on: None,
+            library: None,
+            controls: vec![],
         };
         groups.push(group.clone());
         self.store_components(groups);
@@ -362,6 +375,15 @@ impl Workflow {
         f: &Fragment,
         at: Position,
     ) -> Result<(Self, Component)> {
+        let (next, group, _) = self.place_fragment(ws, f, at)?;
+        Ok((next, group))
+    }
+    fn place_fragment(
+        &self,
+        ws: &Workspace,
+        f: &Fragment,
+        at: Position,
+    ) -> Result<(Self, Component, BTreeMap<String, String>)> {
         ensure!(f.format == 1 && f.revision > 0, "不支持此组合版本");
         ensure!(
             (2..=600).contains(&f.nodes.len()) && f.edges.len() <= 8192,
@@ -451,7 +473,11 @@ impl Workflow {
         let mut groups = next.components();
         *groups.last_mut().unwrap() = group.clone();
         next.store_components(groups);
-        Ok((next, group))
+        Ok((
+            next,
+            group,
+            ids.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+        ))
     }
 }
 
@@ -465,16 +491,21 @@ impl Workflow {
         at: Position,
     ) -> Result<(Self, Component)> {
         let f = self.fragment(group)?;
-        let (mut g, copy) = self.insert_fragment(ws, &f, at)?;
-        let ids: HashMap<_, _> = f
-            .nodes
+        let (mut g, mut copy, ids) = self.place_fragment(ws, &f, at)?;
+        copy.controls = group
+            .controls
             .iter()
-            .filter(|n| {
-                !matches!(n.node_type.as_str(), "corpus_input" | "dictionary_input") || n.bypassed()
-            })
-            .map(|n| &n.node_id)
-            .zip(&copy.nodes)
+            .filter_map(|field| field.remap(&ids))
             .collect();
+        copy.library = group.library.clone();
+        if let Some(link) = &mut copy.library {
+            for local in link.nodes.values_mut() {
+                if let Some(new) = ids.get(local) {
+                    local.clone_from(new);
+                }
+            }
+        }
+        g.replace_component(&copy)?;
         for edge in &self.edges {
             if let Some(id) = ids.get(&edge.to_node)
                 && !group.nodes.contains(&edge.from_node)

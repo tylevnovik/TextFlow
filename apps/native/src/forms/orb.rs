@@ -48,7 +48,11 @@ impl Form {
     pub(super) fn orb_mark_field(&self, i: usize, row: Div, studio: &Studio) -> Div {
         // Keep the output counts legible when the assistant is open above
         // a comparison. The ordinary form still owns scrolling and focus.
-        let row = if self.title == "运行对比"
+        let row = if self.title == "核对组合版本"
+            && matches!(self.fields[i].key.as_str(), "keep" | "retained" | "replace")
+        {
+            studio.orb_form_action(row)
+        } else if self.title == "运行对比"
             && (self.fields[i].label == "产物记录数"
                 || self.fields[i].label.starts_with("节点与输入变化"))
         {

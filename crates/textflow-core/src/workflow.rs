@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 mod components;
-pub use components::{Component, Fragment, RECIPES, Recipe, Socket};
+pub use components::{
+    Component, ComponentField, ComponentPackage, ComponentRelease, Fragment, LibraryLink,
+    PublishedComponent, RECIPES, Recipe, Socket, VersionChange,
+};
 mod connections;
 mod defaults;
 pub(crate) mod documents;

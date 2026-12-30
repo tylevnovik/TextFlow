@@ -261,6 +261,8 @@ impl Studio {
             hint
         } else if let Some((_, details)) = self.exercise_sheet_copy() {
             details
+        } else if let Some(help) = editor.form.guide_on_request {
+            help.to_owned()
         } else if matches!(editor.form.intent, Intent::Read) {
             "这里是当前操作的结果。按 Esc 返回，精灵会保留刚才的进度。".into()
         } else if !editor.form.searchable() {

@@ -9,6 +9,8 @@ use textflow_core::{
 
 #[path = "composition/field_cases.rs"]
 mod field_cases;
+#[path = "composition/library.rs"]
+mod library;
 
 struct Case {
     _temp: tempfile::TempDir,

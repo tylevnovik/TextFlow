@@ -59,6 +59,7 @@ impl Host {
             capture::resize(self.h, size, cx).await?;
             self.ready(cx).await?;
             self.component_cards(prefix, &empty, cx).await?;
+            self.component_versions(prefix, cx).await?;
             let (source, consumer) = self
                 .port_pair(&empty, "build_network", "graph_metrics", cx)
                 .await?;
@@ -684,6 +685,115 @@ impl Host {
             self.key("escape", cx)?;
             self.ready(cx).await?;
         }
+        Ok(())
+    }
+}
+
+impl Host {
+    async fn component_action(&self, key: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.key("ctrl-g", cx)?;
+        self.ready(cx).await?;
+        self.enter("action", key, cx)?;
+        self.submit(cx).await
+    }
+
+    async fn component_versions(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.component_action("frequencies", cx).await?;
+        let (cloud, field) = self.update(cx, |s, _, _| -> Result<_> {
+            let flow = &s.graph.draft;
+            let part = &flow.components()[0];
+            let id = flow
+                .nodes
+                .iter()
+                .find(|n| n.node_type == "word_cloud")
+                .context("cloud missing")?
+                .node_id
+                .clone();
+            let i = flow
+                .component_fields(&s.ws, part)
+                .iter()
+                .position(|p| p.node == id && p.key == "view_limit")
+                .context("no cloud control")?;
+            Ok((id, i.to_string()))
+        })??;
+        self.component_action("controls", cx).await?;
+        self.enter("params", &json!([field]).to_string(), cx)?;
+        self.frame(&format!("{prefix}-component-controls"), cx)
+            .await?;
+        self.submit(cx).await?;
+        self.component_action("publish", cx).await?;
+        self.enter("name", "高频词与排行", cx)?;
+        self.frame(&format!("{prefix}-component-publish"), cx)
+            .await?;
+        self.submit(cx).await?;
+        let first = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            first.components()[0].library.is_some(),
+            "missing pinned version"
+        );
+        self.component_action("tune", cx).await?;
+        self.enter("p0", "35", cx)?;
+        self.frame(&format!("{prefix}-component-settings"), cx)
+            .await?;
+        self.submit(cx).await?;
+        self.component_action("publish", cx).await?;
+        self.submit(cx).await?;
+        let second = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            second.components()[0].revision == 2
+                && second.node(&cloud).unwrap().config["view_limit"] == 35
+        );
+        self.component_action("switch", cx).await?;
+        self.enter("choice", "1", cx)?;
+        self.submit(cx).await?;
+        self.frame(&format!("{prefix}-component-changes"), cx)
+            .await?;
+        ensure!(
+            self.visible_target("coach-panel", 0, cx).is_err(),
+            "passive help covers the version comparison"
+        );
+        self.click("coach-open", 0, cx)?;
+        self.ready(cx).await?;
+        self.visible_target("coach-panel", 0, cx)?;
+        self.frame(&format!("{prefix}-component-help"), cx).await?;
+        self.click("coach-open", 0, cx)?;
+        self.ready(cx).await?;
+        self.click("form-switch-keep", 0, cx)?;
+        self.frame(&format!("{prefix}-component-retain"), cx)
+            .await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == second)?,
+            "cancel applied a version"
+        );
+        self.component_action("switch", cx).await?;
+        self.enter("choice", "1", cx)?;
+        self.submit(cx).await?;
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == first)?,
+            "version switch changed more than the limit"
+        );
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == second)?,
+            "version undo failed"
+        );
+        self.component_action("library", cx).await?;
+        self.frame(&format!("{prefix}-component-list"), cx).await?;
+        self.submit(cx).await?;
+        self.submit(cx).await?;
+        let graph = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            graph.nodes.len() == 11
+                && graph.components().len() == 2
+                && graph.components()[1].controls[0].node != cloud,
+            "copy or shared root mismatch"
+        );
+        self.frame(&format!("{prefix}-component-insert"), cx)
+            .await?;
         Ok(())
     }
 }

@@ -1,6 +1,7 @@
 //! Project actions are validated and executed locally on the Studio worker.
 mod archived_workflow;
 mod compare;
+mod component_library;
 mod counts;
 pub(crate) mod current_chart;
 mod table_source;
@@ -114,6 +115,9 @@ pub(crate) fn dispatch(
             | ImportProjectPackage
             | DuplicateProject
             | CreateProjectFromTemplate
+            | SaveComponentVersion
+            | ListComponentVersions
+            | LoadComponentVersion
             | SaveProjectTemplate
             | ListProjectTemplates
             | SaveImportTemplate
@@ -145,6 +149,9 @@ pub(crate) fn dispatch(
     let projects = store::child(&cfg.workspace, "projects")?;
     let key = field(p, "project_id");
     match action {
+        SaveComponentVersion | ListComponentVersions | LoadComponentVersion => {
+            component_library::execute(&cfg.workspace, action, p)
+        }
         SaveProjectTemplate | ListProjectTemplates | SaveImportTemplate | ListImportTemplates
         | LoadImportTemplate => templates::execute(&cfg.workspace, &projects, action, p),
         CreateProject | CreateProjectFromTemplate => projects::create(cfg, &projects, p),

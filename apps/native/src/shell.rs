@@ -601,6 +601,11 @@ impl Studio {
                 }
             }
             Op::DeleteProject => self.go(Page::Projects, w, cx),
+            Op::ListComponentVersions | Op::LoadComponentVersion | Op::SaveComponentVersion => {
+                if let Err(err) = self.component_reply(op, v, w, cx) {
+                    self.notice.attention(format!("{err:#}"));
+                }
+            }
             Op::ListProjectTemplates => self.template_form(v, w, cx),
             Op::ListImportTemplates => self.import_template_form(v, w, cx),
             Op::ListRunAttempts => self.attempts_detail(&v, w, cx),

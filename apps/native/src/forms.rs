@@ -222,6 +222,7 @@ pub struct Form {
     pub title: String,
     pub detail: String,
     pub confirm: &'static str,
+    pub(crate) guide_on_request: Option<&'static str>,
     pub fields: Vec<Item>,
     pub intent: Intent,
     node: Option<node::Panel>,
@@ -241,6 +242,7 @@ impl Form {
             forecast: None,
             detail: String::new(),
             confirm: "完成",
+            guide_on_request: None,
             intent: Intent::Read,
             node: None,
             library: None,
@@ -263,6 +265,12 @@ impl Form {
         form
     }
 
+    /// Keep comparison and selection forms unobstructed. A manual coach
+    /// request still follows the current field and falls back to this guide.
+    pub(crate) fn guide_on_request(mut self, help: &'static str) -> Self {
+        self.guide_on_request = Some(help);
+        self
+    }
     pub fn is_document(&self) -> bool {
         self.document
     }

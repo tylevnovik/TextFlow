@@ -4,6 +4,7 @@ use super::*;
 use anyhow::{Context as _, ensure};
 use std::collections::{HashMap, HashSet};
 use workflow::{Component, Fragment, RECIPES};
+mod library;
 
 #[derive(Default)]
 pub(super) struct Groups {
@@ -250,6 +251,17 @@ impl Studio {
         if active.is_some() && selected.len() == 1 {
             options.push(("replace".into(), "替换节点并核对连接".into()));
         }
+        if let Some(part) = group.as_ref() {
+            if !part.controls.is_empty() {
+                options.insert(1, ("tune".into(), "调整组合参数".into()));
+            }
+            options.push(("controls".into(), "选择常调参数".into()));
+            options.push(("publish".into(), "保存到本机组合库…".into()));
+            if part.library.is_some() {
+                options.push(("switch".into(), "核对或切换保存的版本…".into()));
+            }
+        }
+        options.push(("library".into(), "从本机组合库插入…".into()));
         options.push(("paste".into(), "粘贴组合".into()));
         let mut fields = vec![Item::pick("action", "操作", initial, options).required()];
         if let Some(gr) = &group
@@ -262,7 +274,10 @@ impl Studio {
                 .collect::<Vec<_>>()
                 .join(" · ");
             fields.push(Item::note(
-                &format!("{} · 版本 {}", gr.title, gr.revision),
+                &gr.library.as_ref().map_or_else(
+                    || format!("{} · 版本 {}", gr.title, gr.revision),
+                    |pin| format!("{} · 取自组合库第 {} 版", gr.title, pin.release.version),
+                ),
                 labels,
             ));
             let ports = f
@@ -335,7 +350,7 @@ impl Studio {
             );
         }
         let id = g.selected.clone();
-        let form=Form::new("常用流程与组合",fields)
+        let form=Form::new("常用流程与组合",fields).guide_on_request("先选要做的事。插入后是一张折叠卡片，双击能看到真正的数据流。Ctrl+Z 可撤回画布修改。")
             .detail("新组合默认折叠。双击展开，空格键切换折叠。按住 Ctrl 点选多个节点后按 Ctrl+G 可组合。")
             .show_fields_when(|items,key|{
                 let action=items[0].value.as_str();
@@ -348,12 +363,17 @@ impl Studio {
                     _=>true,
                 }
             })
-            .commit("应用",move|s,v,_,cx|{
+            .commit("应用",move|s,v,w,cx|{
                 coach::editable(s)?;
                 ensure!(s.graph.draft==original,"工作流已变化，请重新选择");
                 let group=||group.as_ref().context("请先选中一个组合");
                 let at=s.graph.insertion_position();
                 let (next,focus)=match field(&v,"action"){
+                    "controls"=>return s.choose_component_fields(group()?.clone(),w,cx),
+                    "tune"=>return s.tune_component(group()?.clone(),w,cx),
+                    "publish"=>return s.publish_component(group()?.clone(),w,cx),
+                    "library"=>return s.browse_components(None,w,cx),
+                    "switch"=>return s.browse_components(Some(group()?),w,cx),
                     "group"=>{
                         let mut g=original.clone();
                         let part=g.group(field(&v,"name"),&selected)?;

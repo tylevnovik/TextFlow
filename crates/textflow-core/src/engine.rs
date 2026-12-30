@@ -38,6 +38,9 @@ pub enum Action {
     ExportProject,
     ExportProjectBackup,
     ImportProjectPackage,
+    SaveComponentVersion,
+    ListComponentVersions,
+    LoadComponentVersion,
     SaveProjectTemplate,
     ListProjectTemplates,
     SaveImportTemplate,
@@ -118,6 +121,9 @@ impl Action {
                 Self::GetNodeCatalog
                     | Self::InspectPlugin
                     | Self::ExportProjectBackup
+                    | Self::SaveComponentVersion
+                    | Self::ListComponentVersions
+                    | Self::LoadComponentVersion
                     | Self::SaveProjectTemplate
                     | Self::ListProjectTemplates
                     | Self::SaveImportTemplate

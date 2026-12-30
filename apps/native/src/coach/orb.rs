@@ -239,7 +239,13 @@ impl Studio {
         // A placeholder about F2 must not cover the settings that someone
         // just opened. Keep real tours and field-specific help, including a
         // manually opened ball and a coach destination reached via search.
-        if scope.id == "node-params" && self.passive_node_help() {
+        if (scope.id == "node-params"
+            || self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.form.guide_on_request.is_some()))
+            && self.passive_node_help()
+        {
             self.orb_yield_to_workbench(w, cx);
         }
         // Opening field help gives the card keyboard focus. Once the user
