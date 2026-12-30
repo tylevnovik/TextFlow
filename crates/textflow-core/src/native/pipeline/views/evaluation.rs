@@ -67,6 +67,8 @@ impl Problems {
     }
 }
 
+pub(in crate::native::pipeline) mod inputs;
+#[derive(Debug, Clone)]
 pub(in crate::native::pipeline) struct View {
     pub(super) node: String,
     method: &'static str,
@@ -402,18 +404,21 @@ pub(in crate::native::pipeline) fn evaluate(
             );
             continue;
         }
-        let attempted = flow.apply(n).and_then(|list| {
-            let cells = list
-                .iter()
-                .map(|v| v.frame.rows.len() * v.frame.columns.len())
-                .sum::<usize>();
-            ensure!(
-                retained_cells.saturating_add(cells) <= 16_000_000,
-                "本次中间表累计超过 1600 万格，请先选列或按目标运行"
-            );
-            retained_cells += cells;
-            Ok(list)
-        });
+        let prepared = plan.prerequisites.materialized.get(&n.node_id);
+        let attempted = prepared
+            .map_or_else(|| flow.apply(n), |v| Ok(v.clone()))
+            .and_then(|list| {
+                let cells = list
+                    .iter()
+                    .map(|v| v.frame.rows.len() * v.frame.columns.len())
+                    .sum::<usize>();
+                ensure!(
+                    retained_cells.saturating_add(cells) <= 16_000_000,
+                    "本次中间表累计超过 1600 万格，请先选列或按目标运行"
+                );
+                retained_cells += cells;
+                Ok(list)
+            });
         match attempted {
             Ok(views) => {
                 for view in views {

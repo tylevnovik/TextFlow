@@ -224,9 +224,9 @@ impl Compatibility {
             ensure!(
                 matches!(
                     source.node_type.as_str(),
-                    "keyword_extraction" | "feature_term_selection"
+                    "keyword_extraction" | "feature_term_selection" | "term_set"
                 ),
-                "候选词表需要关键词提取或特征词筛选的结果"
+                "请接关键词、特征词或提取词集合的结果"
             );
         }
         for edge in peers {

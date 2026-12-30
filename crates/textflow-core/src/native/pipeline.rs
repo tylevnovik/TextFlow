@@ -216,6 +216,15 @@ pub fn execute(
                 emit,
             );
         }
+        if !plan.prerequisites.required.is_empty() {
+            notify(emit, 0.02, "核对外部表、历史选集和词集合", &plan);
+            views::prepare(
+                &mut plan,
+                db,
+                &control,
+                views::Checkpoints::new(root, &run_id, incremental, true),
+            )?;
+        }
         let compile_ms = clock.elapsed().as_secs_f64() * 1000.;
         let wf = &plan.graph;
         let workflow_hash = wf.snapshot_hash()?;

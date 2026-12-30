@@ -224,7 +224,7 @@ impl Group {
             Documents => has(TermDocumentAnalysis),
             Years => has(TermYearAnalysis) && o.technology.is_none(),
             Pairs => has(CooccurrenceAnalysis) || (o.technology.is_some() && has(TermYearAnalysis)),
-            Keywords => matches!(focus.from, Candidates::Keywords),
+            Keywords => focus.from.from_keywords(),
             Vectors => matches!(focus.from, Candidates::FeatureTerms),
             Comparison => o
                 .group_compare

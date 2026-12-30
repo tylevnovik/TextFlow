@@ -298,6 +298,11 @@ impl Studio {
             && g.edges
                 .iter()
                 .any(|e| e.to_node == id && e.to_port == "document_cluster_table_in");
+        let candidates = g
+            .edges
+            .iter()
+            .find(|e| e.to_node == id && e.to_port == "term_table_in")
+            .map(|e| e.from_port.as_str());
         let column_slot = |key: &str| textflow_core::views::column_slot(&n.node_type, key);
         let columns = [0, 1].map(|slot| {
             if def
@@ -345,6 +350,13 @@ impl Studio {
                     };
                 }
             }
+            if let Some(port) = candidates {
+                items.retain(|item| match item.key.as_str() {
+                    "selected_only" => port == "feature_term_table",
+                    "project_keywords_only" => port == "keyword_table",
+                    _ => true,
+                });
+            }
             if grouped {
                 items.retain(|item| {
                     !matches!(
@@ -360,6 +372,20 @@ impl Studio {
         let baseline = controls(&def.initial_config(&self.ws.corpus));
         if grouped {
             fields.push(Item::note("当前按文档聚类汇总","请在上游文档聚类中调整组数和方法。如需统计各词簇的覆盖篇数或重新拟合主题，先断开文档聚类，再改接关键词聚类。"));
+        }
+        if let Some(port) = candidates {
+            fields.push(Item::note(
+                "候选词范围",
+                match port {
+                    "term_set_rows" => "匹配完整词项。沿用「提取词集合」的大小写设置，不拆分短语。",
+                    "document_keyword_rows" => {
+                        "只从各文档的关键词取词。沿用原表次序，达到上限时可能尚未读到后面的文档。"
+                    }
+                    "project_keyword_rows" => "只从项目级关键词取词，逐篇关键词不参与。",
+                    "feature_term_table" => "从特征词取词，可限制为已入选的词。",
+                    _ => "从混合关键词表取词。按项目范围取词时，只计项目关键词。",
+                },
+            ));
         }
         let upstream = g
             .edges

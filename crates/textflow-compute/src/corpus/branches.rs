@@ -36,6 +36,7 @@ pub enum Operation {
     BucketByTime(TimeBucket),
     SplitCorpus(Split),
     DocumentMetadata(super::metadata::MetadataTable),
+    SelectDocuments(super::keys::ByDocumentId),
     SelectPartition(Selection),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -212,6 +213,18 @@ impl Instruction {
                 );
                 let mut run = StageRun::elapsed(clock, "按连线顺序合并语料", total, out.len());
                 run.details = json!({"strategy":cfg.strategy,"inputs":self.inputs.len(),"removed":total-out.len()});
+                if preview {
+                    run.samples = sample(&out);
+                }
+                streams.publish(&self.id, false, out);
+                run
+            }
+            Operation::SelectDocuments(cfg) => {
+                let mut audit = super::Log::new(preview);
+                let (out, details) = cfg.apply(Arc::unwrap_or_clone(input), &mut audit, control)?;
+                audit.finish(t, "select_documents");
+                let mut run = StageRun::elapsed(clock, "按表中编号回选文档", n, out.len());
+                run.details = details;
                 if preview {
                     run.samples = sample(&out);
                 }

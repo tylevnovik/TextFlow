@@ -278,10 +278,10 @@ pub(crate) fn pasted_reader(text: &str) -> anyhow::Result<(csv::Reader<&[u8]>, V
         .map(|k| k.trim().to_owned())
         .collect::<Vec<_>>();
     ensure!(
-        (2..=256).contains(&columns.len())
+        (1..=256).contains(&columns.len())
             && columns.iter().all(|k| !k.is_empty() && k.len() <= 256)
             && columns.iter().collect::<HashSet<_>>().len() == columns.len(),
-        "首行应有 2 至 256 个不同的非空列名"
+        "首行应有 1 至 256 个不同的非空列名"
     );
     Ok((reader, columns))
 }

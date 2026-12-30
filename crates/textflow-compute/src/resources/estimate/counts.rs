@@ -1,6 +1,6 @@
 //! Budget the pair support sweep and the shared term statistics separately.
 use super::{Corpus, Parts, Work, ratio, rows, sum};
-use crate::{Candidates, Cooccurrence, Frequency, Options, Projection, TermDoc, TermYear};
+use crate::{Cooccurrence, Frequency, Options, Projection, TermDoc, TermYear};
 
 pub(super) fn triangle(n: u64) -> u64 {
     ratio(n, n.saturating_sub(1), 2)
@@ -12,11 +12,7 @@ fn focused(o: &Options, projection: Projection, vocab: u64) -> u64 {
         return vocab;
     }
     // Phrase candidates permit the component words as well.
-    let width = if matches!(f.from, Candidates::Keywords) {
-        4
-    } else {
-        1
-    };
+    let width = if f.from.from_keywords() { 4 } else { 1 };
     vocab.min((f.max_terms as u64).saturating_mul(width))
 }
 

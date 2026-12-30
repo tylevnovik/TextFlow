@@ -18,7 +18,8 @@ pub(super) const TABLES: [&str; 4] = [
     "result_gate",
     "manual_review_gate",
 ];
-pub(super) const BRANCHES: [&str; 5] = [
+pub(super) const BRANCHES: [&str; 6] = [
+    "select_documents",
     "document_metadata",
     "merge_corpora",
     "bucket_by_time",
@@ -69,8 +70,10 @@ impl Plan {
             port == "unmatched_corpus"
         } else {
             ensure!(
-                (matches!(kind, "corpus_input" | "merge_corpora" | "select_partition")
-                    || CORPUS.contains(&kind))
+                (matches!(
+                    kind,
+                    "corpus_input" | "merge_corpora" | "select_partition" | "select_documents"
+                ) || CORPUS.contains(&kind))
                     && !port.ends_with("_table"),
                 "「{}」未提供可用的语料端口",
                 n.label
@@ -189,7 +192,20 @@ impl Plan {
                 continue;
             }
             let mut step = json!({"step":kind,"config":n.config});
-            let inputs = if kind == "select_partition" {
+            let inputs = if kind == "select_documents" {
+                ensure!(
+                    self.producer_of(n, "table_in").is_some()
+                        && self.inputs(n).filter(|x| x.2 == "table_in").count() == 1,
+                    "请连接一张文档编号表"
+                );
+                let (source, port) = self
+                    .producer_of(n, "corpus_in")
+                    .context("请连接要回选的原语料")?;
+                ensure!(self.inputs(n).count() == 2, "请检查回选语料的两个输入端口");
+                ensure!(step["config"].is_object(), "回选语料的参数格式有误");
+                step["config"]["ids"] = Value::Null;
+                vec![self.wire(source, port)?]
+            } else if kind == "select_partition" {
                 let (assignment, _) = self.producer_of(n, "assignment_in").ok_or_else(|| {
                     super::super::check::failure(
                         n,
@@ -222,6 +238,11 @@ impl Plan {
                     .with_context(|| format!("请检查「{}」的参数", n.label))?
             };
             if let CorpusOperation::SelectPartition(selection) = &action {
+                selection
+                    .validate()
+                    .map_err(|err| super::super::check::failure(n, err.to_string()))?;
+            }
+            if let CorpusOperation::SelectDocuments(selection) = &action {
                 selection
                     .validate()
                     .map_err(|err| super::super::check::failure(n, err.to_string()))?;

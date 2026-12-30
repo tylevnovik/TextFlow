@@ -69,6 +69,8 @@ fn display(p: &Param, v: &Value) -> String {
 }
 fn effective(n: &Node, k: &str, o: &Options) -> Option<Value> {
     let v = match (n.node_type.as_str(), k) {
+        ("focus_terms", "term_source") => json!(o.focus.as_ref()?.from.source()),
+        ("focus_terms", "term_field") => json!(o.focus.as_ref()?.from.field()),
         ("tokenize", "phrase_matching") => json!(o.phrase_matching),
         ("tokenize", "use_phrase_lexicon") => json!(o.use_phrase_lexicon),
         ("tokenize", "preserve_domain_phrases") => {
@@ -127,6 +129,12 @@ impl NodeBinding {
             return;
         };
         let get = |k: &str| {
+            if kind == "focus_terms"
+                && k == "term_source"
+                && let Some(f) = &o.focus
+            {
+                return f.from.source();
+            }
             if k == "_sample_by" {
                 return if n.config["sample_ratio"].is_number() {
                     "ratio"
@@ -182,7 +190,22 @@ impl NodeBinding {
                 condition: String::new(),
                 active: true,
             };
-            let state = parameter_state(kind, key, get);
+            let state = if kind == "focus_terms"
+                && key == "project_keywords_only"
+                && o.focus.as_ref().is_some_and(|f| {
+                    matches!(
+                        f.from,
+                        textflow_compute::Candidates::DocumentKeywords
+                            | textflow_compute::Candidates::ProjectKeywords
+                    )
+                }) {
+                ParameterState::NeedsInput(
+                    "term_table_in",
+                    "仅连接混合关键词表时使用。分范围端口已决定候选词的来源。",
+                )
+            } else {
+                parameter_state(kind, key, get)
+            };
             if state == ParameterState::Hidden {
                 entry.active = false;
                 entry.source = "当前选项未启用".into();
@@ -223,6 +246,7 @@ impl NodeBinding {
                 entry.active = false;
             } else if changed || configured.is_none() && compiled.is_some() {
                 entry.source = match (kind, key) {
+                    ("focus_terms", "term_source" | "term_field") => "候选词输入端口",
                     ("keyword_extraction", "keyword_method") => "引擎默认算法",
                     ("tokenize", "phrase_matching") => "切词匹配口径",
                     ("tokenize", "preserve_domain_phrases") => "短语词表开关",

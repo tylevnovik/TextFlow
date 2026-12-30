@@ -361,12 +361,12 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         ("topic_modeling", "nmf_iterations") => equals("topic_algorithm", "nmf"),
         ("topic_modeling", "lda_iterations") => equals("topic_algorithm", "lda"),
         ("focus_terms", "selected_only") => require(
-            get("term_source") != "keywords",
+            !matches!(get("term_source"), "keywords" | "term_set"),
             "term_source",
             "feature_terms",
         ),
         ("focus_terms", "project_keywords_only") => require(
-            get("term_source") != "feature_terms",
+            !matches!(get("term_source"), "feature_terms" | "term_set"),
             "term_source",
             "keywords",
         ),

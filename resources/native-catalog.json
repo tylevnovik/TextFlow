@@ -1946,7 +1946,7 @@
       "type": "focus_terms",
       "title": "聚焦词项",
       "category": "process",
-      "description": "用特征词或关键词结果收窄下游分析词项，降低共现网络和图计算规模。",
+      "description": "用关键词、特征词或显式词集合收窄下游统计范围。词集合按完整词匹配，沿用该集合的大小写设置。",
       "inputs": [
         {
           "port_id": "token_corpus_in",
@@ -1979,7 +1979,7 @@
           "label": "词项来源",
           "kind": "enum",
           "default_value": "auto",
-          "description": "自动识别会按输入连线选择关键词表或特征词表。显式指定时须与连线一致。",
+          "description": "按连线选择关键词、特征词或显式词集合。词集合按完整词匹配，另两类会匹配词组变体。",
           "options": [
             {
               "value": "auto",
@@ -1992,6 +1992,10 @@
             {
               "value": "keywords",
               "label": "关键词表"
+            },
+            {
+              "value": "term_set",
+              "label": "完整词集合"
             }
           ]
         },
@@ -2012,7 +2016,7 @@
             },
             {
               "value": "term",
-              "label": "特征词列 · term"
+              "label": "词项列 · term"
             }
           ]
         },
@@ -2041,8 +2045,8 @@
           "param_id": "on_empty",
           "label": "无候选词时",
           "kind": "enum",
-          "default_value": "pass_through",
-          "description": "",
+          "default_value": "empty",
+          "description": "候选词集合为空时默认不计任何词。选择沿用上游会保留原有的全部词项，仅在确定需要此行为时使用。",
           "options": [
             {
               "value": "pass_through",

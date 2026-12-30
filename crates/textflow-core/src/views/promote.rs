@@ -25,6 +25,14 @@ fn transform(kind: &str) -> Option<&'static str> {
 }
 const LIMIT: usize = 10000;
 pub fn history_indices(config: &Value) -> Result<Option<Vec<usize>>> {
+    ensure!(
+        config.get("history_rows").is_none_or(Value::is_string),
+        "历史行范围格式有误，必须填入原表编号和行号。请重新选择要使用的行。"
+    );
+    ensure!(
+        config.get("artifact_id").is_none_or(Value::is_string),
+        "历史表编号须为文本。请重新选择输入表。"
+    );
     let source = field(config, "artifact_id");
     let selected = field(config, "history_rows").trim();
     if selected.is_empty() {
@@ -140,6 +148,10 @@ mod tests {
     fn row_scope_is_bound_to_exact_source_and_keeps_sort_order() {
         let mut config = json!({"artifact_id":"p","history_rows":"p|3,1"});
         assert_eq!(history_indices(&config).unwrap(), Some(vec![2, 0]));
+        for value in [json!([2, 0]), json!(null), json!(1), json!(false)] {
+            config["history_rows"] = value;
+            assert!(history_indices(&config).is_err());
+        }
         for value in ["q|3", "p|0", "p|2,2", "p|", "3,4", "p|-1"] {
             config["history_rows"] = json!(value);
             assert!(history_indices(&config).is_err());

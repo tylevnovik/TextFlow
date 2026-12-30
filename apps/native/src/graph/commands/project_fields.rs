@@ -635,12 +635,12 @@ pub(super) fn item(
                 if v["term_source"] != "keywords" {
                     choices.push(column("term"));
                 }
-                if v["term_source"] != "feature_terms" {
+                if v["term_source"] != "feature_terms" && v["term_source"] != "term_set" {
                     choices.push(column("keyword"));
                 }
                 choices
             })
-            .hint("自动识别按实际连线取词。关键词表使用 keyword，特征词表使用 term。"),
+            .hint("按连线取词。关键词用 keyword，特征词和词集合用 term。词集合匹配完整词。"),
         _ => return None,
     })
 }

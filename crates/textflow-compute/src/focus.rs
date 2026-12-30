@@ -12,6 +12,8 @@ use textflow_kernels::{Request, shared_statistics};
 #[serde(default, deny_unknown_fields)]
 pub struct Focus {
     pub from: Candidates,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub term_set: Option<TermSelection>,
     pub term_source: String,
     pub term_field: String,
     pub max_terms: usize,
@@ -20,16 +22,26 @@ pub struct Focus {
     pub on_empty: String,
     pub consumers: Vec<Projection>,
 }
+/// The project binds this to a table before sealing the Compute request.
+/// Distinguish an empty set from a missing binding. No file paths travel to Compute.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TermSelection {
+    pub source_node: String,
+    pub case_sensitive: bool,
+    pub terms: Option<std::sync::Arc<[String]>>,
+}
 impl Default for Focus {
     fn default() -> Self {
         Self {
             from: Candidates::Keywords,
+            term_set: None,
             term_source: "auto".into(),
             term_field: "auto".into(),
             max_terms: 80,
             selected_only: true,
             project_keywords_only: true,
-            on_empty: "pass_through".into(),
+            on_empty: "empty".into(),
             consumers: Vec::new(),
         }
     }
@@ -37,8 +49,33 @@ impl Default for Focus {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Candidates {
+    TermSet,
+    DocumentKeywords,
+    ProjectKeywords,
     Keywords,
     FeatureTerms,
+}
+impl Candidates {
+    pub fn source(self) -> &'static str {
+        match self {
+            Self::TermSet => "term_set",
+            Self::FeatureTerms => "feature_terms",
+            _ => "keywords",
+        }
+    }
+    pub fn field(self) -> &'static str {
+        if self.source() == "keywords" {
+            "keyword"
+        } else {
+            "term"
+        }
+    }
+    pub fn from_keywords(self) -> bool {
+        matches!(
+            self,
+            Self::Keywords | Self::DocumentKeywords | Self::ProjectKeywords
+        )
+    }
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
@@ -50,8 +87,22 @@ pub enum Projection {
 }
 impl Focus {
     pub(crate) fn validate(&self, o: &Options) -> Result<()> {
+        ensure!(
+            self.term_set.is_some() == matches!(self.from, Candidates::TermSet),
+            "词集合的声明与输入方式不一致"
+        );
         let (source, field, label) = match self.from {
-            Candidates::Keywords => {
+            Candidates::TermSet => {
+                if let Some(terms) = self.term_set.as_ref().and_then(|s| s.terms.as_ref()) {
+                    ensure!(
+                        terms.len() <= crate::frame::MAX_ROWS
+                            && terms.iter().all(|s| !s.trim().is_empty()),
+                        "请提供不超过 10 万个非空词项"
+                    );
+                }
+                ("term_set", "term", "完整词集合")
+            }
+            Candidates::Keywords | Candidates::DocumentKeywords | Candidates::ProjectKeywords => {
                 ensure!(o.keywords, "聚焦词项需要关键词表");
                 ("keywords", "keyword", "关键词表")
             }
@@ -126,10 +177,16 @@ pub(crate) struct Output {
 pub struct FocusVocabulary {
     allowed: HashSet<String>,
     pass: bool,
+    exact: Option<bool>,
 }
 impl FocusVocabulary {
     pub fn retains(&self, word: &str) -> bool {
-        self.pass || parts(word).any(|part| self.allowed.contains(&part))
+        self.pass
+            || match self.exact {
+                Some(true) => self.allowed.contains(word),
+                Some(false) => self.allowed.contains(&word.to_lowercase()),
+                None => parts(word).any(|part| self.allowed.contains(&part)),
+            }
     }
 }
 
@@ -141,28 +198,64 @@ impl Focus {
         let mut selected = Vec::new();
         let mut seen = HashSet::new();
         let mut allowed = HashSet::new();
+        let exact = self.term_set.as_ref().map(|s| s.case_sensitive);
         for name in terms {
-            if !name.trim().is_empty() && seen.insert(signature(name)) {
+            if name.trim().is_empty() {
+                continue;
+            }
+            let first = match exact {
+                Some(true) => allowed.insert(name.to_string()),
+                Some(false) => allowed.insert(name.to_lowercase()),
+                None => seen.insert(signature(name)),
+            };
+            if first {
                 selected.push(name);
-                allowed.extend(parts(name));
+                if exact.is_none() {
+                    allowed.extend(parts(name));
+                }
                 if self.max_terms > 0 && selected.len() == self.max_terms {
                     break;
                 }
             }
         }
         let pass = allowed.is_empty() && self.on_empty == "pass_through";
-        (selected, FocusVocabulary { allowed, pass })
+        (
+            selected,
+            FocusVocabulary {
+                allowed,
+                pass,
+                exact,
+            },
+        )
     }
-    pub fn candidates<'a>(&self, t: &'a Tables) -> (usize, Vec<&'a str>, FocusVocabulary) {
+    pub fn candidates<'a>(&'a self, t: &'a Tables) -> (usize, Vec<&'a str>, FocusVocabulary) {
         match self.from {
-            Candidates::Keywords => {
+            Candidates::TermSet => {
+                let terms = self
+                    .term_set
+                    .as_ref()
+                    .and_then(|s| s.terms.as_deref())
+                    .unwrap_or_default();
+                let (chosen, dict) = self.vocabulary(terms.iter().map(String::as_str));
+                (terms.len(), chosen, dict)
+            }
+            Candidates::Keywords | Candidates::DocumentKeywords | Candidates::ProjectKeywords => {
+                let split = t.keyword_result.partition_point(|v| v.scope == "doc");
+                let rows = match self.from {
+                    Candidates::DocumentKeywords => &t.keyword_result[..split],
+                    Candidates::ProjectKeywords => &t.keyword_result[split..],
+                    _ => &t.keyword_result[..],
+                };
                 let (terms, dict) = self.vocabulary(
-                    t.keyword_result
-                        .iter()
-                        .filter(|v| !self.project_keywords_only || v.scope == "project")
+                    rows.iter()
+                        .filter(|v| {
+                            !matches!(self.from, Candidates::Keywords)
+                                || !self.project_keywords_only
+                                || v.scope == "project"
+                        })
                         .map(|v| v.keyword.as_ref()),
                 );
-                (t.keyword_result.len(), terms, dict)
+                (rows.len(), terms, dict)
             }
             Candidates::FeatureTerms => {
                 let (terms, dict) = self.vocabulary(
@@ -187,6 +280,7 @@ impl Focus {
     ) -> Output {
         let start = Instant::now();
         let (count, selected, vocabulary) = self.candidates(t);
+        let selected_count = selected.len();
         let mut cache = HashMap::new();
         let mut before = 0usize;
         let mut after = 0usize;
@@ -210,14 +304,31 @@ impl Focus {
             .collect::<Vec<_>>();
         t.extra.insert("focus_term_summary",vec![json!({"candidate_row_count":count,"selected_term_count":selected.len(),
             "document_count":docs.len(),"tokens_before":before,"tokens_after":after,"token_retention_ratio":(after as f64*1e6/before.max(1) as f64).round_ties_even()*1e-6,
-            "max_terms":self.max_terms,"term_source":self.term_source,"term_field":self.term_field,"on_empty":self.on_empty,
+            "max_terms":self.max_terms,"term_source":self.from.source(),"term_field":self.from.field(),"on_empty":self.on_empty,
             "selected_terms_preview":selected[..selected.len().min(8)].join(" / ")})]);
         if options.document_output == Some(crate::DocumentOutput::Focus) {
             let rows = docs.iter().zip(&focus).map(|(doc, words)|
                 json!({"doc_id":doc.id,"title":doc.title,"filtered_tokens":words})).collect();
             t.extra.insert("focused_documents", rows);
         }
-        let mut stage = StageRun::elapsed(start, "词项变体匹配 · 独立分支", docs.len(), docs.len());
+        let mut stage = StageRun::elapsed(
+            start,
+            if self.term_set.is_some() {
+                "完整词匹配 · 显式词集合"
+            } else {
+                "词项变体匹配 · 独立分支"
+            },
+            docs.len(),
+            docs.len(),
+        );
+        if let Some(set) = &self.term_set {
+            stage.details = json!({"source_node":set.source_node,"source":"term_set","matching":"exact","case_sensitive":set.case_sensitive,
+                "max_terms":self.max_terms,"candidates":count,"selected":selected_count,
+                "on_empty":self.on_empty,"tokens_before":before,"tokens_after":after});
+        }
+        stage.details["candidate_scope"] = json!(self.from);
+        stage.details["selected"] = json!(selected_count);
+        stage.details["empty_pass_through"] = json!(vocabulary.pass);
         if options.preview_stages {
             stage.samples=docs.iter().zip(&focus).take(5).map(|(doc,tokens)|json!({"doc_id":doc.id,"title":doc.title,"filtered_tokens":&tokens[..tokens.len().min(50)]})).collect();
         }

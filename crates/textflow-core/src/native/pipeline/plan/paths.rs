@@ -172,7 +172,8 @@ impl Plan {
             if !analysis_outputs(k).is_empty() {
                 return path.analytics.contains(&i);
             }
-            !SINKS.contains(&k) && !table(n) && !crate::views::is_view(k)
+            self.prerequisites.required.contains(&n.node_id)
+                || !SINKS.contains(&k) && !table(n) && !crate::views::is_view(k)
         });
         let keep = graph
             .nodes

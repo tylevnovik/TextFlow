@@ -55,6 +55,10 @@ impl Basis {
             let cfg: Focus = serde_json::from_value(options["focus"].clone())?;
             let candidates: Vec<Candidate> = archive_table(source, run, table)?;
             Some(match result_base(table) {
+                "document_keyword_rows" | "project_keyword_rows" => {
+                    cfg.vocabulary(candidates.iter().map(|v| v.keyword.as_str()))
+                        .1
+                }
                 "keyword_result" => {
                     cfg.vocabulary(
                         candidates
@@ -64,6 +68,7 @@ impl Basis {
                     )
                     .1
                 }
+                "term_set_rows" => cfg.vocabulary(candidates.iter().map(|v| v.term.as_str())).1,
                 "selected_feature_terms" => {
                     cfg.vocabulary(
                         candidates

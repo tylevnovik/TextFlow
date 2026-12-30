@@ -95,6 +95,7 @@ pub(super) fn compile(canvas: Workflow, spec: &Value, expected: Option<&Value>) 
                 | "clean_corpus"
                 | "sampled_corpus"
                 | "selected_corpus"
+                | "selected_documents"
                 | "matched_corpus"
                 | "unmatched_corpus"
                 | "filtered_corpus"

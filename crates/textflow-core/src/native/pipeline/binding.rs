@@ -80,6 +80,40 @@ impl Plan {
             if kind == "keyword_extraction" {
                 b.notices.push("逐篇关键词按文档分别排名，项目关键词在整批语料中排名。全部关键词同时包含两种范围，不可直接相加。分范围端口未连接时保存预览，接入下游或单独运行该端口可保存完整表。".into());
             }
+            if self.prerequisites.required.contains(&n.node_id) {
+                b.notices
+                    .push("此表先于文本分析生成。运行请求会保存实际使用的编号或词集合。".into());
+            }
+            if kind == "select_documents" {
+                b.notices.push(
+                    "按当前分支的原始顺序回选文档。请确认表格中的编号与当前项目指向同一批文档。"
+                        .into(),
+                );
+            }
+            if kind == "focus_terms"
+                && let Some(focus) = &opt.focus
+            {
+                let note = match focus.from {
+                    textflow_compute::Candidates::TermSet => {
+                        if focus.term_set.as_ref().is_some_and(|t| t.case_sensitive) {
+                            "完整词匹配，区分大小写，不拆分短语。"
+                        } else {
+                            "完整词匹配，转为小写后比较，不拆分短语。"
+                        }
+                    }
+                    textflow_compute::Candidates::DocumentKeywords => {
+                        "只取逐篇关键词，按原记录顺序去重。限制数量可能遗漏后续文档。"
+                    }
+                    textflow_compute::Candidates::ProjectKeywords => {
+                        "只取项目关键词。逐篇记录不参与。"
+                    }
+                    _ => "按候选词及词组变体匹配分词结果。",
+                };
+                b.notices.push(note.into());
+                if focus.on_empty == "pass_through" {
+                    b.notices.push("候选集合为空时会沿用上游全部词项。".into());
+                }
+            }
             if kind == "select_partition"
                 && let Some((group, _)) = self.producer_of(n, "assignment_in")
                 && let Some((base, port)) = self.producer_of(group, "corpus_in")

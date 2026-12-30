@@ -107,6 +107,7 @@ pub struct Plan {
     /// A table that consumes derived or external rows executes after the text passes.
     /// Keep the exact node id (including second and later joins) beside each binding.
     pub(super) after: HashMap<String, textflow_compute::TableStep>,
+    pub(super) prerequisites: super::views::Inputs,
 }
 
 pub(super) fn is_table_step(n: &Node) -> bool {
@@ -174,6 +175,7 @@ impl Plan {
                             | "filter_by_metadata"
                             | "merge_corpora"
                             | "select_partition"
+                            | "select_documents"
                             | "document_metadata"
                             | "split_corpus"
                             | "bucket_by_time"
@@ -290,8 +292,10 @@ impl Plan {
             history_runs: HashMap::new(),
             history_headers: HashMap::new(),
             after: HashMap::new(),
+            prerequisites: Default::default(),
         };
         super::views::validate(&plan)?;
+        plan.prerequisites = super::views::prerequisites(&plan)?;
         if plan.table_only() {
             plan.validate_outputs()?;
             plan.bind_tables()?;
@@ -561,7 +565,7 @@ impl Plan {
         self.require(
             "focus_terms",
             "term_table_in",
-            &["keyword_extraction", "feature_term_selection"],
+            &["keyword_extraction", "feature_term_selection", "term_set"],
         )?;
         for kind in COUNTS.into_iter().chain(COMPARISON) {
             self.require(kind, "token_corpus_in", &[last, "focus_terms"])?;
@@ -855,13 +859,25 @@ impl Plan {
         if let Some(k) = self.config("keyword_clustering").get("keyword_cluster_k") {
             axes.keyword_cluster_k = serde_json::from_value(k.clone())?;
         }
-        if let Some((upstream, _)) = self.producer("focus_terms", "term_table_in") {
+        if let Some((upstream, port)) = self.producer("focus_terms", "term_table_in") {
             let mut focus: textflow_compute::Focus =
                 serde_json::from_value(self.config("focus_terms").clone())?;
-            focus.from = if upstream.node_type == "keyword_extraction" {
-                textflow_compute::Candidates::Keywords
-            } else {
-                textflow_compute::Candidates::FeatureTerms
+            focus.term_set = None;
+            focus.from = match upstream.node_type.as_str() {
+                "term_set" => {
+                    focus.term_set = Some(textflow_compute::TermSelection {
+                        source_node: upstream.node_id.clone(),
+                        case_sensitive: upstream.config["case_sensitive"] != false,
+                        terms: None,
+                    });
+                    textflow_compute::Candidates::TermSet
+                }
+                "keyword_extraction" => match port {
+                    "document_keyword_rows" => textflow_compute::Candidates::DocumentKeywords,
+                    "project_keyword_rows" => textflow_compute::Candidates::ProjectKeywords,
+                    _ => textflow_compute::Candidates::Keywords,
+                },
+                _ => textflow_compute::Candidates::FeatureTerms,
             };
             focus.consumers = COUNTS
                 .into_iter()

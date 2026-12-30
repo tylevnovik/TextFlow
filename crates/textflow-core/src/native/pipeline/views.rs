@@ -36,7 +36,8 @@ pub(super) fn validate(plan: &Plan) -> Result<()> {
         if !is_view(kind) && !plan.inputs(node).any(|(s, _, _)| is_view(&s.node_type)) {
             continue;
         }
-        if !super::plan::is_table_step(node) {
+        if !super::plan::is_table_step(node) && !matches!(kind, "select_documents" | "focus_terms")
+        {
             validate_node(plan, node).with_context(|| check::At(node.node_id.clone()))?;
         }
     }
@@ -292,7 +293,10 @@ mod evaluation;
 mod metrics;
 mod panels;
 use evaluation::View;
-pub(super) use evaluation::{Problems, evaluate};
+pub(super) use evaluation::{
+    Problems, evaluate,
+    inputs::{Inputs, prepare, prerequisites},
+};
 
 pub(super) fn run(
     checkpoints: Checkpoints,
@@ -433,7 +437,11 @@ mod tests {
         assert_eq!(map_rows(&data, &cfg, &control)?.len(), 1);
         cfg["combine"] = "reject".into();
         assert!(map_rows(&data, &cfg, &control).is_err());
-        for text in ["x,x\n1,2", "x\ny", "term,tf\nhi,3,4"] {
+        assert_eq!(
+            parse_table("x\ny\nz")?,
+            [json!({"x":"y"}), json!({"x":"z"})]
+        );
+        for text in ["x,x\n1,2", "x\ny,z", "term,tf\nhi,3,4"] {
             assert!(parse_table(text).is_err());
         }
         for value in ["NaN", "inf", "-1", ""] {

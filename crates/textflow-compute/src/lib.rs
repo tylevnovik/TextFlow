@@ -32,7 +32,7 @@ pub mod frame;
 pub use features::topics::{Algorithm, TopicModel};
 pub use features::yake::yake_field_tokens;
 mod focus;
-pub use focus::{Candidates, Focus, FocusVocabulary, Projection};
+pub use focus::{Candidates, Focus, FocusVocabulary, Projection, TermSelection};
 mod incremental;
 mod institutions;
 mod session;
@@ -190,6 +190,20 @@ pub fn validate_query(input: &Query) -> Result<()> {
 }
 fn validate(input: &Query) -> Result<bool> {
     validate_options(&input.options)?;
+    let bound = |o: &Options| {
+        o.focus
+            .as_ref()
+            .and_then(|f| f.term_set.as_ref())
+            .is_none_or(|set| set.terms.is_some())
+    };
+    for o in
+        std::iter::once(&input.options).chain(input.options.text_routes.iter().map(|r| &r.options))
+    {
+        ensure!(
+            bound(o) && o.analysis_passes.iter().all(|p| bound(&p.options)),
+            "请先读取并核对所选词集合，无法使用未绑定的输入"
+        );
+    }
     let mut ids = HashSet::new();
     if let Some(out) = input.options.document_output {
         if out == DocumentOutput::Focus {

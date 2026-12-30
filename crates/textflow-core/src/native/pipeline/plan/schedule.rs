@@ -225,6 +225,10 @@ impl Plan {
                 && let Some((provider, port)) = self.producer_of(parent, "term_table_in")
             {
                 info["focus"] = parent.config.clone();
+                if provider.node_type == "term_set" {
+                    info["focus"]["from"] = "term_set".into();
+                    info["focus"]["term_set"] = json!({"source_node":provider.node_id,"case_sensitive":provider.config["case_sensitive"]!=false});
+                }
                 info["candidates"] = self.result_key(provider, port).into();
             }
             out.insert(key, info);

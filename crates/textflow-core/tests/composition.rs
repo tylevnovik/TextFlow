@@ -86,6 +86,18 @@ impl Case {
     fn last(&self) -> &Value {
         self.ws.current_project.as_ref().unwrap().latest().unwrap()
     }
+    fn replay_request(&self, rid: &str) -> Result<textflow_compute::Tables> {
+        let path = self
+            .ws
+            .active_summary()
+            .unwrap()
+            .path
+            .join("runs")
+            .join(rid)
+            .join("request.json.gz");
+        let query = textflow_compute::exchange::load(&path)?;
+        Ok(textflow_compute::analyze(query)?.tables)
+    }
     fn stored(&self, key: &str) -> Result<Vec<Value>> {
         let db = rusqlite::Connection::open_with_flags(
             self.ws.active_summary().unwrap().path.join("project.db"),
@@ -2792,5 +2804,259 @@ fn ntrs_fixed_institutions_use_the_archived_members_and_warn_before_an_intersect
         stats.len(),
         credits.len()
     );
+    Ok(())
+}
+
+fn owning_key(c: &Case, id: &str, base: &str) -> String {
+    let a = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["node_id"] == id && field(a, "result_key").starts_with(base))
+        .unwrap_or_else(|| panic!("no {base} for {id}: {:?}", c.last()["errors"]));
+    field(a, "result_key").into()
+}
+
+#[test]
+fn explicit_sets_precede_the_frozen_request_and_follow_the_right_token_path() -> Result<()> {
+    let mut c = Case::new()?;
+    for (title, raw) in [
+        ("first", "solar thermal wind solar"),
+        ("second", "wind wind solar"),
+    ] {
+        c.session.execute(
+            UpdateCorpusDocument,
+            &json!({"project_id":c.pid,"document":{"title":title,"raw_text":raw,"year":2000}}),
+            |_| {},
+        )?;
+    }
+    c.open()?;
+    let root = c.node("corpus_input", json!({}));
+    let mut routes = Vec::new();
+    for value in ["SOLAR", "wind"] {
+        let src = c.node(
+            "table_input",
+            json!({"table_text":format!("label\nsolar_thermal\n{value}\n{value}")}),
+        );
+        let dict = c.node("term_set", json!({"case_sensitive":false,"field":"label"}));
+        c.wire(&src, &dict)?;
+        let token = c.node("tokenize", json!({}));
+        c.edge(&root, "corpus", &token, "corpus_in")?;
+        let focus = c.node(
+            "focus_terms",
+            json!({"term_source":"term_set","on_empty":"empty","max_terms":0}),
+        );
+        c.edge(&token, "token_corpus", &focus, "token_corpus_in")?;
+        c.edge(&dict, "term_set_rows", &focus, "term_table_in")?;
+        let freq = c.node("frequency_statistics", json!({}));
+        c.edge(&focus, "focused_token_corpus", &freq, "token_corpus_in")?;
+        routes.push((src, dict, focus, freq));
+    }
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    let rid = c.last()["run_id"].clone();
+    let mut keys = Vec::new();
+    for ((_, dict, focus, freq), term) in routes.iter().zip(["solar", "wind"]) {
+        let key = owning_key(&c, freq, "frequency_table");
+        let set = owning_key(&c, dict, "term_set_rows");
+        let counted = c.stored(&key)?;
+        assert_eq!(counted.len(), 1, "{counted:?}");
+        assert_eq!(counted[0]["term"], term);
+        assert_eq!(counted[0]["tf"], 3);
+        assert_eq!(c.stored(&set)?[1]["source_count"], 2);
+        assert_eq!(
+            c.last()["execution_plan"]["count_inputs"][&key]["candidates"],
+            set
+        );
+        let summary = c.stored(&owning_key(&c, focus, "focus_term_summary"))?;
+        assert_eq!(summary[0]["tokens_after"], 3);
+        keys.push(key);
+    }
+    assert_ne!(keys[0], keys[1]);
+    c.g.node_mut(&routes[0].0).unwrap().config["table_text"] = "label\nthermal".into();
+    c.run()?;
+    assert_eq!(c.stored(&keys[0])?[0]["term"], "thermal");
+    assert_eq!(c.stored(&keys[1])?[0]["term"], "wind");
+    let replay = c.replay_request(rid.as_str().unwrap())?;
+    for (key, expected) in keys.iter().zip(["solar", "wind"]) {
+        assert_eq!(replay.view(key, 1)?.1[0]["term"], expected);
+    }
+    for key in keys {
+        let p = json!({"project_id":c.pid,"run_id":rid,"result_key":key,"index":0});
+        let got = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+        assert_eq!(got["documents"], 2, "{got}");
+        assert_eq!(got["occurrences"], 3);
+    }
+    Ok(())
+}
+
+#[test]
+fn history_keys_select_documents_even_when_the_history_source_is_reordered() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    let root = c.node("corpus_input", json!({}));
+    let metadata = c.node("document_metadata", json!({"fields_text":"year"}));
+    c.edge(&root, "corpus", &metadata, "corpus_in")?;
+    c.run()?;
+    let a = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "document_fields")
+        .unwrap();
+    let selected = json!({"artifact_id":a["artifact_id"],"history_rows":format!("{}|8,2,1",field(a,"artifact_id"))});
+    let docs = c.stored("document_fields")?;
+    c.g = Workflow::default();
+    let root = c.node("corpus_input", json!({}));
+    let src = c.node("table_input", selected);
+    let rename = c.node("select_columns", json!({"columns":"doc_id=key"}));
+    c.wire(&src, &rename)?;
+    let take = c.node("select_documents", json!({"id_field":"key"}));
+    c.edge(&root, "corpus", &take, "corpus_in")?;
+    c.edge(&rename, "selected_rows", &take, "table_in")?;
+    let fields = c.node("document_metadata", json!({"fields_text":"year"}));
+    c.edge(&take, "selected_documents", &fields, "corpus_in")?;
+    let token = c.node("tokenize", json!({}));
+    c.edge(&take, "selected_documents", &token, "corpus_in")?;
+    let freq = c.node("frequency_statistics", json!({}));
+    c.edge(&token, "token_corpus", &freq, "token_corpus_in")?;
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    let kept = c.stored("document_fields")?;
+    assert_eq!(
+        kept,
+        vec![docs[0].clone(), docs[1].clone(), docs[7].clone()]
+    );
+    assert_eq!(c.stored("filtered_documents")?.len(), 3);
+    assert_eq!(c.record(&take)["document_changes"]["row_count"], 237);
+    assert_eq!(c.stored("selected_rows")?[0]["key"], docs[7]["doc_id"]);
+    let replay = c.replay_request(field(c.last(), "run_id"))?;
+    assert_eq!(replay.view("document_fields", 3)?.1, kept);
+    c.g.node_mut(&take).unwrap().config["selection_mode"] = "exclude".into();
+    c.run()?;
+    let kept = c.stored("document_fields")?;
+    assert_eq!(kept.len(), 237);
+    assert!(!kept.contains(&docs[0]));
+    let dest = textflow_core::workflow::Target::new(c.g.node(&take).unwrap(), "selected_documents");
+    let p = json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"incremental","targets":[dest]});
+    c.ws = c
+        .session
+        .execute(RunWorkflow, &p, |_| {})?
+        .workspace
+        .unwrap();
+    assert_eq!(
+        c.last()["target_scope"]["outputs"][0]["result_key"],
+        "text_documents"
+    );
+    assert_eq!(c.stored("text_documents")?.len(), 237);
+    assert!(
+        !rows(&c.last()["node_runs"])
+            .iter()
+            .any(|n| n["node_type"] == "tokenize")
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_keyword_projections_are_respected_even_with_conflicting_saved_switches() -> Result<()> {
+    let mut c = Case::new()?;
+    for text in [
+        "solar solar earth",
+        "thermal wind",
+        "heat exchange",
+        "wind solar",
+    ] {
+        c.session.execute(
+            UpdateCorpusDocument,
+            &json!({"project_id":c.pid,"document":{"title":text,"raw_text":text}}),
+            |_| {},
+        )?;
+    }
+    c.open()?;
+    let root = c.node("corpus_input", json!({}));
+    let token = c.node("tokenize", json!({}));
+    c.edge(&root, "corpus", &token, "corpus_in")?;
+    let kw = c.node(
+        "keyword_extraction",
+        json!({"keyword_method":"tfidf","top_k_per_doc":2,"top_k_project":1}),
+    );
+    c.edge(&token, "token_corpus", &kw, "token_corpus_in")?;
+    let mut cases = vec![];
+    for port in ["document_keyword_rows", "project_keyword_rows"] {
+        let focus = c.node(
+            "focus_terms",
+            json!({"project_keywords_only":port=="document_keyword_rows","max_terms":0}),
+        );
+        c.edge(&token, "token_corpus", &focus, "token_corpus_in")?;
+        c.edge(&kw, port, &focus, "term_table_in")?;
+        let freq = c.node("frequency_statistics", json!({}));
+        c.edge(&focus, "focused_token_corpus", &freq, "token_corpus_in")?;
+        cases.push((port, focus, freq));
+    }
+    c.ws.inspect_workflow(&c.g)
+        .map_err(|e| anyhow::anyhow!(e.message))?;
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    for (port, focus, freq) in cases {
+        let table = c.stored(port)?;
+        let s = &c.stored(&owning_key(&c, &focus, "focus_term_summary"))?[0];
+        assert_eq!(s["candidate_row_count"], table.len());
+        let counts = owning_key(&c, &freq, "frequency_table");
+        assert_eq!(
+            c.last()["execution_plan"]["count_inputs"][&counts]["candidates"],
+            port
+        );
+        let f = c.stored(&counts)?;
+        if port == "document_keyword_rows" {
+            assert!(f.len() > 1);
+        } else {
+            assert_eq!(f.len(), 1);
+        }
+        let p =
+            json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":counts,"index":0});
+        let trace = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+        assert_eq!(trace["documents"], f[0]["df"]);
+        assert_eq!(trace["occurrences"], f[0]["tf"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn explicit_empty_term_set_is_closed_unless_pass_through_was_requested() -> Result<()> {
+    let mut c = Case::new()?;
+    c.session.execute(
+        UpdateCorpusDocument,
+        &json!({"project_id":c.pid,"document":{"title":"energy","raw_text":"solar wind"}}),
+        |_| {},
+    )?;
+    c.open()?;
+    let root = c.node("corpus_input", json!({}));
+    let token = c.node("tokenize", json!({}));
+    c.edge(&root, "corpus", &token, "corpus_in")?;
+    let src = c.node("table_input", json!({"table_text":"word,n\n,1\n,2"}));
+    let terms = c.node("term_set", json!({"field":"word"}));
+    c.wire(&src, &terms)?;
+    let focus = c.node("focus_terms", json!({}));
+    c.edge(&terms, "term_set_rows", &focus, "term_table_in")?;
+    c.edge(&token, "token_corpus", &focus, "token_corpus_in")?;
+    let freq = c.node("frequency_statistics", json!({}));
+    c.edge(&focus, "focused_token_corpus", &freq, "token_corpus_in")?;
+    c.run()?;
+    assert_eq!(c.last()["status"], "completed");
+    assert!(c.stored("frequency_table")?.is_empty());
+    c.g.node_mut(&focus).unwrap().config["on_empty"] = "pass_through".into();
+    c.run()?;
+    assert_eq!(c.stored("frequency_table")?.len(), 2);
+    let invalid = c.node("table_input", json!({"table_text":"id\nunknown"}));
+    let select = c.node("select_documents", json!({"id_field":"id"}));
+    c.edge(&root, "corpus", &select, "corpus_in")?;
+    c.edge(&invalid, "source_rows", &select, "table_in")?;
+    let meta = c.node("document_metadata", json!({}));
+    c.edge(&select, "selected_documents", &meta, "corpus_in")?;
+    c.run()?;
+    assert_eq!(c.last()["status"], "partial", "{:?}", c.last()["errors"]);
+    assert_eq!(c.record(&select)["status"], "failed");
+    assert_eq!(c.record(&meta)["status"], "blocked");
+    assert_eq!(c.stored("frequency_table")?.len(), 2);
     Ok(())
 }
