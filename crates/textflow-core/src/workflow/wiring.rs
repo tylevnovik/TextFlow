@@ -65,6 +65,17 @@ impl Workflow {
 
     /// Interruption discards every proposal, including automatic edits.
     pub fn wiring_while(&self, ws: &Workspace, proceed: impl Fn() -> bool) -> Wiring {
+        self.wiring_for(ws, None, proceed)
+    }
+
+    /// A promotion may attach the new consumer. Do not silently repair or
+    /// even search for missing inputs on unrelated branches of the draft.
+    pub(crate) fn wiring_for(
+        &self,
+        ws: &Workspace,
+        target_id: Option<&str>,
+        proceed: impl Fn() -> bool,
+    ) -> Wiring {
         let mut proposed = Vec::new();
         let mut choices = Vec::new();
         let linked: HashSet<_> = self
@@ -78,11 +89,9 @@ impl Workflow {
             .filter(|s| !s.bypassed())
             .flat_map(|s| s.outputs.iter().map(move |o| (s, o)))
             .collect();
-        for target in self
-            .nodes
-            .iter()
-            .filter(|n| !n.bypassed() && !n.inputs.is_empty())
-        {
+        for target in self.nodes.iter().filter(|n| {
+            target_id.is_none_or(|id| id == n.node_id) && !n.bypassed() && !n.inputs.is_empty()
+        }) {
             let bound = |i: &Port| linked.contains(&(target.node_id.as_str(), i.port_id.as_str()));
             let alternate = target.node_type == "institution_topic_analysis";
             if alternate && target.inputs.iter().any(bound) {

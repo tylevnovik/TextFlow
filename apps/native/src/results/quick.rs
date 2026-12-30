@@ -426,7 +426,7 @@ impl Studio {
                 meta,
                 &self.analysis.key,
                 self.export_view_filtered(),
-                self.export_subsets(
+                self.result_subsets(
                     &self.analysis.key,
                     meta["result_counts"][&self.analysis.key]
                         .as_u64()

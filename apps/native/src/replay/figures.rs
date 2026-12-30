@@ -186,6 +186,45 @@ impl Host {
             self.update(cx, |s, _, _| s.analysis.marked_rows())? == expected,
             "export cleared selection"
         );
+        let before = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        self.click("promote-chart", 0, cx)?;
+        self.ready(cx).await?;
+        self.enter("kind", "select_documents", cx)?;
+        self.frame(&format!("{prefix}-marked-reuse"), cx).await?;
+        self.submit(cx).await?;
+        self.update(cx, |s, _, _| -> Result<()> {
+            let g = &s.graph.draft;
+            let selected = &s.graph.selected;
+            ensure!(
+                g.nodes.len() == before.nodes.len() + 2
+                    && g.node(selected)
+                        .is_some_and(|n| n.node_type == "select_documents"),
+                "reuse did not create a document selection"
+            );
+            let source = g
+                .edges
+                .iter()
+                .find(|e| e.to_node == *selected && e.to_port == "table_in")
+                .and_then(|e| g.node(&e.from_node))
+                .context("history input not connected")?;
+            ensure!(
+                textflow_core::views::history_indices(&source.config)?.as_ref() == Some(&expected),
+                "reuse widened or reordered the selection"
+            );
+            Ok(())
+        })??;
+        self.enter("id_field", "label", cx)?;
+        self.frame(&format!("{prefix}-marked-mapping"), cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == before)?,
+            "undo did not restore the whole graph"
+        );
+        self.update(cx, |s, w, cx| s.go(Page::Results, w, cx))?;
+        self.ready(cx).await?;
         Ok(())
     }
     async fn panel_editor(&self, cx: &mut AsyncApp) -> Result<()> {

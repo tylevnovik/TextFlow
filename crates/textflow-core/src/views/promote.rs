@@ -23,7 +23,7 @@ fn transform(kind: &str) -> Option<&'static str> {
         _ => None,
     }
 }
-const LIMIT: usize = 10000;
+pub const HISTORY_ROW_LIMIT: usize = 10000;
 pub fn history_indices(config: &Value) -> Result<Option<Vec<usize>>> {
     ensure!(
         config.get("history_rows").is_none_or(Value::is_string),
@@ -43,38 +43,51 @@ pub fn history_indices(config: &Value) -> Result<Option<Vec<usize>>> {
         .context("历史行范围须包含原表编号和行号。清空后使用全表。")?;
     ensure!(
         !source.is_empty() && source == id && !source.starts_with("table-src-"),
-        "所选行属于另一张历史表，请清空历史行范围或从原表重新制图。"
+        "所选行属于另一张历史表，请清空历史行范围或从原表重新选择记录。"
     );
     let mut ids = BTreeSet::new();
     let mut indices = Vec::new();
     for part in values.split(',') {
         let n = part.trim().parse::<usize>().context("历史行号须为正整数")?;
         ensure!(
-            n > 0 && ids.insert(n) && ids.len() <= LIMIT,
+            n > 0 && ids.insert(n) && ids.len() <= HISTORY_ROW_LIMIT,
             "历史表最多选择 1 万行，行号从 1 开始且不能重复"
         );
         indices.push(n - 1);
     }
     Ok(Some(indices))
 }
-pub struct FigureEdit {
+/// The only operations offered by the results toolbar. Values are ordinary
+/// workflow node kinds, so the result is editable with the coach closed.
+pub fn reuse_kinds() -> impl Iterator<Item = (&'static str, &'static str)> {
+    [
+        ("table_input", "只接入这张表"),
+        ("select_documents", "按编号回选语料"),
+        ("term_set", "提取词集合并筛词"),
+    ]
+    .into_iter()
+    .chain(chart_kinds())
+}
+
+pub struct BranchEdit {
     pub draft: Workflow,
     pub source: String,
     pub mapping: String,
-    pub figure: String,
+    pub output: String,
+    pub guidance: String,
 }
 impl Workflow {
-    pub fn chart_from_artifact(
+    pub fn branch_from_artifact(
         &self,
         ws: &Workspace,
         artifact: &str,
         selection: Option<&[usize]>,
         kind: &str,
         at: Position,
-    ) -> Result<FigureEdit> {
+    ) -> Result<BranchEdit> {
         ensure!(
-            chart_kinds().any(|(k, _)| k == kind),
-            "请选择可由表格创建的图形"
+            reuse_kinds().any(|(k, _)| k == kind),
+            "请选择复用表格的方式"
         );
         let project = ws.current_project.as_ref().context("尚未打开项目")?;
         let a = project
@@ -91,7 +104,9 @@ impl Workflow {
         );
         let subset = if let Some(indices) = selection {
             ensure!(
-                !indices.is_empty() && indices.len() <= LIMIT && indices.iter().all(|&i| i < size),
+                !indices.is_empty()
+                    && indices.len() <= HISTORY_ROW_LIMIT
+                    && indices.iter().all(|&i| i < size),
                 "选集超出历史表或 1 万行限制"
             );
             format!(
@@ -113,15 +128,28 @@ impl Workflow {
         history_indices(&node.config)?;
         let mut prev = source.clone();
         let mut mapping = None;
-        for (i, step) in transform(kind).into_iter().chain([kind]).enumerate() {
-            let catalog = ws.definition(step).context("图表定义不可用")?;
+        let steps = transform(kind)
+            .into_iter()
+            .chain((kind != "table_input").then_some(kind))
+            .chain((kind == "term_set").then_some("focus_terms"));
+        for (i, step) in steps.enumerate() {
+            let catalog = ws.definition(step).context("所需的节点定义不可用")?;
             let out = draft
                 .node(&prev)
                 .and_then(|n| n.outputs.first())
                 .context("缺少上游表")?
                 .port_id
                 .clone();
-            let input = &catalog.inputs.first().context("缺少图表输入")?.port_id;
+            let input = match step {
+                "select_documents" => "table_in",
+                "focus_terms" => "term_table_in",
+                _ => catalog
+                    .inputs
+                    .first()
+                    .context("缺少表格输入")?
+                    .port_id
+                    .as_str(),
+            };
             let id = draft.add(
                 catalog,
                 Position {
@@ -129,15 +157,47 @@ impl Workflow {
                     y: at.y,
                 },
             );
+            if step == "focus_terms" {
+                let cfg = &mut draft.node_mut(&id).context("未能添加筛词节点")?.config;
+                cfg["term_source"] = "term_set".into();
+                cfg["max_terms"] = 0.into();
+                cfg["on_empty"] = "empty".into();
+            }
             draft.connect(&prev, &out, &id, input, &ws.port_compatibility)?;
             mapping.get_or_insert_with(|| id.clone());
             prev = id;
         }
-        Ok(FigureEdit {
+        let guidance = if matches!(kind, "term_set" | "select_documents") {
+            let noun = if kind == "term_set" {
+                "词项"
+            } else {
+                "语料"
+            };
+            let wires = draft.wiring_for(ws, Some(&prev), || true);
+            if let [edge] = wires.automatic.as_slice() {
+                let name = draft
+                    .node(&edge.from_node)
+                    .context("上游已移除")?
+                    .label
+                    .clone();
+                draft = draft.with_wires(ws, &wires.automatic)?;
+                format!("唯一可用的{noun}来自「{name}」，已自动连接。")
+            } else if !wires.choices.is_empty() {
+                format!("有多路{noun}，核对列后按 Ctrl+K 选择来源。")
+            } else {
+                format!("核对列后请连接要使用的{noun}。")
+            }
+        } else if kind == "table_input" {
+            "可继续接入整理、分析或图表节点。".to_owned()
+        } else {
+            "请核对列映射。".to_owned()
+        };
+        Ok(BranchEdit {
             draft,
+            mapping: mapping.unwrap_or_else(|| source.clone()),
             source,
-            mapping: mapping.context("缺少映射节点")?,
-            figure: prev,
+            output: prev,
+            guidance,
         })
     }
 }

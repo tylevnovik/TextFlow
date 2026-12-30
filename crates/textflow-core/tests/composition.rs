@@ -850,11 +850,12 @@ fn promote_preserves_the_exact_row_scope_and_traces_the_original_table() -> Resu
     let mut empty = c.g.clone();
     empty.nodes.clear();
     for (kind, _) in textflow_core::views::chart_kinds() {
-        let branch = empty.chart_from_artifact(&c.ws, &artifact, None, kind, Default::default())?;
-        assert_eq!(branch.draft.node(&branch.figure).unwrap().node_type, kind);
+        let branch =
+            empty.branch_from_artifact(&c.ws, &artifact, None, kind, Default::default())?;
+        assert_eq!(branch.draft.node(&branch.output).unwrap().node_type, kind);
         assert_eq!(branch.draft.edges.len() + 1, branch.draft.nodes.len());
     }
-    let branch = empty.chart_from_artifact(
+    let branch = empty.branch_from_artifact(
         &c.ws,
         &artifact,
         Some(&[2, 0]),
@@ -3058,5 +3059,147 @@ fn explicit_empty_term_set_is_closed_unless_pass_through_was_requested() -> Resu
     assert_eq!(c.record(&select)["status"], "failed");
     assert_eq!(c.record(&meta)["status"], "blocked");
     assert_eq!(c.stored("frequency_table")?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn promote_reuses_only_selected_keys_and_terms_and_leaves_ambiguous_inputs_open() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    let root = c.node("corpus_input", json!({}));
+    let token = c.node("tokenize", json!({}));
+    c.edge(&root, "corpus", &token, "corpus_in")?;
+    let freq = c.node("frequency_statistics", json!({}));
+    c.edge(&token, "token_corpus", &freq, "token_corpus_in")?;
+    let fields = c.node("document_metadata", json!({"fields_text":"year"}));
+    c.edge(&root, "corpus", &fields, "corpus_in")?;
+    c.run()?;
+    let source = |key: &str| -> String {
+        let a = rows(&c.last()["artifacts"])
+            .iter()
+            .find(|a| a["result_key"] == key)
+            .unwrap();
+        field(a, "artifact_id").into()
+    };
+    let document_id = source("document_fields");
+    let terms_id = source("frequency_table");
+    let original = c.stored("frequency_table")?;
+    let docs = c.stored("document_fields")?;
+    let draft = Workflow::default();
+    let single = draft.branch_from_artifact(
+        &c.ws,
+        &document_id,
+        Some(&[5]),
+        "table_input",
+        Default::default(),
+    )?;
+    assert_eq!(single.mapping, single.source);
+    assert_eq!(single.output, single.source);
+    assert_eq!(single.draft.nodes.len(), 1);
+    assert!(
+        draft
+            .branch_from_artifact(
+                &c.ws,
+                &terms_id,
+                Some(&[6, 6]),
+                "term_set",
+                Default::default()
+            )
+            .is_err()
+    );
+    assert!(
+        draft
+            .branch_from_artifact(&c.ws, &terms_id, None, "save_html", Default::default())
+            .is_err()
+    );
+    c.g = draft;
+    let root = c.node("corpus_input", json!({}));
+    let edit = c.g.branch_from_artifact(
+        &c.ws,
+        &document_id,
+        Some(&[5]),
+        "select_documents",
+        Default::default(),
+    )?;
+    assert!(
+        edit.draft
+            .edges
+            .iter()
+            .any(|e| e.from_node == root && e.to_node == edit.output && e.reason().is_some())
+    );
+    c.g = edit.draft;
+    let fields = c.node("document_metadata", json!({"fields_text":"year"}));
+    c.edge(&edit.output, "selected_documents", &fields, "corpus_in")?;
+    c.run()?;
+    assert_eq!(c.stored("document_fields")?, [docs[5].clone()]);
+    c.g = Workflow::default();
+    let root = c.node("corpus_input", json!({}));
+    let tokens = c.node("tokenize", json!({}));
+    c.edge(&root, "corpus", &tokens, "corpus_in")?;
+    let unique = c.g.branch_from_artifact(
+        &c.ws,
+        &terms_id,
+        Some(&[6, 2]),
+        "term_set",
+        Default::default(),
+    )?;
+    assert!(
+        unique
+            .draft
+            .edges
+            .iter()
+            .any(|e| e.from_node == tokens && e.to_node == unique.output && e.reason().is_some())
+    );
+    let second = c.node("tokenize", json!({}));
+    c.edge(&root, "corpus", &second, "corpus_in")?;
+    let unresolved = c.g.branch_from_artifact(
+        &c.ws,
+        &terms_id,
+        Some(&[6, 2]),
+        "term_set",
+        Default::default(),
+    )?;
+    assert!(
+        !unresolved
+            .draft
+            .edges
+            .iter()
+            .any(|e| e.to_node == unresolved.output && e.to_port == "token_corpus_in")
+    );
+    assert!(unresolved.guidance.contains("Ctrl+K"));
+    c.g = unique.draft;
+    c.g.node_mut(&unique.mapping).unwrap().config["field"] = "term".into();
+    let freq = c.node("frequency_statistics", json!({}));
+    c.edge(
+        &unique.output,
+        "focused_token_corpus",
+        &freq,
+        "token_corpus_in",
+    )?;
+    c.run()?;
+    c.open()?;
+    let filtered = c.stored("frequency_table")?;
+    assert_eq!(filtered.len(), 2);
+    let count = original[2]["tf"].as_u64().unwrap() + original[6]["tf"].as_u64().unwrap();
+    for (row, i) in filtered.iter().zip([2, 6]) {
+        for key in ["term", "tf", "df", "documents_in_scope", "coverage_ratio"] {
+            assert_eq!(row[key], original[i][key], "{key}");
+        }
+        // Recomputing after focus changes this denominator; taking a subset
+        // for a figure or a CSV alone would keep the original share.
+        assert_eq!(row["retained_tokens"], count);
+        assert!(row["ratio"].as_f64() > original[i]["ratio"].as_f64());
+    }
+    assert!(
+        (filtered
+            .iter()
+            .map(|r| r["ratio"].as_f64().unwrap())
+            .sum::<f64>()
+            - 1.)
+            .abs()
+            < 1e-12
+    );
+    assert_eq!(c.stored("term_set_rows")?[0]["term"], original[6]["term"]);
     Ok(())
 }

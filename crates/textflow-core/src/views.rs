@@ -8,7 +8,7 @@ mod plots;
 pub use panels::PanelSlot;
 mod promote;
 pub(crate) mod reviews;
-pub use promote::{FigureEdit, chart_kinds, history_indices};
+pub use promote::{BranchEdit, HISTORY_ROW_LIMIT, chart_kinds, history_indices, reuse_kinds};
 pub use reviews::review_choices;
 mod schema;
 pub use frame::column_slot;

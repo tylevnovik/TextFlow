@@ -1102,17 +1102,17 @@ impl Studio {
                         })),
                 )
             })
-            .when(self.can_promote_chart(), |d| {
+            .when(self.can_reuse_result(), |d| {
                 d.child(overview::tutorial::probe(
                     "promote-chart",
                     mini(
                         "promote-chart",
                         Icon::ChartNoAxesCombined,
-                        "用这张表制作工作流图表",
+                        "复用结果 · 制图、筛词或回选文档",
                         p,
                     )
                     .guided(self, p)
-                    .on_click(cx.listener(|s, _, w, cx| s.promote_chart(w, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.reuse_result(w, cx))),
                 ))
             })
             .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
@@ -1377,7 +1377,7 @@ impl Studio {
                 history,
                 active,
                 filtered,
-                self.export_subsets(
+                self.result_subsets(
                     active,
                     rows(&run["artifacts"])
                         .iter()

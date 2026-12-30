@@ -1,4 +1,4 @@
-//! Freeze the visible order while the export dialog is open. The project
+//! Freeze the visible order for both exports and reuse in a workflow. The project
 //! worker binds it to an immutable artifact, quick statistics to input_sha256.
 use super::*;
 use anyhow::Context as _;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 struct Entry(&'static str, &'static str, Arc<[usize]>);
 
 #[derive(Clone, Default)]
-pub(in crate::results) struct Subsets {
+pub(crate) struct Subsets {
     source: String,
     total: usize,
     entries: Vec<Entry>,
@@ -23,7 +23,7 @@ pub(super) fn non_tabular(k: &str) -> bool {
     )
 }
 impl Studio {
-    pub(in crate::results) fn export_subsets(&self, active: &str, total: u64) -> Subsets {
+    pub(crate) fn result_subsets(&self, active: &str, total: u64) -> Subsets {
         if active.is_empty()
             || total == 0
             || self.grid.job.is_some()
@@ -82,7 +82,18 @@ impl Subsets {
         }
         set
     }
-    pub(super) fn extend(&self, choices: &mut Vec<(String, String)>) {
+    pub(crate) fn limited(mut self, count: usize) -> Self {
+        self.entries.retain(|entry| entry.2.len() <= count);
+        self
+    }
+    pub(crate) fn indices(&self, scope: &str) -> anyhow::Result<&[usize]> {
+        self.entries
+            .iter()
+            .find(|e| e.0 == scope)
+            .map(|entry| entry.2.as_ref())
+            .context("选集已变化，请关闭窗口并重新选择")
+    }
+    pub(crate) fn extend(&self, choices: &mut Vec<(String, String)>) {
         for Entry(id, label, indices) in &self.entries {
             choices.push((
                 id.to_string(),
@@ -124,12 +135,7 @@ impl Subsets {
         if !choosing(scope) {
             return Ok(Value::Null);
         }
-        let Entry(_, _, ids) = self
-            .entries
-            .iter()
-            .find(|e| e.0 == scope)
-            .context("选集已变化，请关闭窗口并重新选择")?;
-        Ok(json!({"kind":scope,"key":self.source,"total":self.total,"rows":ids.as_ref()}))
+        Ok(json!({"kind":scope,"key":self.source,"total":self.total,"rows":self.indices(scope)?}))
     }
 }
 
@@ -146,6 +152,10 @@ mod tests {
         assert_eq!(s.request("selected").unwrap()["rows"], json!([0]));
         assert_eq!(s.request("marked").unwrap()["rows"], json!([0, 4]));
         assert!(s.request("current").unwrap().is_null());
+        let limited = s.limited(2);
+        assert!(limited.indices("visible").is_err());
+        assert_eq!(limited.indices("selected").unwrap(), &[0]);
+        assert_eq!(limited.indices("marked").unwrap(), &[0, 4]);
         let s = Subsets::new("frequency_table", 3, &[0, 1, 2], None, vec![]);
         assert!(s.request("visible").is_err());
     }
