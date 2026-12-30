@@ -346,3 +346,46 @@ fn snapshots_survive_edits_and_checked_references_reject_same_size_changes() -> 
     }
     Ok(())
 }
+
+#[test]
+fn external_network_id_survives_archive_and_rejects_cross_typed_rewiring() -> Result<()> {
+    let mut c = Case::new()?;
+    let source = c.node(
+        "table_input",
+        json!({"table_text":"source,target,wt\n001,002,2\n002,001,3\n003,001,4\n002,002,1"}),
+    );
+    let graph = c.node(
+        "edge_graph",
+        json!({"direction":"undirected","weight_field":"wt","loop_mode":"drop"}),
+    );
+    let tree = c.node("graph_backbone", json!({}));
+    let members = c.node(
+        "graph_partition",
+        json!({"community_method":"greedy_modularity"}),
+    );
+    c.wire(&source, &graph)?;
+    assert!(c.wire(&source, &tree).is_err());
+    c.wire(&graph, &tree)?;
+    c.wire(&graph, &members)?;
+    let check = c.ws.inspect_workflow(&c.g).unwrap();
+    assert_eq!(
+        check.bindings.nodes[&tree].inputs[0].source,
+        Some(graph.clone())
+    );
+    c.run()?;
+    c.open()?;
+    let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(p.result_counts["relation_edges"], 2);
+    assert_eq!(p.result_counts["relation_groups"], 3);
+    assert_eq!(p.results["relation_edges"][0]["source"], "001");
+    assert_eq!(p.results["relation_edges"][0]["weight"], 5.);
+    assert_eq!(p.results["relation_backbone"][0]["edge_weight"], 5);
+    let details = &c.last()["execution_plan"]["operations"][format!("@{graph}")]["details"];
+    assert_eq!(details["exclusions"]["self_loop"], 1);
+    assert_eq!(details["duplicates"], 1);
+    c.g.node_mut(&graph).unwrap().config["direction"] = json!("directed");
+    let issue = c.ws.inspect_workflow(&c.g).unwrap_err();
+    assert_eq!(issue.node_id, Some(members));
+    assert!(issue.message.contains("无向网络"));
+    Ok(())
+}

@@ -2,10 +2,12 @@
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 mod frame;
+mod objects;
 mod schema;
 pub use frame::column_slot;
 pub use schema::input_columns;
 pub use textflow_compute::frame::STEPS as TABLE_STEPS;
+use textflow_compute::frame::object;
 pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
     [
         ("table_input", "数据表输入"),
@@ -14,6 +16,7 @@ pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(||
         ("ranking_chart", "排行图"),
     ]
     .into_iter()
+    .chain(object::OPS.iter().map(|op| (op.kind, op.title)))
     .chain(
         textflow_compute::frame::STEPS
             .iter()
@@ -125,17 +128,33 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
             )
         }
         _ => {
-            let (desc, params) = frame::spec(kind);
+            let op = object::operation(kind);
+            let (desc, params) = if op.is_some() {
+                objects::spec(kind)
+            } else {
+                frame::spec(kind)
+            };
+            let (role, label) = op.map_or(
+                (
+                    "AnyTable",
+                    if textflow_compute::frame::binary(kind) {
+                        "左表"
+                    } else {
+                        "数据表"
+                    },
+                ),
+                |d| d.input,
+            );
             let binary = textflow_compute::frame::binary(kind);
             (
                 desc,
                 Some(if binary {
-                    ("left_table_in", "AnyTable", "左表")
+                    ("left_table_in", role, label)
                 } else {
-                    ("table_in", "AnyTable", "数据表")
+                    ("table_in", role, label)
                 }),
                 textflow_compute::frame::output(kind).expect("registered operation"),
-                "ViewRows",
+                op.map_or("ViewRows", |d| d.role),
                 params,
             )
         }
@@ -145,7 +164,10 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
         .into_iter()
         .collect::<Vec<_>>();
     if textflow_compute::frame::binary(kind) {
-        inputs.push(json!({"port_id":"right_table_in","port_type":"AnyTable","label":"右表"}));
+        let (role, label) = object::operation(kind)
+            .and_then(|d| d.second)
+            .unwrap_or(("AnyTable", "右表"));
+        inputs.push(json!({"port_id":"right_table_in","port_type":role,"label":label}));
     }
     let layout = params
         .iter()

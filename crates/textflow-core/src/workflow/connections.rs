@@ -153,6 +153,21 @@ impl Compatibility {
                 );
             }
         }
+        if target.node_type == "edge_graph"
+            && target.config["direction"] == "directed"
+            && matches!(
+                source.node_type.as_str(),
+                "cooccurrence_analysis" | "build_network" | "main_path_analysis"
+            )
+        {
+            anyhow::bail!("共现没有引证方向。请选无向关系，或接入带方向的原始边表。");
+        }
+        if source.node_type == "edge_graph"
+            && source.config["direction"] == "directed"
+            && target.node_type == "graph_partition"
+        {
+            anyhow::bail!("此分组方法需要无向网络。请先确认是否可以忽略边的方向。");
+        }
         if source.node_type == "focus_terms" && input.port_id == "token_corpus_in" {
             ensure!(
                 matches!(

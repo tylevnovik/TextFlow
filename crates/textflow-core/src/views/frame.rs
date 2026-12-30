@@ -307,6 +307,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
 pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
     match (kind, key) {
         ("select_keys", "right_field") => Some(1),
+        ("edge_graph", "from_field" | "to_field" | "weight_field") => Some(0),
         ("map_terms", "term_field" | "weight_field")
         | ("aggregate_rows" | "pivot_rows", "pivot_field" | "value_field") => Some(0),
         (_, "field" | "other_field") if textflow_compute::frame::output(kind).is_some() => Some(0),

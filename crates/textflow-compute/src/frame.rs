@@ -12,6 +12,7 @@ mod combine;
 pub(crate) use combine::join_keys;
 pub use combine::{JoinForecast, forecast_join};
 mod derive;
+pub mod object;
 #[cfg(test)]
 mod tests;
 
@@ -37,11 +38,16 @@ pub const STEPS: &[(&str, &str, &str)] = &[
 ];
 
 pub fn output(kind: &str) -> Option<&'static str> {
-    STEPS.iter().find(|v| v.0 == kind).map(|v| v.2)
+    STEPS
+        .iter()
+        .find(|v| v.0 == kind)
+        .map(|v| v.2)
+        .or_else(|| object::operation(kind).map(|op| op.out))
 }
 
 pub fn binary(kind: &str) -> bool {
     matches!(kind, "append_rows" | "select_keys" | "join_results")
+        || object::operation(kind).is_some_and(|op| op.second.is_some())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,7 +255,9 @@ pub fn transform(
         "append_rows" => combine::append(left, rhs()?, cfg, control)?,
         "join_results" => combine::join(left, rhs()?, cfg, control)?,
         "select_keys" => combine::subset(left, rhs()?, cfg, control)?,
-        _ => bail!("未知表格操作 {kind}"),
+        _ => object::operation(kind)
+            .with_context(|| format!("未知表格操作 {kind}"))?
+            .run(cfg, left, right, control)?,
     };
     out.check()?;
     out.audit["input_count"] = left.rows.len().into();
@@ -494,6 +502,38 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "view_title",
         ],
         "term_set_rows" => &["term", "source_count"],
-        _ => &[],
+        "graph_edge_table" => &["term_a", "term_b", "weight"],
+        "graph_node_table" => &["term", "degree"],
+        "main_path_table" => &[
+            "term_a",
+            "term_b",
+            "edge_weight",
+            "position",
+            "path_length",
+            "main_path_mode",
+        ],
+        "technology_indicator_table" => &[
+            "term",
+            "first_year",
+            "last_year",
+            "total_tf",
+            "total_df",
+            "recent_tf",
+            "baseline_tf",
+            "growth_rate",
+            "annualized_ratio",
+            "novelty_score",
+            "disruption_score",
+            "maturity_score",
+            "betweenness",
+            "pagerank",
+            "graph_status",
+            "network_contribution",
+            "reference_year",
+        ],
+        other => object::OPS
+            .iter()
+            .find(|d| d.out == other)
+            .map_or(&[], |d| d.columns),
     }
 }

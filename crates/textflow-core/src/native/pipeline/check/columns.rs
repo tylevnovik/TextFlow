@@ -68,11 +68,17 @@ impl Columns {
                 && (!binary || input(second).is_some())
             {
                 let right = input(second);
-                let out = frame::transform(kind, cfg, left, right, &Default::default())
-                    .with_context(|| format!("「{}」输入字段需要调整", n.label))?;
-                // Pivot column names are drawn from actual values.
-                if kind != "pivot_rows" {
-                    derived = Some(out.columns);
+                if let Some(op) = frame::object::operation(kind) {
+                    op.check(cfg, left, right)
+                        .with_context(|| format!("「{}」请检查输入和参数", n.label))?;
+                    derived = Some(op.labels());
+                } else {
+                    let out = frame::transform(kind, cfg, left, right, &Default::default())
+                        .with_context(|| format!("「{}」输入字段需要调整", n.label))?;
+                    // Pivot column names are drawn from actual values.
+                    if kind != "pivot_rows" {
+                        derived = Some(out.columns);
+                    }
                 }
             }
             if kind == "join_results" {

@@ -1,6 +1,7 @@
 //! A single compact graph is shared across network operators. Edges entering
 //! this module are unique pairs from the co-occurrence kernel.
 mod communities;
+pub(crate) mod external;
 mod leiden;
 mod links;
 mod metrics;
