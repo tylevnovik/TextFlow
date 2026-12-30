@@ -84,6 +84,7 @@ impl Analysis {
         // reissue cache already owns any independently packed output bytes.
         let tables = std::mem::take(&mut report.tables);
         let mut budget = Budget(8 << 20);
+        serde_json::to_writer(&mut budget, &tables.document_changes).ok()?;
         serde_json::to_writer(&mut budget, &tables).ok()?;
         serde_json::to_writer(&mut budget, &report).ok()?;
         let mut report = report.clone();
@@ -206,6 +207,9 @@ impl Saved {
             remaining = remaining.checked_sub(t.lineage.as_ref().map_or(0, |v| v.capacity()))?;
             if let Some(left) = remaining.checked_sub(t.data.capacity()) {
                 remaining = left;
+            } else if t.audit_owner.is_some() {
+                // These live in historical artifacts only, not result_tables.
+                return None;
             } else {
                 detached.push(Detached::take(pos, &mut t.data));
             }
@@ -360,6 +364,7 @@ mod tests {
             key: "table".into(),
             columns: vec![],
             measures: Default::default(),
+            audit_owner: None,
             lineage: None,
             count: 81,
             data: Arc::new(vec![0, 1, 2, 3]),

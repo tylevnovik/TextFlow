@@ -39,6 +39,8 @@ fn compressed(v: &Value) -> Result<Vec<u8>> {
 
 pub struct Table {
     pub(super) key: String,
+    /// Historical-only audit data, excluded from the active result tables.
+    pub(super) audit_owner: Option<String>,
     pub(super) count: usize,
     pub(super) data: Arc<Vec<u8>>,
     pub(super) preview: Value,
@@ -47,6 +49,38 @@ pub struct Table {
     pub(super) lineage: Option<Arc<Vec<u8>>>,
 }
 impl Table {
+    pub(super) fn changes(
+        plan: &Plan,
+        index: usize,
+        changes: &textflow_compute::DocumentChanges,
+    ) -> Result<Self> {
+        let owner = if let Some(id) = &changes.node {
+            plan.graph.node(id)
+        } else {
+            plan.node(changes.operation)
+        };
+        let owner = owner
+            .filter(|n| n.node_type == changes.operation)
+            .ok_or_else(|| anyhow::anyhow!("无法核对文档去留记录对应的处理步骤"))?;
+        Ok(Self {
+            key: textflow_compute::result_key("document_changes", index + 1),
+            count: changes.rows.len(),
+            columns: [
+                "doc_id",
+                "scope_reason",
+                "retained_doc_id",
+                "criterion",
+                "field",
+            ]
+            .map(str::to_string)
+            .into(),
+            data: Arc::new(gzip(|w| Ok(serde_json::to_writer(w, &changes.rows)?))?),
+            preview: serde_json::to_value(&changes.rows[..changes.rows.len().min(50)])?,
+            measures: Default::default(),
+            lineage: None,
+            audit_owner: Some(owner.node_id.clone()),
+        })
+    }
     /// Write a contiguous projection without allocating a Vec per source row.
     pub(super) fn attach_range(&mut self, source: &str, start: usize) -> Result<()> {
         struct Consecutive(std::ops::Range<usize>);
@@ -139,7 +173,11 @@ impl Archive<'_> {
 }
 
 fn retain_keys(db: &Connection, tables: &[Table]) -> Result<()> {
-    let keep = tables.iter().map(|t| &t.key).collect::<Vec<_>>();
+    let keep = tables
+        .iter()
+        .filter(|t| t.audit_owner.is_none())
+        .map(|t| &t.key)
+        .collect::<Vec<_>>();
     db.execute(
         "DELETE FROM result_tables WHERE result_key IS NULL
          OR result_key NOT IN (SELECT value FROM json_each(?1))",
@@ -185,6 +223,10 @@ pub fn persist(
         unchanged: 0,
     };
     for t in tables {
+        if let Some(node) = &t.audit_owner {
+            archive.artifact(node, "table", t)?;
+            continue;
+        }
         archive.table(t)?;
         if let Some(&i) = lookup.get(&t.key) {
             archive.artifact(&plan.graph.nodes[i].node_id, "table", t)?;
@@ -197,6 +239,7 @@ pub fn persist(
             key: e.node.clone(),
             columns: vec![],
             measures: Default::default(),
+            audit_owner: None,
             lineage: None,
             count: 1,
             data: Arc::new(compressed(&info)?),
@@ -212,6 +255,7 @@ pub fn persist(
         key: "report_files".into(),
         columns: vec![],
         measures: Default::default(),
+        audit_owner: None,
         lineage: None,
         count: files.len(),
         preview: json!(files),
@@ -223,6 +267,16 @@ pub fn persist(
     let Archive {
         records, unchanged, ..
     } = archive;
+    for t in tables {
+        if let Some(node) = &t.audit_owner
+            && let Some(record) = run
+                .get_mut("node_runs")
+                .and_then(Value::as_array_mut)
+                .and_then(|all| all.iter_mut().find(|n| n["node_id"] == *node))
+        {
+            record["document_changes"] = json!({"key":t.key,"row_count":t.count});
+        }
+    }
     run["artifacts"] = Value::Array(records);
     run["execution_plan"]["io"]["unchanged_tables"] = unchanged.into();
     Ok(())
@@ -649,6 +703,7 @@ mod projection {
                 key: "样本".to_string(),
                 columns: vec!["n".into()],
                 measures: Default::default(),
+                audit_owner: None,
                 lineage: None,
                 count: rows.len(),
                 data: Arc::new(compressed(&json!(rows))?),

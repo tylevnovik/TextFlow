@@ -291,6 +291,9 @@ pub(super) fn record(r: &Value, n: &Value, review: Review) -> Vec<Item> {
     if let Some(note) = plan["operations"][format!("@{id}")]["details"]["study_note"].as_str() {
         fields.push(Item::note("矩阵研究 · 样本和来源", note));
     }
+    if let Some(count) = n["document_changes"]["row_count"].as_u64() {
+        fields.push(Item::note("文档去留记录",format!("{count} 条。打开下方的「文档去留记录」，可查看原文编号、首次未通过的条件或去重后保留的文档。分流时转入另一出口的文档仍可参与后续分析。")));
+    }
     let study = &n["research_coverage"];
     if study.is_object() {
         let types = &study["types"];

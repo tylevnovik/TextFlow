@@ -118,6 +118,9 @@ pub fn column_name(s: &str) -> &str {
         "original_decision" => "原判定",
         "original_pending" => "原先待确认",
         "decision" => "当前判定",
+        "scope_reason" => "去留原因",
+        "retained_doc_id" => "保留的文档编号",
+        "criterion" => "条件序号",
         "machine_decision" => "阈值判定",
         "pending" => "待确认",
         "decision_source" => "判定来源",
@@ -463,6 +466,9 @@ pub(super) fn search_number(value: f64) -> String {
 }
 
 pub fn result_name(key: &str) -> &str {
+    if result_base(key) == "document_changes" {
+        return "文档去留记录";
+    }
     if let Some((_, title, _)) = textflow_core::views::TABLE_STEPS
         .iter()
         .find(|v| v.2 == result_base(key))

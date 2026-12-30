@@ -39,6 +39,7 @@ impl ArchiveCache {
                 key: s.key.to_owned(),
                 columns: s.fields.clone(),
                 measures: s.measures.clone(),
+                audit_owner: None,
                 lineage: None,
                 count: s.count,
                 data,

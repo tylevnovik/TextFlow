@@ -581,7 +581,7 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "occurrences",
             "action",
         ],
-        "filtered_documents" => &["doc_id", "filtered_tokens", "phrase_hits"],
+        "filtered_documents" => &["doc_id", "year", "filtered_tokens", "phrase_hits"],
         "focused_documents" => &["doc_id", "title", "filtered_tokens"],
         "text_documents" => &[
             "doc_id",

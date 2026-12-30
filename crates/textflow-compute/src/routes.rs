@@ -262,6 +262,13 @@ impl Report {
         {
             self.batches.push("reused_rule_program");
         }
+        // Shared corpus operators may be evaluated on several token routes.
+        // Keep one copy of each exact decision list per original node.
+        for audit in std::mem::take(&mut branch.tables.document_changes) {
+            if !self.tables.document_changes.contains(&audit) {
+                self.tables.document_changes.push(audit);
+            }
+        }
         self.token_count += branch.token_count;
         self.phrase_labels.append(&mut branch.phrase_labels);
         self.enabled_rules = self.enabled_rules.max(branch.enabled_rules);

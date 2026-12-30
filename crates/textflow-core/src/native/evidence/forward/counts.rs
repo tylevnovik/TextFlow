@@ -6,10 +6,12 @@ use std::ops::Range;
 #[derive(Default)]
 pub(super) struct Tokens {
     pub present: bool,
+    pub year: Option<i64>,
     pub items: Vec<String>,
 }
 #[derive(Default)]
 pub(super) struct Counts {
+    year: Option<i64>,
     positions: HashMap<String, Vec<(usize, usize)>>,
     width: Option<usize>,
 }
@@ -24,7 +26,9 @@ impl Counts {
         let basis = concordance::Basis::archived(source, run, &json!({"result_key":key}))?;
         let mut words = tokens.items.clone();
         let parts = basis.project_segments(&mut words, doc.raw_text.as_deref())?;
-        Ok(Self::index(&words, &parts, basis.window))
+        let mut out = Self::index(&words, &parts, basis.window);
+        out.year = tokens.year.or(doc.year);
+        Ok(out)
     }
     fn index(words: &[String], parts: &[Range<usize>], width: Option<usize>) -> Self {
         let mut out = Self {
@@ -63,14 +67,14 @@ impl Counts {
         }
         false
     }
-    pub(super) fn contains(&self, row: &Value, doc: &Document) -> bool {
+    pub(super) fn contains(&self, row: &Value) -> bool {
         if row.get("term_a").is_some() {
             self.pair(field(row, "term_a"), field(row, "term_b"))
         } else {
             self.positions.contains_key(field(row, "term"))
                 && row
                     .get("year")
-                    .is_none_or(|y| doc.year.is_some() && y.as_i64() == doc.year)
+                    .is_none_or(|y| self.year.is_some() && y.as_i64() == self.year)
         }
     }
 }

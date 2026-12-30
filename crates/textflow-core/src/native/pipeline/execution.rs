@@ -267,6 +267,10 @@ impl Job<'_> {
         let report_notes = std::mem::take(&mut files.notes);
         drop(files);
         drop(keep);
+        for (i, changes) in report.tables.document_changes.iter().enumerate() {
+            check()?;
+            tables.push(history::Table::changes(target.plan, i, changes)?);
+        }
         let comparison = history::comparison(&report, target.plan);
         Ok(Product {
             keyword_previews: scopes.previews,

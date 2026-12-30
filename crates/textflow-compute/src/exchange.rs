@@ -244,6 +244,7 @@ pub fn table_label(key: &str) -> &str {
         "review_gate_summary" => "复核判定",
         "approved_payload" => "已放行记录",
         "blocked_payload" => "待复核记录",
+        "document_changes" => "文档去留记录",
         "metadata_audit_table" => "元数据修改",
         "focus_term_summary" => "聚焦词项",
         "topic_term_table" => "主题与词项",

@@ -24,6 +24,10 @@ fn detail(row: &Value, full: bool) -> String {
     let mut text = Vec::new();
     for k in [
         "doc_id",
+        "scope_reason",
+        "retained_doc_id",
+        "criterion",
+        "field",
         "title",
         "year",
         "source",

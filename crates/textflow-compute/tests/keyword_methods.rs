@@ -174,7 +174,7 @@ fn ordered_raw_ngrams_never_leak_into_phrase_rankings_or_institutions() -> Resul
         );
         assert_eq!(
             serde_json::to_value(&t.filtered_documents[0])?,
-            json!({"doc_id":"en","filtered_tokens":["solar","power","solar_power"],"phrase_hits":[]})
+            json!({"doc_id":"en","year":null,"filtered_tokens":["solar","power","solar_power"],"phrase_hits":[]})
         );
         assert_eq!(
             t.filtered_documents[1].filtered_tokens,

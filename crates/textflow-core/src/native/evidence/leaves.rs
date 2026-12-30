@@ -143,7 +143,15 @@ impl Walk<'_> {
                 if keys.len() > 1 {
                     e["side"] = name.into()
                 }
+                if base == "document_changes" {
+                    for k in ["scope_reason", "retained_doc_id", "field", "criterion"] {
+                        e[k] = row[k].clone();
+                    }
+                }
                 if base == "filtered_documents" {
+                    if row["year"].is_i64() {
+                        e["year"] = row["year"].clone();
+                    }
                     let count = rows(&row["filtered_tokens"]).len();
                     e["kept_tokens"] = count.into();
                     if count == 0 {

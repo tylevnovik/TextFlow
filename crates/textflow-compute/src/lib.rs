@@ -19,11 +19,11 @@ pub use contrast::{Comparison, CountUnit, PAdjustment, Smoothing};
 pub use control::{Condition, Operator, TableFailure, TableStep, Transform};
 mod corpus;
 mod evaluation;
-pub use corpus::CorpusStep;
 pub use corpus::branches::{
     CorpusFailure, Instruction as CorpusInstruction, Operation as CorpusOperation,
     Program as CorpusProgram, Wire,
 };
+pub use corpus::{CorpusStep, changes::DocumentChanges};
 pub mod exchange;
 mod features;
 mod keyword_scopes;
@@ -568,6 +568,9 @@ fn run_impl(
     } = setup.analyze(&mut docs, &options, progress)?;
     batches.extend(analysis_steps);
     operations.extend(ops);
+    analysis
+        .document_changes
+        .append(&mut tables.document_changes);
     analysis.extra.append(&mut tables.extra);
     analysis.instances.append(&mut tables.instances);
     analysis.audit_table.append(&mut tables.audit_table);
@@ -601,6 +604,7 @@ fn run_impl(
         if options.include_tokens {
             tables.filtered_documents.push(TokenRow {
                 doc_id: row.id.clone(),
+                year: row.year,
                 filtered_tokens: std::mem::take(&mut row.tokens),
                 phrase_hits: std::mem::take(&mut row.phrases),
             });

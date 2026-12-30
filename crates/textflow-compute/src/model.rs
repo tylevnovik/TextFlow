@@ -627,6 +627,10 @@ pub fn excludes_appended_ngrams(details: &serde_json::Value) -> bool {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Tables {
+    /// Project-only auxiliary artifacts. A generic data export must not disclose
+    /// the identifiers of excluded documents by default.
+    #[serde(skip)]
+    pub document_changes: Vec<crate::DocumentChanges>,
     pub frequency_table: Vec<Frequency>,
     pub term_document_table: Vec<TermDoc>,
     pub term_year_table: Vec<TermYear>,
@@ -666,6 +670,7 @@ pub struct Audit {
 #[derive(Debug, Clone, Serialize)]
 pub struct TokenRow {
     pub doc_id: Arc<str>,
+    pub year: Option<i64>,
     pub filtered_tokens: Vec<String>,
     pub phrase_hits: Vec<String>,
 }

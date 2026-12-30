@@ -74,6 +74,7 @@ impl Selection {
         assignment: &Assignment<'_>,
         t: &Tables,
         mut docs: Vec<Document>,
+        audit: &mut super::Log,
     ) -> Result<(Vec<Document>, Value)> {
         self.validate()?;
         ensure!(
@@ -129,9 +130,11 @@ impl Selection {
                     true
                 } else {
                     excluded += 1;
+                    audit.push(doc, "所属分组未选中");
                     false
                 }
             } else {
+                audit.push(doc, "没有可用的分配记录");
                 false
             }
         });

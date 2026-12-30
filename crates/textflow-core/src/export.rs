@@ -102,7 +102,7 @@ impl<'a> RowSelection<'a> {
 pub fn is_audit(key: &str) -> bool {
     matches!(
         result_base(key),
-        "audit_table" | "metadata_audit_table" | "filtered_documents"
+        "audit_table" | "metadata_audit_table" | "filtered_documents" | "document_changes"
     )
 }
 

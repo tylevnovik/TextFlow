@@ -1,6 +1,8 @@
 //! Deterministic upstream operations. The selected documents travel through the
 //! same request format in Studio and the headless engine. Never change sources.
 pub(crate) mod branches;
+pub mod changes;
+use changes::Log;
 mod partitions;
 mod sampling;
 mod selection;
@@ -169,7 +171,7 @@ fn normalize(documents: &mut [Document], cfg: &Metadata, tables: &mut Tables) ->
     Ok(())
 }
 
-fn dedup(documents: &mut Vec<Document>, cfg: &Dedup) -> Result<()> {
+fn dedup(documents: &mut Vec<Document>, cfg: &Dedup, audit: &mut Log) -> Result<()> {
     ensure!(
         matches!(
             cfg.strategy.as_str(),
@@ -195,21 +197,34 @@ fn dedup(documents: &mut Vec<Document>, cfg: &Dedup) -> Result<()> {
         return Ok(());
     }
     let key = |d: &Document| fields.iter().map(|k| lookup(d, k)).collect::<Vec<_>>();
-    if cfg.strategy == "longest_text" {
+    let longest = cfg.strategy == "longest_text";
+    if longest || audit.active() {
         // Count Unicode characters, not UTF-8 bytes. A tie keeps the first
         // document. Always emit the winners in their original corpus order.
         let mut winners = HashMap::new();
         for (index, d) in documents.iter().enumerate() {
-            let length = d.raw_text.as_deref().map_or(0, |text| text.chars().count());
+            let length = if longest {
+                d.raw_text.as_deref().map_or(0, |text| text.chars().count())
+            } else {
+                0
+            };
             let current = winners.entry(key(d)).or_insert((index, length));
-            if length > current.1 {
+            if length > current.1 || cfg.strategy == "keep_last" {
                 *current = (index, length);
             }
         }
         let mut keep = vec![false; documents.len()];
-        for (index, _) in winners.into_values() {
+        for &(index, _) in winners.values() {
             keep[index] = true;
         }
+        if audit.active() && winners.len() < documents.len() {
+            for (i, d) in documents.iter().enumerate().filter(|(i, _)| !keep[*i]) {
+                let winner = winners.get(&key(d)).context("去重键解析不一致")?.0;
+                debug_assert_ne!(winner, i);
+                audit.duplicate(d, &documents[winner]);
+            }
+        }
+        drop(winners);
         let mut keep = keep.into_iter();
         documents.retain(|_| keep.next().unwrap_or(false));
     } else {
@@ -226,7 +241,7 @@ fn dedup(documents: &mut Vec<Document>, cfg: &Dedup) -> Result<()> {
     Ok(())
 }
 
-fn sample(documents: &mut Vec<Document>, cfg: &Sample) -> Result<()> {
+fn sample(documents: &mut Vec<Document>, cfg: &Sample, audit: &mut Log) -> Result<()> {
     ensure!(
         matches!(
             cfg.sample_mode.as_str(),
@@ -245,8 +260,20 @@ fn sample(documents: &mut Vec<Document>, cfg: &Sample) -> Result<()> {
         return Ok(());
     }
     match cfg.sample_mode.as_str() {
-        "first" => documents.truncate(count),
+        "first" => {
+            if audit.active() {
+                for d in &documents[count..] {
+                    audit.push(d, "超出保留的前段样本");
+                }
+            }
+            documents.truncate(count);
+        }
         "last" => {
+            if audit.active() {
+                for d in &documents[..n - count] {
+                    audit.push(d, "不在保留的末段样本中");
+                }
+            }
             documents.drain(..n - count);
         }
         mode => {
@@ -261,8 +288,18 @@ fn sample(documents: &mut Vec<Document>, cfg: &Sample) -> Result<()> {
             };
             let mut selection = selection.into_iter().peekable();
             let mut index = 0;
-            documents.retain(|_| {
+            documents.retain(|d| {
                 let keep = selection.next_if_eq(&index).is_some();
+                if !keep {
+                    audit.push(
+                        d,
+                        if mode == "systematic" {
+                            "等距抽样未抽中"
+                        } else {
+                            "不放回抽样未抽中"
+                        },
+                    );
+                }
                 index += 1;
                 keep
             });
@@ -271,13 +308,13 @@ fn sample(documents: &mut Vec<Document>, cfg: &Sample) -> Result<()> {
     Ok(())
 }
 
-fn filter(documents: &mut Vec<Document>, cfg: &Filter) -> Result<()> {
+fn filter(documents: &mut Vec<Document>, cfg: &Filter, audit: &mut Log) -> Result<()> {
     let rules = if cfg.conditions.is_empty() {
         std::slice::from_ref(cfg)
     } else {
         &cfg.conditions
     };
-    for cond in rules {
+    for (rule, cond) in rules.iter().enumerate() {
         if cond.field.trim().is_empty() {
             continue;
         }
@@ -292,6 +329,7 @@ fn filter(documents: &mut Vec<Document>, cfg: &Filter) -> Result<()> {
             },
             |v| v.iter().map(text).collect(),
         );
+        let field: std::sync::Arc<str> = cond.field.trim().into();
         let op = cond.operator.as_str();
         ensure!(
             matches!(
@@ -307,28 +345,47 @@ fn filter(documents: &mut Vec<Document>, cfg: &Filter) -> Result<()> {
                 .and_then(|s| number(s))
                 .context("元数据数值比较需要有效的数字")?;
             documents.retain(|d| {
-                let Some(value) = number(&text(&lookup(d, cond.field.trim()))) else {
+                let raw = text(&lookup(d, &field));
+                let Some(value) = number(&raw) else {
+                    audit.filtered(
+                        d,
+                        rule,
+                        &field,
+                        if raw.trim().is_empty() {
+                            "筛选字段为空或缺失"
+                        } else {
+                            "字段不能解析为有限数值"
+                        },
+                    );
                     return false;
                 };
-                match op {
+                let keep = match op {
                     "gt" => value > target,
                     "gte" => value >= target,
                     "lt" => value < target,
                     _ => value <= target,
+                };
+                if !keep {
+                    audit.filtered(d, rule, &field, "不符合数值筛选条件");
                 }
+                keep
             });
             continue;
         }
         let set = values.iter().collect::<HashSet<_>>();
         documents.retain(|d| {
             let value = text(&lookup(d, cond.field.trim()));
-            match op {
+            let keep = match op {
                 "contains" => values.iter().any(|v| value.contains(v)),
                 "eq" => values.first().is_some_and(|s| s == &value),
                 "neq" => values.first().is_some_and(|s| s != &value),
                 "not_in" => !set.contains(&value),
                 _ => set.contains(&value),
+            };
+            if !keep {
+                audit.filtered(d, rule, &field, "不符合文本筛选条件");
             }
+            keep
         });
     }
     Ok(())
@@ -343,13 +400,14 @@ pub(crate) fn apply(
     for step in steps {
         let before = documents.len();
         let start = Instant::now();
+        let mut audit = Log::new(preview);
         let (key, method) = match step {
             CorpusStep::NormalizeMetadata(cfg) => {
                 normalize(documents, cfg, tables)?;
                 ("normalize_metadata", "元数据别名与年份统一")
             }
             CorpusStep::DeduplicateDocuments(cfg) => {
-                dedup(documents, cfg)?;
+                dedup(documents, cfg, &mut audit)?;
                 (
                     "deduplicate_documents",
                     match cfg.strategy.as_str() {
@@ -360,7 +418,7 @@ pub(crate) fn apply(
                 )
             }
             CorpusStep::SampleCorpus(cfg) => {
-                sample(documents, cfg)?;
+                sample(documents, cfg, &mut audit)?;
                 (
                     "sample_corpus",
                     match cfg.sample_mode.as_str() {
@@ -372,7 +430,7 @@ pub(crate) fn apply(
                 )
             }
             CorpusStep::FilterByMetadata(cfg) => {
-                filter(documents, cfg)?;
+                filter(documents, cfg, &mut audit)?;
                 ("filter_by_metadata", "元数据条件筛选")
             }
         };
@@ -382,6 +440,7 @@ pub(crate) fn apply(
             info.samples=documents.iter().take(5).map(|d|json!({"doc_id":d.doc_id,"title":d.title,"institution":d.institution,"year":d.year,
                 "country_or_region":d.metadata["country_or_region"],"category_or_tag":d.metadata["category_or_tag"]})).collect()
         }
+        audit.finish(tables, key);
         trace.insert(key.to_string(), info);
     }
     Ok(())
@@ -390,6 +449,59 @@ pub(crate) fn apply(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logged_exceptions_follow_complete_rules_and_preserve_winners() -> Result<()> {
+        for (strategy, winner) in [
+            ("longest_text", "b"),
+            ("keep_last", "c"),
+            ("keep_first", "a"),
+        ] {
+            let steps: Vec<CorpusStep> = serde_json::from_value(json!([
+                {"step":"deduplicate_documents","config":{"dedupe_keys_text":"title","strategy":strategy}},
+                {"step":"filter_by_metadata","config":{"conditions":[
+                    {"field":"title","operator":"neq","values_text":"excluded"},
+                    {"field":"score","operator":"gte","values_text":"1"}
+                ]}}
+            ]))?;
+            for preview in [false, true] {
+                let mut input = serde_json::from_value(json!([
+                    {"doc_id":"a","title":"dup","raw_text":"极","metadata":{"score":5}},
+                    {"doc_id":"ex","title":"excluded"},
+                    {"doc_id":"b","title":"dup","raw_text":"ab","metadata":{"score":3}},
+                    {"doc_id":"none","title":"other"},
+                    {"doc_id":"c","title":"dup","raw_text":"中文","metadata":{"score":1}},
+                    {"doc_id":"bad","title":"text","metadata":{"score":"NaN"}}
+                ]))?;
+                let mut tables = Tables::default();
+                apply(
+                    &steps,
+                    &mut input,
+                    &mut tables,
+                    &mut BTreeMap::new(),
+                    preview,
+                )?;
+                assert_eq!(input.len(), 1);
+                assert_eq!(input[0].doc_id, winner);
+                if !preview {
+                    assert!(tables.document_changes.is_empty());
+                    continue;
+                }
+                let log = &tables.document_changes;
+                assert_eq!(log.len(), 2);
+                assert_eq!(log[0].rows.len(), 2);
+                assert!(log[0].rows.iter().all(|e|e.retained_doc_id.as_deref()==Some(winner)&&e.doc_id!=winner));
+                let filter = &log[1].rows;
+                assert_eq!(filter.len(), 3);
+                assert_eq!(filter[0].criterion, Some(1));
+                assert_eq!(filter[1].criterion, Some(2));
+                assert_eq!(filter[2].field.as_deref(), Some("score"));
+                assert!(filter[1].decision.contains("缺失"));
+                assert!(filter[2].decision.contains("有限数值"));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn explicit_institution_delimiters_replace_the_default_set() {

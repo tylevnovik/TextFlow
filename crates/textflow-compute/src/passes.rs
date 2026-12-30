@@ -58,6 +58,7 @@ pub fn result_base(key: &str) -> &str {
                     | "approved_payload"
                     | "blocked_payload"
                     | "review_gate_summary"
+                    | "document_changes"
                     | "audit_table"
                     | "filtered_documents"
                     | "source_rows"

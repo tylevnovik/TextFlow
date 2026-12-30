@@ -19,6 +19,8 @@ pub(super) fn native_source(run: &Value, key: &str) -> bool {
             | "text_documents"
             | "audit_table"
             | "selected_corpus"
+            | "document_changes"
+            | "metadata_audit_table"
             | "split_assignments"
             | "time_bucket_assignments"
     ) {
@@ -93,6 +95,7 @@ fn scan<T: DeserializeOwned>(
 struct Hits {
     rows: Ids,
     reason: &'static str,
+    detail: Option<String>,
     incomplete: bool,
 }
 impl Hits {
@@ -259,7 +262,7 @@ impl Search<'_> {
         let mut decoder = GzDecoder::new(bytes.as_slice()).take((MAX_ARCHIVE + 1) as u64);
         let n = scan(&mut decoder, self.control, |i, mut row: Value| {
             if let Some(measure) = &counted {
-                if measure.contains(&row, self.doc) {
+                if measure.contains(&row) {
                     hits.rows.insert(i);
                 }
             } else if keywords && row["scope"] == "project" {
@@ -279,9 +282,20 @@ impl Search<'_> {
                     if keywords {
                         picked.insert(field(&row, "keyword").to_owned());
                     }
+                    if base == "document_changes" {
+                        let mut reason = field(&row, "scope_reason").to_owned();
+                        if let Some(winner) = row["retained_doc_id"].as_str() {
+                            reason.push_str(&format!(" · 保留 {winner}"));
+                        }
+                        if let Some(rule) = row["criterion"].as_u64() {
+                            reason.push_str(&format!(" · 第 {rule} 条 · {}", field(&row, "field")));
+                        }
+                        hits.detail = Some(reason);
+                    }
                     if is_stream {
                         ensure!(!words.present, "保留词表含重复文档编号");
                         words.present = true;
+                        words.year = row["year"].as_i64();
                         words.items = serde_json::from_value(row["filtered_tokens"].take())
                             .context("分词快照的格式无效")?;
                     }
@@ -313,6 +327,9 @@ impl Search<'_> {
             return Ok(Hits::unknown(
                 "汇总结果未保存逐篇对照，不能从名称或数值反推",
             ));
+        }
+        if base == "document_changes" && hits.rows.is_empty() {
+            hits.reason = "这一步没有为该篇记载例外，不代表它一定到达本步";
         }
         if is_stream {
             hits.reason = if words.present && words.items.is_empty() {
@@ -397,7 +414,7 @@ pub(super) fn trace(
             .unwrap_or("");
         steps.push(json!({"key":key,"label":label,"artifact_id":a["artifact_id"],"node_id":a["node_id"],
             "total":a["row_count"],"selected":m.rows.len(),"indices":m.rows.iter().take(MAX_RETURNED).collect::<Vec<_>>(),
-            "reason":m.reason,"incomplete":m.incomplete}));
+            "reason":m.detail.as_deref().unwrap_or(m.reason),"incomplete":m.incomplete}));
     }
     let text = doc.raw_text.as_deref().unwrap_or_default();
     Ok(

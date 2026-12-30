@@ -2509,3 +2509,113 @@ fn document_forward_hits_match_archived_counts_cloud_and_pairs_after_an_edit() -
     assert_eq!(before, after);
     Ok(())
 }
+
+#[test]
+fn document_changes_track_real_winners_rules_and_effective_year_per_branch() -> Result<()> {
+    let mut c = Case::new()?;
+    for (title, year) in [
+        ("Duplicate", 2007),
+        ("Duplicate", 2007),
+        ("Excluded", 1988),
+        ("Tail", 2011),
+    ] {
+        c.session.execute(UpdateCorpusDocument,&json!({"project_id":c.pid,"document":{
+            "title":title,"raw_text":"orbital experiment","year":1999,"extra_metadata":{"observed":year}
+        }}),|_|{})?;
+    }
+    c.open()?;
+    let docs =
+        c.ws.corpus
+            .iter()
+            .map(|d| field(d, "doc_id").to_owned())
+            .collect::<Vec<_>>();
+    assert_eq!(docs.len(), 4);
+    let input = c.node("corpus_input", json!({}));
+    let norm = c.node(
+        "normalize_metadata",
+        json!({"year_source_field":"extra_metadata.observed"}),
+    );
+    let dedup = c.node(
+        "deduplicate_documents",
+        json!({"dedupe_keys_text":"title","strategy":"keep_last"}),
+    );
+    let filtered = c.node(
+        "filter_by_metadata",
+        json!({"field":"year","operator":"gte","values_text":"2000"}),
+    );
+    let sample = c.node(
+        "sample_corpus",
+        json!({"sample_mode":"first","sample_size":1}),
+    );
+    let token = c.node("tokenize", json!({}));
+    let years = c.node("term_year_analysis", json!({}));
+    for (from, to) in [
+        (&input, &norm),
+        (&norm, &dedup),
+        (&dedup, &filtered),
+        (&filtered, &sample),
+        (&sample, &token),
+    ] {
+        let port = c.g.node(from).unwrap().outputs[0].port_id.clone();
+        c.edge(from, &port, to, "corpus_in")?;
+    }
+    c.edge(&token, "token_corpus", &years, "token_corpus_in")?;
+    for _ in 0..2 {
+        c.run()?;
+        c.open()?;
+        assert_eq!(c.last()["status"], "completed");
+        let pid = c.pid.clone();
+        let rid = c.last()["run_id"].clone();
+        let trace = |key: &str| json!({"project_id":pid,"run_id":rid,"result_key":key,"index":0});
+        let forward =
+            |id: &str| json!({"project_id":pid,"run_id":rid,"mode":"downstream","doc_id":id});
+        for (node, idx, message) in [
+            (&dedup, 0, "重复"),
+            (&filtered, 2, "数值"),
+            (&sample, 3, "前段"),
+        ] {
+            let owned = c.record(node)["document_changes"].clone();
+            let info = &owned;
+            assert_eq!(info["row_count"], 1, "{node} {info}");
+            let key = field(info, "key");
+            assert!(key.starts_with("document_changes"));
+            assert!(c.stored(key).is_err(), "no default output");
+            let e = c.session.execute(TraceEvidence, &trace(key), |_| {})?.value;
+            let row = &e["rows"][0];
+            assert_eq!(row["doc_id"], docs[idx], "{e}");
+            assert!(field(row, "scope_reason").contains(message), "{e}");
+            if node == &dedup {
+                assert_eq!(row["retained_doc_id"], docs[1]);
+            }
+            if node == &filtered {
+                assert_eq!(row["criterion"], 1);
+                assert_eq!(row["field"], "year");
+            }
+            let e = c
+                .session
+                .execute(TraceEvidence, &forward(&docs[idx]), |_| {})?
+                .value;
+            let s = rows(&e["steps"]).iter().find(|s| s["key"] == key).unwrap();
+            assert_eq!(s["selected"], 1);
+            assert!(field(s, "reason").contains(message), "{s}");
+        }
+        assert_eq!(c.stored("filtered_documents")?[0]["year"], 2007);
+        assert_eq!(c.stored("term_year_table")?[0]["year"], 2007);
+        let proof = c
+            .session
+            .execute(TraceEvidence, &trace("term_year_table"), |_| {})?
+            .value;
+        assert_eq!(proof["rows"][0]["doc_id"], docs[1], "{proof}");
+        let e = c
+            .session
+            .execute(TraceEvidence, &forward(&docs[1]), |_| {})?
+            .value;
+        assert_eq!(e["year"], 1999, "original preserved");
+        let s = rows(&e["steps"])
+            .iter()
+            .find(|s| s["key"] == "term_year_table")
+            .unwrap();
+        assert!(rows(&s["indices"]).contains(&json!(0)), "{s}");
+    }
+    Ok(())
+}

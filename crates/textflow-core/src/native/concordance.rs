@@ -305,6 +305,8 @@ where
 #[derive(Deserialize)]
 struct Words {
     doc_id: String,
+    #[serde(default)]
+    year: Option<i64>,
     filtered_tokens: Vec<String>,
 }
 
@@ -398,6 +400,15 @@ pub(crate) fn saved_cached(
             );
         }
         let mut words: Vec<Words> = windows::archive_table(source, run, &expected)?;
+        // The same snapshot may be interpreted with different year fields
+        // upstream of each token stream. Keep the corpus snapshot unchanged.
+        for w in &words {
+            if let Some(y) = w.year
+                && let Some(d) = originals.get_mut(&w.doc_id)
+            {
+                d.year = Some(y);
+            }
+        }
         prefixes::apply(&dir, &run["execution_plan"], key, &expected, &mut words)?;
         let words = words
             .into_iter()

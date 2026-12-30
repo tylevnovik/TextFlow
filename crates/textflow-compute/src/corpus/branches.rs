@@ -126,9 +126,13 @@ impl Program {
                         || matches!(node.action, Operation::MergeCorpora(_))),
                 "请检查语料分支的输入数量"
             );
+            let prior = t.document_changes.len();
             let op = node
                 .apply(&mut streams, t, preview)
                 .with_context(|| CorpusFailure::Node(node.id.clone()))?;
+            for group in &mut t.document_changes[prior..] {
+                group.node = Some(node.id.clone());
+            }
             ops.insert(format!("@{}", node.id), op);
         }
         *docs = Arc::unwrap_or_clone(streams.read(&self.output)?);
@@ -160,6 +164,13 @@ impl Instruction {
                     .into_iter()
                     .partition(|d| predicate.matches(&lookup(d, cfg.field.trim())));
                 let summary = cfg.summary(&predicate, hit.len(), miss.len(), true);
+                if preview {
+                    let mut audit = super::Log::new(true);
+                    for d in &miss {
+                        audit.push(d, "转入不匹配出口，仍可由另一分支使用");
+                    }
+                    audit.finish(t, "conditional_router");
+                }
                 let mut run = StageRun::elapsed(clock, "按语料字段分流", n, hit.len());
                 run.details = summary.clone();
                 if preview {
@@ -182,7 +193,15 @@ impl Instruction {
                 }
                 let total = out.len();
                 let mut seen = HashSet::new();
-                out.retain(|d| seen.insert(d.doc_id.clone()));
+                let mut audit = super::Log::new(preview);
+                out.retain(|d| {
+                    let keep = seen.insert(d.doc_id.clone());
+                    if !keep {
+                        audit.push(d, "多个输入包含同一篇，保留先到达的副本");
+                    }
+                    keep
+                });
+                audit.finish(t, "merge_corpora");
                 ensure!(
                     cfg.strategy == "dedupe" || out.len() == total,
                     "合并后有重复文档编号，请选择去重追加或先区分来源"
@@ -200,8 +219,15 @@ impl Instruction {
                     .assignments
                     .get(cfg.assignment.as_str())
                     .context("请连接已生成的分配表")?;
-                let (out, details) =
-                    cfg.apply(&self.inputs[0], link, t, Arc::unwrap_or_clone(input))?;
+                let mut audit = super::Log::new(preview);
+                let (out, details) = cfg.apply(
+                    &self.inputs[0],
+                    link,
+                    t,
+                    Arc::unwrap_or_clone(input),
+                    &mut audit,
+                )?;
+                audit.finish(t, "select_partition");
                 let mut run = StageRun::elapsed(
                     clock,
                     if details["metadata_field"].is_string() {
