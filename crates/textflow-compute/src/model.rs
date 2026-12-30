@@ -336,6 +336,18 @@ pub struct Options {
     pub preview_stages: bool,
     pub audit: bool,
     pub include_tokens: bool,
+    /// Explicit document projection. Omitted from analysis-only workflows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_output: Option<DocumentOutput>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentOutput {
+    Corpus,
+    Clean,
+    Normalized,
+    Focus,
 }
 
 /// Independent inputs in a saved workflow. The feature selector only
@@ -451,6 +463,7 @@ impl Default for Options {
             preview_stages: false,
             audit: true,
             include_tokens: false,
+            document_output: None,
         }
     }
 }

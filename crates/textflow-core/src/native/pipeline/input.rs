@@ -80,7 +80,8 @@ impl Scope {
         let mut input_bytes = 0u64;
         let raw = plan.has("tokenize");
         let o = &plan.options;
-        let expanded = !o.text_routes.is_empty()
+        let expanded = o.document_output.is_some()
+            || !o.text_routes.is_empty()
             || o.uses_models()
             || o.keyword_method != textflow_compute::KeywordMethod::Tfidf
             || !o.corpus_stages.is_empty()

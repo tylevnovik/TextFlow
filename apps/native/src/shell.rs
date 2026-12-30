@@ -685,9 +685,31 @@ impl Studio {
             }
             Op::RunWorkflow | Op::RunExperimentMatrix => {
                 self.dict.loaded = Default::default();
-                self.notice.done("运行完成，结果已保存");
+                if v["status"] == "partial" {
+                    self.notice.attention(
+                        "部分完成。可用结果已保存，请在运行详情核对失败步骤和待确认报告。",
+                    );
+                } else if v["targeted"] == true {
+                    self.notice.done("局部运行完成，未运行其他分支或导出文件");
+                } else {
+                    self.notice.done("运行完成，结果已保存");
+                }
                 if op == Op::RunWorkflow {
-                    self.focus_classifier_output();
+                    if v["targeted"] == true {
+                        if let Some(key) = self.project().and_then(|pr| {
+                            let r = pr.latest()?;
+                            rows(&r["target_scope"]["outputs"])
+                                .iter()
+                                .filter_map(|target| target["result_key"].as_str())
+                                .find(|&key| pr.result_counts.contains_key(key))
+                                .map(str::to_owned)
+                        }) {
+                            self.analysis.key = key;
+                            self.analysis.chart = true;
+                        }
+                    } else {
+                        self.focus_classifier_output();
+                    }
                 }
                 self.go(Page::Results, w, cx);
             }
@@ -781,6 +803,23 @@ impl Studio {
 
     fn start_workflow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        self.start_request(request, w, cx)
+    }
+
+    pub(crate) fn start_targets(
+        &mut self,
+        targets: &[workflow::Target],
+        hash: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        request.payload["targets"] = json!(targets);
+        request.payload["canvas_hash"] = hash.into();
+        self.start_request(request, w, cx)
+    }
+
+    fn start_request(&mut self, request: RunRequest, w: &mut Window, cx: &mut Context<Self>) {
         if self.graph.dirty {
             self.run_after_save = Some(request);
             self.save_graph(w, cx)
@@ -973,7 +1012,7 @@ impl Studio {
                     self.check_graph(true, w, cx);
                 }
                 "z" | "y" if self.page == Page::Workflow && self.busy.is_none() => {
-                    self.graph.history(k == "y" || e.keystroke.modifiers.shift);
+                    self.workflow_history(k == "y" || e.keystroke.modifiers.shift);
                     cx.notify()
                 }
                 "f" if !(self.page == Page::History && self.history.tab == 5)
@@ -1019,7 +1058,11 @@ impl Studio {
             return;
         }
         if k == "f5" && !e.is_held && self.project().is_some() {
-            self.run(w, cx);
+            if self.page == Page::Workflow && e.keystroke.modifiers.shift {
+                self.run_to_selection(w, cx);
+            } else {
+                self.run(w, cx);
+            }
             return;
         }
         if self.page == Page::History && self.history.tab == 5 {
@@ -1625,9 +1668,18 @@ impl Render for Studio {
         self.graph
             .layout(self.panel_width, self.height - 2. * edge - 65.);
         self.orb_prepare(w, cx);
+        // Keep frequent workflow commands reachable while the receipt is
+        // visible, including at the smallest supported window width.
+        let placement = if self.page == Page::Workflow {
+            Placement::Workspace {
+                sidebar: nav + 2. * edge + self.graph.tree_width(),
+            }
+        } else {
+            Placement::Bottom
+        };
         let notice = self
             .notice
-            .layer(Placement::Bottom, w, cx, |s| &mut s.notice)
+            .layer(placement, w, cx, |s| &mut s.notice)
             .map(|d| self.orb_mark(d, coach::Subject::Feedback))
             .filter(|_| {
                 self.editor.is_none() && self.guide.is_none() && self.monitor.panel.is_none()

@@ -223,6 +223,8 @@ pub fn table_label(key: &str) -> &str {
         "institution_topic_cooccurrence" => "机构与主题",
         "audit_table" => "规则命中",
         "filtered_documents" => "过滤后词项",
+        "text_documents" => "逐篇文本",
+        "focused_documents" => "逐篇聚焦词项",
         "group_compare_table" => "分组比较",
         "keyness_table" => "关键性分析",
         "cluster_evaluation_table" => "聚类评估",

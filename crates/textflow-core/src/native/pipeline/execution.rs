@@ -216,6 +216,12 @@ impl Job<'_> {
             view.record(&mut report);
         }
         let mut files = exchange::analysis_report(&report, target.title)?;
+        if target.plan.target.is_some() {
+            let producers = target.plan.owners();
+            files
+                .sheets
+                .retain(|sheet| producers.contains_key(sheet.key));
+        }
         for view in views {
             files.sheets.push(view.sheet()?);
         }

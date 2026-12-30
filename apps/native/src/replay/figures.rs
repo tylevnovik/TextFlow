@@ -331,7 +331,62 @@ impl Host {
                 self.update(cx, |s, _, _| s.graph.draft == before)?,
                 "promotion should be a single undo"
             );
+            self.update(cx, |s, w, cx| {
+                let id = s
+                    .graph
+                    .draft
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_type == "trend_chart")
+                    .unwrap()
+                    .node_id
+                    .clone();
+                s.graph.tree_hidden = false;
+                s.graph.center(&id);
+                w.focus(&s.focus, cx);
+                cx.notify();
+            })?;
+            self.frame(&format!("{prefix}-local-action"), cx).await?;
+            self.click("run-target", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title == "运行到这里"))?,
+                "missing local plan"
+            );
+            self.frame(&format!("{prefix}-local-plan"), cx).await?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft == before
+                    && s.project().unwrap().latest().unwrap()["target_scope"].is_null())?,
+                "canceling scope changed results"
+            );
         }
+        self.key("shift-f5", cx)?;
+        self.ready(cx).await?;
+        self.submit(cx).await?;
+        self.ready(cx).await?;
+        self.update(cx, |s, _, _| -> Result<()> {
+            let r = s.project().unwrap().latest().context("targeted result")?;
+            ensure!(
+                r["target_scope"]["outputs"][0]["result_key"] == "trend_plot"
+                    && s.analysis.key == "trend_plot"
+                    && s.page == Page::Results,
+                "target was not selected"
+            );
+            ensure!(
+                rows(&r["node_runs"])
+                    .iter()
+                    .all(|n| !field(n, "node_type").starts_with("save_")
+                        && n["node_type"] != "document_clustering"),
+                "unrelated output in scope"
+            );
+            Ok(())
+        })??;
+        self.frame("compact-local-result", cx).await?;
         Ok(())
     }
 }

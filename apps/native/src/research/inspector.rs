@@ -106,6 +106,13 @@ fn status(draft: &workflow::Workflow, r: &Value) -> &'static str {
     if r["workflow_id"] != draft.workflow_id {
         return "其他工作流的历史快照。";
     }
+    if let Some(source) = r["target_scope"]["canvas_hash"].as_str() {
+        return if draft.snapshot_hash().as_deref().ok() == Some(source) {
+            "局部运行。画布与当时一致，只有目标及所需上游经过验证。"
+        } else {
+            "这是局部运行的历史结果，当前画布已改动。"
+        };
+    }
     let Some(hash) = r["workflow_hash"].as_str().filter(|h| !h.is_empty()) else {
         return "旧记录未保存工作流摘要，无法确认是否与当前草稿一致。";
     };
@@ -128,6 +135,11 @@ pub(super) fn record(s: &Studio, r: &Value, n: &Value) -> Vec<Item> {
         && draft
             .node(id)
             .is_some_and(|node| n["node_type"] == node.node_type)
+        && draft
+            .snapshot_hash()
+            .as_deref()
+            .ok()
+            .is_none_or(|h| r["target_scope"]["canvas_hash"] != h)
         && draft
             .snapshot_hash()
             .ok()

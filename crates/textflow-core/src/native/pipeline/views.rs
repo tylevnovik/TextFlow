@@ -361,10 +361,9 @@ pub(super) fn run(
             "timing_scope":"node","duration_ms":elapsed,"cache_hit":false,"output_ports":previews.as_object().unwrap().keys().collect::<Vec<_>>(),
             "output_summary":summary.join("，"),"output_previews":previews,"binding":bindings.nodes[&n.node_id]}));
     }
-    store::atomic(
-        &target.dir.join("params_snapshot.json"),
-        &json!({"workflow_id":graph.workflow_id,"workflow_hash":digest,"workflow_definition":graph,"runtime_profile":{"execution_mode":"table","version":env!("CARGO_PKG_VERSION")}}),
-    )?;
+    let mut params = json!({"workflow_id":graph.workflow_id,"workflow_hash":digest,"workflow_definition":graph,"runtime_profile":{"execution_mode":"table","version":env!("CARGO_PKG_VERSION")}});
+    plan.snapshot_scope(&mut params);
+    store::atomic(&target.dir.join("params_snapshot.json"), &params)?;
     let count = exports.iter().map(|e| e.files.len()).sum::<usize>();
     let mut run = json!({"run_id":run_id,"project_id":key,"workflow_id":graph.workflow_id,"workflow_name":graph.name,"workflow_hash":digest,
         "workflow_version":graph.meta.get("version"),"started_at":started,"ended_at":store::now()?,"status":"completed","warnings":[],"errors":[],
@@ -389,6 +388,7 @@ pub(super) fn run(
     }
     evaluated.problems.annotate(&mut run);
     super::memo::record_reuse(&mut run);
+    plan.describe_scope(&mut run);
     let status = run["status"].clone();
     target.control.check()?;
     target.control.publish()?;
@@ -400,7 +400,9 @@ pub(super) fn run(
         .context("找不到运行记录")?
         .push(run);
     m["incremental_state"] = json!({});
-    Ok(json!({"run_id":run_id,"project_id":key,"processed_document_count":0,"status":status}))
+    Ok(
+        json!({"run_id":run_id,"project_id":key,"processed_document_count":0,"status":status,"targeted":plan.target.is_some()}),
+    )
 }
 
 #[cfg(test)]

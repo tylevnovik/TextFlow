@@ -578,6 +578,17 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "action",
         ],
         "filtered_documents" => &["doc_id", "filtered_tokens", "phrase_hits"],
+        "focused_documents" => &["doc_id", "title", "filtered_tokens"],
+        "text_documents" => &[
+            "doc_id",
+            "title",
+            "year",
+            "institution",
+            "source",
+            "text_stage",
+            "text",
+            "metadata",
+        ],
         "weighted_terms" => &["term", "weight", "source_count", "first_row"],
         "term_cloud" | "term_ranking" => &[
             "term",

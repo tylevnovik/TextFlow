@@ -125,6 +125,7 @@ impl Plan {
             b.outputs = n
                 .outputs
                 .iter()
+                .filter(|p| n.port_enabled(&p.port_id))
                 .map(|p| Output {
                     port: p.port_id.clone(),
                     label: p.label.clone(),

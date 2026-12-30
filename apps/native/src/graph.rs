@@ -45,6 +45,19 @@ pub(crate) fn project_binding(kind: &str, key: &str) -> Option<Binding> {
 }
 
 impl Studio {
+    pub(crate) fn workflow_history(&mut self, forward: bool) {
+        // A receipt about a just-inserted branch becomes misleading as
+        // soon as the user undoes it. Keep outstanding errors visible.
+        let stack = if forward {
+            &self.graph.redo
+        } else {
+            &self.graph.undo
+        };
+        if !stack.is_empty() && self.notice.dismissible() && self.notice.failure().is_none() {
+            self.notice = Default::default();
+        }
+        self.graph.history(forward);
+    }
     /// Use the catalog's options and live help in both the graph and Quick
     /// Statistics. This keeps display labels independent of wire values.
     pub(super) fn method_picker(&self, kind: &str, key: &str) -> Option<Item> {
@@ -182,7 +195,7 @@ pub struct Graph {
     pending_camera: bool,
     traced_from: Option<(Camera, String)>,
     pub incremental: bool,
-    checking: Option<Task<()>>,
+    pub(crate) checking: Option<Task<()>>,
 }
 pub(crate) fn category_title(kind: &str) -> &'static str {
     match kind {
@@ -236,7 +249,7 @@ impl Graph {
             self.tree.set_offset(point(px(0.), px(0.)));
         }
     }
-    fn tree_width(&self) -> f32 {
+    pub(crate) fn tree_width(&self) -> f32 {
         if self.tree_hidden {
             39.
         } else if self.tree_compact {
@@ -1028,7 +1041,7 @@ impl Studio {
                             .opacity(if g.undo.is_empty() { 0.37 } else { 1. })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if s.busy.is_none() {
-                                    s.graph.history(false);
+                                    s.workflow_history(false);
                                     cx.notify()
                                 }
                             })),
@@ -1039,7 +1052,7 @@ impl Studio {
                             .opacity(if g.redo.is_empty() { 0.37 } else { 1. })
                             .on_click(cx.listener(|s, _, _, cx| {
                                 if s.busy.is_none() {
-                                    s.graph.history(true);
+                                    s.workflow_history(true);
                                     cx.notify()
                                 }
                             })),
@@ -1164,6 +1177,39 @@ impl Studio {
                                             cx.listener(|s, _, w, cx| s.graph_preview(w, cx)),
                                         ),
                                 ),
+                        )
+                        .when(
+                            n.can_target()
+                                || g.groups.folded(&n.node_id).is_some()
+                                || g.groups.selection_count() > 1,
+                            |d| {
+                                d.child(
+                                    row()
+                                        .flex_shrink_0()
+                                        .on_children_prepainted(|_bounds, _, _cx| {
+                                            #[cfg(feature = "capture")]
+                                            gpui_liquid_glass::capture::record(
+                                                "run-target",
+                                                &_bounds,
+                                                _cx,
+                                            )
+                                        })
+                                        .child(
+                                            mini(
+                                                "run-target",
+                                                Icon::Play,
+                                                "运行到这里  ·  Shift + F5",
+                                                p,
+                                            )
+                                            .guided(self, p)
+                                            .on_click(
+                                                cx.listener(|s, _, w, cx| {
+                                                    s.run_to_selection(w, cx)
+                                                }),
+                                            ),
+                                        ),
+                                )
+                            },
                         ),
                 )
                 .child(

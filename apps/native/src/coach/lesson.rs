@@ -244,6 +244,7 @@ impl Bookmark {
 pub(super) fn latest(s: &Studio) -> &str {
     s.project()
         .and_then(Project::latest)
+        .filter(|r| r["target_scope"].is_null() && r["status"] == "completed")
         .map_or("", |r| field(r, "run_id"))
 }
 pub(super) fn on_file(s: &Studio, c: usize) -> bool {

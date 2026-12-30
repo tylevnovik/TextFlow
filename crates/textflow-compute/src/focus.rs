@@ -212,6 +212,11 @@ impl Focus {
             "document_count":docs.len(),"tokens_before":before,"tokens_after":after,"token_retention_ratio":(after as f64*1e6/before.max(1) as f64).round_ties_even()*1e-6,
             "max_terms":self.max_terms,"term_source":self.term_source,"term_field":self.term_field,"on_empty":self.on_empty,
             "selected_terms_preview":selected[..selected.len().min(8)].join(" / ")})]);
+        if options.document_output == Some(crate::DocumentOutput::Focus) {
+            let rows = docs.iter().zip(&focus).map(|(doc, words)|
+                json!({"doc_id":doc.id,"title":doc.title,"filtered_tokens":words})).collect();
+            t.extra.insert("focused_documents", rows);
+        }
         let mut stage = StageRun::elapsed(start, "词项变体匹配 · 独立分支", docs.len(), docs.len());
         if options.preview_stages {
             stage.samples=docs.iter().zip(&focus).take(5).map(|(doc,tokens)|json!({"doc_id":doc.id,"title":doc.title,"filtered_tokens":&tokens[..tokens.len().min(50)]})).collect();

@@ -461,6 +461,8 @@ pub fn result_name(key: &str) -> &str {
     }
     match key {
         "filtered_documents" => "逐篇分词",
+        "text_documents" => "逐篇文本",
+        "focused_documents" => "逐篇聚焦词项",
         "source_rows" => "输入数据表",
         "weighted_terms" => "词项与权重",
         "term_cloud" => "词云图",
@@ -1209,6 +1211,21 @@ impl Studio {
                             }),
                         )),
                 );
+        }
+        if total == 0
+            && quick.is_none()
+            && pr.latest().is_some_and(|run| {
+                rows(&run["target_scope"]["outputs"])
+                    .iter()
+                    .any(|o| o["result_key"] == *key)
+            })
+        {
+            return body.child(blank(
+                Icon::ChartNoAxesCombined,
+                "此输出有 0 行",
+                "局部运行已完成。可在运行记录核对上游数量和筛选条件，或返回画布查看其他输出。",
+                p,
+            ));
         }
         if chart && self.showing_chart() && !indices.is_empty() {
             let reserve = if subset || limit.is_some() { 28. } else { 0. }

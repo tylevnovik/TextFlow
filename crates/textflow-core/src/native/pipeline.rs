@@ -12,6 +12,7 @@ pub use input::InputPreview;
 pub(super) mod outputs;
 mod plan;
 mod session;
+mod target;
 mod views;
 pub(crate) use session::Session;
 
@@ -55,6 +56,13 @@ fn compile(m: &Value, variant: &Value, p: &Value) -> Result<Plan> {
         execution_mode(p)? == ExecutionMode::Explicit || workflow.native_profile(),
         "旧流程尚未确认使用原生计算，结果可能与旧版不同。请核对算法与参数后确认运行，或另存原生副本。"
     );
+    if let Some(targets) = p.get("targets") {
+        ensure!(
+            variant.is_null(),
+            "参数实验应使用各自的流程范围，请单独运行目标"
+        );
+        return target::compile(workflow, targets, p.get("canvas_hash"));
+    }
     Plan::compile(workflow)
 }
 
@@ -256,7 +264,7 @@ pub fn execute(
             snapshot_gate.run(|| input::snapshot(dir, query, &mut rule_cache.requests))?;
         let dictionary_hash = request.dictionary_hash().to_owned();
         check_dictionary_baseline(m, p, &dictionary_hash)?;
-        let params = json!({
+        let mut params = json!({
             "workflow_id": wf.workflow_id, "workflow_name": wf.name,
             "workflow_definition": wf, "workflow_hash": workflow_hash,
             "runtime_profile": {
@@ -266,6 +274,7 @@ pub fn execute(
                 "request": "request.json.gz"
             }
         });
+        plan.snapshot_scope(&mut params);
         store::atomic(&dir.join("params_snapshot.json"), &params)?;
         let snapshot_ms = save.elapsed().as_secs_f64() * 1000.;
 
@@ -495,6 +504,7 @@ pub fn execute(
         control.check_memory_now()?;
         problems.annotate(&mut run);
         memo::record_reuse(&mut run);
+        plan.describe_scope(&mut run);
         let status = run["status"].clone();
         history::persist(db, m, &mut run, &plan, tables, exports)?;
         run["ended_at"] = store::now()?.into();
@@ -519,7 +529,7 @@ pub fn execute(
         *saved = memo::Saved::remember(tag, &run_id, source, product);
         Ok(json!({
             "run_id":run_id, "project_id":key,
-            "processed_document_count":processed, "status":status
+            "processed_document_count":processed, "status":status,"targeted":plan.target.is_some()
         }))
     };
     stage_run(root, key, &run_id, session, apply, || {

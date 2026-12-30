@@ -14,6 +14,18 @@ pub enum ConnectionRoute {
 }
 
 impl Node {
+    /// A router exposes just one family of payloads and its summary.
+    pub fn port_enabled(&self, id: &str) -> bool {
+        if self.node_type != "conditional_router" || id == "route_summary" {
+            return true;
+        }
+        let table = matches!(
+            self.config["source_kind"].as_str(),
+            Some("table_field" | "comparison_result")
+        );
+        table == matches!(id, "matched_table" | "unmatched_table" | "table_in")
+    }
+
     /// The first v2 editor exposed exactly one input on each of these
     /// operators. Do not treat a malformed or mixed modern node as legacy.
     pub(crate) fn early_analysis_input(&self) -> bool {
@@ -138,20 +150,10 @@ impl Compatibility {
         );
         for (node, port) in [(source, output), (target, input)] {
             // The summary table is available in both corpus and table modes.
-            if node.node_type == "conditional_router" && port.port_id != "route_summary" {
-                let table = matches!(
-                    node.config["source_kind"].as_str(),
-                    Some("table_field" | "comparison_result")
-                );
-                let table_port = matches!(
-                    port.port_id.as_str(),
-                    "matched_table" | "unmatched_table" | "table_in"
-                );
-                ensure!(
-                    table == table_port,
-                    "该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源"
-                );
-            }
+            ensure!(
+                node.port_enabled(&port.port_id),
+                "该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源"
+            );
         }
         if target.node_type == "edge_graph"
             && target.config["direction"] == "directed"

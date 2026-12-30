@@ -231,10 +231,18 @@ impl Plan {
                 output,
             });
         }
-        ensure!(
-            self.has("tokenize") || !o.corpus_stages.is_empty() || o.corpus_graph.is_some(),
-            "请连接分词、元数据处理或语料切分步骤"
-        );
+        use textflow_compute::DocumentOutput;
+        if !self.has("tokenize") {
+            o.document_output = if self.has("normalize_text") {
+                Some(DocumentOutput::Normalized)
+            } else if self.has("clean_text") {
+                Some(DocumentOutput::Clean)
+            } else if o.corpus_stages.is_empty() && o.corpus_graph.is_none() {
+                Some(DocumentOutput::Corpus)
+            } else {
+                None
+            };
+        }
         Ok(())
     }
     pub(in crate::native::pipeline) fn bind_reviews(&mut self, m: &Value) {

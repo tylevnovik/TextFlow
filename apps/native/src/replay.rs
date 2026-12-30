@@ -438,6 +438,7 @@ impl Host {
                         anyhow::bail!("{err}")
                     }
                     Ok(s.busy.is_none()
+                        && s.graph.checking.is_none()
                         && s.analysis.loading.is_none()
                         && s.grid.job.is_none()
                         && s.files.as_ref().is_none_or(|b| !b.reading()))

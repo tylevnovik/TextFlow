@@ -68,6 +68,17 @@ pub(super) fn keys(project: &Project) -> Vec<&str> {
     let mut keys = project.result_keys();
     if let Some(run) = project.latest() {
         empty_comparisons(&run["execution_plan"], &mut keys);
+        for t in rows(&run["target_scope"]["outputs"]) {
+            let key = field(t, "result_key");
+            if project.result_counts.get(key) == Some(&0)
+                && !keys.contains(&key)
+                && rows(&run["node_runs"])
+                    .iter()
+                    .any(|n| n["node_id"] == t["node_id"] && n["status"] == "completed")
+            {
+                keys.push(key);
+            }
+        }
     }
     keys
 }

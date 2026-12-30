@@ -1029,3 +1029,264 @@ fn color_and_file_changes_reuse_the_actual_compute_request_but_an_edit_cannot() 
     }
     Ok(())
 }
+
+#[test]
+fn outlet_scope_keeps_the_entire_draft_but_never_executes_its_other_branches_or_files() -> Result<()>
+{
+    use textflow_core::workflow::Target;
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    c.run()?;
+    let first = c.last()["run_id"].clone();
+    let expected = c.ws.current_project.as_ref().unwrap().results["frequency_table"].clone();
+    let n =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "frequency_statistics")
+            .unwrap();
+    let id = n.node_id.clone();
+    let dest = Target::new(n, &n.outputs[0].port_id);
+    let impossible = c.node(
+        "map_terms",
+        json!({"term_field":"wrong","weight_field":"n"}),
+    );
+    assert!(c.ws.inspect_workflow(&c.g).is_err());
+    let branch = c.g.for_targets(std::slice::from_ref(&dest))?;
+    assert!(branch.nodes.iter().all(|n| !matches!(
+        n.node_type.as_str(),
+        "term_year_analysis" | "cooccurrence_analysis" | "save_png" | "save_html_report"
+    )));
+    assert!(
+        branch
+            .nodes
+            .iter()
+            .any(|n| n.node_type == "dictionary_input")
+    );
+    assert!(c.ws.inspect_workflow(&branch).is_ok());
+    let patch = c.ws.current_project.as_ref().unwrap().workflow_patch(&c.g);
+    c.session.execute(SaveProject, &patch, |_| {})?;
+    let hash = c.g.snapshot_hash()?;
+    let mut p = json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"incremental","targets":[dest],"canvas_hash":hash});
+    c.ws = c
+        .session
+        .execute(RunWorkflow, &p, |_| {})?
+        .workspace
+        .unwrap();
+    let r = c.last();
+    assert_eq!(r["target_scope"]["canvas_hash"], hash);
+    assert_eq!(
+        r["target_scope"]["outputs"][0]["result_key"],
+        "frequency_table"
+    );
+    assert_eq!(c.record(&id)["status"], "completed");
+    assert_eq!(r["status"], "completed");
+    assert!(field(r, "output_summary").contains("局部运行"));
+    assert!(
+        rows(&r["node_runs"])
+            .iter()
+            .all(|v| v["node_id"] != impossible && !field(v, "node_type").starts_with("save_"))
+    );
+    let root = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|r| r.id == c.pid)
+        .unwrap()
+        .path;
+    let params: Value =
+        serde_json::from_slice(&std::fs::read(root.join(field(r, "params_snapshot_path")))?)?;
+    assert_eq!(params["target_scope"], r["target_scope"]);
+    assert_eq!(params["canvas_definition"], json!(c.g));
+    assert_eq!(params["workflow_definition"], json!(branch));
+    let last = r["run_id"].clone();
+    for (k, v) in [
+        ("targets", json!([])),
+        ("targets", json!([{"node_id":id,"port_id":"absent"}])),
+        ("canvas_hash", json!("changed")),
+    ] {
+        let mut bad = p.clone();
+        bad[k] = v;
+        assert!(c.session.execute(RunWorkflow, &bad, |_| {}).is_err());
+    }
+    let export =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "save_png")
+            .unwrap();
+    p["targets"] = json!([{"node_id":export.node_id,"port_id":"artifact"}]);
+    assert!(c.session.execute(RunWorkflow, &p, |_| {}).is_err());
+    c.open()?;
+    assert_eq!(c.last()["run_id"], last);
+    let project = c.ws.current_project.as_ref().unwrap();
+    assert!(project.run_history.iter().any(|r| r["run_id"] == first));
+    assert_eq!(project.results["frequency_table"], expected);
+    // The public v2 project always includes zero counts for unused base keys.
+    assert_eq!(project.result_counts["term_year_table"], 0);
+    assert!(
+        !rows(&c.last()["artifacts"])
+            .iter()
+            .any(|a| a["result_key"] == "term_year_table")
+    );
+    assert_eq!(project.result_counts["report_files"], 0);
+    assert!(c.ws.workflow().unwrap().node(&impossible).is_some());
+    Ok(())
+}
+
+#[test]
+fn local_documents_stop_at_the_requested_boundary_before_and_after_tokenization() -> Result<()> {
+    use textflow_core::workflow::Target;
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    for (kind, port, key, stage) in [
+        ("corpus_input", "corpus", "text_documents", "corpus"),
+        (
+            "sample_corpus",
+            "sampled_corpus",
+            "text_documents",
+            "corpus",
+        ),
+        ("clean_text", "clean_corpus", "text_documents", "clean"),
+        (
+            "normalize_text",
+            "normalized_corpus",
+            "text_documents",
+            "normalized",
+        ),
+        ("tokenize", "token_corpus", "filtered_documents", ""),
+        (
+            "filter_terms",
+            "filtered_token_corpus",
+            "filtered_documents",
+            "",
+        ),
+    ] {
+        let n =
+            c.g.nodes
+                .iter()
+                .find(|n| n.node_type == kind)
+                .context(kind)?;
+        let target = Target::new(n, port);
+        let id = n.node_id.clone();
+        let graph = c.g.for_targets(std::slice::from_ref(&target))?;
+        c.ws.inspect_workflow(&graph)
+            .map_err(|e| anyhow::anyhow!("{kind} {}", e.message))?;
+        let p = json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"incremental","targets":[target]});
+        c.ws = c
+            .session
+            .execute(RunWorkflow, &p, |_| {})
+            .with_context(|| kind)?
+            .workspace
+            .unwrap();
+        let run = c.last();
+        assert_eq!(
+            run["target_scope"]["outputs"][0]["result_key"], key,
+            "{kind}"
+        );
+        assert_eq!(c.record(&id)["status"], "completed", "{kind}");
+        let pr = c.ws.current_project.as_ref().unwrap();
+        assert!(
+            pr.result_keys().contains(&key),
+            "{kind} {:?}",
+            pr.result_keys()
+        );
+        let row = &pr.results[key][0];
+        assert!(row["doc_id"].is_string(), "{kind}");
+        if stage.is_empty() {
+            assert!(row["filtered_tokens"].is_array());
+            assert!(!pr.result_keys().contains(&"text_documents"));
+        } else {
+            assert_eq!(row["text_stage"], stage, "{kind}");
+            assert!(row["text"].is_string());
+            assert!(!pr.result_keys().contains(&"filtered_documents"));
+            assert!(
+                rows(&run["node_runs"])
+                    .iter()
+                    .all(|n| n["node_type"] != "tokenize")
+            );
+        }
+    }
+    let focus =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "focus_terms")
+            .unwrap();
+    let dest = Target::new(focus, "focused_token_corpus");
+    let p = json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"incremental","targets":[dest]});
+    for _ in 0..2 {
+        c.ws = c
+            .session
+            .execute(RunWorkflow, &p, |_| {})?
+            .workspace
+            .unwrap();
+        let pr = c.ws.current_project.as_ref().unwrap();
+        assert_eq!(pr.result_counts["focused_documents"], 180);
+        assert!(pr.results["focused_documents"][0]["filtered_tokens"].is_array());
+        assert_eq!(
+            c.last()["target_scope"]["outputs"][0]["result_key"],
+            "focused_documents"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn local_router_materializes_only_the_requested_side_including_empty_outputs() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    let source =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "corpus_input")
+            .unwrap()
+            .node_id
+            .clone();
+    let route = c.node(
+        "conditional_router",
+        json!({"field":"year","operator":"gte","values_text":"1988"}),
+    );
+    c.edge(&source, "corpus", &route, "corpus_in")?;
+    for (year, port) in [
+        (1988, "matched_corpus"),
+        (1988, "unmatched_corpus"),
+        (2500, "matched_corpus"),
+    ] {
+        c.g.node_mut(&route).unwrap().config["values_text"] = year.to_string().into();
+        let patch = c.ws.current_project.as_ref().unwrap().workflow_patch(&c.g);
+        c.session.execute(SaveProject, &patch, |_| {})?;
+        let p = json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"incremental",
+            "targets":[{"node_id":route,"port_id":port}]});
+        c.ws = c
+            .session
+            .execute(RunWorkflow, &p, |_| {})?
+            .workspace
+            .unwrap();
+        c.open()?;
+        let pr = c.ws.current_project.as_ref().unwrap();
+        let selected = port == "matched_corpus";
+        let count =
+            c.ws.corpus
+                .iter()
+                .filter(|doc| doc["year"].as_i64().is_some_and(|y| y >= year) == selected)
+                .count();
+        assert_eq!(
+            pr.result_counts.get("text_documents"),
+            Some(&count),
+            "{port} {year}"
+        );
+        assert!(
+            rows(&pr.results["text_documents"])
+                .iter()
+                .all(|r| (r["year"].as_i64().unwrap() >= year) == selected)
+        );
+        let saved = &c.record(&route)["output_previews"];
+        assert!(saved.get("matched_table").is_none());
+        assert_eq!(saved[port]["row_count"], count);
+    }
+    Ok(())
+}

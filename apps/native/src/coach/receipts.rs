@@ -123,6 +123,7 @@ fn from_graph(record: &Value, project: &str, graph: &Workflow, documents: usize)
         && record["project_id"] == project
         && record["workflow_id"] == graph.workflow_id
         && record["status"] == "completed"
+        && record["target_scope"].is_null()
         && field(record, "experiment_id").is_empty()
         && record["processed_document_count"] == documents
         && graph
@@ -209,6 +210,15 @@ impl Bookmark {
         })
     }
     pub(super) fn run_feedback(&self, s: &Studio, trial: bool) -> String {
+        if let Some(r) = s.project().and_then(Project::latest) {
+            if r["status"] == "partial" {
+                return "有些分支没有完成。先在运行记录核对原因，再回到工作流按 F5。".into();
+            }
+            if !r["target_scope"].is_null() {
+                return "这次只运行到了所选节点。可以先看结果，再回到工作流按 F5 运行整个流程。"
+                    .into();
+            }
+        }
         if self.matches_run(s, trial) {
             return String::new();
         }
@@ -253,6 +263,12 @@ mod tests {
         let run = json!({"run_id":"alpha","project_id":"study","workflow_id":"initial","workflow_hash":graph.snapshot_hash()?,
             "processed_document_count":18,"status":"completed"});
         assert!(from_graph(&run, "study", &graph, 18));
+        let mut local = run.clone();
+        local["target_scope"] = json!({"included_nodes":1});
+        assert!(!from_graph(&local, "study", &graph, 18));
+        local["target_scope"] = serde_json::Value::Null;
+        local["status"] = "partial".into();
+        assert!(!from_graph(&local, "study", &graph, 18));
         assert!(!from_graph(&run, "other", &graph, 18));
         assert!(!from_graph(&run, "study", &graph, 17));
         graph.nodes[0].config["threshold"] = json!(3);

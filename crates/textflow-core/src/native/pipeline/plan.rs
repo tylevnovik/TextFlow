@@ -89,6 +89,7 @@ pub(crate) use crate::workflow::key;
 #[derive(Debug)]
 pub struct Plan {
     pub graph: Workflow,
+    pub(super) target: Option<Box<super::target::Scope>>,
     pub(super) selection: super::input::Selection,
     pub batches: Vec<Vec<usize>>,
     slots: HashMap<String, schedule::Slot>,
@@ -267,6 +268,7 @@ impl Plan {
         };
         let mut plan = Self {
             graph,
+            target: None,
             selection,
             indices,
             kinds,
@@ -509,7 +511,7 @@ impl Plan {
             ensure!(
                 self.ordered().all(|n| {
                     let kind = n.node_type.as_str();
-                    kind == "corpus_input"
+                    matches!(kind, "corpus_input" | "clean_text" | "normalize_text")
                         || crate::views::is_view(kind)
                         || CORPUS.contains(&kind)
                         || branches::BRANCHES.contains(&kind)

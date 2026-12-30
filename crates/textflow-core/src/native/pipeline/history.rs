@@ -430,7 +430,11 @@ impl Details<'_> {
             let mut previews = json!({});
             let mut counts = vec![];
             let mut ports = vec![];
-            for port in &node.outputs {
+            for port in node
+                .outputs
+                .iter()
+                .filter(|p| node.port_enabled(&p.port_id))
+            {
                 let alias = &port.port_id;
                 ports.push(alias);
                 let (n, samples) = if let Some(e) = export {

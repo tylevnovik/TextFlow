@@ -104,6 +104,7 @@ fn succeeded<'a>(ws: &'a Workspace, workflow: &str) -> Option<&'a Value> {
     let run = project.latest()?;
     (project.active_workflow_id == workflow
         && run["status"] == "completed"
+        && run["target_scope"].is_null()
         && run["workflow_id"] == workflow
         && run["experiment_id"].is_null()
         && run["project_id"] == project.id

@@ -364,7 +364,11 @@ impl Slice {
     fn split(&self, total: &mut Computed, o: &Options) -> Computed {
         let mut part = Computed::default();
         total.tables.split_projection(&mut part.tables, |base| {
-            passes::operator(base).is_some_and(|k| self.belongs(k, o))
+            if base == "focused_documents" {
+                self.belongs("focus_terms", o)
+            } else {
+                passes::operator(base).is_some_and(|k| self.belongs(k, o))
+            }
         });
         part.operations = total
             .operations

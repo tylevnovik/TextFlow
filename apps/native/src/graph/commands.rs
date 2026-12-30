@@ -9,6 +9,7 @@ pub(super) mod project_fields;
 mod promote;
 mod sources;
 mod tables;
+mod targets;
 
 fn keyword_hint(method: &str) -> &'static str {
     match method {

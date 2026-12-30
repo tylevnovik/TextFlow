@@ -106,6 +106,7 @@ pub fn validate_options(o: &Options) -> Result<()> {
             || o.uses_counts()
             || o.uses_vectors()
             || o.include_tokens
+            || o.document_output.is_some()
             || o.corpus_graph.is_some()
             || !o.corpus_stages.is_empty()
             || o.group_compare.is_some()
@@ -186,6 +187,28 @@ pub fn validate_query(input: &Query) -> Result<()> {
 fn validate(input: &Query) -> Result<bool> {
     validate_options(&input.options)?;
     let mut ids = HashSet::new();
+    if let Some(out) = input.options.document_output {
+        if out == DocumentOutput::Focus {
+            ensure!(
+                input.options.focus.is_some(),
+                "逐篇聚焦词项需要连接聚焦节点"
+            );
+        } else {
+            let o = &input.options;
+            ensure!(
+                input.stage == Stage::Filtered
+                    && !o.include_tokens
+                    && !o.uses_counts()
+                    && !o.uses_vectors()
+                    && o.semantic.is_none()
+                    && o.analysis_passes.is_empty()
+                    && o.group_compare.is_none()
+                    && o.keyness.is_none()
+                    && o.text_routes.is_empty(),
+                "逐篇文本在分词前停止，请将分析另接分支"
+            );
+        }
+    }
     let mut cjk = false;
     for (i, d) in input.documents.iter().enumerate() {
         ensure!(
@@ -327,6 +350,9 @@ fn run_impl(
     let mut tables = Tables::default();
     let mut operations = std::collections::BTreeMap::new();
     let mut batches = Vec::new();
+    let text_only = options
+        .document_output
+        .is_some_and(|stage| stage != DocumentOutput::Focus);
     if let Some(graph) = &options.corpus_graph {
         progress(0.10, "处理语料分支和分配表");
         control.check()?;
@@ -338,7 +364,7 @@ fn run_impl(
             options.preview_stages,
         )?;
         ensure!(
-            !documents.is_empty(),
+            text_only || !documents.is_empty(),
             "语料分支中没有剩余文档，请检查筛选与路由条件"
         );
         batches.push("corpus_graph");
@@ -353,11 +379,19 @@ fn run_impl(
             options.preview_stages,
         )?;
         ensure!(
-            !documents.is_empty(),
+            text_only || !documents.is_empty(),
             "语料处理后没有剩余文档，请检查筛选与抽样条件"
         );
         batches.push("corpus_selection");
     }
+    let inspection_start = Instant::now();
+    let mut text = prepare::project_text(&options, &mut documents, &rules, &mut tables, control)?;
+    let projection_time = if text_only {
+        batches.push("project_documents");
+        inspection_start.elapsed().as_secs_f64() * 1000.
+    } else {
+        0.
+    };
     let stream = if let Some(dict) = dictionary_digest
         .as_deref()
         .filter(|_| control.branches.is_some())
@@ -452,11 +486,19 @@ fn run_impl(
         before.filter(&options)
     } else {
         Preparation {
-            empty_documents: before.docs.iter().filter(|d| d.tokens.is_empty()).count(),
+            empty_documents: if text_only {
+                text.empty
+            } else {
+                before.docs.iter().filter(|d| d.tokens.is_empty()).count()
+            },
             ..Default::default()
         }
     };
-    let enabled_rules = before.enabled;
+    let enabled_rules = if text_only {
+        text.enabled
+    } else {
+        before.enabled
+    };
     let mut docs = before.docs;
     match stage {
         Stage::Raw => batches.push("clean+normalize+tokenize+dictionary"),
@@ -488,8 +530,8 @@ fn run_impl(
             sources = language::Sources::default();
         }
     }
-    let preparation_ms = prepare_start.elapsed().as_secs_f64() * 1000.;
-    let mut stage_previews = Vec::new();
+    let preparation_ms = prepare_start.elapsed().as_secs_f64() * 1000. + projection_time;
+    let mut stage_previews = std::mem::take(&mut text.previews);
     let token_count = docs.iter().map(|row| row.tokens.len()).sum::<usize>();
     if options.uses_models()
         || token_count >= 16_384
@@ -519,6 +561,7 @@ fn run_impl(
     batches.extend(analysis_steps);
     operations.extend(ops);
     analysis.extra.append(&mut tables.extra);
+    analysis.audit_table.append(&mut tables.audit_table);
     tables = analysis;
     let mut keyword_prefixes = std::collections::BTreeMap::new();
     if options.include_tokens

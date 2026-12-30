@@ -67,7 +67,7 @@ thread_local! {
     static SIMPLIFIED: zhhz::Converter = zhhz::Converter::new(zhhz::Config::T2s);
 }
 
-#[derive(Clone)]
+#[derive(Default, Clone)]
 pub(crate) struct Prepared {
     pub id: Arc<str>,
     pub year: Option<i64>,
@@ -364,6 +364,70 @@ fn clean(mut s: String, options: &Options) -> String {
     } else {
         out
     }
+}
+
+#[derive(Default)]
+pub(super) struct Inspection {
+    pub previews: Vec<serde_json::Value>,
+    pub empty: usize,
+    pub enabled: usize,
+}
+
+/// Inspect the terminal text without silently running segmentation. Move
+/// each document string directly to the result after applying the same
+/// cleaning/normalization code and recording the same rule audit.
+pub(super) fn project_text(
+    query: &Options,
+    documents: &mut [Document],
+    rules: &[Rule],
+    tables: &mut crate::Tables,
+    control: &crate::RunControl,
+) -> Result<Inspection> {
+    use crate::DocumentOutput as Output;
+    let mut stats = Inspection::default();
+    let Some(output) = query.document_output.filter(|v| *v != Output::Focus) else {
+        return Ok(stats);
+    };
+    let normalizer = (output == Output::Normalized)
+        .then(|| Program::compile(Stage::Raw, query, rules, false))
+        .transpose()?;
+    stats.enabled = normalizer.as_ref().map_or(0, |p| p.compiled.enabled_rules);
+    let entries = tables.extra.entry("text_documents").or_default();
+    for (i, row) in documents.iter_mut().enumerate() {
+        if i.is_multiple_of(128) {
+            control.check()?;
+        }
+        let mut text = row.raw_text.take().context("逐篇文本需要正文")?;
+        let excerpt = |s: &str| s.chars().take(350).collect::<String>();
+        let mut preview = (query.preview_stages && i < 5).then(|| {
+            serde_json::json!({
+            "doc_id":row.doc_id,"title":row.title,"raw_text":excerpt(&text)})
+        });
+        if output != Output::Corpus {
+            text = clean(text, query);
+            if let Some(p) = &mut preview {
+                p["clean_text"] = excerpt(&text).into();
+            }
+        }
+        if let Some(program) = &normalizer {
+            let mut doc = Prepared {
+                id: row.doc_id.as_str().into(),
+                ..Default::default()
+            };
+            text = program.normalize(text, &mut doc)?;
+            tables.audit_table.append(&mut doc.audit);
+            if let Some(p) = &mut preview {
+                p["normalized_text"] = excerpt(&text).into();
+            }
+        }
+        stats.previews.extend(preview);
+        stats.empty += usize::from(text.trim().is_empty());
+        let mut entry = serde_json::json!({"doc_id": row.doc_id, "title":row.title,"year":row.year,
+            "institution":row.institution,"source":row.source,"metadata":row.metadata,"text_stage":output});
+        entry["text"] = text.into();
+        entries.push(entry);
+    }
+    Ok(stats)
 }
 
 impl<'a> Program<'a> {

@@ -150,6 +150,20 @@ impl Plan {
         self.slots.get(&node.node_id).map_or(1, |slot| slot.pass)
     }
     pub fn result_key(&self, node: &Node, port: &str) -> String {
+        if let Some(key) = self.target_output(node, port) {
+            return key.to_owned();
+        }
+        use textflow_compute::DocumentOutput as D;
+        if self.target.is_none()
+            && matches!(
+                (self.options.document_output, node.node_type.as_str(), port),
+                (Some(D::Clean), "clean_text", "clean_corpus")
+                    | (Some(D::Normalized), "normalize_text", "normalized_corpus")
+                    | (Some(D::Corpus), "corpus_input", "corpus")
+            )
+        {
+            return "text_documents".into();
+        }
         if super::plugin(&node.node_type).is_some() {
             return textflow_compute::result_key("wasm_table", self.plugin_ordinal(node));
         }
