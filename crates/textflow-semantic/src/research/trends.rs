@@ -3,6 +3,7 @@
 use super::{Data, Kind, Summary, emit, summarize};
 use crate::{Output, cosine};
 use anyhow::Result;
+use rayon::prelude::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -92,7 +93,20 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
     let mut last_topic = None;
     let mut previous: Option<(i64, Summary, usize)> = None;
     let mut history = BTreeMap::new();
-    for ((topic, year), ids) in buckets {
+    let bucket_vec: Vec<_> = buckets.into_iter().collect();
+    let summaries: Vec<Option<Summary>> =
+        if bucket_vec.len() >= 8 && rayon::current_num_threads() > 1 {
+            bucket_vec
+                .par_iter()
+                .map(|(_, ids)| summarize(data, ids))
+                .collect::<Result<_>>()?
+        } else {
+            bucket_vec
+                .iter()
+                .map(|(_, ids)| summarize(data, ids))
+                .collect::<Result<_>>()?
+        };
+    for (((topic, year), ids), measured) in bucket_vec.into_iter().zip(summaries) {
         (data.check)()?;
         if topic != last_topic {
             last_topic = topic;
@@ -100,7 +114,6 @@ pub(super) fn measure(data: &Data<'_, '_>, out: &mut Output) -> Result<()> {
             history.clear();
         }
         let size = ids.len();
-        let measured = summarize(data, &ids)?;
         if let Some(g) = topic {
             let total = assigned[&year];
             let prior_total: usize = assigned.range(year - 3..year).map(|(_, n)| *n).sum();

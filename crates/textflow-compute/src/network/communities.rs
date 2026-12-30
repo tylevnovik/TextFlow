@@ -23,22 +23,24 @@ impl Delta {
 }
 type Gain = (Delta, Reverse<(usize, usize)>);
 
-// Clauset-Newman-Moore greedy modularity. Keep only cross-community edges.
+// Clauset-Newman-Moore greedy modularity with small-to-large adjacency merge
+// via logical community indirection (`slot_of[cid] -> physical_slot`,
+// `label_of[slot] -> cid`), preserving exact logical IDs and tie-breaking.
 fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
     let n = g.terms.len();
     let m = g.edges.iter().map(|p| p.2).sum::<f64>();
     let integral = g.edges.iter().all(|p| p.2.fract() == 0.) && m < 2f64.powi(52);
-    let gain = |i: usize, j: usize, w: f64, m: f64, degree: &[f64]| -> Gain {
-        let delta = if integral {
-            Delta::Integer(
-                2 * (m as i128) * (w as i128) - (degree[i] as i128) * (degree[j] as i128),
-            )
+    let m_i128 = m as i128;
+    let delta_of = |w: f64, di: f64, dj: f64| -> Delta {
+        if integral {
+            Delta::Integer(2 * m_i128 * (w as i128) - (di as i128) * (dj as i128))
         } else {
-            Delta::Decimal(super::Real(2. * m * w - degree[i] * degree[j]))
-        };
-        (delta, Reverse((i.min(j), i.max(j))))
+            Delta::Decimal(super::Real(2. * m * w - di * dj))
+        }
     };
     let mut groups = (0..n).map(|i| vec![i]).collect::<Vec<_>>();
+    // Each physical slot tracks its adjacency map keyed by neighbor physical slot,
+    // and its current logical community ID.
     let mut adj = g
         .adj
         .iter()
@@ -49,11 +51,19 @@ fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
         .iter()
         .map(|v| v.iter().map(|&(_, w)| w).sum::<f64>())
         .collect::<Vec<_>>();
-    let mut queue = g
+    let mut slot_of: Vec<usize> = (0..n).collect();
+    let mut label_of: Vec<usize> = (0..n).collect();
+    let mut alive = vec![true; n];
+    let mut queue: BinaryHeap<Gain> = g
         .edges
         .iter()
-        .map(|&(i, j, w)| gain(i, j, w, m, &degree))
-        .collect::<BinaryHeap<_>>();
+        .map(|&(i, j, w)| {
+            (
+                delta_of(w, degree[i], degree[j]),
+                Reverse((i.min(j), i.max(j))),
+            )
+        })
+        .collect();
     while let Some((delta, Reverse((i, j)))) = queue.pop() {
         if g.control.should_abort_work() {
             return vec![];
@@ -61,35 +71,62 @@ fn greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
         if delta.negative() {
             break;
         }
-        let Some(&w) = adj[i].get(&j) else { continue };
-        if gain(i, j, w, m, &degree).0 != delta {
+        if !alive[i] || !alive[j] || i == j {
             continue;
         }
-        let gone = std::mem::take(&mut groups[i]);
-        groups[j].extend(gone);
-        degree[j] += degree[i];
-        degree[i] = 0.;
-        adj[j].remove(&i);
-        for (other, w) in std::mem::take(&mut adj[i]) {
-            if other == j {
+        let si = slot_of[i];
+        let sj = slot_of[j];
+        let Some(&w) = adj[si].get(&sj) else { continue };
+        if delta_of(w, degree[si], degree[sj]) != delta {
+            continue;
+        }
+        // Always merge logical `i` into logical `j`, keeping logical ID `j`.
+        // Physically absorb the smaller adjacency map into the larger one.
+        let (keep_s, drop_s) = if adj[si].len() <= adj[sj].len() {
+            (sj, si)
+        } else {
+            (si, sj)
+        };
+        let gone = std::mem::take(&mut groups[drop_s]);
+        groups[keep_s].extend(gone);
+        degree[keep_s] += degree[drop_s];
+        degree[drop_s] = 0.;
+        alive[i] = false;
+        label_of[keep_s] = j;
+        slot_of[j] = keep_s;
+        adj[keep_s].remove(&drop_s);
+        for (other_s, w) in std::mem::take(&mut adj[drop_s]) {
+            if other_s == keep_s {
                 continue;
             }
-            adj[other].remove(&i);
-            let weight = adj[j].entry(other).or_default();
-            *weight += w;
-            let weight = *weight;
-            adj[other].insert(j, weight);
+            adj[other_s].remove(&drop_s);
+            let entry = adj[keep_s].entry(other_s).or_default();
+            *entry += w;
+            let new_w = *entry;
+            adj[other_s].insert(keep_s, new_w);
         }
-        for (&other, &w) in &adj[j] {
-            queue.push(gain(other, j, w, m, &degree));
+        for (&other_s, &w) in &adj[keep_s] {
+            let other_id = label_of[other_s];
+            let pair = if other_id < j {
+                (other_id, j)
+            } else {
+                (j, other_id)
+            };
+            queue.push((delta_of(w, degree[other_s], degree[keep_s]), Reverse(pair)));
         }
         // Remove stale priorities on hub-heavy graphs.
-        if queue.len() > 4 * g.edges.len() {
+        if queue.len() > 4 * g.edges.len().max(1) {
             queue.clear();
-            for (a, neighbors) in adj.iter().enumerate() {
-                for (&b, &w) in neighbors {
-                    if b > a {
-                        queue.push(gain(a, b, w, m, &degree))
+            for (sa, neighbors) in adj.iter().enumerate() {
+                if neighbors.is_empty() {
+                    continue;
+                }
+                let ida = label_of[sa];
+                for (&sb, &w) in neighbors {
+                    if sb > sa {
+                        let idb = label_of[sb];
+                        let pair = if ida < idb { (ida, idb) } else { (idb, ida) };
+                        queue.push((delta_of(w, degree[sa], degree[sb]), Reverse(pair)));
                     }
                 }
             }
@@ -210,5 +247,112 @@ mod tests {
             .len(),
             6
         );
+    }
+    fn reference_greedy(g: &Graph<'_>) -> Vec<Vec<usize>> {
+        let n = g.terms.len();
+        let m = g.edges.iter().map(|p| p.2).sum::<f64>();
+        let integral = g.edges.iter().all(|p| p.2.fract() == 0.) && m < 2f64.powi(52);
+        let gain = |i: usize, j: usize, w: f64, degree: &[f64]| -> Gain {
+            let delta = if integral {
+                Delta::Integer(
+                    2 * (m as i128) * (w as i128) - (degree[i] as i128) * (degree[j] as i128),
+                )
+            } else {
+                Delta::Decimal(super::super::Real(2. * m * w - degree[i] * degree[j]))
+            };
+            (delta, Reverse((i.min(j), i.max(j))))
+        };
+        let mut groups = (0..n).map(|i| vec![i]).collect::<Vec<_>>();
+        let mut adj = g
+            .adj
+            .iter()
+            .map(|row| row.iter().copied().collect::<HashMap<_, _>>())
+            .collect::<Vec<_>>();
+        let mut degree = g
+            .adj
+            .iter()
+            .map(|v| v.iter().map(|&(_, w)| w).sum::<f64>())
+            .collect::<Vec<_>>();
+        let mut queue = g
+            .edges
+            .iter()
+            .map(|&(i, j, w)| gain(i, j, w, &degree))
+            .collect::<BinaryHeap<_>>();
+        while let Some((delta, Reverse((i, j)))) = queue.pop() {
+            if delta.negative() {
+                break;
+            }
+            let Some(&w) = adj[i].get(&j) else { continue };
+            if gain(i, j, w, &degree).0 != delta {
+                continue;
+            }
+            let gone = std::mem::take(&mut groups[i]);
+            groups[j].extend(gone);
+            degree[j] += degree[i];
+            degree[i] = 0.;
+            adj[j].remove(&i);
+            for (other, w) in std::mem::take(&mut adj[i]) {
+                if other == j {
+                    continue;
+                }
+                adj[other].remove(&i);
+                let weight = adj[j].entry(other).or_default();
+                *weight += w;
+                let weight = *weight;
+                adj[other].insert(j, weight);
+            }
+            for (&other, &w) in &adj[j] {
+                queue.push(gain(other, j, w, &degree));
+            }
+        }
+        groups.retain(|g| !g.is_empty());
+        groups
+    }
+    #[test]
+    fn small_to_large_greedy_matches_reference_across_50_graphs() {
+        let mut s = 0x517cc1b7_27220a95u64;
+        let mut next = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 32) as usize
+        };
+        let norm = |mut cs: Vec<Vec<usize>>| {
+            for c in &mut cs {
+                c.sort_unstable();
+            }
+            cs.sort_unstable_by_key(|c| (Reverse(c.len()), c[0]));
+            cs
+        };
+        for trial in 0..50usize {
+            let n = 6 + (trial % 19);
+            let names: Vec<String> = (0..n).map(|i| format!("t{i:02}")).collect();
+            let is_float = trial % 2 == 1;
+            let mut edges_f = Vec::new();
+            let mut edges_i = Vec::new();
+            for i in 0..n {
+                for j in i + 1..n {
+                    let hub = i == 0 || j == n - 1;
+                    if (hub && next() % 3 == 0) || (!hub && next() % 5 == 0) {
+                        let w = 1 + (next() % 9);
+                        if is_float {
+                            edges_f.push((names[i].as_str(), names[j].as_str(), w as f64 + 0.25));
+                        } else {
+                            edges_i.push((names[i].as_str(), names[j].as_str(), w));
+                        }
+                    }
+                }
+            }
+            let g = if is_float {
+                Graph::from_weights(&edges_f)
+            } else {
+                Graph::from_edges(&edges_i)
+            };
+            assert_eq!(
+                norm(greedy(&g)),
+                norm(reference_greedy(&g)),
+                "mismatch on trial {trial}"
+            );
+        }
     }
 }

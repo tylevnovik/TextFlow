@@ -1,24 +1,42 @@
 //! Partition agreement over the same observations in the same order.
 //! The contingency counts are independent of the numeric labels.
-use std::collections::HashMap;
+use foldhash::HashMap;
 
 pub(crate) fn adjusted_rand(a: &[usize], b: &[usize]) -> f64 {
     assert_eq!(a.len(), b.len(), "partitions must cover the same samples");
-    let mut joint = HashMap::<(usize, usize), usize>::new();
-    let mut rows = HashMap::<usize, usize>::new();
-    let mut cols = HashMap::<usize, usize>::new();
-    let (mut same, mut x, mut y) = (0., 0., 0.);
-    for (&i, &j) in a.iter().zip(b) {
-        let n = joint.entry((i, j)).or_default();
-        let r = rows.entry(i).or_default();
-        let c = cols.entry(j).or_default();
-        same += *n as f64;
-        x += *r as f64;
-        y += *c as f64;
-        *n += 1;
-        *r += 1;
-        *c += 1;
-    }
+    let small = a.iter().all(|&x| x < 32) && b.iter().all(|&y| y < 32);
+    let (same, x, y) = if small {
+        let mut rows = [0usize; 32];
+        let mut cols = [0usize; 32];
+        let mut joint = [0usize; 1024];
+        for (&i, &j) in a.iter().zip(b) {
+            rows[i] += 1;
+            cols[j] += 1;
+            joint[i * 32 + j] += 1;
+        }
+        let c2 = |n: usize| (n as u128) * (n.saturating_sub(1) as u128) / 2;
+        let same: u128 = joint.iter().map(|&n| c2(n)).sum();
+        let x: u128 = rows.iter().map(|&n| c2(n)).sum();
+        let y: u128 = cols.iter().map(|&n| c2(n)).sum();
+        (same as f64, x as f64, y as f64)
+    } else {
+        let mut joint = HashMap::<(usize, usize), usize>::default();
+        let mut rows = HashMap::<usize, usize>::default();
+        let mut cols = HashMap::<usize, usize>::default();
+        let (mut same, mut x, mut y) = (0., 0., 0.);
+        for (&i, &j) in a.iter().zip(b) {
+            let n = joint.entry((i, j)).or_default();
+            let r = rows.entry(i).or_default();
+            let c = cols.entry(j).or_default();
+            same += *n as f64;
+            x += *r as f64;
+            y += *c as f64;
+            *n += 1;
+            *r += 1;
+            *c += 1;
+        }
+        (same, x, y)
+    };
     let pairs = a.len() as f64 * a.len().saturating_sub(1) as f64 / 2.;
     if pairs == 0. || (x == y && x == same) {
         return 1.;

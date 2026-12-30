@@ -33,6 +33,9 @@ pub(super) struct QuantBuf {
     pub(super) codes: Vec<u8>,
     pub(super) zeros: Vec<u8>,
     pub(super) scales: Vec<f32>,
+    dots: Vec<i32>,
+    split_hi: Vec<u8>,
+    split_zeros: Vec<u8>,
 }
 
 impl QuantBuf {
@@ -52,7 +55,7 @@ impl QuantBuf {
         self.scales.truncate(rows);
     }
 
-    pub(super) fn fill(&mut self, x: &[f32], input: usize) -> Result<()> {
+    pub(super) fn fill(&mut self, x: &[f32], input: usize, parallel: bool) -> Result<()> {
         let rows = x.len() / input;
         ensure!(
             (1..=MAX_ROWS).contains(&rows) && x.len().is_multiple_of(input),
@@ -66,9 +69,12 @@ impl QuantBuf {
             &mut self.codes,
             &mut self.zeros,
             &mut self.scales,
+            parallel,
         ) {
             return res;
         }
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = parallel;
         for (((row, dest), z), s) in x
             .chunks_exact(input)
             .zip(self.codes.chunks_exact_mut(input))
@@ -91,9 +97,23 @@ pub(super) struct Linear {
 
 // Packed matrices are Send but RTen's executor is only Sync. Each thread
 // selects the same native kernel once, without transferring the executor.
+// A 1-thread Rayon pool prevents `rten-gemm` from spawning nested work when
+// the caller explicitly asks for serial execution (`!parallel`).
 thread_local! {
     static FP32: Gemm = Gemm::new();
     static INT8: Gemm<u8, i8, i32> = Gemm::new();
+    pub(super) static SERIAL_RAYON: rayon::ThreadPool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("serial rayon pool");
+}
+
+pub(super) fn run_serial_if_needed<R: Send>(parallel: bool, f: impl FnOnce() -> R + Send) -> R {
+    if !parallel && rayon::current_num_threads() > 1 {
+        SERIAL_RAYON.with(|pool| pool.install(f))
+    } else {
+        f()
+    }
 }
 
 enum Kernel {
@@ -221,16 +241,20 @@ impl Linear {
         match &self.kernel {
             Kernel::Float(packed) => {
                 ensure!(finite(x), "投影层输入含非有限数值");
-                FP32.with(|exec| {
-                    exec.gemm(
-                        result,
-                        A::Unpacked(View::from_data([rows, self.input], x)),
-                        B::Packed(packed),
-                        GemmOptions {
-                            bias: Some(BiasVector::Row(&self.bias)),
-                            ..Default::default()
-                        },
-                    )
+                let input = self.input;
+                let bias = &self.bias;
+                run_serial_if_needed(parallel, || {
+                    FP32.with(|exec| {
+                        exec.gemm(
+                            result,
+                            A::Unpacked(View::from_data([rows, input], x)),
+                            B::Packed(packed),
+                            GemmOptions {
+                                bias: Some(BiasVector::Row(bias)),
+                                ..Default::default()
+                            },
+                        )
+                    })
                 })?;
             }
             #[cfg(target_arch = "x86_64")]
@@ -239,12 +263,12 @@ impl Linear {
                 k.run_into(x, &self.bias, result, parallel);
             }
             Kernel::Integer(k) => {
-                q.fill(x, self.input)?;
-                k.run(q, &self.bias, result)?;
+                q.fill(x, self.input, parallel)?;
+                k.run(q, &self.bias, result, parallel)?;
             }
             #[cfg(target_arch = "x86_64")]
             Kernel::Vnni(k) => {
-                q.fill(x, self.input)?;
+                q.fill(x, self.input, parallel)?;
                 k.run(q, &self.bias, result, parallel);
             }
         }
@@ -273,13 +297,26 @@ impl Linear {
                 Ok(())
             }
             Kernel::Integer(k) => {
-                // Portable split modifies codes in place, so copy only there.
+                if !k.split {
+                    let mut scratch = QuantBuf::default();
+                    return k.run_borrowed(
+                        &q.codes,
+                        &q.zeros,
+                        &q.scales,
+                        &mut scratch.dots,
+                        &self.bias,
+                        result,
+                        parallel,
+                    );
+                }
+                // Portable split modifies codes in place, so copy only when splitting.
                 let mut tmp = QuantBuf {
                     codes: q.codes.clone(),
                     zeros: q.zeros.clone(),
                     scales: q.scales.clone(),
+                    ..QuantBuf::default()
                 };
-                k.run(&mut tmp, &self.bias, result)
+                k.run(&mut tmp, &self.bias, result, parallel)
             }
             _ => anyhow::bail!("浮点线性层不支持预量化输入"),
         }
@@ -312,7 +349,7 @@ impl Linear {
                 let q = if let Some(pre) = q_in {
                     pre
                 } else {
-                    q_tmp.fill(x_f32, self.input)?;
+                    q_tmp.fill(x_f32, self.input, parallel)?;
                     &*q_tmp
                 };
                 k.run(q, &self.bias, ff_out, parallel);
@@ -323,12 +360,13 @@ impl Linear {
                     &mut q_out.codes,
                     &mut q_out.zeros,
                     &mut q_out.scales,
+                    parallel,
                 ) {
                     res?;
                     return Ok(true);
                 }
                 apply_gelu(ff_out, parallel);
-                q_out.fill(ff_out, width)?;
+                q_out.fill(ff_out, width, parallel)?;
                 Ok(true)
             }
             #[cfg(target_arch = "x86_64")]
@@ -339,23 +377,27 @@ impl Linear {
             }
             Kernel::Float(packed) => {
                 ensure!(finite(x_f32), "投影层输入含非有限数值");
-                FP32.with(|exec| {
-                    exec.gemm(
-                        ff_out,
-                        A::Unpacked(View::from_data([rows, self.input], x_f32)),
-                        B::Packed(packed),
-                        GemmOptions {
-                            bias: Some(BiasVector::Row(&self.bias)),
-                            ..Default::default()
-                        },
-                    )
+                let input = self.input;
+                let bias = &self.bias;
+                run_serial_if_needed(parallel, || {
+                    FP32.with(|exec| {
+                        exec.gemm(
+                            ff_out,
+                            A::Unpacked(View::from_data([rows, input], x_f32)),
+                            B::Packed(packed),
+                            GemmOptions {
+                                bias: Some(BiasVector::Row(bias)),
+                                ..Default::default()
+                            },
+                        )
+                    })
                 })?;
                 apply_gelu(ff_out, parallel);
                 Ok(false)
             }
             Kernel::Integer(k) => {
-                q_tmp.fill(x_f32, self.input)?;
-                k.run(q_tmp, &self.bias, ff_out)?;
+                q_tmp.fill(x_f32, self.input, parallel)?;
+                k.run(q_tmp, &self.bias, ff_out, parallel)?;
                 apply_gelu(ff_out, parallel);
                 Ok(false)
             }
@@ -539,34 +581,118 @@ impl Portable {
         })
     }
 
-    fn run(&self, x: &mut QuantBuf, bias: &[f32], out: &mut [f32]) -> Result<()> {
-        let mut dots = vec![0i32; out.len()];
-        let multiply = |dst: &mut [i32], codes: &[u8], zeros: &[u8], beta| {
+    #[allow(clippy::too_many_arguments)]
+    fn run_borrowed(
+        &self,
+        codes: &[u8],
+        zeros: &[u8],
+        scales: &[f32],
+        dots: &mut Vec<i32>,
+        bias: &[f32],
+        out: &mut [f32],
+        parallel: bool,
+    ) -> Result<()> {
+        if dots.len() < out.len() {
+            dots.resize(out.len(), 0);
+        }
+        let dots = &mut dots[..out.len()];
+        let packed = &self.packed;
+        run_serial_if_needed(parallel, || {
             INT8.with(|exec| {
                 exec.gemm(
-                    dst,
-                    A::Unpacked(View::from_data([zeros.len(), self.packed.rows()], codes)),
-                    B::Packed(&self.packed),
+                    dots,
+                    A::Unpacked(View::from_data([zeros.len(), packed.rows()], codes)),
+                    B::Packed(packed),
                     GemmOptions {
-                        beta,
+                        beta: 0,
                         a_quant: Some(QuantParams { zero_point: zeros }),
                         ..Default::default()
                     },
                 )
             })
-        };
-        if self.split {
-            let hi: Vec<_> = x.codes.iter().map(|v| v >> 7).collect();
-            let zeros: Vec<_> = x.zeros.iter().map(|v| v >> 7).collect();
-            multiply(&mut dots, &hi, &zeros, 0)?;
-            for d in &mut dots {
-                *d *= 128;
-            }
-            for v in x.codes.iter_mut().chain(&mut x.zeros) {
-                *v &= 127;
+        })?;
+        let cols = bias.len();
+        for ((row, dst), &s) in dots
+            .chunks_exact(cols)
+            .zip(out.chunks_exact_mut(cols))
+            .zip(scales)
+        {
+            for j in 0..cols {
+                dst[j] = (row[j] as f32 * s) * self.scales[j] + bias[j];
             }
         }
-        multiply(&mut dots, &x.codes, &x.zeros, i32::from(self.split))?;
+        Ok(())
+    }
+
+    fn run(&self, x: &mut QuantBuf, bias: &[f32], out: &mut [f32], parallel: bool) -> Result<()> {
+        if !self.split {
+            return self.run_borrowed(
+                &x.codes,
+                &x.zeros,
+                &x.scales,
+                &mut x.dots,
+                bias,
+                out,
+                parallel,
+            );
+        }
+        if x.dots.len() < out.len() {
+            x.dots.resize(out.len(), 0);
+        }
+        let dots = &mut x.dots[..out.len()];
+        if x.split_hi.len() < x.codes.len() {
+            x.split_hi.resize(x.codes.len(), 0);
+        }
+        x.split_hi.truncate(x.codes.len());
+        if x.split_zeros.len() < x.zeros.len() {
+            x.split_zeros.resize(x.zeros.len(), 0);
+        }
+        x.split_zeros.truncate(x.zeros.len());
+        for (dst, &src) in x.split_hi.iter_mut().zip(&x.codes) {
+            *dst = src >> 7;
+        }
+        for (dst, &src) in x.split_zeros.iter_mut().zip(&x.zeros) {
+            *dst = src >> 7;
+        }
+        let packed = &self.packed;
+        let hi: &[u8] = &x.split_hi;
+        let hz: &[u8] = &x.split_zeros;
+        run_serial_if_needed(parallel, || {
+            INT8.with(|exec| {
+                exec.gemm(
+                    dots,
+                    A::Unpacked(View::from_data([hz.len(), packed.rows()], hi)),
+                    B::Packed(packed),
+                    GemmOptions {
+                        beta: 0,
+                        a_quant: Some(QuantParams { zero_point: hz }),
+                        ..Default::default()
+                    },
+                )
+            })
+        })?;
+        for d in dots.iter_mut() {
+            *d *= 128;
+        }
+        for v in x.codes.iter_mut().chain(&mut x.zeros) {
+            *v &= 127;
+        }
+        let lo: &[u8] = &x.codes;
+        let lz: &[u8] = &x.zeros;
+        run_serial_if_needed(parallel, || {
+            INT8.with(|exec| {
+                exec.gemm(
+                    dots,
+                    A::Unpacked(View::from_data([lz.len(), packed.rows()], lo)),
+                    B::Packed(packed),
+                    GemmOptions {
+                        beta: 1,
+                        a_quant: Some(QuantParams { zero_point: lz }),
+                        ..Default::default()
+                    },
+                )
+            })
+        })?;
         let cols = bias.len();
         for ((row, dst), &s) in dots
             .chunks_exact(cols)

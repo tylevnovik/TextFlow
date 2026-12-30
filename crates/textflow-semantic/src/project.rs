@@ -47,46 +47,46 @@ fn pca(
         return Ok((xy, explained));
     }
     let dim = matrix[0].row.len();
-    let mean_parts: Vec<Vec<f64>> = matrix
+    // Fused single-pass mean + variance via Chan's parallel formula in fixed 1024-row blocks.
+    let stats: Vec<(usize, Vec<f64>, Vec<f64>)> = matrix
         .par_chunks(1024)
-        .map(|block| -> Result<Vec<f64>> {
+        .map(|block| -> Result<(usize, Vec<f64>, Vec<f64>)> {
             check()?;
-            let mut acc = vec![0.; dim];
+            let mut mean = vec![0.0f64; dim];
+            let mut m2 = vec![0.0f64; dim];
+            let mut k = 0usize;
             for row in block {
-                for (m, v) in acc.iter_mut().zip(row.iter()) {
-                    *m += v;
+                k += 1;
+                let inv_k = 1.0 / (k as f64);
+                for ((m, s), x) in mean.iter_mut().zip(&mut m2).zip(row.iter()) {
+                    let delta = x - *m;
+                    *m += delta * inv_k;
+                    *s += delta * (x - *m);
                 }
             }
-            Ok(acc)
+            Ok((k, mean, m2))
         })
         .collect::<Result<_>>()?;
-    let mut mean = vec![0.; dim];
-    for part in mean_parts {
-        for (m, v) in mean.iter_mut().zip(part) {
-            *m += v;
+    let mut n_acc = 0usize;
+    let mut mean = vec![0.0f64; dim];
+    let mut variance = vec![0.0f64; dim];
+    for (nb, mb, m2b) in stats {
+        if n_acc == 0 {
+            n_acc = nb;
+            mean = mb;
+            variance = m2b;
+            continue;
         }
-    }
-    for m in &mut mean {
-        *m /= n as f64;
-    }
-    let var_parts: Vec<Vec<f64>> = matrix
-        .par_chunks(1024)
-        .map(|block| -> Result<Vec<f64>> {
-            check()?;
-            let mut acc = vec![0.; dim];
-            for row in block {
-                for ((v, m), x) in acc.iter_mut().zip(&mean).zip(row.iter()) {
-                    *v += (x - m) * (x - m);
-                }
-            }
-            Ok(acc)
-        })
-        .collect::<Result<_>>()?;
-    let mut variance = vec![0.; dim];
-    for part in var_parts {
-        for (v, x) in variance.iter_mut().zip(part) {
-            *v += x;
+        let na = n_acc as f64;
+        let nbf = nb as f64;
+        let nt = na + nbf;
+        let factor = na * nbf / nt;
+        for j in 0..dim {
+            let delta = mb[j] - mean[j];
+            mean[j] += delta * (nbf / nt);
+            variance[j] += m2b[j] + delta * delta * factor;
         }
+        n_acc += nb;
     }
     let total: f64 = variance.iter().sum();
     if total < 1e-24 {
@@ -234,11 +234,12 @@ fn pca(
     Ok((xy, explained))
 }
 
+#[derive(Clone, Copy)]
 struct Edge {
-    a: usize,
-    b: usize,
-    weight: f64,
-    credit: f64,
+    a: u32,
+    b: u32,
+    weight: f32,
+    credit: f32,
 }
 
 /// Local connectivity one. Positive distances are measured between unit
@@ -272,15 +273,15 @@ fn fuzzy(graph: &Graph, epochs: usize, check: &Check<'_>) -> Result<Vec<Edge>> {
         .par_iter()
         .map(|row| -> Result<Vec<(usize, f64)>> {
             check()?;
-            let distances: Vec<_> = row
-                .iter()
-                .take(K)
-                .map(|hit| distance(hit.score) as f64)
-                .collect();
+            let mut distances = [0.0f64; K];
+            let dlen = row.len().min(K);
+            for (slot, hit) in distances[..dlen].iter_mut().zip(row.iter().take(dlen)) {
+                *slot = distance(hit.score) as f64;
+            }
             let mut weights: Vec<_> = row
                 .iter()
-                .zip(membership(&distances))
-                .map(|(hit, w)| (hit.id, w))
+                .zip(membership(&distances[..dlen]))
+                .map(|(hit, w)| (hit.index(), w))
                 .collect();
             weights.sort_unstable_by_key(|&(id, _)| id);
             Ok(weights)
@@ -302,9 +303,9 @@ fn fuzzy(graph: &Graph, epochs: usize, check: &Check<'_>) -> Result<Vec<Edge>> {
             let weight = forward + backward.unwrap_or(0.) * (1. - forward);
             if weight >= 1. / epochs as f64 {
                 edges.push(Edge {
-                    a: i,
-                    b: j,
-                    weight,
+                    a: i as u32,
+                    b: j as u32,
+                    weight: weight as f32,
                     credit: 0.,
                 });
             }
@@ -345,7 +346,7 @@ fn fast_pow_b(x: f64) -> f64 {
     if y > 1020.0 {
         return f64::INFINITY;
     }
-    let yi = y.round();
+    let yi = (if y >= 0.0 { y + 0.5 } else { y - 0.5 }) as i64 as f64;
     let yf = y - yi; // [-0.5, 0.5]
     let t = yf * std::f64::consts::LN_2;
     // degree-7 Taylor for exp(t) on |t| <= 0.347 (err < 5e-9)
@@ -431,28 +432,102 @@ pub(super) fn embed(
             progress(0.25 + 0.75 * elapsed, "优化 UMAP 邻域布局");
         }
         let alpha = 1. - elapsed as f64;
-        for i in (1..edges.len()).rev() {
-            edges.swap(i, rng.index(i + 1));
-        }
-        for (i, edge) in edges.iter_mut().enumerate() {
-            if i % 1024 == 0 {
-                check()?;
-            }
+        // Gather active edges for this epoch in deterministic order.
+        let mut active: Vec<(usize, u32, u32)> = Vec::new();
+        for (idx, edge) in edges.iter_mut().enumerate() {
             edge.credit += edge.weight;
-            if edge.credit < 1. {
-                continue;
+            if edge.credit >= 1. {
+                edge.credit -= 1.;
+                active.push((idx, edge.a, edge.b));
             }
-            edge.credit -= 1.;
-            let (a, b) = if rng.index(2) == 0 {
-                (edge.a, edge.b)
-            } else {
-                (edge.b, edge.a)
+        }
+        // Deterministic counter-based SplitMix64 per (SEED, epoch, edge_idx)
+        // for synchronous parallel mini-batch SGD (1T == NT bit-identical).
+        let hash_edge = |edge_idx: usize, salt: u64| -> u64 {
+            let mut v = SEED
+                ^ (epoch as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                ^ (edge_idx as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+                ^ salt.wrapping_mul(0x94d0_49bb_1331_11eb);
+            v = (v ^ (v >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            v ^ (v >> 31)
+        };
+        let use_par = active.len() >= 1024 && rayon::current_num_threads() > 1;
+        if use_par {
+            const MINI: usize = 512;
+            let calc_delta = |pts: &[Point], i: usize, j: usize, attract: bool| -> [f64; 2] {
+                let x = pts[i][0] - pts[j][0];
+                let y = pts[i][1] - pts[j][1];
+                let dist = x * x + y * y;
+                if dist == 0. {
+                    return [0., 0.];
+                }
+                let strength = A * fast_pow_b(dist);
+                let direction = if attract {
+                    -strength / dist
+                } else {
+                    (0.001 + dist).recip()
+                };
+                let coeff = 2. * B * direction / (1. + strength);
+                [
+                    alpha * (coeff * x).clamp(-4., 4.),
+                    alpha * (coeff * y).clamp(-4., 4.),
+                ]
             };
-            step(&mut points, a, b, alpha, true);
-            for _ in 0..NEGATIVE {
-                let negative = rng.index(n);
-                if negative != a {
-                    step(&mut points, a, negative, alpha, false);
+            for chunk in active.chunks(MINI) {
+                check()?;
+                let pts: &[Point] = &points;
+                type EdgeDelta = (usize, usize, [f64; 2], [[f64; 2]; NEGATIVE]);
+                let deltas: Vec<EdgeDelta> = chunk
+                    .par_iter()
+                    .map(|&(edge_idx, ea, eb)| {
+                        let flip = hash_edge(edge_idx, 0) & 1 == 0;
+                        let (a, b) = if flip {
+                            (ea as usize, eb as usize)
+                        } else {
+                            (eb as usize, ea as usize)
+                        };
+                        let attr = calc_delta(pts, a, b, true);
+                        let mut rep = [[0.; 2]; NEGATIVE];
+                        for (s, slot) in rep.iter_mut().enumerate().take(NEGATIVE) {
+                            let neg = ((hash_edge(edge_idx, (s + 1) as u64) as u128 * n as u128)
+                                >> 64) as usize;
+                            if neg != a {
+                                *slot = calc_delta(pts, a, neg, false);
+                            }
+                        }
+                        (a, b, attr, rep)
+                    })
+                    .collect();
+                for (a, b, attr, rep) in deltas {
+                    points[a][0] += attr[0];
+                    points[a][1] += attr[1];
+                    points[b][0] -= attr[0];
+                    points[b][1] -= attr[1];
+                    for d in rep {
+                        points[a][0] += d[0];
+                        points[a][1] += d[1];
+                    }
+                }
+            }
+        } else {
+            for (i, (edge_idx, ea, eb)) in active.into_iter().enumerate() {
+                if i % 1024 == 0 {
+                    check()?;
+                }
+                let flip = hash_edge(edge_idx, 0) & 1 == 0;
+                let (a, b) = if flip {
+                    (ea as usize, eb as usize)
+                } else {
+                    (eb as usize, ea as usize)
+                };
+                step(&mut points, a, b, alpha, true);
+                for s in 0..NEGATIVE {
+                    let negative =
+                        ((hash_edge(edge_idx, (s + 1) as u64) as u128 * n as u128) >> 64) as usize;
+                    if negative != a {
+                        step(&mut points, a, negative, alpha, false);
+                    }
                 }
             }
         }

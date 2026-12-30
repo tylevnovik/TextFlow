@@ -279,6 +279,10 @@ impl Compiled {
         .map_err(anyhow::Error::msg)
         .context("无法建立短语索引")?;
         let jieba = (use_chinese && (has_cjk || !substitutions.is_empty())).then(|| {
+            static DEFAULT_JIEBA: LazyLock<Arc<Jieba>> = LazyLock::new(|| Arc::new(Jieba::new()));
+            if vocab.is_empty() {
+                return Arc::clone(&DEFAULT_JIEBA);
+            }
             let mut engine = Jieba::new();
             let mut words = vocab
                 .into_iter()
@@ -288,7 +292,7 @@ impl Compiled {
             for (_, word) in words {
                 engine.add_word(&word, None, None);
             }
-            engine
+            Arc::new(engine)
         });
         Ok(Self {
             substitutions,

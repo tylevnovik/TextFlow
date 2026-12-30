@@ -170,8 +170,8 @@ pub(super) fn body_hits(
     // YAKE can split a retained compound (solar_energy) or normalize an
     // apostrophe. Recover the hit within the *retained* token, preserving
     // the original ordinal for the reader and CSV.
-    let mut parts = Vec::new();
-    let mut origins = Vec::new();
+    let mut parts = Vec::with_capacity(tokens.len());
+    let mut origins = Vec::with_capacity(tokens.len());
     for (index, token) in tokens.iter().enumerate() {
         for part in yake_field_tokens(token) {
             parts.push(part);

@@ -16,4 +16,5 @@ out-wiki/
 samples/projects/*/runs/
 /sample_seed_sources/
 bundled-models/
+/models/
 *.onnx

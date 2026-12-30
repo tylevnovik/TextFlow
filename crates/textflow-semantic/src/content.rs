@@ -60,6 +60,21 @@ fn content_token(token: &str) -> Option<Cow<'_, str>> {
         return None;
     }
     let lower = if token.bytes().any(|b| b.is_ascii_uppercase()) {
+        if token.len() <= 64 {
+            let mut buf = [0u8; 64];
+            let src = token.as_bytes();
+            for (dst, &b) in buf[..src.len()].iter_mut().zip(src) {
+                *dst = b.to_ascii_lowercase();
+            }
+            if let Ok(s) = std::str::from_utf8(&buf[..src.len()]) {
+                // Fast check without heap allocation on common short tokens.
+                if matches!(s, "-lrb-" | "-rrb-" | "-lsb-" | "-rsb-" | "-lcb-" | "-rcb-")
+                    || FUNCTION_WORDS.contains(s)
+                {
+                    return None;
+                }
+            }
+        }
         Cow::Owned(token.to_ascii_lowercase())
     } else {
         Cow::Borrowed(token)

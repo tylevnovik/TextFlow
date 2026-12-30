@@ -137,11 +137,11 @@ fn extract<'a>(
             if i.is_multiple_of(1024) {
                 control.check()?;
             }
-            let parts: Vec<_> = item
+            let parts: Vec<&str> = item
                 .phrase
                 .words()
                 .iter()
-                .map(|&id| corpus.words[id as usize].clone())
+                .map(|&id| corpus.words[id as usize].as_str())
                 .collect();
             let phrase = join_terms(&parts);
             if !cfg.keep_keyword(&phrase) {
@@ -160,6 +160,7 @@ fn extract<'a>(
 
 struct Corpus {
     words: IndexSet<String, foldhash::fast::RandomState>,
+    has_compact: Vec<bool>,
     // Both ends are padded. All scans, including context scans, use these
     // boundaries so neither phrases nor neighbors can span documents.
     ids: Vec<u32>,
@@ -187,6 +188,9 @@ impl Corpus {
     ) -> Result<Self> {
         let mut words = IndexSet::<_, foldhash::fast::RandomState>::default();
         words.insert(String::new());
+        let mut has_compact = vec![false];
+        let mut rejected_gap = foldhash::HashSet::default();
+        let mut rejected_delim = foldhash::HashSet::default();
         let mut ids = vec![DELIMITER];
         let mut doc_ends = Vec::new();
         for (doc, gaps) in docs {
@@ -206,10 +210,18 @@ impl Corpus {
                     } else if let Some(id) = words.get_index_of(raw) {
                         // Already-normalized repetitions don't need a new String.
                         id as u32
+                    } else if rejected_gap.contains(raw.as_str()) {
+                        GAP
+                    } else if rejected_delim.contains(raw.as_str()) {
+                        DELIMITER
                     } else {
                         let token = normalize(raw);
                         if token.len() <= MAX_TOKEN_BYTES && is_content(&token) {
-                            let (index, _) = words.insert_full(token);
+                            let is_compact = token.chars().any(compact_script);
+                            let (index, inserted) = words.insert_full(token.into_owned());
+                            if inserted {
+                                has_compact.push(is_compact);
+                            }
                             ensure!(
                                 index <= MAX_WORDS,
                                 "术语提取超过 {MAX_WORDS} 个不同实词，请缩小语料范围。"
@@ -221,8 +233,14 @@ impl Corpus {
                                     || matches!(c, '，' | '。' | '；' | '、' | '：' | '！' | '？')
                             })
                         {
+                            if rejected_delim.len() < 4096 {
+                                rejected_delim.insert(raw.as_str());
+                            }
                             DELIMITER
                         } else {
+                            if rejected_gap.len() < MAX_WORDS {
+                                rejected_gap.insert(raw.as_str());
+                            }
                             GAP
                         }
                     };
@@ -249,6 +267,7 @@ impl Corpus {
         }
         Ok(Self {
             words,
+            has_compact,
             ids,
             doc_ends,
         })
@@ -263,9 +282,7 @@ impl Corpus {
             && (words.len() <= INTERIOR_COMPACT_WIDTH
                 || left == DELIMITER
                 || right == DELIMITER
-                || !words
-                    .iter()
-                    .any(|&id| self.words[id as usize].chars().any(compact_script)))
+                || !words.iter().any(|&id| self.has_compact[id as usize]))
     }
 
     fn runs(&self) -> impl Iterator<Item = (&[u32], bool)> {

@@ -8,6 +8,7 @@ use super::{
     matrix::{Unit, distance},
 };
 use anyhow::Result;
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -54,17 +55,23 @@ fn forest(graph: &Graph, samples: usize, check: &Check<'_>) -> Result<Tree> {
             check()?;
         }
         for hit in row.iter().take(WIDTH) {
-            let j = hit.id;
-            if i > j && graph[j].iter().take(WIDTH).any(|h| h.id == i) {
+            let j = hit.index();
+            if i > j && graph[j].iter().take(WIDTH).any(|h| h.index() == i) {
                 continue;
             }
             let mutual = distance(hit.score).max(core[i]).max(core[j]);
             if mutual.is_finite() {
-                edges.push((mutual, i.min(j), i.max(j)));
+                edges.push((mutual, i.min(j) as u32, i.max(j) as u32));
             }
         }
     }
-    edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    if edges.len() >= 8192 && rayon::current_num_threads() > 1 {
+        edges.par_sort_unstable_by(|a, b| {
+            a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2))
+        });
+    } else {
+        edges.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+    }
     let mut parent: Vec<_> = (0..n).collect();
     let mut roots = parent.clone();
     let mut nodes = vec![
@@ -79,7 +86,7 @@ fn forest(graph: &Graph, samples: usize, check: &Check<'_>) -> Result<Tree> {
         if k % 4096 == 0 {
             check()?;
         }
-        let (mut a, mut b) = (find(&mut parent, u), find(&mut parent, v));
+        let (mut a, mut b) = (find(&mut parent, u as usize), find(&mut parent, v as usize));
         if a == b {
             continue;
         }
@@ -237,45 +244,97 @@ pub(super) fn fit(
     let mut frequency_space = budget.reserve("主题词频表", 0)?;
     let mut global = HashMap::new();
     let mut total = 0.;
-    for (i, group) in groups.iter().enumerate() {
-        let (mean, _) = center(matrix, group, check)?;
-        let unit = Unit::new(&mean, "主题中心")?;
-        let mut best = f32::NEG_INFINITY;
-        let mut exemplar = group[0];
-        let mut counts = HashMap::new();
-        let mut size = 0usize;
-        for (j, &id) in group.iter().enumerate() {
-            if j % 128 == 0 {
-                check()?;
-            }
-            let similarity = unit.similarity(matrix[id]);
-            if similarity > best {
-                best = similarity;
-                exemplar = id;
-            }
-            labels[id] = (i + 1) as i64;
-            for (position, term) in docs[id]
-                .tokens
-                .iter()
-                .map(|v| v.trim())
-                .filter(|s| !s.is_empty())
-                .enumerate()
-            {
-                if position > 0 && position.is_multiple_of(4096) {
-                    check()?;
-                }
-                for table in [&mut counts, &mut global] {
-                    let count = table.entry(term).or_insert(0usize);
-                    if *count == 0 {
-                        frequency_space.grow("主题词频表", 56)?;
+    let group_results: Vec<(usize, HashMap<&str, usize>, usize)> =
+        if groups.len() > 1 && rayon::current_num_threads() > 1 {
+            groups
+                .par_iter()
+                .map(|group| -> Result<_> {
+                    let (mean, _) = center(matrix, group, check)?;
+                    let unit = Unit::new(&mean, "主题中心")?;
+                    let mut best = f32::NEG_INFINITY;
+                    let mut exemplar = group[0];
+                    let mut counts = HashMap::new();
+                    let mut size = 0usize;
+                    for (j, &id) in group.iter().enumerate() {
+                        if j % 128 == 0 {
+                            check()?;
+                        }
+                        let similarity = unit.similarity(matrix[id]);
+                        if similarity > best {
+                            best = similarity;
+                            exemplar = id;
+                        }
+                        for (position, term) in docs[id]
+                            .tokens
+                            .iter()
+                            .map(|v| v.trim())
+                            .filter(|s| !s.is_empty())
+                            .enumerate()
+                        {
+                            if position > 0 && position.is_multiple_of(4096) {
+                                check()?;
+                            }
+                            *counts.entry(term).or_insert(0usize) += 1;
+                            size += 1;
+                        }
                     }
-                    *count += 1;
-                }
-                size += 1;
+                    Ok((exemplar, counts, size))
+                })
+                .collect::<Result<_>>()?
+        } else {
+            groups
+                .iter()
+                .map(|group| -> Result<_> {
+                    let (mean, _) = center(matrix, group, check)?;
+                    let unit = Unit::new(&mean, "主题中心")?;
+                    let mut best = f32::NEG_INFINITY;
+                    let mut exemplar = group[0];
+                    let mut counts = HashMap::new();
+                    let mut size = 0usize;
+                    for (j, &id) in group.iter().enumerate() {
+                        if j % 128 == 0 {
+                            check()?;
+                        }
+                        let similarity = unit.similarity(matrix[id]);
+                        if similarity > best {
+                            best = similarity;
+                            exemplar = id;
+                        }
+                        for (position, term) in docs[id]
+                            .tokens
+                            .iter()
+                            .map(|v| v.trim())
+                            .filter(|s| !s.is_empty())
+                            .enumerate()
+                        {
+                            if position > 0 && position.is_multiple_of(4096) {
+                                check()?;
+                            }
+                            *counts.entry(term).or_insert(0usize) += 1;
+                            size += 1;
+                        }
+                    }
+                    Ok((exemplar, counts, size))
+                })
+                .collect::<Result<_>>()?
+        };
+    for (i, (group, (exemplar, counts, size))) in groups.iter().zip(group_results).enumerate() {
+        for &id in group {
+            labels[id] = (i + 1) as i64;
+        }
+        representative[exemplar] = true;
+        let mut added_entries = counts.len();
+        for (&term, &tf) in &counts {
+            let entry = global.entry(term).or_insert(0usize);
+            if *entry == 0 {
+                added_entries += 1;
             }
+            *entry += tf;
+        }
+        if added_entries > 0 {
+            frequency_space.grow("主题词频表", added_entries.saturating_mul(56))?;
         }
         total += size as f64;
-        representative[exemplar] = true;
         frequencies.push((counts, size));
     }
     let average = total / groups.len().max(1) as f64;

@@ -11,7 +11,52 @@ static TIME: LazyLock<Regex> = LazyLock::new(|| {
 fn word(c: char) -> bool {
     if c.is_ascii() {
         c.is_ascii_alphanumeric() || c == '_'
-    } else if ('一'..='鿿').contains(&c) {
+    } else if ('一'..='鿿').contains(&c)
+        || c.is_whitespace()
+        || matches!(
+            c,
+            '，' | '。'
+                | '、'
+                | '；'
+                | '：'
+                | '！'
+                | '？'
+                | '（'
+                | '）'
+                | '《'
+                | '》'
+                | '【'
+                | '】'
+                | '「'
+                | '」'
+                | '『'
+                | '』'
+                | '“'
+                | '”'
+                | '‘'
+                | '’'
+                | '—'
+                | '…'
+                | '·'
+                | '～'
+                | '￥'
+                | '〔'
+                | '〕'
+                | '〈'
+                | '〉'
+                | '＋'
+                | '＝'
+                | '／'
+                | '｜'
+                | '＊'
+                | '＆'
+                | '％'
+                | '＃'
+                | '＠'
+                | '＾'
+                | '｀'
+        )
+    {
         false
     } else {
         WORD.is_match(c.encode_utf8(&mut [0; 4]))
@@ -343,4 +388,25 @@ pub(super) fn lemma(token: &str, exceptions: &HashSet<String>) -> Option<String>
         return Some(s[..s.len() - 1].to_owned());
     }
     None
+}
+
+#[cfg(test)]
+mod char_class_tests {
+    use super::*;
+    #[test]
+    fn fast_word_and_special_match_regex_across_bmp() {
+        let mut buf = [0u8; 4];
+        for code in 0u32..=0xFFFF {
+            let Some(c) = char::from_u32(code) else {
+                continue;
+            };
+            let s = c.encode_utf8(&mut buf);
+            assert_eq!(word(c), WORD.is_match(s), "word mismatch at U+{code:04X}");
+            assert_eq!(
+                is_special_char(c),
+                SPECIAL.is_match(s),
+                "special mismatch at U+{code:04X}"
+            );
+        }
+    }
 }

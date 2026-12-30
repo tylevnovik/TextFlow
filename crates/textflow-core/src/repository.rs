@@ -240,6 +240,13 @@ impl ProjectSource {
     }
     pub fn artifact(&self, id: &str, preview: Option<usize>) -> Result<Value> {
         let db = self.db()?;
+        Self::artifact_from_db(&db, id, preview)
+    }
+    pub(crate) fn artifact_from_db(
+        db: &Connection,
+        id: &str,
+        preview: Option<usize>,
+    ) -> Result<Value> {
         if let Some(limit) = preview {
             let mut value=db.query_row(
                 "SELECT artifact_id,run_id,node_id,kind,row_count,preview_json FROM artifacts WHERE artifact_id=?1",

@@ -2,6 +2,7 @@
 //! before and after inference, retaining only one document's pool at a time.
 use super::{Check, Document, KeywordMethod, KeywordRole, Options, matrix::Unit};
 use anyhow::{Context, Result, ensure};
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -128,12 +129,14 @@ fn local(
         ensure!(tags.len() == tokens.len(), "EmbedRank 词性与词项数量不一致");
     }
     let width = if roles.is_some() { 4 } else { 3 };
+    let mut text = String::new();
     for (i, _) in tokens.iter().enumerate() {
         if i % 2048 == 0 {
             check()?;
         }
-        let mut text = String::new();
+        text.clear();
         let mut noun = false;
+        let mut has_alpha = false;
         for (offset, raw) in tokens[i..].iter().take(width).enumerate() {
             if offset > 0 && gap(i + offset) {
                 break;
@@ -154,7 +157,8 @@ fn local(
             if text.len() > 512 {
                 break;
             }
-            if (roles.is_none() || noun) && text.chars().any(char::is_alphabetic) {
+            has_alpha |= token.chars().any(char::is_alphabetic);
+            if (roles.is_none() || noun) && has_alpha {
                 let full_span = roles.is_some_and(|tags| {
                     (i == 0
                         || gap(i)
@@ -245,9 +249,25 @@ pub fn candidates_for(
     let budget = super::budget::Budget::new()?;
     check()?;
     validate_content(docs, options, content)?;
-    for (i, doc) in docs.iter().enumerate() {
-        check()?;
-        for p in local(doc.tokens, content.get(i), limit, &budget, check)? {
+    let pools: Vec<Vec<Phrase>> = if docs.len() >= 16 && rayon::current_num_threads() > 1 {
+        docs.par_iter()
+            .enumerate()
+            .map(|(i, doc)| {
+                check()?;
+                local(doc.tokens, content.get(i), limit, &budget, check)
+            })
+            .collect::<Result<_>>()?
+    } else {
+        docs.iter()
+            .enumerate()
+            .map(|(i, doc)| {
+                check()?;
+                local(doc.tokens, content.get(i), limit, &budget, check)
+            })
+            .collect::<Result<_>>()?
+    };
+    for (doc, pool) in docs.iter().zip(pools) {
+        for p in pool {
             let cost = vector_cost(&p.term, doc.vector.len());
             if unique.insert(p.term) {
                 budget.charge("候选短语向量", cost)?;
@@ -289,9 +309,26 @@ fn diversify(
         let last = pool[next - 1].vector;
         let mut best = next;
         let mut value = f64::NEG_INFINITY;
-        for (i, item) in pool.iter_mut().enumerate().skip(next) {
+        let rest = &mut pool[next..];
+        let (pairs, rem) = rest.as_chunks_mut::<2>();
+        for (pi, pair) in pairs.iter_mut().enumerate() {
+            let (sa, sb) = last.similarity_2(pair[0].vector, pair[1].vector);
+            for (sub, (item, sim)) in pair.iter_mut().zip([sa, sb]).enumerate() {
+                item.redundancy = if next == 1 {
+                    sim
+                } else {
+                    item.redundancy.max(sim)
+                };
+                let score = item.marginal(lambda);
+                if score > value {
+                    value = score;
+                    best = next + pi * 2 + sub;
+                }
+                comparisons += 1;
+            }
+        }
+        if let Some(item) = rem.first_mut() {
             let sim = item.vector.similarity(last);
-            // The first real comparison can be negative; don't clamp to 0.
             item.redundancy = if next == 1 {
                 sim
             } else {
@@ -299,8 +336,7 @@ fn diversify(
             };
             let score = item.marginal(lambda);
             if score > value {
-                value = score;
-                best = i;
+                best = next + pairs.len() * 2;
             }
             comparisons += 1;
         }

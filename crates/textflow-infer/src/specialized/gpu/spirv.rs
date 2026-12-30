@@ -107,6 +107,7 @@ const GLSL_FABS: u32 = 4;
 const GLSL_EXP2: u32 = 29;
 const GLSL_INVERSE_SQRT: u32 = 32;
 const GLSL_FMAX: u32 = 40;
+const GLSL_FCLAMP: u32 = 43;
 
 const BARRIER_WORKGROUP_SEM: u32 = 0x108; // AcquireRelease | WorkgroupMemory
 
@@ -306,6 +307,15 @@ impl Spv {
 
     fn band(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_BITWISE_AND, ty, a, b)
+    }
+
+    /// Clamp finite/infinite FP32 values to `[-65504.0, 65504.0]` before
+    /// narrowing to IEEE-754 FP16 so outliers never become `±Inf` / `NaN`.
+    fn f32_to_f16_clamped(&mut self, glsl: u32, t_f32: u32, t_f16: u32, v: u32) -> u32 {
+        let lo = self.cf32(t_f32, -65504.0);
+        let hi = self.cf32(t_f32, 65504.0);
+        let clamped = self.ext_f(glsl, t_f32, GLSL_FCLAMP, &[v, lo, hi]);
+        self.res(OP_FCONVERT, t_f16, &[clamped])
     }
 
     fn ult(&mut self, t_bool: u32, a: u32, b: u32) -> u32 {
@@ -773,6 +783,45 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     s.barrier_wg(t_u32);
 
     let n4_base = s.shr(t_u32, tile_n, c_2);
+    let c_vf16_0 = if out_f16 {
+        let id = s.alloc();
+        Spv::emit(&mut s.types, OP_CONSTANT_NULL, &[t_vf16_4, id]);
+        id
+    } else {
+        0
+    };
+    // Put both the hoisted scale/bias loads and the entire `it in 0..8` store
+    // loop inside `if (in_n)` so every hoisted SSA value strictly dominates its
+    // uses (SPIR-V CFG dominance).
+    let base_lc4 = s.band(t_u32, tid, c_15);
+    let base_lc0 = s.shl(t_u32, base_lc4, c_2);
+    let base_col0 = s.iadd(t_u32, tile_n, base_lc0);
+    let in_n = s.ult(t_bool, base_col0, r_n);
+    let lbl_in_n = s.alloc();
+    let lbl_in_n_end = s.alloc();
+    s.op_f(OP_SELECTION_MERGE, &[lbl_in_n_end, 0]);
+    s.op_f(OP_BRANCH_CONDITIONAL, &[in_n, lbl_in_n, lbl_in_n_end]);
+    s.op_f(OP_LABEL, &[lbl_in_n]);
+
+    let mut scales_hoisted = [c_f0; 4];
+    let mut biases_hoisted = [c_f0; 4];
+    for k in 0..4u32 {
+        let col = if k == 0 {
+            base_col0
+        } else {
+            let kc = s.cu32(t_u32, k);
+            s.iadd(t_u32, base_col0, kc)
+        };
+        let ps = s.iadd(t_u32, r_off_scale, col);
+        scales_hoisted[k as usize] = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, ps);
+        let pb = s.iadd(t_u32, r_off_bias, col);
+        biases_hoisted[k as usize] = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, pb);
+    }
+    let dst_c4 = if out_f16 {
+        s.iadd(t_u32, n4_base, base_lc4)
+    } else {
+        0
+    };
     for it in 0..8u32 {
         let idx4 = if it == 0 {
             tid
@@ -781,75 +830,87 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
             s.iadd(t_u32, tid, off_it)
         };
         let lr = s.shr(t_u32, idx4, c_4);
-        let lc4 = s.band(t_u32, idx4, c_15);
-        let lc0 = s.shl(t_u32, lc4, c_2);
         let row = s.iadd(t_u32, tile_m, lr);
-        let col0 = s.iadd(t_u32, tile_n, lc0);
-        let in_n = s.ult(t_bool, col0, r_n);
         let in_m = s.ult(t_bool, row, r_real_m);
 
-        let lbl_store = s.alloc();
-        let lbl_after = s.alloc();
-        s.op_f(OP_SELECTION_MERGE, &[lbl_after, 0]);
-        s.op_f(OP_BRANCH_CONDITIONAL, &[in_n, lbl_store, lbl_after]);
-
-        s.op_f(OP_LABEL, &[lbl_store]);
-        let cs_r = s.shl(t_u32, lr, c_6);
-        let cs_base = s.iadd(t_u32, cs_r, lc0);
-        let mut vals_f32 = [0u32; 4];
-        for k in 0..4u32 {
-            let ck = if k == 0 {
-                cs_base
-            } else {
-                let kc = s.cu32(t_u32, k);
-                s.iadd(t_u32, cs_base, kc)
-            };
-            let acc = s.ld_wg(t_f32, t_pf32_wg, v_cs, ck);
-            let col = if k == 0 {
-                col0
-            } else {
-                let kc = s.cu32(t_u32, k);
-                s.iadd(t_u32, col0, kc)
-            };
-            let ps = s.iadd(t_u32, r_off_scale, col);
-            let scale = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, ps);
-            let pb = s.iadd(t_u32, r_off_bias, col);
-            let bias = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, pb);
-            let scaled = s.fmul(t_f32, acc, scale);
-            let mut v = s.fadd(t_f32, scaled, bias);
-            if fuse_gelu {
-                v = s.gelu(glsl, t_f32, t_bool, v);
-            }
-            vals_f32[k as usize] = s.res(OP_SELECT, t_f32, &[in_m, v, c_f0]);
-        }
         if out_f16 {
-            let h0 = s.res(OP_FCONVERT, t_f16, &[vals_f32[0]]);
-            let h1 = s.res(OP_FCONVERT, t_f16, &[vals_f32[1]]);
-            let h2 = s.res(OP_FCONVERT, t_f16, &[vals_f32[2]]);
-            let h3 = s.res(OP_FCONVERT, t_f16, &[vals_f32[3]]);
-            let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &[h0, h1, h2, h3]);
             let dst_r = s.imul(t_u32, row, r_n4);
-            let dst_c4 = s.iadd(t_u32, n4_base, lc4);
             let rc4 = s.iadd(t_u32, dst_r, dst_c4);
             let dst_off = s.iadd(t_u32, r_off_out16, rc4);
+            let lbl_store = s.alloc();
+            let lbl_zero = s.alloc();
+            let lbl_after = s.alloc();
+            s.op_f(OP_SELECTION_MERGE, &[lbl_after, 0]);
+            s.op_f(OP_BRANCH_CONDITIONAL, &[in_m, lbl_store, lbl_zero]);
+
+            s.op_f(OP_LABEL, &[lbl_store]);
+            let cs_r = s.shl(t_u32, lr, c_6);
+            let cs_base = s.iadd(t_u32, cs_r, base_lc0);
+            let mut hs = [0u32; 4];
+            for k in 0..4u32 {
+                let ck = if k == 0 {
+                    cs_base
+                } else {
+                    let kc = s.cu32(t_u32, k);
+                    s.iadd(t_u32, cs_base, kc)
+                };
+                let acc = s.ld_wg(t_f32, t_pf32_wg, v_cs, ck);
+                let scaled = s.fmul(t_f32, acc, scales_hoisted[k as usize]);
+                let mut v = s.fadd(t_f32, scaled, biases_hoisted[k as usize]);
+                if fuse_gelu {
+                    v = s.gelu(glsl, t_f32, t_bool, v);
+                }
+                hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, v);
+            }
+            let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
             s.st_sb(t_pv4_sb, v_act16, c_0, dst_off, hv);
+            s.op_f(OP_BRANCH, &[lbl_after]);
+
+            // Keep padded `act16` rows zeroed without running GELU on garbage accumulators.
+            s.op_f(OP_LABEL, &[lbl_zero]);
+            s.st_sb(t_pv4_sb, v_act16, c_0, dst_off, c_vf16_0);
+            s.op_f(OP_BRANCH, &[lbl_after]);
+
+            s.op_f(OP_LABEL, &[lbl_after]);
         } else {
+            let lbl_store = s.alloc();
+            let lbl_after = s.alloc();
+            s.op_f(OP_SELECTION_MERGE, &[lbl_after, 0]);
+            s.op_f(OP_BRANCH_CONDITIONAL, &[in_m, lbl_store, lbl_after]);
+
+            s.op_f(OP_LABEL, &[lbl_store]);
+            let cs_r = s.shl(t_u32, lr, c_6);
+            let cs_base = s.iadd(t_u32, cs_r, base_lc0);
             let dst_r = s.imul(t_u32, row, r_n);
-            let rcol = s.iadd(t_u32, dst_r, col0);
+            let rcol = s.iadd(t_u32, dst_r, base_col0);
             let dst_base = s.iadd(t_u32, r_off_out32, rcol);
             for k in 0..4u32 {
+                let ck = if k == 0 {
+                    cs_base
+                } else {
+                    let kc = s.cu32(t_u32, k);
+                    s.iadd(t_u32, cs_base, kc)
+                };
+                let acc = s.ld_wg(t_f32, t_pf32_wg, v_cs, ck);
+                let scaled = s.fmul(t_f32, acc, scales_hoisted[k as usize]);
+                let mut v = s.fadd(t_f32, scaled, biases_hoisted[k as usize]);
+                if fuse_gelu {
+                    v = s.gelu(glsl, t_f32, t_bool, v);
+                }
                 let off = if k == 0 {
                     dst_base
                 } else {
                     let kc = s.cu32(t_u32, k);
                     s.iadd(t_u32, dst_base, kc)
                 };
-                s.st_sb(t_pf32_sb, v_act32, c_0, off, vals_f32[k as usize]);
+                s.st_sb(t_pf32_sb, v_act32, c_0, off, v);
             }
+            s.op_f(OP_BRANCH, &[lbl_after]);
+            s.op_f(OP_LABEL, &[lbl_after]);
         }
-        s.op_f(OP_BRANCH, &[lbl_after]);
-        s.op_f(OP_LABEL, &[lbl_after]);
     }
+    s.op_f(OP_BRANCH, &[lbl_in_n_end]);
+    s.op_f(OP_LABEL, &[lbl_in_n_end]);
 
     s.op_f(OP_RETURN, &[]);
     s.op_f(OP_FUNCTION_END, &[]);
@@ -1020,13 +1081,17 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
         let b_phi = cond_load_f32(
             &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_params, c_0, in_n, r_off_b, gngk, c_f0,
         );
-        s.st_wg(t_pf32_wg, v_bs, lds_idx, b_phi);
+        // Transpose Bs to [16, 64] in LDS so varying tx reads stride-1 (0 bank conflicts).
+        let kc64 = s.shl(t_u32, l_col, c_6);
+        let b_lds_idx = s.iadd(t_u32, kc64, lr);
+        s.st_wg(t_pf32_wg, v_bs, b_lds_idx, b_phi);
     }
     s.barrier_wg(t_u32);
 
     let mut cur = phi_acc;
     for kk in 0..16u32 {
         let kc = s.cu32(t_u32, kk);
+        let kc64 = s.cu32(t_u32, kk * 64);
         let mut av = [0u32; 4];
         let mut bv = [0u32; 4];
         for i in 0..4u32 {
@@ -1037,8 +1102,7 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
             av[i as usize] = s.ld_wg(t_f32, t_pf32_wg, v_as, ai);
 
             let br = s.iadd(t_u32, tx, ic);
-            let br16 = s.imul(t_u32, br, c_16);
-            let bi = s.iadd(t_u32, br16, kc);
+            let bi = s.iadd(t_u32, kc64, br);
             bv[i as usize] = s.ld_wg(t_f32, t_pf32_wg, v_bs, bi);
         }
         let nxt = if kk == 15 {
@@ -1067,26 +1131,31 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
     s.op_f(OP_BRANCH, &[lbl_hdr]);
 
     s.op_f(OP_LABEL, &[lbl_end]);
-    for r in 0..4u32 {
-        let rc = s.cu32(t_u32, r * 16);
-        let tyr = s.iadd(t_u32, ty, rc);
-        let row = s.iadd(t_u32, tile_m, tyr);
-        let in_m = s.ult(t_bool, row, r_m);
-        for c in 0..4u32 {
-            let cc = s.cu32(t_u32, c * 16);
-            let txc = s.iadd(t_u32, tx, cc);
-            let col = s.iadd(t_u32, tile_n, txc);
-            let in_n = s.ult(t_bool, col, r_n);
-            let ok = s.bin(OP_LOGICAL_AND, t_bool, in_m, in_n);
+    // Hoist scale/bias loads outside `r in 0..4` (4x fewer Params reads).
+    for c in 0..4u32 {
+        let cc = s.cu32(t_u32, c * 16);
+        let txc = s.iadd(t_u32, tx, cc);
+        let col = s.iadd(t_u32, tile_n, txc);
+        let in_n = s.ult(t_bool, col, r_n);
+        let lbl_col = s.alloc();
+        let lbl_col_end = s.alloc();
+        s.op_f(OP_SELECTION_MERGE, &[lbl_col_end, 0]);
+        s.op_f(OP_BRANCH_CONDITIONAL, &[in_n, lbl_col, lbl_col_end]);
+        s.op_f(OP_LABEL, &[lbl_col]);
+        let si = s.iadd(t_u32, r_off_scale, col);
+        let scale = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, si);
+        let bi = s.iadd(t_u32, r_off_bias, col);
+        let bias = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, bi);
+        for r in 0..4u32 {
+            let rc = s.cu32(t_u32, r * 16);
+            let tyr = s.iadd(t_u32, ty, rc);
+            let row = s.iadd(t_u32, tile_m, tyr);
+            let in_m = s.ult(t_bool, row, r_m);
             let lbl_st = s.alloc();
             let lbl_af = s.alloc();
             s.op_f(OP_SELECTION_MERGE, &[lbl_af, 0]);
-            s.op_f(OP_BRANCH_CONDITIONAL, &[ok, lbl_st, lbl_af]);
+            s.op_f(OP_BRANCH_CONDITIONAL, &[in_m, lbl_st, lbl_af]);
             s.op_f(OP_LABEL, &[lbl_st]);
-            let si = s.iadd(t_u32, r_off_scale, col);
-            let scale = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, si);
-            let bi = s.iadd(t_u32, r_off_bias, col);
-            let bias = s.ld_sb(t_f32, t_pf32_sb, v_params, c_0, bi);
             let sc = s.fmul(t_f32, phi_acc[r as usize][c as usize], scale);
             let mut v = s.fadd(t_f32, sc, bias);
             if fuse_gelu {
@@ -1101,6 +1170,8 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
             s.op_f(OP_BRANCH, &[lbl_af]);
             s.op_f(OP_LABEL, &[lbl_af]);
         }
+        s.op_f(OP_BRANCH, &[lbl_col_end]);
+        s.op_f(OP_LABEL, &[lbl_col_end]);
     }
     s.op_f(OP_RETURN, &[]);
     s.op_f(OP_FUNCTION_END, &[]);
@@ -1384,7 +1455,7 @@ pub(super) fn emit_embed_layernorm(
                     s.iadd(t_u32, j0, kc)
                 };
                 let f = s.ld_wg(t_f32, t_pf32_wg, v_lds, jk);
-                hs[k as usize] = s.res(OP_FCONVERT, t_f16, &[f]);
+                hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, f);
             }
             let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
             let off = s.iadd(t_u32, base16, j4);
@@ -1629,7 +1700,7 @@ pub(super) fn emit_residual_layernorm(write_f16: bool, subgroup_reduce: bool) ->
                     s.iadd(t_u32, j0, kc)
                 };
                 let f = s.ld_wg(t_f32, t_pf32_wg, v_lds, jk);
-                hs[k as usize] = s.res(OP_FCONVERT, t_f16, &[f]);
+                hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, f);
             }
             let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
             let off = s.iadd(t_u32, base16, j4);
@@ -1979,7 +2050,7 @@ pub(super) fn emit_flash_attn_varlen(
                 s.iadd(t_u32, j0, kc)
             };
             let f = s.ld_wg(t_f32, t_pf32_wg, v_out_lds, jk);
-            hs[k as usize] = s.res(OP_FCONVERT, t_f16, &[f]);
+            hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, f);
         }
         let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
         let qd4 = s.imul(t_u32, q_idx, d4);
@@ -2034,6 +2105,7 @@ pub(super) fn emit_gather_cls(write_f16: bool) -> Vec<u32> {
         s.cap(CAP_STORAGE_BUFFER_16BIT);
         s.ext("SPV_KHR_16bit_storage");
     }
+    let glsl = s.import_glsl();
     s.mem_model(0);
 
     let t_void = s.alloc();
@@ -2164,7 +2236,7 @@ pub(super) fn emit_gather_cls(write_f16: bool) -> Vec<u32> {
                 };
                 let si = s.iadd(t_u32, sb, jk);
                 let v = s.ld_sb(t_f32, t_pf32_sb, v_act32, c_0, si);
-                hs[k as usize] = s.res(OP_FCONVERT, t_f16, &[v]);
+                hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, v);
             }
             let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
             let off = s.iadd(t_u32, b16, j4);
@@ -2512,7 +2584,11 @@ fn emit_wg_reduce_sum(
         s.op_f(OP_LABEL, &[l_af]);
         s.barrier_wg(t_u32);
     }
-    s.ld_wg(t_f32, t_pf32_wg, v_red, c_0)
+    let total = s.ld_wg(t_f32, t_pf32_wg, v_red, c_0);
+    // Prevent Warp 0 from overwriting v_red[0] in a back-to-back reduction
+    // before Warp 1 has finished reading the previous reduction result.
+    s.barrier_wg(t_u32);
+    total
 }
 
 /// Tiled multi-query varlen FlashAttention (`Br = 8, Bc = 16`, workgroup `(256, 1, 1)` = 8 Wave32 subgroups).
@@ -2886,7 +2962,7 @@ pub(super) fn emit_flash_attn_tiled(write_f16: bool) -> Vec<u32> {
                 s.iadd(t_u32, base_lds, kc)
             };
             let f = s.ld_wg(t_f32, t_pf32_wg, v_o_lds, jk);
-            hs[k as usize] = s.res(OP_FCONVERT, t_f16, &[f]);
+            hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, f);
         }
         let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
         let qd4 = s.imul(t_u32, q_idx, d4);

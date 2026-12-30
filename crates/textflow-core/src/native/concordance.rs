@@ -18,7 +18,7 @@ pub use excerpt::{Excerpt, Spelling};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, fs, io::Read};
+use std::{collections::HashMap, fs, time::SystemTime};
 use textflow_compute::{Document, tuning::PairUnit};
 pub(crate) use windows::Basis;
 
@@ -306,10 +306,33 @@ struct Words {
     filtered_tokens: Vec<String>,
 }
 
-pub(crate) fn saved(source: &ProjectSource, p: &Value, target: Target) -> Result<Concordance> {
+#[derive(PartialEq, Eq)]
+struct CorpusCacheKey {
+    project_id: String,
+    run_id: String,
+    stream_key: String,
+    is_yake: bool,
+    prefixes_applied: bool,
+    snapshot_mtime: Option<SystemTime>,
+    snapshot_len: u64,
+}
+
+pub(crate) struct CorpusCache {
+    key: CorpusCacheKey,
+    originals: HashMap<String, Document>,
+    words: Vec<(String, Vec<String>)>,
+}
+
+pub(crate) fn saved_cached(
+    source: &ProjectSource,
+    p: &Value,
+    target: Target,
+    cache: &mut Option<CorpusCache>,
+) -> Result<Concordance> {
     let id = field(p, "run_id");
+    let project_id = field(p, "project_id");
     ensure!(
-        !id.is_empty() && source.matches(field(p, "project_id")),
+        !id.is_empty() && source.matches(project_id),
         "当前项目或运行记录已变更"
     );
     let root = source.root();
@@ -326,23 +349,103 @@ pub(crate) fn saved(source: &ProjectSource, p: &Value, target: Target) -> Result
     let basis = Basis::archived(source, run, p)?;
     let dir = store::child(&store::child(root, "runs")?, id)?;
     let path = store::child(&dir, "corpus_snapshot.json")?;
-    let originals = {
-        let bytes = fs::read(path).context("找不到原文快照，请检查运行目录")?;
-        if basis.yake.is_some() {
+    let meta = fs::metadata(&path).context("找不到原文快照，请检查运行目录")?;
+    let prefixes_applied = run["execution_plan"].get("keyword_prefixes").is_some()
+        && phrases::details(&run["execution_plan"], key)
+            .is_some_and(textflow_compute::excludes_appended_ngrams);
+    let cache_key = CorpusCacheKey {
+        project_id: project_id.to_owned(),
+        run_id: id.to_owned(),
+        stream_key: expected.clone(),
+        is_yake: basis.yake.is_some(),
+        prefixes_applied,
+        snapshot_mtime: meta.modified().ok(),
+        snapshot_len: meta.len(),
+    };
+    if cache.as_ref().is_none_or(|c| c.key != cache_key) {
+        let bytes = fs::read(&path).context("找不到原文快照，请检查运行目录")?;
+        let orig_vec = if basis.yake.is_some() {
             yake::originals(&bytes)?
         } else {
             serde_json::from_slice(&bytes).context("无法读取原文快照")?
+        };
+        let mut originals = HashMap::with_capacity(orig_vec.len());
+        for mut doc in orig_vec {
+            let doc_id = std::mem::take(&mut doc.doc_id);
+            ensure!(
+                !doc_id.is_empty() && originals.insert(doc_id, doc).is_none(),
+                "正文快照的文档编号缺失或重复"
+            );
         }
-    };
-    let mut words: Vec<Words> = windows::archive_table(source, run, &expected)?;
-    prefixes::apply(&dir, &run["execution_plan"], key, &expected, &mut words)?;
+        let mut words: Vec<Words> = windows::archive_table(source, run, &expected)?;
+        prefixes::apply(&dir, &run["execution_plan"], key, &expected, &mut words)?;
+        let words = words
+            .into_iter()
+            .map(|w| (w.doc_id, w.filtered_tokens))
+            .collect();
+        *cache = Some(CorpusCache {
+            key: cache_key,
+            originals,
+            words,
+        });
+    }
+    let cached = cache.as_ref().expect("corpus cache populated");
+    let phrase = phrases::Keyword::for_target(&basis, &target);
+    let mut matched_words = Vec::new();
+    let mut matched_docs = Vec::new();
+    for (doc_id, tokens) in &cached.words {
+        if target
+            .document
+            .as_deref()
+            .is_some_and(|only| doc_id != only)
+        {
+            continue;
+        }
+        let might_match = if let (Some(selected), Some(_)) = (&basis.yake, &phrase) {
+            selected.contains_key(doc_id)
+        } else if let Some(query) = &phrase {
+            let source_text = cached
+                .originals
+                .get(doc_id)
+                .filter(|_| !basis.tokens_only)
+                .and_then(|doc| {
+                    Some(textflow_compute::keyword_context(
+                        doc.raw_text.as_deref()?,
+                        &doc.metadata["extra_metadata"]["_body_breaks"],
+                    ))
+                });
+            !query.hits(tokens, source_text.as_deref())?.0.is_empty()
+        } else {
+            let has_first = tokens.iter().any(|t| t == &target.term);
+            has_first
+                && target
+                    .second
+                    .as_deref()
+                    .is_none_or(|b| tokens.iter().any(|t| t == b))
+        };
+        if !might_match {
+            continue;
+        }
+        if let Some(orig) = cached.originals.get(doc_id) {
+            let mut cloned = orig.clone();
+            cloned.doc_id = doc_id.clone();
+            matched_docs.push(cloned);
+        }
+        matched_words.push((doc_id.clone(), tokens.clone()));
+    }
     collect(
         target,
         Some(id.to_owned()),
-        originals,
+        matched_docs,
         basis,
-        words.into_iter().map(|w| (w.doc_id, w.filtered_tokens)),
+        matched_words,
     )
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn saved(source: &ProjectSource, p: &Value, target: Target) -> Result<Concordance> {
+    let mut cache = None;
+    saved_cached(source, p, target, &mut cache)
 }
 // Export all matches without building a second in-memory table. The view owns
 // the immutable data. A background worker can only upgrade its current handle.

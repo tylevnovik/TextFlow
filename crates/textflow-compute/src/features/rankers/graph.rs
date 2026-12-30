@@ -123,6 +123,8 @@ struct Document {
     words: Ordered<String, Word>,
     phrases: Ordered<Phrase, Occurrences>,
     pairs: Ordered<(usize, usize), usize>,
+    rejected: foldhash::HashSet<String>,
+    stream_ids: Vec<usize>,
 }
 
 impl Document {
@@ -142,14 +144,16 @@ impl Document {
         // A frequent word then needs no temporary allocation on later hits.
         let id = if let Some(id) = self.words.get_index_of(raw) {
             id
+        } else if self.rejected.contains(raw) {
+            return GAP;
         } else {
             let token = normalize(raw);
-            if let Some(id) = self.words.get_index_of(token.as_str()) {
+            if let Some(id) = self.words.get_index_of(token.as_ref()) {
                 id
             } else if self.words.len() < MAX_WORDS && is_content(&token) {
                 self.words
                     .insert_full(
-                        token,
+                        token.into_owned(),
                         Word {
                             first: pos,
                             ..Word::default()
@@ -157,6 +161,9 @@ impl Document {
                     )
                     .0
             } else {
+                if self.rejected.len() < MAX_WORDS * 2 && !is_content(&token) {
+                    self.rejected.insert(raw.to_owned());
+                }
                 return GAP;
             }
         };
@@ -195,33 +202,50 @@ impl Document {
         control: &RunControl,
     ) -> Result<Self> {
         let mut doc = Self::default();
+        let keep_stream = matches!(
+            method,
+            KeywordMethod::TopicRank | KeywordMethod::MultipartiteRank
+        );
+        if keep_stream {
+            doc.stream_ids.reserve(tokens.len());
+        }
         let window = word_window(method, cfg);
-        // Keep enough history for three-word phrases even for a two-token
-        // graph window. The validator caps a user-specified window at 64.
+        // Ring buffer avoids rotate_right(1) across up to 63 elements per token.
         let mut history = [GAP; 63];
-        let prev = &mut history[..(window - 1).max(3)];
+        let win_len = (window - 1).max(3);
+        let prev = &mut history[..win_len];
+        let mut cursor = 0usize;
+        let get = |p: &[usize], cur: usize, k: usize| p[(cur + k) % p.len()];
         let mut run = 0usize;
         for pos in 1..=tokens.len() + 1 {
             if pos.is_multiple_of(512) {
                 control.check()?;
             }
             let id = Self::token_at(tokens, gaps, pos - 1).map_or(GAP, |s| doc.intern(s, pos));
+            if keep_stream && pos <= tokens.len() {
+                doc.stream_ids.push(id);
+            }
+            let prev0 = get(prev, cursor, 0);
             // In "solar energy energy storage", close the first phrase and
             // start the next one without shifting the word graph's positions.
-            if id == GAP || id == prev[0] || gaps.get(pos - 1).copied().unwrap_or(false) {
-                let key = match run {
-                    2 => [prev[1], prev[0], GAP],
-                    3 => [prev[2], prev[1], prev[0]],
-                    _ => [GAP; 3],
-                };
-                if let Some(found) = doc.phrases.get_mut(&key) {
-                    found.whole_run = true;
+            if id == GAP || id == prev0 || gaps.get(pos - 1).copied().unwrap_or(false) {
+                if run == 2 {
+                    let key = [get(prev, cursor, 1), prev0, GAP];
+                    if let Some(found) = doc.phrases.get_mut(&key) {
+                        found.whole_run = true;
+                    }
+                } else if run == 3 {
+                    let key = [get(prev, cursor, 2), get(prev, cursor, 1), prev0];
+                    if let Some(found) = doc.phrases.get_mut(&key) {
+                        found.whole_run = true;
+                    }
                 }
                 run = 0;
             }
             if id != GAP {
                 run += 1;
-                for &other in &prev[..window - 1] {
+                for k in 0..(window - 1) {
+                    let other = get(prev, cursor, k);
                     if other == GAP || id == other {
                         continue;
                     }
@@ -233,14 +257,14 @@ impl Document {
                     }
                 }
                 if run >= 2 {
-                    doc.record([prev[0], id, GAP], pos - 1);
+                    doc.record([prev0, id, GAP], pos - 1);
                     if run >= 3 {
-                        doc.record([prev[1], prev[0], id], pos - 2);
+                        doc.record([get(prev, cursor, 1), prev0, id], pos - 2);
                     }
                 }
             }
-            prev.rotate_right(1);
-            prev[0] = id;
+            cursor = if cursor == 0 { win_len - 1 } else { cursor - 1 };
+            prev[cursor] = id;
         }
         control.check()?;
         Ok(doc)
@@ -306,12 +330,11 @@ impl Document {
         if parts.len() == 1 {
             return self.words.get_index(parts[0]).unwrap().0.clone();
         }
-        join_terms(
-            &parts
-                .iter()
-                .map(|&id| self.words.get_index(id).unwrap().0.clone())
-                .collect::<Vec<_>>(),
-        )
+        let mut refs = [""; 3];
+        for (slot, &id) in refs.iter_mut().zip(parts) {
+            *slot = self.words.get_index(id).unwrap().0.as_str();
+        }
+        join_terms(&refs[..parts.len()])
     }
 
     fn word_scores(
@@ -362,37 +385,55 @@ impl Document {
     }
 }
 
-// Rows contain outgoing arcs. Normalize them once. Dangling vertices send
-// their mass back through the same prior as the random restart.
+// Rows contain outgoing arcs. Normalize them once into a flat CSR. Dangling
+// vertices send their mass back through the same prior as the random restart.
 fn page_rank(
-    mut edges: Edges,
+    edges: Edges,
     mut prior: Vec<f64>,
     cfg: &AnalysisTuning,
     control: &RunControl,
 ) -> Result<Vec<f64>> {
     debug_assert_eq!(edges.len(), prior.len());
+    let n = prior.len();
     let total: f64 = prior.iter().sum();
     for p in &mut prior {
         *p /= total;
     }
-    for row in &mut edges {
-        let total: f64 = row.iter().map(|(_, w)| w).sum();
-        for (_, w) in row {
-            *w *= cfg.rank_damping / total;
+    let total_edges: usize = edges.iter().map(Vec::len).sum();
+    let mut offsets = Vec::with_capacity(n + 1);
+    let mut targets = Vec::with_capacity(total_edges);
+    let mut probs = Vec::with_capacity(total_edges);
+    offsets.push(0usize);
+    for row in &edges {
+        let row_total: f64 = row.iter().map(|(_, w)| w).sum();
+        let scale = if row_total > 0. {
+            cfg.rank_damping / row_total
+        } else {
+            0.
+        };
+        for &(target, w) in row {
+            targets.push(target as u32);
+            probs.push(w * scale);
         }
+        offsets.push(targets.len());
     }
-    let mut scores = vec![1. / prior.len() as f64; prior.len()];
-    let mut next = vec![0.; prior.len()];
+    drop(edges);
+    let mut scores = vec![1. / n as f64; n];
+    let mut next = vec![0.; n];
     for _ in 0..cfg.rank_iterations {
         control.check()?;
         let mut restart = 1. - cfg.rank_damping;
         next.fill(0.);
-        for (row, &mass) in edges.iter().zip(&scores) {
-            if row.is_empty() {
+        for u in 0..n {
+            let start = offsets[u];
+            let end = offsets[u + 1];
+            let mass = scores[u];
+            if start == end {
                 restart += cfg.rank_damping * mass;
+                continue;
             }
-            for &(target, prob) in row {
-                next[target] += prob * mass;
+            for e in start..end {
+                next[targets[e] as usize] += probs[e] * mass;
             }
         }
         let mut diff = 0.;

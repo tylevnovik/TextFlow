@@ -23,7 +23,7 @@
 
 ## 2. 全局优先级与收益总览
 
-> 最新执行汇总见 [full-optimization-report-2026-12-28.md](full-optimization-report-2026-12-28.md)。
+> 最新执行汇总见 [full-optimization-report-2026-12-28.md](full-optimization-report-2026-12-28.md) 与 [algorithm-optimization-report-2026-12-30.md](algorithm-optimization-report-2026-12-30.md)（四批全量审查修复、跨硬件与核心 I/O 优化）。
 
 | 优先级 | 编号 | 优化项 | 所属 crate / 文件 | 预期提速 | 风险 | 是否改语义/契约 | 状态 / 实测结果 |
 | --- | --- | --- | --- | ---: | --- | --- | --- |

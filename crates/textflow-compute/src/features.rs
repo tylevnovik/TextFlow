@@ -324,29 +324,69 @@ fn decimal(value: f64, scale: f64) -> f64 {
 }
 
 fn candidate(text: &str) -> Option<Arc<str>> {
-    let clean = text.replace(
-        |c: char| !(c.is_alphanumeric() || matches!(c, '-' | '/')),
-        " ",
-    );
-    let clean = clean.trim_matches([' ', '-', '/']);
-    let cjk = |s: &str| s.chars().any(|c| ('一'..='鿿').contains(&c));
-    if clean.is_empty()
-        || clean.chars().all(char::is_numeric)
-        || (!cjk(clean) && clean.chars().count() < 2)
-    {
+    let mut name = String::with_capacity(text.len());
+    let mut pending_space = false;
+    let mut has_cjk = false;
+    let mut all_numeric = true;
+    let mut char_count = 0usize;
+    let mut start_trimmed = true;
+    let mut trailing_buf = String::new();
+    for c in text.chars() {
+        let keep = c.is_alphanumeric() || matches!(c, '-' | '/');
+        if !keep {
+            if !start_trimmed {
+                pending_space = true;
+            }
+            continue;
+        }
+        if start_trimmed && matches!(c, '-' | '/') {
+            continue;
+        }
+        start_trimmed = false;
+        if pending_space {
+            trailing_buf.clear();
+            name.push(' ');
+            char_count += 1;
+            pending_space = false;
+            all_numeric = false;
+        }
+        let is_han = ('一'..='鿿').contains(&c);
+        if is_han {
+            has_cjk = true;
+            all_numeric = false;
+            trailing_buf.clear();
+            name.push(c);
+            char_count += 1;
+        } else {
+            for lc in c.to_lowercase() {
+                if !lc.is_numeric() {
+                    all_numeric = false;
+                }
+                if matches!(lc, '-' | '/') {
+                    trailing_buf.push(lc);
+                } else {
+                    trailing_buf.clear();
+                }
+                name.push(lc);
+                char_count += 1;
+            }
+        }
+    }
+    let trimmed = name.trim_end_matches([' ', '-', '/']);
+    let trim_chars = name.len() - trimmed.len();
+    if trim_chars > 0 {
+        let drop_cnt = name[trimmed.len()..].chars().count();
+        name.truncate(trimmed.len());
+        char_count = char_count.saturating_sub(drop_cnt);
+    }
+    if name.is_empty() || all_numeric || (!has_cjk && char_count < 2) {
         return None;
     }
-    let name = clean
-        .split_whitespace()
-        .map(|s| {
-            if cjk(s) {
-                s.to_owned()
-            } else {
-                s.to_lowercase()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    // Re-check all_numeric only when there was trailing trim? Any '-'/'/' trimmed
+    // might have flipped all_numeric to false! Keep exact parity:
+    if name.chars().all(char::is_numeric) {
+        return None;
+    }
     Some(name.into())
 }
 

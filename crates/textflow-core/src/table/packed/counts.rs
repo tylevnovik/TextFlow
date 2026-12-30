@@ -81,12 +81,14 @@ impl Key {
 }
 
 type Strings = IndexSet<String, RandomState>;
+type Years = IndexSet<i64, RandomState>;
 type Joined = IndexMap<[u32; 2], [i64; 2], RandomState>;
 
 pub(crate) struct Counts {
     kind: Key,
     first: Strings,
     second: Strings,
+    years: Years,
     entries: Joined,
 }
 
@@ -113,6 +115,10 @@ fn intern(pool: &mut Strings, text: &str) -> Result<u32> {
         .get_index_of(text)
         .unwrap_or_else(|| pool.insert_full(text.to_owned()).0);
     u32::try_from(id).context("词表过大")
+}
+fn intern_year(pool: &mut Years, year: i64) -> Result<u32> {
+    let (id, _) = pool.insert_full(year);
+    u32::try_from(id).context("年份范围过大")
 }
 
 struct Side<'a>(&'a mut Counts, usize);
@@ -144,13 +150,29 @@ impl Counts {
             kind,
             first: Default::default(),
             second: Default::default(),
+            years: Default::default(),
             entries: Default::default(),
         })
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn read(&mut self, side: usize, bytes: &[u8], expected: usize) -> Result<()> {
         use serde::Deserializer;
         ensure!(side < 2, "结果对照需要两张表");
         let mut reader = serde_json::Deserializer::from_slice(bytes);
+        let count = reader.deserialize_seq(Side(self, side))?;
+        reader.end()?;
+        ensure!(count == expected, "归档行数不符");
+        Ok(())
+    }
+    pub fn read_reader<R: std::io::Read>(
+        &mut self,
+        side: usize,
+        input: R,
+        expected: usize,
+    ) -> Result<()> {
+        use serde::Deserializer;
+        ensure!(side < 2, "结果对照需要两张表");
+        let mut reader = serde_json::Deserializer::from_reader(input);
         let count = reader.deserialize_seq(Side(self, side))?;
         reader.end()?;
         ensure!(count == expected, "归档行数不符");
@@ -161,10 +183,7 @@ impl Counts {
             Key::Term => (&*row.term, 0, row.tf),
             Key::Year => (
                 &*row.term,
-                intern(
-                    &mut self.second,
-                    &row.year.as_i64().context("缺少年份")?.to_string(),
-                )?,
+                intern_year(&mut self.years, row.year.as_i64().context("缺少年份")?)?,
                 row.tf_in_year,
             ),
             Key::Document => (
@@ -196,6 +215,7 @@ impl Counts {
             kind,
             first,
             second,
+            years,
             entries,
         } = self;
         let n = entries.len();
@@ -216,26 +236,24 @@ impl Counts {
             pairs.sort_by_key(order)
         }
         let (first_key, second_key) = kind.columns();
-        let names = |key: &str, pool: Strings, index: usize| {
-            let values = pool
-                .into_iter()
-                .map(|s| {
-                    if key == "year" {
-                        Value::from(s.parse::<i64>().unwrap())
-                    } else {
-                        Value::String(s)
-                    }
-                })
-                .collect();
-            Column {
-                name: key.to_owned(),
-                values,
-                codes: pairs.iter().map(|p| p.0[index]).collect(),
-            }
+        let make_strings = |key: &str, pool: Strings, index: usize| {
+            Column::new(
+                key.to_owned(),
+                pool.into_iter().map(Value::String).collect(),
+                pairs.iter().map(|p| p.0[index]).collect(),
+            )
         };
-        let mut columns = vec![names(first_key, first, 0)];
+        let mut columns = vec![make_strings(first_key, first, 0)];
         if let Some(key) = second_key {
-            columns.push(names(key, second, 1));
+            if matches!(kind, Key::Year) {
+                columns.push(Column::new(
+                    key.to_owned(),
+                    years.into_iter().map(Value::from).collect(),
+                    pairs.iter().map(|p| p.0[1]).collect(),
+                ));
+            } else {
+                columns.push(make_strings(key, second, 1));
+            }
         }
         let mut totals = [0usize; Changes::OPTIONS.len()];
         let mut append = |name: &str, generate: &mut dyn FnMut([i64; 2]) -> Value| {
@@ -244,11 +262,11 @@ impl Counts {
                 .iter()
                 .map(|p| dict.insert_full(generate(p.1)).0 as u32)
                 .collect();
-            columns.push(Column {
-                name: name.to_owned(),
-                values: dict.into_iter().collect(),
+            columns.push(Column::new(
+                name.to_owned(),
+                dict.into_iter().collect(),
                 codes,
-            });
+            ));
         };
         for (side, name) in ["left_count", "right_count"].into_iter().enumerate() {
             append(name, &mut |c| {

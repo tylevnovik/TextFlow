@@ -10,7 +10,7 @@ use anyhow::{Context, Result, ensure};
 use foldhash::{HashMap, HashMapExt, HashSet, HashSetExt};
 use jieba_rs::Jieba;
 pub use program::ProgramCache;
-use regex::{NoExpand, Regex};
+use regex::Regex;
 use std::{
     borrow::Cow,
     sync::{Arc, LazyLock, OnceLock},
@@ -171,7 +171,7 @@ struct Compiled {
     phrase_aliases: HashMap<String, String>,
     lemma_exceptions: HashSet<String>,
     single: Arc<HashSet<String>>,
-    jieba: Option<Jieba>,
+    jieba: Option<Arc<Jieba>>,
     enabled_rules: usize,
 }
 
@@ -202,9 +202,53 @@ fn is_builtin_punct(c: char) -> bool {
 #[inline]
 fn is_special_char(c: char) -> bool {
     if c.is_ascii() {
-        !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c.is_ascii_whitespace())
-    } else if ('\u{4e00}'..='\u{9fff}').contains(&c) || c.is_whitespace() || c.is_alphanumeric() {
+        !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c.is_whitespace())
+    } else if ('\u{4e00}'..='\u{9fff}').contains(&c) || c.is_whitespace() {
         false
+    } else if matches!(
+        c,
+        '，' | '。'
+            | '、'
+            | '；'
+            | '：'
+            | '！'
+            | '？'
+            | '（'
+            | '）'
+            | '《'
+            | '》'
+            | '【'
+            | '】'
+            | '「'
+            | '」'
+            | '『'
+            | '』'
+            | '“'
+            | '”'
+            | '‘'
+            | '’'
+            | '—'
+            | '…'
+            | '·'
+            | '～'
+            | '￥'
+            | '〔'
+            | '〕'
+            | '〈'
+            | '〉'
+            | '＋'
+            | '＝'
+            | '／'
+            | '｜'
+            | '＊'
+            | '＆'
+            | '％'
+            | '＃'
+            | '＠'
+            | '＾'
+            | '｀'
+    ) {
+        true
     } else {
         let mut buf = [0u8; 4];
         SPECIAL.is_match(c.encode_utf8(&mut buf))
@@ -298,7 +342,7 @@ fn clean(mut s: String, options: &Options) -> String {
         if lower_en {
             if c.is_ascii() {
                 c = c.to_ascii_lowercase();
-            } else if !c.is_lowercase() {
+            } else if !('\u{4e00}'..='\u{9fff}').contains(&c) && !c.is_lowercase() {
                 for lc in c.to_lowercase() {
                     if (norm_punct && is_builtin_punct(lc)) || (rm_special && is_special_char(lc)) {
                         emit(' ');
@@ -368,6 +412,7 @@ impl<'a> Program<'a> {
             }
             text = converted;
         }
+        let mut changed_any = false;
         let mut normalizers = [
             (
                 o.normalize_numbers,
@@ -375,6 +420,7 @@ impl<'a> Program<'a> {
                 "number_normalization",
                 "number",
                 "NUM_TOKEN",
+                " NUM_TOKEN ",
             ),
             (
                 o.normalize_time_expr,
@@ -382,29 +428,44 @@ impl<'a> Program<'a> {
                 "time_normalization",
                 "time_expression",
                 "TIME_TOKEN",
+                " TIME_TOKEN ",
             ),
         ];
         if o.normalization_order == NormalizationOrder::DatesFirst {
             normalizers.reverse();
         }
-        for (enabled, re, kind, from, to) in normalizers {
+        for (enabled, re, kind, from, to, padded) in normalizers {
             if enabled {
                 if kind == "time_normalization" && o.phrase_matching != PhraseMatching::Legacy {
                     let (changed, n) = words::normalize_time(text);
                     text = changed;
-                    if n > 0 && o.audit {
-                        doc.builtin(kind, from, to, n);
+                    if n > 0 {
+                        changed_any = true;
+                        if o.audit {
+                            doc.builtin(kind, from, to, n);
+                        }
                     }
                     continue;
                 }
-                let n = re.find_iter(&text).count();
-                if n > 0 {
-                    if o.audit {
-                        doc.builtin(kind, from, to, n)
+                let mut n = 0usize;
+                let mut last = 0usize;
+                let mut out = String::new();
+                for m in re.find_iter(&text) {
+                    if n == 0 {
+                        out.reserve(text.len() + 16);
                     }
-                    text = re
-                        .replace_all(&text, NoExpand(&format!(" {to} ")))
-                        .into_owned();
+                    out.push_str(&text[last..m.start()]);
+                    out.push_str(padded);
+                    last = m.end();
+                    n += 1;
+                }
+                if n > 0 {
+                    out.push_str(&text[last..]);
+                    text = out;
+                    changed_any = true;
+                    if o.audit {
+                        doc.builtin(kind, from, to, n);
+                    }
                 }
             }
         }
@@ -419,6 +480,7 @@ impl<'a> Program<'a> {
             };
             let to = rule.target.as_deref().unwrap_or("");
             text = output;
+            changed_any = true;
             if o.audit {
                 doc.audit.push(Audit {
                     doc_id: doc.id.clone(),
@@ -436,7 +498,23 @@ impl<'a> Program<'a> {
                 break;
             }
         }
-        Ok(collapse(&text))
+        let needs_collapse = changed_any
+            || text.starts_with(char::is_whitespace)
+            || text.ends_with(char::is_whitespace)
+            || text
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0] == b' ' && w[1] == b' ')
+            || (!text.is_ascii() && text.chars().any(|c| c.is_whitespace() && c != ' '))
+            || text
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b'\t' | b'\n' | b'\r' | b'\x0c'));
+        Ok(if needs_collapse {
+            collapse(&text)
+        } else {
+            text
+        })
     }
 
     fn protect<'s>(&'s self, text: &'s str, doc: &mut Prepared) -> Result<Vec<Piece<'s>>> {
@@ -564,6 +642,46 @@ impl<'a> Program<'a> {
                     doc.early.language += 1;
                     continue;
                 }
+                if !o.normalize_camel_case && !o.split_hyphenated_terms && !o.split_slash_terms {
+                    let fast_ascii = !o.english_lemma
+                        && !o.audit
+                        && part
+                            .as_bytes()
+                            .iter()
+                            .all(|&b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+                    if fast_ascii {
+                        parts.push(part.to_owned());
+                        continue;
+                    }
+                    {
+                        let surface = part;
+                        let token = if o.preserve_english_case
+                            || part.bytes().all(|b| !b.is_ascii_uppercase()) && part.is_ascii()
+                        {
+                            surface.to_owned()
+                        } else {
+                            surface.to_lowercase()
+                        };
+                        if o.english_lemma
+                            && let Some(base) =
+                                words::lemma(&token, &self.compiled.lemma_exceptions)
+                        {
+                            if o.audit {
+                                doc.word_rule(
+                                    parts.len(),
+                                    &token,
+                                    &base,
+                                    "english_lemma",
+                                    "replace",
+                                );
+                            }
+                            parts.push(base);
+                        } else {
+                            parts.push(token);
+                        }
+                    }
+                    continue;
+                }
                 let mut word = if o.normalize_camel_case {
                     CAMEL.replace_all(part, "$1 $2").into_owned()
                 } else {
@@ -625,21 +743,36 @@ impl<'a> Program<'a> {
 
     fn apply(&self, tokens: Vec<String>, doc: &mut Prepared) {
         let o = self.options;
-        let find = |kind, key: &str| {
-            self.compiled
-                .entries
-                .get(&kind)
-                .and_then(|map| map.get(key))
-                .map(|&index| &self.rules[index])
-        };
+        let excl_map = o
+            .apply_exclusion_terms
+            .then(|| self.compiled.entries.get(&Kind::ExclusionTerms))
+            .flatten();
+        let std_map = o
+            .apply_standard_terms
+            .then(|| self.compiled.entries.get(&Kind::StandardTerms))
+            .flatten();
+        let syn_map = o
+            .apply_synonym_map
+            .then(|| self.compiled.entries.get(&Kind::SynonymMap))
+            .flatten();
+        let near_map = o
+            .apply_near_synonym_map
+            .then(|| self.compiled.entries.get(&Kind::NearSynonymMap))
+            .flatten();
+        let stop_map = o
+            .apply_stopwords
+            .then(|| self.compiled.entries.get(&Kind::Stopwords))
+            .flatten();
+        let aliases = &self.compiled.phrase_aliases;
         let original_end = doc.keyword_end.unwrap_or_default();
         let mut kept = 0;
+        doc.tokens.reserve(tokens.len());
         for (pos, token) in tokens.into_iter().enumerate() {
-            let aliases = &self.compiled.phrase_aliases;
             let mut mapped = words::alias(aliases, &token).filter(|s| *s != &token);
             let key = lower(mapped.unwrap_or(&token));
-            if o.apply_exclusion_terms
-                && let Some(rule) = find(Kind::ExclusionTerms, &key)
+            if let Some(rule) = excl_map
+                .and_then(|map| map.get(key.as_ref()))
+                .map(|&index| &self.rules[index])
             {
                 if o.audit {
                     doc.hit(pos, &token, None, rule, "drop")
@@ -648,12 +781,11 @@ impl<'a> Program<'a> {
                 continue;
             }
             let mut matched = false;
-            for (enabled, kind) in [
-                (o.apply_standard_terms, Kind::StandardTerms),
-                (o.apply_synonym_map, Kind::SynonymMap),
-                (o.apply_near_synonym_map, Kind::NearSynonymMap),
-            ] {
-                if enabled && let Some(rule) = find(kind, &key) {
+            for map in [std_map, syn_map, near_map] {
+                if let Some(rule) = map
+                    .and_then(|m| m.get(key.as_ref()))
+                    .map(|&index| &self.rules[index])
+                {
                     matched = true;
                     if let Some(target) = rule.target.as_ref().filter(|s| !s.is_empty()) {
                         mapped = Some(words::alias(aliases, target).unwrap_or(target));
@@ -665,9 +797,10 @@ impl<'a> Program<'a> {
                 }
             }
             let out = mapped.unwrap_or(&token);
-            if o.apply_stopwords
-                && (!matched || o.conflict_resolution != ConflictResolution::FirstMatch)
-                && let Some(rule) = find(Kind::Stopwords, &lower(out))
+            if (!matched || o.conflict_resolution != ConflictResolution::FirstMatch)
+                && let Some(rule) = stop_map
+                    .and_then(|map| map.get(lower(out).as_ref()))
+                    .map(|&index| &self.rules[index])
             {
                 if o.audit {
                     doc.hit(pos, &token, Some(out), rule, "drop")

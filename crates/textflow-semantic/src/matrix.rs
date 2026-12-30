@@ -29,7 +29,10 @@ fn dot(a: &[f32], b: &[f32]) -> f64 {
 
 impl<'a> Unit<'a> {
     pub fn new(row: &'a [f32], id: &str) -> Result<Self> {
-        let norm2 = dot(row, row);
+        let mut norm2 = dot(row, row);
+        if norm2 == 0.0 || !norm2.is_finite() {
+            norm2 = row.iter().map(|&x| (x as f64) * (x as f64)).sum();
+        }
         ensure!(
             norm2.is_finite() && norm2 >= f32::MIN_POSITIVE as f64,
             "向量 {id} 为空、范数异常或包含无效数值"
@@ -44,6 +47,33 @@ impl<'a> Unit<'a> {
     pub fn similarity(self, other: Self) -> f32 {
         let s = dot(self.row, other.row) * (self.scale * other.scale);
         s.clamp(-1., 1.) as f32
+    }
+
+    /// Compare one query against two targets in a single pass over `self.row`
+    /// (fits comfortably in 8 XMM registers on baseline x86_64 SSE2), preserving
+    /// the exact 16-lane reduction order of `dot()`.
+    #[inline]
+    pub fn similarity_2(self, a: Self, b: Self) -> (f32, f32) {
+        let q = self.row;
+        let (qc, qt) = q.as_chunks::<16>();
+        let (ac, at) = a.row.as_chunks::<16>();
+        let (bc, bt) = b.row.as_chunks::<16>();
+        let mut l0 = [0f32; 16];
+        let mut l1 = [0f32; 16];
+        for ((qv, av), bv) in qc.iter().zip(ac).zip(bc) {
+            for lane in 0..16 {
+                let x = qv[lane];
+                l0[lane] += x * av[lane];
+                l1[lane] += x * bv[lane];
+            }
+        }
+        for (i, ((&qx, &ax), &bx)) in qt.iter().zip(at).zip(bt).enumerate() {
+            l0[i] += qx * ax;
+            l1[i] += qx * bx;
+        }
+        let s0 = l0.into_iter().map(f64::from).sum::<f64>() * (self.scale * a.scale);
+        let s1 = l1.into_iter().map(f64::from).sum::<f64>() * (self.scale * b.scale);
+        (s0.clamp(-1., 1.) as f32, s1.clamp(-1., 1.) as f32)
     }
 
     /// Compare one query against four targets in a single pass over `self.row`,
@@ -69,12 +99,18 @@ impl<'a> Unit<'a> {
                 l3[lane] += av * b3[lane];
             }
         }
-        for i in 0..a_tail.len() {
-            let av = a_tail[i];
-            l0[i] += av * t0_tail[i];
-            l1[i] += av * t1_tail[i];
-            l2[i] += av * t2_tail[i];
-            l3[i] += av * t3_tail[i];
+        for (i, ((((&av, &b0), &b1), &b2), &b3)) in a_tail
+            .iter()
+            .zip(t0_tail)
+            .zip(t1_tail)
+            .zip(t2_tail)
+            .zip(t3_tail)
+            .enumerate()
+        {
+            l0[i] += av * b0;
+            l1[i] += av * b1;
+            l2[i] += av * b2;
+            l3[i] += av * b3;
         }
         let s0 = l0.into_iter().map(f64::from).sum::<f64>() * (self.scale * targets[0].scale);
         let s1 = l1.into_iter().map(f64::from).sum::<f64>() * (self.scale * targets[1].scale);

@@ -2,6 +2,7 @@
 use super::{Check, compact_script};
 use anyhow::Result;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use unicode_normalization_alignments::UnicodeNormalization;
 
 const RECOVERY_BYTES: usize = 256;
@@ -18,8 +19,8 @@ pub struct TokenBoundaries {
     pub matched_tokens: usize,
 }
 
-fn folded(text: &str, check: &Check<'_>) -> Result<String> {
-    let mut key = String::with_capacity(text.len());
+fn folded_into(text: &str, key: &mut String, check: &Check<'_>) -> Result<()> {
+    key.clear();
     let mut space = None;
     for (i, (c, _)) in text.nfkc().enumerate() {
         if i != 0 && i % 4096 == 0 {
@@ -40,6 +41,12 @@ fn folded(text: &str, check: &Check<'_>) -> Result<String> {
             key.extend(c.to_lowercase());
         }
     }
+    Ok(())
+}
+
+fn folded(text: &str, check: &Check<'_>) -> Result<String> {
+    let mut key = String::with_capacity(text.len());
+    folded_into(text, &mut key, check)?;
     Ok(key)
 }
 
@@ -88,34 +95,41 @@ pub fn token_boundaries(
     // rescanning a long suffix for every unknown token. Consecutive repeats
     // of a proven miss cost no additional search budget.
     let mut retries = source.len().saturating_mul(4);
-    let mut absent = None;
+    let mut absent = HashSet::<String>::new();
     let mut truncated = false;
+    let mut key_buf = String::new();
+    let mut anchor_buf = String::new();
     for (index, token) in tokens.iter().enumerate() {
         if index % 1024 == 0 {
             check()?;
         }
-        let mut key = folded(token, check)?;
+        folded_into(token, &mut key_buf, check)?;
         // The native phrase lexicon joins words with underscores unless a
         // replacement is given. Search a same-byte-length view lazily so an
         // intact "solar_energy" can match "solar energy" or "solar_energy".
         // Gap checks still read the original characters, never this view.
-        if key.is_empty() || absent.as_deref() == Some(key.as_str()) {
+        if key_buf.is_empty() || absent.contains(key_buf.as_str()) {
             previous_matched = false;
             gap_before[index] = index > 0;
             continue;
         }
-        let compound = key.contains('_') && !key.starts_with('_') && !key.ends_with('_');
-        let haystack: &str = if compound {
-            key = key.replace('_', " ");
-            spaced.get_or_insert_with(|| {
-                if source.contains('_') {
-                    Cow::Owned(source.replace('_', " "))
-                } else {
-                    Cow::Borrowed(source.as_str())
-                }
-            })
+        let compound =
+            key_buf.contains('_') && !key_buf.starts_with('_') && !key_buf.ends_with('_');
+        let key_owned;
+        let (key, haystack): (&str, &str) = if compound {
+            key_owned = key_buf.replace('_', " ");
+            (
+                key_owned.as_str(),
+                spaced.get_or_insert_with(|| {
+                    if source.contains('_') {
+                        Cow::Owned(source.replace('_', " "))
+                    } else {
+                        Cow::Borrowed(source.as_str())
+                    }
+                }),
+            )
         } else {
-            source.as_str()
+            (key_buf.as_str(), source.as_str())
         };
         let rest = &haystack[cursor..];
         let limit = retries
@@ -124,10 +138,10 @@ pub fn token_boundaries(
             .min(rest.len());
         let window = &rest[..rest.floor_char_boundary(limit)];
         let mut rejected_part = false;
-        let start = window.match_indices(&key).find_map(|(i, _)| {
+        let start = window.match_indices(key).find_map(|(i, _)| {
             let start = cursor + i;
             // In "cart energy", a filtered "art" must not match "cart".
-            if !whole(&source, start, &key) {
+            if !whole(&source, start, key) {
                 rejected_part = true;
                 None
             } else {
@@ -139,12 +153,12 @@ pub fn token_boundaries(
             // later genuine “m” would also lose every intervening term.
             // Prefer a nearby following anchor when that happened.
             if rejected_part && let Some(next) = tokens.get(index + 1) {
-                let anchor = folded(next, check)?;
+                folded_into(next, &mut anchor_buf, check)?;
                 let gap = &source[cursor..start];
-                if !anchor.is_empty()
+                if !anchor_buf.is_empty()
                     && gap[..gap.floor_char_boundary(RECOVERY_BYTES.min(gap.len()))]
-                        .match_indices(&anchor)
-                        .any(|(p, _)| whole(&source, cursor + p, &anchor))
+                        .match_indices(anchor_buf.as_str())
+                        .any(|(p, _)| whole(&source, cursor + p, anchor_buf.as_str()))
                 {
                     retries = retries.saturating_sub(gap.len());
                     previous_matched = false;
@@ -165,8 +179,8 @@ pub fn token_boundaries(
         } else {
             if window.len() != rest.len() {
                 truncated = true;
-            } else if !compound {
-                absent = Some(key);
+            } else if !compound && absent.len() < 4096 {
+                absent.insert(key_buf.clone());
             }
             retries = retries.saturating_sub(window.len());
             previous_matched = false;

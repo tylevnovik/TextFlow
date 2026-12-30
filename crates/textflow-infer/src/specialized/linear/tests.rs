@@ -43,12 +43,12 @@ fn compare_integer(input: usize, output: usize, rows: usize) -> Result<()> {
     let mut portable = Portable::new(input, &weights, scales.clone())?;
     let mut y = vec![0.; expected.len()];
     let mut q = QuantBuf::default();
-    q.fill(&x, input)?;
-    portable.run(&mut q, &bias, &mut y)?;
+    q.fill(&x, input, false)?;
+    portable.run(&mut q, &bias, &mut y, false)?;
     assert_eq!(y, expected);
     portable.split = true;
-    q.fill(&x, input)?;
-    portable.run(&mut q, &bias, &mut y)?;
+    q.fill(&x, input, false)?;
+    portable.run(&mut q, &bias, &mut y, false)?;
     assert_eq!(y, expected);
     let l = Linear::new(
         input,
@@ -162,7 +162,7 @@ fn token_codes_match_scalar_with_signed_ties_extrema_and_tails() -> Result<()> {
             x[0] = lo;
             x[n - 1] = hi;
             let mut a = QuantBuf::default();
-            a.fill(&x, n)?;
+            a.fill(&x, n, false)?;
             let min = x.iter().copied().fold(0f32, f32::min);
             let max = x.iter().copied().fold(0f32, f32::max);
             let scale = ((max - min) / 255.).max(f32::MIN_POSITIVE);
@@ -179,7 +179,7 @@ fn token_codes_match_scalar_with_signed_ties_extrema_and_tails() -> Result<()> {
                 let mut x = vec![1.; n];
                 x[pos] = invalid;
                 let mut a = QuantBuf::default();
-                assert!(a.fill(&x, n).is_err());
+                assert!(a.fill(&x, n, false).is_err());
             }
         }
     }
@@ -249,7 +249,7 @@ fn activation_codes_match_rten_for_ties_and_partial_vectors() -> Result<()> {
             }));
         }
         let mut actual = QuantBuf::default();
-        actual.fill(&data, input)?;
+        actual.fill(&data, input, false)?;
         let mut expected = Vec::with_capacity(data.len());
         for (r, row) in data.chunks_exact(input).enumerate() {
             let (lo, hi) = MinMax::new(row).dispatch();
@@ -337,7 +337,7 @@ fn vnni_fused_gelu_ranges_match_standalone_quantize() -> Result<()> {
         linear.run_into(&x, &mut plain)?;
         apply_gelu(&mut plain, false);
         let mut q_ref = QuantBuf::default();
-        q_ref.fill(&plain, n)?;
+        q_ref.fill(&plain, n, false)?;
 
         let mut fused = vec![0.0f32; m * n];
         let mut q_tmp = QuantBuf::default();

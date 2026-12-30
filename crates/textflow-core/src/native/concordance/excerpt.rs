@@ -129,10 +129,14 @@ impl SourceMarks {
             if positions.is_empty() {
                 continue;
             }
-            let needle = query.to_ascii_lowercase();
+            let needle = if query.bytes().any(|c| c.is_ascii_uppercase()) {
+                Cow::Owned(query.to_ascii_lowercase())
+            } else {
+                Cow::Borrowed(query.as_str())
+            };
             let limit = positions.len() + 1;
             let mut matches = lower
-                .match_indices(&needle)
+                .match_indices(&*needle)
                 .take(limit)
                 .map(|(i, s)| i..i + s.len())
                 .collect::<Vec<_>>();
@@ -153,7 +157,8 @@ impl SourceMarks {
 
 // Keep original UTF-8 byte offsets through case folding and whitespace
 // normalization. Newlines and punctuation must not disappear here.
-fn spelling(text: &str, underscores: bool, mut emit: impl FnMut(char, Range<usize>)) {
+// Returning `false` from `emit` stops scanning early.
+fn spelling(text: &str, underscores: bool, mut emit: impl FnMut(char, Range<usize>) -> bool) {
     let mut previous = None;
     let mut blank = None;
     for (at, ch) in text.char_indices() {
@@ -170,11 +175,14 @@ fn spelling(text: &str, underscores: bool, mut emit: impl FnMut(char, Range<usiz
             && let Some(last) = previous
             && !(compact_script(last) && ch.is_alphanumeric()
                 || compact_script(ch) && last.is_alphanumeric())
+            && !emit(' ', start..at)
         {
-            emit(' ', start..at);
+            return;
         }
         for lower in ch.to_lowercase() {
-            emit(lower, at..at + ch.len_utf8());
+            if !emit(lower, at..at + ch.len_utf8()) {
+                return;
+            }
         }
         previous = Some(ch);
     }
@@ -183,12 +191,18 @@ fn spelling(text: &str, underscores: bool, mut emit: impl FnMut(char, Range<usiz
 fn keyword_ranges(original: &str, query: &str, limit: usize) -> Vec<Range<usize>> {
     let aliases = query.contains([' ', '_']);
     let mut needle = String::new();
-    spelling(query, aliases, |ch, _| needle.push(ch));
+    spelling(query, aliases, |ch, _| {
+        needle.push(ch);
+        true
+    });
     if needle.is_empty() {
         return vec![];
     }
     let mut text = String::with_capacity(original.len());
-    spelling(original, aliases, |ch, _| text.push(ch));
+    spelling(original, aliases, |ch, _| {
+        text.push(ch);
+        true
+    });
     let word = |c: char| (c.is_alphanumeric() || c == '_') && !compact_script(c);
     let left = needle.starts_with(word);
     let right = needle.ends_with(word);
@@ -201,24 +215,27 @@ fn keyword_ranges(original: &str, query: &str, limit: usize) -> Vec<Range<usize>
         // Replay once rather than allocating an offset per source byte.
         let (mut offset, mut begin) = (0, 0);
         spelling(original, aliases, |ch, raw| {
-            if spans.len() < limit
-                && let Some(hit) = hits.peek()
-            {
-                if offset == hit.start {
-                    begin = raw.start;
-                }
-                offset += ch.len_utf8();
-                if offset == hit.end {
-                    // Guard the original edges. An internal underscore can
-                    // spell a space, but "pre_solar_energy" is a larger word.
-                    if !(left && original[..begin].ends_with(word))
-                        && !(right && original[raw.end..].starts_with(word))
-                    {
-                        spans.push(begin..raw.end);
-                    }
-                    hits.next();
-                }
+            if spans.len() >= limit {
+                return false;
             }
+            let Some(hit) = hits.peek() else {
+                return false;
+            };
+            if offset == hit.start {
+                begin = raw.start;
+            }
+            offset += ch.len_utf8();
+            if offset == hit.end {
+                // Guard the original edges. An internal underscore can
+                // spell a space, but "pre_solar_energy" is a larger word.
+                if !(left && original[..begin].ends_with(word))
+                    && !(right && original[raw.end..].starts_with(word))
+                {
+                    spans.push(begin..raw.end);
+                }
+                hits.next();
+            }
+            spans.len() < limit && hits.peek().is_some()
         });
     }
     spans
@@ -233,10 +250,17 @@ impl Word {
     }
 }
 
-fn flat(s: &str) -> String {
+fn push_flat(dst: &mut String, s: &str) {
+    dst.reserve(s.len());
+    for c in s.chars() {
+        dst.push(if c.is_whitespace() { ' ' } else { c });
+    }
+}
+
+fn flat_len(s: &str) -> usize {
     s.chars()
-        .map(|c| if c.is_whitespace() { ' ' } else { c })
-        .collect()
+        .map(|c| if c.is_whitespace() { 1 } else { c.len_utf8() })
+        .sum()
 }
 
 impl Passage {
@@ -293,12 +317,16 @@ impl Passage {
             .char_indices()
             .nth(chars)
             .map_or(scope.end, |(i, _)| left + i);
-        let mut fragment = String::new();
+        let mut fragment = String::with_capacity(
+            (right - left)
+                + if left > scope.start { 3 } else { 0 }
+                + if right < scope.end { 3 } else { 0 },
+        );
         if left > scope.start {
             fragment.push('…')
         }
         let prefix = fragment.len();
-        fragment.push_str(&flat(&text[left..right]));
+        push_flat(&mut fragment, &text[left..right]);
         if right < scope.end {
             fragment.push('…')
         }
@@ -313,8 +341,8 @@ impl Passage {
             if span.start >= span.end {
                 continue;
             }
-            let begin = prefix + flat(&text[left..span.start]).len();
-            let end = begin + flat(&text[span.clone()]).len();
+            let begin = prefix + flat_len(&text[left..span.start]);
+            let end = begin + flat_len(&text[span.clone()]);
             highlights.push((begin..end, other));
             previous = span.end;
         }
