@@ -167,7 +167,10 @@ impl Plan {
         if super::plugin(&node.node_type).is_some() {
             return textflow_compute::result_key("wasm_table", self.plugin_ordinal(node));
         }
-        if crate::views::is_view(&node.node_type) || super::is_table_step(node) {
+        if crate::views::is_view(&node.node_type)
+            || super::is_table_step(node)
+            || matches!(node.node_type.as_str(), "split_corpus" | "bucket_by_time")
+        {
             let ordinal = self
                 .ordered()
                 .take_while(|n| n.node_id != node.node_id)

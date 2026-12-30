@@ -18,7 +18,12 @@ pub(super) const TABLES: [&str; 4] = [
     "result_gate",
     "manual_review_gate",
 ];
-pub(super) const BRANCHES: [&str; 3] = ["merge_corpora", "bucket_by_time", "split_corpus"];
+pub(super) const BRANCHES: [&str; 4] = [
+    "merge_corpora",
+    "bucket_by_time",
+    "split_corpus",
+    "select_partition",
+];
 
 pub(super) fn is_route(n: &Node) -> bool {
     n.node_type == "conditional_router"
@@ -63,7 +68,8 @@ impl Plan {
             port == "unmatched_corpus"
         } else {
             ensure!(
-                (kind == "corpus_input" || kind == "merge_corpora" || CORPUS.contains(&kind))
+                (matches!(kind, "corpus_input" | "merge_corpora" | "select_partition")
+                    || CORPUS.contains(&kind))
                     && !port.ends_with("_table"),
                 "「{}」未提供可用的语料端口",
                 n.label
@@ -181,8 +187,27 @@ impl Plan {
             if !CORPUS.contains(&kind) && !BRANCHES.contains(&kind) && !is_route(n) {
                 continue;
             }
-            let inputs = self.corpus_inputs(n)?;
-            let step = json!({"step":kind,"config":n.config});
+            let mut step = json!({"step":kind,"config":n.config});
+            let inputs = if kind == "select_partition" {
+                let (assignment, _) = self.producer_of(n, "assignment_in").ok_or_else(|| {
+                    super::super::check::failure(
+                        n,
+                        "请连接语料切分或时间分桶的分配表。".to_string(),
+                    )
+                })?;
+                ensure!(
+                    matches!(
+                        assignment.node_type.as_str(),
+                        "split_corpus" | "bucket_by_time"
+                    ),
+                    "请直接连接原始分配表"
+                );
+                ensure!(step["config"].is_object(), "回选参数格式有误");
+                step["config"]["assignment"] = json!(assignment.node_id);
+                self.corpus_inputs(assignment)?
+            } else {
+                self.corpus_inputs(n)?
+            };
             let action = if CORPUS.contains(&kind) {
                 let cfg = serde_json::from_value(step)
                     .with_context(|| format!("请检查「{}」的参数", n.label))?;
@@ -195,6 +220,11 @@ impl Plan {
                 serde_json::from_value(step)
                     .with_context(|| format!("请检查「{}」的参数", n.label))?
             };
+            if let CorpusOperation::SelectPartition(selection) = &action {
+                selection
+                    .validate()
+                    .map_err(|err| super::super::check::failure(n, err.to_string()))?;
+            }
             if kind != "split_corpus" && kind != "bucket_by_time" {
                 head = Wire {
                     node: n.node_id.clone(),

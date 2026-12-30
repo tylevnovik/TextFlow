@@ -301,6 +301,15 @@ impl Plan {
     }
 
     pub(super) fn identify(&self, error: anyhow::Error) -> anyhow::Error {
+        if let Some(scope) = error.downcast_ref::<textflow_compute::CorpusFailure>() {
+            use textflow_compute::CorpusFailure::{Node, Stream};
+            if let Some(n) = self.ordered().find(|n| match scope {
+                Node(id) => n.node_id == *id,
+                Stream(i) => n.node_type == "tokenize" && self.stream_of(n) == *i,
+            }) {
+                return failed_node(n, error);
+            }
+        }
         if let Some(scope) = error.downcast_ref::<textflow_compute::AnalysisFailure>() {
             // Pass numbers in a TextRoute are local. Bind the error to an
             // exact pass of the saved graph even for repeated operators.

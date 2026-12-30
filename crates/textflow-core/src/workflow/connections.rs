@@ -167,6 +167,16 @@ impl Compatibility {
                 "该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源"
             );
         }
+        if target.node_type == "select_partition" {
+            ensure!(
+                matches!(
+                    (source.node_type.as_str(), output.port_id.as_str()),
+                    ("split_corpus", "split_assignment_table")
+                        | ("bucket_by_time", "time_bucket_table")
+                ),
+                "请接入分配文档到各组或按时间段分组的原始分配表，才能按原语料回选"
+            );
+        }
         if target.node_type == "edge_graph"
             && target.config["direction"] == "directed"
             && matches!(

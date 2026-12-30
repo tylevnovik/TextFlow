@@ -173,6 +173,9 @@ impl Plan {
                             | "deduplicate_documents"
                             | "filter_by_metadata"
                             | "merge_corpora"
+                            | "select_partition"
+                            | "split_corpus"
+                            | "bucket_by_time"
                     ),
                 "流程有多个「{}」分支，请合并重复节点或拆成独立流程",
                 node.label

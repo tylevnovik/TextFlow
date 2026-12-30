@@ -340,6 +340,7 @@ pub(crate) fn register_nodes(value: &mut Value) -> Result<()> {
         }
     }
     nodes.extend(crate::semantic_nodes::definitions());
+    nodes.extend(crate::workflow::documents::definitions());
     nodes.extend(crate::views::definitions());
     for node in nodes.iter_mut() {
         let kind = field(node, "type").to_owned();

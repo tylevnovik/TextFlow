@@ -89,6 +89,8 @@ impl Resolver<'_> {
                 .collect();
         }
         let known = frame::columns(match port {
+            "time_bucket_table" => "time_bucket_assignments",
+            "split_assignment_table" => "split_assignments",
             "keyword_table" => "keyword_result",
             "keyword_cluster_table" => "keyword_cluster_result",
             "document_cluster_table" => "clustering_result",

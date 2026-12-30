@@ -278,6 +278,7 @@ pub(super) fn parameter_topic(kind: &str) -> &'static str {
         | "deduplicate_documents"
         | "sample_corpus"
         | "split_corpus"
+        | "select_partition"
         | "filter_by_metadata"
         | "normalize_metadata"
         | "merge_corpora"

@@ -77,6 +77,15 @@ impl Plan {
             b.configuration = textflow_compute::fingerprint(&(kind, &n.config)).unwrap_or_default();
             b.explain(n, opt);
             b.resolve(n, opt);
+            if kind == "select_partition"
+                && let Some((group, _)) = self.producer_of(n, "assignment_in")
+                && let Some((base, port)) = self.producer_of(group, "corpus_in")
+            {
+                b.notices.push(format!(
+                    "按分配表中的文档编号回到「{}」的 {port} 端口，沿用当时的文档顺序。",
+                    base.label
+                ));
+            }
             for (parent, edge) in self.wires(n) {
                 let (outlet, inlet) = (edge.from_port.as_str(), edge.to_port.as_str());
                 let label = n

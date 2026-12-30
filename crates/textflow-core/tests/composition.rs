@@ -86,6 +86,22 @@ impl Case {
     fn last(&self) -> &Value {
         self.ws.current_project.as_ref().unwrap().latest().unwrap()
     }
+    fn stored(&self, key: &str) -> Result<Vec<Value>> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.ws.active_summary().unwrap().path.join("project.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let raw: Vec<u8> = db
+            .query_row(
+                "SELECT payload_json_gz FROM result_tables WHERE result_key=?",
+                [key],
+                |row| row.get(0),
+            )
+            .with_context(|| format!("table {key}"))?;
+        Ok(serde_json::from_reader(flate2::read::GzDecoder::new(
+            &raw[..],
+        ))?)
+    }
     fn record(&self, id: &str) -> &Value {
         rows(&self.last()["node_runs"])
             .iter()
@@ -1846,5 +1862,240 @@ fn composed_html_follows_slots_and_restores_the_same_figures_from_history() -> R
         &output["files"][0],
         "path",
     ))?);
+    Ok(())
+}
+
+#[test]
+fn partition_two_token_paths_keep_exact_members_after_reopen_and_local_run() -> Result<()> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    c.g.nodes.clear();
+    c.g.edges.clear();
+    let root = c.node("corpus_input", json!({}));
+    let split = c.node(
+        "split_corpus",
+        json!({"splits_text":"train:2\ntest:1","split_strategy":"ratio","seed":77}),
+    );
+    c.edge(&root, "corpus", &split, "corpus_in")?;
+    let by_time = c.node("bucket_by_time", json!({"granularity":"5_year"}));
+    c.edge(&root, "corpus", &by_time, "corpus_in")?;
+    let window = c.node(
+        "select_partition",
+        json!({"labels_text":"1981-1985\n1986-1990"}),
+    );
+    c.edge(&by_time, "time_bucket_table", &window, "assignment_in")?;
+    let count = c.node(
+        "aggregate_rows",
+        json!({"aggregation":"count","new_field":"papers","group_by":"time_bucket"}),
+    );
+    c.edge(&by_time, "time_bucket_table", &count, "table_in")?;
+    let mut paths = Vec::new();
+    for name in ["train", "test"] {
+        let select = c.node("select_partition", json!({"labels_text":name}));
+        let token = c.node("tokenize", json!({}));
+        let freq = c.node("frequency_statistics", json!({}));
+        c.edge(&split, "split_assignment_table", &select, "assignment_in")?;
+        c.edge(&select, "selected_corpus", &token, "corpus_in")?;
+        c.edge(&token, "token_corpus", &freq, "token_corpus_in")?;
+        paths.push((name, select, token, freq));
+    }
+    for total in [240, 120] {
+        if total == 120 {
+            let sample = c.node(
+                "sample_corpus",
+                json!({"sample_mode":"first","sample_size":120}),
+            );
+            c.g.edges.retain(|e| e.to_node != split);
+            c.edge(&root, "corpus", &sample, "corpus_in")?;
+            c.edge(&sample, "sampled_corpus", &split, "corpus_in")?;
+        }
+        let plan =
+            c.ws.inspect_workflow(&c.g)
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        assert!(
+            plan.bindings.nodes[&window]
+                .notices
+                .iter()
+                .any(|s| s.contains("文档编号"))
+        );
+        c.run()?;
+        c.open()?;
+        let p = c.ws.current_project.as_ref().unwrap();
+        let mut assigned = BTreeMap::<&str, BTreeSet<String>>::new();
+        let assignments = c.stored("split_assignments")?;
+        for row in &assignments {
+            assert!(
+                assigned
+                    .entry(field(row, "split_name"))
+                    .or_default()
+                    .insert(field(row, "doc_id").to_owned())
+            );
+        }
+        assert_eq!(assigned["train"].len(), total * 2 / 3);
+        assert_eq!(assigned["test"].len(), total / 3);
+        assert!(assigned["train"].is_disjoint(&assigned["test"]));
+        for (name, _, token, freq) in &paths {
+            let route = plan.bindings.nodes[token].route;
+            let key = textflow_compute::result_key("filtered_documents", route);
+            let freq_key = textflow_compute::result_key("frequency_table", route);
+            assert_eq!(route, plan.bindings.nodes[freq].route);
+            assert!(p.result_counts[&freq_key] > 5);
+            let observed = c
+                .stored(&key)?
+                .iter()
+                .map(|r| field(r, "doc_id").to_string())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(observed, assigned[name], "{name} · {key}");
+        }
+        let summary = c.stored("grouped_rows")?;
+        let dates = c.stored("time_bucket_assignments")?;
+        assert_eq!(
+            summary
+                .iter()
+                .map(|v| v["papers"].as_u64().unwrap())
+                .sum::<u64>(),
+            dates.len() as u64
+        );
+        assert!(summary.iter().all(|s| {
+            s["papers"]
+                == dates
+                    .iter()
+                    .filter(|r| r["time_bucket"] == s["time_bucket"])
+                    .count()
+        }));
+    }
+    let p = json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"incremental","targets":[{"node_id":window,"port_id":"selected_corpus"}]});
+    c.ws = c
+        .session
+        .execute(RunWorkflow, &p, |_| {})?
+        .workspace
+        .unwrap();
+    c.open()?;
+    let pr = c.ws.current_project.as_ref().unwrap();
+    let expected =
+        c.ws.corpus
+            .iter()
+            .filter(|d| {
+                d["year"]
+                    .as_i64()
+                    .is_some_and(|y| (1981..=1990).contains(&y))
+            })
+            .map(|d| field(d, "doc_id"))
+            .collect::<BTreeSet<_>>();
+    assert!(!expected.is_empty());
+    let docs = c.stored("text_documents")?;
+    let observed = docs
+        .iter()
+        .map(|d| field(d, "doc_id"))
+        .collect::<BTreeSet<_>>();
+    assert_eq!(observed, expected);
+    // Base table placeholders in the workspace are not stored artifacts.
+    assert_eq!(
+        pr.result_counts
+            .get("frequency_table")
+            .copied()
+            .unwrap_or(0),
+        0
+    );
+    assert!(
+        rows(&c.last()["node_runs"])
+            .iter()
+            .all(|r| r["node_type"] != "frequency_statistics")
+    );
+    assert!(
+        rows(&c.last()["artifacts"])
+            .iter()
+            .all(|r| r["result_key"] != "frequency_table")
+    );
+    Ok(())
+}
+
+#[test]
+fn partition_duplicates_bind_their_own_tables_and_empty_group_only_stops_one_route() -> Result<()> {
+    use textflow_core::workflow::RECIPES;
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    c.g.nodes.clear();
+    c.g.edges.clear();
+    let recipe = RECIPES.iter().find(|r| r.key == "partition").unwrap();
+    let (first, a) = c.g.insert_recipe(&c.ws, recipe, Default::default())?;
+    let (both, b) = first.duplicate_component(&c.ws, &a, Default::default())?;
+    c.g = both;
+    let split = |g: &Workflow, ids: &Vec<String>| {
+        ids.iter()
+            .find(|id| g.node(id).unwrap().node_type == "split_corpus")
+            .unwrap()
+            .clone()
+    };
+    let second = split(&c.g, &b.nodes);
+    let cfg = &mut c.g.node_mut(&second).unwrap().config;
+    cfg["split_strategy"] = "ordered".into();
+    cfg["splits_text"] = "train:1\ntest:3".into();
+    c.run()?;
+    let plan = c.ws.inspect_workflow(&c.g).unwrap();
+    for (group, n) in [(&a, 168), (&b, 60)] {
+        let base = split(&c.g, &group.nodes);
+        let key = &plan.bindings.nodes[&base].outputs[0].key;
+        let data = c.stored(key)?;
+        let train = data
+            .iter()
+            .filter(|r| r["split_name"] == "train")
+            .map(|r| field(r, "doc_id"))
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(train.len(), n, "{key}");
+        let slot = group
+            .nodes
+            .iter()
+            .find(|id| c.g.node(id).unwrap().config["labels_text"] == "train")
+            .unwrap();
+        let token =
+            &c.g.edges
+                .iter()
+                .find(|e| e.from_node == *slot)
+                .unwrap()
+                .to_node;
+        let docs = c.stored(&textflow_compute::result_key(
+            "filtered_documents",
+            plan.bindings.nodes[token].route,
+        ))?;
+        assert_eq!(
+            docs.iter()
+                .map(|r| field(r, "doc_id"))
+                .collect::<std::collections::BTreeSet<_>>(),
+            train
+        );
+    }
+    let empty = b
+        .nodes
+        .iter()
+        .find(|id| c.g.node(id).unwrap().config["labels_text"] == "test")
+        .unwrap();
+    c.g.node_mut(empty).unwrap().config["labels_text"] = "absent".into();
+    let downstream = |id: &str| {
+        c.g.edges
+            .iter()
+            .find(|e| e.from_node == id)
+            .unwrap()
+            .to_node
+            .clone()
+    };
+    let token = downstream(empty);
+    let freq = downstream(&token);
+    c.run()?;
+    assert_eq!(c.last()["status"], "partial");
+    assert_eq!(c.record(&token)["status"], "failed");
+    assert_eq!(c.record(&freq)["status"], "blocked");
+    assert_eq!(
+        rows(&c.last()["node_runs"])
+            .iter()
+            .filter(|r| r["node_type"] == "frequency_statistics" && r["status"] == "completed")
+            .count(),
+        3
+    );
     Ok(())
 }

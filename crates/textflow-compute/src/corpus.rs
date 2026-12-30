@@ -3,6 +3,7 @@
 pub(crate) mod branches;
 mod partitions;
 mod sampling;
+mod selection;
 
 use crate::{Document, StageRun, Tables};
 use anyhow::{Context, Result, ensure};

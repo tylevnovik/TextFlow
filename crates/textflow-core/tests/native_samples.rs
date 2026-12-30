@@ -220,6 +220,9 @@ fn catalog_connected_graph() -> Result<()> {
     for spec in ws.node_definitions.iter() {
         if !kinds.contains(&spec.kind)
             && !textflow_core::views::is_view(&spec.kind)
+            && !textflow_core::workflow::DOCUMENT_NODES
+                .iter()
+                .any(|&(id, _)| id == spec.kind)
             && !textflow_core::semantic::NODES
                 .iter()
                 .any(|&(id, _)| id == spec.kind)
@@ -233,7 +236,10 @@ fn catalog_connected_graph() -> Result<()> {
         .map(|n| (n.node_type.clone(), n.node_id.clone()))
         .collect::<HashMap<_, _>>();
     assert_eq!(
-        keys.len() + textflow_core::semantic::NODES.len() + textflow_core::views::NODES.len(),
+        keys.len()
+            + textflow_core::workflow::DOCUMENT_NODES.len()
+            + textflow_core::semantic::NODES.len()
+            + textflow_core::views::NODES.len(),
         ws.node_definitions.len()
     );
     assert_eq!(keys.len(), 49);

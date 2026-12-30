@@ -21,7 +21,8 @@ mod corpus;
 mod evaluation;
 pub use corpus::CorpusStep;
 pub use corpus::branches::{
-    Instruction as CorpusInstruction, Operation as CorpusOperation, Program as CorpusProgram, Wire,
+    CorpusFailure, Instruction as CorpusInstruction, Operation as CorpusOperation,
+    Program as CorpusProgram, Wire,
 };
 pub mod exchange;
 mod features;
@@ -364,10 +365,12 @@ fn run_impl(
             &mut operations,
             options.preview_stages,
         )?;
-        ensure!(
-            text_only || !documents.is_empty(),
-            "语料分支中没有剩余文档，请检查筛选与路由条件"
-        );
+        if !text_only && documents.is_empty() {
+            return Err(
+                anyhow::anyhow!("语料分支中没有剩余文档，请检查筛选与路由条件")
+                    .context(CorpusFailure::Stream(1)),
+            );
+        }
         batches.push("corpus_graph");
     } else if !options.corpus_stages.is_empty() {
         progress(0.10, "处理元数据、筛选与抽样");
@@ -379,10 +382,12 @@ fn run_impl(
             &mut operations,
             options.preview_stages,
         )?;
-        ensure!(
-            text_only || !documents.is_empty(),
-            "语料处理后没有剩余文档，请检查筛选与抽样条件"
-        );
+        if !text_only && documents.is_empty() {
+            return Err(
+                anyhow::anyhow!("语料处理后没有剩余文档，请检查筛选与抽样条件")
+                    .context(CorpusFailure::Stream(1)),
+            );
+        }
         batches.push("corpus_selection");
     }
     let inspection_start = Instant::now();
@@ -562,6 +567,7 @@ fn run_impl(
     batches.extend(analysis_steps);
     operations.extend(ops);
     analysis.extra.append(&mut tables.extra);
+    analysis.instances.append(&mut tables.instances);
     analysis.audit_table.append(&mut tables.audit_table);
     tables = analysis;
     let mut keyword_prefixes = std::collections::BTreeMap::new();

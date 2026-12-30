@@ -105,6 +105,10 @@ catalog! {
          "按比例分组，列出每篇文档所属的组",
          "十篇按七三分 → 甲组七篇，乙组三篇",
          "语料", "文档分组表", "语料切分 拆分文档 比例 训练集 测试集 按原序 分配表 种子"),
+        ("select_partition",TableRowsSplit,"按分组回选语料",
+        "按文档编号取回一个或多个组，也能把分组写入新字段",
+        "切分后选 test → 只给测试集分词",
+        "文档分配表或时段表","回选后语料","分区 回选 训练集 测试集 字段 时段 语料切分 标签 子集"),
         ("bucket_by_time", CalendarRange, "按时间段分组",
          "按一年、五年或十年给文档分组",
          "五年一组，2023 → 2021-2025",
@@ -435,6 +439,7 @@ mod tests {
         let mut kinds = HashSet::new();
         for (kind, title) in standard
             .chain(textflow_core::semantic::NODES.iter().copied())
+            .chain(textflow_core::workflow::DOCUMENT_NODES.iter().copied())
             .chain(textflow_core::views::NODES.iter().copied())
         {
             assert!(kinds.insert(kind), "duplicate built-in {kind}");
@@ -442,7 +447,10 @@ mod tests {
             assert!(card.matches(title), "{kind} must match {title}");
             assert!(card.matches(kind));
         }
-        assert_eq!(kinds.len(), 63 + textflow_core::views::NODES.len());
+        assert_eq!(
+            kinds.len(),
+            63 + textflow_core::workflow::DOCUMENT_NODES.len() + textflow_core::views::NODES.len()
+        );
         assert_eq!(ENTRIES.len(), kinds.len());
         assert!(entry("wasm_abc").is_none());
         assert!(entry("future_node").is_none());

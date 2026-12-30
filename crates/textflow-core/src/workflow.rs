@@ -7,6 +7,8 @@ mod components;
 pub use components::{Component, Fragment, RECIPES, Recipe, Socket};
 mod connections;
 mod defaults;
+pub(crate) mod documents;
+pub use documents::DOCUMENT_NODES;
 mod experiments;
 pub use experiments::{
     Axis, ExperimentForecast, MAX_AXES, MAX_COMBINATIONS, expand_grid, experiment_stamp,

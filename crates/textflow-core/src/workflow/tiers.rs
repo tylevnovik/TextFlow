@@ -332,6 +332,8 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             require(get("_sample_by") != "ratio", "_sample_by", "size")
         }
         ("sample_corpus", "sample_ratio") => equals("_sample_by", "ratio"),
+        ("select_partition", "partition_field") => equals("mode", "annotate"),
+        ("select_partition", "labels_text") => equals("mode", "select"),
         ("split_corpus", "seed") => equals("split_strategy", "ratio"),
         ("keyword_extraction", "project_scoring") => require(
             !matches!(method, "c_value" | "nc_value"),

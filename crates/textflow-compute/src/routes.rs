@@ -167,6 +167,11 @@ pub(super) fn run(
             if let Some(scope) = error.downcast_mut::<crate::AnalysisFailure>() {
                 scope.route = i + 1;
             }
+            if let Some(crate::CorpusFailure::Stream(route)) =
+                error.downcast_mut::<crate::CorpusFailure>()
+            {
+                *route = i + 1;
+            }
             error
         })
     };

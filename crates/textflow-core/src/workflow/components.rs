@@ -116,6 +116,43 @@ pub const RECIPES: &[Recipe] = &[
             ("ranking_chart", 1, "weighted_terms", "terms_in"),
         ],
     },
+    Recipe {
+        key: "prepare",
+        title: "清洗、规范化与分词",
+        links: &[],
+        steps: &[
+            ("corpus_input", 0, "", ""),
+            ("clean_text", 0, "corpus", "corpus_in"),
+            ("normalize_text", 1, "clean_corpus", "corpus_in"),
+            ("tokenize", 2, "normalized_corpus", "corpus_in"),
+            ("filter_terms", 3, "token_corpus", "token_corpus_in"),
+        ],
+    },
+    Recipe {
+        key: "partition",
+        title: "切分语料并分别统计词频",
+        links: &[],
+        steps: &[
+            ("corpus_input", 0, "", ""),
+            ("split_corpus", 0, "corpus", "corpus_in"),
+            (
+                "select_partition",
+                1,
+                "split_assignment_table",
+                "assignment_in",
+            ),
+            ("tokenize", 2, "selected_corpus", "corpus_in"),
+            ("frequency_statistics", 3, "token_corpus", "token_corpus_in"),
+            (
+                "select_partition",
+                1,
+                "split_assignment_table",
+                "assignment_in",
+            ),
+            ("tokenize", 5, "selected_corpus", "corpus_in"),
+            ("frequency_statistics", 6, "token_corpus", "token_corpus_in"),
+        ],
+    },
 ];
 
 impl Workflow {
@@ -468,7 +505,7 @@ impl Workflow {
         let mut created = Vec::new();
         let mut positions = BTreeMap::<usize, usize>::new();
         let text = recipe.steps[0].0 == "corpus_input";
-        let has_tokens = text
+        let has_tokens = recipe.steps.get(1).is_some_and(|s| s.0 == "tokenize")
             && self
                 .nodes
                 .iter()
@@ -507,6 +544,18 @@ impl Workflow {
                 .definition(kind)
                 .with_context(|| format!("缺少节点 {kind}"))?;
             let id = g.add_for_corpus(def, pos, &ws.corpus);
+            if recipe.key == "partition" && i >= 2 {
+                let (name, title) = if i < 5 {
+                    ("train", "训练集")
+                } else {
+                    ("test", "测试集")
+                };
+                let n = g.node_mut(&id).unwrap();
+                n.label = format!("{title} · {}", n.label);
+                if kind == "select_partition" {
+                    n.config["labels_text"] = name.into();
+                }
+            }
             if i > skip {
                 let parent = &order[predecessor];
                 g.connect(parent, out, &id, input, &ws.port_compatibility)?;
@@ -619,18 +668,14 @@ mod tests {
         port_compatibility: Compatibility,
     }
     fn workspace() -> Result<Workspace> {
-        let c: Catalog =
-            serde_json::from_str(include_str!("../../../../resources/native-catalog.json"))?;
-        let mut ws = Workspace {
+        let mut value: Value = serde_json::from_slice(crate::native_index::BUNDLED)?;
+        crate::native_index::register_nodes(&mut value)?;
+        let c: Catalog = serde_json::from_value(value)?;
+        let ws = Workspace {
             node_definitions: c.node_definitions.into(),
             port_compatibility: c.port_compatibility,
             ..Default::default()
         };
-        for d in crate::views::definitions() {
-            ws.node_definitions
-                .to_mut()
-                .push(serde_json::from_value(d)?);
-        }
         Ok(ws)
     }
     #[test]

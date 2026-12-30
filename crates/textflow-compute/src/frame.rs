@@ -407,6 +407,8 @@ fn sort(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
 /// are obtained from the actual run and are never guessed from another branch.
 pub fn columns(key: &str) -> &'static [&'static str] {
     match crate::result_base(key) {
+        "time_bucket_assignments" => &["doc_id", "title", "year", "time_bucket"],
+        "split_assignments" => &["doc_id", "title", "split_name"],
         "frequency_table" => &[
             "term",
             "tf",

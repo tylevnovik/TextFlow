@@ -4,6 +4,7 @@
 use super::{
     CorpusStep, Document, StageRun, Tables, lookup,
     partitions::{Split, TimeBucket},
+    selection::{Assignment, Selection},
 };
 use crate::Condition;
 use anyhow::{Context, Result, ensure};
@@ -34,6 +35,7 @@ pub enum Operation {
     MergeCorpora(Merge),
     BucketByTime(TimeBucket),
     SplitCorpus(Split),
+    SelectPartition(Selection),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,12 +52,30 @@ pub struct Program {
     pub output: Wire,
 }
 
+/// Preserve the document operator identity across analysis routes. A stream
+/// failure stops one tokenizer, not another consumer of the same partition.
+#[derive(Debug)]
+pub enum CorpusFailure {
+    Node(String),
+    Stream(usize),
+}
+impl std::fmt::Display for CorpusFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Node(_) => write!(f, "未能处理此语料分支"),
+            Self::Stream(n) => write!(f, "第 {n} 条分词路径没有可用文档"),
+        }
+    }
+}
+
 #[derive(Default)]
-struct Streams {
+struct Streams<'a> {
+    assignments: HashMap<&'a str, Assignment<'a>>,
+    ordinals: HashMap<&'static str, usize>,
     uses: HashMap<Wire, usize>,
     data: HashMap<Wire, Arc<Vec<Document>>>,
 }
-impl Streams {
+impl Streams<'_> {
     fn publish(&mut self, node: &str, unmatched: bool, docs: Vec<Document>) {
         let wire = Wire {
             node: node.to_string(),
@@ -106,81 +126,160 @@ impl Program {
                         || matches!(node.action, Operation::MergeCorpora(_))),
                 "请检查语料分支的输入数量"
             );
-            let clock = Instant::now();
-            let input = streams.read(&node.inputs[0])?;
-            let n = input.len();
-            let op = match &node.action {
-                Operation::Process(step) => {
-                    let mut seq = Arc::unwrap_or_clone(input);
-                    let mut trace = BTreeMap::new();
-                    super::apply(std::slice::from_ref(step), &mut seq, t, &mut trace, preview)?;
-                    streams.publish(&node.id, false, seq);
-                    trace.pop_first().context("缺少处理记录")?.1
-                }
-                Operation::ConditionalRouter(cfg) => {
-                    let predicate = cfg.compile()?;
-                    let (hit, miss): (Vec<_>, Vec<_>) = Arc::unwrap_or_clone(input)
-                        .into_iter()
-                        .partition(|d| predicate.matches(&lookup(d, cfg.field.trim())));
-                    let summary = cfg.summary(&predicate, hit.len(), miss.len(), true);
-                    let mut run = StageRun::elapsed(clock, "按语料字段分流", n, hit.len());
-                    run.details = summary.clone();
-                    if preview {
-                        run.samples = sample(&hit);
-                        run.details["unmatched_preview"] = Value::Array(sample(&miss));
-                    }
-                    t.extra.insert("conditional_route_summary", vec![summary]);
-                    streams.publish(&node.id, false, hit);
-                    streams.publish(&node.id, true, miss);
-                    run
-                }
-                Operation::MergeCorpora(cfg) => {
-                    ensure!(
-                        matches!(cfg.strategy.as_str(), "" | "append" | "dedupe"),
-                        "未知语料合并策略"
-                    );
-                    let mut out = Arc::unwrap_or_clone(input);
-                    for base in &node.inputs[1..] {
-                        out.extend(Arc::unwrap_or_clone(streams.read(base)?));
-                    }
-                    let total = out.len();
-                    let mut seen = HashSet::new();
-                    out.retain(|d| seen.insert(d.doc_id.clone()));
-                    ensure!(
-                        cfg.strategy == "dedupe" || out.len() == total,
-                        "合并后有重复文档编号，请选择去重追加或先区分来源"
-                    );
-                    let mut run = StageRun::elapsed(clock, "按连线顺序合并语料", total, out.len());
-                    run.details = json!({"strategy":cfg.strategy,"inputs":node.inputs.len(),"removed":total-out.len()});
-                    if preview {
-                        run.samples = sample(&out);
-                    }
-                    streams.publish(&node.id, false, out);
-                    run
-                }
-                op => {
-                    let (key, method, rows) = match op {
-                        Operation::BucketByTime(cfg) => {
-                            ("time_bucket_assignments", "时间分桶", cfg.assign(&input)?)
-                        }
-                        Operation::SplitCorpus(cfg) => {
-                            ("split_assignments", cfg.method(), cfg.assign(&input)?)
-                        }
-                        _ => unreachable!(),
-                    };
-                    ensure!(!t.extra.contains_key(key), "重复的数据表 {key}");
-                    let mut run = StageRun::elapsed(clock, method, n, rows.len());
-                    if preview {
-                        run.samples = rows.iter().take(5).cloned().collect();
-                    }
-                    t.extra.insert(key, rows);
-                    run
-                }
-            };
+            let op = node
+                .apply(&mut streams, t, preview)
+                .with_context(|| CorpusFailure::Node(node.id.clone()))?;
             ops.insert(format!("@{}", node.id), op);
         }
         *docs = Arc::unwrap_or_clone(streams.read(&self.output)?);
         Ok(())
+    }
+}
+
+impl Instruction {
+    fn apply<'a>(
+        &'a self,
+        streams: &mut Streams<'a>,
+        t: &mut Tables,
+        preview: bool,
+    ) -> Result<StageRun> {
+        let clock = Instant::now();
+        let input = streams.read(&self.inputs[0])?;
+        let n = input.len();
+        let op = match &self.action {
+            Operation::Process(step) => {
+                let mut seq = Arc::unwrap_or_clone(input);
+                let mut trace = BTreeMap::new();
+                super::apply(std::slice::from_ref(step), &mut seq, t, &mut trace, preview)?;
+                streams.publish(&self.id, false, seq);
+                trace.pop_first().context("缺少处理记录")?.1
+            }
+            Operation::ConditionalRouter(cfg) => {
+                let predicate = cfg.compile()?;
+                let (hit, miss): (Vec<_>, Vec<_>) = Arc::unwrap_or_clone(input)
+                    .into_iter()
+                    .partition(|d| predicate.matches(&lookup(d, cfg.field.trim())));
+                let summary = cfg.summary(&predicate, hit.len(), miss.len(), true);
+                let mut run = StageRun::elapsed(clock, "按语料字段分流", n, hit.len());
+                run.details = summary.clone();
+                if preview {
+                    run.samples = sample(&hit);
+                    run.details["unmatched_preview"] = Value::Array(sample(&miss));
+                }
+                t.extra.insert("conditional_route_summary", vec![summary]);
+                streams.publish(&self.id, false, hit);
+                streams.publish(&self.id, true, miss);
+                run
+            }
+            Operation::MergeCorpora(cfg) => {
+                ensure!(
+                    matches!(cfg.strategy.as_str(), "" | "append" | "dedupe"),
+                    "未知语料合并策略"
+                );
+                let mut out = Arc::unwrap_or_clone(input);
+                for base in &self.inputs[1..] {
+                    out.extend(Arc::unwrap_or_clone(streams.read(base)?));
+                }
+                let total = out.len();
+                let mut seen = HashSet::new();
+                out.retain(|d| seen.insert(d.doc_id.clone()));
+                ensure!(
+                    cfg.strategy == "dedupe" || out.len() == total,
+                    "合并后有重复文档编号，请选择去重追加或先区分来源"
+                );
+                let mut run = StageRun::elapsed(clock, "按连线顺序合并语料", total, out.len());
+                run.details = json!({"strategy":cfg.strategy,"inputs":self.inputs.len(),"removed":total-out.len()});
+                if preview {
+                    run.samples = sample(&out);
+                }
+                streams.publish(&self.id, false, out);
+                run
+            }
+            Operation::SelectPartition(cfg) => {
+                let link = streams
+                    .assignments
+                    .get(cfg.assignment.as_str())
+                    .context("请连接已生成的分配表")?;
+                let (out, details) =
+                    cfg.apply(&self.inputs[0], link, t, Arc::unwrap_or_clone(input))?;
+                let mut run = StageRun::elapsed(
+                    clock,
+                    if details["metadata_field"].is_string() {
+                        "按编号写入分组字段"
+                    } else {
+                        "按编号回选文档"
+                    },
+                    n,
+                    out.len(),
+                );
+                run.details = details;
+                if preview {
+                    run.samples = sample(&out);
+                }
+                streams.publish(&self.id, false, out);
+                run
+            }
+            op => {
+                let (key, column, method, rows) = match op {
+                    Operation::BucketByTime(cfg) => (
+                        "time_bucket_assignments",
+                        "time_bucket",
+                        "时间分桶",
+                        cfg.assign(&input)?,
+                    ),
+                    Operation::SplitCorpus(cfg) => (
+                        "split_assignments",
+                        "split_name",
+                        cfg.method(),
+                        cfg.assign(&input)?,
+                    ),
+                    _ => unreachable!(),
+                };
+                let ordinal = streams.ordinals.entry(key).or_insert(0);
+                *ordinal += 1;
+                let instance = crate::result_key(key, *ordinal);
+                let mut run = StageRun::elapsed(clock, method, n, rows.len());
+                if preview {
+                    run.samples = rows.iter().take(5).cloned().collect();
+                }
+                run.details = json!({"assigned":rows.len(),"unassigned":n-rows.len(),"field":column,
+                    "unassigned_reason":if n==rows.len(){""}else{"未填写年份或无法读为整数"}});
+                streams.assignments.insert(
+                    self.id.as_str(),
+                    Assignment {
+                        source: &self.inputs[0],
+                        base: key,
+                        key: instance.clone(),
+                        column,
+                    },
+                );
+                if *ordinal == 1 {
+                    ensure!(
+                        t.extra.insert(key, rows).is_none(),
+                        "重复的数据表 {instance}"
+                    );
+                } else {
+                    let mut table = Box::<Tables>::default();
+                    table.extra.insert(key, rows);
+                    let label = format!("{} · {}", crate::exchange::table_label(key), ordinal);
+                    ensure!(
+                        t.instances
+                            .insert(
+                                instance,
+                                crate::Instance {
+                                    label,
+                                    base: key,
+                                    rows: table
+                                }
+                            )
+                            .is_none(),
+                        "分配表编号重复"
+                    );
+                }
+                run
+            }
+        };
+        Ok(op)
     }
 }
 
