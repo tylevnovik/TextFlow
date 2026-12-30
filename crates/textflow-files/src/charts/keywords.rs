@@ -42,6 +42,7 @@ pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
         "个项目关键词  ·  按综合得分优先排布",
         "keyword_wordcloud",
         &PALETTE,
+        &mut Vec::new(),
     )
 }
 pub(super) fn weighted_cloud(
@@ -50,6 +51,7 @@ pub(super) fn weighted_cloud(
     caption: &str,
     key: &str,
     palette: &[&str],
+    marks: &mut Vec<super::figure::Mark>,
 ) -> Result<Option<Chart>> {
     let Some((_, peak)) = words.first() else {
         return Ok(None);
@@ -92,6 +94,13 @@ pub(super) fn weighted_cloud(
                     r#"<g><title>{0} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="600" fill="{color}">{0}</text></g>"#,
                     escape(&clip(term, 36))
                 );
+                marks.push(super::figure::Mark {
+                    row: i,
+                    x: hit.x - hit.w * 0.5,
+                    y: hit.y - hit.h * 0.5,
+                    w: hit.w,
+                    h: hit.h,
+                });
                 placed.push(hit);
                 break;
             }

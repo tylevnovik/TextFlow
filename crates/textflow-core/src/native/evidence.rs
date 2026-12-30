@@ -1,0 +1,370 @@
+//! Walk the archived input slots of a row, never the current draft or corpus.
+//! Row offsets have meaning inside one (run, artifact) pair only.
+use super::{
+    Task,
+    concordance::{self, Target},
+    store, table_source,
+};
+use crate::{
+    model::{field, rows},
+    repository::{self, ProjectSource},
+};
+use anyhow::{Context, Result, ensure};
+use flate2::{Compression, read::GzDecoder, write::GzEncoder};
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    io::{BufReader, Read, Write},
+    path::Path,
+};
+use textflow_compute::{
+    Document, RunControl,
+    frame::{Frame, Origin},
+    result_base, result_key,
+};
+
+const MAX_LINKS: usize = 400_000;
+const MAX_PIN: usize = 96 << 20;
+const MAX_ARCHIVE: usize = 256 << 20;
+type Ids = BTreeSet<usize>;
+type LinkMap = (Vec<String>, Vec<Vec<Origin>>);
+#[derive(Serialize, Deserialize)]
+pub(super) struct Pinned {
+    query: Value,
+    steps: Vec<Value>,
+    pub(super) rows: Vec<Value>,
+    notes: BTreeSet<String>,
+}
+fn archived<T: DeserializeOwned>(blob: &[u8]) -> Result<T> {
+    let mut reader = BufReader::new(GzDecoder::new(blob).take((MAX_ARCHIVE + 1) as u64));
+    let out = serde_json::from_reader(&mut reader).context("无法读取原运行中的来源数据")?;
+    ensure!(reader.get_ref().limit() > 0, "单张来源表解压超过 256 MiB");
+    Ok(out)
+}
+fn find_run<'a>(m: &'a Value, id: &str) -> Result<&'a Value> {
+    rows(&m["run_history"])
+        .iter()
+        .find(|r| r["run_id"] == id && matches!(field(r, "status"), "completed" | "partial"))
+        .context("找不到有可用结果的原运行记录")
+}
+fn header<'a>(run: &'a Value, key: &str) -> Option<&'a Value> {
+    rows(&run["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == key && a["kind"] == "table")
+}
+fn data(db: &Connection, run: &Value, key: &str) -> Result<Vec<Value>> {
+    let a = header(run, key).with_context(|| format!("原运行缺少表「{key}」"))?;
+    let (len,bytes):(i64,Vec<u8>)=db.query_row(
+        "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table' AND length(payload_json_gz)<=?3",
+        rusqlite::params![field(a,"artifact_id"),field(run,"run_id"),MAX_ARCHIVE as i64],|r|Ok((r.get(0)?,r.get(1)?))
+    ).with_context(||format!("无法读取原运行中「{key}」的快照"))?;
+    let values: Vec<Value> = archived(&bytes)?;
+    ensure!(
+        len == values.len() as i64 && a["row_count"] == len,
+        "归档表「{key}」的行数不符"
+    );
+    Ok(values)
+}
+fn links(db: &Connection, run: &Value, a: &Value) -> Result<LinkMap> {
+    let bytes:Vec<u8>=db.query_row(
+        "SELECT payload_gz FROM workflow_origins WHERE artifact_id=?1 AND run_id=?2 AND length(payload_gz)<=?3",
+        rusqlite::params![field(a,"artifact_id"),field(run,"run_id"),MAX_ARCHIVE as i64],|r|r.get(0)
+    ).context("该产物的来源索引不可用")?;
+    let map: LinkMap = archived(&bytes)?;
+    ensure!(a["row_count"] == map.1.len(), "来源索引与归档表行数不符");
+    Ok(map)
+}
+
+struct Walk<'a> {
+    workspace: &'a Path,
+    source: &'a ProjectSource,
+    db: &'a Connection,
+    meta: &'a Value,
+    pid: &'a str,
+    control: &'a RunControl,
+    seen: BTreeMap<(String, String), Ids>,
+    pending: VecDeque<(String, String, Ids)>,
+    size: usize,
+    links: usize,
+    proof: Pinned,
+    cache: Option<concordance::CorpusCache>,
+    originals: HashMap<String, HashMap<String, Document>>,
+}
+impl Walk<'_> {
+    fn schedule(&mut self, run: &str, key: &str, mut ids: Ids) -> Result<()> {
+        self.links += ids.len();
+        ensure!(
+            self.links <= MAX_LINKS,
+            "回查超过 40 万条来源，请先缩小选集"
+        );
+        let seen = self.seen.entry((run.into(), key.into())).or_default();
+        ids.retain(|i| seen.insert(*i));
+        if !ids.is_empty() {
+            self.pending.push_back((run.into(), key.into(), ids))
+        }
+        Ok(())
+    }
+    fn push(&mut self, row: Value) -> Result<()> {
+        self.size += serde_json::to_vec(&row)?.len();
+        ensure!(
+            self.size <= MAX_PIN && self.proof.rows.len() < 100_000,
+            "证据超过 96 MiB 或 10 万条，请缩小选集"
+        );
+        self.proof.rows.push(row);
+        Ok(())
+    }
+    fn walk(&mut self) -> Result<()> {
+        while let Some((rid, key, ids)) = self.pending.pop_front() {
+            self.control.check()?;
+            let run = find_run(self.meta, &rid)?;
+            if let Some(a) = header(run, &key) {
+                let n = field(a, "node_id");
+                let op = &run["execution_plan"]["operations"][format!("@{n}")]["details"];
+                self.proof.steps.push(
+                    json!({"run_id":rid,"key":key,"node_id":n,"artifact_id":a["artifact_id"],
+                    "rows":ids,"total":a["row_count"],"exclusions":op["exclusions"]}),
+                );
+                if a["has_origins"] == true {
+                    let (keys, map) = links(self.db, run, a)?;
+                    let mut inputs = vec![Ids::new(); keys.len()];
+                    let mut count = 0;
+                    for &i in &ids {
+                        for &Origin(slot, j) in map.get(i).context("来源索引行号越界")? {
+                            inputs
+                                .get_mut(slot as usize)
+                                .context("来源索引端口越界")?
+                                .insert(j);
+                            count += 1;
+                            ensure!(count <= MAX_LINKS, "关联行过多，请缩小选集");
+                        }
+                    }
+                    if count == 0 {
+                        self.proof
+                            .notes
+                            .insert(format!("{key} 没有贡献行，空单元不能解释为观测到零值。"));
+                    }
+                    for (parent, set) in keys.iter().zip(inputs) {
+                        self.schedule(&rid, parent, set)?;
+                    }
+                    continue;
+                }
+                if op["source"] == "history" && !field(op, "artifact_id").is_empty() {
+                    let (prior, parent) = rows(&self.meta["run_history"])
+                        .iter()
+                        .find_map(|r| {
+                            rows(&r["artifacts"])
+                                .iter()
+                                .find(|old| {
+                                    old["artifact_id"] == op["artifact_id"]
+                                        && old["kind"] == "table"
+                                })
+                                .map(|old| (field(r, "run_id"), field(old, "result_key")))
+                        })
+                        .context("历史表原件不可用")?;
+                    ensure!(prior != rid, "历史表不可指向当前运行");
+                    self.schedule(prior, parent, ids)?;
+                    continue;
+                }
+                let table = data(self.db, run, &key)?;
+                self.leaf(run, &key, &ids, &table)?;
+            } else {
+                // A checked reference deliberately has no duplicate payload in
+                // history. Use the original host grant and repeat its hash check.
+                let op = run["execution_plan"]["operations"]
+                    .as_object()
+                    .and_then(|all| {
+                        all.values()
+                            .map(|v| &v["details"])
+                            .find(|d| d["result_key"] == key && d["storage"] == "reference")
+                    })
+                    .with_context(|| {
+                        format!("当次运行未保存「{key}」的来源，不能用当前结果补齐")
+                    })?;
+                let f = table_source::read(
+                    self.db,
+                    self.workspace,
+                    self.pid,
+                    field(op, "id"),
+                    self.control,
+                )?;
+                ensure!(op["sha256"] == f.audit["sha256"], "来源摘要改变");
+                self.proof.steps.push(json!({"run_id":rid,"key":key,"rows":ids,"total":f.rows.len(),"sha256":op["sha256"]}));
+                self.leaf(run, &key, &ids, &f.rows)?;
+            }
+        }
+        Ok(())
+    }
+}
+mod leaves;
+
+pub(super) fn trace(
+    workspace: &Path,
+    source: &ProjectSource,
+    p: &Value,
+    save: bool,
+    mut task: Task<'_>,
+) -> Result<Value> {
+    let rid = field(p, "run_id");
+    let pid = field(p, "project_id");
+    task.step(0.04, "核对运行与产物")?;
+    let meta = repository::file(&store::child(source.root(), "project.json")?)?;
+    let db = source.db()?;
+    let run = find_run(&meta, rid)?;
+    let key = field(p, "result_key");
+    let a = header(run, key).context("原运行未保存这张表，请从运行记录选择表格产物")?;
+    ensure!(
+        p["artifact_id"].is_null() || a["artifact_id"] == p["artifact_id"],
+        "产物编号和来源范围不符"
+    );
+    let mode = p["mode"].as_str().unwrap_or("evidence");
+    ensure!(
+        matches!(mode, "evidence" | "selected" | "losses" | "upstream"),
+        "回查方式无效"
+    );
+    let (start, ids) = if mode == "losses" {
+        leaves::losses(&db, run, key)?
+    } else {
+        let set = if p["indices"].is_array() {
+            serde_json::from_value::<Ids>(p["indices"].clone())?
+        } else {
+            Ids::from([usize::try_from(
+                p["index"].as_u64().context("请先选择一条记录")?,
+            )?])
+        };
+        ensure!(
+            !set.is_empty()
+                && set.len() <= 10000
+                && set
+                    .last()
+                    .is_some_and(|&i| (i as u64) < a["row_count"].as_u64().unwrap_or(0)),
+            "选集超出原表或 1 万行上限"
+        );
+        (key.to_owned(), set)
+    };
+    let query = json!({"run_id":rid,"result_key":key,"artifact_id":a["artifact_id"],"mode":mode,"indices":ids});
+    let mut walk = Walk {
+        workspace,
+        source,
+        db: &db,
+        meta: &meta,
+        pid,
+        control: task.control,
+        seen: BTreeMap::new(),
+        pending: VecDeque::new(),
+        size: 0,
+        links: 0,
+        cache: None,
+        originals: HashMap::new(),
+        proof: Pinned {
+            query,
+            steps: vec![],
+            rows: vec![],
+            notes: BTreeSet::new(),
+        },
+    };
+    task.step(0.15, "读取当次输入，定位贡献记录")?;
+    if matches!(mode, "selected" | "upstream") {
+        let (base, subset) = if mode == "upstream" {
+            ensure!(a["has_origins"] == true, "这张表没有保存直接上游行号");
+            let (keys, map) = links(&db, run, a)?;
+            ensure!(keys.len() == 1, "有多个输入，请到需要的上游表固定选集");
+            let mut subset = Ids::new();
+            for i in ids {
+                for &Origin(slot, j) in map.get(i).context("行号超出来源范围")? {
+                    ensure!(slot == 0, "来源端口错误");
+                    subset.insert(j);
+                }
+            }
+            (keys[0].clone(), subset)
+        } else {
+            (start, ids)
+        };
+        let mut original = data(&db, run, &base)?;
+        walk.proof
+            .steps
+            .push(json!({"run_id":rid,"key":base,"rows":subset,"total":original.len()}));
+        for i in subset {
+            walk.push(original.get_mut(i).context("选集记录不在原表中")?.take())?;
+        }
+    } else {
+        walk.schedule(rid, &start, ids)?;
+        walk.walk()?;
+    }
+    let proof = walk.proof;
+    task.step(0.78, "核对选集与可固定的证据")?;
+    let bytes = serde_json::to_vec(&proof)?;
+    ensure!(bytes.len() <= MAX_PIN, "证据内容超过 96 MiB，请缩小选集");
+    let sha = table_source::sha(&bytes);
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::fast());
+    for part in bytes.chunks(128 << 10) {
+        task.control.check()?;
+        gzip.write_all(part)?;
+    }
+    let snapshot = gzip.finish()?;
+    let n = proof.rows.len();
+    let names: BTreeSet<_> = proof
+        .rows
+        .iter()
+        .filter_map(|r| {
+            r.get("doc_id")
+                .and_then(Value::as_str)
+                .map(|id| (field(r, "run_id"), id))
+        })
+        .collect();
+    let occurrences = proof
+        .rows
+        .iter()
+        .filter_map(|r| r["contribution"].as_u64())
+        .sum::<u64>();
+    if !save {
+        let offset = p["offset"]
+            .as_u64()
+            .unwrap_or(0)
+            .min(n.saturating_sub(1) as u64) as usize;
+        let limit = p["limit"].as_u64().unwrap_or(5).clamp(1, 50) as usize;
+        let mut steps = proof.steps;
+        for step in &mut steps {
+            let indices = rows(&step["rows"]);
+            let first: Vec<_> = indices
+                .iter()
+                .take(6)
+                .filter_map(|v| v.as_u64().map(|n| n + 1))
+                .collect();
+            *step = json!({"run_id":step["run_id"],"key":step["key"],"artifact_id":step["artifact_id"],
+                "total":step["total"],"selected":indices.len(),"examples":first,"exclusions":step["exclusions"]});
+        }
+        return Ok(
+            json!({"project_id":pid,"query":proof.query,"steps":steps,"notes":proof.notes,
+            "has_origins":a["has_origins"],"single_input":rows(&run["execution_plan"]["operations"][format!("@{}",field(a,"node_id"))]["details"]["input_tables"]).len()==1,"rows":&proof.rows[offset..n.min(offset+limit)],"row_count":n,
+            "offset":offset,"documents":names.len(),"occurrences":occurrences,"sha256":sha,"snapshot_bytes":snapshot.len()}),
+        );
+    }
+    ensure!(n > 0, "没有可固定的记录");
+    ensure!(
+        p["sha256"] == sha,
+        "内容或选择范围已变化，请重新查看后再固定"
+    );
+    let frame = Frame::from_rows(proof.rows)?;
+    let id = store::id("table-src");
+    let title = if matches!(mode, "selected" | "upstream") {
+        "选集"
+    } else {
+        "证据"
+    };
+    let info = json!({"id":id,"filename":format!("{title} · {key} · {} 行",n),"format":"evidence","storage":"snapshot",
+        "columns":frame.columns,"row_count":n,"sha256":sha,"source_bytes":bytes.len(),"snapshot_bytes":snapshot.len(),
+        "created_at":store::now()?,"origin_run":rid,"origin_key":key,"origin_artifact":a["artifact_id"],"mode":mode});
+    task.commit("核对证据版本", "将原运行的记录固定到项目")?;
+    store::mutate(source.root(), pid, |db, m| {
+        if let Some(existing) = rows(&m["table_sources"])
+            .iter()
+            .find(|entry| entry["format"] == "evidence" && entry["sha256"] == sha)
+        {
+            return Ok(json!({"project_id":pid,"source":existing,"existing":true}));
+        }
+        table_source::record(db, m, &info, Some(&snapshot))?;
+        Ok(json!({"project_id":pid,"source":info}))
+    })
+}

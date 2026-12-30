@@ -40,6 +40,7 @@ pub fn result_base(key: &str) -> &str {
         && !index.starts_with(['0', '+'])
         && (operator(base).is_some()
             || crate::frame::STEPS.iter().any(|v| v.2 == base)
+            || crate::frame::object::OPS.iter().any(|v| v.out == base)
             || matches!(
                 base,
                 "joined_table"

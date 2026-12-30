@@ -8,6 +8,7 @@ pub(crate) use counts::SavedCounts;
 pub mod concordance;
 mod corpus;
 mod dictionary;
+mod evidence;
 mod experiments;
 mod mapping;
 pub(crate) mod models;
@@ -127,6 +128,8 @@ pub(crate) fn dispatch(
             | ImportDictionarySheet
             | ExportDictionarySheet
             | ImportProjectFiles
+            | TraceEvidence
+            | PinEvidence
             | InspectTableSource
             | StoreTableSource
             | UpdateCorpusDocument
@@ -168,6 +171,13 @@ pub(crate) fn dispatch(
             );
             match action {
                 SaveProject => projects::save(dir, p, session),
+                TraceEvidence | PinEvidence => evidence::trace(
+                    &cfg.workspace,
+                    src,
+                    p,
+                    action == PinEvidence,
+                    Task::start(&session.control, emit),
+                ),
                 InspectTableSource | StoreTableSource => table_source::select(
                     &cfg.workspace,
                     dir,

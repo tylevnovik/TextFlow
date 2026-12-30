@@ -159,6 +159,11 @@ fn joined_tables_are_not_overwritten_and_reopen_with_immediate_provenance() -> R
     );
     assert_eq!(p.results["grouped_rows"][1], json!({"name":"Beta","s":2.}));
     assert_eq!(rows(&p.results["report_files"]).len(), 3);
+    let trace = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"grouped_rows","index":0});
+    let proof = c.session.execute(TraceEvidence, &trace, |_| {})?.value;
+    assert_eq!(proof["row_count"], 4);
+    assert_eq!(proof["documents"], 0);
+    assert_eq!(rows(&proof["steps"]).len(), 6);
     let op = &c.last()["execution_plan"]["operations"][format!("@{y}")];
     assert_eq!(op["details"]["estimated_rows"], 4);
     assert_eq!(
@@ -325,7 +330,12 @@ fn snapshots_survive_edits_and_checked_references_reject_same_size_changes() -> 
                     .to_string()
             )
         );
+        let trace = json!({"project_id":c.pid,"run_id":prev,"result_key":"sorted_rows","index":0});
+        let proof = c.session.execute(TraceEvidence, &trace, |_| {})?.value;
+        assert_eq!(proof["rows"][0]["source_row"], 2);
         fs::write(&path, changed)?;
+        let after = c.session.execute(TraceEvidence, &trace, |_| {});
+        assert_eq!(after.is_ok(), mode == "snapshot");
         if mode == "snapshot" {
             c.run()?;
             assert_eq!(
@@ -473,5 +483,133 @@ fn ntrs_recipe_analyzes_the_same_documents_with_and_without_grouping() -> Result
         c.ws.current_project.as_ref().unwrap().results["matrix_metrics"],
         metrics
     );
+    Ok(())
+}
+
+#[test]
+fn evidence_from_chart_can_be_pinned_and_reused_but_never_guesses_document_identity() -> Result<()>
+{
+    let mut c = Case::new()?;
+    let input = c.node(
+        "table_input",
+        json!({"table_text":"term,n,doc_id\nalpha,5,A\nbeta,1,B\nalpha,3,C"}),
+    );
+    let map = c.node(
+        "map_terms",
+        json!({"term_field":"term","weight_field":"n","combine":"sum"}),
+    );
+    let cloud = c.node("word_cloud", json!({}));
+    c.wire(&input, &map)?;
+    c.edge(&map, "weighted_terms", &cloud, "terms_in")?;
+    c.run()?;
+    let mut p =
+        json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"term_cloud","index":0});
+    let v = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+    assert_eq!(v["row_count"], 2);
+    assert_eq!(v["documents"], 0);
+    assert_eq!(v["rows"][0]["source_row"], 1);
+    assert_eq!(v["rows"][1]["source_row"], 3);
+    assert_eq!(rows(&v["steps"]).len(), 3);
+    assert!(c.session.execute(PinEvidence, &p, |_| {}).is_err());
+    p["sha256"] = v["sha256"].clone();
+    let info = c.session.execute(PinEvidence, &p, |_| {})?.value["source"].clone();
+    assert_eq!(info["snapshot_bytes"], v["snapshot_bytes"]);
+    assert_eq!(
+        c.session.execute(PinEvidence, &p, |_| {})?.value["existing"],
+        true
+    );
+    p["mode"] = "upstream".into();
+    assert!(c.session.execute(PinEvidence, &p, |_| {}).is_err());
+    let selection = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+    assert_eq!(selection["rows"][0]["weight"], 8.);
+    c.open()?;
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().table_sources.len(),
+        1
+    );
+    c.g = Workflow::default();
+    let id = c.node("table_input", json!({"artifact_id":info["id"]}));
+    let sink = c.node("save_csv", json!({}));
+    c.wire(&id, &sink)?;
+    c.run()?;
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["source_rows"],
+        v["rows"]
+    );
+    p["artifact_id"] = "other".into();
+    assert!(c.session.execute(TraceEvidence, &p, |_| {}).is_err());
+    Ok(())
+}
+#[test]
+fn ntrs_contributions_use_archived_originals_across_edits_and_history_roots() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    c.run()?;
+    let rid = c.last()["run_id"].clone();
+    let p = |key: &str| json!({"project_id":"project-open-papers-01","run_id":rid,"result_key":key,"index":0});
+    let counts = c
+        .session
+        .execute(TraceEvidence, &p("frequency_table"), |_| {})?
+        .value;
+    assert_eq!(counts["documents"], 110);
+    assert_eq!(counts["occurrences"], 112);
+    let track = c
+        .session
+        .execute(TraceEvidence, &p("term_year_table"), |_| {})?
+        .value;
+    assert_eq!(track["occurrences"], 13);
+    assert!(rows(&track["rows"]).iter().all(|r| r["year"] == 1991));
+    let pair = c
+        .session
+        .execute(TraceEvidence, &p("cooccurrence_table"), |_| {})?
+        .value;
+    let pr = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(
+        pair["occurrences"],
+        pr.results["cooccurrence_table"][0]["cooccurrence_count"]
+    );
+    let first = &counts["rows"][0];
+    let artifact = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "frequency_table")
+        .unwrap()["artifact_id"]
+        .clone();
+    c.session.execute(UpdateCorpusDocument,&json!({"project_id":c.pid,"document":{"doc_id":first["doc_id"],"title":"changed","raw_text":"changed text"}}),|_|{})?;
+    c.g = Workflow::default();
+    let input = c.node("table_input", json!({"artifact_id":artifact}));
+    let map = c.node(
+        "map_terms",
+        json!({"term_field":"term","weight_field":"tf"}),
+    );
+    let chart = c.node("ranking_chart", json!({}));
+    c.wire(&input, &map)?;
+    c.edge(&map, "weighted_terms", &chart, "terms_in")?;
+    c.run()?;
+    let replay=c.session.execute(TraceEvidence,&json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"term_ranking","index":0}),|_|{})?.value;
+    assert_eq!(replay["occurrences"], 112);
+    assert_eq!(replay["rows"], counts["rows"]);
+    assert_eq!(replay["steps"][3]["run_id"], rid);
+    Ok(())
+}
+#[test]
+fn ntrs_excluded_patent_has_archived_text_and_no_retained_terms() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-patents-02".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    c.run()?;
+    for key in ["clustering_result", "document_topic_table"] {
+        let p = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":key,"mode":"losses"});
+        let lost = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+        assert_eq!(lost["row_count"], 1);
+        assert_eq!(lost["steps"][0]["total"], 180);
+        let r = &lost["rows"][0];
+        assert_eq!(r["kept_tokens"], 0);
+        assert_eq!(r["doc_id"], "NTRS-19780005931");
+        assert!(!field(r, "raw_text").is_empty());
+        assert!(field(r, "exclusion").contains("保留词为空"));
+    }
     Ok(())
 }

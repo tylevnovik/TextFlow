@@ -273,6 +273,7 @@ fn score_evidence<'a>(key: &str, get: impl Fn(&'static str) -> &'a Value) -> Str
 #[derive(Default)]
 pub struct Plot {
     figure: Option<std::result::Result<std::sync::Arc<Image>, String>>,
+    marks: Vec<textflow_core::figure::Mark>,
     terms: Vec<(usize, String)>,
     ranks: Vec<(String, u64, usize)>,
     title: &'static str,
@@ -570,8 +571,11 @@ impl Plot {
                 serde_json::json!({"term":term, "weight":weight, "palette":cell(i,"palette"), "view_title":cell(i,"view_title")})
             }).collect::<Vec<_>>();
             plot.figure = Some(
-                textflow_core::figure::term_preview(key, &rows)
-                    .map(|png| std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, png)))
+                textflow_core::figure::term_scene(key, &rows)
+                    .map(|scene| {
+                        plot.marks = scene.marks;
+                        std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, scene.png))
+                    })
                     .map_err(|e| e.to_string()),
             );
             return plot;
@@ -835,6 +839,62 @@ impl Studio {
         }
     }
 
+    fn figure_marks(
+        &self,
+        image: &std::sync::Arc<Image>,
+        h: f32,
+        p: Palette,
+        cx: &Context<Self>,
+    ) -> Div {
+        let scale = ((h - 24.) / 740.)
+            .min((self.panel_width - 86.) / 1200.)
+            .max(0.01);
+        let plot = &self.analysis.plot;
+        let stage = div()
+            .relative()
+            .flex_shrink_0()
+            .w(px(1200. * scale))
+            .h(px(740. * scale))
+            .child(
+                img(image.clone())
+                    .object_fit(ObjectFit::Contain)
+                    .size_full(),
+            )
+            .children(plot.marks.iter().enumerate().filter_map(|(ordinal, m)| {
+                let (index, label) = plot.terms.get(m.row)?;
+                let index = *index;
+                let tip = format!("{label} · 单击定位，双击追溯来源");
+                let hit = div()
+                    .id(("figure-mark", ordinal))
+                    .size_full()
+                    .cursor_pointer()
+                    .rounded(px(3.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .hover(move |d| d.border_color(rgb(brand(p))).bg(rgba(0x2599ef14)))
+                    .aria_label(tip.clone())
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                        s.select_chart_item(index, w, cx);
+                        if e.click_count() >= 2
+                            && s.grid.items.selected == Some(index)
+                            && s.can_trace()
+                        {
+                            s.request_trace(w, cx);
+                        }
+                    }));
+                Some(
+                    overview::tutorial::probe(format!("figure-hit-{ordinal}"), hit)
+                        .absolute()
+                        .left(px(m.x * scale))
+                        .top(px(m.y * scale))
+                        .w(px(m.w * scale))
+                        .h(px(m.h * scale)),
+                )
+            }));
+        row().w_full().justify_center().items_center().child(stage)
+    }
+
     pub(super) fn chart(&self, h: f32, p: Palette, cx: &Context<Self>) -> Div {
         let plot = &self.analysis.plot;
         let mut wrap = paper(p)
@@ -852,12 +912,7 @@ impl Studio {
             return match figure {
                 Ok(image) => wrap
                     .relative()
-                    .child(
-                        img(image.clone())
-                            .object_fit(ObjectFit::Contain)
-                            .w_full()
-                            .h(px((h - 24.).max(1.))),
-                    )
+                    .child(self.figure_marks(image, h, p, cx))
                     .child(
                         div()
                             .absolute()

@@ -990,6 +990,7 @@ impl Studio {
                         })),
                 )
             })
+            .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
             .when(self.evidence_target().is_some(), |d| {
                 let reader = if wide {
                     link("read-evidence", "查语境", p)

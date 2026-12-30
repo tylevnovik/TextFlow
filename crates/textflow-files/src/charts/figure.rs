@@ -5,18 +5,37 @@ use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, fs, path::Path};
 
-/// Render only the filtered, bounded chart rows. Use the same marks as PNG and HTML output.
+/// Hit targets are measured by the renderer, in the same 1200 × 740
+/// coordinate system as the export. The row indexes the supplied slice.
+#[derive(Clone, Copy, Debug)]
+pub struct Mark {
+    pub row: usize,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+pub struct Preview {
+    pub png: Vec<u8>,
+    pub marks: Vec<Mark>,
+}
+
 pub fn term_preview(key: &str, rows: &[serde_json::Value]) -> Result<Vec<u8>> {
+    Ok(term_scene(key, rows)?.png)
+}
+/// Render only the filtered, bounded chart rows. Use the same marks as PNG and HTML output.
+pub fn term_scene(key: &str, rows: &[serde_json::Value]) -> Result<Preview> {
     ensure!(
         matches!(key, "term_cloud" | "term_ranking") && !rows.is_empty() && rows.len() <= 160,
         "没有可绘制的词项或超出上限"
     );
     let sheet = crate::Sheet::json(key, "词项与权重", rows)?;
-    let chart =
-        super::mapped_chart(&sheet, key)?.ok_or_else(|| anyhow::anyhow!("没有正权重的词项"))?;
+    let mut marks = Vec::new();
+    let chart = super::mapped_scene(&sheet, key, &mut marks)?
+        .ok_or_else(|| anyhow::anyhow!("没有正权重的词项"))?;
     let mut bytes = Vec::new();
     super::render_png(&chart, &mut bytes, 96)?;
-    Ok(bytes)
+    Ok(Preview { png: bytes, marks })
 }
 
 #[derive(Debug, Serialize, Deserialize)]

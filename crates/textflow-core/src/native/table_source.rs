@@ -38,7 +38,7 @@ fn extension(path: &Path) -> Result<String> {
     );
     Ok(ext)
 }
-fn sha(bytes: &[u8]) -> String {
+pub(super) fn sha(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut hash = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -197,31 +197,18 @@ pub(super) fn select(
     info["created_at"] = store::now()?.into();
     task.commit("准备保存表格", "记录项目数据源")?;
     store::mutate(root, pid, |db, m| {
-        db.execute_batch(
-            "CREATE TABLE IF NOT EXISTS workflow_sources(
-            source_id TEXT PRIMARY KEY,meta_json TEXT NOT NULL, snapshot_gz BLOB);",
-        )?;
         if mode == "reference" {
             store::atomic(
                 &granted(workspace, pid, &id, true)?,
                 &json!({"path":path,"binding":store::digest(&info)?}),
             )?;
         }
-        db.execute(
-            "INSERT INTO workflow_sources(source_id,meta_json,snapshot_gz) VALUES(?1,?2,?3)",
-            params![
-                id,
-                info.to_string(),
-                (mode == "snapshot").then_some(stored.as_slice())
-            ],
+        record(
+            db,
+            m,
+            &info,
+            (mode == "snapshot").then_some(stored.as_slice()),
         )?;
-        if m.get("table_sources").is_none() {
-            m["table_sources"] = json!([]);
-        }
-        m["table_sources"]
-            .as_array_mut()
-            .context("项目表格目录已损坏")?
-            .push(info.clone());
         Ok(json!({"project_id":pid,"node_id":node,"source":info,"draft":request["draft"]}))
     })
 }
@@ -261,16 +248,49 @@ pub(super) fn read(
             && info["sha256"] == sha(&bytes),
         "表格内容校验失败，原文件或快照发生变化。若要使用新版本，请重新预览并确认"
     );
-    let (mut f, _) = decode(
-        &bytes,
-        field(&info, "format"),
-        serde_json::from_value(info["options"].clone())?,
-        control,
-    )?;
+    let mut f = if info["format"] == "evidence" {
+        let data: super::evidence::Pinned =
+            serde_json::from_slice(&bytes).context("无法读取已固定的证据")?;
+        Frame::from_rows(data.rows)?
+    } else {
+        decode(
+            &bytes,
+            field(&info, "format"),
+            serde_json::from_value(info["options"].clone())?,
+            control,
+        )?
+        .0
+    };
     ensure!(
         info["row_count"] == f.rows.len() && info["columns"] == json!(f.columns),
         "读取结果与确认时不同，请重新检查列名和行数"
     );
     f.audit = info;
     Ok(f)
+}
+
+pub(super) fn record(
+    db: &Connection,
+    m: &mut Value,
+    info: &Value,
+    snapshot: Option<&[u8]>,
+) -> Result<()> {
+    let id = field(info, "id");
+    ensure!(is_input(id), "项目来源编号不正确");
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS workflow_sources(
+            source_id TEXT PRIMARY KEY,meta_json TEXT NOT NULL, snapshot_gz BLOB);",
+    )?;
+    db.execute(
+        "INSERT INTO workflow_sources(source_id,meta_json,snapshot_gz) VALUES(?1,?2,?3)",
+        params![id, info.to_string(), snapshot],
+    )?;
+    if m.get("table_sources").is_none() {
+        m["table_sources"] = json!([]);
+    }
+    m["table_sources"]
+        .as_array_mut()
+        .context("项目表格目录已损坏")?
+        .push(info.clone());
+    Ok(())
 }

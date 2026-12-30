@@ -31,6 +31,8 @@ pub enum Action {
     ImportProjectFiles,
     InspectTableSource,
     StoreTableSource,
+    TraceEvidence,
+    PinEvidence,
     RunWorkflow,
     ExportProject,
     ExportProjectBackup,
@@ -93,6 +95,8 @@ impl Action {
             Self::InspectSources
                 | Self::InspectTableSource
                 | Self::StoreTableSource
+                | Self::TraceEvidence
+                | Self::PinEvidence
                 | Self::InstallModel
                 | Self::VerifyModel
                 | Self::ImportProjectFiles
@@ -126,6 +130,7 @@ impl Action {
                     | Self::LoadArtifactPreview
                     | Self::LoadArtifactPayload
                     | Self::ListRunArtifacts
+                    | Self::TraceEvidence
                     | Self::InspectSources
                     | Self::InspectTableSource
                     | Self::LoadTable

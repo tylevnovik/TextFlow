@@ -339,7 +339,7 @@ pub(crate) fn saved_cached(
     let project = repository::file(&store::child(root, "project.json")?)?;
     let run = rows(&project["run_history"])
         .iter()
-        .find(|r| field(r, "run_id") == id && r["status"] == "completed")
+        .find(|r| field(r, "run_id") == id && matches!(field(r, "status"), "completed" | "partial"))
         .context("找不到原运行记录")?;
     let key = field(p, "result_key");
     let stream = run["execution_plan"]["analysis_outputs"][key]["route"]

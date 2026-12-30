@@ -281,6 +281,9 @@ pub(crate) fn configured_with_sources(
     Ok(out)
 }
 fn mapped_chart(s: &Sheet<'_>, base: &str) -> Result<Option<Chart>> {
+    mapped_scene(s, base, &mut Vec::new())
+}
+fn mapped_scene(s: &Sheet<'_>, base: &str, marks: &mut Vec<figure::Mark>) -> Result<Option<Chart>> {
     let first = s.row(0)?;
     let title = escape(&clip(first["view_title"].as_str().unwrap_or(s.label), 18));
     let palette: &[&str] = match first["palette"].as_str() {
@@ -296,7 +299,7 @@ fn mapped_chart(s: &Sheet<'_>, base: &str) -> Result<Option<Chart>> {
             && w > 0.
             && w.is_finite()
         {
-            items.push((term.to_string(), w));
+            items.push((term.to_string(), w, i));
         }
     }
     if items.is_empty() {
@@ -304,19 +307,35 @@ fn mapped_chart(s: &Sheet<'_>, base: &str) -> Result<Option<Chart>> {
     }
     items.sort_by(|a, b| b.1.total_cmp(&a.1));
     if cloud {
-        return keywords::weighted_cloud(
-            &items,
+        let words = items
+            .iter()
+            .map(|(name, w, _)| (name.clone(), *w))
+            .collect::<Vec<_>>();
+        let chart = keywords::weighted_cloud(
+            &words,
             &title,
             &format!("项已排入 · 候选 {} 项", items.len()),
             base,
             palette,
-        );
+            marks,
+        )?;
+        for mark in marks {
+            mark.row = items[mark.row].2;
+        }
+        return Ok(chart);
     }
     let mut body = String::new();
     let step = (504 / items.len()).min(86);
     let peak = items[0].1;
-    for (i, (term, w)) in items.iter().enumerate() {
+    for (i, (term, w, row)) in items.iter().enumerate() {
         let y = 390 + step * i - step * (items.len() - 1) / 2;
+        marks.push(figure::Mark {
+            row: *row,
+            x: 40.,
+            y: y as f32 - 14.,
+            w: 1110.,
+            h: 28.,
+        });
         let width = 560. * (w / peak);
         let color = palette[i % palette.len()];
         let number = if w.to_string().len() > 12 {

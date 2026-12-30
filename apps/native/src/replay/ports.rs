@@ -528,6 +528,40 @@ impl Host {
                     Ok(())
                 })??;
                 self.frame(&format!("{prefix}-{key}"), cx).await?;
+                if key == "term_cloud" {
+                    self.click("figure-hit-1", 0, cx)?;
+                    self.ready(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.grid.items.selected == Some(1))?,
+                        "word did not select the second source row"
+                    );
+                    self.click("trace-record", 0, cx)?;
+                    self.ready(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                            .form
+                            .fields
+                            .iter()
+                            .any(|f| f.label == "按原始行号回查" && f.value.contains("词云图"))))?,
+                        "missing trace"
+                    );
+                    self.frame(&format!("{prefix}-figure-contribution"), cx)
+                        .await?;
+                    if prefix == "compact" {
+                        self.enter("action", "pin", cx)?;
+                        self.submit(cx).await?;
+                        ensure!(
+                            self.update(cx, |s, _, _| s.project().is_some_and(|p| p
+                                .table_sources
+                                .iter()
+                                .any(|v| v["format"] == "evidence" && v["row_count"] == 1)))?,
+                            "pin was not stored"
+                        );
+                    } else {
+                        self.key("escape", cx)?;
+                        self.ready(cx).await?;
+                    }
+                }
             }
         }
         self.click("save-current-chart", 0, cx)?;

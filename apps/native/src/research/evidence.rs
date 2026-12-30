@@ -1,0 +1,294 @@
+//! The grid keeps the unsorted source record. Both the result page and an
+//! archived port use the same worker and the same confirmation form.
+use super::*;
+use textflow_core::result_base;
+
+fn document_scope(key: &str) -> bool {
+    matches!(
+        result_base(key),
+        "clustering_result" | "document_topic_table" | "term_document_table"
+    )
+}
+fn describe_record(row: &Value) -> String {
+    row.as_object()
+        .map(|o| {
+            o.iter()
+                .map(|(name, cell)| format!("{name}  {}", string(cell)))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_else(|| string(row))
+}
+fn detail(row: &Value, full: bool) -> String {
+    let mut text = Vec::new();
+    for k in [
+        "doc_id",
+        "title",
+        "year",
+        "source",
+        "target",
+        "contribution",
+        "kept_tokens",
+        "exclusion",
+        "alignment",
+        "token_ranges",
+        "context",
+    ] {
+        if let Some(v) = row
+            .get(k)
+            .filter(|v| !v.is_null() && v.as_str() != Some(""))
+        {
+            let label = match k {
+                "kept_tokens" => "保留词数",
+                "target" => "回查对象",
+                "contribution" => "次数",
+                "context" => "首处语境",
+                "alignment" => "定位方式",
+                "token_ranges" => "词序区间",
+                "exclusion" => "排除原因",
+                _ => results::column_name(k),
+            };
+            text.push(format!(
+                "{label}  {}",
+                clip(&string(v), if full { 4096 } else { 160 })
+            ));
+        }
+    }
+    let raw = field(row, "raw_text");
+    if !raw.is_empty() {
+        text.push(format!(
+            "原文  {}",
+            if full { raw.to_owned() } else { clip(raw, 155) }
+        ));
+    } else if let Some(record) = row["record"].as_str() {
+        let record = serde_json::from_str::<Value>(record)
+            .map(|v| describe_record(&v))
+            .unwrap_or_else(|_| record.to_owned());
+        text.push(if full { record } else { clip(&record, 340) });
+    } else if text.is_empty() || row.get("source_table").is_none() {
+        let record = describe_record(row);
+        text.push(if full { record } else { clip(&record, 340) });
+    }
+    text.join("\n")
+}
+impl Studio {
+    fn trace_origin(&self) -> Option<(&Value, &Value)> {
+        let pr = self.project()?;
+        match self.page {
+            Page::Results
+                if self.analysis.quick.is_none()
+                    && self.analysis.comparison.is_none()
+                    && self.analysis.evidence.is_none() =>
+            {
+                let run = pr.latest()?;
+                let a = rows(&run["artifacts"])
+                    .iter()
+                    .find(|a| a["kind"] == "table" && a["result_key"] == self.analysis.key)?;
+                Some((run, a))
+            }
+            Page::History if self.history.tab == 4 => {
+                let r = pr.run_history.get(self.history.index)?;
+                let a = rows(&r["artifacts"]).iter().find(|a| {
+                    a["kind"] == "table" && a["artifact_id"] == self.history.artifact_id
+                })?;
+                Some((r, a))
+            }
+            _ => None,
+        }
+    }
+    pub(crate) fn trace_button(&self, p: Palette, cx: &Context<Self>) -> impl IntoElement + use<> {
+        overview::tutorial::probe(
+            "trace-record",
+            mini(
+                "trace-record",
+                Icon::Route,
+                "追溯来源与固定选集  Ctrl+Shift+E",
+                p,
+            )
+            .guided(self, p)
+            .on_click(cx.listener(|s, _, w, cx| s.request_trace(w, cx))),
+        )
+    }
+    pub(crate) fn can_trace(&self) -> bool {
+        self.trace_origin().is_some_and(|(_, a)| {
+            self.grid.items.selected.is_some() || document_scope(field(a, "result_key"))
+        })
+    }
+    pub(crate) fn request_trace(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some((run, a)) = self.trace_origin() else {
+            return;
+        };
+        let index = self.grid.items.selected;
+        let key = field(a, "result_key");
+        if index.is_none() && !document_scope(key) {
+            self.notice.attention("请先选择一条记录");
+            cx.notify();
+            return;
+        }
+        let p = json!({"run_id":run["run_id"],"artifact_id":a["artifact_id"],"result_key":key,"index":index,"mode":if index.is_some(){"evidence"}else{"losses"}});
+        self.send(Op::TraceEvidence, p, w, cx);
+    }
+    pub(crate) fn trace_detail(&mut self, mut v: Value, w: &mut Window, cx: &mut Context<Self>) {
+        if v["project_id"] != self.pid() {
+            return;
+        }
+        let query = v["query"].take();
+        let key = field(&query, "result_key");
+        let mode = field(&query, "mode");
+        let title = match mode {
+            "losses" => "未进入结果的文档",
+            "selected" => "本表选集",
+            "upstream" => "直接上游选集",
+            _ => "记录来源与原文",
+        };
+        let total = v["row_count"].as_u64().unwrap_or_default() as usize;
+        let offset = v["offset"].as_u64().unwrap_or_default() as usize;
+        let items = rows(&v["rows"]);
+        let end = offset + items.len();
+        let mut fields = vec![Item::note(
+            "原运行",
+            format!(
+                "{} · {} · {}",
+                field(&query, "run_id"),
+                results::result_name(key),
+                field(&query, "artifact_id")
+            ),
+        )];
+        let mut summary = format!("共 {total} 条");
+        for (k, label) in [("documents", "篇可核对的文档"), ("occurrences", "次贡献")] {
+            if let Some(n) = v[k].as_u64().filter(|n| *n > 0) {
+                summary.push_str(&format!(" · {n} {label}"));
+            }
+        }
+        if total > 0 {
+            summary.push_str(&format!(
+                "\n当前显示第 {} 至 {end} 条。固定会保存全部 {total} 条，压缩后约 {:.1} KiB。",
+                offset + 1,
+                v["snapshot_bytes"].as_u64().unwrap_or_default() as f64 / 1024.
+            ));
+        }
+        fields.push(Item::note("范围", summary));
+        let mut actions: Vec<(String, String)> = vec![("close".into(), "查看完毕".into())];
+        if end < total {
+            actions.push(("next".into(), "查看下一页".into()));
+        }
+        if offset > 0 {
+            actions.push(("back".into(), "查看上一页".into()));
+        }
+        if total > 0 {
+            actions.push(("pin".into(), format!("将这 {total} 条固定到项目")));
+        }
+        if mode != "losses" {
+            if mode != "evidence" {
+                actions.push(("evidence".into(), "查看贡献记录和原文".into()));
+            }
+            if mode != "selected" {
+                actions.push(("selected".into(), "预览本表选集".into()));
+            }
+            if mode != "upstream" && v["has_origins"] == true && v["single_input"] == true {
+                actions.push(("upstream".into(), "预览对应的上游行".into()));
+            }
+            if document_scope(key) {
+                actions.push(("losses".into(), "查看未进入结果的文档".into()));
+            }
+        }
+        for (i, _) in items.iter().enumerate() {
+            actions.push((
+                format!("read-{}", offset + i),
+                format!("展开第 {} 条", offset + i + 1),
+            ));
+        }
+        fields.push(Item::pick("action", "下一步", "close", actions).hint(
+            "固定的记录会出现在「数据表输入」中。固定证据会保留其中的原文，分享项目时请核对。",
+        ));
+        let stages = rows(&v["steps"])
+            .iter()
+            .map(|step| {
+                let label = results::result_name(field(step, "key"));
+                let first = rows(&step["examples"])
+                    .iter()
+                    .map(string)
+                    .collect::<Vec<_>>()
+                    .join("、");
+                let more = if step["selected"].as_u64().unwrap_or_default() > 6 {
+                    " 等"
+                } else {
+                    ""
+                };
+                [
+                    format!("{} · {}", label, field(step, "run_id")),
+                    format!(
+                        "{} / {} 行 · 第 {first} 行{more}",
+                        step["selected"], step["total"]
+                    ),
+                ]
+            })
+            .collect::<Vec<_>>();
+        if !stages.is_empty() {
+            fields.push(Item::paired_note("按原始行号回查", stages));
+        }
+        for note in rows(&v["notes"]) {
+            fields.push(Item::note("范围提示", string(note)))
+        }
+        if items.iter().any(|r| r.get("token_ranges").is_some()) {
+            fields.push(Item::note("如何读位置","词序区间从 1 开始，包含首尾。语境展示首处匹配，近似定位只能帮助阅读。合并不同词项时，同一篇可能有多条贡献。"));
+        }
+        for (i, r) in items.iter().enumerate() {
+            let label = if r["source_row"].is_number() {
+                format!(
+                    "第 {} 条 · {} 第 {} 行",
+                    offset + i + 1,
+                    results::result_name(field(r, "source_table")),
+                    r["source_row"]
+                )
+            } else {
+                format!("第 {} 条", offset + i + 1)
+            };
+            fields.push(Item::note(&label, detail(r, items.len() == 1)));
+        }
+        let sha = v["sha256"].take();
+        self.show(
+            Form::new(title, fields)
+                .detail("使用归档时的数据，筛选和排序不会改变来源编号。")
+                .commit("确定", move |s, value, w, cx| {
+                    let mut query = query.clone();
+                    let action = field(&value, "action");
+                    match action {
+                        "pin" => {
+                            query["sha256"] = sha.clone();
+                            s.send(Op::PinEvidence, query, w, cx);
+                        }
+                        "close" => {}
+                        _ => {
+                            match action {
+                                "next" => query["offset"] = end.into(),
+                                "back" => query["offset"] = offset.saturating_sub(5).into(),
+                                a if a.starts_with("read-") => {
+                                    query["offset"] = a[5..].parse::<usize>()?.into();
+                                    query["limit"] = 1.into();
+                                }
+                                _ => query["mode"] = action.into(),
+                            }
+                            s.send(Op::TraceEvidence, query, w, cx)
+                        }
+                    }
+                    Ok(())
+                }),
+            w,
+            cx,
+        )
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{detail, document_scope};
+    use serde_json::json;
+    #[test]
+    fn summary_and_expanded_record_keep_the_original_scope() {
+        let row = json!({"doc_id":"A","target":"term","token_ranges":"[[1,2]]","raw_text":"x".repeat(320),"source_table":"frequency_table"});
+        assert!(detail(&row, false).contains("[[1,2]]"));
+        assert!(detail(&row, true).contains(&"x".repeat(320)));
+        assert!(document_scope("clustering_result__2"));
+        assert!(!document_scope("source_rows"));
+    }
+}

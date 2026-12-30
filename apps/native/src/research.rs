@@ -1,4 +1,5 @@
 use super::*;
+mod evidence;
 mod inspector;
 #[derive(Default)]
 pub struct History {
@@ -252,6 +253,7 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.read_artifact(true, w, cx))),
                 )
             })
+            .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
             .when(tab != 4 || wide, |d| d.child(tiny(hint, p)))
             .child(
                 mini("activate-history", Icon::ArrowUpRight, "打开所选项", p)

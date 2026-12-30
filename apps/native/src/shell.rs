@@ -602,6 +602,13 @@ impl Studio {
             Op::DeleteProject => self.go(Page::Projects, w, cx),
             Op::ListProjectTemplates => self.template_form(v, w, cx),
             Op::ListImportTemplates => self.import_template_form(v, w, cx),
+            Op::TraceEvidence => self.trace_detail(v, w, cx),
+            Op::PinEvidence => {
+                self.notice.done(format!(
+                    "已固定 {} 行，可在「数据表输入」中复用",
+                    v["source"]["row_count"]
+                ));
+            }
             Op::InspectTableSource => self.table_source_preview(v, w, cx),
             Op::StoreTableSource => self.table_source_ready(v),
             Op::InspectSources => {
@@ -943,6 +950,7 @@ impl Studio {
                 "d" if self.page == Page::Results && self.can_compare_counts() => {
                     self.compare_counts(w, cx)
                 }
+                "e" if e.keystroke.modifiers.shift && self.can_trace() => self.request_trace(w, cx),
                 "e" if self.page == Page::Results => self.open_evidence(w, cx),
                 "c" if self.page == Page::Results && self.focus.is_focused(w) => {
                     self.copy_result(e.keystroke.modifiers.shift, cx)
