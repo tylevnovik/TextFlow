@@ -77,6 +77,7 @@ pub struct Document<'a> {
     pub institution: &'a str,
     pub kind: &'a str,
     pub discipline: &'a str,
+    pub research_group: &'a str,
 }
 
 pub struct Context<'a> {

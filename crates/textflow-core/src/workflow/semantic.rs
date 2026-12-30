@@ -42,6 +42,8 @@ pub struct SemanticTemplate {
     pub claim: String,
     pub kind_field: String,
     pub discipline_field: String,
+    pub kind_aliases: String,
+    pub research_group_field: String,
     pub rerank: bool,
     pub hybrid: bool,
     pub top_k: usize,
@@ -94,6 +96,8 @@ impl Default for SemanticTemplate {
             claim: String::new(),
             kind_field: "source".into(),
             discipline_field: "discipline".into(),
+            kind_aliases: String::new(),
+            research_group_field: String::new(),
             rerank: false,
             hybrid: true,
             top_k: defaults.top_k,
@@ -330,7 +334,7 @@ impl SemanticTemplate {
             )],
             Research => vec![(
                 "semantic_research",
-                json!({"kind_field":self.kind_field.trim(),"discipline_field":self.discipline_field.trim()}),
+                json!({"kind_field":self.kind_field.trim(),"discipline_field":self.discipline_field.trim(),"kind_aliases":self.kind_aliases.trim(),"research_group_field":self.research_group_field.trim()}),
             )],
             Read => vec![
                 (

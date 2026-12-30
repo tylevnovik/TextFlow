@@ -428,6 +428,16 @@ impl Studio {
                     )
                     .required(),
                 );
+                items.push(Item::line("kind_aliases","文献类型映射（可选）","").multi(84.).hint("每行写 原值=论文、原值=专利 或 原值=其他。留空沿用内置名称。请先确认字段的实际含义。"));
+                items.push(
+                    commands::project_fields::corpus_field(
+                        &self.ws,
+                        "research_group_field",
+                        "沿用的分组字段（可选）",
+                        "",
+                    )
+                    .hint("不选时独立拟合。选定后仅沿用正整数，缺失或无效的不分组。"),
+                );
                 items.push(
                     commands::project_fields::corpus_field(
                         &self.ws,

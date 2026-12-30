@@ -553,6 +553,9 @@ pub(super) fn item(
             } else {
                 "这是近期窗口的最后一年。请核对后保存，重跑会继续用这个年份。"
             }),
+        ("semantic_research", "kind_aliases") => Item::line(key, label, value)
+            .multi(106.)
+            .hint(p.description.as_str()),
         ("conditional_router", "field") => combo()
             .value_caption(results::column_name)
             .choices_from(move |v| {
@@ -568,7 +571,7 @@ pub(super) fn item(
             .hint("表格候选来自项目最近的结果预览。运行时按连线读取实际输入表。"),
         ("filter_by_metadata" | "bucket_by_time", "field")
         | ("normalize_metadata", "year_source_field")
-        | ("semantic_research", "kind_field" | "discipline_field")
+        | ("semantic_research", "kind_field" | "discipline_field" | "research_group_field")
         | ("group_compare" | "keyness_analysis", "group_field") => {
             corpus_field(ws, key, label, value).hint(p.description.as_str())
         }

@@ -260,6 +260,24 @@ pub(super) fn record(r: &Value, n: &Value, review: Review) -> Vec<Item> {
             "逐篇核对了原文、词表和处理设置。语料级筛选单独判断。",
         ));
     }
+    let study = &n["research_coverage"];
+    if study.is_object() {
+        let types = &study["types"];
+        let grouping = if study["grouping"]["method"] == "supplied" {
+            format!("沿用「{}」", field(&study["fields"], "group"))
+        } else {
+            "独立拟合".into()
+        };
+        fields.push(Item::note("研究材料 · 实际输入",format!("按「{}」识别论文 {} 篇、专利 {} 件。空值 {} 篇、未匹配 {} 篇、指定为其他 {} 篇。\n有效年份 {} 篇。{}，未分组 {} 篇。",field(&study["fields"],"kind"),study["papers"],study["patents"],types["missing"],types["unrecognized"],types["explicit_other"],study["valid_years"],grouping,study["ungrouped"])));
+        if let Some(items) = study["empty_reasons"].as_object() {
+            for (key, message) in items {
+                fields.push(Item::note(
+                    &format!("{} · 0 行", crate::results::result_name(key)),
+                    message.as_str().unwrap_or_default(),
+                ));
+            }
+        }
+    }
     let coverage = &r["comparison_snapshot"]["coverage"][id];
     if coverage.is_object() {
         fields.push(Item::note(

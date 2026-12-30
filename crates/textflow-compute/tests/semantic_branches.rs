@@ -67,6 +67,7 @@ fn setup(path: &Path) -> Result<RunControl> {
             kind: "",
             institution: "",
             discipline: "",
+            research_group: "",
         });
     let plan = Plan {
         embedding: Some(Default::default()),

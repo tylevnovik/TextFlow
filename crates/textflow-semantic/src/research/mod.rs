@@ -1,5 +1,6 @@
 //! Exploratory summaries of a fixed corpus and its metadata. Textual proximity
 //! alone cannot establish a citation, an invention or a transfer of knowledge.
+mod coverage;
 mod history;
 mod portfolios;
 mod trends;
@@ -9,7 +10,7 @@ use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Record<'a> {
@@ -29,6 +30,9 @@ pub struct Options {
     pub min_similarity: f32,
     pub prior_limit: usize,
     pub cluster_k: usize,
+    /// Caller supplied exact overrides. Keys are trimmed, ASCII case folded.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub kind_aliases: BTreeMap<String, Kind>,
 }
 
 impl Default for Options {
@@ -38,12 +42,14 @@ impl Default for Options {
             min_similarity: 0.6,
             prior_limit: 4096,
             cluster_k: 8,
+            kind_aliases: BTreeMap::new(),
         }
     }
 }
 
 impl Options {
     pub fn validate(&self) -> Result<()> {
+        validate_aliases(&self.kind_aliases)?;
         ensure!(
             (1..=128).contains(&self.top_k),
             "科研关联的保留数量须在 1 至 128 之间"
@@ -64,11 +70,67 @@ impl Options {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     Paper,
     Patent,
     Other,
+}
+
+fn validate_aliases(map: &BTreeMap<String, Kind>) -> Result<()> {
+    ensure!(map.len() <= 256, "文献类型映射最多 256 行");
+    for key in map.keys() {
+        ensure!(
+            !key.is_empty()
+                && key.len() <= 512
+                && key.trim() == key
+                && !key
+                    .bytes()
+                    .any(|b| b.is_ascii_uppercase() || b.is_ascii_control()),
+            "文献类型原值需要去掉首尾空白、英文字母小写且不含控制字符，最多 512 字节"
+        );
+    }
+    Ok(())
+}
+
+impl Options {
+    pub fn parse_aliases(text: &str) -> Result<BTreeMap<String, Kind>> {
+        let mut out = BTreeMap::new();
+        for (i, line) in text.lines().enumerate() {
+            let n = i + 1;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Some((key, tag)) = line.rsplit_once('=') else {
+                anyhow::bail!("文献类型映射第 {n} 行缺少等号，例如 期刊记录=论文")
+            };
+            let key = key.trim().to_ascii_lowercase();
+            ensure!(!key.is_empty(), "文献类型映射第 {n} 行缺少原值");
+            let kind = match tag.trim() {
+                "论文" | "paper" => Kind::Paper,
+                "专利" | "patent" => Kind::Patent,
+                "其他" | "other" => Kind::Other,
+                _ => anyhow::bail!("文献类型映射第 {n} 行应选择论文、专利或其他"),
+            };
+            ensure!(
+                out.insert(key, kind).is_none(),
+                "文献类型映射第 {n} 行的原值重复"
+            );
+            ensure!(out.len() <= 256, "文献类型映射最多 256 行");
+        }
+        validate_aliases(&out)?;
+        Ok(out)
+    }
+
+    pub fn resolve(&self, value: &str) -> Kind {
+        if !self.kind_aliases.is_empty()
+            && let Some(&kind) = self.kind_aliases.get(&value.trim().to_ascii_lowercase())
+        {
+            return kind;
+        }
+        classify(value)
+    }
 }
 
 /// Same exact aliases for metadata preflight and study membership.
@@ -190,7 +252,7 @@ pub fn analyze(
         );
         ensure!(d.vector.len() == dim, "文档 {} 的向量维数与语料不同", d.id);
         years.push(r.year.filter(|&y| (1..=9999).contains(&y)));
-        kinds.push(classify(r.kind));
+        kinds.push(options.resolve(r.kind));
     }
     drop(ids);
     let matrix: Vec<Unit<'_>> = if records.len() >= 1024 && rayon::current_num_threads() > 1 {
@@ -256,6 +318,7 @@ pub fn analyze(
     progress(0.83, "核对年度语义变化和主题覆盖");
     trends::measure(&data, &mut result)?;
     check()?;
+    coverage::explain(&data, &mut result);
     result.details["memory"] = data.budget.audit();
     progress(1., "科研探索指标已计算");
     Ok(result)

@@ -401,14 +401,44 @@ fn research(out: &mut Vec<String>, data: &Value) {
     intro.push_str(&number(&r["valid_years"], "年份有效的文献共 ", " 篇。"));
     intro.push_str(&number(&r["papers"], "按类型识别出论文 ", " 篇。"));
     intro.push_str(&number(&r["patents"], "识别出专利 ", " 件。"));
-    intro.push_str(&number(&r["unclassified"], "类型未知 ", " 篇。"));
+    intro.push_str(&number(&r["unclassified"], "未归入论文或专利 ", " 篇。"));
     if r["grouping"]["method"] == "spherical_kmeans" {
         intro.push_str(&format!(
             "研究分组由全样本独立进行球面 K 均值聚类{}，组号仅在本次研究统计内可比。",
             number(&r["grouping"]["groups"], "，共 ", " 组")
         ));
     }
+    if let Some(key) = r["fields"]["kind"].as_str() {
+        intro.push_str(&format!("类型取自「{key}」，按原值匹配。"));
+        if let Some(n) = r["options"]["kind_aliases"].as_object().map(|m| m.len()) {
+            intro.push_str(&format!("本次指定 {n} 条映射，优先于内置名称。"));
+        }
+        intro.push_str(&number(&r["types"]["missing"], "类型缺失 ", " 篇。"));
+        intro.push_str(&number(&r["types"]["unrecognized"], "未匹配 ", " 篇。"));
+        intro.push_str(&number(
+            &r["types"]["explicit_other"],
+            "指定为其他 ",
+            " 篇。",
+        ));
+    }
+    if r["grouping"]["method"] == "supplied" {
+        let name = text(&r["fields"]["group"]);
+        intro.push_str(&format!(
+            "沿用「{name}」的正整数组号，未重新拟合。{}",
+            number(&r["ungrouped"], "未分组 ", " 篇。")
+        ));
+    }
     out.push(intro);
+    if let Some(reasons) = r["empty_reasons"].as_object() {
+        for (k, v) in reasons {
+            if let Some(message) = v.as_str() {
+                out.push(format!(
+                    "{}没有结果。{message}",
+                    crate::semantic::title(k).unwrap_or(k)
+                ));
+            }
+        }
+    }
     let history = &r["history"];
     let options = if r["options"].is_object() {
         &r["options"]

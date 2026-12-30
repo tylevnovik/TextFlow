@@ -285,7 +285,19 @@ fn fields(kind: &str) -> (&'static str, Vec<Value>) {
                     "kind_field",
                     "文献类型字段",
                     "source",
-                    "例如含有论文或专利的元数据列。",
+                    "逐项精确匹配论文或专利，来源库名不代表文献类型。",
+                ),
+                param(
+                    "kind_aliases",
+                    "文献类型映射",
+                    "",
+                    "每行写 原值=论文、原值=专利 或 原值=其他。忽略首尾空格和英文大小写，自定义映射优先，其余沿用内置名称。",
+                ),
+                param(
+                    "research_group_field",
+                    "沿用的分组字段",
+                    "",
+                    "留空时独立拟合研究方向。填入字段时仅沿用正整数，缺失或无效的记录不分组。",
                 ),
                 param(
                     "discipline_field",

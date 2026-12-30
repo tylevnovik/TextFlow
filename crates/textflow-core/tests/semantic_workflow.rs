@@ -970,3 +970,196 @@ fn saved_keyword_variants(engine: &mut Session, ws: &Workspace, graph: &Workflow
     }
     Ok(diverse["run_id"].clone())
 }
+
+#[test]
+#[ignore = "requires bundled NTRS and an approved multilingual or BGE model fixture"]
+fn research_mapping_uses_saved_profile_and_reuses_all_48_embeddings() -> Result<()> {
+    let (name, source) = if let Some(p) =
+        env::var_os("TEXTFLOW_TEST_RESEARCH_SOURCE").filter(|p| !p.is_empty())
+    {
+        ("multilingual-e5-small", p)
+    } else if let Some(p) = env::var_os("TEXTFLOW_TEST_MODEL_SOURCE").filter(|p| !p.is_empty()) {
+        ("bge-small-zh-v1.5-int8", p)
+    } else {
+        eprintln!("No model fixture supplied. Research input coverage tested separately.");
+        return Ok(());
+    };
+    let (_dir, config, mut engine, ws) = setup()?;
+    let model = textflow_models::model(name)?;
+    call(
+        &mut engine,
+        InstallModel,
+        json!({"source":"offline","model_id":name,"path":std::path::PathBuf::from(source),"fingerprint":model.fingerprint(),"root":ws.model_root}),
+    )?;
+    let id = "project-open-mixed-03";
+    let open = json!({"project_id":id});
+    let ws = call(&mut engine, OpenProject, open.clone())?
+        .workspace
+        .unwrap();
+    let project = ws.current_project.as_ref().unwrap();
+    let selection: Vec<_> = ["ntrs-patent", "ntrs-paper"]
+        .into_iter()
+        .flat_map(|profile| {
+            ws.corpus
+                .iter()
+                .filter(move |d| d["source_profile"] == profile)
+                .take(24)
+                .map(|d| field(d, "doc_id"))
+        })
+        .collect();
+    assert_eq!(selection.len(), 48);
+    let mut start = starter(&ws);
+    start.nodes[0].config = json!({"mode":"selected_documents","selected_doc_ids":selection});
+    let template = SemanticTemplate {
+        source: start.nodes[0].node_id.clone(),
+        model: name.into(),
+        preset: Preset::Research,
+        discipline_field: "category_or_tag".into(),
+        ..Default::default()
+    };
+    let edit = template.apply(&start, &ws)?;
+    let mut flow = edit.graph;
+    let study = flow
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_type == "semantic_research")
+        .unwrap();
+    let node_id = study.node_id.clone();
+    for (key, value) in [
+        ("min_similarity", json!(0.3)),
+        ("top_k", json!(3)),
+        ("cluster_k", json!(4)),
+        ("prior_limit", json!(128)),
+    ] {
+        study.config[key] = value;
+    }
+    let preview = |flow: &Workflow| -> Result<String> {
+        Ok(inspect_workflow(flow)
+            .unwrap()
+            .preview_input(ws.corpus.as_slice())
+            .research_coverage
+            .join(""))
+    };
+    let before = preview(&flow)?;
+    assert!(before.contains("未识别 48 篇"), "{before}");
+    let run = |engine: &mut Session, g: &Workflow| -> Result<_> {
+        call(engine, SaveProject, project.workflow_patch(g))?;
+        Ok(call(
+            engine,
+            RunWorkflow,
+            json!({"project_id":id,"execution_mode":"auto","run_mode":"incremental"}),
+        )?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap())
+    };
+    let first = run(&mut engine, &flow)?;
+    let first_id = field(first.latest().unwrap(), "run_id");
+    let coverage = |p: &Value| {
+        p["node_runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["node_id"] == node_id)
+            .unwrap()["research_coverage"]
+            .clone()
+    };
+    let a = coverage(first.latest().unwrap());
+    assert_eq!(a["papers"], 0, "{a}");
+    assert_eq!(a["patents"], 0);
+    assert_eq!(first.result_counts["research_novelty"], 48);
+    assert_eq!(first.result_counts.get("research_transfer"), Some(&0));
+    let notes = textflow_compute::exchange::semantic_notes(
+        first.latest().unwrap()["execution_plan"]["operations"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| (k.as_str(), &v["details"])),
+    )
+    .join("\n");
+    assert!(
+        notes.contains("论文与专利关联没有结果") && notes.contains("未匹配 48"),
+        "{notes}"
+    );
+    assert!(
+        a["empty_reasons"]["research_transfer"]
+            .as_str()
+            .unwrap()
+            .contains("类型")
+    );
+    let study = flow.node_mut(&node_id).unwrap();
+    study.config["kind_field"] = json!("source_profile");
+    study.config["kind_aliases"] = json!("ntrs-paper=论文\nntrs-patent=专利");
+    let after = preview(&flow)?;
+    assert!(
+        after.contains("论文 24 篇、专利 24 篇、未识别 0 篇"),
+        "{after}"
+    );
+    let second = run(&mut engine, &flow)?;
+    let b = coverage(second.latest().unwrap());
+    assert_eq!(b["papers"], 24);
+    assert_eq!(b["patents"], 24);
+    for key in [
+        "research_novelty",
+        "research_disciplines",
+        "research_institutions",
+        "research_emerging",
+        "research_drift",
+    ] {
+        assert_eq!(
+            first.result_counts.get(key),
+            second.result_counts.get(key),
+            "{key}"
+        );
+    }
+    if name == "multilingual-e5-small" {
+        for (key, n) in [
+            ("research_transfer", 42),
+            ("research_routes", 14),
+            ("research_convergence", 14),
+            ("research_gaps", 1),
+        ] {
+            assert_eq!(second.result_counts[key], n, "{key}");
+        }
+    }
+    let check_hot = |p: &Value| {
+        let batch =
+            &p["execution_plan"]["operations"]["semantic_embedding"]["details"]["batches"][0];
+        assert_eq!(batch["inferred"], 0, "{batch}");
+        assert_eq!(batch["cache_hits"], 48);
+    };
+    check_hot(second.latest().unwrap());
+    flow.node_mut(&node_id).unwrap().config["research_group_field"] = json!("missing_groups");
+    let third = run(&mut engine, &flow)?;
+    let c = coverage(third.latest().unwrap());
+    assert_eq!(c["grouping"]["method"], "supplied");
+    assert_eq!(c["ungrouped"], 48);
+    assert!(
+        c["empty_reasons"]["research_gaps"]
+            .as_str()
+            .unwrap()
+            .contains("组号")
+    );
+    check_hot(third.latest().unwrap());
+    eprintln!(
+        "model {name}, before {before}, after {after}, counts {:?}",
+        second.result_counts
+    );
+    drop(engine);
+    let mut engine = Session::new(config);
+    call(&mut engine, LoadWorkspace, json!({}))?;
+    let reopened = call(&mut engine, OpenProject, open)?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(coverage(reopened.latest().unwrap()), c);
+    let old = reopened
+        .run_history
+        .iter()
+        .find(|r| r["run_id"] == first_id)
+        .unwrap();
+    assert_eq!(coverage(old), a);
+    Ok(())
+}

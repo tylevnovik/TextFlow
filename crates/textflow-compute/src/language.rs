@@ -99,7 +99,10 @@ impl Sources {
         }
         for plan in plans {
             if let Some(r) = &plan.research {
-                for field in [&r.kind_field, &r.discipline_field] {
+                for field in [&r.kind_field, &r.discipline_field, &r.group_field] {
+                    if field.is_empty() {
+                        continue;
+                    }
                     data.fields.entry(field.clone()).or_insert_with(|| {
                         docs.iter().map(|doc| research_field(doc, field)).collect()
                     });
@@ -145,13 +148,16 @@ impl Sources {
             .iter()
             .enumerate()
             .map(|(i, d)| {
-                let (kind, discipline) = plan
+                let (kind, discipline, research_group) = plan
                     .research
                     .as_ref()
                     .map(|r| {
                         (
                             self.fields[&r.kind_field][i].as_str(),
                             self.fields[&r.discipline_field][i].as_str(),
+                            self.fields
+                                .get(&r.group_field)
+                                .map_or("", |v| v[i].as_str()),
                         )
                     })
                     .unwrap_or_default();
@@ -164,6 +170,7 @@ impl Sources {
                     institution: d.institution.as_deref().unwrap_or_default(),
                     kind,
                     discipline,
+                    research_group,
                 }
             })
             .collect::<Vec<_>>();
@@ -227,6 +234,7 @@ impl Sources {
                     .map_err(|_| anyhow::anyhow!("语义分析工作线程异常退出"))?
             })?
         };
+        let research_coverage = results.details.get("research").cloned();
         let mut first = true;
         for &(node, title) in semantic::NODES.iter().filter(|(id, _)| plan.enabled(id)) {
             let mut count = 0;
@@ -253,6 +261,13 @@ impl Sources {
             } else {
                 stage.duration_ms = 0.;
                 stage.details = json!({"shared_with":semantic::NODES.iter().find(|(id,_)|plan.enabled(id)).map(|p|p.0),"backend":plan.backend});
+            }
+            if node == "semantic_research"
+                && !stage.details["research"].is_object()
+                && let Some(info) = &research_coverage
+            {
+                // Per-instance diagnostics must survive op re-keying and pass merging.
+                stage.details["research_coverage"] = info.clone();
             }
             // Requested worker limit, including cache hits with no inference.
             stage.details["threads"] = threads.into();

@@ -497,6 +497,28 @@ impl Details<'_> {
                 "duration_ms":ms(duration),"timing_scope":scope,"cache_hit":local(kind)&&self.trace["cache_hits"].as_u64().unwrap_or(0)>0,
                 "output_ports":ports,"output_summary":counts.join("，"),"output_previews":previews,"sample_outputs":[]});
             record["binding"] = json!(bindings.nodes.get(&node.node_id));
+            if kind == "semantic_research"
+                && let Some(info) = op
+                && let Some(study) = info
+                    .details
+                    .get("research_coverage")
+                    .or_else(|| info.details.get("research"))
+            {
+                let mut coverage = json!({});
+                for key in [
+                    "papers",
+                    "patents",
+                    "valid_years",
+                    "types",
+                    "ungrouped",
+                    "grouping",
+                    "fields",
+                    "empty_reasons",
+                ] {
+                    coverage[key] = study[key].clone();
+                }
+                record["research_coverage"] = coverage;
+            }
             if self.trace["result_reuse_source"].is_string() && super::memo::analysis(kind) {
                 record["timing_scope"] = "result_reuse".into();
                 record["duration_ms"] = 0.into();

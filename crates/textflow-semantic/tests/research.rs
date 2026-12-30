@@ -268,22 +268,85 @@ fn cancellation_and_bad_configuration_are_not_ignored() {
     assert_eq!(result.unwrap_err().to_string(), "stop");
     let opts = Options::default();
     for bad in [
-        Options { top_k: 0, ..opts },
+        Options {
+            top_k: 0,
+            ..opts.clone()
+        },
         Options {
             prior_limit: 0,
-            ..opts
+            ..opts.clone()
         },
         Options {
             min_similarity: f32::NAN,
-            ..opts
+            ..opts.clone()
         },
         Options {
             cluster_k: 0,
-            ..opts
+            ..opts.clone()
         },
     ] {
         assert!(bad.validate().is_err());
     }
     assert_eq!(serde_json::from_str::<Options>("{}").unwrap(), opts);
     assert!(analyze(&[records[0], records[0]], &opts, &|| Ok(()), &mut |_, _| {}).is_err());
+}
+
+#[test]
+fn aliases_are_exact_and_empty_tables_distinguish_missing_candidates_from_thresholds() {
+    use textflow_semantic::research::Kind;
+    let options = Options {
+        kind_aliases: Options::parse_aliases(" PROCEEDINGS =论文\nPaper=其他\nApplication=专利")
+            .unwrap(),
+        min_similarity: 0.9,
+        ..Default::default()
+    };
+    assert_eq!(options.resolve("  proceedings "), Kind::Paper);
+    assert_eq!(options.resolve("paper"), Kind::Other);
+    assert_eq!(options.resolve("Patent"), Kind::Patent);
+    assert_eq!(options.resolve("conference proceedings"), Kind::Other);
+    for bad in ["=专利", " A =论文\na=专利", "A=", "B=报告", "oops"] {
+        assert!(Options::parse_aliases(bad).is_err());
+    }
+    let records = [
+        record("a", 2018, "proceedings", 0, &[1., 0.]),
+        record("b", 2020, "Application", 0, &[0., 1.]),
+        record("c", 2020, "Paper", 0, &[1., 0.]),
+        record("d", 0, "", 0, &[1., 0.]),
+        record("e", 0, "paper about patents", 0, &[1., 0.]),
+    ];
+    let out = run(&records, &options);
+    assert_eq!(
+        out.details["types"],
+        serde_json::json!({"missing":1,"unrecognized":1,"explicit_other":1})
+    );
+    assert_eq!(out.details["history"]["paper_candidates"], 1);
+    assert_eq!(out.details["history"]["patent_candidates"], 0);
+    assert_eq!(out.details["ungrouped"], 5);
+    let reasons = &out.details["empty_reasons"];
+    for (key, expected) in [
+        ("transfer", "相似度 0.9"),
+        ("routes", "年份不同"),
+        ("convergence", "年份不同"),
+        ("disciplines", "学科"),
+        ("institutions", "机构"),
+        ("gaps", "组号"),
+        ("emerging", "前三年"),
+    ] {
+        let id = format!("research_{key}");
+        assert!(out.tables[&id].is_empty());
+        assert!(
+            reasons[&id].as_str().unwrap().contains(expected),
+            "{reasons}"
+        );
+    }
+    assert_eq!(reasons.as_object().unwrap().len(), 7);
+    assert_eq!(out.tables["research_drift"].len(), 1);
+    let same = run(&[records[1]], &options);
+    assert!(
+        same.details["empty_reasons"]["research_drift"]
+            .as_str()
+            .unwrap()
+            .contains("两个不同观测年份")
+    );
+    assert_eq!(same.tables["research_novelty"][0]["status"], "无更早记录");
 }

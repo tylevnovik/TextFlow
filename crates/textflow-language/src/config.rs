@@ -169,18 +169,35 @@ impl Default for Embedding {
         }
     }
 }
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Research {
     pub kind_field: String,
     pub discipline_field: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub group_field: String,
     pub options: research::Options,
+}
+impl Research {
+    /// Explicitly selected but invalid/missing ids are unassigned, even if
+    /// none of the records have a usable id. Only an absent field allows fit.
+    pub fn group_id(&self, value: &str) -> Option<i64> {
+        (!self.group_field.is_empty()).then(|| {
+            value
+                .trim()
+                .parse::<i64>()
+                .ok()
+                .filter(|&g| g > 0)
+                .unwrap_or(0)
+        })
+    }
 }
 impl Default for Research {
     fn default() -> Self {
         Self {
             kind_field: "source".into(),
             discipline_field: "discipline".into(),
+            group_field: String::new(),
             options: Default::default(),
         }
     }
@@ -466,6 +483,14 @@ impl Plan {
         }
         if let Some(r) = &self.research {
             r.options.validate()?;
+            ensure!(
+                !r.kind_field.trim().is_empty() && !r.discipline_field.trim().is_empty(),
+                "研究指标需要指定文献类型和学科字段"
+            );
+            ensure!(
+                r.group_field.trim() == r.group_field,
+                "研究分组字段不能包含首尾空格"
+            );
             ensure!(
                 self.embedding
                     .as_ref()

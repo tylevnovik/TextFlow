@@ -500,7 +500,7 @@ pub(super) fn run(
                     institution: record.institution,
                     discipline: record.discipline,
                     kind: record.kind,
-                    group: None,
+                    group: research.group_id(record.research_group),
                 }
             })
             .collect::<Vec<_>>();
@@ -509,6 +509,7 @@ pub(super) fn run(
         })
         .map_err(crate::ConsumerFailure::at("semantic_research"))?;
         output.tables.append(&mut report.tables);
+        report.details["fields"] = json!({"kind":research.kind_field,"discipline":research.discipline_field,"group":research.group_field});
         output.details["research"] = report.details;
     }
     // Both keyword methods retain one vector per distinct candidate, even

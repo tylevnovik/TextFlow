@@ -1,6 +1,7 @@
 //! Explain the same port-aware plan that will run. Never touch the workspace,
 //! tokenize input, compile dictionaries, or create output files during inspection.
 mod columns;
+mod research;
 use super::plan::{Plan, SINKS};
 use crate::workflow::{Node, Workflow};
 use crate::{model::Workspace, resources::Forecast};
@@ -60,51 +61,8 @@ impl Inspection {
         if self.table_only {
             return self.selection.preview(&[], false);
         }
-        use textflow_compute::semantic::semantic::research::{Kind, classify};
         let mut preview = self.selection.preview(docs, self.has_later_steps);
-        let mut fields = std::collections::BTreeSet::new();
-        for o in std::iter::once(&self.options)
-            .chain(self.options.text_routes.iter().map(|r| &r.options))
-        {
-            for options in std::iter::once(o).chain(o.analysis_passes.iter().map(|a| &a.options)) {
-                if let Some(study) = options.semantic.as_ref().and_then(|p| p.research.as_ref()) {
-                    fields.insert(study.kind_field.as_str());
-                }
-            }
-        }
-        for key in fields {
-            let (mut papers, mut patents) = (0, 0);
-            for row in docs.iter().filter(|d| self.selection.matches(d)) {
-                // Do not copy the text or other columns just to inspect a metadata field.
-                let mut projected = serde_json::json!({});
-                if let Some(v) = row.get(key) {
-                    projected[key] = v.clone();
-                }
-                if let Some(v) = row.get("extra_metadata") {
-                    projected["extra_metadata"] = v.clone();
-                }
-                if let Some((head, _)) = key.split_once('.')
-                    && let Some(v) = row.get(head)
-                {
-                    projected[head] = v.clone();
-                }
-                let document = super::input::document(projected, true, true);
-                match classify(&textflow_compute::research_field(&document, key)) {
-                    Kind::Paper => papers += 1,
-                    Kind::Patent => patents += 1,
-                    Kind::Other => {}
-                }
-            }
-            let other = preview.matched - papers - patents;
-            let message = if papers == 0 || patents == 0 {
-                "缺少一类材料，跨类型分析可能没有结果。请核对字段及取值。"
-            } else {
-                ""
-            };
-            preview.research_coverage.push(format!(
-                "按「{key}」识别出论文 {papers} 篇、专利 {patents} 篇、未识别 {other} 篇。{message}"
-            ));
-        }
+        preview.research_coverage = self.study_inputs(docs);
         preview
     }
 }

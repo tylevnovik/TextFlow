@@ -103,6 +103,7 @@ struct Row {
     route: Option<Value>,
     convergence: Option<Value>,
     caps: [usize; 3],
+    candidates: [u64; 2],
 }
 
 fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
@@ -210,6 +211,7 @@ fn compare(id: usize, data: &Data<'_, '_>, timeline: &Timeline) -> Result<Row> {
         transfer,
         route,
         convergence,
+        candidates: [papers.rows.len() as u64, patents.rows.len() as u64],
         caps: [
             all.capped as usize,
             papers.capped as usize,
@@ -247,6 +249,7 @@ pub(super) fn measure(
     let mut routes = Vec::new();
     let mut convergence = Vec::new();
     let mut caps = [0usize; 3];
+    let mut pairs = [0u64; 2];
     for start in (0..n).step_by(256) {
         (data.check)()?;
         progress(0.1 + 0.5 * start as f32 / n as f32, "对照更早文献和专利");
@@ -255,6 +258,9 @@ pub(super) fn measure(
             .map(|id| compare(id, data, &timeline))
             .collect::<Result<_>>()?;
         for row in rows {
+            for (n, incr) in pairs.iter_mut().zip(row.candidates) {
+                *n += incr;
+            }
             novelty.push(row.novelty);
             transfer.extend(row.transfer);
             routes.extend(row.route);
@@ -266,6 +272,7 @@ pub(super) fn measure(
     }
     out.details["history"] = json!({
         "strictly_earlier_years":true,"prior_limit_per_kind":data.options.prior_limit,
+        "paper_candidates":pairs[0],"patent_candidates":pairs[1],
         "dated_papers":timeline.papers.len(),"dated_patents":timeline.patents.len(),
         "novelty_capped":caps[0],"papers_capped":caps[1],"patents_capped":caps[2],
         "tie_break":"input_order","threshold_applies_to":["transfer","routes","convergence"],

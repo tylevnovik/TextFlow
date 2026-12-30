@@ -183,6 +183,7 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         "textrank" | "positionrank" | "topicrank" | "multipartiterank"
     );
     match (kind, key) {
+        ("semantic_research", "cluster_k") => equals("research_group_field", ""),
         ("institution_topic_analysis", "topic_model_k" | "institution_topic_algorithm") => {
             equals("institution_topic_basis", "refit")
         }

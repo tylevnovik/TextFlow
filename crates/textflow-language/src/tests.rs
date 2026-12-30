@@ -97,6 +97,7 @@ fn doc<'a>(id: &'a str, text: &'a str) -> Document<'a> {
         institution: "",
         kind: "",
         discipline: "",
+        research_group: "",
     }
 }
 fn test_run(plan: &Plan, docs: &[Document], f: &mut Fake, path: Option<&Path>) -> Result<Output> {

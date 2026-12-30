@@ -198,11 +198,17 @@ impl Plan {
                     let mut r = semantic::Research::default();
                     r.kind_field = setting(node, "kind_field", r.kind_field)?;
                     r.discipline_field = setting(node, "discipline_field", r.discipline_field)?;
+                    r.group_field = setting(node, "research_group_field", String::new())?;
                     let o = &mut r.options;
+                    o.kind_aliases = semantic::semantic::research::Options::parse_aliases(
+                        &setting(node, "kind_aliases", String::new())?,
+                    )?;
                     o.min_similarity = setting(node, "min_similarity", o.min_similarity)?;
                     o.top_k = setting(node, "top_k", o.top_k)?;
                     o.prior_limit = setting(node, "prior_limit", o.prior_limit)?;
-                    o.cluster_k = setting(node, "cluster_k", o.cluster_k)?;
+                    if r.group_field.is_empty() {
+                        o.cluster_k = setting(node, "cluster_k", o.cluster_k)?;
+                    }
                     plan.research = Some(r);
                 }
                 "semantic_sentiment" => {
