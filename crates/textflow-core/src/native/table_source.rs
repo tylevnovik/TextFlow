@@ -127,6 +127,20 @@ fn granted(workspace: &Path, project: &str, id: &str, create: bool) -> Result<Pa
     )
 }
 
+/// Discard only this project's host grants. The external files themselves
+/// are never modified by project deletion.
+pub(super) fn forget(workspace: &Path, project: &str, manifest: &Value) -> Result<()> {
+    for source in crate::model::rows(&manifest["table_sources"]) {
+        if source["storage"] == "reference" {
+            let path = granted(workspace, project, field(source, "id"), false)?;
+            if path.is_file() {
+                std::fs::remove_file(path)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn select(
     workspace: &Path,
     root: &Path,

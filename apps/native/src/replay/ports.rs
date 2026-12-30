@@ -665,6 +665,25 @@ impl Host {
         self.key("escape", cx)?;
         self.key("ctrl-z", cx)?;
         self.ready(cx).await?;
+        self.update(cx, |s, w, cx| s.go(Page::History, w, cx))?;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.frame(&format!("{prefix}-history-receipts"), cx)
+                .await?;
+            capture::checked_click(self.h, "run-attempts", 0, (8., 8.), cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                    .form
+                    .title
+                    == "尝试记录与检查点"
+                    && e.form.fields.iter().any(|f| f.label.starts_with("已完成"))))?,
+                "history receipt not available"
+            );
+            self.frame(&format!("{prefix}-run-attempts"), cx).await?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+        }
         Ok(())
     }
 }

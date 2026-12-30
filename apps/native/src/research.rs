@@ -139,13 +139,24 @@ impl Studio {
             return div();
         };
         let runs = &pr.run_history;
+        let attempts = || {
+            overview::tutorial::probe(
+                "run-attempts",
+                button("run-attempts", Icon::FileClock, "尝试记录", false, cx)
+                    .guided(self, p)
+                    .on_click(
+                        cx.listener(|s, _, w, cx| s.send(Op::ListRunAttempts, json!({}), w, cx)),
+                    ),
+            )
+        };
         let Some(run) = runs.get(self.history.index) else {
-            return blank(
-                Icon::FileClock,
-                "还没有运行记录",
-                "运行工作流后，可在这里检查每个节点的输入输出、耗时、缓存和日志。",
-                p,
-            );
+            return col().flex_1().items_center().justify_center().gap(px(12.))
+                .child(blank(
+                    Icon::FileClock,
+                    "还没有运行记录",
+                    "运行工作流后，可在这里检查每个节点的输入输出、耗时、缓存和日志。未提交的运行请看尝试记录。",
+                    p,
+                )).child(attempts()).pb(px(24.));
         };
         let wide = self.panel_width > 822.;
         let tab = self.history.tab;
@@ -254,7 +265,8 @@ impl Studio {
                 )
             })
             .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
-            .when(tab != 4 || wide, |d| d.child(tiny(hint, p)))
+            .when(tab == 0, |d| d.child(attempts()))
+            .when(wide || (tab != 0 && tab != 4), |d| d.child(tiny(hint, p)))
             .child(
                 mini("activate-history", Icon::ArrowUpRight, "打开所选项", p)
                     .guided(self, p)
@@ -302,6 +314,54 @@ impl Studio {
         }
         body.child(tools).child(self.grid_view(columns, p, cx))
     }
+    pub(crate) fn attempts_detail(&mut self, v: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        let success = v["latest_success"].as_str().unwrap_or("暂无");
+        let message = if let Some(n) = v["available"].as_u64() {
+            format!(
+                "本项目有 {n} 个表格检查点通过存储校验。修正错误后用增量运行，输入和设置仍匹配的步骤可复用。"
+            )
+        } else {
+            "暂时无法检查缓存。原有成果仍可查看。".into()
+        };
+        let mut fields = vec![
+            Item::note("上次完整成功", success),
+            Item::note("恢复运行", message),
+            Item::note(
+                "本机记录",
+                format!(
+                    "按时间倒序显示最近 {} 次尝试。失败、取消或中断不会覆盖已提交的产物。",
+                    v["limit"]
+                ),
+            ),
+        ];
+        for record in rows(&v["records"]) {
+            let status = match field(record, "state") {
+                "completed" => "已完成",
+                "partial" => "部分完成",
+                "cancelled" => "已取消",
+                "failed" => "失败",
+                _ => "未提交",
+            };
+            let mut info = format!("{} · {}", field(record, "run"), field(record, "scope"));
+            if let Some(n) = record["checkpoints"].as_u64() {
+                info.push_str(&format!(" · 保留 {n} 个检查点"));
+            }
+            let node = field(record, "node");
+            if !node.is_empty() {
+                info.push_str(&format!("\n节点 {node}"));
+            }
+            info.push_str(&format!("\n{}", field(record, "reason")));
+            fields.push(Item::note(
+                &format!("{status} · {}", timestamp(field(record, "started"))),
+                info,
+            ));
+        }
+        if rows(&v["records"]).is_empty() {
+            fields.push(Item::note("暂无尝试", "新运行会在这里留下记录。"));
+        }
+        self.show(Form::new("尝试记录与检查点", fields), w, cx);
+    }
+
     pub(crate) fn run_detail(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(r) = self
             .project()

@@ -128,6 +128,7 @@ pub(crate) fn dispatch(
             | ImportDictionarySheet
             | ExportDictionarySheet
             | ImportProjectFiles
+            | ListRunAttempts
             | TraceEvidence
             | PinEvidence
             | InspectTableSource
@@ -171,6 +172,7 @@ pub(crate) fn dispatch(
             );
             match action {
                 SaveProject => projects::save(dir, p, session),
+                ListRunAttempts => pipeline::attempts::list(&cfg.workspace, dir, key),
                 TraceEvidence | PinEvidence => evidence::trace(
                     &cfg.workspace,
                     src,

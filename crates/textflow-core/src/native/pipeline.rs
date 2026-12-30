@@ -1,4 +1,5 @@
 //! Execute compiled workflows without bringing up an external service.
+pub(super) mod attempts;
 mod binding;
 mod cache;
 pub use binding::{BindingReport, NodeBinding};
@@ -159,9 +160,18 @@ pub fn execute(
 ) -> Result<Value> {
     let control = session.control.clone().guard_memory();
     let plugin_workspace = session.workspace.clone();
-    control.check()?;
     let key = field(p, "project_id");
     let run_id = store::id("run");
+    // This optional local receipt is separate from project publication. A
+    // read-only or damaged receipt directory cannot invalidate an analysis.
+    let journal = attempts::Journal::begin(&plugin_workspace, key, &run_id, p, variant);
+    if let Err(error) = &journal {
+        emit(Progress {
+            progress: 0.,
+            message: format!("本机尝试记录暂不可用 · {error}"),
+            detail: None,
+        });
+    }
     let apply = |tx: session::Transaction<'_>, dir: &Path| -> Result<Value> {
         let session::Transaction {
             db,
@@ -532,9 +542,16 @@ pub fn execute(
             "processed_document_count":processed, "status":status,"targeted":plan.target.is_some()
         }))
     };
-    stage_run(root, key, &run_id, session, apply, || {
-        control.check_memory_now()
-    })
+    let result = control.check().and_then(|()| {
+        stage_run(root, key, &run_id, session, apply, || {
+            control.check_memory_now()
+        })
+    });
+    if let (Err(error), Ok(record)) = (&result, journal) {
+        // Keep the actual failure if writing an auxiliary receipt fails.
+        let _ = record.reject(error, control.is_stopping());
+    }
+    result
 }
 
 /// Both a fresh computation and an exact cache hit publish their files

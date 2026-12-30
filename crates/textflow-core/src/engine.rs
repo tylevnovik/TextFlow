@@ -31,6 +31,7 @@ pub enum Action {
     ImportProjectFiles,
     InspectTableSource,
     StoreTableSource,
+    ListRunAttempts,
     TraceEvidence,
     PinEvidence,
     RunWorkflow,
@@ -130,6 +131,7 @@ impl Action {
                     | Self::LoadArtifactPreview
                     | Self::LoadArtifactPayload
                     | Self::ListRunArtifacts
+                    | Self::ListRunAttempts
                     | Self::TraceEvidence
                     | Self::InspectSources
                     | Self::InspectTableSource

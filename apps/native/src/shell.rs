@@ -603,6 +603,7 @@ impl Studio {
             Op::DeleteProject => self.go(Page::Projects, w, cx),
             Op::ListProjectTemplates => self.template_form(v, w, cx),
             Op::ListImportTemplates => self.import_template_form(v, w, cx),
+            Op::ListRunAttempts => self.attempts_detail(&v, w, cx),
             Op::TraceEvidence => self.trace_detail(v, w, cx),
             Op::PinEvidence => {
                 self.notice.done(format!(

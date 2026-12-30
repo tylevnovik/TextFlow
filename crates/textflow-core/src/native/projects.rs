@@ -344,10 +344,12 @@ pub(super) fn open(projects: &Path, key: &str) -> Result<Value> {
 
 pub(super) fn remove(projects: &Path, key: &str) -> Result<Value> {
     let root = find(projects, key)?;
+    let manifest = file(&root.join("project.json"))?;
+    let workspace = projects.parent().context("项目区无效")?;
     ensure!(
         root.canonicalize()?.parent() == Some(projects.canonicalize()?.as_path())
             && root.extension().is_some_and(|s| s == "tfproj")
-            && file(&root.join("project.json"))?["id"] == key,
+            && manifest["id"] == key,
         "删除路径不是所选项目"
     );
     // First detach atomically. Roll back if recents could not be committed.
@@ -362,6 +364,10 @@ pub(super) fn remove(projects: &Path, key: &str) -> Result<Value> {
         "清理目录超出项目区"
     );
     fs::remove_dir_all(&deleted).context("操作已提交，项目已移出列表，残余文件仍在使用")?;
+    super::pipeline::attempts::forget(workspace, key)
+        .context("操作已提交，未能清理本机尝试记录")?;
+    super::table_source::forget(workspace, key, &manifest)
+        .context("操作已提交，未能清理本机表格路径引用")?;
     Ok(json!({"project_id":key,"deleted_path":root}))
 }
 

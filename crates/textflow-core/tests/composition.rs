@@ -1290,3 +1290,59 @@ fn local_router_materializes_only_the_requested_side_including_empty_outputs() -
     }
     Ok(())
 }
+
+#[test]
+fn attempts_preserve_the_last_commit_and_resume_only_matching_checkpoints() -> Result<()> {
+    let mut c = Case::new()?;
+    let input = c.node("table_input", json!({"table_text":"term,n\nink,3\nblue,5"}));
+    let mapper = c.node("map_terms", json!({"term_field":"term","weight_field":"n"}));
+    let cloud = c.node("word_cloud", json!({}));
+    c.wire(&input, &mapper)?;
+    c.edge(&mapper, "weighted_terms", &cloud, "terms_in")?;
+    let lookup = json!({"project_id":c.pid});
+    assert!(
+        rows(&c.session.execute(ListRunAttempts, &lookup, |_| {})?.value["records"]).is_empty()
+    );
+    c.run()?;
+    let published = c.last()["run_id"].clone();
+    c.g.node_mut(&mapper).unwrap().config["weight_field"] = "missing".into();
+    assert!(c.run().is_err());
+    c.g.node_mut(&mapper).unwrap().config["weight_field"] = "n".into();
+    c.g.node_mut(&input).unwrap().config["table_text"] = "term,n\nink,6\nblue,10".into();
+    let patch = c.ws.current_project.as_ref().unwrap().workflow_patch(&c.g);
+    c.session.execute(SaveProject, &patch, |_| {})?;
+    let manifest = c.ws.active_summary().unwrap().path.join("project.json");
+    let before = std::fs::read(&manifest)?;
+    let stop = textflow_core::engine::RunControl::watched();
+    let cancelled = c.session.execute_watched(
+        RunWorkflow,
+        &json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"incremental"}),
+        stop.clone(),
+        |event| {
+            if event.progress >= 0.72 && !stop.is_stopping() {
+                assert!(stop.request_stop());
+            }
+        },
+    )?;
+    assert_eq!(cancelled.value["stopped"], true);
+    assert_eq!(std::fs::read(&manifest)?, before);
+    c.session = Session::new(Config::for_workspace(c._temp.path().join("workspace"))?);
+    c.session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    c.open()?;
+    assert_eq!(c.last()["run_id"], published);
+    let attempts = c.session.execute(ListRunAttempts, &lookup, |_| {})?.value;
+    assert_eq!(attempts["latest_success"], published);
+    let r = rows(&attempts["records"]);
+    assert_eq!(r.len(), 3);
+    assert_eq!(r[0]["state"], "cancelled", "{attempts}");
+    assert_eq!(r[1]["state"], "failed");
+    assert!(field(&r[1], "reason").contains("missing"), "{attempts}");
+    assert_eq!(r[2]["state"], "completed");
+    assert_eq!(r[0]["checkpoints"], 2, "{attempts}");
+    assert_eq!(std::fs::read(&manifest)?, before);
+    c.run()?;
+    assert_eq!(c.record(&mapper)["reuse_source"], r[0]["run"]);
+    assert_eq!(c.record(&cloud)["reuse_source"], r[0]["run"]);
+    assert_eq!(c.ws.current_project.as_ref().unwrap().run_history.len(), 2);
+    Ok(())
+}

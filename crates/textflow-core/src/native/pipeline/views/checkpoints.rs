@@ -56,6 +56,55 @@ fn open(root: &Path) -> Result<Connection> {
 }
 
 impl Checkpoints {
+    /// An inventory counts intact envelopes, never assumes that a particular
+    /// draft can reuse them. Opening the attempts dialog cannot create caches.
+    pub(in crate::native::pipeline) fn inventory(root: &Path) -> Result<HashMap<String, usize>> {
+        let mut counts = HashMap::new();
+        let cache = store::child(root, "cache")?;
+        if !cache.try_exists()? {
+            return Ok(counts);
+        }
+        let path = store::child(&cache, "frames-v1.sqlite")?;
+        if !path.try_exists()? {
+            return Ok(counts);
+        }
+        let db = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        db.execute_batch(
+            "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA cache_size=-2048;",
+        )?;
+        ensure!(
+            db.query_row("PRAGMA application_id", [], |r| r.get::<_, i64>(0))? == 0x54464631,
+            "检查点格式不一致"
+        );
+        ensure!(db.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='frames' AND sql NOT LIKE 'CREATE VIRTUAL%'",[],|r|r.get::<_,i64>(0))? == 1,
+            "检查点表不可用");
+        let mut query = db.prepare(
+            "SELECT identity,source,checksum,payload FROM frames WHERE length(source)<=64
+             AND length(identity)=64 AND length(checksum)=32 AND length(payload)<=?1 LIMIT ?2",
+        )?;
+        let mut rows = query.query(params![ITEM as i64, (MAX_ITEMS + 1) as i64])?;
+        let mut bytes = 0;
+        let mut n = 0;
+        while let Some(row) = rows.next()? {
+            let key = row.get_ref(0)?.as_str()?;
+            let source = row.get_ref(1)?.as_str()?;
+            let data = row.get_ref(3)?.as_blob()?;
+            bytes += data.len();
+            n += 1;
+            ensure!(bytes <= TOTAL && n <= MAX_ITEMS, "检查点超过工作区预算");
+            if source.starts_with("run-") && row.get_ref(2)?.as_blob()? == seal(key, source, data) {
+                *counts.entry(source.to_owned()).or_insert(0) += 1;
+            }
+        }
+        Ok(counts)
+    }
+
     pub(in crate::native::pipeline) fn new(
         root: &Path,
         run: &str,
