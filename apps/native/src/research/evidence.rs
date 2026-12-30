@@ -126,6 +126,7 @@ impl Studio {
             return;
         }
         let p = json!({"run_id":run["run_id"],"artifact_id":a["artifact_id"],"result_key":key,"index":index,"mode":if index.is_some(){"evidence"}else{"losses"}});
+        self.orb_yield_to_figure(w, cx);
         self.send(Op::TraceEvidence, p, w, cx);
     }
     pub(crate) fn trace_detail(&mut self, mut v: Value, w: &mut Window, cx: &mut Context<Self>) {

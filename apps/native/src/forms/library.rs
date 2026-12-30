@@ -170,7 +170,7 @@ fn section_name(group: &Group) -> &'static str {
         "network" => "网络",
         "semantic" => "语义",
         "flow" => "编排",
-        "export" => "导出",
+        "export" => "图表导出",
         "matrices" => "矩阵",
         "tables" => "表格",
         "extensions" => "扩展",

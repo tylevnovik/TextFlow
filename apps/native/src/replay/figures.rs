@@ -1,0 +1,227 @@
+//! Regression on the real, versioned NASA paper project. A replay always
+//! runs in an isolated workspace and never changes the installed sample.
+use super::*;
+
+fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
+    let output = |name: &str| -> Result<String> {
+        g.nodes
+            .iter()
+            .find(|n| n.outputs.iter().any(|p| p.port_id == name))
+            .map(|n| n.node_id.clone())
+            .with_context(|| format!("missing paper sample output {name}"))
+    };
+    let year = output("term_year_table")?;
+    let counts = output("frequency_table")?;
+    let docs = output("document_cluster_table")?;
+    let edges = output("graph_edge_table")?;
+    let mut add = |kind: &str, settings: Value, src: &str, out: &str| -> Result<String> {
+        let i = g.nodes.len();
+        let id = g.add(
+            ws.definition(kind).context("visual catalog entry")?,
+            workflow::Position {
+                x: 5700. + (i % 4) as f32 * 390.,
+                y: (i / 4) as f32 * 300.,
+            },
+        );
+        let n = g.node_mut(&id).unwrap();
+        for (k, v) in settings.as_object().unwrap() {
+            n.config[k] = v.clone();
+        }
+        g.connect(src, out, &id, "table_in", &ws.port_compatibility)?;
+        Ok(id)
+    };
+    add(
+        "trend_chart",
+        json!({"series_field":"term","series_focus":"laser","view_title":"laser 的年度出现次数"}),
+        &year,
+        "term_year_table",
+    )?;
+    add(
+        "scatter_chart",
+        json!({"series_field":"cluster_id","label_field":"doc_id","view_title":"论文分组与投影","point_limit":120}),
+        &docs,
+        "document_cluster_table",
+    )?;
+    let selected = add(
+        "sort_rows",
+        json!({"field":"tf_in_year","direction":"desc","order_type":"numeric","limit":15,"keep_ties":false}),
+        &year,
+        "term_year_table",
+    )?;
+    add(
+        "heatmap_chart",
+        json!({"view_title":"词年次数最高的 15 项"}),
+        &selected,
+        "sorted_rows",
+    )?;
+    let top = add(
+        "sort_rows",
+        json!({"field":"df","direction":"desc","order_type":"numeric","limit":8,"keep_ties":false}),
+        &counts,
+        "frequency_table",
+    )?;
+    add(
+        "value_chart",
+        json!({"measure_field":"df","view_title":"词项覆盖篇数","plot_labels":true,"y_caption":"篇数","x_caption":"覆盖篇数最高的 8 个词"}),
+        &top,
+        "sorted_rows",
+    )?;
+    add(
+        "distribution_chart",
+        json!({"plot_mode":"box","x_caption":"分组","series_field":"cluster_id","measure_field":"year","view_title":"各组论文的发表年份"}),
+        &docs,
+        "document_cluster_table",
+    )?;
+    add(
+        "distribution_chart",
+        json!({"measure_field":"year","bins":8,"view_title":"发表年份分布"}),
+        &docs,
+        "document_cluster_table",
+    )?;
+    let graph = add(
+        "edge_graph",
+        json!({"direction":"undirected","from_field":"term_a","to_field":"term_b","weight_field":"weight"}),
+        &edges,
+        "graph_edge_table",
+    )?;
+    add(
+        "network_chart",
+        json!({"view_title":"共现网络与边权","plot_labels":true}),
+        &graph,
+        "relation_edges",
+    )?;
+    let later = add(
+        "filter_rows",
+        json!({"field":"year","operator":"gte","values_text":"1995"}),
+        &docs,
+        "document_cluster_table",
+    )?;
+    let pairs = add(
+        "aggregate_rows",
+        json!({"group_by":"year,cluster_id","new_field":"papers","aggregation":"count"}),
+        &later,
+        "filtered_rows",
+    )?;
+    add(
+        "flow_chart",
+        json!({"from_field":"year","to_field":"cluster_id","measure_field":"papers","flow_unit":"quantity","view_title":"1995 年以来各年份的论文归组","x_caption":"年份","y_caption":"分组","plot_labels":true}),
+        &pairs,
+        "grouped_rows",
+    )?;
+    Ok(())
+}
+impl Host {
+    pub(super) async fn paper_figures(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.update(cx, |s, w, cx| {
+            s.send(
+                Op::OpenProject,
+                json!({"project_id":"project-open-papers-01"}),
+                w,
+                cx,
+            )
+        })?;
+        self.ready(cx).await?;
+        self.update(cx, |s, w, cx| -> Result<()> {
+            ensure!(
+                s.pid() == "project-open-papers-01",
+                "paper sample not opened"
+            );
+            let mut g = s.ws.workflow().unwrap().clone();
+            extend(&s.ws, &mut g)?;
+            s.graph.load(Some(&g), true);
+            s.graph.dirty = true;
+            s.go(Page::Workflow, w, cx);
+            w.focus(&s.focus, cx);
+            Ok(())
+        })??;
+        self.ready(cx).await?;
+        self.key("f5", cx)?;
+        self.ready(cx).await?;
+        self.update(cx, |s, _, _| -> Result<()> {
+            let r = s.project().and_then(Project::latest).with_context(|| {
+                format!(
+                    "paper run not available: {:?}, {:?}",
+                    s.notice.failure(),
+                    s.editor.as_ref().map(|e| e.form.title.clone())
+                )
+            })?;
+            let issues = rows(&r["node_runs"])
+                .iter()
+                .filter(|n| n["status"] == "failed")
+                .collect::<Vec<_>>();
+            ensure!(r["status"] == "completed", "failed figure: {issues:?}");
+            Ok(())
+        })??;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.ready(cx).await?;
+            for key in [
+                "trend_plot",
+                "scatter_plot",
+                "network_plot",
+                "heatmap_plot",
+                "distribution_plot",
+                "distribution_plot__2",
+                "flow_plot",
+                "value_plot",
+            ] {
+                self.update(cx, |s, w, cx| {
+                    s.choose_result(key.into(), w, cx);
+                    if !s.showing_chart() {
+                        s.toggle_chart()
+                    }
+                })?;
+                self.ready(cx).await?;
+                self.frame(&format!("{prefix}-{key}"), cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.analysis.plot_size() > 0
+                        && s.analysis.plot_size() == s.record_count())?,
+                    "{key}: missing GPUI chart data"
+                );
+                self.visible_target("figure-hit-0", 0, cx)?;
+                if key == "trend_plot" {
+                    self.click("coach-open", 0, cx)?;
+                    self.ready(cx).await?;
+                    self.visible_target("coach-panel", 0, cx)?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.orb_reference_hint().is_none())?,
+                        "unrelated sample advice on figure"
+                    );
+                    self.frame(&format!("{prefix}-trend-help"), cx).await?;
+                    self.click("coach-open", 0, cx)?;
+                    self.ready(cx).await?;
+                    self.click("figure-hit-0", 0, cx)?;
+                    self.ready(cx).await?;
+                    self.click("trace-record", 0, cx)?;
+                    self.ready(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                            .form
+                            .fields
+                            .iter()
+                            .any(|f| f.value.contains("NTRS-"))))?,
+                        "no evidence for annual point"
+                    );
+                    self.frame(&format!("{prefix}-trend-proof"), cx).await?;
+                    self.key("escape", cx)?;
+                    self.ready(cx).await?;
+                }
+            }
+            self.click("save-current-chart", 0, cx)?;
+            self.ready(cx).await?;
+            let receipt = self
+                .update(cx, |s, _, _| s.export.clone())?
+                .context("missing bar chart export")?;
+            let dir = PathBuf::from(field(&receipt, "export_dir"));
+            let saved: Value = serde_json::from_slice(&fs::read(dir.join("当前图.json"))?)?;
+            ensure!(
+                saved["view"]["plot"]["kind"] == "mapped"
+                    && fs::read_to_string(dir.join("当前图.svg"))?.contains("词项覆盖篇数"),
+                "current plot differs from preview"
+            );
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+        }
+        Ok(())
+    }
+}

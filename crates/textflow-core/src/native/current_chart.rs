@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{fs::File, path::Path};
 use textflow_compute::{Report, RunControl};
-use textflow_files::figure::View;
+use textflow_files::figure::{Plot, View};
 
 pub(super) fn run(
     root: &Path,
@@ -38,6 +38,42 @@ pub(super) fn run(
         a["row_count"] == view.total,
         "图表与已保存结果行数不一致，请刷新后重试"
     );
+    // The display order may change. Each point must still belong to the
+    // original archived table. A substituted row with the right count is stale.
+    if matches!(view.plot, Plot::Mapped { .. } | Plot::Terms { .. }) {
+        let source = super::evidence::data(&store::connect(root, false)?, run, &view.key)?;
+        let same = match &view.plot {
+            Plot::Mapped { indices, rows } => {
+                indices.len() == rows.len()
+                    && indices
+                        .iter()
+                        .zip(rows)
+                        .all(|(&i, r)| source.get(i) == Some(r))
+            }
+            Plot::Terms {
+                cloud,
+                palette,
+                items,
+            } => {
+                crate::result_base(&view.key) == if *cloud { "term_cloud" } else { "term_ranking" }
+                    && items
+                        .iter()
+                        .map(|b| b.index)
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .len()
+                        == items.len()
+                    && items.iter().all(|b| {
+                        source.get(b.index).is_some_and(|r| {
+                            r["term"] == b.name
+                                && r["weight"].as_f64() == Some(b.value)
+                                && r["palette"] == *palette
+                        })
+                    })
+            }
+            _ => unreachable!(),
+        };
+        ensure!(same, "图表数据与原运行中的记录不一致，请刷新图表后再保存");
+    }
     let plan = &run["execution_plan"];
     let source = json!({"run_id":id,"artifact_id":a["artifact_id"],"node_id":a["node_id"],
         "workflow_hash":run["workflow_hash"],"input_sha256":plan["input_sha256"],

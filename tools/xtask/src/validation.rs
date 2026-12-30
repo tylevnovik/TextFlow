@@ -56,6 +56,7 @@ replay_modes! {
     routes_only => "--branches",
     nodes_only => "--nodes",
     ports_only => "--ports",
+    figures_only => "--figures",
     feedback_only => "--feedback",
     topics_only => "--topics",
     node_library_only => "--node-library",

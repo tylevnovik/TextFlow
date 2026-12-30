@@ -471,6 +471,9 @@ impl Studio {
 
     fn reference_advice(&self) -> Option<Advice> {
         if !self.reference_active()
+            || (self.page == Page::Results
+                && self.editor.is_none()
+                && crate::results::charts::mapped(&self.analysis.key))
             || self.orb_blocked()
             || self.find.is_some()
             || self.orb_touring()

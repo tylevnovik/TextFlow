@@ -3,6 +3,7 @@
 //! projection but can only regain its role by passing the relevant constructor.
 use super::{Frame, RunControl};
 pub(super) mod matrix;
+mod visual;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -17,6 +18,69 @@ pub struct Operation {
     pub columns: &'static [&'static str],
 }
 pub const OPS: &[Operation] = &[
+    Operation {
+        kind: "trend_chart",
+        title: "年度趋势图",
+        out: "trend_plot",
+        role: "Figure",
+        input: ("AnyTable", "年和数值"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
+    Operation {
+        kind: "scatter_chart",
+        title: "散点与投影图",
+        out: "scatter_plot",
+        role: "Figure",
+        input: ("AnyTable", "横纵坐标"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
+    Operation {
+        kind: "heatmap_chart",
+        title: "矩阵热图",
+        out: "heatmap_plot",
+        role: "Figure",
+        input: ("AnyTable", "行键、列键和数值"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
+    Operation {
+        kind: "value_chart",
+        title: "分组条柱图",
+        out: "value_plot",
+        role: "Figure",
+        input: ("AnyTable", "类别和数值"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
+    Operation {
+        kind: "distribution_chart",
+        title: "数值分布图",
+        out: "distribution_plot",
+        role: "Figure",
+        input: ("AnyTable", "连续数值"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
+    Operation {
+        kind: "network_chart",
+        title: "关系网络图",
+        out: "network_plot",
+        role: "Figure",
+        input: ("RelationGraph", "网络"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
+    Operation {
+        kind: "flow_chart",
+        title: "两阶段流向图",
+        out: "flow_plot",
+        role: "Figure",
+        input: ("AnyTable", "流入和流出量"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
     Operation {
         kind: "term_matrix",
         title: "构建词袋矩阵",
@@ -211,6 +275,7 @@ impl Operation {
                 ),
                 "请选择网络分组方法"
             ),
+            _ if self.role == "Figure" => visual::check(self, c, left)?,
             _ => matrix::check(self.kind, c, left)?,
         }
         Ok(())
@@ -227,6 +292,7 @@ impl Operation {
             "edge_graph" | "graph_position" | "graph_backbone" | "graph_partition" => {
                 crate::network::external::run(self, c, left, control)?
             }
+            _ if self.role == "Figure" => visual::run(self, c, left, control)?,
             _ => matrix::run(self, c, left, right, control)?,
         };
         result.audit["object_type"] = json!(self.role);

@@ -239,7 +239,7 @@ impl Compatibility {
             return source == target
                 || target == "AnyAnalysisResult"
                 || target == "AnyTable"
-                || (source == "TermFigure" && target == "AnyRenderable");
+                || (matches!(source, "TermFigure" | "Figure") && target == "AnyRenderable");
         }
         if target == "SemanticInput" {
             return matches!(source, "TokenCorpus" | "FilteredTokenCorpus");

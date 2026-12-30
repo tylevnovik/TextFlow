@@ -1,6 +1,7 @@
 //! Save the exact marks chosen by the interactive chart. No re-ranking,
 //! access to a live result table, file paths or user-supplied SVG fragments.
 use super::{Chart, clip, escape, png};
+pub mod scene;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{fmt::Write as _, fs, path::Path};
@@ -61,6 +62,10 @@ pub struct View {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Plot {
+    Mapped {
+        indices: Vec<usize>,
+        rows: Vec<serde_json::Value>,
+    },
     Terms {
         cloud: bool,
         palette: String,
@@ -385,6 +390,25 @@ impl View {
         let mut body = String::new();
         let description =
             match &self.plot {
+                Plot::Mapped { indices, rows } => {
+                    let key = self
+                        .key
+                        .rsplit_once("__")
+                        .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
+                        .map_or(self.key.as_str(), |(base, _)| base);
+                    ensure!(
+                        indices.len() == rows.len()
+                            && rows.len() == self.visible
+                            && indices.iter().all(|&i| i < self.loaded)
+                            && indices
+                                .iter()
+                                .collect::<std::collections::BTreeSet<_>>()
+                                .len()
+                                == rows.len(),
+                        "图表范围或记录顺序已失效"
+                    );
+                    return Ok(scene::draw(key, rows)?.0.svg);
+                }
                 Plot::Terms {
                     cloud,
                     palette,

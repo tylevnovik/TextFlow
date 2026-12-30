@@ -748,15 +748,35 @@ impl Studio {
             None => Cow::Owned(field_names(self.data())),
         }
     }
+    fn figure_fields(&self) -> &'static [(&'static str, &'static str)] {
+        if self.record_count() == 0 {
+            return &[];
+        }
+        textflow_core::figure::scene::table_fields(&self.analysis.key, self.cell(0, "view_spec"))
+    }
     pub(crate) fn result_columns(&self) -> grid::Columns {
         if self.analysis.comparison.is_some() {
             return self.count_columns();
         }
-        let mut columns = visible(
-            &self.result_fields(),
-            self.panel_width,
-            &self.analysis.columns,
-        );
+        let fields = self.figure_fields();
+        let keys = self.result_fields();
+        let defaults;
+        let order = if self.analysis.columns.is_empty() && !fields.is_empty() {
+            defaults = fields
+                .iter()
+                .filter(|(k, _)| keys.iter().any(|name| name == k))
+                .map(|(k, _)| (*k).to_owned())
+                .collect::<Vec<_>>();
+            &defaults
+        } else {
+            keys.as_ref()
+        };
+        let mut columns = visible(order, self.panel_width, &self.analysis.columns);
+        for (key, name, _) in &mut columns {
+            if let Some((_, label)) = fields.iter().find(|(k, _)| k == key) {
+                *name = (*label).to_owned();
+            }
+        }
         if textflow_core::retrieval::is_search(&self.analysis.key) {
             search_headings(&mut columns, self.retrieval_score());
         }
@@ -794,7 +814,8 @@ impl Studio {
             cx.notify();
             return;
         }
-        let chosen = visible(&keys, self.panel_width, &self.analysis.columns);
+        let chosen = self.result_columns();
+        let plotted = self.figure_fields();
         let search = textflow_core::retrieval::is_search(&self.analysis.key);
         let cap = capacity(self.panel_width);
         let fields = keys
@@ -805,7 +826,10 @@ impl Studio {
                     if k == "score" && search {
                         retrieval::label(self.retrieval_score())
                     } else {
-                        heading(&keys, k)
+                        plotted
+                            .iter()
+                            .find(|(key, _)| key == k)
+                            .map_or_else(|| heading(&keys, k), |(_, label)| *label)
                     },
                     chosen.iter().any(|(key, _, _)| key == k),
                 )

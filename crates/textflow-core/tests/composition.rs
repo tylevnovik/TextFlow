@@ -613,3 +613,112 @@ fn ntrs_excluded_patent_has_archived_text_and_no_retained_terms() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Result<()> {
+    let mut c = Case::new()?;
+    let inputs=c.node("table_input",json!({"table_text":"term,year,tf_in_year,x,y,group,source,target,count\nA,2020,0,-1,2,g1,a,b,4\nA,2022,3,0,3,g2,a,c,2\nB,2020,6,1,4,g1,b,d,3\nB,2021,5,1,5,g2,c,d,1"}));
+    let network = c.node(
+        "edge_graph",
+        json!({"direction":"directed","weight_field":"count"}),
+    );
+    c.wire(&inputs, &network)?;
+    let report = c.node("save_html_report", json!({}));
+    let png = c.node("save_png", json!({"chart_dpi":96}));
+    let cases = [
+        (
+            "trend_chart",
+            json!({"series_field":"term","gap_policy":"zero"}),
+        ),
+        (
+            "scatter_chart",
+            json!({"label_field":"term","series_field":"group","plot_labels":true}),
+        ),
+        ("heatmap_chart", json!({})),
+        (
+            "value_chart",
+            json!({"measure_field":"tf_in_year","series_field":"group","plot_mode":"stacked"}),
+        ),
+        ("distribution_chart", json!({"measure_field":"y","bins":3})),
+        (
+            "distribution_chart",
+            json!({"measure_field":"y","plot_mode":"box","series_field":"term"}),
+        ),
+        ("flow_chart", json!({"flow_unit":"quantity"})),
+        ("network_chart", json!({"centre":"a","depth":1})),
+    ];
+    let mut ids = vec![];
+    for (kind, cfg) in cases {
+        let chart = c.node(kind, cfg);
+        let out = c.g.node(&chart).unwrap().outputs[0].port_id.clone();
+        c.wire(
+            if kind == "network_chart" {
+                &network
+            } else {
+                &inputs
+            },
+            &chart,
+        )?;
+        c.edge(&chart, &out, &png, "render_in")?;
+        c.edge(&chart, &out, &report, "report_in")?;
+        ids.push(chart);
+    }
+    c.run()?;
+    c.open()?;
+    for id in &ids {
+        assert_eq!(c.record(id)["status"], "completed", "{}", c.record(id));
+    }
+    let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(p.result_counts["network_plot"], 2);
+    assert_eq!(p.result_counts["distribution_plot__2"], 2);
+    assert_eq!(p.result_counts["trend_plot"], 6);
+    assert_eq!(p.results["trend_plot"][1]["missing"], true);
+    assert_eq!(p.results["trend_plot"][1]["observations"], 0);
+    assert_eq!(p.results["heatmap_plot"][0]["y"], 0.);
+    let dir = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|pr| pr.id == c.pid)
+        .unwrap()
+        .path;
+    let mut figures = 0;
+    let mut embeds = 0;
+    for file in rows(&p.results["report_files"]) {
+        let path = dir.join(file.as_str().unwrap());
+        if path.extension().unwrap() == "png" {
+            assert!(std::fs::read(path)?.starts_with(b"\x89PNG\r\n\x1a\n"));
+            figures += 1;
+        } else if path.extension().unwrap() == "html" {
+            let html = std::fs::read_to_string(path)?;
+            embeds += html.matches("<svg ").count();
+            assert!(!html.contains("<th>view_spec</th>") && html.contains("<th>中位数</th>"));
+            assert!(
+                html.contains("显式补零") && html.contains("转移总量") && html.contains("四分位距")
+            );
+        }
+    }
+    assert_eq!(figures, 8);
+    assert_eq!(embeds, 8);
+    let mut save = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"current_chart":{
+        "key":"trend_plot","title":"趋势","query":"","sort":null,"sort_label":"原顺序","visible":2,
+        "loaded":6,"total":6,"selected":0,"selection":"测试",
+        "plot":{"kind":"mapped","indices":[2,0],"rows":[p.results["trend_plot"][2],p.results["trend_plot"][0]]}
+    }});
+    c.session.execute(ExportProject, &save, |_| {})?;
+    save["current_chart"]["plot"]["rows"][1]["y"] = json!(999.);
+    assert!(
+        c.session
+            .execute(ExportProject, &save, |_| {})
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("原运行")
+    );
+    let p =
+        json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":"trend_plot","index":1});
+    let empty = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+    assert_eq!(empty["row_count"], 0);
+    assert!(empty["notes"][0].as_str().unwrap().contains("观测"));
+    Ok(())
+}

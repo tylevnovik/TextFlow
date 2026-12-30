@@ -11,6 +11,7 @@ mod coach_tools;
 mod exercise;
 mod extensions;
 mod feedback;
+mod figures;
 mod files;
 mod film;
 mod introduction;
@@ -45,6 +46,7 @@ pub fn requested() -> bool {
     let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
     let modals = source.as_deref() == Some(std::ffi::OsStr::new("--modals"));
     let nodes = source.as_deref() == Some(std::ffi::OsStr::new("--nodes"));
+    let figures = source.as_deref() == Some(std::ffi::OsStr::new("--figures"));
     let ports = source.as_deref() == Some(std::ffi::OsStr::new("--ports"));
     let feedback = source.as_deref() == Some(std::ffi::OsStr::new("--feedback"));
     let topics = source.as_deref() == Some(std::ffi::OsStr::new("--topics"));
@@ -90,6 +92,7 @@ pub fn requested() -> bool {
         || modals
         || node_library
         || ports
+        || figures
         || feedback
         || topics
         || nodes;
@@ -178,6 +181,14 @@ pub fn requested() -> bool {
                 fs::write(
                     host.output.join("verified.txt"),
                     "GPUI feedback workflow complete",
+                )?;
+                return Ok(());
+            }
+            if figures {
+                host.paper_figures(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI mapped figures and evidence complete",
                 )?;
                 return Ok(());
             }

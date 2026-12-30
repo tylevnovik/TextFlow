@@ -362,6 +362,18 @@ impl Studio {
                     .as_ref()
                     .is_some_and(|f| f.contains_focused(w, cx)))
     }
+    /// Let a chart or its evidence use the whole viewport. Keep a course,
+    /// an explicit question or a tour visible until the reader dismisses it.
+    pub(crate) fn orb_yield_to_figure(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.coach.visible()
+            && !self.coach.welcome
+            && self.coach.opening.is_none()
+            && !self.orb_touring()
+            && matches!(self.coach.orb.card, None | Some(Card::Home))
+        {
+            self.orb_yield_to_workbench(w, cx);
+        }
+    }
     /// Give a direct manipulation gesture the workspace. This is temporary,
     /// unlike dismissing a course: keep the welcome choices, goal and progress.
     pub(crate) fn orb_yield_to_workbench(&mut self, w: &mut Window, cx: &mut Context<Self>) {

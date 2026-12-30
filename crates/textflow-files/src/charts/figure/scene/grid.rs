@@ -1,0 +1,107 @@
+use super::*;
+fn paint(ty: &str, f: f64) -> String {
+    let start = [239, 245, 250];
+    let end = match (ty, f < 0.) {
+        ("earth", false) => [147, 54, 27],
+        ("earth", true) => [21, 102, 89],
+        ("ink", false) => [26, 51, 77],
+        ("ink", true) => [101, 69, 104],
+        (_, false) => [12, 82, 157],
+        (_, true) => [168, 63, 16],
+    };
+    let k = f.abs().clamp(0., 1.);
+    let [r, g, b]: [u8; 3] =
+        std::array::from_fn(|i| (start[i] as f64 * (1. - k) + end[i] as f64 * k).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
+    let columns = values(data, |d| &d.label);
+    let rows = values(data, |d| &d.series);
+    ensure!(
+        columns.len() <= 28 && rows.len() <= 20,
+        "请先筛选到 20 行和 28 列以内"
+    );
+    let peak = data
+        .iter()
+        .filter_map(|d| d.y)
+        .map(f64::abs)
+        .fold(0., f64::max);
+    let negative = data.iter().any(|d| d.y.is_some_and(|n| n < 0.));
+    let (left, top, width, height) = (
+        232.,
+        191.,
+        908. / columns.len() as f64,
+        442. / rows.len() as f64,
+    );
+    let _ = write!(
+        c.svg,
+        r##"<defs><pattern id="absent" patternUnits="userSpaceOnUse" width="8" height="8"><path d="M0 8L8 0" stroke="#c6d2e2" stroke-width="2"/></pattern></defs><rect x="{left}" y="{top}" width="908" height="442" fill="url(#absent)"/>"##
+    );
+    c.text(47., 161., 18, "start", &c.spec.y_caption, 10);
+    for (i, s) in columns.iter().enumerate() {
+        let cap = (width / 16.).floor().clamp(2., 13.) as usize;
+        c.text(left + width * (i as f64 + 0.5), 166., 17, "middle", s, cap);
+    }
+    for (j, t) in rows.iter().enumerate() {
+        c.text(
+            left - 15.,
+            top + height * (j as f64 + 0.5) + 6.,
+            17,
+            "end",
+            t,
+            11,
+        );
+    }
+    let mut seen = BTreeSet::new();
+    for d in data {
+        let col = columns.binary_search(&d.label).unwrap_or_default();
+        let row = rows.binary_search(&d.series).unwrap_or_default();
+        ensure!(seen.insert((row, col)), "热图存在未汇总的重复坐标");
+        let (x, y) = (left + col as f64 * width, top + row as f64 * height);
+        if let Some(z) = d.y.filter(|_| !d.missing) {
+            let f = if peak > 0. { z / peak } else { 0. };
+            let color = paint(&c.spec.palette, f);
+            let unit = escape(&format!(
+                "{} × {} · {} (n={})",
+                d.series,
+                d.label,
+                num(z),
+                d.n
+            ));
+            let _ = write!(
+                c.svg,
+                r##"<rect x="{x:.2}" y="{y:.2}" width="{width:.2}" height="{height:.2}" fill="{color}" stroke="white" stroke-width="2"><title>{unit}</title></rect>"##
+            );
+            let label = num(z);
+            if c.spec.labels && width > label.len() as f64 * 9. + 7. && height > 19. {
+                let fill = if f.abs() > 0.66 { "white" } else { "#203346" };
+                let _ = write!(
+                    c.svg,
+                    r#"<text x="{}" y="{}" font-size="16" text-anchor="middle" fill="{fill}">{label}</text>"#,
+                    x + width / 2.,
+                    y + height / 2. + 5.
+                );
+            }
+        }
+        c.hit(d.row, x, y, width, height);
+    }
+    c.text(left, 655., 16, "start", &c.spec.x_caption, 16);
+    let steps = if negative {
+        vec![-1., -0.5, 0., 0.5, 1.]
+    } else {
+        vec![0., 0.25, 0.5, 0.75, 1.]
+    };
+    for (i, t) in steps.into_iter().enumerate() {
+        let x = 542. + i as f64 * 104.;
+        let fill = paint(&c.spec.palette, t);
+        let _ = write!(
+            c.svg,
+            r#"<rect x="{x}" y="641" width="21" height="15" rx="2" fill="{fill}"/>"#
+        );
+        c.text(x + 26., 655., 15, "start", &num(peak * t), 9);
+    }
+    c.svg
+        .push_str(r#"<rect x="1073" y="641" width="21" height="15" fill="url(#absent)"/>"#);
+    c.text(1100., 655., 15, "start", "缺失", 3);
+    Ok(())
+}

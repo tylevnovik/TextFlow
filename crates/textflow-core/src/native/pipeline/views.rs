@@ -52,8 +52,10 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
             ensure!(!s.bypassed(), "「{}」的上游已停用", node.label);
             ensure!(
                 kind != "save_png"
-                    || matches!(s.node_type.as_str(), "word_cloud" | "ranking_chart"),
-                "请先连接词云图或排行图，再导出 PNG"
+                    || matches!(s.node_type.as_str(), "word_cloud" | "ranking_chart")
+                    || textflow_compute::frame::object::operation(&s.node_type)
+                        .is_some_and(|o| o.role == "Figure"),
+                "请先连接可绘图的视图节点，再导出 PNG"
             );
         }
         return Ok(());
@@ -311,7 +313,10 @@ pub(super) fn run(
     let mut files = textflow_files::Report {
         title: target.title,
         summary: vec![("输入数据行", input.to_string())],
-        notes: vec!["从数据表生成，不执行分词或模型计算。图形仅展示选定的正权重项。".into()],
+        notes: vec![
+            "从数据表生成，不执行分词或模型计算。各图的统计范围、缺值与合并方式请查对应运行记录。"
+                .into(),
+        ],
         sheets,
     };
     for sheet in &mut files.sheets {

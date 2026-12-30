@@ -1,0 +1,358 @@
+//! Resolve a view against one input snapshot and retain its contributor
+//! offsets. Rendering never changes the population or invents missing data.
+use super::Operation;
+use crate::{
+    RunControl,
+    frame::{Frame, Origin, check_step, missing, number, text},
+};
+use anyhow::{Context, Result, bail, ensure};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use textflow_files::figure::scene::{Family, Spec, family};
+mod aggregate;
+mod distribution;
+mod network;
+
+fn limit(cfg: &Value, k: &str, lo: usize, hi: usize) -> Result<usize> {
+    cfg[k]
+        .as_u64()
+        .and_then(|v| usize::try_from(v).ok())
+        .filter(|&n| (lo..=hi).contains(&n))
+        .with_context(|| format!("{k} 需要 {lo} 至 {hi} 之间的整数"))
+}
+fn fields(ty: Family) -> (&'static [&'static str], &'static [&'static str]) {
+    match ty {
+        Family::Trend => (&["year_field", "measure_field"], &["series_field"]),
+        Family::Scatter => (
+            &["x_field", "y_field"],
+            &["label_field", "series_field", "size_field"],
+        ),
+        Family::Heatmap => (&["row_field", "column_field", "measure_field"], &[]),
+        Family::Bars => (
+            &["label_field", "measure_field"],
+            &["series_field", "lower_field", "upper_field"],
+        ),
+        Family::Distribution => (&["measure_field"], &["series_field"]),
+        Family::Flow => (&["from_field", "to_field", "measure_field"], &[]),
+        Family::Network => (&[], &[]),
+    }
+}
+pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
+    let ty = family(op.out).context("图表输出未登记")?;
+    let get = |k: &str| text(c, k);
+    let (required, optional) = fields(ty);
+    let mut used = HashSet::new();
+    for &k in required.iter().chain(optional) {
+        let name = get(k);
+        if optional.contains(&k) && name.is_empty() {
+            continue;
+        }
+        t.require(name)
+            .with_context(|| format!("请检查「{}」的 {} 映射", op.title, k))?;
+        ensure!(
+            used.insert(name),
+            "同一列「{name}」重复承担不同角色，请核对映射"
+        );
+    }
+    ensure!(
+        ty == Family::Network || matches!(get("plot_missing"), "skip" | "error"),
+        "请选择缺值处理方式"
+    );
+    let mode = get("plot_mode");
+    match ty {
+        Family::Trend => {
+            ensure!(
+                matches!(mode, "line" | "stacked" | "ordered"),
+                "请选择趋势图类型"
+            );
+            ensure!(
+                matches!(get("gap_policy"), "break" | "connect" | "zero"),
+                "请选择缺年口径"
+            );
+            if mode != "ordered" {
+                limit(c, "moving", 1, 30)?;
+            }
+            ensure!(
+                mode != "stacked" || c["y_log"] != true,
+                "堆积图要求线性刻度"
+            );
+        }
+        Family::Bars => {
+            ensure!(matches!(mode, "grouped" | "stacked"), "请选择条柱类型");
+            ensure!(
+                get("lower_field").is_empty() == get("upper_field").is_empty(),
+                "上下界必须同时提供"
+            );
+            ensure!(
+                get("lower_field").is_empty()
+                    || (mode == "grouped" && get("combine") == "reject" && c["share"] != true),
+                "误差范围仅用于原值，不能汇总、归一或堆积"
+            );
+        }
+        Family::Heatmap => ensure!(
+            matches!(mode, "raw" | "row" | "column"),
+            "请选择热图归一方式"
+        ),
+        Family::Network => {
+            ensure!(matches!(mode, "force" | "circle"), "请选择网络布局");
+            limit(c, "edge_limit", 1, 128)?;
+            if !get("centre").is_empty() {
+                limit(c, "depth", 1, 4)?;
+            }
+            ensure!(
+                number(&c["edge_min"]).is_some_and(|n| n >= 0.),
+                "最低边权不可为负"
+            );
+        }
+        Family::Distribution => {
+            ensure!(matches!(mode, "histogram" | "box"), "请选择直方图或箱线图");
+            if mode == "histogram" {
+                limit(c, "bins", 2, 48)?;
+            }
+        }
+        Family::Scatter => {
+            limit(c, "point_limit", 2, 4096)?;
+        }
+        Family::Flow => {
+            ensure!(
+                get("flow_unit") == "quantity",
+                "请确认记录是可加的转移量。相似度、相关系数或秩次不能作为流量。"
+            );
+            ensure!(
+                !matches!(
+                    get("measure_field"),
+                    "similarity" | "cosine_similarity" | "cosine_distance" | "correlation" | "rank"
+                ),
+                "相似度、相关系数和名次不能作为流量"
+            );
+        }
+    }
+    if matches!(ty, Family::Heatmap | Family::Trend | Family::Bars) {
+        ensure!(
+            matches!(get("combine"), "sum" | "mean" | "reject" | "max"),
+            "请选择相同位置的合并方式"
+        );
+    }
+    if matches!(ty, Family::Scatter | Family::Network) {
+        limit(c, "seed", 0, u32::MAX as usize)?;
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Dot {
+    label: String,
+    series: String,
+    x: Option<f64>,
+    y: f64,
+    lo: Option<f64>,
+    hi: Option<f64>,
+    weight: Option<f64>,
+    raw: Option<f64>,
+    src: Vec<usize>,
+    missing: bool,
+}
+struct Build<'a> {
+    ty: Family,
+    c: &'a Value,
+    spec: Spec,
+    control: &'a RunControl,
+    missing: Vec<usize>,
+    omitted: usize,
+    added: usize,
+    details: Value,
+}
+impl Build<'_> {
+    fn get(&self, k: &str) -> &str {
+        text(self.c, k)
+    }
+    fn numeric(&self, r: &Value, i: usize, k: &str) -> Result<f64> {
+        let field = self.get(k);
+        number(&r[field])
+            .filter(|v| v.abs() <= 1e90 && (*v == 0. || v.abs() >= 1e-90))
+            .with_context(|| format!("第 {} 行的「{field}」需要有限、量级适中的数值", i + 1))
+    }
+    fn label(&self, r: &Value, i: usize, k: &str) -> Result<String> {
+        let field = self.get(k);
+        if field.is_empty() {
+            return Ok(String::new());
+        }
+        let label = match &r[field] {
+            Value::String(s) => s.trim().to_owned(),
+            Value::Number(v) => v.to_string(),
+            Value::Bool(v) => v.to_string(),
+            _ => bail!("第 {} 行的「{field}」不是有效标签", i + 1),
+        };
+        ensure!(
+            !label.is_empty() && label.chars().count() <= 1024,
+            "第 {} 行标签过长或为空",
+            i + 1
+        );
+        Ok(label)
+    }
+    fn eligible<'a>(&mut self, t: &'a Frame) -> Result<Vec<(usize, &'a Value)>> {
+        let (required, optional) = fields(self.ty);
+        let keys = required
+            .iter()
+            .chain(optional)
+            .map(|k| self.get(k).to_owned())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        let mut items = vec![];
+        for (i, r) in t.rows.iter().enumerate() {
+            check_step(self.control, i)?;
+            if let Some(k) = keys.iter().find(|k| missing(&r[*k])) {
+                ensure!(
+                    self.get("plot_missing") == "skip",
+                    "第 {} 行的「{k}」为空，请补齐或明确跳过缺值",
+                    i + 1
+                );
+                self.missing.push(i);
+                continue;
+            }
+            items.push((i, r));
+        }
+        ensure!(
+            !items.is_empty(),
+            "{} 行均缺少所选字段的有效值，无法作图",
+            self.missing.len()
+        );
+        Ok(items)
+    }
+    fn finish(mut self, op: &Operation, dots: Vec<Dot>) -> Result<Frame> {
+        ensure!(!dots.is_empty(), "没有符合条件的记录，请放宽筛选范围");
+        ensure!(
+            dots.len() <= 4096,
+            "图中有 {} 项，超过 4096 项。请先筛选或汇总。",
+            dots.len()
+        );
+        let n = dots
+            .iter()
+            .map(|d| &d.series)
+            .collect::<BTreeSet<_>>()
+            .len();
+        if matches!(
+            self.ty,
+            Family::Bars | Family::Distribution | Family::Trend | Family::Scatter
+        ) {
+            ensure!(n <= 8, "有 {n} 个系列，请先筛选到 8 个以内");
+        }
+        if !self.missing.is_empty() || self.omitted > 0 {
+            self.spec.note.push_str(&format!(
+                " · 缺值 {} 行，范围外 {} 行",
+                self.missing.len(),
+                self.omitted
+            ));
+        }
+        self.spec.checked(op.out)?;
+        let spec = serde_json::to_string(&self.spec)?;
+        let mut f = Frame::new(op.labels(), vec![])?;
+        for d in dots {
+            ensure!(
+                !self.spec.x_log || d.x.is_some_and(|v| v > 0.),
+                "横轴含非正数，请改用线性刻度"
+            );
+            ensure!(!self.spec.y_log || d.y > 0., "纵轴含非正数，请改用线性刻度");
+            ensure!(
+                [d.x, Some(d.y), d.hi, d.lo, d.weight, d.raw]
+                    .into_iter()
+                    .flatten()
+                    .all(|v| v.is_finite() && v.abs() <= 1e100),
+                "图表数值超出有效范围"
+            );
+            f.push(json!({"label":d.label,"series":d.series,"x":d.x,"y":d.y,"lower":d.lo,"upper":d.hi,"weight":d.weight,
+                "observations":d.src.len(),"raw_value":d.raw,"missing":d.missing,"view_title":self.spec.title,"view_spec":spec}),
+                d.src.into_iter().map(|i|Origin(0,i)).collect())?;
+        }
+        self.details["spec"] = serde_json::to_value(self.spec)?;
+        self.details["excluded_count"] = json!(self.missing.len() + self.omitted);
+        self.details["exclusions"] =
+            json!({"missing":self.missing.len(),"outside_view":self.omitted});
+        self.details["missing_rows"] = json!(
+            self.missing
+                .iter()
+                .take(30)
+                .map(|&i| i + 1)
+                .collect::<Vec<_>>()
+        );
+        self.details["imputed"] = json!(self.added);
+        self.details["marks"] = json!(f.rows.len());
+        f.audit = self.details;
+        Ok(f)
+    }
+}
+pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) -> Result<Frame> {
+    let get = |k: &str| text(c, k).to_owned();
+    let ty = family(op.out).context("未知图表类型")?;
+    let axis = |caption: &str, default: &str| {
+        if text(c, caption).is_empty() {
+            match text(c, default) {
+                "year" => "年份",
+                "tf" => "出现次数",
+                "df" => "覆盖篇数",
+                "term" => "词项",
+                "tf_in_year" => "当年出现次数",
+                "df_in_year" => "当年覆盖篇数",
+                "x" => "横坐标",
+                "y" => "纵坐标",
+                "cluster_id" => "组号",
+                "group_id" => "分组",
+                "source" => "起点",
+                "target" => "终点",
+                field => field,
+            }
+            .to_owned()
+        } else {
+            get(caption)
+        }
+    };
+    let (x, y) = match ty {
+        Family::Trend => ("year_field", "measure_field"),
+        Family::Scatter => ("x_field", "y_field"),
+        Family::Bars => ("label_field", "measure_field"),
+        Family::Heatmap => ("column_field", "row_field"),
+        Family::Distribution => ("measure_field", "measure_field"),
+        Family::Network => ("", ""),
+        Family::Flow => ("from_field", "to_field"),
+    };
+    let spec = Spec {
+        key: op.out.into(),
+        title: if get("view_title").is_empty() {
+            op.title.into()
+        } else {
+            get("view_title")
+        },
+        palette: get("palette"),
+        x_caption: axis("x_caption", x),
+        y_caption: axis("y_caption", y),
+        mode: get("plot_mode"),
+        gap: get("gap_policy"),
+        x_log: ty == Family::Scatter && c["x_log"] == true,
+        y_log: matches!(ty, Family::Trend | Family::Scatter) && c["y_log"] == true,
+        labels: c["plot_labels"] == true,
+        grid: c["grid_lines"] != false,
+        seed: c["seed"].as_u64().unwrap_or_default() as u32,
+        ..Default::default()
+    };
+    let mut b = Build {
+        ty,
+        c,
+        spec,
+        control,
+        missing: vec![],
+        omitted: 0,
+        added: 0,
+        details: json!({}),
+    };
+    let eligible = b.eligible(t)?;
+    let dots = match ty {
+        Family::Network => b.network(&eligible)?,
+        Family::Distribution => b.distribution(&eligible)?,
+        Family::Scatter => b.scatter(&eligible)?,
+        _ => b.aggregate(&eligible)?,
+    };
+    b.finish(op, dots)
+}
+
+#[cfg(test)]
+mod tests;

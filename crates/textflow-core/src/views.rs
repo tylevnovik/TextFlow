@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use std::sync::LazyLock;
 mod frame;
 mod objects;
+mod plots;
 mod schema;
 pub use frame::column_slot;
 pub use schema::input_columns;
@@ -129,7 +130,9 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
         }
         _ => {
             let op = object::operation(kind);
-            let (desc, params) = if op.is_some() {
+            let (desc, params) = if let Some(visual) = op.filter(|d| d.role == "Figure") {
+                plots::spec(visual.out, visual.title)
+            } else if op.is_some() {
                 objects::spec(kind)
             } else {
                 frame::spec(kind)

@@ -364,6 +364,14 @@ fn render_sheet(
     options: ChartOptions,
 ) -> Result<()> {
     let top_n = options.top_n;
+    if figure::scene::family(base).is_some() {
+        anyhow::ensure!(s.count <= 4096, "单图超过 4096 个标记");
+        let rows = (0..s.count)
+            .map(|i| s.row(i).map(|v| v.into_owned()))
+            .collect::<Result<Vec<_>>>()?;
+        out.push(figure::scene::draw(base, &rows)?.0);
+        return Ok(());
+    }
     if matches!(base, "term_cloud" | "term_ranking") {
         if let Some(chart) = mapped_chart(s, base)? {
             out.push(chart);

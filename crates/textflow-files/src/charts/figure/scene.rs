@@ -1,0 +1,436 @@
+//! A data-bound figure is a bounded table of marks. File, GPUI and current
+//! view exports all consume the same marks. No arbitrary markup is accepted.
+use super::{Mark, Preview};
+use crate::charts::{self, Chart, clip, escape, frame};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write as _,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Family {
+    Trend,
+    Scatter,
+    Heatmap,
+    Bars,
+    Distribution,
+    Network,
+    Flow,
+}
+pub fn family(key: &str) -> Option<Family> {
+    Some(match key {
+        "trend_plot" => Family::Trend,
+        "scatter_plot" => Family::Scatter,
+        "heatmap_plot" => Family::Heatmap,
+        "value_plot" => Family::Bars,
+        "distribution_plot" => Family::Distribution,
+        "network_plot" => Family::Network,
+        "flow_plot" => Family::Flow,
+        _ => return None,
+    })
+}
+pub const FIELDS: &[&str] = &[
+    "label",
+    "series",
+    "x",
+    "y",
+    "lower",
+    "upper",
+    "weight",
+    "observations",
+    "raw_value",
+    "missing",
+    "view_title",
+    "view_spec",
+];
+/// The compact grid and report use the same field order. Keep the wire names
+/// and the complete spec in the machine-readable table.
+pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'static str)] {
+    let key = key
+        .rsplit_once("__")
+        .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
+        .map_or(key, |(k, _)| k);
+    let Some(ty) = family(key) else {
+        return &[];
+    };
+    let Some(spec) = spec
+        .as_str()
+        .and_then(|s| serde_json::from_str::<Spec>(s).ok())
+        .filter(|s| s.key == key)
+    else {
+        return &[];
+    };
+    match (ty, spec.mode.as_str()) {
+        (Family::Trend, "stacked") => &[
+            ("label", "年份"),
+            ("series", "系列"),
+            ("weight", "本系列"),
+            ("y", "累计值"),
+            ("raw_value", "当年原值"),
+            ("observations", "来源行数"),
+            ("missing", "补零"),
+        ],
+        (Family::Trend, "ordered") => &[
+            ("x", "横轴"),
+            ("y", "纵轴"),
+            ("series", "系列"),
+            ("observations", "来源行数"),
+        ],
+        (Family::Trend, _) => &[
+            ("label", "年份"),
+            ("series", "系列"),
+            ("y", "图中值"),
+            ("raw_value", "当年原值"),
+            ("observations", "来源行数"),
+            ("missing", "补零"),
+        ],
+        (Family::Heatmap, _) => &[
+            ("series", "行"),
+            ("label", "列"),
+            ("y", "图中值"),
+            ("observations", "来源行数"),
+            ("raw_value", "换算前"),
+        ],
+        (Family::Flow, _) => &[
+            ("label", "起点"),
+            ("series", "终点"),
+            ("y", "流量"),
+            ("observations", "来源行数"),
+        ],
+        (Family::Network, _) => &[
+            ("label", "起点"),
+            ("series", "终点"),
+            ("y", "边权"),
+            ("observations", "来源行数"),
+        ],
+        (Family::Distribution, "box") => &[
+            ("label", "分组"),
+            ("y", "中位数"),
+            ("observations", "样本量"),
+            ("lower", "下四分位"),
+            ("upper", "上四分位"),
+            ("x", "下须"),
+            ("raw_value", "上须"),
+            ("weight", "离群数"),
+        ],
+        (Family::Distribution, _) => &[
+            ("lower", "左边界"),
+            ("upper", "右边界"),
+            ("y", "记录数"),
+            ("series", "分组"),
+            ("label", "区间中点"),
+        ],
+        (Family::Scatter, _) => &[
+            ("label", "标识"),
+            ("x", "横轴"),
+            ("y", "纵轴"),
+            ("series", "分组"),
+            ("weight", "点大小"),
+        ],
+        (Family::Bars, "stacked") => &[
+            ("label", "类别"),
+            ("series", "系列"),
+            ("weight", "本系列"),
+            ("y", "累计值"),
+            ("observations", "来源行数"),
+            ("raw_value", "换算前"),
+        ],
+        (Family::Bars, _) => &[
+            ("label", "类别"),
+            ("y", "图中值"),
+            ("series", "系列"),
+            ("observations", "来源行数"),
+            ("lower", "下界"),
+            ("upper", "上界"),
+            ("raw_value", "换算前"),
+        ],
+    }
+}
+/// A redundant copy on each row lets a reordered/subset table stand alone.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Spec {
+    pub key: String,
+    pub title: String,
+    pub palette: String,
+    pub x_caption: String,
+    pub y_caption: String,
+    pub mode: String,
+    pub x_log: bool,
+    pub y_log: bool,
+    pub labels: bool,
+    pub grid: bool,
+    pub seed: u32,
+    pub directed: bool,
+    pub note: String,
+    pub gap: String,
+}
+impl Spec {
+    pub fn checked(&self, key: &str) -> Result<Family> {
+        let ty = family(key).context("未知的可视化类型")?;
+        ensure!(
+            key == self.key
+                && ["ocean", "earth", "ink", "contrast"].contains(&self.palette.as_str()),
+            "图表类型或配色无效"
+        );
+        ensure!(
+            !self.title.trim().is_empty()
+                && self.title.chars().count() <= 120
+                && self.note.chars().count() <= 256
+                && self.x_caption.chars().count() <= 80
+                && self.y_caption.chars().count() <= 80,
+            "请核对图名、坐标轴及附注长度"
+        );
+        ensure!(!self.x_log || ty == Family::Scatter, "此横轴不支持对数刻度");
+        ensure!(
+            !self.y_log || matches!(ty, Family::Scatter | Family::Trend),
+            "此纵轴不支持对数刻度"
+        );
+        Ok(ty)
+    }
+}
+#[derive(Clone, Debug)]
+struct Datum {
+    row: usize,
+    label: String,
+    series: String,
+    x: Option<f64>,
+    y: Option<f64>,
+    lo: Option<f64>,
+    hi: Option<f64>,
+    weight: Option<f64>,
+    raw: Option<f64>,
+    n: usize,
+    missing: bool,
+}
+impl Datum {
+    fn read(row: usize, v: &Value) -> Result<Self> {
+        let numeric = |key: &str| -> Result<Option<f64>> {
+            if v[key].is_null() {
+                return Ok(None);
+            }
+            let n = v[key]
+                .as_f64()
+                .filter(|x| x.is_finite() && x.abs() <= 1.0e100)
+                .with_context(|| format!("第 {} 行的 {key} 需要有限数值", row + 1))?;
+            Ok(Some(n))
+        };
+        let name = |key: &str| v[key].as_str().unwrap_or_default().to_owned();
+        Ok(Self {
+            row,
+            label: name("label"),
+            series: name("series"),
+            x: numeric("x")?,
+            y: numeric("y")?,
+            weight: numeric("weight")?,
+            lo: numeric("lower")?,
+            hi: numeric("upper")?,
+            raw: numeric("raw_value")?,
+            n: v["observations"].as_u64().unwrap_or_default() as usize,
+            missing: v["missing"] == true,
+        })
+    }
+    fn x(&self) -> Result<f64> {
+        self.x.context("缺少横坐标")
+    }
+    fn y(&self) -> Result<f64> {
+        self.y.context("缺少数值")
+    }
+}
+const LEFT: f64 = 146.;
+const RIGHT: f64 = 1134.;
+const TOP: f64 = 204.;
+const BOTTOM: f64 = 574.;
+const W: f64 = RIGHT - LEFT;
+const H: f64 = BOTTOM - TOP;
+fn short(s: &str, n: usize) -> String {
+    escape(&clip(s, n))
+}
+fn num(n: f64) -> String {
+    if n == 0. {
+        return "0".into();
+    }
+    if n.abs() >= 1e6 || n.abs() < 0.001 {
+        return format!("{n:.2e}");
+    }
+    let precision = if n.abs() < 0.1 {
+        5
+    } else if n.abs() < 10. {
+        3
+    } else {
+        2
+    };
+    format!("{n:.precision$}")
+        .trim_end_matches('0')
+        .trim_end_matches('.')
+        .to_owned()
+}
+struct Canvas<'a> {
+    svg: String,
+    marks: Vec<Mark>,
+    spec: &'a Spec,
+}
+impl Canvas<'_> {
+    fn color(&self, i: usize) -> &'static str {
+        let palette: &[&str] = match self.spec.palette.as_str() {
+            "earth" => &[
+                "#a44027", "#347460", "#825b24", "#965e81", "#646f2e", "#c98515", "#7d4651",
+                "#246576",
+            ],
+            "ink" => &[
+                "#102f50", "#3d6180", "#64768d", "#183e66", "#586782", "#3e515e", "#475c8a",
+                "#1e5360",
+            ],
+            "contrast" => &[
+                "#005d99", "#bd5215", "#007a5b", "#9c4680", "#6e5312", "#295fc5", "#a13737",
+                "#3b6a20",
+            ],
+            _ => &[
+                "#1662b3", "#098477", "#704cba", "#c26315", "#bc405d", "#1978a1", "#5e7d21",
+                "#985781",
+            ],
+        };
+        palette[i % palette.len()]
+    }
+    fn hit(&mut self, row: usize, x: f64, y: f64, w: f64, h: f64) {
+        if ![x, y, w, h].into_iter().all(f64::is_finite) {
+            return;
+        }
+        let (l, t, r, b) = (x.max(0.), y.max(0.), (x + w).min(1200.), (y + h).min(740.));
+        if r > l && b > t {
+            self.marks.push(Mark {
+                row,
+                x: l as f32,
+                y: t as f32,
+                w: (r - l) as f32,
+                h: (b - t) as f32,
+            });
+        }
+    }
+    fn text(&mut self, x: f64, y: f64, size: u32, anchor: &str, txt: &str, cap: usize) {
+        let _ = write!(
+            self.svg,
+            r##"<text x="{x:.2}" y="{y:.2}" font-size="{size}" text-anchor="{anchor}">{}</text>"##,
+            short(txt, cap)
+        );
+    }
+    fn legend(&mut self, groups: &[String]) {
+        if groups.is_empty() || (groups.len() == 1 && groups[0].is_empty()) {
+            return;
+        }
+        let dx = (1070. / groups.len() as f64).min(252.);
+        for (i, g) in groups.iter().enumerate() {
+            let x = 56. + i as f64 * dx;
+            let color = self.color(i);
+            symbol(&mut self.svg, i, x + 8., 153., 8., color, &escape(g));
+            self.text(
+                x + 25.,
+                160.,
+                19,
+                "start",
+                g,
+                ((dx - 33.) / 19.).floor().max(3.) as usize,
+            );
+        }
+    }
+}
+fn values(data: &[Datum], field: impl Fn(&Datum) -> &String) -> Vec<String> {
+    data.iter()
+        .map(field)
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+fn symbol(svg: &mut String, group: usize, x: f64, y: f64, r: f64, color: &str, title: &str) {
+    let _ = write!(
+        svg,
+        r##"<g fill="{color}" stroke="white" stroke-width="1.4" transform="translate({x:.2},{y:.2})"><title>{title}</title>"##
+    );
+    let d = 2. * r;
+    match group % 4 {
+        0 => {
+            let _ = write!(svg, r#"<circle r="{r:.2}"/>"#);
+        }
+        1 => {
+            let _ = write!(
+                svg,
+                r#"<rect x="-{r:.2}" y="-{r:.2}" width="{d:.2}" height="{d:.2}" rx="1"/>"#
+            );
+        }
+        2 => {
+            let _ = write!(
+                svg,
+                r#"<path d="M0 -{r:.2} L{r:.2} 0 L0 {r:.2} L-{r:.2} 0Z"/>"#
+            );
+        }
+        _ => {
+            let _ = write!(
+                svg,
+                r#"<path d="M0 -{r:.2} L{r:.2} {r:.2} L-{r:.2} {r:.2}Z"/>"#
+            );
+        }
+    }
+    svg.push_str("</g>");
+}
+
+mod axes;
+mod graph;
+mod grid;
+pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<Mark>)> {
+    ensure!(
+        !rows.is_empty() && rows.len() <= 4096,
+        "图表需要 1 至 4096 条标记"
+    );
+    let raw = rows[0]["view_spec"].as_str().context("缺少图表规格")?;
+    ensure!(
+        raw.len() <= 8192 && rows.iter().all(|r| r["view_spec"] == raw),
+        "图表中的规格不一致"
+    );
+    let spec: Spec = serde_json::from_str(raw)?;
+    let kind = spec.checked(key)?;
+    let mut c = Canvas {
+        svg: String::new(),
+        marks: vec![],
+        spec: &spec,
+    };
+    let data = rows
+        .iter()
+        .enumerate()
+        .map(|(i, v)| Datum::read(i, v))
+        .collect::<Result<Vec<_>>>()?;
+    match kind {
+        Family::Trend | Family::Scatter => axes::points(&mut c, kind, &data)?,
+        Family::Bars | Family::Distribution => axes::bars(&mut c, kind, &data)?,
+        Family::Heatmap => grid::heat(&mut c, &data)?,
+        Family::Network => graph::network(&mut c, &data)?,
+        Family::Flow => graph::flow(&mut c, &data)?,
+    }
+    ensure!(!c.marks.is_empty(), "没有可显示的记录");
+    c.text(1150., 710., 18, "end", &spec.note, 49);
+    let title = short(&spec.title, 18);
+    let subtitle = format!(
+        "{} 项{}",
+        c.marks.len(),
+        if spec.x_log || spec.y_log {
+            " · 对数刻度"
+        } else {
+            ""
+        }
+    );
+    let chart = Chart {
+        key: key.into(),
+        html_svg: None,
+        svg: frame(&title, &subtitle, &c.svg),
+    };
+    Ok((chart, c.marks))
+}
+pub fn preview(key: &str, rows: &[Value]) -> Result<Preview> {
+    let (chart, marks) = draw(key, rows)?;
+    let mut png = Vec::new();
+    charts::render_png(&chart, &mut png, 96)?;
+    Ok(Preview { png, marks })
+}

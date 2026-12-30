@@ -102,6 +102,12 @@ pub fn column_name(s: &str) -> &str {
         "title_a" => "标题 A",
         "title_b" => "标题 B",
         "doc_id_a" => "文档编号 A",
+        "series" => "系列",
+        "lower" => "下界",
+        "upper" => "上界",
+        "raw_value" => "原值",
+        "missing" => "补值",
+        "view_spec" => "图表规格",
         "doc_id_b" => "文档编号 B",
         "year_a" => "年份 A",
         "year_b" => "年份 B",
@@ -415,6 +421,13 @@ pub fn result_name(key: &str) -> &str {
         "source_rows" => "输入数据表",
         "weighted_terms" => "词项与权重",
         "term_cloud" => "词云图",
+        "trend_plot" => "年度趋势图",
+        "scatter_plot" => "散点与投影图",
+        "heatmap_plot" => "矩阵热图",
+        "value_plot" => "分组条柱图",
+        "distribution_plot" => "数值分布图",
+        "network_plot" => "关系网络图",
+        "flow_plot" => "两阶段流向图",
         "term_ranking" => "排行图",
         "frequency_table" => "词频统计",
         "term_document_table" => "词项与文档",
@@ -814,6 +827,9 @@ impl Studio {
         }
     }
     pub fn choose_result(&mut self, key: String, w: &mut Window, cx: &mut Context<Self>) {
+        if charts::mapped(&key) {
+            self.orb_yield_to_figure(w, cx);
+        }
         self.analysis = Analysis {
             key,
             chart: true,
@@ -1138,7 +1154,7 @@ impl Studio {
                 + if has_method { 38. } else { 0. };
             let h = if self.chart_alone() {
                 (self.chart_space() - if wide { 203. } else { 174. } - reserve).clamp(148., 320.)
-            } else if matches!(result_base(key), "term_cloud" | "term_ranking") {
+            } else if charts::mapped(key) {
                 (self.chart_space() * 0.54 - reserve).clamp(180., 540.)
             } else {
                 (self.chart_space() * 0.295 - reserve).clamp(148., 320.)

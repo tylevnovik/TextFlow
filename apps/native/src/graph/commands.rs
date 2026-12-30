@@ -317,6 +317,14 @@ impl Studio {
                     if item.key == "weight_field" && n.node_type == "edge_graph" {
                         choices.insert(0, (String::new(), "每行权重为 1".into()));
                     }
+                    if n.node_type.ends_with("_chart")
+                        && (matches!(
+                            item.key.as_str(),
+                            "series_field" | "size_field" | "lower_field" | "upper_field"
+                        ) || n.node_type == "scatter_chart" && item.key == "label_field")
+                    {
+                        choices.insert(0, (String::new(), "不使用此列".into()));
+                    }
                     if item.key == "other_field" {
                         choices.insert(0, (String::new(), "改用右侧常数".into()));
                     }

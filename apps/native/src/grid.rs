@@ -332,11 +332,7 @@ impl Studio {
         self.grid.scroll.scroll_to_item(0, ScrollStrategy::Top);
         reset(&self.inspector);
         // SVG layout and rasterization stay on a worker even for a one-row chart.
-        let figure = self.page == Page::Results
-            && matches!(
-                textflow_core::result_base(&view.result),
-                "term_cloud" | "term_ranking"
-            );
+        let figure = self.page == Page::Results && results::charts::mapped(&view.result);
         if figure
             || (self.packed().is_some() || length >= 4096)
                 && (self.page == Page::Corpus

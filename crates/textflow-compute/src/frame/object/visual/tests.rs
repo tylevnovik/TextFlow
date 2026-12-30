@@ -1,0 +1,110 @@
+use super::*;
+use crate::frame::transform;
+fn sample(k: &str, c: Value, input: Value) -> Result<Frame> {
+    let f = Frame::from_rows(input.as_array().unwrap().clone())?;
+    let mut cfg = json!({"plot_missing":"error","combine":"reject","palette":"contrast","seed":38,"point_limit":40,
+        "measure_field":"v","label_field":"label","x_field":"x","y_field":"y","year_field":"y","gap_policy":"break","moving":1});
+    for (key, v) in c.as_object().unwrap() {
+        cfg[key] = v.clone();
+    }
+    transform(k, &cfg, &f, None, &RunControl::default())
+}
+#[test]
+fn gaps_roll_over_contiguous_years_and_stack_only_aligned_series() -> Result<()> {
+    let data = json!([{"y":2001,"v":9},{"y":2003,"v":6},{"y":2004,"v":2}]);
+    let mut cfg = json!({"plot_mode":"line","moving":2});
+    let out = sample("trend_chart", cfg.clone(), data.clone())?;
+    assert_eq!(out.audit["unobserved_years"], 1);
+    assert_eq!(out.rows[1]["y"], 6.);
+    assert_eq!(out.rows[2]["y"], 4.);
+    assert_eq!(out.origins[2], [Origin(0, 1), Origin(0, 2)]);
+    cfg["gap_policy"] = "zero".into();
+    let out = sample("trend_chart", cfg.clone(), data.clone())?;
+    assert_eq!(out.audit["imputed"], 1);
+    assert_eq!(out.rows[1]["y"], 4.5);
+    assert_eq!(out.rows[2]["y"], 3.);
+    cfg["plot_mode"] = "stacked".into();
+    cfg["gap_policy"] = "break".into();
+    assert!(sample("trend_chart", cfg, data).is_err());
+    Ok(())
+}
+#[test]
+fn repeated_keys_require_policy_and_nonobserved_cells_do_not_become_zero() -> Result<()> {
+    let data = json!([{"a":"one","b":"x","v":2},{"a":"one","b":"y","v":0},{"a":"one","b":"x","v":3},{"a":"two","b":"x","v":5}]);
+    let mut cfg = json!({"row_field":"a","column_field":"b","plot_mode":"row"});
+    assert!(sample("heatmap_chart", cfg.clone(), data.clone()).is_err());
+    cfg["combine"] = "sum".into();
+    let out = sample("heatmap_chart", cfg.clone(), data.clone())?;
+    assert_eq!(out.audit["empty_cells"], 1);
+    assert_eq!(out.rows[0]["y"], 1.);
+    assert_eq!(out.rows[0]["raw_value"], 5.);
+    assert_eq!(out.origins[0].len(), 2);
+    assert_eq!(out.rows[2]["y"], 0.);
+    cfg["plot_mode"] = "column".into();
+    assert!(sample("heatmap_chart", cfg, data).is_err());
+    Ok(())
+}
+#[test]
+fn signed_grouped_and_nonnegative_stacked_use_distinct_baselines() -> Result<()> {
+    let data =
+        json!([{"label":"x","v":-2,"lower":-3,"upper":0},{"label":"y","v":4,"lower":1,"upper":5}]);
+    let mut cfg = json!({"plot_mode":"grouped","lower_field":"lower","upper_field":"upper"});
+    let out = sample("value_chart", cfg.clone(), data.clone())?;
+    assert_eq!(out.rows[0]["y"], -2.);
+    cfg["share"] = true.into();
+    assert!(sample("value_chart", cfg, data).is_err());
+    let stacked = sample(
+        "value_chart",
+        json!({"plot_mode":"stacked","series_field":"tag","share":true}),
+        json!([{"label":"a","tag":"red","v":1},{"label":"a","tag":"white","v":3}]),
+    )?;
+    assert_eq!(stacked.rows[0]["y"], 0.25);
+    assert_eq!(stacked.rows[1]["lower"], 0.25);
+    assert_eq!(stacked.rows[1]["weight"], 0.75);
+    assert_eq!(stacked.rows[1]["y"], 1.);
+    Ok(())
+}
+#[test]
+fn quantile_whiskers_bin_boundaries_missing_and_outliers_are_explicit() -> Result<()> {
+    let data =
+        json!([{"v":0},{"v":1},{"v":1},{"v":1},{"v":3},{"v":5},{"v":10},{"v":100},{"v":null}]);
+    let mut cfg = json!({"plot_mode":"histogram","bins":10});
+    assert!(sample("distribution_chart", cfg.clone(), data.clone()).is_err());
+    cfg["plot_missing"] = "skip".into();
+    let hist = sample("distribution_chart", cfg.clone(), data.clone())?;
+    assert_eq!(hist.audit["excluded_count"], 1);
+    assert_eq!(hist.origins[0].len(), 6);
+    assert_eq!(hist.origins[1], [Origin(0, 6)]);
+    assert_eq!(hist.origins[9], [Origin(0, 7)]);
+    cfg["plot_mode"] = "box".into();
+    let out = sample("distribution_chart", cfg, data)?;
+    assert_eq!(out.rows[0]["y"], 2.);
+    assert_eq!(out.rows[0]["upper"], 6.25);
+    assert_eq!(out.rows[0]["weight"], 1.);
+    assert_eq!(out.rows[0]["raw_value"], 10.);
+    Ok(())
+}
+#[test]
+fn scatter_subsample_is_repeatable_and_keeps_named_target_but_checks_all_rows() -> Result<()> {
+    let data = json!([{"label":"a","x":1,"y":1},{"label":"b","x":2,"y":2},{"label":"c","x":3,"y":3},{"label":"d","x":4,"y":0}]);
+    let mut cfg = json!({"point_limit":2,"keep_label":"a"});
+    let one = sample("scatter_chart", cfg.clone(), data.clone())?;
+    assert_eq!(one.audit["excluded_count"], 2);
+    assert!(one.rows.iter().any(|r| r["label"] == "a"));
+    assert_eq!(
+        sample("scatter_chart", cfg.clone(), data.clone())?.rows,
+        one.rows
+    );
+    cfg["y_log"] = true.into();
+    assert!(sample("scatter_chart", cfg, data).is_err());
+    Ok(())
+}
+#[test]
+fn flow_rejects_scores_and_cannot_treat_unknown_units_as_counts() {
+    let data = json!([{"s":"x","t":"y","v":0.8,"similarity":0.8}]);
+    let mut cfg = json!({"from_field":"s","to_field":"t"});
+    assert!(sample("flow_chart", cfg.clone(), data.clone()).is_err());
+    cfg["flow_unit"] = "quantity".into();
+    cfg["measure_field"] = "similarity".into();
+    assert!(sample("flow_chart", cfg, data).is_err());
+}

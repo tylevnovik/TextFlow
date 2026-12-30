@@ -1226,6 +1226,32 @@ fn count_change(row: &Value) -> Option<String> {
         .then(|| format!("所选行左表为 {left}，右表为 {right}，变化量为 {delta:+}。"))
 }
 
+fn figure(s: &Studio) -> Option<Answer> {
+    let key = result_base(&s.analysis.key);
+    let meaning = match key {
+        "trend_plot" => "沿横轴读同一系列。空档、补零和实测零的含义不同，先看缺失标记。",
+        "scatter_plot" => "一点代表一条记录。投影中的距离只能帮助找线索，先核对原记录和分组。",
+        "heatmap_plot" => "每一格汇总行和列交叉处的值。斜纹表示没有观测。",
+        "value_plot" => "比较同一单位下的柱高。堆叠时每段代表各自的量，整柱是合计。",
+        "distribution_plot" => "直方图比较各区间的条数。箱内的线是中位数，箱体跨越中间一半数据。",
+        "network_plot" => "连线表示表里的关系。位置由布局决定，靠近不一定有连边。",
+        "flow_plot" => "沿起点读到终点。带宽表示连接量，未经时间核实不能解读为演变。",
+        "term_cloud" => "大字表示设定的权重较高。位置只为方便排版。",
+        "term_ranking" => "条长取决于所选权重。词频数出现次数，文档频率数覆盖篇数。",
+        _ => return None,
+    };
+    let action = if s.can_trace() {
+        "按 Ctrl+Shift+E 核对所选记录的来源。"
+    } else if s.showing_chart() {
+        "单击标记选中记录，双击追溯来源。"
+    } else {
+        "选一行，按 Ctrl+Shift+E 追溯来源。"
+    };
+    Some(Answer::new(
+        s.result_title(&s.analysis.key),
+        format!("{meaning}{action}"),
+    ))
+}
 fn result(s: &Studio) -> Answer {
     if s.page != Page::Results {
         return Answer::new(
@@ -1271,6 +1297,9 @@ fn result(s: &Studio) -> Answer {
     let key = &s.analysis.key;
     if key.is_empty() || s.record_count() == 0 {
         return Answer::new("当前表没有记录","先确认选择了正确的输出，再核对文档范围、最小词长和最小词频。只有单字时可尝试把最小词长降到 1。").suggest(s,Task::Check);
+    }
+    if let Some(hint) = figure(s) {
+        return hint;
     }
     let title = clip(results::result_name(result_base(key)), 22);
     let Some(row) = selected(s, Page::Results) else {

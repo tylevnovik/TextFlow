@@ -408,14 +408,26 @@ impl Report<'_> {
                 escape(table.label),
                 counts.get(table.key).copied().unwrap_or(table.count)
             )?;
-            for name in &table.fields {
+            let plot = charts::figure::scene::table_fields(table.key, &table.row(0)?["view_spec"]);
+            let all;
+            let fields = if plot.is_empty() {
+                all = table
+                    .fields
+                    .iter()
+                    .map(|k| (k.as_str(), k.as_str()))
+                    .collect::<Vec<_>>();
+                all.as_slice()
+            } else {
+                plot
+            };
+            for &(_, name) in fields {
                 write!(file, "<th>{}</th>", escape(name))?;
             }
             write!(file, "</tr></thead><tbody>")?;
             for i in 0..table.count.min(preview_rows) {
                 let row = table.row(i)?;
                 write!(file, "<tr>")?;
-                for key in &table.fields {
+                for &(key, _) in fields {
                     let cell = &row[key];
                     let v = if let Some(x) = cell.as_f64().filter(|_| cell.is_f64()) {
                         format!("{x:.6}")

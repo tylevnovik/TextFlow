@@ -1,0 +1,296 @@
+use super::{choice, param};
+use serde_json::{Value, json};
+use textflow_files::figure::scene::{Family, family};
+pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
+    let ty = family(key).expect("registered visualization");
+    let col = |k: &str, label: &str, value: &str| {
+        param(
+            k,
+            label,
+            json!(value),
+            "在上游字段中选择，或输入准确的列名。",
+        )
+    };
+    let series = || {
+        param(
+            "series_field",
+            "系列列",
+            json!(""),
+            "可选。最多 8 个系列。留空表示同一系列。",
+        )
+    };
+    let measure = |default: &str| col("measure_field", "数值列", default);
+    let combine = || {
+        choice(
+            "combine",
+            "同一位置有多条记录",
+            &[
+                ("reject", "指出重复项，等待选择"),
+                ("sum", "求和"),
+                ("mean", "取算术均值"),
+                ("max", "取最大值"),
+            ],
+        )
+    };
+    let seed = || {
+        param(
+            "seed",
+            "随机种子",
+            json!(42),
+            "0 至 4294967295 的整数。相同输入与种子可重现本次选择或布局。",
+        )
+    };
+    let y_log = || {
+        param(
+            "y_log",
+            "纵轴使用对数刻度",
+            json!(false),
+            "所有值都须为正。使用以 10 为底的对数。",
+        )
+    };
+    let (desc, mut p) = match ty {
+        Family::Trend => (
+            "对照同一系列随年份的变化。没有数据的年份默认断线。使用堆积前请确认各系列可以相加。",
+            vec![
+                col("year_field", "横轴列", "year"),
+                measure("tf_in_year"),
+                series(),
+                param(
+                    "series_focus",
+                    "只看指定系列",
+                    json!(""),
+                    "例如填入一个词。留空查看所有系列。",
+                ),
+                choice(
+                    "plot_mode",
+                    "趋势类型",
+                    &[
+                        ("line", "年度折线"),
+                        ("stacked", "年度堆积面积"),
+                        ("ordered", "连续数轴折线"),
+                    ],
+                ),
+                choice(
+                    "gap_policy",
+                    "缺失年份",
+                    &[
+                        ("break", "保留缺口"),
+                        ("zero", "明确补零"),
+                        ("connect", "跨缺口连接"),
+                    ],
+                ),
+                combine(),
+                param(
+                    "moving",
+                    "近几年均值",
+                    json!(1),
+                    "1 至 30。仅使用连续年份，开头按已有年数。补零后再计算，断档后重新计数。",
+                ),
+                y_log(),
+            ],
+        ),
+        Family::Scatter => (
+            "读取已有坐标。可以按组着色，按数值改变大小。点太多时，按内容与固定种子抽取显示范围。",
+            vec![
+                col("x_field", "横坐标列", "x"),
+                col("y_field", "纵坐标列", "y"),
+                col("label_field", "对象标签列，可留空", ""),
+                series(),
+                col("size_field", "点大小列，可留空", ""),
+                param(
+                    "point_limit",
+                    "最多绘制点数",
+                    json!(600),
+                    "2 到 4096 个点。按显示范围回查。",
+                ),
+                param(
+                    "keep_label",
+                    "指定保留的对象",
+                    json!(""),
+                    "可选。填写能唯一标识对象的标签。",
+                ),
+                param(
+                    "x_log",
+                    "横轴使用对数刻度",
+                    json!(false),
+                    "所有值都须为正。",
+                ),
+                y_log(),
+                seed(),
+            ],
+        ),
+        Family::Heatmap => (
+            "用两个维度和一个数值生成热图。斜纹表示无记录。占比按观测合计计算，不能对负值或零分母求占比。",
+            vec![
+                col("row_field", "行标签列", "term"),
+                col("column_field", "列标签列", "year"),
+                measure("tf_in_year"),
+                choice(
+                    "plot_mode",
+                    "色阶表示",
+                    &[
+                        ("raw", "实际值"),
+                        ("row", "每行内的占比"),
+                        ("column", "每列内的占比"),
+                    ],
+                ),
+                combine(),
+            ],
+        ),
+        Family::Bars => (
+            "对比有正负号的数值或多个系列。上下界需与每条记录一一对应。堆积要求各项非负且可以相加。",
+            vec![
+                col("label_field", "类别列", "term"),
+                measure("tf"),
+                series(),
+                choice(
+                    "plot_mode",
+                    "多个系列",
+                    &[("grouped", "分组并排"), ("stacked", "堆积显示")],
+                ),
+                choice(
+                    "bar_order",
+                    "类别顺序",
+                    &[("value", "按合计降序"), ("name", "按标签顺序")],
+                ),
+                combine(),
+                param(
+                    "share",
+                    "换算类别内占比",
+                    json!(false),
+                    "同一类别全部系列的合计作为分母。",
+                ),
+                col("lower_field", "误差下界列，可留空", ""),
+                col("upper_field", "误差上界列，可留空", ""),
+            ],
+        ),
+        Family::Distribution => (
+            "直方图共用等宽分箱。箱线图用线性插值计算四分位数，显示中位数、须和离群数。",
+            vec![
+                measure("tf"),
+                series(),
+                choice(
+                    "plot_mode",
+                    "显示方式",
+                    &[("histogram", "等宽直方图"), ("box", "分组箱线图")],
+                ),
+                param(
+                    "bins",
+                    "分箱数",
+                    json!(10),
+                    "2 至 48。最后一个区间含上界。所有值相同时只有一个区间。",
+                ),
+            ],
+        ),
+        Family::Network => (
+            "查看一份已明确方向的网络或邻域。只限制画出的范围，不重新计算社区或排名。边上的圆点可定位来源。",
+            vec![
+                param(
+                    "centre",
+                    "中心节点",
+                    json!(""),
+                    "留空查看全网范围，否则填写完整节点名。",
+                ),
+                param(
+                    "depth",
+                    "邻域层数",
+                    json!(1),
+                    "以选定中心为起点，1 至 4 层。",
+                ),
+                param(
+                    "outgoing_only",
+                    "有向图仅沿出边",
+                    json!(false),
+                    "决定邻域成员，成员间原有方向保留。",
+                ),
+                param("edge_min", "最低边权", json!(0.), "按阈值选边后确定邻域。"),
+                param(
+                    "edge_limit",
+                    "最多显示边数",
+                    json!(48),
+                    "按边权优先，最多 128 条边和 36 个顶点。",
+                ),
+                choice(
+                    "plot_mode",
+                    "位置布局",
+                    &[("force", "力导向布局"), ("circle", "环形布局")],
+                ),
+                seed(),
+            ],
+        ),
+        Family::Flow => (
+            "比较两个阶段的流向。只有同一口径下可相加的数量才能画流向图。每行必须有两端，重复路径相加。",
+            vec![
+                col("from_field", "起点列", "source"),
+                col("to_field", "终点列", "target"),
+                measure("count"),
+                choice(
+                    "flow_unit",
+                    "数值含义",
+                    &[
+                        ("ask", "请选择流量含义"),
+                        ("quantity", "同一单位的可加转移量"),
+                    ],
+                ),
+            ],
+        ),
+    };
+    if ty != Family::Network {
+        p.push(choice(
+            "plot_missing",
+            "缺少所选字段值",
+            &[
+                ("error", "指出行号并停止此分支"),
+                ("skip", "跳过并记录缺值数"),
+            ],
+        ));
+        p.push(param(
+            "x_caption",
+            "横轴说明",
+            json!(""),
+            "建议写明单位。留空使用对应列名。",
+        ));
+        p.push(param(
+            "y_caption",
+            "纵轴说明",
+            json!(""),
+            "建议写明单位。留空使用对应列名。",
+        ));
+    }
+    p.extend([
+        param(
+            "view_title",
+            "图名",
+            json!(title),
+            "建议写清研究对象和范围。过长图名会按版面缩短显示。",
+        ),
+        choice(
+            "palette",
+            "配色",
+            &[
+                ("ocean", "蓝绿"),
+                ("earth", "暖色"),
+                ("ink", "墨色"),
+                ("contrast", "高对比"),
+            ],
+        ),
+        param(
+            "plot_labels",
+            "显示数值或标签",
+            json!(ty == Family::Heatmap),
+            "空间有限时会减少标注，明细可在结果表查看。",
+        ),
+    ]);
+    if matches!(
+        ty,
+        Family::Scatter | Family::Trend | Family::Bars | Family::Distribution
+    ) {
+        p.push(param(
+            "grid_lines",
+            "显示辅助网格",
+            json!(true),
+            "不会改变坐标与统计值。",
+        ));
+    }
+    (desc, p)
+}

@@ -346,7 +346,15 @@ impl Studio {
         let plot = &self.analysis.plot;
         let mut title = self.result_title(key);
         let mut selection = format!("选中原表第 {} 行", selected + 1);
-        let data = if matches!(base, "term_cloud" | "term_ranking") {
+        let data = if textflow_core::figure::scene::family(base).is_some() {
+            title = field(&r, "view_title").into();
+            let indices = plot.terms.iter().map(|v| v.0).collect::<Vec<_>>();
+            let rows = indices
+                .iter()
+                .map(|&i| self.record(i).map(|r| r.into_owned()))
+                .collect::<Option<Vec<_>>>()?;
+            Figure::Mapped { indices, rows }
+        } else if matches!(base, "term_cloud" | "term_ranking") {
             title = field(&r, "view_title").into();
             let items = plot
                 .terms

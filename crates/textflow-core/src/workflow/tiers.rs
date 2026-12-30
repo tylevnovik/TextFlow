@@ -108,6 +108,11 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
         ) => Advanced,
         ("join_results", "left_artifact" | "right_artifact")
         | ("result_gate", "metric_artifact" | "metric_name_field" | "metric_field") => Advanced,
+        (
+            _,
+            "x_caption" | "y_caption" | "plot_labels" | "grid_lines" | "bar_order" | "x_log"
+            | "y_log" | "moving" | "keep_label" | "outgoing_only" | "lower_field" | "upper_field",
+        ) if kind.ends_with("_chart") => Advanced,
         ("map_terms", "minimum")
         | ("sort_rows", "keep_ties")
         | ("convert_column" | "derive_column", "invalid") => Advanced,
@@ -182,6 +187,25 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             equals("institution_topic_basis", "refit")
         }
         ("table_input", "table_text") => equals("artifact_id", ""),
+        ("distribution_chart", "bins") => equals("plot_mode", "histogram"),
+        ("trend_chart", "gap_policy" | "moving") => {
+            require(get("plot_mode") != "ordered", "plot_mode", "line")
+        }
+        ("trend_chart", "y_log") => require(get("plot_mode") != "stacked", "plot_mode", "line"),
+        ("trend_chart", "series_focus") => {
+            require(!get("series_field").is_empty(), "series_field", "term")
+        }
+        ("scatter_chart", "keep_label") => {
+            require(!get("label_field").is_empty(), "label_field", "object_id")
+        }
+        ("network_chart", "depth" | "outgoing_only") => {
+            require(!get("centre").is_empty(), "centre", "")
+        }
+        ("value_chart", "lower_field" | "upper_field") => require(
+            get("plot_mode") == "grouped" && get("share") != "true" && get("combine") == "reject",
+            "plot_mode",
+            "grouped",
+        ),
         ("fill_missing", "data_type" | "replacement") => equals("missing_mode", "fill"),
         ("fill_missing", "new_field") => equals("missing_mode", "flag"),
         ("aggregate_rows" | "pivot_rows", "value_field") => {

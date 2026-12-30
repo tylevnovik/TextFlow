@@ -54,7 +54,7 @@ fn header<'a>(run: &'a Value, key: &str) -> Option<&'a Value> {
         .iter()
         .find(|a| a["result_key"] == key && a["kind"] == "table")
 }
-fn data(db: &Connection, run: &Value, key: &str) -> Result<Vec<Value>> {
+pub(super) fn data(db: &Connection, run: &Value, key: &str) -> Result<Vec<Value>> {
     let a = header(run, key).with_context(|| format!("原运行缺少表「{key}」"))?;
     let (len,bytes):(i64,Vec<u8>)=db.query_row(
         "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table' AND length(payload_json_gz)<=?3",

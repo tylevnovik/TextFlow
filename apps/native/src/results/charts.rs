@@ -286,6 +286,10 @@ pub struct Plot {
     scores: Vec<(String, f64, usize)>,
     topic_colors: bool,
 }
+pub(crate) fn mapped(k: &str) -> bool {
+    let k = result_base(k);
+    matches!(k, "term_cloud" | "term_ranking") || textflow_core::figure::scene::family(k).is_some()
+}
 pub fn supported(k: &str) -> bool {
     let k = result_base(k);
     matches!(
@@ -297,7 +301,8 @@ pub fn supported(k: &str) -> bool {
             | "semantic_projection"
             | "term_cloud"
             | "term_ranking"
-    ) || fields(k).is_some()
+    ) || mapped(k)
+        || fields(k).is_some()
         || pair_key(k)
         || score_fields(k).is_some()
 }
@@ -563,6 +568,40 @@ impl Plot {
     ) -> Self {
         let key = result_base(key);
         let mut plot = Self::default();
+        if textflow_core::figure::scene::family(key).is_some() {
+            let mut rows = Vec::new();
+            for &i in indices.iter().take(4096) {
+                let mut row = serde_json::Map::new();
+                for &column in textflow_core::figure::scene::FIELDS {
+                    row.insert(column.into(), cell(i, column).clone());
+                }
+                let label = cell(i, "label").as_str().unwrap_or_default();
+                let series = cell(i, "series").as_str().unwrap_or_default();
+                let value = cell(i, "y")
+                    .as_f64()
+                    .map(|n| n.to_string())
+                    .unwrap_or_default();
+                let missing = if cell(i, "missing") == true {
+                    " · 补值"
+                } else {
+                    ""
+                };
+                let hint = format!("{series} {label} · {value}{missing}")
+                    .trim()
+                    .to_owned();
+                plot.terms.push((i, hint));
+                rows.push(Value::Object(row));
+            }
+            plot.figure = Some(
+                textflow_core::figure::scene::preview(key, &rows)
+                    .map(|scene| {
+                        plot.marks = scene.marks;
+                        std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, scene.png))
+                    })
+                    .map_err(|e| e.to_string()),
+            );
+            return plot;
+        }
         if matches!(key, "term_cloud" | "term_ranking") {
             let rows = indices.iter().take(if key=="term_cloud" {160} else {16}).map(|&i| {
                 let term=cell(i,"term");
@@ -883,13 +922,15 @@ impl Studio {
                             s.request_trace(w, cx);
                         }
                     }));
+                let width = (m.w * scale).max(14.);
+                let height = (m.h * scale).max(14.);
                 Some(
                     overview::tutorial::probe(format!("figure-hit-{ordinal}"), hit)
                         .absolute()
-                        .left(px(m.x * scale))
-                        .top(px(m.y * scale))
-                        .w(px(m.w * scale))
-                        .h(px(m.h * scale)),
+                        .left(px((m.x + m.w / 2.) * scale - width / 2.))
+                        .top(px((m.y + m.h / 2.) * scale - height / 2.))
+                        .w(px(width))
+                        .h(px(height)),
                 )
             }));
         row().w_full().justify_center().items_center().child(stage)
