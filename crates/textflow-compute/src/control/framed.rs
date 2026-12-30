@@ -67,13 +67,23 @@ impl TableStep {
         let (names, source, slot, split, summary) = match &self.action {
             Transform::WasmTable(cfg) => {
                 let plugin = cfg.program()?;
+                let mut columns = Vec::new();
+                if let Some(schema) = &plugin.manifest.schema {
+                    schema
+                        .check_header(&first.columns)
+                        .with_context(|| format!("「{}」输入表不匹配", cfg.label))?;
+                    columns = schema.output_names();
+                }
                 let rows = plugin
                     .execute(&first.rows, &cfg.params)
                     .with_context(|| format!("执行「{}」失败", cfg.label))?;
-                let mut f = Frame::from_rows(rows)?;
+                let mut f = Frame::new(columns, rows)?;
                 f.audit = json!({"plugin_id":plugin.manifest.id,"version":plugin.manifest.version,"sha256":cfg.sha256,
                     "input_table":self.inputs["table_in"],"output_table":crate::result_key("wasm_table",cfg.ordinal),
                     "params":plugin.manifest.configure(&cfg.params)?,"opaque":true});
+                if let Some(schema) = &plugin.manifest.schema {
+                    f.audit["schema"] = json!(schema);
+                }
                 return Ok(vec![("wasm_table", f)]);
             }
             Transform::JoinResults(cfg) => {

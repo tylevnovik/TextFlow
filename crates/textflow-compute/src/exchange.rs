@@ -284,6 +284,9 @@ pub fn sheets(t: &Tables) -> Result<Vec<Sheet<'_>>> {
             .context("找不到分析分支结果")?;
         sheet.key = key;
         sheet.label = &instance.label;
+        if let Some(declared) = t.plugin_columns.get(key) {
+            sheet.fields.clone_from(declared);
+        }
         sheets.push(sheet);
     }
     Ok(sheets)

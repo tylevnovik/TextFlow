@@ -434,3 +434,188 @@ fn wasm_plugins_round_trip_through_native_engine() -> Result<()> {
     assert_eq!(partial.workflow().unwrap().nodes.len(), sibling.nodes.len());
     Ok(())
 }
+
+// A real import-free ABI v1 module. The host/compiler pair need not share an
+// SDK or a toolchain. Only test projects install this fixture.
+fn typed_guest(output: &str) -> Result<Vec<u8>> {
+    let manifest = json!({"id":"test.typed","name":"结构检查","version":"1",
+        "schema":{"input":[{"key":"term","kind":"text","role":"term"}],
+        "output":[{"key":"word","kind":"text","role":"term"},
+        {"key":"n","kind":"integer","role":"count","unit":"次"}],"deterministic":true}})
+    .to_string();
+    let position = ((4096u64) << 32) | output.len() as u64;
+    Ok(wat::parse_str(format!(
+        r#"(module
+        (memory (export "memory") 1)
+        (data (i32.const 0) {manifest:?})
+        (data (i32.const 4096) {output:?})
+        (func (export "textflow_manifest_v1") (result i64) i64.const {})
+        (func (export "textflow_alloc") (param i32) (result i32) i32.const 8192)
+        (func (export "textflow_run") (result i64) i64.const {position}))"#,
+        manifest.len()
+    ))?)
+}
+
+#[test]
+fn optional_columns_survive_empty_outputs_and_do_not_grant_authority() -> Result<()> {
+    for text_source in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("workspace");
+        let path = temp.path().join("schema.wasm");
+        let module = typed_guest("[]")?;
+        fs::write(&path, &module)?;
+        let hash = wasm::digest(&module);
+        let kind = format!("wasm_{hash}");
+        let config = Config::for_workspace(&root)?;
+        let mut s = Session::new(config.clone());
+        call(&mut s, LoadWorkspace, json!({}))?;
+        call(&mut s, InstallPlugin, json!({"path":path,"sha256":hash}))?;
+        let ws = call(
+            &mut s,
+            CreateProject,
+            json!({"name":"结构检查","empty":true}),
+        )?
+        .workspace
+        .unwrap();
+        let p = ws.current_project.as_ref().unwrap();
+        let mut g = ws.workflow().unwrap().clone();
+        let def = |k: &str| ws.definition(k).unwrap();
+        let (source, out) = if text_source {
+            call(
+                &mut s,
+                UpdateCorpusDocument,
+                json!({"project_id":p.id,"document":{"title":"Test","raw_text":"river lake"}}),
+            )?;
+            let corpus = g.add(def("corpus_input"), Default::default());
+            let tokens = g.add(def("tokenize"), Default::default());
+            let filter = g.add(def("filter_terms"), Default::default());
+            let frequency = g.add(def("frequency_statistics"), Default::default());
+            for (a, port, b, inlet) in [
+                (&corpus, "corpus", &tokens, "corpus_in"),
+                (&tokens, "token_corpus", &filter, "token_corpus_in"),
+                (
+                    &filter,
+                    "filtered_token_corpus",
+                    &frequency,
+                    "token_corpus_in",
+                ),
+            ] {
+                g.connect(a, port, b, inlet, &ws.port_compatibility)?;
+            }
+            (frequency, "frequency_table")
+        } else {
+            let id = g.add(def("table_input"), Default::default());
+            g.node_mut(&id).unwrap().config["table_text"] = json!("term,n\nriver,1");
+            (id, "source_rows")
+        };
+        let guest = g.add(def(&kind), Default::default());
+        let sort = g.add(def("sort_rows"), Default::default());
+        g.node_mut(&sort).unwrap().config["field"] = json!("n");
+        g.connect(&source, out, &guest, "table_in", &ws.port_compatibility)?;
+        g.connect(
+            &guest,
+            "wasm_table",
+            &sort,
+            "table_in",
+            &ws.port_compatibility,
+        )?;
+        let header = ["word", "n"];
+        assert_eq!(
+            textflow_core::views::input_columns(&g, &sort, 0, |_| vec![]),
+            header
+        );
+        let preview = ws.inspect_workflow(&g).unwrap();
+        assert!(preview.bindings.nodes[&guest].settings["全部输出列"].contains("计数 · 次"));
+        if !text_source {
+            let mut bad = g.clone();
+            bad.node_mut(&source).unwrap().config["table_text"] = json!("words,n\nriver,1");
+            let err = ws.inspect_workflow(&bad).unwrap_err();
+            assert_eq!(err.node_id.as_deref(), Some(guest.as_str()));
+            assert!(err.message.contains("缺少「term」"), "{err:?}");
+        }
+        // Project metadata is untrusted. A forged display hint cannot change
+        // a module's execution schema, the persisted artifact, or the host registry.
+        g.node_mut(&guest).unwrap().outputs[0].extra["columns"] = json!([{"key":"other"}]);
+        let preview = ws.inspect_workflow(&g).unwrap();
+        assert!(
+            !preview.bindings.nodes[&sort]
+                .notices
+                .iter()
+                .any(|e| e.contains("缺少"))
+        );
+        call(&mut s, SaveProject, p.workflow_patch(&g))?;
+        let run = json!({"project_id":p.id,"execution_mode":"rust","run_mode":"incremental"});
+        call(&mut s, RunWorkflow, run.clone())?;
+        drop(s);
+        let mut s = Session::new(config);
+        call(&mut s, LoadWorkspace, json!({}))?;
+        let reopened = call(&mut s, OpenProject, json!({"project_id":p.id}))?
+            .workspace
+            .unwrap();
+        let last = reopened.current_project.as_ref().unwrap().latest().unwrap();
+        assert_eq!(last["status"], "completed", "{}", last["node_runs"]);
+        let artifact = rows(&last["artifacts"])
+            .iter()
+            .find(|a| a["node_id"] == guest)
+            .unwrap();
+        assert_eq!(artifact["columns"], json!(header));
+        assert_eq!(
+            last["execution_plan"]["operations"][format!("@{guest}")]["details"]["schema"]["output"]
+                [1]["role"],
+            "count"
+        );
+        // Reuse an archived, empty plugin output as an independent table root.
+        let project = reopened.current_project.as_ref().unwrap();
+        let mut history = reopened.workflow().unwrap().clone();
+        for n in &g.nodes {
+            history.remove(&n.node_id);
+        }
+        let saved = history.add(def("table_input"), Default::default());
+        history.node_mut(&saved).unwrap().config["artifact_id"] = artifact["artifact_id"].clone();
+        let next = history.add(def("sort_rows"), Default::default());
+        history.node_mut(&next).unwrap().config["field"] = json!("n");
+        history.connect(
+            &saved,
+            "source_rows",
+            &next,
+            "table_in",
+            &ws.port_compatibility,
+        )?;
+        reopened.inspect_workflow(&history).unwrap();
+        call(&mut s, SaveProject, project.workflow_patch(&history))?;
+        let output = call(&mut s, RunWorkflow, run.clone())?
+            .workspace
+            .unwrap()
+            .current_project
+            .unwrap();
+        let result = output.latest().unwrap();
+        assert_eq!(result["status"], "completed");
+        assert!(
+            rows(&result["artifacts"])
+                .iter()
+                .any(|a| a["node_id"] == next
+                    && a["columns"] == json!(header)
+                    && a["row_count"] == 0)
+        );
+        call(&mut s, SaveProject, output.workflow_patch(&g))?;
+        let index = root.join("wasm-plugins/index.json");
+        let mut meta: Value = serde_json::from_slice(&fs::read(&index)?)?;
+        meta[0]["manifest"]["schema"]["output"][1]["unit"] = json!("份");
+        fs::write(index, serde_json::to_vec(&meta)?)?;
+        if text_source {
+            let result = call(&mut s, RunWorkflow, run);
+            match result {
+                Ok(reply) => {
+                    let saved = reply.workspace.unwrap().current_project.unwrap();
+                    let last = saved.latest().unwrap();
+                    assert_eq!(last["status"], "partial");
+                    assert!(last.to_string().contains("插件说明已改变"));
+                }
+                Err(err) => ensure!(format!("{err:#}").contains("插件说明已改变"), "{err:#}"),
+            }
+        } else {
+            rejected(&mut s, RunWorkflow, run, "插件说明已改变")?;
+        }
+    }
+    Ok(())
+}

@@ -65,12 +65,29 @@ impl TableStep {
             "「{}」输入 {count} 行，超过 10 万行。请先筛选或汇总。",
             cfg.label
         );
+        if count == 0
+            && let Some(schema) = &plugin.manifest.schema
+        {
+            let columns = t.plugin_columns.get(input).cloned().unwrap_or_else(|| {
+                crate::frame::columns(input)
+                    .iter()
+                    .map(|k| k.to_string())
+                    .collect()
+            });
+            schema
+                .check_header(&columns)
+                .with_context(|| format!("「{}」输入表不匹配", cfg.label))?;
+        }
         let (_, rows) = t.view(input, count)?;
         let out = plugin
             .execute(&rows, &cfg.params)
             .with_context(|| format!("执行「{}」失败", cfg.label))?;
         let mut op = StageRun::elapsed(timer, "Wasm · 表格插件", count, out.len());
         op.details = json!({"plugin_id":plugin.manifest.id,"version":plugin.manifest.version,"sha256":cfg.sha256,"input_table":input,"output_table":key,"params":plugin.manifest.configure(&cfg.params)?});
+        if let Some(schema) = &plugin.manifest.schema {
+            t.plugin_columns.insert(key.clone(), schema.output_names());
+            op.details["schema"] = json!(schema);
+        }
         if preview {
             op.samples = out.iter().take(3).cloned().collect();
         }

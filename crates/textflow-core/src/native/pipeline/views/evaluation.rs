@@ -174,7 +174,9 @@ impl Flow<'_> {
         let (len, _) = t.view(key, 0)?;
         frame::capacity(len, 1)?;
         let rows = t.view(key, len)?.1;
-        let fields = if rows.is_empty() {
+        let fields = if let Some(declared) = t.plugin_columns.get(key) {
+            declared.clone()
+        } else if rows.is_empty() {
             frame::columns(key).iter().map(|s| s.to_string()).collect()
         } else {
             vec![]
@@ -264,9 +266,16 @@ impl Flow<'_> {
                     let names = if field(c, "artifact_id").is_empty() {
                         crate::views::pasted_columns(field(c, "table_text"))?
                     } else {
-                        vec![]
+                        plan.history_headers
+                            .get(field(c, "artifact_id"))
+                            .cloned()
+                            .unwrap_or_default()
                     };
                     let mut data = super::source(self.db, c)?;
+                    anyhow::ensure!(
+                        !data.is_empty() || !names.is_empty(),
+                        "这张历史表没有行，也未记录列名。请改选带列名的表。"
+                    );
                     let available = data.len();
                     let subset = crate::views::history_indices(c)?;
                     if let Some(indices) = &subset {

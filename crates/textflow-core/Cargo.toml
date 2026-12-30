@@ -26,3 +26,6 @@ async-channel.workspace = true
 rusqlite = { version = "0.44.0", features = ["bundled", "backup", "hooks"] }
 flate2 = "1.1.11"
 tempfile = "3"
+
+[dev-dependencies]
+wat = "1"

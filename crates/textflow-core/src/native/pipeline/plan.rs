@@ -99,6 +99,7 @@ pub struct Plan {
     kinds: HashMap<String, usize>,
     inputs: Vec<Vec<usize>>,
     pub options: Options,
+    pub(super) history_headers: HashMap<String, Vec<String>>,
     pub(super) review_sets:
         HashMap<String, std::result::Result<textflow_compute::frame::Frame, String>>,
     pub(super) access: Option<(std::path::PathBuf, String)>,
@@ -281,6 +282,7 @@ impl Plan {
             options: Options::default(),
             access: None,
             review_sets: HashMap::new(),
+            history_headers: HashMap::new(),
             after: HashMap::new(),
         };
         super::views::validate(&plan)?;

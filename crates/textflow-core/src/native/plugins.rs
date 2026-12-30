@@ -32,7 +32,7 @@ impl Entry {
         let params=spec.params.iter().map(|p|json!({
             "param_id":p.key,"label":p.label,"kind":match p.kind {Kind::Bool=>"boolean",Kind::Text=>"string",Kind::Number=>"number"},"default_value":p.default
         })).collect::<Vec<_>>();
-        json!({
+        let mut def = json!({
             "type":format!("wasm_{}",self.sha256),
             "title":spec.name,"category":"analysis",
             "description":format!("Wasm · {} v{} · {}   {}",spec.id,spec.version,&self.sha256[..8],spec.description),
@@ -40,7 +40,13 @@ impl Entry {
             "outputs":[{"port_id":"wasm_table","port_type":"AnyTable","label":"插件结果","result_bundle_key":"wasm_table","artifact_kind":"table"}],
             "params":params,"runtime":{"step_id":"analysis","executor":"wasm.table"},
             "graph":{"size":{"width":320,"height":180},"toolbox_order":399}
-        })
+        });
+        if let Some(schema) = &spec.schema {
+            def["inputs"][0]["columns"] = json!(schema.input);
+            def["outputs"][0]["columns"] = json!(schema.output);
+            def["runtime"]["table_contract"] = json!(schema);
+        }
+        def
     }
 }
 fn index(root: &Path) -> Result<Vec<Entry>> {

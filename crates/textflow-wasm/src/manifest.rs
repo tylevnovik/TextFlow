@@ -12,6 +12,8 @@ pub struct Manifest {
     pub description: String,
     #[serde(default)]
     pub params: Vec<Parameter>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<crate::Contract>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -62,6 +64,9 @@ impl Manifest {
             self.description.len() <= 1024 && self.params.len() <= 16,
             "插件最多定义 16 个参数，说明限 1024 字节"
         );
+        if let Some(schema) = &self.schema {
+            schema.validate()?;
+        }
         let mut keys = BTreeSet::new();
         for p in &self.params {
             ensure!(

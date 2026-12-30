@@ -1,6 +1,8 @@
 //! TextFlow table ABI v1. No WASI or host calls. Only the caller may provide
 //! a compiled program. A saved request never points to a file or embeds code.
 #![forbid(unsafe_code)]
+mod contract;
+pub use contract::{Column, ColumnKind, Contract, Role};
 mod manifest;
 mod output;
 use anyhow::{Context, Result, ensure};
@@ -172,6 +174,9 @@ impl Plugin {
     pub fn execute(&self, rows: &[Value], params: &Value) -> Result<Vec<Value>> {
         ensure!(rows.len() <= MAX_ROWS, "插件输入不可超过 {MAX_ROWS} 行");
         let config = self.manifest.configure(params)?;
+        if let Some(schema) = &self.manifest.schema {
+            schema.check_input(rows)?;
+        }
         #[derive(Serialize)]
         struct Request<'a> {
             config: Value,
@@ -180,7 +185,11 @@ impl Plugin {
         let mut payload = Buffer(vec![]);
         serde_json::to_writer(&mut payload, &Request { config, rows })?;
         let (mut vm, _) = VM::open(&self.engine, &self.module)?;
-        vm.evaluate(&payload.0)
+        let output = vm.evaluate(&payload.0)?;
+        if let Some(schema) = &self.manifest.schema {
+            schema.check_output(&output)?;
+        }
+        Ok(output)
     }
 }
 

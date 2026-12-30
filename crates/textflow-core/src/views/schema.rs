@@ -61,6 +61,20 @@ impl Resolver<'_> {
     fn output(&mut self, n: &Node, port: &str, depth: usize) -> Vec<String> {
         let k = n.node_type.as_str();
         let cfg = &n.config;
+        if k.starts_with("wasm_") {
+            // Saved metadata helps edit a project even while the exact module is absent.
+            // It is never used to authorize a run or to validate its output.
+            return n
+                .outputs
+                .iter()
+                .find(|p| p.port_id == port)
+                .and_then(|p| p.extra.get("columns")?.as_array())
+                .into_iter()
+                .flatten()
+                .take(128)
+                .filter_map(|v| v["key"].as_str().map(str::to_owned))
+                .collect();
+        }
         if let Some(op) = frame::object::operation(k) {
             return op
                 .output_columns(cfg)

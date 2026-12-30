@@ -349,3 +349,78 @@ fn table_cell_limit_applies_even_within_the_row_and_byte_limits() {
     assert!(table.len() < MAX_IO);
     rejects(output::decode(table.as_bytes()), "单元格");
 }
+
+fn with_schema(settings: Value, output: &str) -> Result<Plugin> {
+    let mut meta: Value = serde_json::from_str(META)?;
+    meta["schema"] = settings;
+    compile(&guest(&meta.to_string(), output))
+}
+fn contract() -> Value {
+    json!({"input":[{"key":"term","kind":"text","role":"term"}],
+        "output":[{"key":"词","kind":"text","role":"term"},
+            {"key":"频次","kind":"integer","role":"count","unit":"次"},
+            {"key":"备注","kind":"bool","nullable":true}],"deterministic":true})
+}
+#[test]
+fn optional_contract_preserves_v1_and_checks_required_subset_and_exact_output() -> Result<()> {
+    let legacy = compile(&guest(META, DATA))?;
+    assert!(
+        serde_json::to_value(&legacy.manifest)?
+            .get("schema")
+            .is_none()
+    );
+    let sample = r#"[{"频次":2,"词":"河","备注":null}]"#;
+    let p = with_schema(contract(), sample)?;
+    let schema = p.manifest.schema.as_ref().unwrap();
+    assert_eq!(schema.output_names(), ["词", "频次", "备注"]);
+    assert_eq!(schema.output[1].describe(), "频次（整数 · 计数 · 次）");
+    rejects(schema.check_header(&["words".into()]), "缺少「term」");
+    schema.check_header(&["term".into(), "words".into()])?;
+    let ok = [json!({"term":"河","extra":4})];
+    assert_eq!(
+        p.execute(&ok, &json!({}))?,
+        serde_json::from_str::<Vec<Value>>(sample)?
+    );
+    rejects(
+        p.execute(&[ok[0].clone(), json!({})], &json!({})),
+        "输入第 2 行缺少「term」",
+    );
+    rejects(p.execute(&[json!({"term":1})], &json!({})), "应为文本");
+    for (out, error) in [
+        (json!({"词":"河","频次":2}), "缺少「备注」"),
+        (
+            json!({"词":"河","频次":2,"备注":null,"extra":4}),
+            "未声明列",
+        ),
+        (json!({"词":null,"频次":2,"备注":true}), "不能为空"),
+        (json!({"词":"河","频次":2.1,"备注":false}), "应为整数"),
+        (json!({"词":"河","频次":-1,"备注":false}), "不能为负"),
+    ] {
+        let p = with_schema(contract(), &json!([out]).to_string())?;
+        rejects(p.execute(&ok, &json!({})), error);
+    }
+    assert!(
+        with_schema(contract(), "[]")?
+            .execute(&ok, &json!({}))?
+            .is_empty()
+    );
+    Ok(())
+}
+#[test]
+fn impossible_declarations_are_rejected_at_installation() {
+    let mut s = contract();
+    s["input"][0]["role"] = json!("score");
+    rejects(with_schema(s, "[]"), "不适用于");
+    let mut s = contract();
+    s["output"][1]["key"] = json!("词");
+    rejects(with_schema(s, "[]"), "重复");
+    let mut s = contract();
+    s["output"][1]["unit"] = json!("a\nb");
+    rejects(with_schema(s, "[]"), "单位无效");
+    for v in [
+        json!([]),
+        Value::Array(vec![json!({"key":"a","kind":"text"}); 129]),
+    ] {
+        rejects(with_schema(json!({"output":v}), "[]"), "插件");
+    }
+}

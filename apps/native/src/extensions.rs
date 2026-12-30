@@ -68,6 +68,19 @@ impl Studio {
                 .join("\n");
             fields.push(Item::note("默认参数", values));
         }
+        if let Some(v) = m.get("schema") {
+            if let Ok(schema) = serde_json::from_value::<textflow_core::TableContract>(v.clone()) {
+                for (k, description) in schema.description() {
+                    fields.push(Item::note(k, description));
+                }
+            }
+        } else {
+            fields.push(Item::note(
+                "表结构",
+                "作者未指定列。运行后按结果识别，空表可能没有列名。",
+            ));
+        }
+        fields.push(Item::note("运行范围","每次执行时检查文件和启用状态。单张输入、输出各限 10 万行和 8 MiB。输出最多 128 列、50 万个单元格。"));
         fields.push(Item::note("文件校验值 · SHA-256", hash));
         let form = if installing {
             fields.push(Item::note("来源", field(&entry, "path")));

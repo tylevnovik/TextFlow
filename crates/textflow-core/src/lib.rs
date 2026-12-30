@@ -12,6 +12,7 @@ pub use textflow_compute::exchange::{is_default_branch_label, method_note};
 pub use textflow_compute::resources;
 pub use textflow_compute::semantic;
 pub use textflow_compute::title_from_filename;
+pub use textflow_compute::wasm::Contract as TableContract;
 pub use textflow_compute::{PhrasePreview, phrase_key, preview_phrase};
 pub use textflow_compute::{RESULT_KEYS as QUICK_TABLES, result_base, result_key};
 pub use textflow_files::figure;

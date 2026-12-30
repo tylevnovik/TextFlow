@@ -195,12 +195,12 @@ fn source(db: &Connection, c: &Value) -> Result<Vec<Value>> {
     let (size, bytes): (i64, Vec<u8>) = db
         .query_row(
             "SELECT row_count,payload_json_gz FROM artifacts
-         WHERE kind='table' AND artifact_id=?1 AND row_count BETWEEN 1 AND ?2
+         WHERE kind='table' AND artifact_id=?1 AND row_count BETWEEN 0 AND ?2
          AND length(payload_json_gz)<=?3",
             rusqlite::params![id, MAX_ROWS as i64, MAX_BYTES as i64],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .context("本项目中没有这张非空历史表，或表格超过 10 万行或 32 MiB，请重新选择")?;
+        .context("本项目中没有这张历史表，或表格超过 10 万行或 32 MiB，请重新选择")?;
     let mut data = vec![];
     flate2::read::GzDecoder::new(bytes.as_slice())
         .take(MAX_BYTES as u64 + 1)

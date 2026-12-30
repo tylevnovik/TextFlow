@@ -645,6 +645,9 @@ pub struct Tables {
     pub extra: std::collections::BTreeMap<&'static str, Vec<serde_json::Value>>,
     #[serde(flatten)]
     pub instances: std::collections::BTreeMap<String, crate::Instance>,
+    /// Kept apart from user rows. Stage details retain the complete declaration.
+    #[serde(skip)]
+    pub plugin_columns: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

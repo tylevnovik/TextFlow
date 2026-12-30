@@ -49,6 +49,25 @@ impl Columns {
             } else if let Some(ws) = ws {
                 derived = Some(ws.artifact_columns(id));
             }
+        } else if kind.starts_with("wasm_") {
+            if let Some(def) = ws.and_then(|ws| ws.definition(kind)) {
+                if let Some(spec) = def.runtime.get("table_contract") {
+                    let contract: crate::TableContract = serde_json::from_value(spec.clone())?;
+                    if let Some(table) = input("table_in") {
+                        contract
+                            .check_header(&table.columns)
+                            .with_context(|| format!("「{}」请核对输入表", n.label))?;
+                    }
+                    for (k, v) in contract.description() {
+                        b.settings.insert(k.into(), v);
+                    }
+                    derived = Some(contract.output_names());
+                } else {
+                    b.notices.push(
+                        "插件未声明表结构。列名在执行后按实际结果识别，空表可能没有列名。".into(),
+                    );
+                }
+            }
         } else if kind == "map_terms"
             && let Some(table) = input("table_in")
         {

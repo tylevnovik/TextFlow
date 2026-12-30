@@ -245,7 +245,36 @@ impl Plan {
         }
         Ok(())
     }
-    pub(in crate::native::pipeline) fn bind_reviews(&mut self, m: &Value) {
+    pub(in crate::native::pipeline) fn bind_project_inputs(&mut self, m: &Value) {
+        // A zero-row snapshot cannot recover its column order by inspecting
+        // the first record. Resolve the archive metadata in the same project.
+        let mut wanted = self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| !n.bypassed() && n.node_type == "table_input")
+            .map(|n| field(&n.config, "artifact_id"))
+            .filter(|id| !id.is_empty() && !crate::native::table_source::is_input(id))
+            .collect::<HashSet<_>>();
+        if !wanted.is_empty() {
+            for a in rows(&m["run_history"])
+                .iter()
+                .rev()
+                .flat_map(|run| rows(&run["artifacts"]))
+            {
+                let id = field(a, "artifact_id");
+                if a["kind"] == "table" && wanted.remove(id) {
+                    let columns = rows(&a["columns"])
+                        .iter()
+                        .filter_map(|c| c.as_str().map(str::to_owned))
+                        .collect();
+                    self.history_headers.insert(id.into(), columns);
+                    if wanted.is_empty() {
+                        break;
+                    }
+                }
+            }
+        }
         for node in self
             .graph
             .nodes
