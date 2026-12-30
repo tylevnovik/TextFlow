@@ -55,6 +55,9 @@ pub(super) fn fallback(node: &Node, phrase_table: bool) -> &'static str {
             "sqrt" => "球面 K 均值 · 文档平方根权重与稀疏主成分投影",
             _ => "球面 K 均值 · 稀疏主成分投影",
         },
+        "institution_topic_analysis" if cfg["institution_topic_basis"] == "keyword_members" => {
+            "已有词簇 · 机构文档覆盖"
+        }
         "institution_topic_analysis" => match (
             field(cfg, "institution_topic_algorithm"),
             cfg["institution_topic_by_year"] != false,

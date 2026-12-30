@@ -98,6 +98,7 @@ pub(crate) fn preparation_options(
         "focus",
         "topic_model",
         "institution_topic_k",
+        "institution_keyword_members",
         "network",
         "technology",
         "include_tokens",

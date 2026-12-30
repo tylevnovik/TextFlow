@@ -299,7 +299,7 @@ impl Studio {
         fields.extend([
             Item::flag(
                 "clusters",
-                "聚类文档与特征词，统计机构主题",
+                "聚类文档与特征词，按文档组统计机构主题",
                 ids.len() >= 2 && ids.len() <= 5000,
             ),
             Item::line("min_token_length", "最小词长", "2")

@@ -143,6 +143,49 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn fixed_term_memberships_count_docs_once_per_group_without_fitting_documents() -> Result<()> {
+        let input = json!({"stage":"filtered","documents":[
+           {"doc_id":"a","year":2025,"institution":"甲;乙","filtered_tokens":["solar","solar","battery","wind","water"]},
+           {"doc_id":"b","year":2024,"institution":"丙","filtered_tokens":["wind","water"]},
+           {"doc_id":"c","year":2025,"filtered_tokens":["solar","battery"]}
+        ],"options":{"institution_topics":true,"keyword_clusters":true,"cluster_k":2,
+            "institution_keyword_members":true,"tuning":{"institution_topic_counting":"fractional"}}});
+        let run = analyze(serde_json::from_value(input.clone())?)?;
+        let op = &run.operations["institution_topic_analysis"];
+        assert_eq!(op.details["basis"], "keyword_members");
+        assert_eq!(op.details["refitted"], false);
+        assert!(
+            run.tables.clustering_result.is_empty() && run.tables.topic_summary_table.is_empty()
+        );
+        let rows = &run.tables.institution_topic_cooccurrence;
+        let terms = &run.tables.keyword_cluster_result;
+        let groups = terms.iter().map(|m| m.cluster_id).collect::<HashSet<_>>();
+        assert_eq!(groups.len(), 2);
+        for name in ["甲", "乙"] {
+            let coverage = rows
+                .iter()
+                .filter(|r| r.institution.as_ref() == name)
+                .collect::<Vec<_>>();
+            assert_eq!(coverage.len(), 2);
+            for r in coverage {
+                assert_eq!(
+                    (r.year, r.cooccurrence_count, r.contribution),
+                    (Some(2025), 1, 0.5)
+                );
+                assert!(
+                    terms
+                        .iter()
+                        .any(|m| m.cluster_id == r.topic_id && m.topic_label == r.topic_label)
+                );
+            }
+        }
+        let mut conflict = input;
+        conflict["options"]["institution_topic_k"] = json!(2);
+        assert!(analyze(serde_json::from_value(conflict)?).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn names_resolve_before_credit_and_original_metadata_survives() -> Result<()> {
         for (counting, expected) in [
             ("whole", vec![(" 甲大; 甲大学 | 乙集团；甲大、  ", 1.)]),

@@ -328,7 +328,7 @@ impl Studio {
                 items.retain(|item| {
                     !matches!(
                         item.key.as_str(),
-                        "topic_model_k" | "institution_topic_algorithm"
+                        "topic_model_k" | "institution_topic_algorithm" | "institution_topic_basis"
                     )
                 });
             }
@@ -338,7 +338,7 @@ impl Studio {
         let end = fields.len();
         let baseline = controls(&def.initial_config(&self.ws.corpus));
         if grouped {
-            fields.push(Item::note("当前按文档聚类汇总","请在上游文档聚类中调整组数和方法。如需 NMF 或 LDA，先断开文档聚类，改接关键词聚类。"));
+            fields.push(Item::note("当前按文档聚类汇总","请在上游文档聚类中调整组数和方法。如需统计各词簇的覆盖篇数或重新拟合主题，先断开文档聚类，再改接关键词聚类。"));
         }
         let upstream = g
             .edges

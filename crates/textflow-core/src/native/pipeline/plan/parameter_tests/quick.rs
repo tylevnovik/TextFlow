@@ -208,6 +208,18 @@ fn institution_topics_preserve_the_original_model_route_and_reject_mixed_sources
     };
     let doc = id("document_clustering");
     let target = id("institution_topic_analysis");
+    let mut fixed = graph.clone();
+    fixed.node_mut(&target).unwrap().config["institution_topic_basis"] = json!("keyword_members");
+    let plan = Plan::compile(fixed.clone())?;
+    assert!(plan.options.institution_keyword_members && plan.options.institution_topic_k.is_none());
+    let b = &crate::inspect_workflow(&fixed).unwrap().bindings.nodes[&target];
+    assert!(b.settings["分组依据"].contains("关键词聚类"));
+    assert!(b.notices.iter().any(|s| s.contains("跨簇合计")));
+    fixed.node_mut(&target).unwrap().config["institution_topic_basis"] = json!("ask");
+    assert_eq!(
+        crate::inspect_workflow(&fixed).unwrap_err().node_id,
+        Some(target.clone())
+    );
     let both = Edge {
         from_node: doc.clone(),
         to_node: target.clone(),
@@ -347,6 +359,20 @@ fn audited_graphs_keep_their_bindings_and_move_missing_tables_to_preflight() -> 
             }
         }
 
+        if matches!(
+            name,
+            "term-inst-4" | "term-inst-7" | "inst-after" | "inst-base"
+        ) {
+            let err = crate::inspect_workflow(&g)
+                .expect_err("keyword groups require an explicit decision");
+            assert!(err.message.contains("怎样使用词簇"), "{name} {err:?}");
+            let n = g
+                .nodes
+                .iter_mut()
+                .find(|n| n.node_type == "institution_topic_analysis")
+                .unwrap();
+            n.config["institution_topic_basis"] = json!("refit");
+        }
         if name == "hidden-join" {
             let issue = crate::inspect_workflow(&g).expect_err("a named table must be a real edge");
             assert!(issue.message.contains("right_table_in"));

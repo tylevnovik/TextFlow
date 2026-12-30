@@ -129,6 +129,15 @@ pub fn validate_options(o: &Options) -> Result<()> {
     if let Some(spec) = o.topic_model {
         spec.validate()?;
     }
+    if o.institution_keyword_members {
+        ensure!(
+            o.institution_topics
+                && o.keyword_clusters
+                && o.institution_topic_k.is_none()
+                && !o.institution_topic_from_tokens(),
+            "沿用词簇需要接入关键词聚类，不能同时重新拟合主题"
+        );
+    }
     if o.institution_topic_from_tokens() {
         ensure!(
             o.institution_topics && matches!(o.institution_topic_k, Some(1..=32)),

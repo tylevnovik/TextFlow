@@ -2702,12 +2702,12 @@
       "type": "institution_topic_analysis",
       "title": "机构主题分析",
       "category": "analysis",
-      "description": "选择一种输入。连接关键词聚类时拟合主题模型，连接文档聚类时直接按文档分组统计机构。后者沿用上游聚类参数。",
+      "description": "连接文档聚类直接汇总。连接关键词聚类时，先选择沿用词簇统计文档覆盖，或只用这些词重新拟合主题。",
       "inputs": [
         {
           "port_id": "keyword_cluster_table_in",
           "port_type": "KeywordClusterTable",
-          "label": "关键词聚类 · 主题建模"
+          "label": "关键词聚类 · 选择统计方式"
         },
         {
           "port_id": "document_cluster_table_in",
@@ -2727,6 +2727,27 @@
         }
       ],
       "params": [
+        {
+          "param_id": "institution_topic_basis",
+          "label": "怎样使用词簇",
+          "kind": "enum",
+          "default_value": "ask",
+          "description": "沿用时每篇文档在命中的每个簇内只计一次。重新拟合只沿用词汇，主题编号会改变。",
+          "options": [
+            {
+              "value": "ask",
+              "label": "请选择统计方式"
+            },
+            {
+              "value": "keyword_members",
+              "label": "沿用词簇 · 按文档覆盖计数"
+            },
+            {
+              "value": "refit",
+              "label": "使用词汇重新拟合主题"
+            }
+          ]
+        },
         {
           "param_id": "topic_model_k",
           "label": "主题数量",
@@ -2829,6 +2850,11 @@
         "schema_version": "1.0",
         "layout": [
           {
+            "widget": "select",
+            "config_key": "institution_topic_basis",
+            "label": "怎样使用词簇"
+          },
+          {
             "widget": "number",
             "config_key": "topic_model_k",
             "label": "主题数量",
@@ -2901,15 +2927,15 @@
           "param_id": "left_artifact",
           "label": "左侧结果键",
           "kind": "string",
-          "default_value": "frequency_table",
-          "description": ""
+          "default_value": "",
+          "description": "没有连线时可用表名查找唯一来源。已连接时只读取连线指向的表。"
         },
         {
           "param_id": "right_artifact",
           "label": "右侧结果键",
           "kind": "string",
-          "default_value": "keyness_table",
-          "description": ""
+          "default_value": "",
+          "description": "没有连线时可用表名查找唯一来源。已连接时只读取连线指向的表。"
         },
         {
           "param_id": "join_keys_text",
@@ -4403,8 +4429,8 @@
           "param_id": "metric_artifact",
           "label": "指标产物",
           "kind": "string",
-          "default_value": "cluster_evaluation_table",
-          "description": ""
+          "default_value": "",
+          "description": "没有连线时可用表名查找唯一来源。已连接时只读取连线指向的表。"
         },
         {
           "param_id": "metric_name",

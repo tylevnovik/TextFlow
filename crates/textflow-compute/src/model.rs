@@ -317,6 +317,10 @@ pub struct Options {
     pub technology: Option<crate::Technology>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub institution_topic_k: Option<usize>,
+    /// Count document membership in the already fitted keyword groups.
+    /// One document may contribute to several groups, once to each.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub institution_keyword_members: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub corpus_stages: Vec<crate::CorpusStep>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -438,6 +442,7 @@ impl Default for Options {
             network: None,
             technology: None,
             institution_topic_k: None,
+            institution_keyword_members: false,
             corpus_stages: Vec::new(),
             corpus_graph: None,
             table_steps: Vec::new(),

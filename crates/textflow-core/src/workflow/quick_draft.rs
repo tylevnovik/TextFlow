@@ -168,17 +168,27 @@ impl Workspace {
                         "keyword_clustering",
                         "feature_term_table_in",
                     )?;
-                    if o.institution_topics && o.institution_topic_k.is_some() {
-                        b.append(
+                    if o.institution_topics
+                        && (o.institution_topic_k.is_some() || o.institution_keyword_members)
+                    {
+                        let target = b.append(
                             &clusters,
                             "keyword_cluster_table",
                             "institution_topic_analysis",
                             "keyword_cluster_table_in",
                         )?;
+                        b.graph.node_mut(&target).expect("inserted").config["institution_topic_basis"] =
+                            json!(if o.institution_keyword_members {
+                                "keyword_members"
+                            } else {
+                                "refit"
+                            });
                     }
                 }
                 "document_clustering"
-                    if o.institution_topics && o.institution_topic_k.is_none() =>
+                    if o.institution_topics
+                        && !o.institution_keyword_members
+                        && o.institution_topic_k.is_none() =>
                 {
                     b.append(
                         &node,

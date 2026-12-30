@@ -150,6 +150,9 @@ impl Form {
             "textrank" | "positionrank" | "topicrank" | "multipartiterank"
         );
         match (panel.kind.as_str(), key) {
+            ("institution_topic_analysis", "topic_model_k" | "institution_topic_algorithm") => {
+                equals("institution_topic_basis", "refit")
+            }
             ("table_input", "table_text") => equals("artifact_id", ""),
             ("fill_missing", "data_type" | "replacement") => equals("missing_mode", "fill"),
             ("fill_missing", "new_field") => equals("missing_mode", "flag"),

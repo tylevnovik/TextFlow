@@ -456,6 +456,10 @@ pub(crate) fn project(
         keywords == Some(KeywordMethod::Tfidf),
     )?;
     control.check()?;
+    if options.institution_keyword_members {
+        progress(0.72, "沿用已有词簇，按机构统计覆盖文档");
+        matrix.count_keyword_groups(docs, options, tables)?;
+    }
     if let Some(data) = evaluation {
         progress(0.73, "评估聚类分离度与稳定性");
         crate::evaluation::run(
@@ -490,7 +494,9 @@ fn projections(
 ) -> Result<Option<spherical::Vectors>> {
     let mut evaluation = None;
     let need_docs = options.document_clusters
-        || (options.institution_topics && options.institution_topic_k.is_none());
+        || (options.institution_topics
+            && !options.institution_keyword_members
+            && options.institution_topic_k.is_none());
     // No vocabulary means no comparison. In a nonempty vocabulary keep
     // zero rows: the kernel admits their zero-score pairs at threshold zero.
     let need_similarity = options.similarity && !matrix.terms.is_empty();

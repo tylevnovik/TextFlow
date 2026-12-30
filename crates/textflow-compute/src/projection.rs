@@ -261,6 +261,9 @@ impl Execution<'_> {
             if options.institution_topics && options.institution_topic_k.is_none() {
                 let details = serde_json::json!({
                     "timing_scope":"vectors",
+                    "input_port":if options.institution_keyword_members {"keyword_cluster_table_in"} else {"document_cluster_table_in"},
+                    "basis": if options.institution_keyword_members {"keyword_members"} else {"document_members"},
+                    "refitted":false,
                     "institution_topic_by_year":options.tuning.institution_topic_by_year,
                     "institution_topic_min_count":options.tuning.institution_topic_min_count,
                     "institution_topic_counting":options.tuning.institution_topic_counting,
@@ -270,7 +273,11 @@ impl Execution<'_> {
                 operations.insert(
                     "institution_topic_analysis".into(),
                     vector_run(
-                        "文档聚类 · 机构与主题汇总",
+                        if options.institution_keyword_members {
+                            "已有词簇 · 机构文档覆盖"
+                        } else {
+                            "文档聚类 · 机构与主题汇总"
+                        },
                         tables.institution_topic_cooccurrence.len(),
                         details,
                     ),

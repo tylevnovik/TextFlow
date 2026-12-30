@@ -297,7 +297,10 @@ impl Studio {
         {
             omitted.push_str(&format!("词频表初始显示前 {top} 项，完整结果保留。"));
         }
-        if options["institution_topics"] == true && options["institution_topic_k"].is_null() {
+        if options["institution_keyword_members"] == true {
+            omitted.push_str("机构主题沿用词簇，同一篇可以计入多个词簇。");
+        } else if options["institution_topics"] == true && options["institution_topic_k"].is_null()
+        {
             omitted.push_str("机构主题沿用文档聚类。");
         }
         if options["keyword_clusters"] == true && options["feature_terms"] != true {

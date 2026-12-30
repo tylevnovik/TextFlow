@@ -222,7 +222,16 @@ impl NodeBinding {
                 }
             }
             "institution_topic_analysis" => {
-                if let Some(k) = o.institution_topic_k {
+                if o.institution_keyword_members {
+                    value(
+                        "分组依据",
+                        "直接沿用上游关键词聚类的成员和编号，不重新拟合".into(),
+                    );
+                    self.notices.push(
+                        "每篇文档对同一个词簇只计一次。它可以覆盖多个词簇，跨簇合计可大于文档数。"
+                            .into(),
+                    );
+                } else if let Some(k) = o.institution_topic_k {
                     value("内部拟合主题数", k.to_string());
                     self.notices
                         .push("用候选词重新拟合主题。上游词簇编号不会作为机构主题编号。".into());

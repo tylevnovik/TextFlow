@@ -493,7 +493,14 @@ fn scoped_report<'a>(
         && o.institution_topics
         && o.institution_topic_k.is_none()
     {
-        notes.push("快速统计的机构主题根据文档簇汇总，使用各簇的代表词命名。".into());
+        notes.push(
+            if o.institution_keyword_members {
+                "机构主题沿用上游词簇。每篇文档在命中的每个词簇内只计一次，跨簇合计可超过文档总数。"
+            } else {
+                "机构主题根据文档簇汇总，使用各簇的代表词命名。"
+            }
+            .into(),
+        );
     }
     if full
         && o.network

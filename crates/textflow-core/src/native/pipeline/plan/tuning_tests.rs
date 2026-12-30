@@ -51,6 +51,9 @@ impl Catalog {
         for def in &self.node_definitions {
             if !AnalysisTuning::parameters(&def.kind).is_empty() {
                 let id = graph.add(def, Default::default());
+                if def.kind == "institution_topic_analysis" {
+                    graph.node_mut(&id).unwrap().config["institution_topic_basis"] = json!("refit");
+                }
                 if def.kind == "technology_indicators" {
                     // Prevent the local calendar from changing the test request.
                     graph.node_mut(&id).unwrap().config["indicator_current_year"] = json!(2025);

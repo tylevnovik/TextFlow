@@ -191,7 +191,11 @@ fn vectors(c: Corpus, o: &Options, threads: u64, shared: bool, concurrent: bool)
             scratch.max(space)
         };
     };
-    if o.document_clusters || (o.institution_topics && o.institution_topic_k.is_none()) {
+    if o.document_clusters
+        || (o.institution_topics
+            && !o.institution_keyword_members
+            && o.institution_topic_k.is_none())
+    {
         axis(c.docs, c.vocab, o.cluster_k);
         if o.document_clusters {
             kept = sum([kept, rows::<DocumentCluster>(c.docs)]);

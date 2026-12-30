@@ -1,5 +1,5 @@
 //! The document and term axes represent different questions. Cluster each
-//! on its own vectors; only the document assignments feed institution topics.
+//! on its own vectors. Institution counts can reuse either set of memberships.
 use super::{
     Matrix, decimal,
     spherical::{Row, Vectors},
@@ -124,6 +124,7 @@ impl Matrix<'_> {
                 });
             }
             if options.institution_topics
+                && !options.institution_keyword_members
                 && options.institution_topic_k.is_none()
                 && let Some(name) = doc.institution.as_ref().filter(|s| !s.trim().is_empty())
             {
@@ -236,4 +237,78 @@ fn label(terms: &[Arc<str>], limit: usize) -> Arc<str> {
         .collect::<Vec<&str>>()
         .join(" / ")
         .into()
+}
+
+impl Matrix<'_> {
+    /// Reuse the published assignment, including any feature mask. No vector
+    /// rebuild, projection, hidden document clustering or topic fit.
+    pub(super) fn count_keyword_groups(
+        &self,
+        docs: &[Prepared],
+        options: &Options,
+        tables: &mut Tables,
+    ) -> anyhow::Result<()> {
+        let cfg = &options.tuning;
+        let mut names = Affiliations::topics(cfg)?;
+        let mut relations = IndexMap::<(Arc<str>, usize, Option<i64>), Contribution>::new();
+        let mut groups = IndexMap::<usize, (Arc<str>, Vec<Arc<str>>)>::new();
+        let index = tables
+            .keyword_cluster_result
+            .iter()
+            .map(|member| {
+                let (_, examples) = groups
+                    .entry(member.cluster_id)
+                    .or_insert_with(|| (member.topic_label.clone(), Vec::new()));
+                if examples.len() < 3 {
+                    examples.push(Arc::from(member.term.as_str()));
+                }
+                (member.term.as_str(), member.cluster_id)
+            })
+            .collect::<std::collections::HashMap<_, _>>();
+        let columns = self
+            .terms
+            .iter()
+            .map(|t| index.get(t).copied())
+            .collect::<Vec<_>>();
+        // Sparse document rows contain a term only once. Several terms may
+        // be in one cluster, so stamp by document before distributing credit.
+        let mut seen = vec![usize::MAX; groups.keys().max().map_or(0, |n| n + 1)];
+        for (row, doc) in docs.iter().enumerate() {
+            if row % 1024 == 0 {
+                self.control.check()?;
+            }
+            let Some(raw) = doc.institution.as_ref().filter(|n| !n.trim().is_empty()) else {
+                continue;
+            };
+            let year = cfg.institution_topic_by_year.then_some(doc.year).flatten();
+            for &column in &self.indices[self.offsets[row]..self.offsets[row + 1]] {
+                let Some(id) = columns[column] else { continue };
+                if seen[id] == row {
+                    continue;
+                }
+                seen[id] = row;
+                names.credit(raw, |org, credit| {
+                    relations.entry((org, id, year)).or_default().add(credit);
+                });
+            }
+        }
+        tables.institution_topic_cooccurrence = relations
+            .into_iter()
+            .filter(|(_, c)| c.documents >= cfg.institution_topic_min_count)
+            .map(|((institution, topic_id, year), count)| {
+                let (topic_label, representative_terms) = groups[&topic_id].clone();
+                InstitutionTopic {
+                    institution,
+                    topic_id,
+                    year,
+                    topic_label,
+                    representative_terms,
+                    counting: cfg.institution_topic_counting,
+                    cooccurrence_count: count.documents,
+                    contribution: count.credit,
+                }
+            })
+            .collect();
+        Ok(())
+    }
 }

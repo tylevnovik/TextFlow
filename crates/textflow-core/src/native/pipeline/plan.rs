@@ -776,12 +776,17 @@ impl Plan {
                 .producer("institution_topic_analysis", "document_cluster_table_in")
                 .is_none()
         {
-            o.institution_topic_k = Some(serde_json::from_value(
-                self.config("institution_topic_analysis")
-                    .get("topic_model_k")
-                    .cloned()
-                    .unwrap_or(json!(4)),
-            )?);
+            let n = self
+                .node("institution_topic_analysis")
+                .expect("checked above");
+            match n.config["institution_topic_basis"].as_str() {
+                Some("keyword_members") if !n.early_analysis_input() => o.institution_keyword_members=true,
+                basis if n.early_analysis_input() || basis==Some("refit") => {
+                    o.institution_topic_k=Some(serde_json::from_value(n.config.get("topic_model_k").cloned().unwrap_or(json!(4)))?);
+                }
+                _ => return Err(super::check::failure(n,
+                    "请在机构主题分析的“怎样使用词簇”中选择沿用现有词簇，或仅用这些词重新拟合主题。两种方法的主题编号和计数含义不同。".into())),
+            }
         }
         if let Some(k) = self.config("document_clustering").get("document_cluster_k") {
             o.cluster_k = serde_json::from_value(k.clone())?;
