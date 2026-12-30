@@ -158,8 +158,19 @@ impl Job<'_> {
     ) -> Result<Product> {
         let target = &self.target;
         let check = || target.control.check();
-        let evaluated =
-            super::views::evaluate(target.plan, db, Some(&report.tables), target.control)?;
+        let checkpoints = super::views::Checkpoints::new(
+            self.root,
+            target.run,
+            self.incremental,
+            target.plan.ordered().any(|n| target.plan.post(n)),
+        );
+        let evaluated = super::views::evaluate(
+            target.plan,
+            db,
+            Some(&report.tables),
+            target.control,
+            checkpoints,
+        )?;
         let views = &evaluated.views;
         for view in views {
             view.record(&mut report);

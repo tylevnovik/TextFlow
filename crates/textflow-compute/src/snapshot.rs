@@ -23,6 +23,11 @@ impl<W: Write> Write for DigestWriter<W> {
         self.inner.flush()
     }
 }
+/// Digest a fully typed input without building a second in-memory JSON tree.
+/// Hosts include their own codec/version and ordered port identity.
+pub fn fingerprint<T: Serialize + ?Sized>(value: &T) -> Result<String> {
+    record(value, io::sink())
+}
 pub(crate) fn record<T: Serialize + ?Sized>(value: &T, sink: impl Write) -> Result<String> {
     let mut out = DigestWriter {
         inner: sink,

@@ -7,7 +7,9 @@ use textflow_kernels::runtime;
 
 pub(crate) type Row = Vec<(usize, f64)>;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Vectors {
+    #[serde(skip)]
     pub control: crate::RunControl,
     pub rows: Vec<Row>,
     pub width: usize,

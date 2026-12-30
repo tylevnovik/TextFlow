@@ -69,6 +69,33 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// Process-local metadata (cancellation, memory budgets) never travels
+    /// with a checkpoint. The host authenticates the input key and bytes.
+    pub fn write_checkpoint(&self, sink: impl std::io::Write) -> Result<()> {
+        serde_json::to_writer(sink, &(self, &self.matrix))?;
+        Ok(())
+    }
+
+    pub fn read_checkpoint(bytes: &[u8], lengths: &[usize], control: &RunControl) -> Result<Self> {
+        let (mut out, matrix): (Self, Option<Box<object::matrix::Data>>) =
+            serde_json::from_slice(bytes)?;
+        out.check()?;
+        for (i, refs) in out.origins.iter().enumerate() {
+            check_step(control, i)?;
+            ensure!(
+                refs.iter()
+                    .all(|&Origin(slot, row)| lengths.get(slot as usize).is_some_and(|&n| row < n)),
+                "检查点行号已失效"
+            );
+        }
+        if let Some(mut data) = matrix {
+            data.restore(&out.rows, &out.audit, control)?;
+            out.matrix = Some(data);
+        }
+        out.retained_bytes = bytes.len();
+        Ok(out)
+    }
+
     pub fn new(columns: Vec<String>, rows: Vec<Value>) -> Result<Self> {
         let mut columns = columns;
         let mut seen: BTreeSet<_> = columns.iter().cloned().collect();

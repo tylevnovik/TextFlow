@@ -35,7 +35,7 @@ use session::Cache;
 pub use session::RuleSession;
 mod snapshot;
 mod stability;
-pub use snapshot::{Snapshot, SnapshotCache};
+pub use snapshot::{Snapshot, SnapshotCache, fingerprint};
 mod model;
 pub mod tuning;
 pub use incremental::{Reuse, RowCache};

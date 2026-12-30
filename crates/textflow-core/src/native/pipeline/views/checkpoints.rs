@@ -1,0 +1,176 @@
+//! Disposable checkpoints of pure table nodes. They have no publication
+//! authority. Recompute sources, privileges, reviews and exports every time.
+//! A failed run may leave completed inputs here, never in the results index.
+use super::{Frame, Node, RunControl, store};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OpenFlags, params};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    io::{self, Write},
+    path::Path,
+    sync::Arc,
+};
+
+const ITEM: usize = 8 << 20;
+const TOTAL: usize = 96 << 20;
+const MAX_ITEMS: usize = 1024;
+const FORMAT: &str = "textflow-frame-1";
+
+pub(in crate::native::pipeline) struct Checkpoints {
+    db: Option<Connection>,
+    pub(super) incremental: bool,
+    run: String,
+    // Scope is a single DAG evaluation. Keys are unique by port and instance.
+    fingerprints: HashMap<String, String>,
+}
+
+fn open(root: &Path) -> Result<Connection> {
+    let dir = store::directory(root, "cache")?;
+    let path = store::child(&dir, "frames-v1.sqlite")?;
+    let existing = path.try_exists()?;
+    let db = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+            | OpenFlags::SQLITE_OPEN_CREATE
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    db.busy_timeout(std::time::Duration::ZERO)?;
+    db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA cache_size=-4096;")?;
+    if existing {
+        let app: i64 = db.query_row("PRAGMA application_id", [], |r| r.get(0))?;
+        let foreign: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE type IN ('trigger','view')",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(app == 0x54464631 && foreign == 0, "检查点格式不一致");
+    }
+    db.execute_batch("PRAGMA journal_mode=MEMORY; PRAGMA synchronous=OFF;
+        PRAGMA application_id=0x54464631;
+        CREATE TABLE IF NOT EXISTS frames(
+            identity TEXT NOT NULL UNIQUE, source TEXT NOT NULL, checksum BLOB NOT NULL, payload BLOB NOT NULL
+        );")?;
+    Ok(db)
+}
+
+impl Checkpoints {
+    pub(in crate::native::pipeline) fn new(
+        root: &Path,
+        run: &str,
+        incremental: bool,
+        enabled: bool,
+    ) -> Self {
+        Self {
+            db: enabled.then(|| open(root).ok()).flatten(),
+            incremental,
+            run: run.into(),
+            fingerprints: HashMap::new(),
+        }
+    }
+    pub(super) fn identity(
+        &mut self,
+        n: &Node,
+        label: &str,
+        keys: &[String],
+        args: &[Arc<Frame>],
+    ) -> Option<String> {
+        self.db.as_ref()?;
+        // Single-output pure transformations. Joins and authorization steps
+        // are lowered independently. Always revalidate references, approvals,
+        // and any plugin's exact bytes and capabilities, including after undo.
+        if keys.is_empty()
+            || n.outputs.len() != 1
+            || n.node_type == "apply_review"
+            || !crate::views::is_view(&n.node_type)
+        {
+            return None;
+        }
+        let mut hashes = Vec::with_capacity(keys.len());
+        for (key, input) in keys.iter().zip(args) {
+            if !self.fingerprints.contains_key(key) {
+                self.fingerprints
+                    .insert(key.clone(), textflow_compute::fingerprint(&**input).ok()?);
+            }
+            hashes.push(self.fingerprints.get(key)?.clone());
+        }
+        textflow_compute::fingerprint(&(
+            FORMAT,
+            env!("CARGO_PKG_VERSION"),
+            &n.node_type,
+            &n.outputs[0].port_id,
+            label,
+            &n.config,
+            hashes,
+        ))
+        .ok()
+    }
+    pub(super) fn read(
+        &self,
+        key: &str,
+        args: &[Arc<Frame>],
+        control: &RunControl,
+    ) -> Option<(String, Frame)> {
+        if !self.incremental {
+            return None;
+        }
+        let (source,checksum,bytes):(String,Vec<u8>,Vec<u8>)=self.db.as_ref()?.prepare_cached(
+            "SELECT source,checksum,payload FROM frames WHERE identity=?1 AND length(source)<=64
+             AND length(checksum)=32 AND length(payload)<=?2").ok()?.query_row(params![key, ITEM as i64],
+                |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).ok()?;
+        if checksum.as_slice() != seal(key, &source, &bytes) || !source.starts_with("run-") {
+            return None;
+        }
+        let lengths = args.iter().map(|a| a.rows.len()).collect::<Vec<_>>();
+        let data = Frame::read_checkpoint(&bytes, &lengths, control).ok()?;
+        Some((source, data))
+    }
+    pub(super) fn save(&mut self, key: &str, data: &Frame) -> Result<()> {
+        let Some(db) = &mut self.db else {
+            return Ok(());
+        };
+        let mut out = Limited(Vec::new());
+        data.write_checkpoint(&mut out)?;
+        let bytes = out.0;
+        let checksum = seal(key, &self.run, &bytes);
+        let tx = db.transaction()?;
+        tx.execute(
+            "INSERT OR REPLACE INTO frames(identity,source,checksum,payload) VALUES(?,?,?,?)",
+            params![key, &self.run, &checksum[..], &bytes],
+        )?;
+        tx.execute(
+            "DELETE FROM frames WHERE rowid IN (SELECT seq FROM (
+            SELECT rowid AS seq, row_number() OVER (ORDER BY rowid DESC) AS position,
+            sum(length(payload)) OVER (ORDER BY rowid DESC) AS bytes FROM frames
+        ) WHERE position>?1 OR bytes>?2)",
+            params![MAX_ITEMS as i64, TOTAL as i64],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn seal(key: &str, source: &str, bytes: &[u8]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(key)
+        .chain_update(source)
+        .chain_update([0])
+        .chain_update(bytes)
+        .finalize()
+        .into()
+}
+
+struct Limited(Vec<u8>);
+impl Write for Limited {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.0.len() + buf.len() > ITEM {
+            return Err(io::Error::other("检查点超过单项预算"));
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}

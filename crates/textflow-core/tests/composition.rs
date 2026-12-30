@@ -441,6 +441,58 @@ fn signed_feature_table_runs_without_text_and_persists_objects() -> Result<()> {
         c.last()["execution_plan"]["operations"][format!("@{q}")]["details"]["eligible"],
         4
     );
+    let first = c.last()["run_id"].clone();
+    let points0 = p.results["matrix_coordinates"].clone();
+    c.session = Session::new(Config::for_workspace(c._temp.path().join("workspace"))?);
+    c.session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    c.open()?;
+    c.g.node_mut(&members).unwrap().config["groups"] = 3.into();
+    c.run()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    for id in [&input, &members, &q] {
+        assert_eq!(c.record(id)["cache_hit"], false);
+    }
+    for id in [&m, &points] {
+        assert_eq!(c.record(id)["reuse_source"], first, "{:?}", c.record(id));
+    }
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["matrix_coordinates"],
+        points0
+    );
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["matrix_metrics"][0]["cluster_count"],
+        3
+    );
+    // An interrupted or corrupt local checkpoint is a miss. Its sibling
+    // can still be reused once the matrix has been rebuilt and checked.
+    let cache =
+        c.ws.recent_projects
+            .iter()
+            .find(|r| r.id == c.pid)
+            .unwrap()
+            .path
+            .join("cache/frames-v1.sqlite");
+    assert!(cache.is_file(), "{cache:?}");
+    let key = field(
+        &c.last()["execution_plan"]["operations"][format!("@{m}")]["details"],
+        "checkpoint_key",
+    );
+    let db = rusqlite::Connection::open(&cache)?;
+    assert_eq!(
+        db.execute(
+            "UPDATE frames SET payload=zeroblob(length(payload)) WHERE identity=?",
+            [key]
+        )?,
+        1
+    );
+    drop(db);
+    c.run()?;
+    assert_eq!(c.record(&m)["cache_hit"], false);
+    assert_eq!(c.record(&points)["reuse_source"], first);
+    c.g.node_mut(&input).unwrap().config["table_text"] =
+        json!("key,x,y\na,-1,0\nb,-3,1\nc,3,1\nd,1,1\ne,0,0");
+    c.run()?;
+    assert_eq!(c.last()["execution_plan"]["cache_hits"], 0);
     Ok(())
 }
 

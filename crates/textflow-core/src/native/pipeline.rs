@@ -176,11 +176,14 @@ pub fn execute(
             }
         }
         plan.bind_reviews(m);
+        let incremental = p["run_mode"] == "incremental"
+            || variant["variant_index"].as_u64().is_some_and(|i| i > 0);
         if plan.table_only() {
             *saved = None;
             let title = field(m, "name").to_owned();
-            exports_cache.begin(key, true);
+            exports_cache.begin(key, incremental);
             return views::run(
+                views::Checkpoints::new(root, &run_id, incremental, true),
                 db,
                 m,
                 &outputs::Delivery {
@@ -193,7 +196,6 @@ pub fn execute(
                     control: &control,
                 },
                 archive,
-                key,
                 variant,
                 emit,
             );
@@ -204,8 +206,6 @@ pub fn execute(
         notify(emit, 0.03, "读取工作流范围和规则", &plan);
         control.check()?;
         let read = Instant::now();
-        let incremental = p["run_mode"] == "incremental"
-            || variant["variant_index"].as_u64().is_some_and(|i| i > 0);
         let mut control = control.clone();
         if plan.options.uses_models() {
             let models = super::models::store(&plugin_workspace)?;
@@ -466,6 +466,7 @@ pub fn execute(
         }
         control.check_memory_now()?;
         problems.annotate(&mut run);
+        memo::record_reuse(&mut run);
         let status = run["status"].clone();
         history::persist(db, m, &mut run, &plan, tables, exports)?;
         run["ended_at"] = store::now()?.into();

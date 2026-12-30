@@ -254,6 +254,47 @@ impl Write for Budget {
         Ok(())
     }
 }
+/// The audit uses the same hit definition for table-only and mixed runs.
+/// A checkpoint refers to a completed step, possibly from an attempt whose
+/// exports never committed. It is never a link to the current result table.
+pub(super) fn record_reuse(run: &mut Value) {
+    let Some(obj) = run.as_object_mut() else {
+        return;
+    };
+    let Some(mut records) = obj.remove("node_runs") else {
+        return;
+    };
+    let plan = &mut obj["execution_plan"];
+    let mut checkpoints = serde_json::Map::new();
+    let mut hits = 0;
+    if let Some(list) = records.as_array_mut() {
+        for row in list {
+            if row["status"] != "completed" {
+                continue;
+            }
+            let id = row["node_id"].as_str().unwrap_or_default().to_owned();
+            let op = &plan["operations"][format!("@{id}")]["details"];
+            let source = if analysis(row["node_type"].as_str().unwrap_or_default()) {
+                plan["result_reuse_source"].as_str()
+            } else {
+                None
+            }
+            .or_else(|| op["checkpoint_source"].as_str());
+            if let Some(source) = source {
+                row["cache_hit"] = true.into();
+                row["reuse_source"] = source.into();
+                checkpoints.insert(id, json!(source));
+            }
+            hits += usize::from(row["cache_hit"] == true);
+        }
+    }
+    plan["cache_hits"] = hits.into();
+    if !checkpoints.is_empty() {
+        plan["checkpoint_hits"] = checkpoints.into();
+    }
+    obj.insert("node_runs".to_owned(), records);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -282,20 +282,28 @@ fn map_frame(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> 
     Ok(out)
 }
 
+mod checkpoints;
+pub(super) use checkpoints::Checkpoints;
 mod evaluation;
 use evaluation::View;
 pub(super) use evaluation::{Problems, evaluate};
 
 pub(super) fn run(
+    checkpoints: Checkpoints,
     db: &Connection,
     m: &mut Value,
     target: &outputs::Delivery<'_>,
     archive: &mut history::ArchiveCache,
-    key: &str,
     variant: &Value,
     emit: &mut dyn FnMut(Progress),
 ) -> Result<Value> {
     let plan = target.plan;
+    let key = plan
+        .access
+        .as_ref()
+        .context("请打开表格所属项目")?
+        .1
+        .as_str();
     let clock = Instant::now();
     let started = store::now()?;
     let check = || target.control.check();
@@ -303,7 +311,8 @@ pub(super) fn run(
     let graph = &plan.graph;
     let digest = graph.snapshot_hash()?;
     super::notify(emit, 0.1, "读取数据表并检查列名", plan);
-    let evaluated = evaluate(plan, db, None, target.control)?;
+    let incremental = checkpoints.incremental;
+    let evaluated = evaluate(plan, db, None, target.control, checkpoints)?;
     let views = &evaluated.views;
     let sheets = views.iter().map(View::sheet).collect::<Result<Vec<_>>>()?;
     let input = views
@@ -323,7 +332,7 @@ pub(super) fn run(
     for sheet in &mut files.sheets {
         sheet.set_checkpoint(&check);
     }
-    let mut tables = archive.pack(key, false, &evaluated.archive(&files.sheets))?;
+    let mut tables = archive.pack(key, incremental, &evaluated.archive(&files.sheets))?;
     evaluated.attach(&mut tables)?;
     super::notify(emit, 0.72, "生成表格与图形", plan);
     let exports = outputs::write(target, &files, false, &evaluated.problems)?;
@@ -360,7 +369,7 @@ pub(super) fn run(
     let mut run = json!({"run_id":run_id,"project_id":key,"workflow_id":graph.workflow_id,"workflow_name":graph.name,"workflow_hash":digest,
         "workflow_version":graph.meta.get("version"),"started_at":started,"ended_at":store::now()?,"status":"completed","warnings":[],"errors":[],
         "params_snapshot_path":format!("runs/{run_id}/params_snapshot.json"),"processed_document_count":0,"run_scope_summary":format!("数据表 · {input} 行"),
-        "recipe_id":"table_views","run_mode":"full","output_summary":format!("{} 张表 · {count} 个文件",tables.len()),
+        "recipe_id":"table_views","run_mode":if incremental {"incremental"} else {"full"},"output_summary":format!("{} 张表 · {count} 个文件",tables.len()),
         "logs":[{"timestamp":started,"level":"info","step":"数据表","message":format!("从 {input} 行生成 {count} 个文件，未运行文本分析")}],
         "node_runs":records,"execution_plan":{"version":2,"mode":"table","workflow_hash":digest,"input_rows":input,"project_name":target.title,
         "batches":plan.batches_json(),"total_compute_ms":0.0,"io":{}}});
@@ -379,6 +388,7 @@ pub(super) fn run(
         run["execution_plan"]["operations"][format!("@{}", v.node)] = json!(v.operation());
     }
     evaluated.problems.annotate(&mut run);
+    super::memo::record_reuse(&mut run);
     let status = run["status"].clone();
     target.control.check()?;
     target.control.publish()?;

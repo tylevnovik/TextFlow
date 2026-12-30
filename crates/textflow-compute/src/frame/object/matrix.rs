@@ -12,11 +12,46 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(in crate::frame) struct Data {
     vectors: Vectors,
     unit: String,
     space: String,
     features: Vec<String>,
+}
+impl Data {
+    // Only an internal checkpoint may restore a matrix. A user-supplied
+    // scalar table never obtains a typed handle by using these column names.
+    pub(in crate::frame) fn restore(
+        &mut self,
+        rows: &[Value],
+        audit: &Value,
+        control: &RunControl,
+    ) -> Result<()> {
+        let width = self.vectors.width;
+        ensure!(
+            (1..=MAX_COMPONENTS).contains(&width)
+                && self.features.len() == width
+                && self.vectors.rows.len() == rows.len()
+                && audit["space_id"] == self.space,
+            "矩阵检查点维度不符"
+        );
+        for (i, (raw, row)) in rows.iter().zip(&self.vectors.rows).enumerate() {
+            check_step(control, i)?;
+            ensure!(
+                raw["space_id"] == self.space
+                    && raw["dimensions"] == width
+                    && raw["nonzero"] == row.len()
+                    && row
+                        .iter()
+                        .all(|(k, x)| *k < width && x.is_finite() && x.abs() <= 1.000000001)
+                    && row.windows(2).all(|pair| pair[0].0 < pair[1].0),
+                "矩阵检查点含无效向量"
+            );
+        }
+        self.vectors.control = control.clone();
+        Ok(())
+    }
 }
 impl std::fmt::Debug for Data {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

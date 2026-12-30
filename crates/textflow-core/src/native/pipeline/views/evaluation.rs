@@ -71,11 +71,19 @@ pub(in crate::native::pipeline) struct View {
     pub(super) frame: Arc<Frame>,
     pub(super) elapsed: f64,
     inputs: Vec<String>,
+    identity: Option<String>,
+    source: Option<String>,
 }
 impl View {
     pub(super) fn operation(&self) -> textflow_compute::StageRun {
         let mut details = self.frame.audit.clone();
         details["timing_scope"] = "node".into();
+        if let Some(id) = &self.identity {
+            details["checkpoint_key"] = id.clone().into();
+        }
+        if let Some(id) = &self.source {
+            details["checkpoint_source"] = id.clone().into();
+        }
         details["result_key"] = self.key.clone().into();
         details["input_tables"] = json!(self.inputs);
         details["columns"] = json!(self.frame.columns);
@@ -138,6 +146,7 @@ impl Evaluation {
 }
 
 struct Flow<'a> {
+    checkpoints: Checkpoints,
     plan: &'a Plan,
     db: &'a Connection,
     tables: Option<&'a Tables>,
@@ -217,7 +226,16 @@ impl Flow<'_> {
                 _ => "Wasm · 表格插件",
             });
         let second = args.get(1).map(Arc::as_ref);
-        let outputs = if let Some(step) = step {
+        let identity = self.checkpoints.identity(n, label, &inputs, &args);
+        let prior = identity
+            .as_deref()
+            .and_then(|id| self.checkpoints.read(id, &args, control));
+        let mut source = None;
+        control.check()?;
+        let outputs = if let Some((run, frame)) = prior {
+            source = Some(run);
+            vec![(n.outputs[0].port_id.as_str(), frame)]
+        } else if let Some(step) = step {
             step.apply_frames(&args[0], second, control)?
         } else {
             let data = match kind {
@@ -238,7 +256,7 @@ impl Flow<'_> {
                     } else {
                         vec![]
                     };
-                    let mut data = source(self.db, c)?;
+                    let mut data = super::source(self.db, c)?;
                     let available = data.len();
                     let subset = crate::views::history_indices(c)?;
                     if let Some(indices) = &subset {
@@ -295,6 +313,13 @@ impl Flow<'_> {
             } else {
                 label.to_owned()
             };
+            if source.is_none()
+                && let Some(id) = &identity
+            {
+                control.check()?;
+                // A checkpoint write failure must not fail the operation.
+                let _ = self.checkpoints.save(id, &frame);
+            }
             let frame = Arc::new(frame);
             ensure!(!self.available.contains_key(&key), "表名冲突 {key}");
             views.push(View {
@@ -305,6 +330,8 @@ impl Flow<'_> {
                 label,
                 frame,
                 inputs: inputs.clone(),
+                identity: identity.clone(),
+                source: source.clone(),
                 elapsed: history::ms(start.elapsed().as_secs_f64() * 1000.),
             });
         }
@@ -317,8 +344,10 @@ pub(in crate::native::pipeline) fn evaluate(
     db: &Connection,
     tables: Option<&Tables>,
     control: &RunControl,
+    checkpoints: Checkpoints,
 ) -> Result<Evaluation> {
     let mut flow = Flow {
+        checkpoints,
         plan,
         db,
         tables,
