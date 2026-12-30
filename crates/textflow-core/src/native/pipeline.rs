@@ -101,8 +101,12 @@ fn notify(emit: &mut dyn FnMut(Progress), progress: f32, message: &str, plan: &P
     });
 }
 
-pub(super) fn validate(m: &Value, variant: &Value, p: &Value) -> Result<()> {
-    compile(m, variant, p)?;
+pub(super) fn validate(m: &Value, variant: &Value, p: &Value, grid: bool) -> Result<()> {
+    let plan = compile(m, variant, p)?;
+    if grid {
+        plan.graph
+            .check_grid(&variant["variant_overrides"], &plan.bindings())?;
+    }
     Ok(())
 }
 
@@ -116,14 +120,8 @@ fn graph(m: &Value, variant: &Value) -> Result<Workflow> {
         .find(|wf| wf["workflow_id"] == *id)
         .context("找不到所选工作流")?;
     let mut graph: Workflow = serde_json::from_value(workflow.clone())?;
-    if let Some(overrides) = variant["variant_overrides"]["node_overrides"].as_object() {
-        for (id, params) in overrides {
-            let node = graph.node_mut(id).context("实验中的节点已不存在")?;
-            for (k, v) in params.as_object().context("参数覆盖项需要是对象")? {
-                ensure!(!node.bypassed(), "实验节点已停用");
-                node.config[k] = v.clone();
-            }
-        }
+    if let Some(row) = variant.get("variant_overrides") {
+        graph.apply_variant(row)?;
     }
     Ok(graph)
 }

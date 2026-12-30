@@ -16,8 +16,13 @@ pub struct Setting {
     pub value: String,
     pub source: String,
     pub condition: String,
+    #[serde(default = "active")]
+    pub active: bool,
 }
 
+fn active() -> bool {
+    true
+}
 fn simple(v: &Value) -> &str {
     match v {
         Value::String(s) => s,
@@ -175,10 +180,17 @@ impl NodeBinding {
                 }
                 .into(),
                 condition: String::new(),
+                active: true,
             };
-            if let ParameterState::Requires(k, shows) = parameter_state(kind, key, get) {
+            let state = parameter_state(kind, key, get);
+            if state == ParameterState::Hidden {
+                entry.active = false;
+                entry.source = "当前选项未启用".into();
+                entry.value = "不参与".into();
+            } else if let ParameterState::Requires(k, shows) = state {
                 entry.source = "未启用".into();
                 entry.value = "不参与".into();
+                entry.active = false;
                 entry.condition = if k == "_sample_by" {
                     "取决于抽样单位".into()
                 } else if let Some(trigger) = def.parameter(k) {
@@ -196,12 +208,14 @@ impl NodeBinding {
             {
                 entry.source = "正则规则关闭".into();
                 entry.value = "不参与".into();
+                entry.active = false;
             } else if kind == "tokenize"
                 && key == "phrase_matching"
                 && (!o.use_phrase_lexicon || !o.preserve_domain_phrases)
             {
                 entry.source = "短语保护关闭".into();
                 entry.value = "不参与".into();
+                entry.active = false;
             } else if changed || configured.is_none() && compiled.is_some() {
                 entry.source = match (kind, key) {
                     ("keyword_extraction", "keyword_method") => "引擎默认算法",

@@ -50,7 +50,7 @@ impl Host {
             .await;
     }
 
-    async fn settle_confirmation(&self, opening: bool, cx: &mut AsyncApp) -> Result<()> {
+    pub(super) async fn settle_confirmation(&self, opening: bool, cx: &mut AsyncApp) -> Result<()> {
         // Dialog::active changes at the gesture, before the pixels settle.
         // The pinned glass Dialog uses notice::rise on entry and its own exit.
         if !cx.update(|cx| cx.reduce_motion()) {

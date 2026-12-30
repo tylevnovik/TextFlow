@@ -1612,11 +1612,31 @@ impl Studio {
                     .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.new_review(w, cx))),
             ),
-            Page::Experiments => bar.child(
-                button("new-experiment", Icon::Plus, "新建实验", true, cx)
-                    .guided(self, p)
-                    .on_click(cx.listener(|s, _, w, cx| s.new_experiment(w, cx))),
-            ),
+            Page::Experiments => {
+                if self.graph.checking.is_some() {
+                    bar.child(
+                        button("cancel-experiment-check", Icon::X, "取消检查", false, cx)
+                            .on_click(cx.listener(|s, _, _, cx| s.cancel_inspection(cx))),
+                    )
+                } else {
+                    bar.child(
+                        button(
+                            "grid-experiment",
+                            Icon::TableProperties,
+                            "组合实验",
+                            false,
+                            cx,
+                        )
+                        .guided(self, p)
+                        .on_click(cx.listener(|s, _, w, cx| s.grid_experiment(None, w, cx))),
+                    )
+                    .child(
+                        button("new-experiment", Icon::Plus, "新建实验", true, cx)
+                            .guided(self, p)
+                            .on_click(cx.listener(|s, _, w, cx| s.new_experiment(w, cx))),
+                    )
+                }
+            }
             Page::Models => bar.child(self.model_commands(p, cx)),
             Page::Settings => bar.child(tiny("TextFlow Studio", p)),
             _ => bar.child(run()),

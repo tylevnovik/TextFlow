@@ -56,6 +56,7 @@ type Commit =
 type Forecast = Box<dyn Fn(&Value) -> Result<textflow_core::resources::Forecast>>;
 type FieldVisibility = Box<dyn Fn(&[Item], &str) -> bool>;
 type LiveHint = (&'static str, Box<dyn Fn(&Value) -> String>);
+type PreviousStep = Box<dyn Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>)>;
 type ChoicePreview = Box<dyn Fn(&[Item]) -> (String, String)>;
 pub type Card = (&'static str, &'static str, &'static str, Icon);
 
@@ -228,6 +229,7 @@ pub struct Form {
     field_visibility: Option<FieldVisibility>,
     live_hint: Option<LiveHint>,
     choice_preview: Option<(usize, ChoicePreview)>,
+    previous: Option<PreviousStep>,
     dismiss_label: &'static str,
     document: bool,
 }
@@ -245,6 +247,7 @@ impl Form {
             field_visibility: None,
             live_hint: None,
             choice_preview: None,
+            previous: None,
             dismiss_label: "取消",
             document: false,
         }
@@ -287,6 +290,13 @@ impl Form {
     }
     pub fn detail(mut self, s: impl Into<String>) -> Self {
         self.detail = s.into();
+        self
+    }
+    pub fn previous(
+        mut self,
+        cb: impl Fn(&mut Studio, Value, &mut Window, &mut Context<Studio>) + 'static,
+    ) -> Self {
+        self.previous = Some(Box::new(cb));
         self
     }
     pub fn dismiss_label(mut self, label: &'static str) -> Self {
@@ -1070,10 +1080,22 @@ impl Editor {
                 .child(hairline(p))
                 .child(
                     row()
-                        .on_children_prepainted(|_bounds, _, _cx| {
+                        .on_children_prepainted({
                             #[cfg(feature = "capture")]
-                            if let Some(button) = _bounds.last() {
-                                gpui_liquid_glass::capture::record("form-submit", &[*button], _cx)
+                            let previous = self.form.previous.is_some();
+                            move |_bounds, _, _cx| {
+                                #[cfg(feature = "capture")]
+                                if previous && let Some(back) = _bounds.first() {
+                                    gpui_liquid_glass::capture::record("form-back", &[*back], _cx)
+                                }
+                                #[cfg(feature = "capture")]
+                                if let Some(button) = _bounds.last() {
+                                    gpui_liquid_glass::capture::record(
+                                        "form-submit",
+                                        &[*button],
+                                        _cx,
+                                    )
+                                }
                             }
                         })
                         .h(px(if compact { 52. } else { 60. }))
@@ -1106,16 +1128,33 @@ impl Editor {
                                     }),
                             )
                         })
-                        .when(edit && forecast.is_none() && node.is_none(), |d| {
-                            d.child(tiny(
-                                if self.form.choice_preview.is_some() {
-                                    "向下滚动核对明细"
-                                } else {
-                                    "Ctrl + Enter 确认"
-                                },
-                                p,
+                        .when(self.form.previous.is_some(), |d| {
+                            d.child(controls.secondary("form-previous", "上一步").on_click(
+                                cx.listener(|s, _, w, cx| {
+                                    if let Some(mut editor) = s.editor.take()
+                                        && let Some(previous) = editor.form.previous.take()
+                                    {
+                                        let values = editor.values(cx).unwrap_or_default();
+                                        previous(s, values, w, cx);
+                                    }
+                                }),
                             ))
                         })
+                        .when(
+                            edit && forecast.is_none()
+                                && node.is_none()
+                                && self.form.previous.is_none(),
+                            |d| {
+                                d.child(tiny(
+                                    if self.form.choice_preview.is_some() {
+                                        "向下滚动核对明细"
+                                    } else {
+                                        "Ctrl + Enter 确认"
+                                    },
+                                    p,
+                                ))
+                            },
+                        )
                         .when_some(node, |d, n| d.child(n.footer(p, cx)))
                         .children(forecast)
                         .child(gap())

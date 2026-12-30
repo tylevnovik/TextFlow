@@ -1,4 +1,5 @@
 use super::*;
+mod cartesian;
 use anyhow::{Context as _, ensure};
 use shell::Confirm;
 
@@ -90,6 +91,10 @@ impl Studio {
             return;
         }
         if let Some(spec) = index.and_then(|i| self.project()?.experiment_specs.get(i)) {
+            if spec["axes"].is_array() {
+                self.grid_experiment(Some(spec.clone()), w, cx);
+                return;
+            }
             let mut fields = vec![Item::line("name", "实验名称", field(spec, "name")).required()];
             let variants = rows(&spec["variant_matrix"]);
             let id = string(&spec["experiment_id"]);
@@ -263,45 +268,10 @@ impl Studio {
         Ok(())
     }
     pub fn execute_experiment(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let active = self.selected();
-        let Some(spec) = active.as_deref() else {
+        let Some(spec) = self.selected().map(|v| v.into_owned()) else {
             return;
         };
-        if self.ws.corpus.is_empty() {
-            self.notice.attention("请先导入语料");
-            cx.notify();
-            return;
-        }
-        let Some(g) = self.project().and_then(|p| {
-            p.workflow_definitions
-                .iter()
-                .find(|g| g.workflow_id == spec["workflow_id"])
-        }) else {
-            self.notice.attention("此实验引用的工作流已移除");
-            cx.notify();
-            return;
-        };
-        if let Err(e) = validate(g, &self.ws, &spec["variant_matrix"]) {
-            self.notice.attention(e.to_string());
-            cx.notify();
-            return;
-        }
-        let mut detail = format!(
-            "按顺序运行「{}」的 {} 组参数。每组结果保存在运行记录里，最后一组成为当前结果。",
-            field(spec, "name"),
-            rows(&spec["variant_matrix"]).len()
-        );
-        if let Some(warning) = self.prefs.run_warning(g) {
-            detail.push('\n');
-            detail.push_str(warning);
-        }
-        let payload = shell::run_payload(g, json!({"experiment_id":spec["experiment_id"]}));
-        self.ask(
-            Question::new("开始对照实验？", detail, "开始运行"),
-            Confirm::Submit(Op::RunExperimentMatrix, payload),
-            w,
-            cx,
-        )
+        self.estimate_experiment(spec, true, w, cx);
     }
     pub(crate) fn experiment_columns() -> grid::Columns {
         grid::columns(&[

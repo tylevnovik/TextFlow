@@ -19,6 +19,13 @@ fn variants(cfg: &Config, m: &Value, spec: &Value) -> Result<Vec<Value>> {
     let graph: Workflow = serde_json::from_value(wf.clone())?;
     let mut labels = HashSet::new();
     let matrix = rows(&spec["variant_matrix"]);
+    if let Some(axes) = spec.get("axes") {
+        let axes: Vec<crate::workflow::Axis> = serde_json::from_value(axes.clone())?;
+        ensure!(
+            crate::workflow::expand_grid(&axes)? == spec["variant_matrix"],
+            "组合实验的变量和参数表不一致，请重新检查"
+        );
+    }
     ensure!(!matrix.is_empty(), "请设置至少一组实验参数");
     let manifests = plugins::experiment_manifests(&cfg.workspace, &graph)?;
     let wasm_nodes = graph
@@ -59,6 +66,15 @@ fn variants(cfg: &Config, m: &Value, spec: &Value) -> Result<Vec<Value>> {
                 .find(|d| d.kind == node.node_type)
                 .context("找不到节点定义")?;
             for (k, value) in options {
+                if spec["axes"].is_array() {
+                    ensure!(
+                        schema.parameter(k).is_some_and(|p| matches!(
+                            p.kind.as_str(),
+                            "enum" | "number" | "boolean"
+                        )),
+                        "请检查「{label}」的实验变量 {k}"
+                    );
+                }
                 let expected = schema.value(k, &string(value), &node.config[k])?;
                 ensure!(expected == *value, "「{label}」中 {k} 参数类型不正确");
             }
@@ -97,6 +113,13 @@ pub fn save(cfg: &Config, m: &mut Value, p: &Value) -> Result<Value> {
         .iter()
         .position(|v| v["experiment_id"] == id);
     let mut spec=index.map(|i|m["experiment_specs"][i].clone()).unwrap_or_else(||json!({"experiment_id":id,"name":"未命名实验","workflow_id":m["active_workflow_id"],"created_at":now}));
+    if let Some(raw) = next.get("axes") {
+        let axes: Vec<crate::workflow::Axis> = serde_json::from_value(raw.clone())?;
+        spec["variant_matrix"] = crate::workflow::expand_grid(&axes)?;
+        spec["axes"] = raw.clone();
+    } else if next.get("variant_matrix").is_some() {
+        spec.as_object_mut().context("实验格式错误")?.remove("axes");
+    }
     for k in ["name", "variant_matrix", "workflow_id"] {
         if let Some(v) = next.get(k) {
             spec[k] = v.clone()
@@ -131,9 +154,21 @@ pub fn execute(
         .iter()
         .find(|v| v["experiment_id"] == p["experiment_id"])
         .context("找不到实验")?;
+    if let Some(stamp) = p.get("experiment_stamp") {
+        let graph = rows(&m["workflow_definitions"])
+            .iter()
+            .find(|g| g["workflow_id"] == spec["workflow_id"])
+            .context("实验工作流已移除")?;
+        let g: Workflow = serde_json::from_value(graph.clone())?;
+        ensure!(
+            crate::workflow::experiment_stamp(&g, &spec["variant_matrix"])? == *stamp,
+            "工作流或参数表在预估后发生变化，请重新检查实验。"
+        );
+    }
     let matrix = variants(cfg, &m, spec)?;
     for variant in &matrix {
-        pipeline::validate(&m, variant, p)
+        session.control.check()?;
+        pipeline::validate(&m, variant, p, spec["axes"].is_array())
             .with_context(|| format!("请检查「{}」的流程", field(variant, "variant_label")))?;
     }
     let n = matrix.len();

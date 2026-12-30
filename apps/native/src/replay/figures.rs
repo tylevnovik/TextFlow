@@ -387,6 +387,140 @@ impl Host {
             Ok(())
         })??;
         self.frame("compact-local-result", cx).await?;
+        self.combination_experiment(cx).await
+    }
+
+    async fn combination_experiment(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (sort, dist, old_count) = self.update(cx, |s, w, cx| -> Result<_> {
+            s.go(Page::Experiments, w, cx);
+            let g = s.ws.workflow().context("saved graph")?;
+            let sort = g
+                .nodes
+                .iter()
+                .find(|n| n.node_type == "sort_rows")
+                .context("sort")?;
+            let dist = g
+                .nodes
+                .iter()
+                .find(|n| {
+                    n.node_type == "distribution_chart" && n.config["plot_mode"] == "histogram"
+                })
+                .context("histogram")?;
+            let id = (
+                format!("{}\nlimit", sort.node_id),
+                format!("{}\nbins", dist.node_id),
+                s.project().unwrap().experiment_specs.len(),
+            );
+            ensure!(!s.graph.dirty, "graph still dirty after local run");
+            Ok(id)
+        })??;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.ready(cx).await?;
+            self.press_tour_target(crate::coach::Subject::Control("grid-experiment".into()), cx)
+                .await?;
+            self.ready(cx).await?;
+            self.enter("name", "词年入选数与发表年份分箱", cx)?;
+            self.enter("axis0", &sort, cx)?;
+            self.enter("axis1", &dist, cx)?;
+            self.frame(&format!("{prefix}-grid-axes"), cx).await?;
+            self.submit(cx).await?;
+            self.enter("v0", "8\n15", cx)?;
+            self.enter("v1", "6\n10", cx)?;
+            self.frame(&format!("{prefix}-grid-values"), cx).await?;
+            self.submit(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title.contains("核对参数表")))?,
+                "grid preview did not open"
+            );
+            self.frame(&format!("{prefix}-grid-preview"), cx).await?;
+            self.click("form-back", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, cx| s
+                    .editor
+                    .as_ref()
+                    .and_then(|e| e.exercise_text("v0", cx))
+                    .as_deref()
+                    == Some("8\n15"))?,
+                "grid values lost after back"
+            );
+            self.submit(cx).await?;
+            if prefix == "desktop" {
+                self.key("escape", cx)?;
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.project().unwrap().experiment_specs.len()
+                        == old_count)?,
+                    "cancel saved an experiment"
+                );
+            } else {
+                self.submit(cx).await?;
+            }
+        }
+        let baseline = self.update(cx, |s, _, cx| -> Result<_> {
+            let specs = &s.project().unwrap().experiment_specs;
+            ensure!(specs.len() == old_count + 1, "experiment not saved");
+            let i = specs
+                .iter()
+                .position(|p| p["name"] == "词年入选数与发表年份分箱")
+                .context("grid missing")?;
+            ensure!(rows(&specs[i]["variant_matrix"]).len() == 4);
+            s.grid.items.selected = Some(i);
+            cx.notify();
+            Ok(s.project().unwrap().run_history.len())
+        })??;
+        self.frame("compact-grid-saved", cx).await?;
+        self.press_tour_target(crate::coach::Subject::Control("run-experiment".into()), cx)
+            .await?;
+        self.ready(cx).await?;
+        self.frame("compact-grid-confirm", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.confirm.active())?,
+            "expected confirmation"
+        );
+        self.key("escape", cx)?;
+        self.settle_confirmation(false, cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.project().unwrap().run_history.len()
+                == baseline)?,
+            "cancel published runs"
+        );
+        self.press_tour_target(crate::coach::Subject::Control("run-experiment".into()), cx)
+            .await?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.confirm.active())?,
+            "second confirmation missing"
+        );
+        self.key("enter", cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| s.confirm.active() && s.busy.is_none())?,
+            "unfocused key accepted a run"
+        );
+        self.key("right", cx)?;
+        self.key("enter", cx)?;
+        self.ready(cx).await?;
+        self.update(cx, |s, _, _| -> Result<()> {
+            let history = &s.project().unwrap().run_history;
+            ensure!(
+                history.len() == baseline + 4,
+                "expected 4 variants, got {} ({:?})",
+                history.len() - baseline,
+                s.notice.failure()
+            );
+            for (i, r) in history[baseline..].iter().enumerate() {
+                ensure!(
+                    r["status"] == "completed" && r["variant_index"] == i,
+                    "incorrect variant {i}"
+                );
+            }
+            Ok(())
+        })??;
+        self.frame("compact-grid-runs", cx).await?;
         Ok(())
     }
 }

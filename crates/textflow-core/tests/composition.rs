@@ -1550,3 +1550,161 @@ fn document_matrix_accepts_independent_research_metadata_and_uses_stored_groups(
     assert_eq!(c.record(&ids[2])["cache_hit"], true);
     Ok(())
 }
+
+#[test]
+fn cartesian_experiment_forecasts_saved_matrix_and_retains_only_committed_groups_on_cancel()
+-> Result<()> {
+    use textflow_core::{
+        resources::Budget,
+        workflow::{Axis, expand_grid},
+    };
+    let mut c = Case::new()?;
+    let input = c.node(
+        "table_input",
+        json!({"table_text":"term,tf\nabc,1\ndef,2\nghi,3"}),
+    );
+    let terms = c.node("map_terms", json!({}));
+    let view = c.node("ranking_chart", json!({}));
+    c.wire(&input, &terms)?;
+    c.edge(&terms, "weighted_terms", &view, "terms_in")?;
+    let patch = c.ws.current_project.as_ref().unwrap().workflow_patch(&c.g);
+    c.session.execute(SaveProject, &patch, |_| {})?;
+    let axis = |id: &str, key: &str, raw: &str| {
+        let node = c.g.node(id).unwrap();
+        Axis::parse(node, c.ws.definition(&node.node_type).unwrap(), key, raw)
+    };
+    let axes = [
+        axis(&terms, "minimum", "0\n2")?,
+        axis(&view, "palette", "暖色\n蓝绿\n单色")?,
+    ];
+    assert!(axis(&view, "palette", "暖色\nearth").is_err());
+    assert!(axis(&terms, "minimum", "3\n3").is_err());
+    assert!(expand_grid(&[axes[0].clone(), axes[0].clone()]).is_err());
+    let many: Vec<_> = (0..8)
+        .map(|i| Axis {
+            node_id: i.to_string(),
+            key: "k".into(),
+            values: vec![0.into(), 1.into(), 2.into()],
+        })
+        .collect();
+    assert!(expand_grid(&many).unwrap_err().to_string().contains("6561"));
+    let matrix = expand_grid(&axes)?;
+    assert_eq!(rows(&matrix).len(), 6);
+    assert_eq!(matrix[0]["node_overrides"][&terms]["minimum"], 0);
+    assert_eq!(matrix[2]["node_overrides"][&view]["palette"], "ink");
+    assert_eq!(matrix[3]["node_overrides"][&view]["palette"], "earth");
+    assert_eq!(matrix[3]["node_overrides"][&terms]["minimum"], 2);
+    let raw = json!({"name":"阈值和配色","workflow_id":c.g.workflow_id,"axes":axes});
+    let saved = c
+        .session
+        .execute(
+            SaveExperimentSpec,
+            &json!({"project_id":c.pid,"experiment":raw}),
+            |_| {},
+        )?
+        .value;
+    let spec = &saved["experiment"];
+    assert_eq!(spec["variant_matrix"], matrix);
+    c.open()?;
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().experiment_specs[0],
+        *spec
+    );
+    assert!(
+        c.ws.experiment_forecast(&c.g, spec, Budget::default(), || true)
+            .is_err()
+    );
+    let estimate =
+        c.ws.experiment_forecast(&c.g, spec, Budget::default(), || false)?;
+    assert_eq!(estimate.count, 6);
+    assert_eq!(estimate.peak, *estimate.estimated.iter().max().unwrap());
+    assert!(estimate.max_input > 0 && estimate.tables && !estimate.text);
+    let mut payload = json!({"project_id":c.pid,"experiment_id":spec["experiment_id"],"execution_mode":"rust","experiment_stamp":"stale"});
+    let stale = c
+        .session
+        .execute(RunExperimentMatrix, &payload, |_| {})
+        .err()
+        .unwrap();
+    assert!(format!("{stale:#}").contains("预估"), "{stale:#}");
+    payload["experiment_stamp"] = estimate.stamp.into();
+    let stop = textflow_core::engine::RunControl::watched();
+    let mut fired = false;
+    let cancelled =
+        c.session
+            .execute_watched(RunExperimentMatrix, &payload, stop.clone(), |event| {
+                if !fired && event.message.starts_with("[2/6]") {
+                    fired = stop.request_stop();
+                }
+            })?;
+    assert_eq!(cancelled.value["stopped"], true, "{fired}");
+    c.open()?;
+    let project = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(project.run_history.len(), 1);
+    assert_eq!(project.latest().unwrap()["variant_index"], 0);
+    let completed = c
+        .session
+        .execute(RunExperimentMatrix, &payload, |_| {})?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(completed.run_history.len(), 7);
+    assert_eq!(completed.latest().unwrap()["variant_index"], 5);
+    assert_eq!(completed.latest().unwrap()["variant_overrides"], matrix[5]);
+    assert_eq!(completed.workflow().unwrap(), &c.g);
+    assert_eq!(completed.result_counts["weighted_terms"], 2);
+    Ok(())
+}
+
+#[test]
+fn cartesian_experiment_rejects_a_parameter_when_one_variant_turns_it_off() -> Result<()> {
+    use textflow_core::{
+        resources::Budget,
+        workflow::{Axis, expand_grid},
+    };
+    let mut c = Case::new()?;
+    let input = c.node("table_input", json!({"table_text":"term,tf\nabc,1\ndef,2"}));
+    let plot = c.node(
+        "distribution_chart",
+        json!({"measure_field":"tf","series_field":"term","plot_mode":"histogram"}),
+    );
+    c.wire(&input, &plot)?;
+    let axes = [
+        Axis {
+            node_id: plot.clone(),
+            key: "plot_mode".into(),
+            values: vec!["histogram".into(), "box".into()],
+        },
+        Axis {
+            node_id: plot.clone(),
+            key: "bins".into(),
+            values: vec![3.into(), 4.into()],
+        },
+    ];
+    let spec = json!({"name":"统计方式与箱数","workflow_id":c.g.workflow_id,"axes":axes,"variant_matrix":expand_grid(&axes)?});
+    let err =
+        c.ws.experiment_forecast(&c.g, &spec, Budget::default(), || false)
+            .unwrap_err();
+    assert!(format!("{err:#}").contains("未参与计算"), "{err:#}");
+    let patch = c.ws.current_project.as_ref().unwrap().workflow_patch(&c.g);
+    c.session.execute(SaveProject, &patch, |_| {})?;
+    let saved = c
+        .session
+        .execute(
+            SaveExperimentSpec,
+            &json!({"project_id":c.pid,"experiment":spec}),
+            |_| {},
+        )?
+        .value;
+    let error=c.session.execute(RunExperimentMatrix,&json!({"project_id":c.pid,"experiment_id":saved["experiment"]["experiment_id"],"execution_mode":"rust"}),|_|{}).err().unwrap();
+    assert!(format!("{error:#}").contains("未参与计算"), "{error:#}");
+    c.open()?;
+    assert!(
+        c.ws.current_project
+            .as_ref()
+            .unwrap()
+            .run_history
+            .is_empty()
+    );
+    Ok(())
+}

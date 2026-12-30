@@ -146,6 +146,11 @@ impl RunControl {
     /// Check again at the last rollback point even after the user-facing
     /// cancellation window has closed. Never turn an earlier stop into success.
     pub fn check_memory_now(&self) -> Result<()> {
+        // Isolation boundaries force a fresh memory reading before treating
+        // an error as local. A manual stop applies to all branches as well.
+        if self.is_stopping() {
+            return Err(Stopped.into());
+        }
         let Some(watch) = &self.watch else {
             return crate::resources::check_system(self.memory_reserve_mib);
         };
@@ -176,6 +181,17 @@ impl RunControl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn forced_check_preserves_an_accepted_matrix_stop() {
+        let control = RunControl::watched();
+        control.start();
+        control.publish().unwrap();
+        control.next_variant();
+        assert!(control.request_stop());
+        assert!(control.check_memory_now().unwrap_err().is::<Stopped>());
+        control.next_variant();
+        assert!(control.check().unwrap_err().is::<Stopped>());
+    }
     #[test]
     fn kernels_and_publication_retain_the_original_resource_error() {
         let c = RunControl::watched()

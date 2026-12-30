@@ -955,12 +955,17 @@ mod tests {
         let project = json!({"active_workflow_id":"active","workflow_definitions":[legacy,active]});
         let experiment = json!({"workflow_id":"old"});
         let auto = json!({"execution_mode":"auto"});
-        validate(&project, &Value::Null, &auto)?;
+        validate(&project, &Value::Null, &auto, false)?;
         for p in [json!({}), auto] {
-            let error = validate(&project, &experiment, &p).unwrap_err();
+            let error = validate(&project, &experiment, &p, false).unwrap_err();
             assert!(error.to_string().contains("旧流程"));
         }
-        validate(&project, &experiment, &json!({"execution_mode":"rust"}))?;
+        validate(
+            &project,
+            &experiment,
+            &json!({"execution_mode":"rust"}),
+            false,
+        )?;
         assert!(project["workflow_definitions"][0]["meta"]["execution_profile"].is_null());
         Ok(())
     }
