@@ -156,3 +156,27 @@ fn focused_consumers_and_their_candidate_set_have_the_same_lifetime() -> Result<
     }
     Ok(())
 }
+
+#[test]
+fn dynamic_checkpoint_keeps_column_order_exact_floats_and_the_live_result_on_overflow() {
+    let mut data = Computed::default();
+    data.tables.extra.insert(
+        "scores",
+        vec![json!({"z":-0.0,"a":0.100000000000003,"id":u64::MAX,
+        "nested":[null,false,{"q":"中","p":f64::from_bits(1)}]})],
+    );
+    let expected = serde_json::to_vec(&data).unwrap();
+    let (packed, _) = Packed::capture(&mut data).unwrap();
+    assert!(packed.typed.tables.extra.is_empty());
+    assert_eq!(serde_json::to_vec(&data).unwrap(), expected);
+    assert_eq!(
+        serde_json::to_vec(&packed.restore().unwrap()).unwrap(),
+        expected
+    );
+    data.tables
+        .extra
+        .insert("large", vec![json!("x".repeat(ENTRY))]);
+    assert!(Packed::capture(&mut data).is_none());
+    assert_eq!(data.tables.extra["large"][0].as_str().unwrap().len(), ENTRY);
+    assert_eq!(data.tables.extra["scores"].len(), 1);
+}

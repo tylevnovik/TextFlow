@@ -41,7 +41,7 @@ struct Entry {
     key: String,
     source: Arc<str>,
     size: usize,
-    result: Arc<Computed>,
+    result: Arc<Packed>,
 }
 const LIMIT: usize = 8 << 20;
 const ENTRY: usize = 4 << 20;
@@ -59,8 +59,64 @@ impl Write for Budget {
         Ok(())
     }
 }
+/// Preserve typed columns directly. Dynamic rows can be mostly repeated
+/// object keys and tiny hash tables. Keep those exact ordered JSON values
+/// once as bytes, restoring them only if this projection is actually reused.
+struct Packed {
+    typed: Computed,
+    extra: Vec<(&'static str, Box<[u8]>)>,
+}
+struct Sink<'a> {
+    budget: &'a mut Budget,
+    data: Vec<u8>,
+}
+impl Write for Sink<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.budget.write_all(bytes)?;
+        self.data.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+impl Packed {
+    fn capture(source: &mut Computed) -> Option<(Self, usize)> {
+        let mut budget = Budget(ENTRY);
+        let mut extra = Vec::with_capacity(source.tables.extra.len());
+        for (&name, rows) in &source.tables.extra {
+            let mut sink = Sink {
+                budget: &mut budget,
+                data: Vec::new(),
+            };
+            serde_json::to_writer(&mut sink, rows).ok()?;
+            extra.push((name, sink.data.into_boxed_slice()));
+        }
+        let columns = std::mem::take(&mut source.tables.extra);
+        let typed = serde_json::to_writer(&mut budget, &*source)
+            .ok()
+            .map(|()| source.clone());
+        source.tables.extra = columns;
+        Some((
+            Self {
+                typed: typed?,
+                extra,
+            },
+            ENTRY - budget.0,
+        ))
+    }
+    fn restore(&self) -> Option<Computed> {
+        let mut out = self.typed.clone();
+        for &(key, ref data) in &self.extra {
+            out.tables
+                .extra
+                .insert(key, serde_json::from_slice(data).ok()?);
+        }
+        Some(out)
+    }
+}
 impl Session {
-    fn load(&self, key: &str) -> Option<(Arc<str>, Arc<Computed>)> {
+    fn load(&self, key: &str) -> Option<(Arc<str>, Arc<Packed>)> {
         if !self.read {
             return None;
         }
@@ -71,7 +127,7 @@ impl Session {
         store.entries.push_back(entry);
         Some(hit)
     }
-    fn save(&self, key: String, result: Computed, size: usize) {
+    fn save(&self, key: String, result: Packed, size: usize) {
         if let Ok(mut store) = self.cache.0.lock() {
             if let Some(i) = store.entries.iter().position(|e| e.key == key)
                 && let Some(old) = store.entries.remove(i)
@@ -424,12 +480,15 @@ impl Execution<'_> {
         let mut hits = vec![];
         let mut missed = vec![];
         for slice in slices {
-            if let Some((source, cached)) = session.load(&slice.key) {
-                slice.group.skip(&mut remaining, options);
-                hits.push((slice, source, cached));
-            } else {
-                missed.push(slice);
+            if let Some((source, packed)) = session.load(&slice.key) {
+                self.control.check_memory_now()?;
+                if let Some(cached) = packed.restore() {
+                    slice.group.skip(&mut remaining, options);
+                    hits.push((slice, source, cached));
+                    continue;
+                }
             }
+            missed.push(slice);
         }
         self.control.check()?;
         let mut result = if missed.is_empty() {
@@ -442,9 +501,8 @@ impl Execution<'_> {
                 // Move, measure, copy only if eligible, then put the result
                 // back unchanged. Peak copy is at most one bounded slice.
                 let mut part = slice.split(&mut result, options);
-                let mut budget = Budget(ENTRY);
-                if serde_json::to_writer(&mut budget, &part).is_ok() {
-                    session.save(slice.key, part.clone(), ENTRY - budget.0);
+                if let Some((packed, size)) = Packed::capture(&mut part) {
+                    session.save(slice.key, packed, size);
                 }
                 part.tables.split_projection(&mut result.tables, |_| true);
                 result.operations.append(&mut part.operations);
@@ -457,7 +515,7 @@ impl Execution<'_> {
         };
         for (slice, source, cached) in hits {
             self.control.check_memory_now()?;
-            slice.restore(&mut result, &source, (*cached).clone());
+            slice.restore(&mut result, &source, cached);
         }
         Ok(result)
     }
