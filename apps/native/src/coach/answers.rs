@@ -1229,6 +1229,9 @@ fn count_change(row: &Value) -> Option<String> {
 fn figure(s: &Studio) -> Option<Answer> {
     let key = result_base(&s.analysis.key);
     let meaning = match key {
+        "curve_plot" => {
+            "沿阈值逐步看正类命中和误报。每个点的计数为累计值，回查记录只列到这一步新加入的对象。"
+        }
         "trend_plot" => "沿横轴读同一系列。空档、补零和实测零的含义不同，先看缺失标记。",
         "scatter_plot" => "一点代表一条记录。投影中的距离只能帮助找线索，先核对原记录和分组。",
         "heatmap_plot" => "每一格汇总行和列交叉处的值。斜纹表示没有观测。",

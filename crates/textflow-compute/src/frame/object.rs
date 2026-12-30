@@ -2,6 +2,7 @@
 //! socket carries the domain guarantees. A generic table may inspect that
 //! projection but can only regain its role by passing the relevant constructor.
 use super::{Frame, RunControl};
+mod classification;
 pub(super) mod matrix;
 mod visual;
 use anyhow::{Result, ensure};
@@ -18,6 +19,60 @@ pub struct Operation {
     pub columns: &'static [&'static str],
 }
 pub const OPS: &[Operation] = &[
+    Operation {
+        kind: "class_scores",
+        title: "读取分类原分",
+        out: "class_scores",
+        role: "ClassificationScores",
+        input: ("AnyTable", "分类结果或概率表"),
+        second: None,
+        columns: classification::SCORES,
+    },
+    Operation {
+        kind: "class_decision",
+        title: "按阈值判定",
+        out: "class_decisions",
+        role: "ClassificationDecision",
+        input: ("ClassificationScores", "各类分数"),
+        second: None,
+        columns: classification::DECISIONS,
+    },
+    Operation {
+        kind: "apply_review",
+        title: "应用人工核定",
+        out: "reviewed_decisions",
+        role: "ClassificationDecision",
+        input: ("ClassificationDecision", "原始阈值判定"),
+        second: None,
+        columns: classification::DECISIONS,
+    },
+    Operation {
+        kind: "class_evaluation",
+        title: "分类混淆矩阵",
+        out: "classification_cells",
+        role: "ConfusionCells",
+        input: ("ClassificationDecision", "预测判定"),
+        second: Some(("AnyTable", "独立真值表")),
+        columns: classification::CELLS,
+    },
+    Operation {
+        kind: "class_curve",
+        title: "分类阈值扫描",
+        out: "classification_curve",
+        role: "ClassCurve",
+        input: ("ClassificationScores", "原始分数"),
+        second: Some(("AnyTable", "独立真值表")),
+        columns: classification::CURVE,
+    },
+    Operation {
+        kind: "curve_chart",
+        title: "分类评价曲线",
+        out: "curve_plot",
+        role: "Figure",
+        input: ("ClassCurve", "分类阈值扫描"),
+        second: None,
+        columns: textflow_files::figure::scene::FIELDS,
+    },
     Operation {
         kind: "trend_chart",
         title: "年度趋势图",
@@ -238,7 +293,7 @@ impl Operation {
     pub fn labels(&self) -> Vec<String> {
         self.columns.iter().map(|s| s.to_string()).collect()
     }
-    pub fn check(&self, c: &Value, left: &Frame, _right: Option<&Frame>) -> Result<()> {
+    pub fn check(&self, c: &Value, left: &Frame, right: Option<&Frame>) -> Result<()> {
         match self.kind {
             "edge_graph" => {
                 let get = |k: &str| super::text(c, k);
@@ -275,6 +330,8 @@ impl Operation {
                 ),
                 "请选择网络分组方法"
             ),
+            "class_scores" | "class_decision" | "apply_review" | "class_evaluation"
+            | "class_curve" => classification::check(self, c, left, right)?,
             _ if self.role == "Figure" => visual::check(self, c, left)?,
             _ => matrix::check(self.kind, c, left)?,
         }
@@ -292,6 +349,8 @@ impl Operation {
             "edge_graph" | "graph_position" | "graph_backbone" | "graph_partition" => {
                 crate::network::external::run(self, c, left, control)?
             }
+            "class_scores" | "class_decision" | "apply_review" | "class_evaluation"
+            | "class_curve" => classification::run(self, c, left, right, control)?,
             _ if self.role == "Figure" => visual::run(self, c, left, control)?,
             _ => matrix::run(self, c, left, right, control)?,
         };

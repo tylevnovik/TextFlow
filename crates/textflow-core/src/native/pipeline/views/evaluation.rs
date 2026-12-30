@@ -256,6 +256,15 @@ impl Flow<'_> {
                         "history_rows":subset,"available_rows":available,"excluded_count":available-f.rows.len()});
                     f
                 }
+                "apply_review" => {
+                    let ready = plan
+                        .review_sets
+                        .get(field(c, "review_set"))
+                        .context("没有核定版本")?
+                        .as_ref()
+                        .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+                    frame::transform(kind, c, &args[0], Some(ready), control)?
+                }
                 "map_terms" => map_frame(&args[0], c, control)?,
                 "ranking_chart" | "word_cloud" => {
                     let input = &args[0];

@@ -88,7 +88,9 @@ impl<'a> Target<'a> {
     ) -> Result<usize> {
         let run = rows(&m["run_history"])
             .iter()
-            .find(|r| r["run_id"] == self.run && r["status"] == "completed")
+            .find(|r| {
+                r["run_id"] == self.run && matches!(field(r, "status"), "completed" | "partial")
+            })
             .context("找不到已完成的原运行，请重新载入项目")?;
         let artifact = rows(&run["artifacts"])
             .iter()
@@ -112,71 +114,19 @@ impl<'a> Target<'a> {
     }
 }
 
-struct Prediction {
-    scores: Vec<(String, f32)>,
-    top: usize,
-    margin: f32,
-    pending: bool,
+use semantic::ClassScores as Prediction;
+
+trait ArchivePrediction: Sized {
+    fn read(t: Target<'_>, row: &Value) -> Result<Self>;
+    fn summary(&self, t: Target<'_>, row: &Value) -> Value;
 }
-impl Prediction {
-    // 0.4.4 saved three separate probabilities or a JSON string of label
-    // pairs, but did not save the pre-threshold label, margin or evidence.
+impl ArchivePrediction for Prediction {
     fn read(t: Target<'_>, row: &Value) -> Result<Self> {
-        let score = |name: &str, key: &str| -> Result<_> {
-            Ok((
-                name.to_owned(),
-                row[key].as_f64().context("原分类分数缺失")? as f32,
-            ))
-        };
-        let scores: Vec<(String, f32)> = match t.column {
-            "stance" => vec![
-                score("支持", "entailment")?,
-                score("未表明", "neutral")?,
-                score("反对", "contradiction")?,
-            ],
-            "sentiment" => vec![
-                score("正向", "positive_score")?,
-                score("负向", "negative_score")?,
-            ],
-            _ => {
-                serde_json::from_str(field(row, "label_scores")).context("无法读取分类候选分数")?
-            }
-        };
-        ensure!(
-            (2..=32).contains(&scores.len())
-                && scores.iter().all(|(name, value)| !name.is_empty()
-                    && value.is_finite()
-                    && (0.0..=1.0001).contains(value)),
-            "分类结果分数异常"
-        );
-        let values = scores.iter().map(|(_, score)| *score).collect::<Vec<_>>();
-        let top = (1..scores.len()).fold(0, |i, j| if values[j] > values[i] { j } else { i });
-        let margin = semantic::score_margin(&values);
-        let label = field(row, t.column);
-        let pending = row.get("withheld_reason").map_or(
-            label == "待确认" && !scores.iter().any(|(name, _)| name == label),
-            |_| !field(row, "withheld_reason").is_empty(),
-        );
-        ensure!(
-            (pending && label == "待确认")
-                || (!pending && scores.iter().any(|(name, _)| name == label)),
-            "归档预测标签无效"
-        );
-        Ok(Self {
-            scores,
-            top,
-            margin,
-            pending,
-        })
-    }
-    fn score(&self) -> f32 {
-        self.scores[self.top].1
-    }
-    fn best(&self) -> &str {
-        &self.scores[self.top].0
+        Self::original(t.column, row)
     }
     fn summary(&self, t: Target<'_>, row: &Value) -> Value {
         json!({"doc_id":row["doc_id"],"claim":row["claim"],"model_label":self.best(),
+            "score_id":self.identity(t.column,row),"input_digest":row["input_digest"],"model_id":row["model_id"],
             "decision":row[t.column],"model_score":self.score(),"score_margin":self.margin,
             "input_note":row["input_note"],"withheld_reason":row["withheld_reason"],
             "choices":self.scores.iter().map(|(label,_)|label).collect::<Vec<_>>()})

@@ -251,8 +251,10 @@ pub fn table_label(key: &str) -> &str {
         "link_prediction_table" => "链接预测",
         "technology_indicator_table" => "技术指标",
         "technology_classification_table" => "技术分类",
-
-        _ => key,
+        _ => crate::frame::object::OPS
+            .iter()
+            .find(|step| step.out == key)
+            .map_or(key, |step| step.title),
     }
 }
 /// The graph editor and semantic wizard number additional nodes. Keep a

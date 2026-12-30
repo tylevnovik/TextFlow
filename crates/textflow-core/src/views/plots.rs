@@ -49,6 +49,17 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
         )
     };
     let (desc, mut p) = match ty {
+        Family::Trend if key == "curve_plot" => (
+            "连接分类阈值扫描。同分按同一批次处理。ROC 的虚线是随机参考，PR 阶梯面积对应平均精确率。",
+            vec![choice(
+                "plot_mode",
+                "评价方式",
+                &[
+                    ("roc", "ROC · 真阳性率与假阳性率"),
+                    ("pr", "PR · 精确率与召回率"),
+                ],
+            )],
+        ),
         Family::Trend => (
             "对照同一系列随年份的变化。没有数据的年份默认断线。使用堆积前请确认各系列可以相加。",
             vec![
@@ -235,7 +246,7 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
             ],
         ),
     };
-    if ty != Family::Network {
+    if ty != Family::Network && key != "curve_plot" {
         p.push(choice(
             "plot_missing",
             "缺少所选字段值",

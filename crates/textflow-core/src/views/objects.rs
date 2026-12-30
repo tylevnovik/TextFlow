@@ -24,6 +24,127 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
         )
     };
     match kind {
+        "class_scores" => (
+            "每行一个对象。读取原始概率，保留类别先后、分差和原判定。外表请用类别名作列名，按明确的列顺序处理并列。",
+            vec![
+                choice(
+                    "score_source",
+                    "概率来源",
+                    &[
+                        ("native", "识别唯一的原分类任务"),
+                        ("stance", "立场"),
+                        ("sentiment", "情感"),
+                        ("label", "零样本分类"),
+                        ("columns", "各类别各占一列"),
+                    ],
+                ),
+                param(
+                    "id_field",
+                    "对象编号列",
+                    json!("doc_id"),
+                    "选择唯一且非空的编号。",
+                ),
+                param(
+                    "score_columns",
+                    "概率列",
+                    json!(""),
+                    "按顺序输入列名，以逗号分隔。2 至 32 列，每行合计为 1，最高分并列时取第一列。",
+                ),
+                param(
+                    "task_name",
+                    "分类问题",
+                    json!(""),
+                    "写明研究对象和问题，避免混淆同名标签。",
+                ),
+            ],
+        ),
+        "class_decision" => (
+            "对原分应用两道阈值。最高分或前两名分差低于阈值时保留待确认状态，等于阈值通过。调整此节点不会重新推理。",
+            vec![
+                param(
+                    "min_confidence",
+                    "最高分下限",
+                    json!(0.5),
+                    "0 至 1。先核对各类原分，再决定哪些需要人工查看。",
+                ),
+                param(
+                    "min_margin",
+                    "最小领先分差",
+                    json!(0.0),
+                    "0 至 1。0 表示接受并列时的候选顺序。",
+                ),
+            ],
+        ),
+        "apply_review" => (
+            "从复核队列选择一批已核定版本。按任务、输入、类别和原始分数核对。输出保留模型原分、机器判断和人工理由。",
+            vec![
+                param(
+                    "review_set",
+                    "核定版本",
+                    json!(""),
+                    "只读本项目中已核定的分类记录。更正不会改变已选择的版本。",
+                ),
+                choice(
+                    "review_policy",
+                    "未核定的对象",
+                    &[
+                        ("require", "缺少核定就停止"),
+                        ("only", "只保留已核定对象"),
+                        ("keep", "沿用阈值判定并标明来源"),
+                    ],
+                ),
+            ],
+        ),
+        "class_evaluation" | "class_curve" => {
+            let curve = kind == "class_curve";
+            let mut params = vec![
+                param(
+                    "truth_id",
+                    "真值表编号列",
+                    json!("doc_id"),
+                    "按对象编号一一匹配。重复编号会停止。",
+                ),
+                param(
+                    "truth_field",
+                    "真实标签列",
+                    json!("truth"),
+                    "标签须与模型类别一致。请使用独立收集的参考答案。",
+                ),
+                param(
+                    "independent_truth",
+                    "已核对标签来自独立标注",
+                    json!(false),
+                    "用当前预测或改判作真值会高估模型表现，未确认前不评价。",
+                ),
+                choice(
+                    "alignment",
+                    "对象不全",
+                    &[
+                        ("exact", "两边编号必须一致"),
+                        ("intersection", "明确只评价交集，报告未匹配数"),
+                    ],
+                ),
+            ];
+            if curve {
+                params.insert(
+                    2,
+                    param(
+                        "positive_label",
+                        "正类名称",
+                        json!(""),
+                        "请输入完整类别名。其余类别作为负类。",
+                    ),
+                );
+            }
+            (
+                if curve {
+                    "对独立真值和原始概率按降序扫描。相同分数同时进入，每步显示累计计数，回查只列该步新增对象。"
+                } else {
+                    "计算真实标签和预测判定的交叉表。待确认另列，计入总体分母。对角格另有各类精确率、召回率与 F1。"
+                },
+                params,
+            )
+        }
         "term_matrix" => (
             "按词项和文档编号汇总次数，构建可复用的稀疏矩阵。只有进入长表的对象参与统计，请先检查上游筛选。",
             vec![

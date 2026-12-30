@@ -40,6 +40,25 @@ fn fields(ty: Family) -> (&'static [&'static str], &'static [&'static str]) {
 pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
     let ty = family(op.out).context("图表输出未登记")?;
     let get = |k: &str| text(c, k);
+    if op.kind == "curve_chart" {
+        for field in [
+            "threshold",
+            "positive_label",
+            "precision",
+            "recall",
+            "fpr",
+            "tpr",
+            "roc_auc",
+            "average_precision",
+        ] {
+            t.require(field)?
+        }
+        ensure!(
+            matches!(get("plot_mode"), "roc" | "pr"),
+            "请选择 ROC 或 PR 曲线"
+        );
+        return Ok(());
+    }
     let (required, optional) = fields(ty);
     let mut used = HashSet::new();
     for &k in required.iter().chain(optional) {
@@ -219,6 +238,55 @@ impl Build<'_> {
         );
         Ok(items)
     }
+    fn curve(&mut self, t: &Frame) -> Result<Vec<Dot>> {
+        let first = t.rows.first().context("无可用阈值")?;
+        let roc = self.spec.mode == "roc";
+        let pos = first["positive_label"].as_str().context("没有正类标识")?;
+        let score = if roc { "roc_auc" } else { "average_precision" };
+        let area = number(&first[score]).context("缺少曲线评价值")?;
+        let (x, y) = if roc {
+            ("fpr", "tpr")
+        } else {
+            ("recall", "precision")
+        };
+        self.spec.x_caption = if roc { "假阳性率" } else { "召回率" }.into();
+        self.spec.y_caption = if roc { "真阳性率" } else { "精确率" }.into();
+        self.spec.note = if roc {
+            format!("ROC · 曲线下面积 {area:.4} · 同分一起进入，起点为空预测")
+        } else {
+            format!("PR · 平均精确率 {area:.4} · 阶梯线，不含空预测点")
+        };
+        let mut out = Vec::new();
+        for (i, r) in t.rows.iter().enumerate() {
+            check_step(self.control, i)?;
+            if !roc && r["precision"].is_null() {
+                self.omitted += 1;
+                continue;
+            }
+            let bound = |key: &str| {
+                number(&r[key])
+                    .filter(|n| (0.0..=1.0).contains(n))
+                    .context("分类曲线数值超出有效范围")
+            };
+            out.push(Dot {
+                label: if let Some(v) = r["threshold"].as_f64() {
+                    format!("≥ {v:.5}")
+                } else {
+                    "无预测".into()
+                },
+                series: format!("正类 · {pos}"),
+                x: Some(bound(x)?),
+                y: bound(y)?,
+                raw: number(&r["threshold"]),
+                src: vec![i],
+                ..Default::default()
+            });
+        }
+        ensure!(!out.is_empty(), "没有可绘制的阈值");
+        self.details["score"] = json!(area);
+        self.details["metric"] = json!(score);
+        Ok(out)
+    }
     fn finish(mut self, op: &Operation, dots: Vec<Dot>) -> Result<Frame> {
         ensure!(!dots.is_empty(), "没有符合条件的记录，请放宽筛选范围");
         ensure!(
@@ -344,6 +412,10 @@ pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) ->
         added: 0,
         details: json!({}),
     };
+    if op.kind == "curve_chart" {
+        let dots = b.curve(t)?;
+        return b.finish(op, dots);
+    }
     let eligible = b.eligible(t)?;
     let dots = match ty {
         Family::Network => b.network(&eligible)?,

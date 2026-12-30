@@ -143,12 +143,22 @@ fn series(data: &[Datum]) -> Result<Vec<String>> {
 pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result<()> {
     let scatter = kind == Family::Scatter;
     let groups = series(data)?;
-    let x = Scale::new(
-        data.iter().map(Datum::x).collect::<Result<Vec<_>>>()?,
-        c.spec.x_log,
-        false,
-        if scatter { 0.05 } else { 0. },
-    )?;
+    let curve = c.spec.key == "curve_plot";
+    let unit = Scale {
+        lo: 0.,
+        hi: 1.,
+        log: false,
+    };
+    let x = if curve {
+        unit
+    } else {
+        Scale::new(
+            data.iter().map(Datum::x).collect::<Result<Vec<_>>>()?,
+            c.spec.x_log,
+            false,
+            if scatter { 0.05 } else { 0. },
+        )?
+    };
     let mut ys = vec![];
     for d in data {
         if let Some(n) = d.y {
@@ -159,9 +169,24 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
         }
     }
     let stacked = !scatter && c.spec.mode == "stacked";
-    let y = Scale::new(ys, c.spec.y_log, stacked, 0.075)?.rounded();
+    let y = if curve {
+        unit
+    } else {
+        Scale::new(ys, c.spec.y_log, stacked, 0.075)?.rounded()
+    };
     c.legend(&groups);
-    axes(c, Some(x), y, !scatter && c.spec.mode != "ordered");
+    axes(
+        c,
+        Some(x),
+        y,
+        !curve && !scatter && c.spec.mode != "ordered",
+    );
+    if curve && c.spec.mode == "roc" {
+        let _ = write!(
+            c.svg,
+            r##"<path d="M{LEFT} {BOTTOM}L{RIGHT} {TOP}" stroke="#627790" stroke-width="2" stroke-dasharray="9 8"/>"##
+        );
+    }
     let maximum = data
         .iter()
         .filter_map(|p| p.weight)
@@ -172,7 +197,25 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
         let color = c.color(group);
         let mut points = data.iter().filter(|p| p.series == *tag).collect::<Vec<_>>();
         if !scatter {
-            points.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+            if curve {
+                // Reconstruct the tie order after a user sorts the result grid.
+                points.sort_by(|a, b| {
+                    b.raw
+                        .unwrap_or(f64::INFINITY)
+                        .total_cmp(&a.raw.unwrap_or(f64::INFINITY))
+                });
+                if c.spec.mode == "pr"
+                    && let Some(first) = points.first()
+                {
+                    let (x1, y1) = (x.x(first.x()?), y.y(first.y()?));
+                    let _ = write!(
+                        c.svg,
+                        r#"<path d="M{LEFT} {y1}H{x1}" stroke="{color}" stroke-width="3.5"/>"#
+                    );
+                }
+            } else {
+                points.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+            }
             for pair in points.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
                 if c.spec.mode != "ordered" && c.spec.gap == "break" && b.x()? - a.x()? > 1. {
@@ -189,6 +232,13 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
                         c.svg,
                         r#"<path d="M{x1} {l1}V{y1} L{x2} {y2} V{l2}Z" fill="{color}" opacity=".68"/>"#
                     );
+                }
+                if curve && c.spec.mode == "pr" {
+                    let _ = write!(
+                        c.svg,
+                        r#"<path d="M{x1:.2} {y1:.2}V{y2:.2}H{x2:.2}" stroke="{color}" stroke-width="3.5"/>"#
+                    );
+                    continue;
                 }
                 let _ = write!(
                     c.svg,

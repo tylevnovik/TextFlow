@@ -14,7 +14,7 @@ fn softmax(scores: &[f32]) -> Vec<f32> {
     let total = values.iter().sum::<f32>();
     values.iter().map(|x| x / total).collect()
 }
-fn best(scores: &[f32]) -> usize {
+pub(crate) fn best(scores: &[f32]) -> usize {
     (1..scores.len()).fold(0, |i, j| if scores[j] > scores[i] { j } else { i })
 }
 
@@ -323,7 +323,7 @@ pub(super) fn run(
                 };
                 evidence[doc].sort_unstable_by_key(|e| e.start_byte);
                 let mut row = json!({"doc_id":record.id,"title":record.title,"windows":windows[doc],
-                        "model_label":model_label,"model_score":scores[top],"score_margin":margin,
+                        "model_id":id,"model_label":model_label,"model_score":scores[top],"score_margin":margin,
                         "min_confidence":min_confidence,"min_margin":settings.min_margin,"withheld_reason":reason,
                         "input_source":settings.source, "input_note":settings.source.description(record.title,record.text),
                         "classification_unit":settings.unit,"input_chars":texts[doc].chars().count(),

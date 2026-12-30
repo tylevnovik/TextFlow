@@ -238,6 +238,19 @@ impl Plan {
         Ok(())
     }
     pub(in crate::native::pipeline) fn bind_reviews(&mut self, m: &Value) {
+        for node in self
+            .graph
+            .nodes
+            .iter()
+            .filter(|n| !n.bypassed() && n.node_type == "apply_review")
+        {
+            let version = field(&node.config, "review_set");
+            self.review_sets
+                .entry(version.to_owned())
+                .or_insert_with(|| {
+                    crate::views::reviews::bind(m, version).map_err(|e| format!("{e:#}"))
+                });
+        }
         for task in self
             .options
             .table_steps

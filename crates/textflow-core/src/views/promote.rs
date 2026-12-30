@@ -11,7 +11,9 @@ use std::collections::BTreeSet;
 pub fn chart_kinds() -> impl Iterator<Item = (&'static str, &'static str)> {
     super::NODES.iter().copied().filter(|&(kind, _)| {
         matches!(kind, "word_cloud" | "ranking_chart")
-            || super::object::operation(kind).is_some_and(|op| op.role == "Figure")
+            || super::object::operation(kind).is_some_and(|op| {
+                op.role == "Figure" && matches!(op.input.0, "AnyTable" | "RelationGraph")
+            })
     })
 }
 fn transform(kind: &str) -> Option<&'static str> {

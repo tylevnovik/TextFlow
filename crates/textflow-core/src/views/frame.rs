@@ -306,6 +306,8 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
 
 pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
     match (kind, key) {
+        ("class_evaluation" | "class_curve", "truth_id" | "truth_field") => Some(1),
+        ("class_scores", "id_field") => Some(0),
         ("select_keys", "right_field") => Some(1),
         (
             _,

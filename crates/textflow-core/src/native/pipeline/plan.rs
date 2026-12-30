@@ -97,6 +97,8 @@ pub struct Plan {
     kinds: HashMap<String, usize>,
     inputs: Vec<Vec<usize>>,
     pub options: Options,
+    pub(super) review_sets:
+        HashMap<String, std::result::Result<textflow_compute::frame::Frame, String>>,
     pub(super) access: Option<(std::path::PathBuf, String)>,
     /// A table that consumes derived or external rows executes after the text passes.
     /// Keep the exact node id (including second and later joins) beside each binding.
@@ -274,6 +276,7 @@ impl Plan {
             inputs,
             options: Options::default(),
             access: None,
+            review_sets: HashMap::new(),
             after: HashMap::new(),
         };
         super::views::validate(&plan)?;

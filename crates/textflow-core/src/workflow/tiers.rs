@@ -186,6 +186,9 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         ("institution_topic_analysis", "topic_model_k" | "institution_topic_algorithm") => {
             equals("institution_topic_basis", "refit")
         }
+        ("class_scores", "id_field" | "score_columns" | "task_name") => {
+            equals("score_source", "columns")
+        }
         ("table_input", "table_text") => equals("artifact_id", ""),
         ("table_input", "history_rows")
             if get("history_rows").is_empty()

@@ -752,7 +752,52 @@ impl Studio {
         if self.record_count() == 0 {
             return &[];
         }
-        textflow_core::figure::scene::table_fields(&self.analysis.key, self.cell(0, "view_spec"))
+        match result_base(&self.analysis.key) {
+            "class_scores" => &[
+                ("doc_id", "对象编号"),
+                ("model_label", "最高分类别"),
+                ("model_score", "最高分"),
+                ("score_margin", "分差"),
+                ("original_decision", "原判定"),
+                ("task", "任务"),
+            ],
+            "class_decisions" | "reviewed_decisions" => &[
+                ("doc_id", "对象编号"),
+                ("decision", "当前判定"),
+                ("machine_decision", "阈值判定"),
+                ("human_label", "人工核定"),
+                ("model_label", "最高分类别"),
+                ("model_score", "最高分"),
+                ("score_margin", "分差"),
+                ("original_decision", "原判定"),
+                ("review_reason", "核定理由"),
+            ],
+            "classification_cells" => &[
+                ("actual", "真实标签"),
+                ("predicted", "预测判定"),
+                ("count", "对象数"),
+                ("row_share", "行内占比"),
+                ("support", "实际数"),
+                ("precision", "精确率"),
+                ("recall", "召回率"),
+                ("f1", "F1"),
+            ],
+            "classification_curve" => &[
+                ("threshold", "正类阈值"),
+                ("recall", "召回率"),
+                ("precision", "精确率"),
+                ("fpr", "假阳性率"),
+                ("tp", "真阳性"),
+                ("fp", "假阳性"),
+                ("tn", "真阴性"),
+                ("fn", "假阴性"),
+                ("added", "本步新增"),
+            ],
+            _ => textflow_core::figure::scene::table_fields(
+                &self.analysis.key,
+                self.cell(0, "view_spec"),
+            ),
+        }
     }
     pub(crate) fn result_columns(&self) -> grid::Columns {
         if self.analysis.comparison.is_some() {

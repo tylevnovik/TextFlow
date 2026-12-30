@@ -782,3 +782,80 @@ fn promote_preserves_the_exact_row_scope_and_traces_the_original_table() -> Resu
     assert_eq!(last["examples"], json!([3]));
     Ok(())
 }
+
+#[test]
+fn scores_truth_and_curves_use_separate_inputs_and_reject_an_unconfirmed_reference() -> Result<()> {
+    let mut c = Case::new()?;
+    let input = c.node(
+        "table_input",
+        json!({"table_text":"id,A,B\none,0.9,0.1\ntwo,0.6,0.4\nthree,0.6,0.4\nfour,0.2,0.8"}),
+    );
+    let truth = c.node(
+        "table_input",
+        json!({"table_text":"doc_id,truth\nthree,B\none,A\nfour,B\ntwo,A"}),
+    );
+    let scores = c.node(
+        "class_scores",
+        json!({"score_source":"columns","score_columns":"A,B","id_field":"id","task_name":"测试"}),
+    );
+    c.wire(&input, &scores)?;
+    let decided = c.node("class_decision", json!({"min_confidence":0.8}));
+    c.wire(&scores, &decided)?;
+    let cells = c.node("class_evaluation", json!({"independent_truth":true}));
+    let curve = c.node(
+        "class_curve",
+        json!({"positive_label":"A","independent_truth":true}),
+    );
+    for (table, out, quality) in [
+        (&decided, "class_decisions", &cells),
+        (&scores, "class_scores", &curve),
+    ] {
+        c.edge(table, out, quality, "left_table_in")?;
+        c.edge(&truth, "source_rows", quality, "right_table_in")?;
+    }
+    let heat=c.node("heatmap_chart",json!({"row_field":"actual","column_field":"predicted","measure_field":"count","view_title":"混淆矩阵"}));
+    c.wire(&cells, &heat)?;
+    let report = c.node("save_html_report", json!({}));
+    c.edge(&heat, "heatmap_plot", &report, "report_in")?;
+    for chart in ["roc", "pr"] {
+        let plot = c.node("curve_chart", json!({"plot_mode":chart}));
+        c.wire(&curve, &plot)?;
+        c.edge(&plot, "curve_plot", &report, "report_in")?;
+    }
+    c.run()?;
+    c.open()?;
+    let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(p.result_counts["classification_curve"], 4);
+    assert_eq!(p.results["classification_curve"][0]["roc_auc"], 0.875);
+    assert_eq!(p.result_counts["heatmap_plot"], 6);
+    assert_eq!(p.result_counts["curve_plot"], 4);
+    assert_eq!(p.result_counts["curve_plot__2"], 3);
+    let dir = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|pr| pr.id == c.pid)
+        .unwrap()
+        .path;
+    let file = rows(&p.results["report_files"])
+        .iter()
+        .filter_map(Value::as_str)
+        .find(|s| s.ends_with(".html"))
+        .context("missing chart report")?;
+    let body = std::fs::read_to_string(dir.join(file))?;
+    assert!(
+        body.contains("曲线下面积 0.8750")
+            && body.contains("平均精确率 0.8333")
+            && body.contains("混淆矩阵")
+    );
+    c.g.node_mut(&curve).unwrap().config["independent_truth"] = false.into();
+    c.run()?;
+    assert_eq!(c.last()["status"], "partial");
+    assert_eq!(c.record(&cells)["status"], "completed");
+    assert_eq!(c.record(&curve)["status"], "failed");
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().result_counts["heatmap_plot"],
+        6
+    );
+    Ok(())
+}

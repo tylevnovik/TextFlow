@@ -424,6 +424,87 @@ fn classification_review_real_model_archive_and_reopen() -> Result<()> {
             && csv.contains("model_label")
             && csv.contains("human_label")
     );
+    // Freeze a version from the reopened project. No current corpus or model
+    // operation participates when reinterpreting the archived probabilities.
+    let snapshot = call(&mut engine, OpenProject, json!({"project_id":project.id}))?
+        .workspace
+        .unwrap();
+    let saved = snapshot.current_project.as_ref().unwrap();
+    let choices = textflow_core::views::review_choices(saved, "");
+    assert_eq!(choices.len(), 2);
+    let old_set = choices[1].0.clone();
+    let artifact = |r: &Value| {
+        textflow_core::model::rows(&r["artifacts"])
+            .iter()
+            .find(|a| a["result_key"] == "semantic_stance")
+            .unwrap()["artifact_id"]
+            .clone()
+    };
+    let mut revised = starter(&snapshot);
+    revised.nodes.clear();
+    let mut append =
+        |kind: &str| revised.add(snapshot.definition(kind).unwrap(), Default::default());
+    let table = append("table_input");
+    let score = append("class_scores");
+    let decision = append("class_decision");
+    let apply = append("apply_review");
+    revised.node_mut(&table).unwrap().config["artifact_id"] = artifact(first.latest().unwrap());
+    revised.node_mut(&decision).unwrap().config["min_confidence"] = json!(0.0);
+    revised.node_mut(&apply).unwrap().config["review_set"] = json!(old_set);
+    revised.node_mut(&apply).unwrap().config["review_policy"] = "only".into();
+    for (a, b) in [(&table, &score), (&score, &decision), (&decision, &apply)] {
+        let key = revised.node(a).unwrap().outputs[0].port_id.clone();
+        revised.connect(a, &key, b, "table_in", &snapshot.port_compatibility)?;
+    }
+    let rerate = |engine: &mut Session, flow: &Workflow| -> Result<_> {
+        call(engine, SaveProject, saved.workflow_patch(flow))?;
+        let outcome = call(
+            engine,
+            RunWorkflow,
+            json!({"project_id":project.id,"execution_mode":"auto"}),
+        )?;
+        Ok(outcome.workspace.unwrap().current_project.unwrap())
+    };
+    let scored = rerate(&mut engine, &revised)?;
+    let checked = &scored.results["reviewed_decisions"][0];
+    assert_eq!(checked["original_decision"], "待确认");
+    assert_eq!(checked["model_label"], "支持");
+    assert_eq!(checked["machine_decision"], "支持");
+    assert_eq!(checked["human_label"], "反对");
+    assert_eq!(checked["decision"], "反对");
+    assert_eq!(checked["review_id"], task["review_id"]);
+    assert_eq!(scored.result_counts["reviewed_decisions"], 1);
+    assert_eq!(scored.result_counts["class_scores"], rows.len());
+    assert!(scored.results["semantic_stance"].is_null());
+    let answer = call(
+        &mut engine,
+        ResolveReviewTask,
+        json!({"project_id":project.id,"review_id":task["review_id"],
+        "expected_resolved_at":original["task"]["resolved_at"],
+        "resolution":{"decision":"resolve","human_label":"存疑","reason":"复核修订测试"}}),
+    )?
+    .workspace
+    .unwrap();
+    let current = answer.current_project.as_ref().unwrap();
+    let new_set = textflow_core::views::review_choices(current, "")[1]
+        .0
+        .clone();
+    assert_ne!(old_set, new_set);
+    revised.node_mut(&decision).unwrap().config["min_confidence"] = json!(1.0);
+    let again = rerate(&mut engine, &revised)?;
+    assert_eq!(
+        again.results["reviewed_decisions"][0]["machine_decision"],
+        "待确认"
+    );
+    assert_eq!(again.results["reviewed_decisions"][0]["decision"], "反对");
+    revised.node_mut(&apply).unwrap().config["review_set"] = json!(new_set);
+    let updated = rerate(&mut engine, &revised)?;
+    assert_eq!(updated.results["reviewed_decisions"][0]["decision"], "存疑");
+    assert_eq!(updated.results["reviewed_decisions"][0]["pending"], true);
+    revised.node_mut(&table).unwrap().config["artifact_id"] = artifact(rerun.latest().unwrap());
+    let mismatch = rerate(&mut engine, &revised)?;
+    assert_eq!(mismatch.latest().unwrap()["status"], "partial");
+    assert!(mismatch.results["reviewed_decisions"].is_null());
     Ok(())
 }
 

@@ -442,6 +442,13 @@ pub(super) fn item(
     }
     let ws = ws?;
     let label = p.label.as_str();
+    if kind == "apply_review" && key == "review_set" {
+        let selected = field(cfg, key);
+        let options = textflow_core::views::review_choices(ws.current_project.as_ref()?, selected);
+        return Some(Item::pick(key, label, selected, options).expandable().hint(
+            "先在复核队列核定分类。选定版本按核定时间和内容冻结。更正后可在这里另选新版本。",
+        ));
+    }
     if kind == "table_input" {
         match key {
             "table_text" => return Some(Item::line(key, label, field(cfg, key)).multi(148.).hint(

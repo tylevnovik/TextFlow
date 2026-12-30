@@ -33,6 +33,13 @@ fn display(p: &Param, v: &Value) -> String {
         Value::Bool(true) => "开".into(),
         Value::Bool(false) => "关".into(),
         Value::String(s) if s.is_empty() => "空".into(),
+        Value::String(s) if p.param_id == "review_set" => crate::views::reviews::description(s),
+        Value::String(s) if p.param_id == "history_rows" => {
+            let n = s
+                .split_once('|')
+                .map_or(0, |(_, ids)| ids.split(',').count());
+            format!("原表选集 · {n} 行")
+        }
         Value::String(s)
             if p.kind == "enum"
                 && s.len() <= 96

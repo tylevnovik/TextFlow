@@ -22,7 +22,7 @@ pub enum Family {
 }
 pub fn family(key: &str) -> Option<Family> {
     Some(match key {
-        "trend_plot" => Family::Trend,
+        "trend_plot" | "curve_plot" => Family::Trend,
         "scatter_plot" => Family::Scatter,
         "heatmap_plot" => Family::Heatmap,
         "value_plot" => Family::Bars,
@@ -72,6 +72,18 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
             ("raw_value", "当年原值"),
             ("observations", "来源行数"),
             ("missing", "补零"),
+        ],
+        (Family::Trend, "roc") => &[
+            ("raw_value", "阈值"),
+            ("x", "假阳性率"),
+            ("y", "真阳性率"),
+            ("series", "正类"),
+        ],
+        (Family::Trend, "pr") => &[
+            ("raw_value", "阈值"),
+            ("x", "召回率"),
+            ("y", "精确率"),
+            ("series", "正类"),
         ],
         (Family::Trend, "ordered") => &[
             ("x", "横轴"),
