@@ -28,11 +28,12 @@ struct Hit {
     index: usize,
 }
 
-fn insert(best: &mut Vec<Hit>, k: usize, hit: Hit) {
-    // Source::build emits the rows in ascending object-id order. Use that
-    // same order for tied scores regardless of the original import order.
-    let before =
-        |old: &Hit| old.score > hit.score || old.score == hit.score && old.index < hit.index;
+fn insert(best: &mut Vec<Hit>, k: usize, hit: Hit, ids: &[&str]) {
+    // A matrix can carry an explicit clustering order. Equal neighbours
+    // always use text IDs, independent of the clustering initialization.
+    let before = |old: &Hit| {
+        old.score > hit.score || old.score == hit.score && ids[old.index] < ids[hit.index]
+    };
     if best.len() == k && before(&best[k - 1]) {
         return;
     }
@@ -49,6 +50,11 @@ pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) ->
     let mode = text(c, "neighbor_mode");
     let minimum = number(&c["min_cosine"]).context("缺少最低相似度")?;
     let requested = integer(c, "neighbors", 1, 200, "每个对象的近邻数")?;
+    let ids = t
+        .rows
+        .iter()
+        .map(|r| text(r, "object_id"))
+        .collect::<Vec<_>>();
     let nonzero = rows
         .iter()
         .enumerate()
@@ -108,9 +114,9 @@ pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) ->
                 continue;
             }
             qualified += 1;
-            insert(&mut neighbors[i], k, Hit { score, index: j });
+            insert(&mut neighbors[i], k, Hit { score, index: j }, &ids);
             if query.is_none() {
-                insert(&mut neighbors[j], k, Hit { score, index: i });
+                insert(&mut neighbors[j], k, Hit { score, index: i }, &ids);
             }
         }
         for &(f, _) in &rows[i] {
@@ -128,13 +134,14 @@ pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) ->
                 .iter()
                 .position(|h| h.index == i)
                 .map(|v| v + 1);
-            if (mode == "mutual" && reverse.is_none()) || (unordered && reverse.is_some() && i > j)
+            if (mode == "mutual" && reverse.is_none())
+                || (unordered && reverse.is_some() && ids[i] > ids[j])
             {
                 continue;
             }
             // A one-way pair in a union can be selected only by the larger ID.
             // Keep a canonical order, swapping the two *ranks* as well.
-            let (a, b, rank_a, rank_b) = if unordered && i > j {
+            let (a, b, rank_a, rank_b) = if unordered && ids[i] > ids[j] {
                 (j, i, reverse, Some(rank + 1))
             } else {
                 (i, j, Some(rank + 1), reverse)

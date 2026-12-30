@@ -15,6 +15,14 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
             ],
         )
     };
+    let order = || {
+        param(
+            "order_field",
+            "对象顺序列",
+            json!(""),
+            "默认按编号升序。可指定每个对象唯一的正整数次序，影响随机起点和并列处理。复现原文档分组时选 document_order。",
+        )
+    };
     let id = || {
         param(
             "id_field",
@@ -236,6 +244,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                     ],
                 ),
                 id(),
+                order(),
                 param(
                     "term_field",
                     "词项列",
@@ -270,6 +279,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
                 id(),
                 unit(),
+                order(),
                 param(
                     "vector_field",
                     "向量列",
@@ -324,8 +334,16 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
             ],
         ),
         "matrix_clusters" => (
-            "对矩阵的非零向量做球面 K 均值聚类。组号只在本次分组内有效。零向量保留编号，不勉强归类。",
+            "按余弦相似度分组。球面 K 均值使用归一化平均中心。K 中心点从组内选出总余弦距离最小的实际对象，交替更新。两种方法都排除零向量。",
             vec![
+                choice(
+                    "cluster_method",
+                    "怎样确定中心",
+                    &[
+                        ("spherical_kmeans", "球面 K 均值 · 平均方向"),
+                        ("cosine_kmedoids", "余弦 K 中心点 · 组内代表"),
+                    ],
+                ),
                 param(
                     "groups",
                     "期望组数",
@@ -439,6 +457,23 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
         "compare_members" => (
             "先核对两边对象与排除范围，再按编号对齐。调整兰德指数不依赖组号是否一致。",
             vec![],
+        ),
+        "matrix_stability" => (
+            "用同一矩阵、方法、组数和迭代上限重新分组。每次换一个种子，比较本次与原分组的一致程度。不会替换原分组。",
+            vec![
+                param(
+                    "stability_runs",
+                    "重启次数",
+                    json!(5),
+                    "1 到 32 次，每次拟合一次。看各次调整兰德指数和实际组数。少量重启不能说明哪种方法最佳。",
+                ),
+                param(
+                    "evaluation_seed",
+                    "首个随机种子",
+                    json!(42),
+                    "从这个非负整数开始，每次加一。只改变首个中心的选择，后续按离现有中心最远的方向初始化。",
+                ),
+            ],
         ),
         "matrix_evaluation" => (
             "按对象编号对齐矩阵与固定分组。在原特征空间计算轮廓系数和 Davies–Bouldin 指数，不会重新聚类。",

@@ -488,6 +488,7 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "year",
             "source",
             "term_count_in_doc",
+            "document_order",
         ],
         "term_year_table" => &["term", "year", "tf_in_year", "df_in_year", "ratio_in_year"],
         "cooccurrence_table" => &[

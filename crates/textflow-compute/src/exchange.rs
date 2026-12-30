@@ -342,6 +342,7 @@ fn base_sheets(t: &Tables) -> Result<Vec<Sheet<'_>>> {
             year: r.year.map_or(Cell::Text(""), Cell::number),
             source: Cell::Text(&r.source),
             term_count_in_doc: Cell::number(r.term_count_in_doc),
+            document_order: Cell::number(r.document_order),
         }),
         flat!(term_year_table, |r| {
             term: Cell::Text(&r.term),

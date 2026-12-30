@@ -455,6 +455,7 @@ impl Execution<'_> {
                         year: d.year,
                         source: d.source.clone(),
                         term_count_in_doc,
+                        document_order: i + 1,
                     }
                 })
                 .collect();

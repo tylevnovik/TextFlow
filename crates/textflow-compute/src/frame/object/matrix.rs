@@ -3,11 +3,12 @@
 //! coordinate (named sparse entries or a dense JSON array) and stable keys.
 pub(super) mod affiliations;
 mod neighbors;
+mod restarts;
 pub(super) mod study;
 use super::Operation;
 use crate::{
     AnalysisTuning, RunControl,
-    features::spherical::{Row, Vectors},
+    features::spherical::{CenterRule, Row, Vectors},
     frame::{Frame, MAX_CELLS, Origin, check_step, list, names, number, text},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -82,6 +83,8 @@ pub(super) const MEMBERS: &[&str] = &[
     "group_id",
     "group_size",
     "distance_to_centroid",
+    "medoid_id",
+    "distance_to_medoid",
     "unit",
     "space_id",
     "exclusion",
@@ -116,6 +119,9 @@ fn integer(c: &Value, k: &str, min: usize, max: usize, label: &str) -> Result<us
 }
 pub(super) fn check(kind: &str, c: &Value, t: &Frame) -> Result<()> {
     let f = |key: &str| text(c, key);
+    if matches!(kind, "term_matrix" | "vector_matrix") && !f("order_field").is_empty() {
+        t.require(f("order_field"))?;
+    }
     match kind {
         "term_matrix" => {
             for key in ["id_field", "term_field", "count_field"] {
@@ -161,7 +167,9 @@ pub(super) fn check(kind: &str, c: &Value, t: &Frame) -> Result<()> {
             }
         }
         "matrix_neighbors" => neighbors::check(c)?,
+        "matrix_stability" => restarts::check(c)?,
         "matrix_clusters" => {
+            center_rule(c)?;
             integer(c, "groups", 1, 32, "期望组数")?;
             integer(c, "document_iterations", 1, 1000, "迭代上限")?;
             if f("start_mode") == "seed" {
@@ -247,7 +255,57 @@ struct Source {
     model: String,
 }
 impl Source {
-    fn build(mut self, op: &Operation, control: &RunControl) -> Result<Frame> {
+    // The default is independent of import order. For comparisons against a
+    // seeded run, authors can supply a stable position for each object. This
+    // also keeps the corresponding source rows together after reordering.
+    fn reorder(&mut self, t: &Frame, key: &str, control: &RunControl) -> Result<()> {
+        if key.is_empty() {
+            return Ok(());
+        }
+        let mut indexed = BTreeMap::new();
+        for (i, ((obj, row), origins)) in self
+            .keys
+            .drain(..)
+            .zip(self.rows.drain(..))
+            .zip(self.origins.drain(..))
+            .enumerate()
+        {
+            check_step(control, i)?;
+            let mut position = None;
+            for &Origin(_, idx) in &origins {
+                let value = &t.rows[idx][key];
+                let p = value
+                    .as_u64()
+                    .or_else(|| value.as_str()?.trim().parse::<u64>().ok())
+                    .filter(|v| *v > 0)
+                    .with_context(|| format!("第 {} 行的顺序列「{key}」必须是正整数", idx + 1))?;
+                ensure!(
+                    position.replace(p).is_none_or(|old| old == p),
+                    "同一个对象「{obj}」出现不同次序，请核对每个编号的顺序列"
+                );
+            }
+            let p = position.context("矩阵行缺少原始记录")?;
+            ensure!(
+                indexed.insert(p, (obj, row, origins)).is_none(),
+                "顺序列「{key}」的第 {p} 位属于多个对象，请先保证次序唯一"
+            );
+        }
+        for (obj, row, origins) in indexed.into_values() {
+            self.keys.push(obj);
+            self.rows.push(row);
+            self.origins.push(origins);
+        }
+        Ok(())
+    }
+    fn build(
+        mut self,
+        op: &Operation,
+        c: &Value,
+        t: &Frame,
+        control: &RunControl,
+    ) -> Result<Frame> {
+        let order = text(c, "order_field");
+        self.reorder(t, order, control)?;
         let dims = self.features.len();
         ensure!(
             dims > 0 && dims <= MAX_COMPONENTS,
@@ -306,7 +364,7 @@ impl Source {
                 "weighting":self.method,"space_id":space,"format":if self.dense{"dense"}else{"named_sparse"},
                 "vector":payload,"exclusion":if row.is_empty(){Some("零向量")}else{None}}),origins)?;
         }
-        out.audit = json!({"unit":self.unit,"weighting":self.method,"model":self.model,"dimensions":dims,"nonzero":nnz,
+        out.audit = json!({"unit":self.unit,"order_field":if order.is_empty(){"object_id"}else{order},"weighting":self.method,"model":self.model,"dimensions":dims,"nonzero":nnz,
             "normalization":"l2","space_id":space,"zero_rows":zero,"feature_preview":&self.features[..dims.min(64)],
             "exclusions":{"zero_vector":zero},"excluded_count":zero,"eligible":out.rows.len()-zero});
         out.matrix = Some(Box::new(Data {
@@ -521,17 +579,25 @@ fn handle(t: &Frame) -> Result<&Data> {
     Ok(data)
 }
 
+fn center_rule(c: &Value) -> Result<CenterRule> {
+    match c.get("cluster_method") {
+        None => Ok(CenterRule::Mean),
+        Some(v) => v
+            .as_str()
+            .and_then(CenterRule::named)
+            .context("请选择球面 K 均值或余弦 K 中心点"),
+    }
+}
+
 fn fit(op: &Operation, c: &Value, t: &Frame, control: &RunControl) -> Result<Frame> {
     let data = handle(t)?;
     let g = c["groups"].as_u64().unwrap() as usize;
     let iterations = c["document_iterations"].as_u64().unwrap() as usize;
     let matrix = &data.vectors;
     let seeded = c["start_mode"] == "seed";
-    let partition = if seeded {
-        matrix.fit_seeded(g, iterations, c["seed"].as_u64().unwrap() as u32)
-    } else {
-        matrix.fit(g, iterations)
-    };
+    let rule = center_rule(c)?;
+    let seed = seeded.then(|| c["seed"].as_u64().unwrap() as u32);
+    let partition = matrix.partition(g, iterations, seed, rule);
     control.check()?;
     let info = partition.info;
     let mut size = vec![0usize; info.groups];
@@ -542,13 +608,19 @@ fn fit(op: &Operation, c: &Value, t: &Frame, control: &RunControl) -> Result<Fra
     for (i, item) in t.rows.iter().enumerate() {
         check_step(control, i)?;
         let cluster = partition.labels[i];
+        let medoid = cluster
+            .and_then(|j| partition.medoids.get(j))
+            .map(|&rep| &t.rows[rep]["object_id"]);
+        let distance = cluster.map(|_| 1. - partition.cosine[i]);
         out.push(json!({"object_id":item["object_id"],"group_id":cluster.map(|j|j+1),"group_size":cluster.map(|j|size[j]),
-            "distance_to_centroid":cluster.map(|_|1.-partition.cosine[i]),"unit":data.unit,
+            "distance_to_centroid":distance.filter(|_|medoid.is_none()),
+            "medoid_id":medoid,"distance_to_medoid":distance.filter(|_|medoid.is_some()),"unit":data.unit,
             "space_id":data.space,"exclusion":item["exclusion"]}),vec![Origin(0,i)])?;
     }
     out.audit = json!({"algorithm":info.method,"unit":data.unit,"space_id":data.space,
         "dimensions":matrix.width,"requested_k":g,"actual_k":size.len(),"iterations":info.iterations,"converged":info.converged,
-        "start_mode":c["start_mode"],"seed":seeded.then_some(&c["seed"]),"weighting":t.audit["weighting"],
+        "first_object":partition.initial.map(|i|&t.rows[i]["object_id"]),"order_field":t.audit["order_field"],
+        "start_mode":c["start_mode"],"seed":seed,"iteration_limit":iterations,"weighting":t.audit["weighting"],
         "excluded_count":info.zero_rows,"exclusions":{"zero_vector":info.zero_rows},"eligible":t.rows.len()-info.zero_rows});
     Ok(out)
 }
@@ -601,7 +673,7 @@ fn imported(op: &Operation, c: &Value, t: &Frame, control: &RunControl) -> Resul
         };
         out.push(
             json!({"object_id":obj,"group_id":tag,"group_size":null,"unit":unit,"space_id":null,
-            "distance_to_centroid":null,"exclusion":if tag.is_none(){Some("缺少组号")}else{None}}),
+            "distance_to_centroid":null,"medoid_id":null,"distance_to_medoid":null,"exclusion":if tag.is_none(){Some("缺少组号")}else{None}}),
             vec![Origin(0, i)],
         )?;
     }
@@ -625,19 +697,29 @@ fn summary(op: &Operation, t: &Frame, control: &RunControl) -> Result<Frame> {
     }
     let mut out = Frame::new(op.labels(), vec![])?;
     for (g, indices) in groups {
+        let medoid = &t.rows[indices[0]]["medoid_id"];
+        let measure = if medoid.is_null() {
+            "distance_to_centroid"
+        } else {
+            "distance_to_medoid"
+        };
         let distances = indices
             .iter()
-            .filter_map(|&i| Some((i, t.rows[i]["distance_to_centroid"].as_f64()?)))
+            .filter_map(|&i| Some((i, t.rows[i][measure].as_f64()?)))
             .collect::<Vec<_>>();
-        let closest = distances
-            .iter()
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|&(i, _)| &t.rows[i]["object_id"]);
+        let closest = if medoid.is_null() {
+            distances
+                .iter()
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|&(i, _)| &t.rows[i]["object_id"])
+        } else {
+            Some(medoid)
+        };
         let mean = (!distances.is_empty())
             .then(|| distances.iter().map(|x| x.1).sum::<f64>() / distances.len() as f64);
         out.push(
             json!({"group_id":g,"group_size":indices.len(),"share":indices.len() as f64/n as f64,
-            "assigned":n,"total":t.rows.len(),"closest_object":closest,"mean_distance":mean}),
+            "assigned":n,"total":t.rows.len(),"closest_object":closest,"mean_distance":mean,"distance_basis":mean.map(|_|measure)}),
             indices.into_iter().map(|i| Origin(0, i)).collect(),
         )?;
     }
@@ -825,10 +907,11 @@ pub(super) fn run(
 ) -> Result<Frame> {
     let rhs = || b.context("需要另一份成员表");
     match op.kind {
-        "term_matrix" => terms(c, a, control)?.build(op, control),
-        "vector_matrix" => dense(c, a, control)?.build(op, control),
+        "term_matrix" => terms(c, a, control)?.build(op, c, a, control),
+        "vector_matrix" => dense(c, a, control)?.build(op, c, a, control),
         "matrix_clusters" => fit(op, c, a, control),
         "matrix_neighbors" => neighbors::run(op, c, a, control),
+        "matrix_stability" => restarts::run(op, c, a, rhs()?, control),
         "matrix_projection" => projection(op, a, control),
         "map_members" => imported(op, c, a, control),
         "group_institutions" => {

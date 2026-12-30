@@ -708,6 +708,9 @@ pub struct TermDoc {
     pub year: Option<i64>,
     pub source: Arc<str>,
     pub term_count_in_doc: usize,
+    /// One-based position within the branch before the relation is sorted.
+    /// A document may produce many rows or none. Never use this as an ID.
+    pub document_order: usize,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct TermYear {

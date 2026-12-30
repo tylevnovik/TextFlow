@@ -181,6 +181,12 @@ impl Compatibility {
                 "全部关键词含两种统计范围。请改接逐篇关键词或项目关键词，避免把逐篇分数与汇总分数相加。"
             )
         }
+        if target.node_type == "matrix_stability" && input.port_id == "right_table_in" {
+            ensure!(
+                source.node_type == "matrix_clusters",
+                "稳定性检验需要能重新拟合的向量分组。已有固定成员请使用原空间评价或比较两份分组。"
+            );
+        }
         if target.node_type == "select_partition" {
             ensure!(
                 matches!(

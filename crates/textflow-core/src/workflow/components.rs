@@ -544,6 +544,9 @@ impl Workflow {
                 .definition(kind)
                 .with_context(|| format!("缺少节点 {kind}"))?;
             let id = g.add_for_corpus(def, pos, &ws.corpus);
+            if recipe.key == "groups" && kind == "term_matrix" {
+                g.node_mut(&id).unwrap().config["order_field"] = "document_order".into();
+            }
             if recipe.key == "partition" && i >= 2 {
                 let (name, title) = if i < 5 {
                     ("train", "训练集")

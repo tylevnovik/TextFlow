@@ -330,8 +330,8 @@ pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
         {
             Some(0)
         }
-        ("term_matrix", "id_field" | "term_field" | "count_field")
-        | ("vector_matrix", "id_field" | "vector_field")
+        ("term_matrix", "id_field" | "term_field" | "count_field" | "order_field")
+        | ("vector_matrix", "id_field" | "vector_field" | "order_field")
         | ("map_members", "id_field" | "group_field") => Some(0),
         ("edge_graph", "from_field" | "to_field" | "weight_field") => Some(0),
         ("map_terms", "term_field" | "weight_field")

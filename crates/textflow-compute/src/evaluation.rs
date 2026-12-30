@@ -4,7 +4,9 @@ mod geometry;
 mod scoring;
 use crate::{
     AnalysisTuning, ClusterInfo, Options, RunControl, StageRun, Tables,
-    features::spherical::Vectors, stability::adjusted_rand, tuning::EvaluationSpace,
+    features::spherical::{CenterRule, Vectors},
+    stability::adjusted_rand,
+    tuning::EvaluationSpace,
 };
 use anyhow::{Result, ensure};
 use geometry::Point;
@@ -48,9 +50,9 @@ pub(crate) fn evaluate_membership(
     )
 }
 
-/// Every replicate is compared with the deterministic partition of the same
-/// requested K. Empty rows never contribute to either partition.
-fn stability(
+/// Compare each replicate to the supplied partition with the same rule
+/// and requested K. Empty rows never contribute to either partition.
+pub(crate) fn stability(
     summary: &mut Value,
     data: &Vectors,
     labels: &[usize],
@@ -75,7 +77,9 @@ fn stability(
     for run in 0..cfg.stability_runs {
         data.control.check()?;
         let seed = cfg.evaluation_seed.wrapping_add(run as u32);
-        let fit = data.fit_seeded(requested, cfg.document_iterations, seed);
+        let rule = CenterRule::named(reference.method)
+            .ok_or_else(|| anyhow::anyhow!("该分组方法未定义如何重启"))?;
+        let fit = data.partition(requested, cfg.document_iterations, Some(seed), rule);
         data.control.check()?;
         let other = fit.labels.into_iter().flatten().collect::<Vec<_>>();
         ensure!(other.len() == labels.len(), "稳定性复算未覆盖相同的文档");
@@ -83,7 +87,7 @@ fn stability(
         minimum = minimum.min(ari);
         sum += ari;
         diagnostics.push(
-            json!({"requested_k":requested,"seed":seed,"cluster_count":fit.info.groups,
+            json!({"requested_k":requested,"seed":seed,"first_row":fit.initial.map(|i|i+1),"cluster_count":fit.info.groups,
             "converged":fit.info.converged,"iterations":fit.info.iterations,"ari":six(ari)}),
         );
     }

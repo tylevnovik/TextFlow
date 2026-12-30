@@ -416,3 +416,151 @@ fn neighbors_agree_with_full_order_for_every_signed_query() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn each_medoid_is_the_actual_minimum_total_loss_object_and_restarts_are_separate() -> Result<()> {
+    let input = frame(json!([
+        {"doc":"a","v":[4,0]}, {"doc":"b","v":[5,1]}, {"doc":"c","v":[3,-1]},
+        {"doc":"d","v":[-4,0]}, {"doc":"e","v":[-6,-1]}, {"doc":"f","v":[-4,2]}, {"doc":"g","v":[0,0]}
+    ]));
+    let matrix = run("vector_matrix", dense_params(), &input, None)?;
+    let mut settings = fit_params();
+    settings["cluster_method"] = "cosine_kmedoids".into();
+    let members = run("matrix_clusters", settings.clone(), &matrix, None)?;
+    assert_eq!(members.audit["algorithm"], "cosine_kmedoids");
+    assert_eq!(members.audit["actual_k"], 2);
+    assert_eq!(members.audit["excluded_count"], 1);
+    let coords = matrix
+        .rows
+        .iter()
+        .map(|r| serde_json::from_str::<Vec<f64>>(r["vector"].as_str().unwrap()).unwrap())
+        .collect::<Vec<_>>();
+    let distance = |i: usize, j: usize| {
+        1. - coords[i]
+            .iter()
+            .zip(&coords[j])
+            .map(|(a, b)| a * b)
+            .sum::<f64>()
+            .clamp(-1., 1.)
+    };
+    for (i, row) in members.rows.iter().enumerate() {
+        assert!(row["distance_to_centroid"].is_null());
+        if row["group_id"].is_null() {
+            assert!(row["medoid_id"].is_null() && row["distance_to_medoid"].is_null());
+            continue;
+        }
+        let group = members
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(j, m)| (m["group_id"] == row["group_id"]).then_some(j))
+            .collect::<Vec<_>>();
+        assert_eq!(group.len(), 3);
+        let loss = |j: usize| group.iter().map(|&u| distance(j, u)).sum::<f64>();
+        let &best = group
+            .iter()
+            .min_by(|&&a, &&b| loss(a).total_cmp(&loss(b)))
+            .unwrap();
+        assert_eq!(row["medoid_id"], members.rows[best]["object_id"]);
+        assert!((row["distance_to_medoid"].as_f64().unwrap() - distance(i, best)).abs() < 1e-12);
+    }
+    let summary = run("group_summary", json!({}), &members, None)?;
+    for row in &summary.rows {
+        assert_eq!(row["distance_basis"], "distance_to_medoid");
+        assert!(matches!(row["closest_object"].as_str(), Some("a" | "d")));
+    }
+    let regular = run("matrix_evaluation", eval_params(), &matrix, Some(&members))?;
+    assert!(regular.audit.get("stability_runs").is_none());
+    let restarts = json!({"evaluation_seed":42,"stability_runs":3});
+    let tested = run(
+        "matrix_stability",
+        restarts.clone(),
+        &matrix,
+        Some(&members),
+    )?;
+    assert_eq!(tested.rows.len(), 3);
+    assert_eq!(tested.audit["stability_runs"], 3);
+    for (i, row) in tested.rows.iter().enumerate() {
+        assert_eq!(row["objects"], 6);
+        assert_eq!(row["algorithm"], "cosine_kmedoids");
+        assert_eq!(row["seed"], 42 + i);
+        assert_eq!(tested.origins[i].len(), 12);
+        settings["start_mode"] = "seed".into();
+        settings["seed"] = (42 + i).into();
+        let second = run("matrix_clusters", settings.clone(), &matrix, None)?;
+        let pair = run("compare_members", json!({}), &members, Some(&second))?;
+        let independent = pair.rows[0]["adjusted_rand"].as_f64().unwrap();
+        assert!((independent - row["ari"].as_f64().unwrap()).abs() <= 1e-6);
+    }
+    let mut invalid = Frame::from_rows(members.rows.clone())?;
+    invalid.audit = members.audit.clone();
+    invalid.audit["space_id"] = "same_width_wrong_space".into();
+    assert!(
+        run(
+            "matrix_stability",
+            restarts.clone(),
+            &matrix,
+            Some(&invalid)
+        )
+        .is_err()
+    );
+    assert!(
+        run(
+            "matrix_stability",
+            json!({"evaluation_seed":u32::MAX,"stability_runs":2}),
+            &matrix,
+            Some(&members)
+        )
+        .is_err()
+    );
+    let mut trivial = fit_params();
+    trivial["groups"] = 1.into();
+    let single = run("matrix_clusters", trivial, &matrix, None)?;
+    assert!(run("matrix_stability", restarts, &matrix, Some(&single)).is_err());
+    settings["cluster_method"] = "arbitrary".into();
+    assert!(run("matrix_clusters", settings, &matrix, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn matrix_order_is_explicit_in_both_encodings_and_does_not_change_neighbor_ties() -> Result<()> {
+    let mut input = frame(json!([
+        {"doc":"c","v":[1,0],"position":3},{"doc":"a","v":[1,0],"position":"9"},
+        {"doc":"b","v":[1,0],"position":6}
+    ]));
+    let mut settings = dense_params();
+    settings["order_field"] = "position".into();
+    let build = |t: &Frame| run("vector_matrix", settings.clone(), t, None);
+    let matrix = build(&input)?;
+    assert_eq!(matrix.rows[0]["object_id"], "c");
+    assert_eq!(matrix.rows[2]["object_id"], "a");
+    assert_eq!(matrix.origins[2], [Origin(0, 1)]);
+    let links = run(
+        "matrix_neighbors",
+        json!({"neighbor_mode":"mutual","neighbors":1,"min_cosine":0.01}),
+        &matrix,
+        None,
+    )?;
+    assert_eq!(links.rows.len(), 1);
+    assert_eq!(links.rows[0]["source"], "a");
+    assert_eq!(links.rows[0]["target"], "b");
+    assert_eq!(links.origins[0], [Origin(0, 2), Origin(0, 1)]);
+    input.rows.reverse();
+    assert_eq!(build(&input)?.rows, matrix.rows);
+    for value in [json!(3), json!(-1), json!("bad"), json!(0.1), Value::Null] {
+        input.rows[0]["position"] = value;
+        assert!(build(&input).is_err());
+    }
+    let mut sparse = frame(json!([
+        {"doc":"a","term":"x","count":2,"position":8},
+        {"doc":"a","term":"y","count":1,"position":8},
+        {"doc":"c","term":"z","count":1,"position":2}
+    ]));
+    let params = json!({"id_field":"doc","term_field":"term","count_field":"count","weighting":"tf","axis":"document","order_field":"position"});
+    let table = run("term_matrix", params.clone(), &sparse, None)?;
+    assert_eq!(table.rows[0]["object_id"], "c");
+    assert_eq!(table.origins[1], [Origin(0, 0), Origin(0, 1)]);
+    sparse.rows[0]["position"] = json!(7);
+    assert!(run("term_matrix", params, &sparse, None).is_err());
+    Ok(())
+}

@@ -185,6 +185,32 @@ fn semantic_priority(keys: &[String]) -> &'static [&'static str] {
             "unit",
             "space_id",
         ]
+    } else if has("reference_groups") && has("ari") {
+        &[
+            "trial",
+            "ari",
+            "seed",
+            "objects",
+            "requested_k",
+            "reference_groups",
+            "cluster_count",
+            "iterations",
+            "converged",
+            "algorithm",
+            "space_id",
+        ]
+    } else if has("medoid_id") {
+        &[
+            "object_id",
+            "group_id",
+            "group_size",
+            "medoid_id",
+            "distance_to_medoid",
+            "distance_to_centroid",
+            "unit",
+            "exclusion",
+            "space_id",
+        ]
     } else if has("source_mass") {
         &[
             "source",
@@ -579,6 +605,14 @@ pub(super) fn semantic_name(s: &str) -> &str {
         "target_doc_id" => "目标文档",
         "source_unit_id" => "来源单元",
         "target_unit_id" => "目标单元",
+        "document_order" => "语料内次序",
+        "first_object" => "初始对象",
+        "medoid_id" => "代表对象编号",
+        "distance_to_medoid" => "距代表对象",
+        "distance_basis" => "距离基准",
+        "reference_groups" => "原分组数",
+        "trial" => "重启序号",
+        "ari" => "调整兰德指数",
         "neighbor_rank" => "正向近邻名次",
         "reverse_rank" => "反向近邻名次",
         "source_rank" => "来源端名次",

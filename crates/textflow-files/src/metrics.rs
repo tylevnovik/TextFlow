@@ -39,6 +39,7 @@ catalog! {
     Coverage("文档覆盖率","比例","含词文档数 ÷ 范围内文档数。分母包含没出现该词的文档。"),
     FirstYear("首次出现","年","本次统计范围里该词出现的最早已知年份。"),
     LastYear("末次出现","年","本次统计范围里该词出现的最晚已知年份。"),
+    DocumentOrder("语料内次序","序号","文档在当前分词路径中的位置，从 1 开始。排序词项长表时位置不变。可用于还原分组的初始化顺序，不能替代文档编号。"),
     WithinDoc("篇内词频","次","该文档内该词的实际出现次数。若限制篇内输出词数，汇总可见行会漏掉未入选的词。"),
     YearTf("年内词频","次","该年内出现的总次数。未列出的年份可能缺数据或未达输出门槛。"),
     YearDf("年内含词文档","篇","该年内有该词的文档数。同一篇只计一次。"),
@@ -58,6 +59,7 @@ catalog! {
     MixedScore("关键词得分","分值","先按 scope 区分篇内和项目，再比较同一范围、同一算法的分数。"),
     KeywordSupport("入选文档数","篇","逐篇提取中选中该词的文档数，受每篇取词数限制。全库直接计分时可能为空。"),
     Rank("原排名","名次","原计算范围中的顺序，从 1 开始。对输出行筛选或排序不会重新排名。"),
+    MedoidDistance("距代表对象","余弦距离","等于 1 减去与组内代表对象的余弦相似度。代表对象是组内总余弦距离最小的实际成员。"),
     Distance("距所在组中心","余弦距离","等于 1 减去与本组中心的余弦相似度。二维图上的距离不能替代它。"),
     Coordinate("投影坐标","坐标值","当前投影中的位置。不同投影可能旋转或翻转，不能按坐标逐点直接比较。"),
     GroupSize("组内成员数","个对象","同组的每一行重复列出本组大小。汇总时每组只取一次。"),
@@ -115,6 +117,7 @@ pub fn builtin(key: &str, column: &str) -> Option<Metric> {
         ("frequency_table", "first_year") => FirstYear,
         ("frequency_table", "last_year") => LastYear,
         ("term_document_table", "term_count_in_doc") => WithinDoc,
+        ("term_document_table", "document_order") => DocumentOrder,
         ("term_year_table", "tf_in_year") => YearTf,
         ("term_year_table", "df_in_year") => YearDf,
         ("term_year_table", "ratio_in_year") => YearShare,
@@ -139,10 +142,14 @@ pub fn builtin(key: &str, column: &str) -> Option<Metric> {
             | "selected_feature_terms",
             "rank",
         ) => Rank,
-        ("clustering_result" | "keyword_cluster_result", "distance_to_centroid") => Distance,
+        (
+            "clustering_result" | "keyword_cluster_result" | "matrix_members",
+            "distance_to_centroid",
+        ) => Distance,
         ("clustering_result" | "keyword_cluster_result" | "matrix_coordinates", "x" | "y") => {
             Coordinate
         }
+        ("matrix_members", "distance_to_medoid") => MedoidDistance,
         ("matrix_members" | "provided_members", "group_size") => GroupSize,
         ("institution_members", "document_count") => GroupSupport,
         ("institution_members", "credited_documents") => GroupCredit,
@@ -150,7 +157,7 @@ pub fn builtin(key: &str, column: &str) -> Option<Metric> {
         ("institution_members", "institution_share") => InstitutionShare,
         ("institution_members", "group_documents") => GroupPopulation,
         ("institution_members", "group_coverage") => GroupCoverage,
-        ("group_agreement", "adjusted_rand") => Agreement,
+        ("partition_trials", "ari") | ("group_agreement", "adjusted_rand") => Agreement,
         ("semantic_embedding" | "term_space" | "vector_space", "dimensions") => Dimension,
         ("classification_cells", "count") => Cell,
         ("classification_cells", "support") => Support,

@@ -34,6 +34,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
         return Basic;
     }
     match (kind, key) {
+        ("matrix_stability", "stability_runs") => Basic,
         (
             _,
             "seed"

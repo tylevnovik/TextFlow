@@ -15,8 +15,32 @@ pub(crate) struct Vectors {
     pub width: usize,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CenterRule {
+    Mean,
+    Medoid,
+}
+
+impl CenterRule {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mean => "spherical_kmeans",
+            Self::Medoid => "cosine_kmedoids",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Mean, Self::Medoid]
+            .into_iter()
+            .find(|c| c.name() == name)
+    }
+}
+
 pub(crate) struct Partition {
     pub labels: Vec<Option<usize>>,
+    /// An entry per occupied group for medoids, empty for means.
+    pub medoids: Vec<usize>,
+    pub initial: Option<usize>,
     pub centers: Vec<Row>,
     pub cosine: Vec<f64>,
     pub info: ClusterInfo,
@@ -245,30 +269,83 @@ impl Vectors {
         }
     }
 
-    pub fn fit(&self, requested: usize, max_iterations: usize) -> Partition {
-        self.fit_from(requested, max_iterations, None)
+    /// Alternate assignment and exact within-group medoid selection under
+    /// cosine dissimilarity. For unit x_j in a group of size m, its total
+    /// loss is m - dot(x_j, sum_i x_i). Visit each nonzero twice instead of
+    /// building a pairwise distance matrix. Ties stay with the first member.
+    fn recenter(
+        &self,
+        assignments: &[Option<usize>],
+        count: usize,
+        rule: CenterRule,
+        medoids: &mut Vec<usize>,
+        scratch: &mut [f64],
+    ) -> Vec<Row> {
+        if rule == CenterRule::Mean {
+            return self.means(assignments, count);
+        }
+        medoids.clear();
+        let mut members = vec![Vec::<usize>::new(); count];
+        for (i, label) in assignments.iter().enumerate() {
+            if let Some(g) = label {
+                members[*g].push(i);
+            }
+        }
+        for ids in members.into_iter().filter(|ids| !ids.is_empty()) {
+            for &i in &ids {
+                for &(j, v) in &self.rows[i] {
+                    scratch[j] += v;
+                }
+            }
+            let mut best = ids[0];
+            let mut score = f64::NEG_INFINITY;
+            for &i in &ids {
+                let s = dot(&self.rows[i], scratch);
+                if s > score {
+                    score = s;
+                    best = i;
+                }
+            }
+            medoids.push(best);
+            for i in ids {
+                for &(j, _) in &self.rows[i] {
+                    scratch[j] = 0.;
+                }
+            }
+        }
+        medoids.iter().map(|&i| self.rows[i].clone()).collect()
     }
 
-    /// For stability diagnostics only, vary the first nonempty direction.
-    /// All later seeding, convergence, weighting and tie handling are shared.
-    pub fn fit_seeded(&self, requested: usize, max_iterations: usize, seed: u32) -> Partition {
+    pub fn fit(&self, requested: usize, max_iterations: usize) -> Partition {
+        self.partition(requested, max_iterations, None, CenterRule::Mean)
+    }
+
+    /// Vary only the first nonempty direction. The remaining seeding,
+    /// convergence, weighting and tie handling stay the same for both rules.
+    fn seeded_row(&self, seed: u32) -> Option<usize> {
         let count = self.rows.iter().filter(|r| !r.is_empty()).count();
         // SplitMix64, with the modulo taken before casting on 32-bit hosts.
         let mut x = (seed as u64).wrapping_add(0x9e3779b97f4a7c15);
         x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
         x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
         let target = ((x ^ (x >> 31)) % count.max(1) as u64) as usize;
-        let first = self
-            .rows
+        self.rows
             .iter()
             .enumerate()
             .filter(|(_, r)| !r.is_empty())
             .nth(target)
-            .map(|(i, _)| i);
-        self.fit_from(requested, max_iterations, first)
+            .map(|(i, _)| i)
     }
 
-    fn fit_from(&self, requested: usize, max_iterations: usize, seed: Option<usize>) -> Partition {
+    pub fn partition(
+        &self,
+        requested: usize,
+        max_iterations: usize,
+        seed: Option<u32>,
+        rule: CenterRule,
+    ) -> Partition {
+        let seed = seed.and_then(|s| self.seeded_row(s));
+        let mut medoids = Vec::new();
         let n = self.rows.len();
         let mut labels = vec![None; n];
         let mut next = vec![None; n];
@@ -284,6 +361,7 @@ impl Vectors {
                 .max_by_key(|(i, r)| (r.len(), std::cmp::Reverse(*i)))
                 .map(|(i, _)| i)
         });
+        let initial = first;
         let mut groups = 0;
         while let Some(seed) = first {
             self.offer(
@@ -312,7 +390,13 @@ impl Vectors {
                 break;
             }
             iterations = step;
-            centers = self.means(&labels, groups);
+            centers = self.recenter(
+                &labels,
+                groups,
+                rule,
+                &mut medoids,
+                &mut scratch[..self.width],
+            );
             groups = centers.len();
             self.assign_all(&centers, &mut cosine, &mut next, &mut scratch);
             converged = next == labels;
@@ -322,7 +406,7 @@ impl Vectors {
             }
         }
         if !converged {
-            // Finish with means and distances for the assignments we report.
+            // Finish with centers and distances for the assignments we report.
             let mut mapping = vec![None; groups];
             for &group in labels.iter().flatten() {
                 mapping[group] = Some(0);
@@ -330,7 +414,13 @@ impl Vectors {
             for (id, entry) in mapping.iter_mut().flatten().enumerate() {
                 *entry = id;
             }
-            centers = self.means(&labels, groups);
+            centers = self.recenter(
+                &labels,
+                groups,
+                rule,
+                &mut medoids,
+                &mut scratch[..self.width],
+            );
             for g in labels.iter_mut().flatten() {
                 *g = mapping[*g].unwrap();
             }
@@ -356,7 +446,7 @@ impl Vectors {
             }
         }
         let info = ClusterInfo {
-            method: "spherical_kmeans",
+            method: rule.name(),
             requested,
             groups: centers.len(),
             zero_rows: labels.iter().filter(|g| g.is_none()).count(),
@@ -367,6 +457,8 @@ impl Vectors {
         };
         Partition {
             labels,
+            medoids,
+            initial,
             centers,
             cosine,
             info,
@@ -579,13 +671,22 @@ mod tests {
                 };
                 v.normalize();
                 let part = v.fit(8, 12);
+                let via_members = v.partition(8, 12, Some(41), CenterRule::Medoid);
                 let coords = v.coordinates();
-                (part.labels, part.cosine, coords)
+                (part.labels, part.cosine, coords, via_members)
             })
             .unwrap()
         };
-        let (l1, s1, c1) = run(1);
-        let (l6, s6, c6) = run(6);
+        let (l1, s1, c1, m1) = run(1);
+        let (l6, s6, c6, m6) = run(6);
+        assert_eq!(m1.labels, m6.labels);
+        assert_eq!(m1.medoids, m6.medoids);
+        assert!(
+            m1.cosine
+                .iter()
+                .zip(&m6.cosine)
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+        );
         assert_eq!(l1, l6);
         assert_eq!(
             s1.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),

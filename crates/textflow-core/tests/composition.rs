@@ -3216,15 +3216,38 @@ fn ntrs_three_weights_two_group_counts_share_each_matrix_and_publish_its_neighbo
     c.edge(&tok, "token_corpus", &filter, "token_corpus_in")?;
     let td = c.node("term_document_analysis", json!({}));
     c.edge(&filter, "filtered_token_corpus", &td, "token_corpus_in")?;
+    let control = c.node(
+        "document_clustering",
+        json!({"document_cluster_k":3,"document_weight":"tfidf","document_iterations":30}),
+    );
+    c.edge(
+        &filter,
+        "filtered_token_corpus",
+        &control,
+        "token_corpus_in",
+    )?;
+    let eval=c.node("cluster_evaluation",json!({"stability_runs":2,"evaluation_seed":42,"evaluation_distance":"euclidean","evaluation_space":"tfidf","silhouette_samples":0}));
+    c.edge(
+        &control,
+        "document_cluster_table",
+        &eval,
+        "document_cluster_table_in",
+    )?;
     let mut objects = Vec::new();
     for weight in ["tfidf", "binary", "sqrt"] {
-        let matrix = c.node("term_matrix", json!({"weighting":weight}));
+        let matrix = c.node(
+            "term_matrix",
+            json!({"weighting":weight,"order_field":"document_order"}),
+        );
         c.wire(&td, &matrix)?;
         let mut variants = Vec::new();
-        for k in [3, 5] {
+        for (method, k) in ["spherical_kmeans", "cosine_kmedoids"]
+            .into_iter()
+            .flat_map(|m| [3, 5].map(|k| (m, k)))
+        {
             let group = c.node(
                 "matrix_clusters",
-                json!({"groups":k,"document_iterations":30}),
+                json!({"groups":k,"document_iterations":30,"cluster_method":method}),
             );
             c.wire(&matrix, &group)?;
             let stats = c.node(
@@ -3233,7 +3256,13 @@ fn ntrs_three_weights_two_group_counts_share_each_matrix_and_publish_its_neighbo
             );
             c.edge(&matrix, "term_space", &stats, "left_table_in")?;
             c.edge(&group, "matrix_members", &stats, "right_table_in")?;
-            variants.push((group, stats, k));
+            let trial = c.node(
+                "matrix_stability",
+                json!({"evaluation_seed":42,"stability_runs":2}),
+            );
+            c.edge(&matrix, "term_space", &trial, "left_table_in")?;
+            c.edge(&group, "matrix_members", &trial, "right_table_in")?;
+            variants.push((group, stats, k, trial, method));
         }
         let neighbors = c.node(
             "matrix_neighbors",
@@ -3250,16 +3279,27 @@ fn ntrs_three_weights_two_group_counts_share_each_matrix_and_publish_its_neighbo
     c.run()?;
     c.open()?;
     assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    let direct = c.stored("clustering_result")?;
+    let stored = c.stored("cluster_evaluation_table")?;
+    assert_eq!(direct.len(), 240);
+    assert_eq!(stored[0]["silhouette_score"], 0.005212);
+    assert_eq!(stored[0]["stability_ari"], 0.043410);
     let mut unique = std::collections::BTreeSet::<String>::new();
     for (weight, matrix, variants, neighbors, edges) in &objects {
         let matrix_key = owning_key(&c, matrix, "term_space");
         let table = c.stored(&matrix_key)?;
         assert_eq!(table.len(), 240);
         let first = &table[0];
+        assert!(
+            direct
+                .iter()
+                .zip(&table)
+                .all(|(x, y)| x["doc_id"] == y["object_id"])
+        );
         assert_eq!(first["weighting"], *weight);
         assert_eq!(first["dimensions"], 838);
         assert!(unique.insert(field(first, "space_id").into()));
-        for (group, stats, k) in variants {
+        for (group, stats, k, trial, method) in variants {
             let members = c.stored(&owning_key(&c, group, "matrix_members"))?;
             let values = c.stored(&owning_key(&c, stats, "matrix_metrics"))?;
             assert_eq!(members.len(), table.len());
@@ -3271,16 +3311,51 @@ fn ntrs_three_weights_two_group_counts_share_each_matrix_and_publish_its_neighbo
             assert_eq!(values[0]["cluster_count"], *k);
             assert_eq!(values[0]["evaluation_dimensions"], first["dimensions"]);
             assert_eq!(values[0]["space_id"], first["space_id"]);
-            let expected = match (*weight, *k) {
-                ("tfidf", 3) => 0.005212,
-                ("tfidf", 5) => 0.006168,
-                ("binary", 3) => 0.040356,
-                ("binary", 5) => 0.029030,
-                ("sqrt", 3) => 0.006354,
-                ("sqrt", 5) => 0.012583,
-                _ => unreachable!(),
-            };
-            assert!((values[0]["silhouette_score"].as_f64().unwrap() - expected).abs() <= 1e-6);
+            let trials = c.stored(&owning_key(&c, trial, "partition_trials"))?;
+            assert_eq!(trials.len(), 2);
+            assert_eq!(trials[0]["seed"], 42);
+            assert_eq!(trials[1]["seed"], 43);
+            assert!(trials.iter().all(|r| r["algorithm"] == *method
+                && r["requested_k"] == *k
+                && r["space_id"] == first["space_id"]));
+            for row in &trials {
+                let first = row["first_row"].as_u64().context("seeded starting row")? as usize;
+                assert_eq!(row["first_object"], table[first - 1]["object_id"]);
+            }
+            let ari=c.last()["execution_plan"]["operations"][format!("@{trial}")]["details"]["stability_ari"].as_f64().context("mean of the two trials")?;
+            let silhouette = values[0]["silhouette_score"].as_f64().unwrap();
+            if *method == "spherical_kmeans" {
+                let (s, a) = match (*weight, *k) {
+                    ("tfidf", 3) => (0.005212, 0.043410),
+                    ("tfidf", 5) => (0.006168, 0.098599),
+                    ("binary", 3) => (0.040356, 0.799576),
+                    ("binary", 5) => (0.029030, 0.520633),
+                    ("sqrt", 3) => (0.006354, 0.011017),
+                    ("sqrt", 5) => (0.012583, 0.302056),
+                    _ => unreachable!(),
+                };
+                assert!((silhouette - s).abs() <= 1e-6);
+                assert!((ari - a).abs() <= 1e-6, "{weight} k={k} {ari} vs {a}");
+                if *weight == "tfidf" && *k == 3 {
+                    for (i, x) in direct.iter().enumerate() {
+                        for (j, y) in direct.iter().enumerate() {
+                            assert_eq!(
+                                x["cluster_id"] == y["cluster_id"],
+                                members[i]["group_id"] == members[j]["group_id"]
+                            );
+                        }
+                    }
+                }
+            } else {
+                for item in &members {
+                    let rep = members
+                        .iter()
+                        .find(|other| other["object_id"] == item["medoid_id"])
+                        .context("representative must be an input object")?;
+                    assert_eq!(item["group_id"], rep["group_id"]);
+                    assert!(item["distance_to_centroid"].is_null());
+                }
+            }
         }
         let pairs_key = owning_key(&c, neighbors, "neighbor_pairs");
         let pairs = c.stored(&pairs_key)?;
