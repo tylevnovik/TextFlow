@@ -8,6 +8,7 @@ pub(crate) mod catalog;
 pub(crate) mod coach;
 mod commands;
 mod components;
+mod inspection;
 mod labels;
 mod navigator;
 mod orb;
@@ -165,6 +166,9 @@ enum Drag {
     },
 }
 
+#[cfg(feature = "capture")]
+type ProbeCard = (String, Point<Pixels>);
+
 #[derive(Default)]
 pub struct Graph {
     pub draft: Workflow,
@@ -195,7 +199,9 @@ pub struct Graph {
     pending_camera: bool,
     traced_from: Option<(Camera, String)>,
     pub incremental: bool,
-    pub(crate) checking: Option<Task<()>>,
+    latest_nodes: std::collections::HashMap<String, usize>,
+    pub(crate) checking: Option<inspection::Pending>,
+    pub(crate) inspections: inspection::Lane,
 }
 pub(crate) fn category_title(kind: &str) -> &'static str {
     match kind {
@@ -217,6 +223,42 @@ fn category(p: Palette, kind: &str) -> (Icon, u32, &'static str) {
     (icon, color, category_title(kind))
 }
 impl Graph {
+    #[cfg(feature = "capture")]
+    pub(crate) fn probe_points(&self) -> (Point<Pixels>, ProbeCard, ProbeCard) {
+        let origin = self.bounds.get().origin;
+        let mut cards = self
+            .draft
+            .nodes
+            .iter()
+            .filter(|n| self.groups.visible(&n.node_id))
+            .map(|n| {
+                let (x, y) = self.camera.project(Position {
+                    x: self.axis.map(n.position.x),
+                    y: self.visual_y(n),
+                });
+                (
+                    n.node_id.clone(),
+                    origin + point(px(x + 55. * self.camera.z), px(y + 16. * self.camera.z)),
+                )
+            });
+        (
+            origin + point(px(10.), px(90.)),
+            cards.next().unwrap(),
+            cards.next().unwrap(),
+        )
+    }
+
+    pub(crate) fn index_latest(&mut self, ws: &Workspace) {
+        self.latest_nodes.clear();
+        if let Some(run) = ws.current_project.as_ref().and_then(Project::latest) {
+            self.latest_nodes.extend(
+                rows(&run["node_runs"])
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (field(n, "node_id").to_owned(), i)),
+            );
+        }
+    }
     pub fn load(&mut self, workflow: Option<&Workflow>, reset: bool) {
         self.checking = None;
         let reset = reset
@@ -283,7 +325,9 @@ impl Graph {
                 .draft
                 .nodes
                 .iter()
-                .filter(|n| (n.position.x - anchor.x).abs() < 20.)
+                .filter(|n| {
+                    self.groups.visible(&n.node_id) && (n.position.x - anchor.x).abs() < 20.
+                })
                 .fold((top, bottom), |(lo, hi), n| {
                     (
                         lo.min(self.visual_y(n) * SY),
@@ -451,6 +495,7 @@ impl Graph {
         self.release(true);
     }
     pub(crate) fn start_edit(&mut self) {
+        self.checking = None;
         self.cancel_gesture();
         if self.undo.len() >= 32 {
             self.undo.remove(0);
@@ -495,6 +540,7 @@ impl Graph {
         Ok(())
     }
     pub fn history(&mut self, forward: bool) {
+        self.checking = None;
         self.cancel_gesture();
         let fit = self.fit_workflow();
         let refit = (self.camera.z - fit.z).abs() < 0.0001
@@ -754,7 +800,8 @@ impl Studio {
         }
         cx.notify()
     }
-    fn node_status(&self, id: &str) -> &str {
+    fn node_status(&self, node: &Node) -> &str {
+        let id = node.node_id.as_str();
         if matches!(self.busy, Some(Op::RunWorkflow | Op::RunExperimentMatrix)) {
             return self
                 .node_progress
@@ -763,11 +810,9 @@ impl Studio {
         }
         self.project()
             .and_then(Project::latest)
-            .and_then(|r| {
-                rows(&r["node_runs"])
-                    .iter()
-                    .find(|item| item["node_id"] == id)
-            })
+            .filter(|r| r["workflow_id"] == self.graph.draft.workflow_id)
+            .and_then(|r| rows(&r["node_runs"]).get(*self.graph.latest_nodes.get(id)?))
+            .filter(|item| item["node_type"] == node.node_type && item["node_id"] == id)
             .map_or("", |n| field(n, "status"))
     }
     fn class(&self, n: &Node, p: Palette) -> (Icon, u32, &'static str) {
@@ -892,7 +937,7 @@ impl Studio {
             let id = n.node_id.clone();
             let on = g.groups.selected(&id, &g.selected);
             let (glyph, color, _) = self.class(n, p);
-            let status = self.node_status(&id);
+            let status = self.node_status(n);
             let tip = format!("{}  ·  {}", n.label, n.node_type);
             list = list.child(
                 tap(format!("tree-{id}"))

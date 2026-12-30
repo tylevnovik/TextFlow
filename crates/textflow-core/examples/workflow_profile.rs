@@ -26,14 +26,19 @@ fn bytes(root: &Path) -> Result<u64> {
 }
 
 fn main() -> Result<()> {
-    let id = "project-open-papers-01";
+    let id = match std::env::args().nth(2).as_deref() {
+        None | Some("papers") => "project-open-papers-01",
+        Some("patents") => "project-open-patents-02",
+        Some("mixed") => "project-open-mixed-03",
+        _ => anyhow::bail!("papers, patents, mixed"),
+    };
     let mode = std::env::args().nth(1).unwrap_or_else(|| "cold".into());
     ensure!(
         matches!(
             mode.as_str(),
-            "cold" | "hot" | "layout" | "inspect" | "style" | "evidence"
+            "cold" | "hot" | "layout" | "inspect" | "style" | "evidence" | "verify"
         ),
-        "cold, hot, layout, inspect, style, evidence"
+        "cold, hot, layout, inspect, style, evidence, verify"
     );
     textflow_core::prefer_threads(4);
     let temp = tempfile::tempdir()?;
@@ -55,7 +60,7 @@ fn main() -> Result<()> {
     let mut g = ws.workflow().context("missing graph")?.clone();
     let p = ws.current_project.as_ref().unwrap();
     let args = json!({"project_id":id,"run_mode":"incremental","execution_mode":"rust"});
-    if !matches!(mode.as_str(), "cold" | "inspect" | "evidence") {
+    if !matches!(mode.as_str(), "cold" | "inspect" | "evidence" | "verify") {
         session.execute(RunWorkflow, &args, |_| {})?;
     }
     if mode == "layout" || mode == "style" {
@@ -115,6 +120,18 @@ fn main() -> Result<()> {
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )?;
     let mut select=db.prepare("SELECT result_key, payload_json_gz FROM result_tables WHERE result_key<>'report_files' ORDER BY result_key")?;
+    if mode == "verify" {
+        let mut cursor = select.query([])?;
+        let mut snapshot = json!({});
+        while let Some(row) = cursor.next()? {
+            let key = row.get::<_, String>(0)?;
+            let bytes = row.get::<_, Vec<u8>>(1)?;
+            let decompressed = flate2::read::GzDecoder::new(&bytes[..]);
+            snapshot[key] = serde_json::from_reader(decompressed)?;
+        }
+        println!("{snapshot}");
+        return Ok(());
+    }
     let mut hash = Sha256::new();
     let mut cursor = select.query([])?;
     while let Some(row) = cursor.next()? {
@@ -124,6 +141,10 @@ fn main() -> Result<()> {
     println!(
         "{}",
         json!({"mode":mode,"nodes":g.nodes.len(),"elapsed_ms":elapsed,
+        "compute_ms":r["execution_plan"]["total_compute_ms"],
+        "analysis_hit":r["execution_plan"]["analysis_reuse_source"].is_string(),
+        "whole_hit":r["execution_plan"]["result_reuse_source"].is_string(),
+        "checkpoint_hits":r["execution_plan"]["checkpoint_hits"].as_object().map_or(0,|m|m.len()),
         "added_bytes":delta,"hits":rows(&r["node_runs"]).iter().filter(|n|n["cache_hit"]==true).count(),
         "tables_sha256":hash.finalize().iter().fold(String::new(), |mut out,b| {use std::fmt::Write; write!(&mut out,"{b:02x}").unwrap();out}),"counts":p.result_counts})
     );

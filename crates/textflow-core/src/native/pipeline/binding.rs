@@ -1,5 +1,6 @@
 //! Frozen, display-independent evidence from a compiled plan. Never recompile today's
 //! graph to describe an older run, and never copy input text or arbitrary plugin options.
+mod delta;
 mod parameters;
 use super::{Plan, outputs, plan::SINKS};
 use crate::workflow::Node;
@@ -21,6 +22,10 @@ pub struct NodeBinding {
     pub settings: BTreeMap<String, String>,
     #[serde(default)]
     pub engine: String,
+    /// An explanation aid only. The execution cache uses its own complete
+    /// input identity. Do not use this digest as proof that data is current.
+    #[serde(default)]
+    pub configuration: String,
     #[serde(default)]
     pub parameters: Vec<parameters::Setting>,
     pub notices: Vec<String>,
@@ -69,6 +74,7 @@ impl Plan {
             } else {
                 rounds[pass - 1]
             };
+            b.configuration = textflow_compute::fingerprint(&(kind, &n.config)).unwrap_or_default();
             b.explain(n, opt);
             b.resolve(n, opt);
             for (parent, edge) in self.wires(n) {

@@ -8025,6 +8025,7 @@ version = "0.4.6"
 dependencies = [
  "anyhow",
  "async-channel",
+ "async-lock",
  "csv",
  "dirs 6.0.0",
  "embed-resource",

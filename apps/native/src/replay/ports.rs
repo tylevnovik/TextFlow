@@ -258,6 +258,35 @@ impl Host {
             );
             self.port_pair(&empty, "table_input", "map_terms", cx)
                 .await?;
+            // Hold the background lane so cancellation and late completion
+            // are deterministic, even on a very fast machine.
+            let gate = self.update(cx, |s, _, _| s.graph.inspections.clone())?;
+            let hold = gate.try_lock_arc().context("busy preflight lane")?;
+            self.key("f5", cx)?;
+            ensure!(self.update(cx, |s, _, _| s.graph.checking.is_some())?);
+            self.key("escape", cx)?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.checking.is_none()
+                    && s.graph.draft.edges.is_empty())?,
+                "cancelled preflight must not install a wire"
+            );
+            self.key("f5", cx)?;
+            self.update(cx, |s, _, cx| {
+                s.graph.start_edit();
+                s.graph.draft.name.push_str(" v2");
+                s.graph.history(false);
+                cx.notify();
+            })?;
+            drop(hold);
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.checking.is_none()
+                    && s.editor.is_none()
+                    && s.busy.is_none()
+                    && s.graph.draft.edges.is_empty()
+                    && !s.graph.dirty)?,
+                "old check survived an undo"
+            );
             self.key("ctrl-k", cx)?;
             self.frame(&format!("{prefix}-wire-preview"), cx).await?;
             ensure!(
@@ -607,6 +636,34 @@ impl Host {
         );
         self.frame("compact-table-inspector", cx).await?;
         self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.update(cx, |s, w, cx| {
+            s.graph.center(&source);
+            w.focus(&s.focus, cx);
+            s.edit_node(w, cx)
+        })?;
+        self.ready(cx).await?;
+        self.enter("table_text", &csv.replacen("统计", "计数", 1), cx)?;
+        self.submit(cx).await?;
+        self.update(cx, |s, w, cx| {
+            s.graph.center(&mapping);
+            w.focus(&s.focus, cx);
+            cx.notify();
+        })?;
+        self.ready(cx).await?;
+        self.click("node-output", 0, cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                .form
+                .fields
+                .iter()
+                .any(|f| f.label.contains("与当时相比"))))?,
+            "same-length upstream edits must be visible"
+        );
+        self.frame("compact-edited-upstream", cx).await?;
+        self.key("escape", cx)?;
+        self.key("ctrl-z", cx)?;
         self.ready(cx).await?;
         Ok(())
     }

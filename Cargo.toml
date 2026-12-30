@@ -19,6 +19,7 @@ anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 async-channel = "2"
+async-lock = "3"
 gpui-liquid-glass = { version = "=0.3.2", default-features = false, git = "https://github.com/tylevnovik/gpui-liquid-glass", rev = "34838d6f023d0088ae89738b047e981b3a6bd8de" }
 
 # The host and the glass components must share this exact renderer.

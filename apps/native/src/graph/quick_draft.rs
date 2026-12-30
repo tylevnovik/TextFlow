@@ -147,31 +147,21 @@ impl Studio {
         let options = workflow_options(meta);
         if ids.len() >= 4096 {
             let stamp = meta["input_sha256"].clone();
-            let ws = self.ws.clone();
             self.notice.done("正在核对统计范围和流程参数…");
-            self.graph.checking = Some(cx.spawn_in(w, async move |this, cx| {
-                let (ws, candidate) = cx
-                    .background_spawn(async move {
-                        let candidate = ws.quick_workflow(ids, dictionary, &options);
-                        (ws, candidate)
-                    })
-                    .await;
-                let _ = this.update_in(cx, move |s, w, cx| {
-                    s.graph.checking = None;
-                    if s.page == Page::Results
-                        && s.editor.is_none()
-                        && s.busy.is_none()
-                        && std::sync::Arc::ptr_eq(&s.ws, &ws)
-                        && s.analysis
-                            .quick
-                            .as_ref()
-                            .is_some_and(|m| m["input_sha256"] == stamp)
+            self.inspect_draft(
+                move |ws, _, _| ws.quick_workflow(ids, dictionary, &options),
+                move |s, candidate, w, cx| {
+                    if s.analysis
+                        .quick
+                        .as_ref()
+                        .is_some_and(|m| m["input_sha256"] == stamp)
                     {
                         s.quick_draft_confirmation(candidate, w, cx);
                     }
-                });
-            }));
-            cx.notify();
+                },
+                w,
+                cx,
+            );
             return;
         }
         let candidate = self.ws.quick_workflow(ids, dictionary, &options);

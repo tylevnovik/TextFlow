@@ -1,7 +1,6 @@
 //! A selection chooses outlets; the core resolves dependencies. Eligibility
 //! and the full canvas digest are checked once more inside the worker.
 use super::*;
-use std::sync::Arc;
 use workflow::Target;
 
 struct Preview {
@@ -85,24 +84,13 @@ impl Studio {
             return;
         }
         let marked = self.graph.marked();
-        let g = self.graph.draft.clone();
-        let ws = self.ws.clone();
-        self.graph.checking = Some(cx.spawn_in(w, async move |this, cx| {
-            let (result, ws, g, marked) = cx
-                .background_spawn(async move {
-                    let result = preview(&ws, &g, &marked);
-                    (result, ws, g, marked)
-                })
-                .await;
-            let _ = this.update_in(cx, move |s, w, cx| {
-                s.graph.checking = None;
-                if s.page != Page::Workflow
-                    || s.editor.is_some()
-                    || s.busy.is_some()
-                    || !Arc::ptr_eq(&s.ws, &ws)
-                    || g != s.graph.draft
-                    || marked != s.graph.marked()
-                {
+        self.inspect_draft(
+            move |ws, draft, _| {
+                let result = preview(ws, draft, &marked);
+                (marked, result)
+            },
+            |s, (marked, result), w, cx| {
+                if marked != s.graph.marked() {
                     return;
                 }
                 match result {
@@ -117,8 +105,10 @@ impl Studio {
                         cx,
                     ),
                 }
-            });
-        }));
+            },
+            w,
+            cx,
+        );
     }
     fn show_targets(&mut self, plan: Preview, w: &mut Window, cx: &mut Context<Self>) {
         let Preview {

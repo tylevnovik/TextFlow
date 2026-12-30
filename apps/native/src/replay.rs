@@ -24,6 +24,7 @@ mod orb;
 mod page_tours;
 mod pickers;
 mod ports;
+mod scale_graph;
 mod semantic;
 mod topics;
 mod tutorial;
@@ -46,6 +47,7 @@ pub fn requested() -> bool {
     let pickers = source.as_deref() == Some(std::ffi::OsStr::new("--pickers"));
     let modals = source.as_deref() == Some(std::ffi::OsStr::new("--modals"));
     let nodes = source.as_deref() == Some(std::ffi::OsStr::new("--nodes"));
+    let graph_scale = source.as_deref() == Some(std::ffi::OsStr::new("--graph-scale"));
     let figures = source.as_deref() == Some(std::ffi::OsStr::new("--figures"));
     let ports = source.as_deref() == Some(std::ffi::OsStr::new("--ports"));
     let feedback = source.as_deref() == Some(std::ffi::OsStr::new("--feedback"));
@@ -93,6 +95,7 @@ pub fn requested() -> bool {
         || node_library
         || ports
         || figures
+        || graph_scale
         || feedback
         || topics
         || nodes;
@@ -181,6 +184,14 @@ pub fn requested() -> bool {
                 fs::write(
                     host.output.join("verified.txt"),
                     "GPUI feedback workflow complete",
+                )?;
+                return Ok(());
+            }
+            if graph_scale {
+                host.graph_scale(cx).await?;
+                fs::write(
+                    host.output.join("verified.txt"),
+                    "GPUI graph input frames complete",
                 )?;
                 return Ok(());
             }

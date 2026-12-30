@@ -293,6 +293,7 @@ impl Studio {
             self.notice = Notice::default();
         }
         self.ws = ws.into();
+        self.graph.index_latest(&self.ws);
         self.models.reset_inventory();
         self.ready = true;
         if changed {
@@ -772,9 +773,10 @@ impl Studio {
             self.notice.attention("请先添加文档或导入语料");
             return;
         }
-        if !self.check_graph(false, w, cx) {
-            return;
-        }
+        self.check_graph(false, w, cx);
+    }
+
+    pub(crate) fn run_checked(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         // Avoid auto-saving a dirty workflow when there is no room to start.
         // The worker repeats this check independently at execution time.
         if !self.live_budget().is_ok_and(|b| b.usable_bytes != Some(0)) {
@@ -864,6 +866,9 @@ impl Studio {
             if dest != Page::Projects || !self.reference_navigation() {
                 self.coach_leave_courses(cx);
             }
+        }
+        if self.page != dest {
+            self.graph.checking = None;
         }
         self.page = dest;
         for h in [&self.scroll, &self.aux, &self.inspector] {
@@ -962,6 +967,12 @@ impl Studio {
             } else if k == "enter" && ctrl && !e.is_held {
                 self.commit_form(w, cx)
             }
+            return;
+        }
+        if k == "escape" && self.graph.checking.is_some() {
+            self.cancel_inspection(cx);
+            cx.stop_propagation();
+            w.prevent_default();
             return;
         }
         if ctrl && k == "p" && !e.is_held {
@@ -1364,10 +1375,13 @@ impl Studio {
             .child(finder);
         bar = bar.child(finder);
         let run = || {
+            let checking = self.graph.checking.is_some();
             button(
                 "run",
-                Icon::Play,
-                if self.graph.dirty {
+                if checking { Icon::X } else { Icon::Play },
+                if checking {
+                    "取消检查"
+                } else if self.graph.dirty {
                     "保存并运行"
                 } else {
                     "运行流程"
@@ -1376,7 +1390,13 @@ impl Studio {
                 cx,
             )
             .guided(self, p)
-            .on_click(cx.listener(|s, _, w, cx| s.run(w, cx)))
+            .on_click(cx.listener(move |s, _, w, cx| {
+                if checking {
+                    s.cancel_inspection(cx);
+                } else {
+                    s.run(w, cx);
+                }
+            }))
         };
         let import = |primary| {
             button("import", Icon::FileUp, "导入语料", primary, cx)

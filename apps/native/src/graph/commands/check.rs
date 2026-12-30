@@ -2,31 +2,78 @@ use super::*;
 
 impl Studio {
     /// Explicit inspection is also available before migrating a legacy workflow.
-    pub fn check_graph(
+    pub fn check_graph(&mut self, always_show: bool, w: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::atomic::Ordering;
+        if self.busy.is_some() {
+            self.notice.attention("请等待当前任务完成");
+            cx.notify();
+            return;
+        }
+        let editable = coach::editable(self).is_ok();
+        let position = self.graph.insertion_position();
+        self.inspect_draft(
+            move |ws, draft, cancelled| {
+                let stop = || cancelled.load(Ordering::Acquire);
+                let mut result = ws.inspect_workflow(draft);
+                let mut choices = None;
+                let mut connected = None;
+                if result.is_err() && editable && !stop() {
+                    let wiring = draft.wiring_while(ws, || !stop());
+                    if !wiring.choices.is_empty() || (always_show && !wiring.automatic.is_empty()) {
+                        choices = Some(wiring);
+                    } else if let Some(first) = wiring.automatic.first()
+                        && !stop()
+                        && let Ok(next) = draft.with_wires(ws, &wiring.automatic)
+                    {
+                        result = ws.inspect_workflow(&next);
+                        connected = Some((next, first.to_node.clone(), wiring.automatic.len()));
+                    }
+                }
+                let graph = connected.as_ref().map_or(draft, |(g, _, _)| g);
+                let repair = (choices.is_none() && result.is_err() && !stop())
+                    .then(|| graph.tokenizer_repair(ws, position))
+                    .flatten();
+                let input = result
+                    .as_ref()
+                    .ok()
+                    .filter(|_| always_show && !stop())
+                    .map(|plan| (plan.preview_input(&ws.corpus), plan.forecast(ws)));
+                (choices, connected, repair, result, input)
+            },
+            move |s, (choices, connected, repair, result, input), w, cx| {
+                if let Some(wiring) = choices {
+                    if coach::editable(s).is_ok() {
+                        s.resolve_wires(wiring, w, cx);
+                    }
+                    return;
+                }
+                if let Some((draft, id, count)) = connected {
+                    if coach::editable(s).is_err() {
+                        return;
+                    }
+                    s.graph.install_connection(draft, &id);
+                    s.notice.done(format!(
+                        "已补齐 {count} 条连接。Ctrl+K 查看依据，Ctrl+Z 可撤销"
+                    ));
+                }
+                s.finish_check(result, repair, input, w, cx);
+            },
+            w,
+            cx,
+        );
+    }
+
+    fn finish_check(
         &mut self,
-        always_show: bool,
+        result: Result<textflow_core::Inspection, textflow_core::Issue>,
+        repair: Option<(Workflow, ConnectionRoute, String)>,
+        input: Option<(
+            textflow_core::InputPreview,
+            textflow_core::resources::Forecast,
+        )>,
         w: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
-        self.graph.checking = None;
-        let mut result = self.ws.inspect_workflow(&self.graph.draft);
-        if result.is_err() && coach::editable(self).is_ok() {
-            let wiring = self.graph.draft.wiring(&self.ws);
-            if !wiring.choices.is_empty() || (always_show && !wiring.automatic.is_empty()) {
-                self.resolve_wires(wiring, w, cx);
-                return false;
-            }
-            if let Some(first) = wiring.automatic.first()
-                && let Ok(next) = self.graph.draft.with_wires(&self.ws, &wiring.automatic)
-            {
-                self.graph.install_connection(next, &first.to_node);
-                self.notice.done(format!(
-                    "已补齐 {} 条连接。Ctrl+K 查看依据，Ctrl+Z 可撤销",
-                    wiring.automatic.len()
-                ));
-                result = self.ws.inspect_workflow(&self.graph.draft);
-            }
-        }
+    ) {
         let plan = match result {
             Err(issue) => {
                 if self.page != Page::Workflow {
@@ -40,10 +87,6 @@ impl Studio {
                         detail.push(Item::note("已定位节点", n.label.clone()));
                     }
                 }
-                let repair = self
-                    .graph
-                    .draft
-                    .tokenizer_repair(&self.ws, self.graph.insertion_position());
                 if let Some((_, route, target)) = &repair {
                     let label = self
                         .graph
@@ -66,11 +109,11 @@ impl Studio {
                     });
                 }
                 self.show(form, w, cx);
-                return false;
+                return;
             }
             Ok(plan) => plan,
         };
-        if !always_show {
+        if input.is_none() {
             let missing = plan
                 .models
                 .iter()
@@ -94,7 +137,7 @@ impl Studio {
                     w,
                     cx,
                 );
-                return false;
+                return;
             }
         }
         if let Some(node) = self.graph.draft.nodes.iter().find(|node| {
@@ -131,40 +174,13 @@ impl Studio {
             });
             self.graph.center(&id);
             self.show(form, w, cx);
-            return false;
+            return;
         }
-        if !always_show {
-            return true;
-        }
-        if self.ws.corpus.len() >= 4096 {
-            let current = self.ws.clone();
-            let draft = self.graph.draft.clone();
-            self.graph.checking = Some(cx.spawn_in(w, async move |this, cx| {
-                let (plan, input, current) = cx
-                    .background_spawn(async move {
-                        let input = plan.preview_input(&current.corpus);
-                        let forecast = plan.forecast(&current);
-                        (plan, (input, forecast), current)
-                    })
-                    .await;
-                let _ = this.update_in(cx, move |s, w, cx| {
-                    s.graph.checking = None;
-                    if s.page == Page::Workflow
-                        && s.editor.is_none()
-                        && s.busy.is_none()
-                        && std::sync::Arc::ptr_eq(&s.ws, &current)
-                        && s.graph.draft == draft
-                    {
-                        s.show_check(plan, input, w, cx);
-                    }
-                });
-            }));
+        if let Some(details) = input {
+            self.show_check(plan, details, w, cx)
         } else {
-            let input = plan.preview_input(&self.ws.corpus);
-            let forecast = plan.forecast(&self.ws);
-            self.show_check(plan, (input, forecast), w, cx);
+            self.run_checked(w, cx)
         }
-        true
     }
 
     fn show_check(

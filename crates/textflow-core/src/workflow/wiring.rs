@@ -60,6 +60,11 @@ impl Node {
 
 impl Workflow {
     pub fn wiring(&self, ws: &Workspace) -> Wiring {
+        self.wiring_while(ws, || true)
+    }
+
+    /// Interruption discards every proposal, including automatic edits.
+    pub fn wiring_while(&self, ws: &Workspace, proceed: impl Fn() -> bool) -> Wiring {
         let mut proposed = Vec::new();
         let mut choices = Vec::new();
         let linked: HashSet<_> = self
@@ -92,6 +97,9 @@ impl Workflow {
                 let selector = target.selector(input);
                 let mut options = Vec::new();
                 for &(source, output) in &producers {
+                    if !proceed() {
+                        return Wiring::default();
+                    }
                     if source.node_id == target.node_id
                         || !ws.port_compatibility.can_link(output, input)
                         || !matches!(

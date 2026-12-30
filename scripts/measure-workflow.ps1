@@ -39,14 +39,16 @@ try {
                     if($proc.ExitCode -ne 0){ throw "Failed $tag. See $logPath" }
                     $record = Get-Content -LiteralPath $jsonPath -Raw | ConvertFrom-Json
                     $elapsed = if ($mode -eq 'inspect') { ($record.times_ms | Measure-Object -Average).Average } else { $record.elapsed_ms }
-                    [PSCustomObject]@{iteration=$iteration;mode=$mode;build=$build;elapsed_ms=$elapsed;peak_bytes=$peak;added_bytes=$record.added_bytes;cache_hits=$record.hits;tables_sha256=$record.tables_sha256}
+                    [PSCustomObject]@{iteration=$iteration;mode=$mode;build=$build;elapsed_ms=$elapsed;peak_bytes=$peak;added_bytes=$record.added_bytes;cache_hits=$record.hits;compute_ms=$record.compute_ms;analysis_hit=$record.analysis_hit;whole_hit=$record.whole_hit;checkpoint_hits=$record.checkpoint_hits;tables_sha256=$record.tables_sha256}
                 } finally {
                     $proc.Dispose()
                 }
             }
         }
     }
-    $measurements | Export-Csv -NoTypeInformation -Encoding utf8 -LiteralPath (Join-Path $folder 'samples.csv')
+    $csvOptions = @{}
+    if ($PSVersionTable.PSVersion.Major -lt 6) { $csvOptions['NoTypeInformation'] = $true }
+    $measurements | Export-Csv @csvOptions -Encoding utf8 -LiteralPath (Join-Path $folder 'samples.csv')
 } finally {
     $env:TEMP = $oldTemp
     $env:TMP = $oldTmp

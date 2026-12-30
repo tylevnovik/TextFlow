@@ -102,62 +102,143 @@ fn binding(n: &Value) -> Option<NodeBinding> {
     serde_json::from_value(n.get("binding")?.clone()).ok()
 }
 
-fn status(draft: &workflow::Workflow, r: &Value) -> &'static str {
+fn status(draft: &Workflow, r: &Value) -> (&'static str, bool) {
     if r["workflow_id"] != draft.workflow_id {
-        return "其他工作流的历史快照。";
+        return ("其他工作流的历史快照。", false);
     }
+    let current = draft.snapshot_hash().ok();
     if let Some(source) = r["target_scope"]["canvas_hash"].as_str() {
-        return if draft.snapshot_hash().as_deref().ok() == Some(source) {
-            "局部运行。画布与当时一致，只有目标及所需上游经过验证。"
+        return if current.as_deref() == Some(source) {
+            (
+                "局部运行。画布与当时一致，只有目标及所需上游经过验证。",
+                false,
+            )
         } else {
-            "这是局部运行的历史结果，当前画布已改动。"
+            ("这是局部运行的历史结果，当前画布已改动。", true)
         };
     }
     let Some(hash) = r["workflow_hash"].as_str().filter(|h| !h.is_empty()) else {
-        return "旧记录未保存工作流摘要，无法确认是否与当前草稿一致。";
+        return ("旧记录未保存工作流摘要，无法确认是否与当前草稿一致。", true);
     };
-    if draft.snapshot_hash().as_deref().ok() == Some(hash) {
-        "工作流与当前草稿一致。语料和词表以运行当时为准。"
+    if current.as_deref() == Some(hash) {
+        ("工作流与当前草稿一致。语料和词表以运行当时为准。", false)
     } else {
-        "当前草稿与当时的工作流不同。以下为旧结果，重新运行后才能看到新结果。"
+        (
+            "当前草稿与当时的工作流不同。以下为旧结果，重新运行后才能看到新结果。",
+            true,
+        )
     }
 }
 
-pub(super) fn record(s: &Studio, r: &Value, n: &Value) -> Vec<Item> {
+struct Current {
+    binding: Option<NodeBinding>,
+    differences: Vec<[String; 2]>,
+    incomplete: Option<String>,
+}
+
+fn inspect(ws: &Workspace, draft: &Workflow, id: &str, past: Option<&Value>) -> Current {
+    let mut incomplete = None;
+    let check = match ws.inspect_workflow(draft) {
+        Ok(plan) => Some(plan),
+        Err(issue) => {
+            incomplete = Some(issue.message);
+            // An unfinished neighbor must not hide a valid binding.
+            draft.node(id).filter(|n| n.can_target()).and_then(|n| {
+                let port = n.outputs.iter().find(|p| n.port_enabled(&p.port_id))?;
+                let sub = draft
+                    .for_targets(&[workflow::Target::new(n, &port.port_id)])
+                    .ok()?;
+                ws.inspect_workflow(&sub).ok()
+            })
+        }
+    };
+    let mut bindings = check.map(|plan| plan.bindings).unwrap_or_default();
+    let differences = past
+        .map(|run| bindings.changes(draft, run, id))
+        .unwrap_or_default();
+    Current {
+        binding: bindings.nodes.remove(id),
+        differences,
+        incomplete,
+    }
+}
+
+pub(super) struct Review {
+    status: &'static str,
+    current: Option<Current>,
+}
+
+impl Studio {
+    pub fn node_detail(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let archive = self.history.index;
+        if self.page != Page::Workflow {
+            if let Some(run) = self.project().and_then(|p| p.run_history.get(archive)) {
+                self.show_node_detail(
+                    index,
+                    Review {
+                        status: status(&self.graph.draft, run).0,
+                        current: None,
+                    },
+                    w,
+                    cx,
+                );
+            }
+            return;
+        }
+        let id = self.graph.selected.clone();
+        self.inspect_draft(
+            move |ws, draft, _| {
+                let run = ws.current_project.as_ref()?.run_history.get(archive)?;
+                let n = rows(&run["node_runs"]).get(index)?;
+                let (status, changed) = status(draft, run);
+                let current = (changed
+                    && n["node_id"] == id
+                    && draft
+                        .node(&id)
+                        .is_some_and(|node| n["node_type"] == node.node_type))
+                .then(|| inspect(ws, draft, &id, Some(run)));
+                Some((id, Review { status, current }))
+            },
+            move |s, result, w, cx| {
+                if let Some((id, review)) = result
+                    && s.history.index == archive
+                    && s.graph.selected == id
+                {
+                    s.show_node_detail(index, review, w, cx);
+                }
+            },
+            w,
+            cx,
+        );
+    }
+}
+
+pub(super) fn record(r: &Value, n: &Value, review: Review) -> Vec<Item> {
     let mut fields = vec![Item::note(
         "正在查看历史记录",
-        format!("{}\n{}", field(r, "run_id"), status(&s.graph.draft, r)),
+        format!("{}\n{}", field(r, "run_id"), review.status),
     )];
-    let draft = &s.graph.draft;
     let id = field(n, "node_id");
-    if s.page == Page::Workflow
-        && r["workflow_id"] == draft.workflow_id
-        && draft
-            .node(id)
-            .is_some_and(|node| n["node_type"] == node.node_type)
-        && draft
-            .snapshot_hash()
-            .as_deref()
-            .ok()
-            .is_none_or(|h| r["target_scope"]["canvas_hash"] != h)
-        && draft
-            .snapshot_hash()
-            .ok()
-            .is_none_or(|h| r["workflow_hash"] != h)
-    {
+    if let Some(current) = review.current {
         fields.push(Item::note(
             "当前草稿 · 尚未验证新结果",
             "这里列出当前接线，供对照。下方产物仍来自所选历史运行。",
         ));
-        match s.ws.inspect_workflow(draft) {
-            Ok(plan) => {
-                if let Some(b) = plan.bindings.nodes.get(id) {
-                    describe(&mut fields, b, None);
-                } else {
-                    fields.push(Item::note("当前节点", "不在执行路径上。"));
-                }
+        if let Some(issue) = current.incomplete {
+            fields.push(Item::note("整张画布尚未就绪", issue));
+        }
+        if let Some(b) = current.binding {
+            if current.differences.is_empty() {
+                fields.push(Item::note("本步及上游","未发现接线和节点配置变化。语料、词表、模型或引用文件是否变化，仍需运行时核对。"));
+            } else {
+                fields.push(Item::paired_note(
+                    "与当时相比 · 原值 → 当前",
+                    current.differences,
+                ));
             }
-            Err(issue) => fields.push(Item::note("草稿尚未就绪", issue.message)),
+            describe(&mut fields, &b, None);
+        } else {
+            fields.push(Item::note("当前节点", "已停用，或尚未形成有效的运行分支。"));
         }
         fields.push(Item::note("以下为原运行记录", field(r, "run_id")));
     }
@@ -277,6 +358,22 @@ pub(super) fn artifacts(s: &Studio, r: &Value, n: &Value) -> Vec<(String, String
 
 impl Studio {
     pub(crate) fn draft_inspector(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let id = self.graph.selected.clone();
+        self.inspect_draft(
+            move |ws, g, _| {
+                let current = inspect(ws, g, &id, None);
+                (id, current)
+            },
+            |s, (id, current), w, cx| {
+                if s.graph.selected == id {
+                    s.show_draft_inspector(current, w, cx);
+                }
+            },
+            w,
+            cx,
+        )
+    }
+    fn show_draft_inspector(&mut self, current: Current, w: &mut Window, cx: &mut Context<Self>) {
         let g = &self.graph.draft;
         let Some(n) = g.node(&self.graph.selected) else {
             self.notice.attention("先在画布上选择一个节点");
@@ -285,16 +382,22 @@ impl Studio {
         };
         let mut fields = vec![Item::note(
             "这是草稿",
-            "这个节点还没有本流程的执行记录。这里可核对接线与设置，按 F5 运行后才能查看真实数据。",
+            "这个节点还没有本流程的执行记录。这里可核对接线与设置，按 Shift+F5 运行到这里，或按 F5 运行整张画布。",
         )];
-        match self.ws.inspect_workflow(g) {
-            Ok(plan) if plan.bindings.nodes.contains_key(&n.node_id) => {
-                describe(&mut fields, &plan.bindings.nodes[&n.node_id], None)
-            }
-            check => {
-                if let Err(issue) = check {
-                    fields.push(Item::note("流程尚未就绪", issue.message));
+        if let Some(issue) = current.incomplete.as_ref() {
+            fields.push(Item::note(
+                if current.binding.is_some() {
+                    "整张画布尚未就绪"
                 } else {
+                    "流程尚未就绪"
+                },
+                issue.clone(),
+            ));
+        }
+        match current.binding {
+            Some(b) => describe(&mut fields, &b, None),
+            None => {
+                if current.incomplete.is_none() {
                     fields.push(Item::note("不执行", "该节点已停用或只用于组织画布。"));
                 }
                 let incoming = n
@@ -344,10 +447,18 @@ mod tests {
             ..Default::default()
         };
         let run = json!({"workflow_id":"flow","workflow_hash":draft.snapshot_hash().unwrap()});
-        assert!(status(&draft, &run).contains("一致"));
+        assert!(status(&draft, &run).0.contains("一致"));
         draft.name = "changed".into();
-        assert!(status(&draft, &run).contains("旧结果"));
-        assert!(status(&draft, &json!({"workflow_id":"flow"})).contains("无法确认"));
-        assert!(status(&draft, &json!({"workflow_id":"other"})).contains("其他工作流"));
+        assert!(status(&draft, &run).0.contains("旧结果"));
+        assert!(
+            status(&draft, &json!({"workflow_id":"flow"}))
+                .0
+                .contains("无法确认")
+        );
+        assert!(
+            status(&draft, &json!({"workflow_id":"other"}))
+                .0
+                .contains("其他工作流")
+        );
     }
 }

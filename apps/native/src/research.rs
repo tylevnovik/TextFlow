@@ -361,7 +361,13 @@ impl Studio {
         }
         self.show(form, w, cx);
     }
-    pub fn node_detail(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+    fn show_node_detail(
+        &mut self,
+        index: usize,
+        review: inspector::Review,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(r) = self
             .project()
             .and_then(|pr| pr.run_history.get(self.history.index))
@@ -371,7 +377,7 @@ impl Studio {
         let Some(n) = rows(&r["node_runs"]).get(index) else {
             return;
         };
-        let mut fields = inspector::record(self, r, n);
+        let mut fields = inspector::record(r, n, review);
         fields.extend([
             Item::note(
                 "执行情况",

@@ -57,6 +57,7 @@ replay_modes! {
     nodes_only => "--nodes",
     ports_only => "--ports",
     figures_only => "--figures",
+    graph_scale_only => "--graph-scale",
     feedback_only => "--feedback",
     topics_only => "--topics",
     node_library_only => "--node-library",
@@ -381,6 +382,7 @@ mod tests {
         for (flag, capture, wasm, models) in [
             ("--routes-only", "--branches", false, false),
             ("--opening-only", "--opening", false, false),
+            ("--graph-scale-only", "--graph-scale", false, false),
             (
                 "--coach-manual-extra-only",
                 "--coach-manual-extra",

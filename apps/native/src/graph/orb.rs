@@ -336,7 +336,7 @@ impl Studio {
         }
         let info = self.orb_node(id)?;
         Some(info.overview(
-            self.node_status(id),
+            self.node_status(info.node),
             matches!(self.busy, Some(Op::RunWorkflow | Op::RunExperimentMatrix)),
             self.graph.selected == id,
             self.graph.dirty,

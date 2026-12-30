@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::HashMap;
+mod clip;
 mod sockets;
 
 #[derive(Clone, Copy)]
@@ -31,7 +32,7 @@ impl Studio {
         let z = self.graph.camera.z;
         let id = n.node_id.clone();
         let off = n.bypassed();
-        let phase = self.node_status(&n.node_id);
+        let phase = self.node_status(n);
         let component = self.graph.groups.folded(&id);
         let folded = component.is_some();
         let title = component.map_or_else(|| n.label.clone(), |g| g.title.clone());
@@ -39,6 +40,10 @@ impl Studio {
             "已旁路"
         } else if phase.is_empty() {
             group
+        } else if self.busy.is_none() && phase == "completed" {
+            "上次完成"
+        } else if self.busy.is_none() && phase == "failed" {
+            "上次失败"
         } else {
             results::status(phase)
         };
@@ -133,7 +138,8 @@ impl Studio {
             let failed = component
                 .nodes
                 .iter()
-                .filter(|id| self.node_status(id) == "failed")
+                .filter_map(|id| self.graph.draft.node(id))
+                .filter(|n| self.node_status(n) == "failed")
                 .count();
             let count = component.nodes.len();
             let detail = if failed > 0 {
@@ -163,7 +169,9 @@ impl Studio {
                         .child(gap())
                         .child(bold("双击展开", (11. * z).max(9.), tone).flex_shrink_0()),
                 );
-            return self.graph_control(tile, p);
+            // Toolbar controls use relative layout. Cards must remain at
+            // the exact projected coordinates of their wires and hit areas.
+            return self.graph_control(tile, p).absolute();
         }
         if z < 0.115 {
             tile = tile
@@ -668,16 +676,18 @@ impl Studio {
                         let y = a.y + start * z;
                         let end = target.y + finish * z;
                         let arm = ports::arm(to - from, z);
+                        let Some([a0, a1, a2, a3]) =
+                            clip::visible((from, y), (to, end), arm, (width, height))
+                        else {
+                            continue;
+                        };
                         let on = broken || a.selected || target.selected || direction.is_some();
                         let mut path = PathBuilder::stroke(px(
                             if on { 2.35 } else { 1.12 } * z.clamp(0.52, 1.3)
                         ));
-                        path.move_to(b.origin + coord(from, y));
-                        path.cubic_bezier_to(
-                            b.origin + coord(to, end),
-                            b.origin + coord(from + arm, y),
-                            b.origin + coord(to - arm, end),
-                        );
+                        let vertex = |(x, y)| b.origin + coord(x, y);
+                        path.move_to(vertex(a0));
+                        path.cubic_bezier_to(vertex(a3), vertex(a1), vertex(a2));
                         let tone = if broken {
                             p.minus
                         } else if target.selected
@@ -697,7 +707,11 @@ impl Studio {
                                 },
                             );
                         }
-                        if on && z >= labels::INDEX_ZOOM {
+                        if on
+                            && z >= labels::INDEX_ZOOM
+                            && (-10.0..width + 10.).contains(&((from + to) * 0.5))
+                            && (-10.0..height + 10.).contains(&((y + end) * 0.5))
+                        {
                             // At t=1/2 the symmetric cubic has midpoint
                             // (P0+P3)/2 and tangent proportional to P3-P0-(arm,0).
                             let (dx, dy) = (to - from - arm, end - y);
