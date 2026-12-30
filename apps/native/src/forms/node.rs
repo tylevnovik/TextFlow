@@ -297,13 +297,22 @@ impl Panel {
                 studio,
             )
         };
-        let hidden = (2..self.end)
-            .filter(|&i| form.active(i) && self.level(i, &form.fields[i]) > self.tier)
-            .count();
-        let detail = if hidden == 0 {
-            "显示全部适用参数".to_owned()
+        let mut next = None;
+        let mut hidden = 0;
+        for i in 2..self.end {
+            let item = &form.fields[i];
+            let level = self.level(i, item);
+            if level > self.tier && form.active(i) {
+                hidden += 1;
+                if next.is_none_or(|(old, _)| level < old) {
+                    next = Some((level, item.label.as_str()));
+                }
+            }
+        }
+        let detail = if let Some((level, label)) = next {
+            format!("{}可调{label} · 另有 {hidden} 项沿用当前值", level.label())
         } else {
-            format!("另有 {hidden} 项，沿用当前值")
+            "显示全部适用参数".to_owned()
         };
         Some(
             row()

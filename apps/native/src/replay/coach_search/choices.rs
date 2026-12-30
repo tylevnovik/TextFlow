@@ -93,6 +93,9 @@ impl Host {
             let marker = self.visible_target(&format!("form-coach-{}", case.key), 0, cx)?;
             let control = self.visible_target(case.probe, 0, cx)?;
             let prefill = button == "coach-do";
+            use textflow_core::workflow::parameter_tier;
+            let current_level = parameter_tier(case.node, case.key);
+            let child_level = parameter_tier(case.node, case.dependent);
             let value = string(if prefill {
                 &case.proposed
             } else {
@@ -110,11 +113,36 @@ impl Host {
                                     },
                                 )
                                 && editor.coach_hint() == prefill.then_some(hint.as_str())
-                                && editor.visible_keys().contains(&case.dependent) == prefill
+                                && editor.visible_keys().contains(&case.dependent)
+                                    == (prefill && child_level <= current_level)
                         }))?,
                 "{action} did not show the expected control, value {value} and hint for {}",
                 case.request
             );
+            if prefill && child_level > current_level {
+                self.click(child_level.id(), 0, cx)?;
+                self.frame(&format!("search-{}-dependent-{action}", case.key), cx)
+                    .await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.graph.draft == original
+                        && s.ws.workflow() == Some(saved)
+                        && s.editor
+                            .as_ref()
+                            .is_some_and(|editor| editor.error.is_none()
+                                && editor.visible_keys().contains(&case.dependent)))?,
+                    "revealing the dependent parameter changed the draft or hid {}",
+                    case.dependent
+                );
+                self.click(current_level.id(), 0, cx)?;
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s
+                        .editor
+                        .as_ref()
+                        .is_some_and(|e| !e.visible_keys().contains(&case.dependent)))?,
+                    "returning to the requested level did not restore visibility"
+                );
+            }
             if action == "apply" {
                 self.submit(cx).await?;
             } else {
