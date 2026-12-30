@@ -252,6 +252,9 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
                 "选择项目中已保存的历史表。尚无历史表时，先运行产生表格的流程。",
             )
         }
+        ("heatmap_chart", "pair_count_field" | "pair_status_field" | "pair_method_field") => {
+            equals("plot_mode", "correlation")
+        }
         ("distribution_chart", "bins") => equals("plot_mode", "histogram"),
         ("trend_chart", "gap_policy" | "moving") => {
             require(get("plot_mode") != "ordered", "plot_mode", "line")

@@ -2,6 +2,32 @@
 //! runs in an isolated workspace and never changes the installed sample.
 use super::*;
 
+/// A chart with invisible pixels can still have valid row bindings and hit
+/// targets. Exclude the header, footnote, save action and the surrounding UI.
+fn check_ink(path: &std::path::Path, stage: Bounds<Pixels>, scale: f32) -> Result<()> {
+    let screen = ::image::open(path)?.into_rgb8();
+    let x = |d: Pixels| (f32::from(d) * scale).round() as u32;
+    let w = x(stage.size.width);
+    let h = x(stage.size.height);
+    let left = x(stage.left()) + w / 10;
+    let top = x(stage.top()) + h / 5;
+    let right = (x(stage.right()) - w / 10).min(screen.width());
+    let bottom = (x(stage.bottom()) - h / 5).min(screen.height());
+    ensure!(right > left && bottom > top, "missing chart area");
+    let mut ink = 0u64;
+    for y in top..bottom {
+        for x in left..right {
+            ink += u64::from(screen.get_pixel(x, y).0.into_iter().min().unwrap_or(255) < 195);
+        }
+    }
+    ensure!(
+        ink * 1500 > u64::from(right - left) * u64::from(bottom - top),
+        "chart body in {} has only {ink} ink pixels",
+        path.display()
+    );
+    Ok(())
+}
+
 fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
     let output = |name: &str| -> Result<String> {
         g.nodes
@@ -107,6 +133,20 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         json!({"from_field":"year","to_field":"cluster_id","measure_field":"papers","flow_unit":"quantity","view_title":"1995 年以来各年份的论文归组","x_caption":"年份","y_caption":"分组","plot_labels":true}),
         &pairs,
         "grouped_rows",
+    )?;
+    let correlation = add(
+        "correlate_columns",
+        json!({"numeric_columns":"tf,df,word_length,avg_per_doc","correlation_method":"spearman"}),
+        &counts,
+        "frequency_table",
+    )?;
+    add(
+        "heatmap_chart",
+        json!({"row_field":"row_variable","column_field":"column_variable","measure_field":"coefficient",
+        "pair_count_field":"paired_n","pair_status_field":"pair_status","pair_method_field":"correlation_method","plot_missing":"hatch","plot_mode":"correlation",
+        "view_title":"论文用词指标的秩相关","x_caption":"列变量","y_caption":"行变量"}),
+        &correlation,
+        "correlation_table",
     )?;
     let layout = g.add(
         ws.definition("compose_report")
@@ -420,6 +460,42 @@ impl Host {
             Ok(())
         })??;
         self.ready(cx).await?;
+        let id = self
+            .update(cx, |s, _, _| {
+                s.graph
+                    .draft
+                    .nodes
+                    .iter()
+                    .find(|n| n.node_type == "correlate_columns")
+                    .map(|n| n.node_id.clone())
+            })?
+            .context("no correlation node")?;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.update(cx, |s, w, cx| {
+                s.graph.center(&id);
+                s.edit_node(w, cx)
+            })?;
+            self.ready(cx).await?;
+            self.frame(&format!("{prefix}-correlation-parameters"), cx)
+                .await?;
+            self.click("form-choose-numeric_columns", 0, cx)?;
+            ensure!(self.list_ready(cx).await? >= 8, "frequency schema missing");
+            self.frame(&format!("{prefix}-correlation-columns"), cx)
+                .await?;
+            self.key("escape", cx)?;
+            self.submit(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .graph
+                    .draft
+                    .node(&id)
+                    .is_some_and(|n| n.config["numeric_columns"]
+                        == "tf,df,word_length,avg_per_doc"
+                        && n.config["correlation_method"] == "spearman"))?,
+                "correlation parameters changed after cancelling checklist"
+            );
+        }
         self.panel_editor(cx).await?;
         self.key("f5", cx)?;
         self.ready(cx).await?;
@@ -437,6 +513,14 @@ impl Host {
                 .collect::<Vec<_>>();
             ensure!(r["status"] == "completed", "failed figure: {issues:?}");
             let p = s.project().unwrap();
+            let pair_table = rows(&p.results["correlation_table"]);
+            ensure!(
+                pair_table.len() == 16
+                    && pair_table
+                        .iter()
+                        .all(|r| r["paired_n"] == p.result_counts["frequency_table"]),
+                "correlation coverage mismatch"
+            );
             let data = rows(&p.results["report_panels"]);
             ensure!(
                 data.len() == 2
@@ -496,6 +580,7 @@ impl Host {
                 "scatter_plot",
                 "network_plot",
                 "heatmap_plot",
+                "heatmap_plot__2",
                 "distribution_plot",
                 "distribution_plot__2",
                 "flow_plot",
@@ -514,6 +599,12 @@ impl Host {
                         && s.analysis.plot_size() == s.record_count())?,
                     "{key}: missing GPUI chart data"
                 );
+                let stage = self.visible_target("figure-stage", 0, cx)?;
+                check_ink(
+                    &self.output.join(format!("{prefix}-{key}.png")),
+                    stage,
+                    self.update(cx, |_, w, _| w.scale_factor())?,
+                )?;
                 self.visible_target("figure-hit-0", 0, cx)?;
                 if key == "distribution_plot" {
                     self.figure_ctrl_click(0, cx).await?;

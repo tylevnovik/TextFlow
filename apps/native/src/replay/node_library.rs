@@ -24,7 +24,7 @@ const GROUPS: [(&str, &str); 10] = [
     ("semantic", "semantic_embedding"),
     ("flow", "conditional_router"),
     ("export", "save_csv"),
-    ("matrices", "term_matrix"),
+    ("matrices", "correlate_columns"),
     ("tables", "select_columns"),
 ];
 

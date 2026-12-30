@@ -9,6 +9,27 @@ mod publication;
 pub use panels::PanelSlot;
 mod promote;
 pub(crate) mod reviews;
+
+/// The canonical pair table has exactly one coefficient per cell. Keep all
+/// related fields visible in the ordinary editor after inserting the recipe.
+pub(crate) fn bind_correlation_heatmap(c: &mut Value) {
+    for (k, v) in [
+        ("row_field", "row_variable"),
+        ("column_field", "column_variable"),
+        ("measure_field", "coefficient"),
+        ("pair_count_field", "paired_n"),
+        ("pair_status_field", "pair_status"),
+        ("pair_method_field", "correlation_method"),
+        ("plot_mode", "correlation"),
+        ("plot_missing", "hatch"),
+        ("combine", "reject"),
+        ("view_title", "变量相关系数"),
+        ("x_caption", "列变量"),
+        ("y_caption", "行变量"),
+    ] {
+        c[k] = v.into();
+    }
+}
 pub use promote::{BranchEdit, HISTORY_ROW_LIMIT, chart_kinds, history_indices, reuse_kinds};
 pub use reviews::review_choices;
 mod schema;

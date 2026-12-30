@@ -306,6 +306,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
 
 pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
     match (kind, key) {
+        ("correlate_columns", "numeric_columns") => Some(0),
         (
             "matrix_study",
             "id_field"
@@ -324,7 +325,8 @@ pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
             _,
             "measure_field" | "year_field" | "x_field" | "y_field" | "series_field" | "size_field"
             | "label_field" | "lower_field" | "upper_field" | "row_field" | "column_field"
-            | "from_field" | "to_field",
+            | "pair_count_field" | "pair_status_field" | "pair_method_field" | "from_field"
+            | "to_field",
         ) if textflow_compute::frame::object::operation(kind)
             .is_some_and(|o| o.role == "Figure") =>
         {

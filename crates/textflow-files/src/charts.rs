@@ -491,7 +491,7 @@ fn preview_png(chart: &Chart, out: impl std::io::Write) -> Result<()> {
     raster(chart, out, 192, 0)
 }
 
-fn raster(chart: &Chart, out: impl std::io::Write, dpi: u32, width_mm: u16) -> Result<()> {
+fn rasterize(chart: &Chart, dpi: u32, width_mm: u16) -> Result<tiny_skia::Pixmap> {
     anyhow::ensure!(
         (72..=1200).contains(&dpi) && (width_mm == 0 || (60..=210).contains(&width_mm)),
         "请检查图表尺寸或 DPI"
@@ -512,6 +512,12 @@ fn raster(chart: &Chart, out: impl std::io::Write, dpi: u32, width_mm: u16) -> R
     let mut pixels = tiny_skia::Pixmap::new(width, height).context("无法分配图表像素")?;
     pixels.fill(tiny_skia::Color::WHITE);
     resvg::render(&tree, transform, &mut pixels.as_mut());
+    Ok(pixels)
+}
+
+fn raster(chart: &Chart, out: impl std::io::Write, dpi: u32, width_mm: u16) -> Result<()> {
+    let pixels = rasterize(chart, dpi, width_mm)?;
+    let (width, height) = (pixels.width(), pixels.height());
     let pp_meter = (dpi as f64 / 0.0254).round() as u32;
     let mut out = BufWriter::new(out);
     let mut png = png::Encoder::new(&mut out, width, height);

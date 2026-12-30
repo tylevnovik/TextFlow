@@ -75,7 +75,9 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
         );
     }
     ensure!(
-        ty == Family::Network || matches!(get("plot_missing"), "skip" | "error"),
+        ty == Family::Network
+            || matches!(get("plot_missing"), "skip" | "error")
+            || ty == Family::Heatmap && get("plot_missing") == "hatch",
         "请选择缺值处理方式"
     );
     let mode = get("plot_mode");
@@ -109,10 +111,34 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
                 "误差范围仅用于原值，不能汇总、归一或堆积"
             );
         }
-        Family::Heatmap => ensure!(
-            matches!(mode, "raw" | "row" | "column"),
-            "请选择热图归一方式"
-        ),
+        Family::Heatmap => {
+            ensure!(
+                matches!(mode, "raw" | "row" | "column" | "correlation"),
+                "请选择热图色阶"
+            );
+            if mode == "correlation" {
+                let count = get("pair_count_field");
+                t.require(count)
+                    .context("请为相关热图指定每对变量的实际配对数列")?;
+                ensure!(used.insert(count), "配对数列不能与其他输入重复");
+                let method = get("pair_method_field");
+                if !method.is_empty() {
+                    t.require(method)?;
+                    ensure!(used.insert(method), "相关方法列不能与其他输入重复");
+                }
+                let status = get("pair_status_field");
+                if !status.is_empty() {
+                    t.require(status)?;
+                    ensure!(used.insert(status), "计算情况列不能与其他输入重复");
+                }
+            }
+            if get("plot_missing") == "hatch" || mode == "correlation" {
+                ensure!(
+                    get("combine") == "reject",
+                    "相关系数和逐格保留缺值的图都要求每格只有一行，请将重复记录设为停止。"
+                );
+            }
+        }
         Family::Network => {
             ensure!(matches!(mode, "force" | "circle"), "请选择网络布局");
             limit(c, "edge_limit", 1, 128)?;
@@ -171,6 +197,7 @@ struct Dot {
     raw: Option<f64>,
     src: Vec<usize>,
     missing: bool,
+    reason: String,
 }
 struct Build<'a> {
     ty: Family,
@@ -221,7 +248,12 @@ impl Build<'_> {
         let mut items = vec![];
         for (i, r) in t.rows.iter().enumerate() {
             check_step(self.control, i)?;
-            if let Some(k) = keys.iter().find(|k| missing(&r[*k])) {
+            if let Some(k) = keys.iter().find(|k| {
+                missing(&r[*k])
+                    && !(self.ty == Family::Heatmap
+                        && self.get("plot_missing") == "hatch"
+                        && *k == self.get("measure_field"))
+            }) {
                 ensure!(
                     self.get("plot_missing") == "skip",
                     "第 {} 行的「{k}」为空，请补齐或明确跳过缺值",
@@ -329,8 +361,9 @@ impl Build<'_> {
                     .all(|v| v.is_finite() && v.abs() <= 1e100),
                 "图表数值超出有效范围"
             );
-            f.push(json!({"label":d.label,"series":d.series,"x":d.x,"y":d.y,"lower":d.lo,"upper":d.hi,"weight":d.weight,
-                "observations":d.src.len(),"raw_value":d.raw,"missing":d.missing,"view_title":self.spec.title,"view_spec":spec}),
+            let y = (!(self.ty == Family::Heatmap && d.missing)).then_some(d.y);
+            f.push(json!({"label":d.label,"series":d.series,"x":d.x,"y":y,"lower":d.lo,"upper":d.hi,"weight":d.weight,
+                "observations":d.src.len(),"raw_value":d.raw,"missing":d.missing,"mark_reason":d.reason,"view_title":self.spec.title,"view_spec":spec}),
                 d.src.into_iter().map(|i|Origin(0,i)).collect())?;
         }
         self.details["spec"] = serde_json::to_value(self.spec)?;

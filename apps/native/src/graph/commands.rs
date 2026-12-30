@@ -321,6 +321,22 @@ impl Studio {
                 panels::edit(&mut items, g, n, config);
             }
             for item in &mut items {
+                if n.node_type == "correlate_columns" && item.key == "numeric_columns" {
+                    let values = field(config, &item.key)
+                        .split([',', '，', '\n'])
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    let options = columns[0]
+                        .iter()
+                        .filter(|(name, _)| !name.contains([',', '，', '\n']))
+                        .cloned()
+                        .collect();
+                    *item =
+                        Item::checklist(&item.key, &item.label, values, options).hint(&item.hint);
+                    continue;
+                }
                 if let Some(slot) = column_slot(&item.key)
                     && !columns[slot].is_empty()
                 {
@@ -331,7 +347,12 @@ impl Studio {
                     if n.node_type.ends_with("_chart")
                         && (matches!(
                             item.key.as_str(),
-                            "series_field" | "size_field" | "lower_field" | "upper_field"
+                            "series_field"
+                                | "size_field"
+                                | "lower_field"
+                                | "upper_field"
+                                | "pair_status_field"
+                                | "pair_method_field"
                         ) || n.node_type == "scatter_chart" && item.key == "label_field")
                     {
                         choices.insert(0, (String::new(), "不使用此列".into()));

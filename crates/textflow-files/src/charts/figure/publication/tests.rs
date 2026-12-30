@@ -86,6 +86,18 @@ fn the_page_sets_dpi_once_and_never_moves_hit_boxes() -> Result<()> {
         assert_eq!(dim(&png), (width, height));
         let preview = figure::term_scene("term_ranking", &data)?;
         assert_eq!(dim(&preview.png), (1080, 666));
+        let view = figure::screen("term_ranking", &data)?;
+        assert_eq!((view.width, view.height), (1080, 666));
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(&preview.png)).read_info()?;
+        let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+        decoder.next_frame(&mut pixels)?;
+        assert_eq!(pixels.len(), view.rgba.len());
+        assert!(pixels == view.rgba);
+        assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        assert_eq!(view.marks.len(), hits.len());
+        for (a, b) in view.marks.iter().zip(hits.iter()) {
+            assert_eq!((a.x, a.y, a.w, a.h, a.row), (b.x, b.y, b.w, b.h, b.row));
+        }
         for (a, b) in preview.marks.iter().zip(hits.iter()) {
             assert_eq!((a.x, a.y, a.w, a.h, a.row), (b.x, b.y, b.w, b.h, b.row));
         }

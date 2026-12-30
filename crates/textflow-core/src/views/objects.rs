@@ -32,6 +32,41 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
         )
     };
     match kind {
+        "correlate_columns" => (
+            "比较同一行上测得的数值。每个系数都保留配对行数。相关不代表因果或显著性。",
+            vec![
+                param(
+                    "numeric_columns",
+                    "要比较的数值列",
+                    json!(""),
+                    "选择 2 至 20 列，每行须代表同一观测对象。先把需比较的数据按对象编号连接到同一张表。",
+                ),
+                choice(
+                    "correlation_method",
+                    "相关系数",
+                    &[
+                        ("ask", "请选择研究口径"),
+                        ("pearson", "Pearson · 原值的线性相关"),
+                        ("spearman", "Spearman · 成对数据的秩相关"),
+                    ],
+                ),
+                choice(
+                    "pair_missing",
+                    "有观测缺值时",
+                    &[
+                        ("reject", "指出行号并停止此分支"),
+                        ("pairwise", "逐对排除，仅检查正在比较的两列"),
+                        ("listwise", "整行排除，各对使用同一批记录"),
+                    ],
+                ),
+                param(
+                    "minimum_pairs",
+                    "最低配对数",
+                    json!(3),
+                    "2 至 100000。少于此数或任一变量恒定时，系数留空并注明原因。",
+                ),
+            ],
+        ),
         "matrix_study" => (
             "按编号配对文档向量和元数据。只计算选中的一张表，沿用已有分组。没有编码或重新拟合。",
             vec![

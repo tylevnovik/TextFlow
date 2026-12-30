@@ -3535,3 +3535,199 @@ fn ntrs_three_weights_two_group_counts_share_each_matrix_and_publish_its_neighbo
     assert_eq!(c.record(&objects[1].3)["reuse_source"], previous);
     Ok(())
 }
+
+#[test]
+fn ntrs_correlation_recipe_reuses_observations_and_keeps_paired_evidence() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    let recipe = textflow_core::workflow::RECIPES
+        .iter()
+        .find(|r| r.key == "correlations")
+        .unwrap();
+    let (g, component) = Workflow::default().insert_recipe(&c.ws, recipe, Default::default())?;
+    c.g = g;
+    let heat =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "heatmap_chart")
+            .unwrap()
+            .node_id
+            .clone();
+    let pairs =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "correlate_columns")
+            .unwrap()
+            .node_id
+            .clone();
+    let svg = c.node("save_svg", json!({}));
+    c.edge(&heat, "heatmap_plot", &svg, "render_in")?;
+    c.run()?;
+    assert_eq!(
+        c.last()["status"],
+        "completed",
+        "{:?}",
+        c.last()["node_runs"]
+    );
+    let first = c.last()["run_id"].clone();
+    let size = c.ws.current_project.as_ref().unwrap().result_counts["frequency_table"];
+    // Independent validation by the sum-of-products formula on integer
+    // counts and doubled ranks. No sorting or production helpers here.
+    let counts = c.stored("frequency_table")?;
+    let reference = |rank: bool| {
+        let column = |name: &str| {
+            let xs = counts
+                .iter()
+                .map(|r| r[name].as_i64().unwrap())
+                .collect::<Vec<_>>();
+            xs.iter()
+                .map(|value| {
+                    if rank {
+                        xs.iter()
+                            .map(|x| i64::from(x < value) + i64::from(x <= value))
+                            .sum::<i64>()
+                            + 1
+                    } else {
+                        *value
+                    }
+                })
+                .map(i128::from)
+                .collect::<Vec<_>>()
+        };
+        let x = column("tf");
+        let y = column("df");
+        let cross = |u: &[i128], v: &[i128]| {
+            (u.len() as i128 * u.iter().zip(v).map(|(a, b)| a * b).sum::<i128>()
+                - u.iter().sum::<i128>() * v.iter().sum::<i128>()) as f64
+        };
+        cross(&x, &y) / (cross(&x, &x) * cross(&y, &y)).sqrt()
+    };
+    let stats = c.stored("correlation_table")?;
+    let figure = c.stored("heatmap_plot")?;
+    assert!(size > 100);
+    assert_eq!(stats.len(), 16);
+    assert!(
+        stats
+            .iter()
+            .all(|r| r["paired_n"] == size && r["pair_status"] == "已计算")
+    );
+    assert_eq!(figure.len(), 16);
+    let index = figure
+        .iter()
+        .position(|r| r["series"] == "tf" && r["label"] == "df")
+        .unwrap();
+    let cell = &figure[index];
+    assert_eq!(cell["weight"], size as f64);
+    assert_eq!(cell["y"], stats[1]["coefficient"]);
+    let spearman = cell["y"].as_f64().unwrap();
+    assert!((0.5..=1.).contains(&spearman));
+    assert!((spearman - reference(true)).abs() < 1e-13);
+    let r=c.session.execute(TraceEvidence,&json!({"project_id":c.pid,"run_id":first,"result_key":"heatmap_plot","mode":"upstream","index":index}),|_|{})?.value;
+    let steps = rows(&r["steps"]);
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["key"] == "correlation_table" && s["selected"] == 1),
+        "{steps:?}"
+    );
+    assert_eq!(steps.len(), 1);
+    let evidence_start = std::time::Instant::now();
+    let proof = c
+        .session
+        .execute(
+            TraceEvidence,
+            &json!({"project_id":c.pid,"run_id":first,"result_key":"heatmap_plot","index":index}),
+            |_| {},
+        )?
+        .value;
+    eprintln!(
+        "NTRS evidence for {size} terms, {} contributions/{} hits in {:?}",
+        proof["row_count"],
+        proof["occurrences"],
+        evidence_start.elapsed()
+    );
+    assert_eq!(
+        proof["occurrences"],
+        counts
+            .iter()
+            .map(|r| r["tf"].as_u64().unwrap())
+            .sum::<u64>()
+    );
+    assert_eq!(
+        proof["row_count"],
+        counts
+            .iter()
+            .map(|r| r["df"].as_u64().unwrap())
+            .sum::<u64>()
+    );
+    let steps = rows(&proof["steps"]);
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["key"] == "correlation_table" && s["selected"] == 1),
+        "{steps:?}"
+    );
+    assert!(
+        steps
+            .iter()
+            .any(|s| s["key"] == "frequency_table" && s["selected"] == size),
+        "{steps:?}"
+    );
+    let dir = &c
+        .ws
+        .recent_projects
+        .iter()
+        .find(|pr| pr.id == c.pid)
+        .unwrap()
+        .path;
+    let p = c.ws.current_project.as_ref().unwrap();
+    let vector = std::fs::read_to_string(dir.join(p.results["report_files"][0].as_str().unwrap()))?;
+    assert!(
+        vector.contains(&format!("(n={size})"))
+            && vector.contains("−1 至 1")
+            && vector.contains("Spearman")
+    );
+    assert!(vector.contains(&format!("16 项 · n={size}")));
+    let a = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "correlation_table")
+        .unwrap();
+    let promoted = Workflow::default().branch_from_artifact(
+        &c.ws,
+        field(a, "artifact_id"),
+        None,
+        "heatmap_chart",
+        Default::default(),
+    )?;
+    let chart = promoted.draft.node(&promoted.output).unwrap();
+    assert_eq!(chart.config["pair_count_field"], "paired_n");
+    assert_eq!(chart.config["plot_mode"], "correlation");
+    assert!(promoted.guidance.contains("配对数"));
+    c.g.ungroup(&component.id)?;
+    c.g.node_mut(&pairs).unwrap().config["correlation_method"] = "pearson".into();
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["execution_plan"]["analysis_reuse_source"], first);
+    let pearson = c.stored("correlation_table")?[1]["coefficient"]
+        .as_f64()
+        .unwrap();
+    eprintln!("NTRS term tf vs df over {size} terms: Spearman {spearman:.9} Pearson {pearson:.9}");
+    assert!((pearson - reference(false)).abs() < 1e-13);
+    assert!((pearson - spearman).abs() > 0.001 && pearson.abs() <= 1.);
+    let second = c.last()["run_id"].clone();
+    // Reopening the project discards the in-process analysis cache. A style
+    // edit must still be able to reuse the intact on-disk coefficient table.
+    let before = c.stored("correlation_table")?;
+    c.g.node_mut(&heat).unwrap().config["palette"] = json!("ink");
+    c.run()?;
+    assert_eq!(
+        c.record(&pairs)["reuse_source"],
+        second,
+        "{:?}",
+        c.record(&pairs)
+    );
+    assert_ne!(c.record(&heat)["reuse_source"], second);
+    assert_eq!(before, c.stored("correlation_table")?);
+    Ok(())
+}

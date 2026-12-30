@@ -108,3 +108,60 @@ fn flow_rejects_scores_and_cannot_treat_unknown_units_as_counts() {
     cfg["measure_field"] = "similarity".into();
     assert!(sample("flow_chart", cfg, data).is_err());
 }
+
+#[test]
+fn correlation_heatmaps_preserve_zero_unknown_pair_count_and_source_order() -> Result<()> {
+    let data = json!([
+        {"a":"x","b":"z","v":0,"n":4,"s":"已计算"},
+        {"a":"x","b":"y","v":null,"n":1,"s":"配对不足"},
+        {"a":"z","b":"x","v":-0.2,"n":3,"s":"已计算"},
+        {"a":"u","b":"x","v":null,"n":4,"s":"变量为常数"}
+    ]);
+    let mut cfg = json!({"row_field":"a","column_field":"b","plot_mode":"correlation","pair_count_field":"n","pair_status_field":"s","plot_missing":"hatch"});
+    let out = sample("heatmap_chart", cfg.clone(), data.clone())?;
+    assert_eq!(out.rows.len(), 4);
+    let by_source = |i| {
+        out.rows
+            .iter()
+            .zip(&out.origins)
+            .find(|(_, o)| o.as_slice() == [Origin(0, i)])
+            .unwrap()
+            .0
+    };
+    assert_eq!(by_source(0)["y"], 0.);
+    assert_eq!(by_source(0)["missing"], false);
+    assert_eq!(by_source(0)["weight"], 4.);
+    assert!(by_source(1)["y"].is_null());
+    assert_eq!(by_source(1)["mark_reason"], "配对不足");
+    assert_eq!(by_source(3)["mark_reason"], "变量为常数");
+    let mut marked = data.clone();
+    let mut by_method = cfg.clone();
+    by_method["pair_method_field"] = "method".into();
+    for row in marked.as_array_mut().unwrap() {
+        row["method"] = "spearman".into();
+    }
+    let one = sample("heatmap_chart", by_method.clone(), marked.clone())?;
+    assert!(
+        one.rows[0]["view_spec"]
+            .as_str()
+            .unwrap()
+            .contains("Spearman")
+    );
+    marked[3]["method"] = "pearson".into();
+    assert!(sample("heatmap_chart", by_method, marked).is_err());
+    let view = textflow_files::figure::scene::preview("heatmap_plot", &out.rows)?;
+    assert_eq!(view.marks.len(), 4);
+    for (key, value) in [
+        ("v", json!(1.01)),
+        ("v", json!(-1.01)),
+        ("n", json!(1)),
+        ("n", json!(2.5)),
+    ] {
+        let mut invalid = data.clone();
+        invalid[0][key] = value;
+        assert!(sample("heatmap_chart", cfg.clone(), invalid).is_err());
+    }
+    cfg["combine"] = "sum".into();
+    assert!(sample("heatmap_chart", cfg, data).is_err());
+    Ok(())
+}

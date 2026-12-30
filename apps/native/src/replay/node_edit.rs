@@ -27,7 +27,7 @@ impl Host {
         })?
     }
 
-    async fn list_ready(&self, cx: &mut AsyncApp) -> Result<usize> {
+    pub(super) async fn list_ready(&self, cx: &mut AsyncApp) -> Result<usize> {
         for _ in 0..120 {
             self.ready(cx).await?;
             if let Some(n) = self.update(cx, |s, _, _| {

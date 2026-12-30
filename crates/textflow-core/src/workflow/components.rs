@@ -162,6 +162,18 @@ pub const RECIPES: &[Recipe] = &[
             ("frequency_statistics", 6, "token_corpus", "token_corpus_in"),
         ],
     },
+    Recipe {
+        key: "correlations",
+        links: &[],
+        title: "词频指标的秩相关",
+        steps: &[
+            ("corpus_input", 0, "", ""),
+            ("tokenize", 0, "corpus", "corpus_in"),
+            ("frequency_statistics", 1, "token_corpus", "token_corpus_in"),
+            ("correlate_columns", 2, "frequency_table", "table_in"),
+            ("heatmap_chart", 3, "correlation_table", "table_in"),
+        ],
+    },
 ];
 
 impl Workflow {
@@ -575,6 +587,16 @@ impl Workflow {
                 .definition(kind)
                 .with_context(|| format!("缺少节点 {kind}"))?;
             let id = g.add_for_corpus(def, pos, &ws.corpus);
+            if recipe.key == "correlations" {
+                let cfg = &mut g.node_mut(&id).context("找不到相关分析步骤")?.config;
+                if kind == "correlate_columns" {
+                    cfg["numeric_columns"] = "tf,df,word_length,avg_per_doc".into();
+                    cfg["correlation_method"] = "spearman".into();
+                } else if kind == "heatmap_chart" {
+                    crate::views::bind_correlation_heatmap(cfg);
+                    cfg["view_title"] = "词频指标的秩相关".into();
+                }
+            }
             if recipe.key == "groups" && kind == "term_matrix" {
                 g.node_mut(&id).unwrap().config["order_field"] = "document_order".into();
             }

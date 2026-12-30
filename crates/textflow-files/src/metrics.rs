@@ -29,6 +29,9 @@ macro_rules! catalog {
     };
 }
 catalog! {
+    Correlation("相关系数","无量纲","Pearson 按数值计算线性相关，Spearman 对每对的有效样本取平均秩后计算相关。范围为 -1 到 1。不能据此判断因果或显著性。"),
+    Paired("有效配对数","行","两列均有数值且符合所选缺失规则的来源行数。逐对排除时不同单元格的范围可能不同。"),
+    PairExcluded("未配对数","行","全部来源行数减去这一对实际参与的行数。矩阵对称，不要将这些数字跨单元格相加。"),
     Tf("总词频","次","本次统计范围内的出现次数。同一篇里反复出现会重复计数。"),
     Df("含词文档数","篇","本次统计范围内至少出现一次该词的文档数。同一篇只计一次。"),
     TokenShare("保留词次占比","比例","总词频 ÷ 保留词次总数。只展示前几名或筛选结果行都不会改变分母。"),
@@ -106,6 +109,9 @@ pub fn builtin(key: &str, column: &str) -> Option<Metric> {
         .map_or(key, |(base, _)| base);
     use Metric::*;
     Some(match (table, column) {
+        ("correlation_table", "coefficient") => Correlation,
+        ("correlation_table", "paired_n") => Paired,
+        ("correlation_table", "excluded_n") => PairExcluded,
         ("frequency_table", "tf") => Tf,
         ("frequency_table", "df") => Df,
         ("frequency_table", "ratio") => TokenShare,

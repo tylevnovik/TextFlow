@@ -21,12 +21,16 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
         columns.len() <= 28 && rows.len() <= 20,
         "请先筛选到 20 行和 28 列以内"
     );
-    let peak = data
-        .iter()
-        .filter_map(|d| d.y)
-        .map(f64::abs)
-        .fold(0., f64::max);
-    let negative = data.iter().any(|d| d.y.is_some_and(|n| n < 0.));
+    let correlation = c.spec.mode == "correlation";
+    let peak = if correlation {
+        1.
+    } else {
+        data.iter()
+            .filter_map(|d| d.y)
+            .map(f64::abs)
+            .fold(0., f64::max)
+    };
+    let negative = correlation || data.iter().any(|d| d.y.is_some_and(|n| n < 0.));
     let (left, top, width, height) = (
         232.,
         191.,
@@ -58,6 +62,20 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
         let row = rows.binary_search(&d.series).unwrap_or_default();
         ensure!(seen.insert((row, col)), "热图存在未汇总的重复坐标");
         let (x, y) = (left + col as f64 * width, top + row as f64 * height);
+        let n = if correlation {
+            let pairs = d.weight.context("缺少相关系数的配对数")?;
+            ensure!(
+                pairs >= 0.
+                    && pairs.fract() == 0.
+                    && pairs <= 9_007_199_254_740_991.
+                    && (d.missing && d.y.is_none()
+                        || pairs >= 2. && !d.missing && d.y.is_some_and(|n| n.abs() <= 1.)),
+                "相关系数或配对数无效"
+            );
+            pairs as u64
+        } else {
+            d.n as u64
+        };
         if let Some(z) = d.y.filter(|_| !d.missing) {
             let f = if peak > 0. { z / peak } else { 0. };
             let color = paint(&c.spec.palette, f);
@@ -66,7 +84,7 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
                 d.series,
                 d.label,
                 num(z),
-                d.n
+                n
             ));
             let _ = write!(
                 c.svg,
@@ -86,6 +104,17 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
                     y + height / 2. + 5.
                 );
             }
+        } else {
+            let reason = if d.reason.is_empty() {
+                "没有有效观测"
+            } else {
+                &d.reason
+            };
+            let unit = escape(&format!("{} × {} · {} (n={n})", d.series, d.label, reason));
+            let _ = write!(
+                c.svg,
+                r#"<rect x="{x:.2}" y="{y:.2}" width="{width:.2}" height="{height:.2}" fill="transparent" stroke="white" stroke-width="2"><title>{unit}</title></rect>"#
+            );
         }
         c.hit(d.row, x, y, width, height);
     }

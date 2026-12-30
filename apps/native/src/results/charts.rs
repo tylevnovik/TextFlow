@@ -274,7 +274,7 @@ fn score_evidence<'a>(key: &str, get: impl Fn(&'static str) -> &'a Value) -> Str
 
 #[derive(Default)]
 pub struct Plot {
-    figure: Option<std::result::Result<std::sync::Arc<Image>, String>>,
+    figure: Option<std::result::Result<std::sync::Arc<RenderImage>, String>>,
     marks: Vec<textflow_core::figure::Mark>,
     terms: Vec<(usize, String)>,
     ranks: Vec<(String, u64, usize)>,
@@ -384,6 +384,24 @@ impl Analysis {
     }
 }
 impl Plot {
+    fn prepare_image(&mut self, key: &str, rows: &[Value]) {
+        let result = textflow_core::figure::screen(key, rows)
+            .map_err(|e| e.to_string())
+            .and_then(|mut scene| {
+                // GPUI takes premultiplied BGRA. Every preview is opaque.
+                for pixel in scene.rgba.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+                let pixels = ::image::RgbaImage::from_raw(scene.width, scene.height, scene.rgba)
+                    .ok_or_else(|| "图表预览尺寸与图像不一致".to_owned())?;
+                self.marks = scene.marks;
+                Ok(std::sync::Arc::new(RenderImage::new([
+                    ::image::Frame::new(pixels),
+                ])))
+            });
+        self.figure = Some(result);
+    }
+
     // Keep the physical table index even when the chart reorders, filters
     // or groups records. Small charts keep all points. Large scatters use
     // the same sample as the renderer, plus the currently selected point.
@@ -583,25 +601,24 @@ impl Plot {
                     .as_f64()
                     .map(|n| n.to_string())
                     .unwrap_or_default();
-                let missing = if cell(i, "missing") == true {
-                    " · 补值"
+                let info = if key == "heatmap_plot" && cell(i, "weight").is_number() {
+                    let n = cell(i, "weight").as_f64().unwrap_or_default();
+                    let reason = cell(i, "mark_reason").as_str().unwrap_or_default();
+                    format!("配对 {n} 行 · {reason}")
+                } else if key == "heatmap_plot" && cell(i, "missing") == true {
+                    "未观测".to_string()
+                } else if cell(i, "missing") == true {
+                    "缺年补零".to_string()
                 } else {
-                    ""
+                    String::new()
                 };
-                let hint = format!("{series} {label} · {value}{missing}")
+                let hint = format!("{series} {label} · {value} {info}")
                     .trim()
                     .to_owned();
                 plot.terms.push((i, hint));
                 rows.push(Value::Object(row));
             }
-            plot.figure = Some(
-                textflow_core::figure::scene::preview(key, &rows)
-                    .map(|scene| {
-                        plot.marks = scene.marks;
-                        std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, scene.png))
-                    })
-                    .map_err(|e| e.to_string()),
-            );
+            plot.prepare_image(key, &rows);
             return plot;
         }
         if matches!(key, "term_cloud" | "term_ranking") {
@@ -613,14 +630,7 @@ impl Plot {
                 plot.terms.push((i, format!("{category}{} · {}", term.as_str().unwrap_or_default(), weight)));
                 serde_json::json!({"term":term, "weight":weight, "palette":cell(i,"palette"), "view_title":cell(i,"view_title"),"view_spec":cell(i,"view_spec"),"term_group":group,"group_order":cell(i,"group_order")})
             }).collect::<Vec<_>>();
-            plot.figure = Some(
-                textflow_core::figure::term_scene(key, &rows)
-                    .map(|scene| {
-                        plot.marks = scene.marks;
-                        std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, scene.png))
-                    })
-                    .map_err(|e| e.to_string()),
-            );
+            plot.prepare_image(key, &rows);
             return plot;
         }
         let unit = indices
@@ -884,7 +894,7 @@ impl Studio {
 
     fn figure_marks(
         &self,
-        image: &std::sync::Arc<Image>,
+        image: &std::sync::Arc<RenderImage>,
         h: f32,
         p: Palette,
         cx: &Context<Self>,
@@ -949,7 +959,12 @@ impl Studio {
                         .h(px(height)),
                 )
             }));
-        row().w_full().justify_center().items_center().child(stage)
+        let area = row().w_full().justify_center().items_center().child(stage);
+        #[cfg(feature = "capture")]
+        let area = area.on_children_prepainted(|bounds, _, cx| {
+            gpui_liquid_glass::capture::record("figure-stage", &bounds, cx);
+        });
+        area
     }
 
     pub(super) fn chart(&self, h: f32, p: Palette, cx: &Context<Self>) -> Div {

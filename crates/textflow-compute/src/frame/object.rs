@@ -2,6 +2,7 @@
 //! socket carries the domain guarantees. A generic table may inspect that
 //! projection but can only regain its role by passing the relevant constructor.
 use super::{Frame, RunControl};
+mod association;
 mod classification;
 pub(super) mod matrix;
 mod visual;
@@ -19,6 +20,15 @@ pub struct Operation {
     pub columns: &'static [&'static str],
 }
 pub const OPS: &[Operation] = &[
+    Operation {
+        kind: "correlate_columns",
+        title: "变量相关分析",
+        out: "correlation_table",
+        role: "CorrelationTable",
+        input: ("AnyTable", "数值观测表"),
+        second: None,
+        columns: association::COLUMNS,
+    },
     Operation {
         kind: "class_scores",
         title: "读取分类原分",
@@ -372,6 +382,7 @@ impl Operation {
     }
     pub fn check(&self, c: &Value, left: &Frame, right: Option<&Frame>) -> Result<()> {
         match self.kind {
+            "correlate_columns" => association::check(c, left)?,
             "group_institutions" => {
                 matrix::affiliations::check(c, left, right)?;
             }
@@ -429,6 +440,7 @@ impl Operation {
     ) -> Result<Frame> {
         self.check(c, left, right)?;
         let mut result = match self.kind {
+            "correlate_columns" => association::run(self, c, left, control)?,
             "edge_graph" | "graph_position" | "graph_backbone" | "graph_partition" => {
                 crate::network::external::run(self, c, left, control)?
             }

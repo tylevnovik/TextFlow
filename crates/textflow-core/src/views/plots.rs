@@ -143,7 +143,21 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
                         ("raw", "实际值"),
                         ("row", "每行内的占比"),
                         ("column", "每列内的占比"),
+                        ("correlation", "相关系数 · 固定 −1 至 1"),
                     ],
+                ),
+                col("pair_count_field", "每对有效配对数列", "paired_n"),
+                param(
+                    "pair_method_field",
+                    "相关方法列",
+                    json!(""),
+                    "可选。在图下注明相关方法，同一张图只允许一种方法。使用「变量相关分析」的结果时选 correlation_method。",
+                ),
+                param(
+                    "pair_status_field",
+                    "计算情况列",
+                    json!(""),
+                    "可选。用来源表中的计算情况解释常数列、样本不足等缺值。",
                 ),
                 combine(),
             ],
@@ -247,14 +261,14 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
         ),
     };
     if ty != Family::Network && key != "curve_plot" {
-        p.push(choice(
-            "plot_missing",
-            "缺少所选字段值",
-            &[
-                ("error", "指出行号并停止此分支"),
-                ("skip", "跳过并记录缺值数"),
-            ],
-        ));
+        let mut missing = vec![
+            ("error", "指出行号并停止此分支"),
+            ("skip", "跳过并记录缺值数"),
+        ];
+        if ty == Family::Heatmap {
+            missing.push(("hatch", "数值留空并画斜纹，保留行列和来源"));
+        }
+        p.push(choice("plot_missing", "缺少所选字段值", &missing));
         p.push(param(
             "x_caption",
             "横轴说明",

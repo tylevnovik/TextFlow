@@ -43,6 +43,7 @@ pub const FIELDS: &[&str] = &[
     "observations",
     "raw_value",
     "missing",
+    "mark_reason",
     "view_title",
     "view_spec",
 ];
@@ -77,6 +78,19 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
             ("first_row", "首个来源行"),
             ("layout_status", "原图排版"),
             ("view_title", "图名"),
+        ];
+    }
+    if key == "correlation_table" {
+        return &[
+            ("row_variable", "行变量"),
+            ("column_variable", "列变量"),
+            ("coefficient", "相关系数"),
+            ("paired_n", "配对数"),
+            ("excluded_n", "排除数"),
+            ("pair_status", "计算情况"),
+            ("correlation_method", "方法"),
+            ("pair_missing", "缺值规则"),
+            ("minimum_pairs", "最低配对数"),
         ];
     }
     if key == "report_panels" {
@@ -139,6 +153,13 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
             ("raw_value", "当年原值"),
             ("observations", "来源行数"),
             ("missing", "补零"),
+        ],
+        (Family::Heatmap, "correlation") => &[
+            ("series", "行变量"),
+            ("label", "列变量"),
+            ("y", "相关系数"),
+            ("weight", "配对数"),
+            ("mark_reason", "计算情况"),
         ],
         (Family::Heatmap, _) => &[
             ("series", "行"),
@@ -260,6 +281,7 @@ struct Datum {
     raw: Option<f64>,
     n: usize,
     missing: bool,
+    reason: String,
 }
 impl Datum {
     fn read(row: usize, v: &Value) -> Result<Self> {
@@ -286,6 +308,7 @@ impl Datum {
             raw: numeric("raw_value")?,
             n: v["observations"].as_u64().unwrap_or_default() as usize,
             missing: v["missing"] == true,
+            reason: name("mark_reason"),
         })
     }
     fn x(&self) -> Result<f64> {
@@ -482,7 +505,7 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
         if spec.publication.show_brand { 43 } else { 57 },
     );
     let title = short(&spec.title, spec.publication.cap(18));
-    let subtitle = format!(
+    let mut subtitle = format!(
         "{} 项{}",
         c.marks.len(),
         if spec.x_log || spec.y_log {
@@ -491,6 +514,18 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
             ""
         }
     );
+    if kind == Family::Heatmap && spec.mode == "correlation" {
+        // Compute the range again for the active view. After filtering it
+        // may be narrower than the range in the archived table.
+        let mut counts = data.iter().filter_map(|d| d.weight.map(|n| n as u64));
+        if let Some(first) = counts.next() {
+            let (lo, hi) = counts.fold((first, first), |(a, b), n| (a.min(n), b.max(n)));
+            let _ = write!(subtitle, " · n={lo}");
+            if lo != hi {
+                let _ = write!(subtitle, "–{hi}");
+            }
+        }
+    }
     let chart = Chart {
         key: key.into(),
         html_svg: None,

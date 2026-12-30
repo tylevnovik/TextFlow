@@ -702,6 +702,17 @@ pub(super) fn save(
         }
         return Ok(true);
     }
+    if (kind, key) == ("correlate_columns", "numeric_columns")
+        && let Some(submitted) = data[key].as_array()
+    {
+        let keys = submitted.iter().map(string).collect::<Vec<_>>();
+        ensure!(
+            keys.iter().all(|s| !s.contains([',', '，', '\n'])),
+            "请每次填写一个字段名称"
+        );
+        next[key] = keys.join(",").into();
+        return Ok(true);
+    }
     if (kind, key) == ("document_metadata", "fields_text")
         && let Some(submitted) = data[key].as_array()
     {

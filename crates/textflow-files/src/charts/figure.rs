@@ -23,6 +23,26 @@ pub struct Preview {
     pub marks: Vec<Mark>,
 }
 
+/// An opaque, ready-to-paint preview. Do not round-trip a plotted image
+/// through PNG and an asynchronous decoder after publishing its hit areas.
+pub struct Screen {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub marks: Vec<Mark>,
+}
+
+pub fn screen(key: &str, rows: &[serde_json::Value]) -> Result<Screen> {
+    let (chart, marks) = scene::draw(key, rows)?;
+    let pixmap = super::rasterize(&chart, 192, 0)?;
+    Ok(Screen {
+        width: pixmap.width(),
+        height: pixmap.height(),
+        rgba: pixmap.take(),
+        marks,
+    })
+}
+
 pub fn term_preview(key: &str, rows: &[serde_json::Value]) -> Result<Vec<u8>> {
     Ok(term_scene(key, rows)?.png)
 }

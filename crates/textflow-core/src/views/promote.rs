@@ -157,6 +157,13 @@ impl Workflow {
                     y: at.y,
                 },
             );
+            if step == "heatmap_chart"
+                && crate::result_base(field(a, "result_key")) == "correlation_table"
+            {
+                super::bind_correlation_heatmap(
+                    &mut draft.node_mut(&id).context("无法配置热图")?.config,
+                );
+            }
             if step == "focus_terms" {
                 let cfg = &mut draft.node_mut(&id).context("未能添加筛词节点")?.config;
                 cfg["term_source"] = "term_set".into();
@@ -187,6 +194,10 @@ impl Workflow {
             } else {
                 format!("核对列后请连接要使用的{noun}。")
             }
+        } else if kind == "heatmap_chart"
+            && crate::result_base(field(a, "result_key")) == "correlation_table"
+        {
+            "已按原相关系数表连接行变量、列变量、系数、方法、实际配对数和计算情况。系数范围固定为 −1 至 1。".to_owned()
         } else if kind == "table_input" {
             "可继续接入整理、分析或图表节点。".to_owned()
         } else {
