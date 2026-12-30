@@ -15,7 +15,7 @@ const COMMON: [&str; 6] = [
     "keyword_extraction",
     "save_csv",
 ];
-const GROUPS: [(&str, &str); 8] = [
+const GROUPS: [(&str, &str); 9] = [
     ("corpus", "corpus_input"),
     ("terms", "clean_text"),
     ("counts", "frequency_statistics"),
@@ -24,6 +24,7 @@ const GROUPS: [(&str, &str); 8] = [
     ("semantic", "semantic_embedding"),
     ("flow", "conditional_router"),
     ("export", "save_csv"),
+    ("tables", "select_columns"),
 ];
 
 #[derive(Debug, serde::Serialize)]

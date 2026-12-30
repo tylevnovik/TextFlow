@@ -24,7 +24,9 @@ pub(super) fn run(
         .context("请先运行工作流")?;
     let id = field(run, "run_id");
     ensure!(
-        !id.is_empty() && id == field(p, "run_id") && run["status"] == "completed",
+        !id.is_empty()
+            && id == field(p, "run_id")
+            && matches!(field(run, "status"), "completed" | "partial"),
         "最近一次运行已经变化，请刷新图表后再保存"
     );
     let view = View::deserialize(data)?;

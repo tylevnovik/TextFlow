@@ -112,6 +112,9 @@ pub struct Plan {
     kinds: HashMap<String, usize>,
     inputs: Vec<Vec<usize>>,
     pub options: Options,
+    /// A table that consumes derived or external rows executes after the text passes.
+    /// Keep the exact node id (including second and later joins) beside each binding.
+    pub(super) after: HashMap<String, textflow_compute::TableStep>,
 }
 
 pub(super) fn is_table_step(n: &Node) -> bool {
@@ -169,6 +172,7 @@ impl Plan {
             ensure!(
                 previous.is_none()
                     || crate::views::is_view(&node.node_type)
+                    || paths::table(node)
                     || plugin(&node.node_type).is_some()
                     || SINKS.contains(&node.node_type.as_str())
                     || matches!(
@@ -226,7 +230,8 @@ impl Plan {
             ready = next;
         }
         ensure!(visited == n, "计算图存在环路，请检查连线");
-        let selection = if kinds.contains_key("table_input") {
+        let selection = if kinds.contains_key("table_input") && !kinds.contains_key("corpus_input")
+        {
             super::input::Selection::All
         } else {
             let source = &graph.nodes[*kinds
@@ -245,10 +250,12 @@ impl Plan {
             batches,
             inputs,
             options: Options::default(),
+            after: HashMap::new(),
         };
         super::views::validate(&plan)?;
-        if plan.has("table_input") {
+        if plan.table_only() {
             plan.validate_outputs()?;
+            plan.bind_tables()?;
             return Ok(plan);
         }
         // Sampling a token stream both before and after a filter creates two
@@ -261,48 +268,17 @@ impl Plan {
             plan.validate()?;
             plan.options = plan.configure()?;
         }
-        // Named inputs in old graphs may refer to a base table with zero rows.
-        // Dynamic tables, however, cannot exist without their producer in this run.
-        if !plan.options.table_steps.is_empty() {
-            let owners = plan.owners();
-            let mut waiting: HashSet<_> = plan
-                .ordered()
-                .filter(|n| is_table_step(n))
-                .map(|n| n.node_id.as_str())
-                .collect();
-            for (n, step) in plan
-                .ordered()
-                .filter(|n| is_table_step(n))
-                .zip(&plan.options.table_steps)
-            {
-                for (port, name) in [
-                    ("left_table_in", "左表"),
-                    ("right_table_in", "右表"),
-                    ("metric_table_in", "指标表"),
-                ] {
-                    if !step.inputs.contains_key(port)
-                        && let Some(key) = step.input_key(port)
-                        && !textflow_compute::RESULT_KEYS.contains(&key)
-                        && owners
-                            .get(key)
-                            .is_none_or(|&i| waiting.contains(plan.graph.nodes[i].node_id.as_str()))
-                    {
-                        return Err(super::check::failure(
-                            n,
-                            format!(
-                                "「{}」的{name}（{port}）指定了 {key}，此时没有可用的来源。请连接对应的上游表。",
-                                n.label
-                            ),
-                        ));
-                    }
-                }
-                waiting.remove(n.node_id.as_str());
-            }
-        }
+        plan.bind_tables()?;
         textflow_compute::validate_options(&plan.options)?;
         Ok(plan)
     }
 
+    pub fn table_only(&self) -> bool {
+        !self.has("corpus_input") && self.has("table_input")
+    }
+    pub(super) fn post(&self, n: &Node) -> bool {
+        crate::views::is_view(&n.node_type) || self.after.contains_key(&n.node_id)
+    }
     pub fn node(&self, kind: &str) -> Option<&Node> {
         self.kinds.get(kind).map(|&i| &self.graph.nodes[i])
     }

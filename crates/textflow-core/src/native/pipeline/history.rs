@@ -42,6 +42,21 @@ pub struct Table {
     pub(super) count: usize,
     pub(super) data: Arc<Vec<u8>>,
     pub(super) preview: Value,
+    pub(super) columns: Vec<String>,
+    pub(super) lineage: Option<Arc<Vec<u8>>>,
+}
+impl Table {
+    pub(super) fn attach(
+        &mut self,
+        inputs: &[String],
+        origins: &[Vec<textflow_compute::frame::Origin>],
+    ) -> Result<()> {
+        anyhow::ensure!(origins.len() == self.count, "快照行数和来源记录不符");
+        self.lineage = Some(Arc::new(gzip(|w| {
+            Ok(serde_json::to_writer(w, &(inputs, origins))?)
+        })?));
+        Ok(())
+    }
 }
 struct Archive<'a> {
     db: &'a Connection,
@@ -83,12 +98,14 @@ impl Archive<'_> {
         let preview = rows(&t.preview).len();
         self.db.execute("INSERT INTO artifacts (artifact_id,run_id,node_id,kind,row_count,preview_json,payload_json_gz,created_at)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,self.run,node,kind,t.count as i64,t.preview.to_string(),t.data.as_slice(),self.now])?;
-        let columns = rows(&t.preview)
-            .first()
-            .and_then(Value::as_object)
-            .map(|row| row.keys().take(256).collect::<Vec<_>>())
-            .unwrap_or_default();
-        self.records.push(json!({"columns":columns,"artifact_id":id,"result_key":t.key,"run_id":self.run,"node_id":node,"kind":kind,
+        if let Some(payload) = &t.lineage {
+            self.db.execute(
+                "INSERT INTO workflow_origins(artifact_id,run_id,payload_gz) VALUES(?1,?2,?3)",
+                params![id, self.run, payload.as_slice()],
+            )?;
+        }
+        let columns = &t.columns;
+        self.records.push(json!({"columns":columns,"has_origins":t.lineage.is_some(),"artifact_id":id,"result_key":t.key,"run_id":self.run,"node_id":node,"kind":kind,
             "path":format!("project.db:artifacts/{id}/payload"),"preview_path":format!("project.db:artifacts/{id}/preview"),
             "row_count":t.count,"preview_rows":preview}));
         Ok(self.records.last_mut().unwrap())
@@ -124,6 +141,13 @@ pub fn persist(
     exports: &[Export],
 ) -> Result<()> {
     index_history(db)?;
+    if tables.iter().any(|t| t.lineage.is_some()) {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workflow_origins(
+            artifact_id TEXT PRIMARY KEY REFERENCES artifacts(artifact_id) ON DELETE CASCADE,
+            run_id TEXT NOT NULL,payload_gz BLOB NOT NULL);",
+        )?;
+    }
     retain_keys(db, tables)?;
     let lookup = plan.owners();
     let mut archive = Archive {
@@ -145,6 +169,8 @@ pub fn persist(
         let info = json!({"kind":e.format,"count":e.files.len()});
         let t = Table {
             key: e.node.clone(),
+            columns: vec![],
+            lineage: None,
             count: 1,
             data: Arc::new(compressed(&info)?),
             preview: json!([info]),
@@ -157,6 +183,8 @@ pub fn persist(
     }
     archive.table(&Table {
         key: "report_files".into(),
+        columns: vec![],
+        lineage: None,
         count: files.len(),
         preview: json!(files),
         data: Arc::new(compressed(&json!(files))?),
@@ -560,6 +588,8 @@ mod projection {
             rows.push(json!({"n":end}));
             Ok(Table {
                 key: "样本".to_string(),
+                columns: vec!["n".into()],
+                lineage: None,
                 count: rows.len(),
                 data: Arc::new(compressed(&json!(rows))?),
                 preview,

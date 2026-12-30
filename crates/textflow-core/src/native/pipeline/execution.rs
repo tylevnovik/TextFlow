@@ -140,7 +140,7 @@ impl Job<'_> {
         control.check()?;
         let start = Instant::now();
         let gate = report.resources.clone().unwrap_or(cold);
-        let product = gate.run(|| self.package(report, archive))?;
+        let product = gate.run(|| self.package(db, report, archive))?;
         Ok(Completed {
             product,
             cache,
@@ -150,16 +150,22 @@ impl Job<'_> {
         })
     }
 
-    fn package(&self, mut report: Report, archive: &mut history::ArchiveCache) -> Result<Product> {
+    fn package(
+        &self,
+        db: &Connection,
+        mut report: Report,
+        archive: &mut history::ArchiveCache,
+    ) -> Result<Product> {
         let target = &self.target;
         let check = || target.control.check();
-        let views =
-            super::views::evaluate(target.plan, None, Some(&report.tables), target.control)?;
-        for view in &views {
+        let evaluated =
+            super::views::evaluate(target.plan, db, Some(&report.tables), target.control)?;
+        let views = &evaluated.views;
+        for view in views {
             view.record(&mut report);
         }
         let mut files = exchange::analysis_report(&report, target.title)?;
-        for view in &views {
+        for view in views {
             files.sheets.push(view.sheet()?);
         }
         for table in &mut files.sheets {
@@ -179,7 +185,7 @@ impl Job<'_> {
                 target.control.memory_budget()?.usable_bytes,
             );
         let mut pack = || archive.pack(self.key, self.incremental, &files.sheets);
-        let write = || outputs::write(target, &files, parallel);
+        let write = || outputs::write(target, &files, parallel, &evaluated.problems);
         let (packed, written) = if parallel {
             runtime::install(|| rayon::join(pack, write))
         } else {
@@ -191,7 +197,8 @@ impl Job<'_> {
         // Serializers can wrap a stop as an I/O error. Prefer the typed stop
         // before any output can be published.
         check()?;
-        let (tables, exports) = (packed?, written?);
+        let (mut tables, exports) = (packed?, written?);
+        evaluated.attach(&mut tables)?;
         // Keep the exact method/convergence notes even after the memo drops
         // the full tables. A later engine version may explain them differently.
         let report_notes = std::mem::take(&mut files.notes);
@@ -199,6 +206,7 @@ impl Job<'_> {
         let comparison = history::comparison(&report, target.plan);
         Ok(Product {
             report,
+            problems: evaluated.problems,
             tables,
             exports,
             comparison,

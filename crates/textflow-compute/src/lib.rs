@@ -23,6 +23,7 @@ pub use corpus::branches::{
 };
 pub mod exchange;
 mod features;
+pub mod frame;
 pub use features::topics::{Algorithm, TopicModel};
 pub use features::yake::yake_field_tokens;
 mod focus;

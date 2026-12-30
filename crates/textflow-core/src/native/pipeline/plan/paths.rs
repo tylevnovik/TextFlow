@@ -274,11 +274,6 @@ impl Plan {
         }
         self.kinds.extend(chosen);
         self.validate_outputs()?;
-        self.options.table_steps = self
-            .ordered()
-            .filter(|n| table(n))
-            .map(|n| self.table_instruction(n))
-            .collect::<Result<_>>()?;
         Ok(())
     }
 

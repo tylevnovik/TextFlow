@@ -171,6 +171,7 @@ fn section_name(group: &Group) -> &'static str {
         "semantic" => "语义",
         "flow" => "编排",
         "export" => "导出",
+        "tables" => "整理表格",
         "extensions" => "扩展",
         _ => group.label,
     }
@@ -882,6 +883,7 @@ impl Node {
             "semantic" => 6,
             "flow" => 2,
             "export" => 7,
+            "tables" => 8,
             _ => 0,
         };
         gpui_liquid_glass::graph::color(p, k)

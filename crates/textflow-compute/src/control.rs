@@ -1,5 +1,6 @@
 //! Table routing, joins, opt-in Wasm transforms and approval gates.
 //! Review status and plugin digests are pinned in the request before execution.
+mod framed;
 mod join;
 mod predicate;
 use crate::{StageRun, Tables};
@@ -179,17 +180,14 @@ impl TableStep {
             }
             Transform::ResultGate(cfg) => {
                 let metrics = read("metric_table_in")?;
-                let observed = cfg.observed(&metrics);
-                let rows = if self.inputs.contains_key("payload_in") {
-                    read("payload_in")?
-                } else {
-                    metrics
-                };
-                let pass = cfg.operator.accepts_metric(&observed, &cfg.threshold);
-                let n = rows.len();
-                let summary = json!({"metric":if cfg.metric_name.is_empty(){&cfg.metric_field}else{&cfg.metric_name},
-                    "metric_field":cfg.metric_field,"operator":cfg.operator,"threshold":cfg.threshold,
-                    "observed_value":observed,"passed":pass,"input_count":n});
+                let payload = self
+                    .inputs
+                    .contains_key("payload_in")
+                    .then(|| read("payload_in"))
+                    .transpose()?;
+                let n = payload.as_ref().unwrap_or(&metrics).len();
+                let (pass, summary) = cfg.decide(&metrics, n);
+                let rows = payload.unwrap_or(metrics);
                 let (yes, no) = if pass { (rows, vec![]) } else { (vec![], rows) };
                 t.extra.insert("passed_table", yes);
                 t.extra.insert("blocked_table", no);
@@ -205,20 +203,8 @@ impl TableStep {
             }
             Transform::ManualReviewGate(cfg) => {
                 let rows = read("payload_in")?;
-                let status = cfg.status.as_deref().unwrap_or("missing");
-                let expected = if cfg.required_status.is_empty() {
-                    "resolved"
-                } else {
-                    cfg.required_status.trim()
-                };
-                ensure!(
-                    matches!(expected, "open" | "resolved")
-                        && matches!(cfg.on_missing.as_str(), "" | "pass" | "block"),
-                    "复核状态参数错误"
-                );
-                let pass = status == expected || (cfg.status.is_none() && cfg.on_missing == "pass");
                 let n = rows.len();
-                let summary = json!({"review_id":cfg.review_id,"required_status":expected,"status":status,"waiting":!pass,"input_count":n});
+                let (pass, summary) = cfg.decide(n)?;
                 let (yes, no) = if pass { (rows, vec![]) } else { (vec![], rows) };
                 t.extra.insert("approved_payload", yes);
                 t.extra.insert("blocked_payload", no);

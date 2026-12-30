@@ -422,54 +422,25 @@ fn effective(kind: &str, key: &str, alias: &str, cfg: &Value) -> Vec<Value> {
 }
 
 /// Suggest only fields of this wire, without querying the database on the UI thread.
-pub(super) fn term_columns(g: &Workflow, id: &str, ws: &Workspace) -> Vec<(String, String)> {
-    let Some(edge) = g
-        .edges
-        .iter()
-        .find(|e| e.to_node == id && e.to_port == "table_in")
-    else {
-        return vec![];
-    };
-    let Some(src) = g.node(&edge.from_node) else {
-        return vec![];
-    };
-    match src.node_type.as_str() {
-        "table_input" => {
-            let artifact = field(&src.config, "artifact_id");
-            let names = if artifact.is_empty() {
-                textflow_core::views::pasted_columns(field(&src.config, "table_text"))
-                    .unwrap_or_default()
-            } else {
-                ws.current_project
+pub(super) fn input_fields(g: &Workflow, id: &str, slot: usize, ws: &Workspace) -> Choices {
+    textflow_core::views::input_columns(g, id, slot, |artifact| {
+        ws.current_project
+            .iter()
+            .flat_map(|p| p.run_history.iter().rev())
+            .flat_map(|r| rows(&r["artifacts"]))
+            .find(|a| a["artifact_id"] == artifact)
+            .map(|a| {
+                rows(&a["columns"])
                     .iter()
-                    .flat_map(|p| p.run_history.iter().rev())
-                    .flat_map(|r| rows(&r["artifacts"]))
-                    .find(|a| a["artifact_id"] == artifact)
-                    .map(|a| {
-                        rows(&a["columns"])
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            };
-            names.into_iter().map(|name| (name.clone(), name)).collect()
-        }
-        "frequency_statistics" if edge.from_port == "frequency_table" => [
-            "term",
-            "tf",
-            "df",
-            "coverage_ratio",
-            "avg_per_doc",
-            "word_length",
-            "ratio",
-        ]
-        .into_iter()
-        .map(column)
-        .collect(),
-        _ => vec![],
-    }
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+    .iter()
+    .map(|s| column(s))
+    .collect()
 }
 
 pub(super) fn item(

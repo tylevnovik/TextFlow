@@ -37,6 +37,8 @@ impl ArchiveCache {
             }
             let table = |data| Table {
                 key: s.key.to_owned(),
+                columns: s.fields.clone(),
+                lineage: None,
                 count: s.count,
                 data,
                 preview: Value::Array(preview),

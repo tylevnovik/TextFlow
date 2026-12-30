@@ -292,20 +292,35 @@ impl Studio {
             && g.edges
                 .iter()
                 .any(|e| e.to_node == id && e.to_port == "document_cluster_table_in");
-        let columns = if n.node_type == "map_terms" {
-            project_fields::term_columns(g, &id, &self.ws)
-        } else {
-            vec![]
-        };
+        let column_slot = |key: &str| textflow_core::views::column_slot(&n.node_type, key);
+        let columns = [0, 1].map(|slot| {
+            if def
+                .params
+                .iter()
+                .any(|p| column_slot(&p.param_id) == Some(slot))
+            {
+                project_fields::input_fields(g, &id, slot, &self.ws)
+            } else {
+                vec![]
+            }
+        });
         let controls = |config: &Value| {
             let mut items = fields::items(def, config, Some(&self.ws));
-            if !columns.is_empty() {
-                for item in &mut items {
-                    if matches!(item.key.as_str(), "term_field" | "weight_field") {
-                        *item = Item::combo(&item.key, &item.label, &item.value, columns.clone())
-                            .required()
-                            .hint(&item.hint);
+            for item in &mut items {
+                if let Some(slot) = column_slot(&item.key)
+                    && !columns[slot].is_empty()
+                {
+                    let mut choices = columns[slot].clone();
+                    if item.key == "other_field" {
+                        choices.insert(0, (String::new(), "改用右侧常数".into()));
                     }
+                    let combo =
+                        Item::combo(&item.key, &item.label, &item.value, choices).hint(&item.hint);
+                    *item = if matches!(item.key.as_str(), "term_field" | "weight_field") {
+                        combo.required()
+                    } else {
+                        combo
+                    };
                 }
             }
             if grouped {

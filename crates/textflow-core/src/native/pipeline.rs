@@ -167,7 +167,15 @@ pub fn execute(
         let started = store::now()?;
         let clock = Instant::now();
         let mut plan = compile(m, variant, p)?;
-        if plan.has("table_input") {
+        plan.options
+            .bind_plugins(|hash| plugin_cache.load(&plugin_workspace, hash))?;
+        for task in plan.after.values_mut() {
+            if let textflow_compute::Transform::WasmTable(ref mut spec) = task.action {
+                spec.bind(plugin_cache.load(&plugin_workspace, &spec.sha256)?)?;
+            }
+        }
+        plan.bind_reviews(m);
+        if plan.table_only() {
             *saved = None;
             let title = field(m, "name").to_owned();
             exports_cache.begin(key, true);
@@ -189,9 +197,6 @@ pub fn execute(
                 emit,
             );
         }
-        plan.options
-            .bind_plugins(|hash| plugin_cache.load(&plugin_workspace, hash))?;
-        plan.bind_reviews(m);
         let compile_ms = clock.elapsed().as_secs_f64() * 1000.;
         let wf = &plan.graph;
         let workflow_hash = wf.snapshot_hash()?;
@@ -256,7 +261,7 @@ pub fn execute(
             "runtime_profile": {
                 "execution_mode": "rust", "version": env!("CARGO_PKG_VERSION"),
                 "confirmed_legacy_workflow": !wf.native_profile(),
-                "options": plan.options, "dictionary_hash": dictionary_hash,
+                "options": plan.options, "derived_steps":plan.after, "dictionary_hash": dictionary_hash,
                 "request": "request.json.gz"
             }
         });
@@ -305,6 +310,7 @@ pub fn execute(
         } = result;
         let memo::Product {
             report,
+            problems,
             tables,
             exports,
             comparison,
@@ -455,6 +461,8 @@ pub fn execute(
             }
         }
         control.check_memory_now()?;
+        problems.annotate(&mut run);
+        let status = run["status"].clone();
         history::persist(db, m, &mut run, &plan, tables, exports)?;
         run["ended_at"] = store::now()?.into();
         run["execution_plan"]["io"]["persist_ms"] =
@@ -471,7 +479,7 @@ pub fn execute(
         *saved = memo::Saved::remember(tag, &run_id, source, product);
         Ok(json!({
             "run_id":run_id, "project_id":key,
-            "processed_document_count":processed, "status":"completed"
+            "processed_document_count":processed, "status":status
         }))
     };
     stage_run(root, key, &run_id, session, apply, || {

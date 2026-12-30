@@ -260,6 +260,18 @@ pub(crate) fn catalog(config: &Config) -> Result<Value> {
     let nodes = value["node_definitions"]
         .as_array_mut()
         .context("无法读取内置节点定义")?;
+    // Project-local approvals cannot be inherited from missing tasks.
+    for node in nodes
+        .iter_mut()
+        .filter(|n| n["type"] == "manual_review_gate")
+    {
+        if let Some(params) = node["params"].as_array_mut() {
+            params.retain(|p| p["param_id"] != "on_missing");
+        }
+        if let Some(layout) = node["ui"]["layout"].as_array_mut() {
+            layout.retain(|item| item["config_key"] != "on_missing");
+        }
+    }
     nodes.extend(crate::semantic_nodes::definitions());
     nodes.extend(crate::views::definitions());
     let mut kinds = HashSet::new();

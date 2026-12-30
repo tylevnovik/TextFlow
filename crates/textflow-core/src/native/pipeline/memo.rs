@@ -17,6 +17,7 @@ use textflow_compute::{Report, Reuse, Snapshot};
 
 pub(super) struct Product {
     pub report: Report,
+    pub problems: super::views::Problems,
     pub tables: Vec<Table>,
     pub exports: Vec<Export>,
     pub comparison: Value,
@@ -148,12 +149,13 @@ impl Saved {
         source: Option<String>,
         mut product: Product,
     ) -> Option<Box<Self>> {
-        if !product.exports.iter().all(Export::cacheable) {
+        if !product.problems.is_empty() || !product.exports.iter().all(Export::cacheable) {
             return None;
         }
         let mut detached = Vec::new();
         let mut remaining = 32usize << 20;
         for (pos, t) in product.tables.iter_mut().enumerate() {
+            remaining = remaining.checked_sub(t.lineage.as_ref().map_or(0, |v| v.capacity()))?;
             if let Some(left) = remaining.checked_sub(t.data.capacity()) {
                 remaining = left;
             } else {
@@ -262,6 +264,8 @@ mod tests {
         )?;
         let mut t = Table {
             key: "table".into(),
+            columns: vec![],
+            lineage: None,
             count: 81,
             data: Arc::new(vec![0, 1, 2, 3]),
             preview: json!([]),

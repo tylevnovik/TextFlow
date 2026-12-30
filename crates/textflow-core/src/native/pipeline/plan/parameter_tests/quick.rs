@@ -354,7 +354,6 @@ fn audited_graphs_keep_their_bindings_and_move_missing_tables_to_preflight() -> 
             name,
             "implicit"
                 | "focus-frequency"
-                | "repeat-join"
                 | "mode-contradiction"
                 | "two-source"
                 | "kw-as-feature"
@@ -401,17 +400,25 @@ fn audited_graphs_keep_their_bindings_and_move_missing_tables_to_preflight() -> 
                     .iter()
                     .any(|t| t.contains("重新拟合"))
             ),
-            "cluster-alone" | "cluster-with-tm" => assert_eq!(
-                report
+            "cluster-alone" | "cluster-with-tm" => assert!(
+                !report
                     .nodes
                     .values()
-                    .any(|b| b.delivery.iter().any(|k| k == "topic_summary_table")),
-                name == "cluster-alone"
+                    .any(|b| b.delivery.iter().any(|k| k == "topic_summary_table"))
             ),
+            "repeat-join" => {
+                let keys = g
+                    .nodes
+                    .iter()
+                    .filter(|n| n.node_type == "join_results")
+                    .map(|n| report.nodes[&n.node_id].outputs[0].key.as_str())
+                    .collect::<Vec<_>>();
+                assert_eq!(keys, ["joined_table", "joined_table__2"]);
+            }
             _ => {}
         }
     }
-    assert_eq!(outcomes, (33, 10));
+    assert_eq!(outcomes, (34, 9));
     Ok(())
 }
 

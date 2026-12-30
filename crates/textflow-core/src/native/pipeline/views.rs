@@ -6,31 +6,39 @@ use crate::{
     views::is_view,
     workflow::Node,
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{collections::HashMap, io::Read, time::Instant};
-use textflow_compute::{RunControl, Tables};
+use textflow_compute::{
+    RunControl,
+    frame::{Frame, Origin},
+};
 use textflow_files::Sheet;
 
 const MAX_ROWS: usize = 100_000;
 const MAX_BYTES: usize = 32 << 20;
 
 pub(super) fn validate(plan: &Plan) -> Result<()> {
-    let standalone = plan.has("table_input");
+    let standalone = plan.table_only();
     for node in plan.ordered() {
         let kind = node.node_type.as_str();
-        if standalone && !is_view(kind) && !SINKS.contains(&kind) {
+        if standalone
+            && !is_view(kind)
+            && !SINKS.contains(&kind)
+            && !super::plan::is_table_step(node)
+        {
             return Err(check::failure(
                 node,
-                "数据表流程只接收表格、字段映射、图形和导出节点。要处理正文，请新建语料流程。"
-                    .into(),
+                "这个步骤需要语料输入，可在本图添加语料分支，再连接两边的结果表。".into(),
             ));
         }
         if !is_view(kind) && !plan.inputs(node).any(|(s, _, _)| is_view(&s.node_type)) {
             continue;
         }
-        validate_node(plan, node).with_context(|| check::At(node.node_id.clone()))?;
+        if !super::plan::is_table_step(node) {
+            validate_node(plan, node).with_context(|| check::At(node.node_id.clone()))?;
+        }
     }
     Ok(())
 }
@@ -55,13 +63,30 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
         "map_terms" => "weighted_terms",
         "word_cloud" => "term_cloud",
         "ranking_chart" => "term_ranking",
-        _ => bail!("「{}」不能读取此视图，请连接字段映射或导出节点", node.label),
+        _ => textflow_compute::frame::output(kind).context("请使用能读取数据表的节点")?,
     };
     ensure!(
         node.outputs.len() == 1 && node.outputs[0].port_id == expected,
         "「{}」的输出端口已损坏",
         node.label
     );
+    if textflow_compute::frame::output(kind).is_some() {
+        let ports: &[&str] = if textflow_compute::frame::binary(kind) {
+            &["left_table_in", "right_table_in"]
+        } else {
+            &["table_in"]
+        };
+        for port in ports {
+            let mut bound = plan.inputs(node).filter(|(_, _, p)| p == port);
+            ensure!(
+                bound.next().is_some_and(|(s, _, _)| !s.bypassed()) && bound.next().is_none(),
+                "「{}」请为 {port} 连接一张已启用的表",
+                node.label
+            );
+        }
+        ensure!(links.count() == ports.len(), "请检查表格输入数量");
+        return Ok(());
+    }
     if kind == "table_input" {
         ensure!(links.next().is_none(), "数据表输入不能有上游");
         let text = field(c, "table_text");
@@ -97,20 +122,8 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
                 ),
             "请连接含词项和权重的结果表"
         );
-        let pasted = field(&source.config, "table_text");
-        let columns = (source.node_type == "table_input" && !pasted.trim().is_empty())
-            .then(|| crate::views::pasted_columns(pasted))
-            .transpose()?;
         for k in ["term_field", "weight_field"] {
-            let name = field(c, k).trim();
-            ensure!(!name.is_empty(), "请指定词项和权重列名");
-            if let Some(names) = &columns {
-                ensure!(
-                    names.iter().any(|s| s == name),
-                    "上游「{}」中没有列「{name}」，请在映射参数中重新选列",
-                    source.label
-                );
-            }
+            ensure!(!field(c, k).trim().is_empty(), "请指定词项和权重列名");
         }
         ensure!(
             field(c, "term_field").trim() != field(c, "weight_field").trim(),
@@ -198,11 +211,18 @@ fn source(db: &Connection, c: &Value) -> Result<Vec<Value>> {
     Ok(raw)
 }
 
+#[cfg(test)]
 fn map_rows(rows: &[Value], cfg: &Value, control: &RunControl) -> Result<Vec<Value>> {
+    Ok(map_frame(&Frame::from_rows(rows.to_vec())?, cfg, control)?.rows)
+}
+fn map_frame(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
+    let rows = &input.rows;
     let term = field(cfg, "term_field").trim();
     let weight = field(cfg, "weight_field").trim();
     let minimum = cfg["minimum"].as_f64().context("缺少最低权重")?;
-    let mut sums = HashMap::<&str, (f64, usize, usize)>::new();
+    input.require(term)?;
+    input.require(weight)?;
+    let mut sums = HashMap::<&str, (f64, Vec<Origin>)>::new();
     for (i, row) in rows.iter().enumerate() {
         if i % 512 == 0 {
             control.check()?;
@@ -221,11 +241,11 @@ fn map_rows(rows: &[Value], cfg: &Value, control: &RunControl) -> Result<Vec<Val
             .or_else(|| v.as_str()?.trim().parse::<f64>().ok())
             .filter(|x| x.is_finite() && *x >= 0.)
             .with_context(|| format!("第 {index} 行「{weight}」不是有效的非负数，请核对权重列"))?;
-        let e = sums.entry(label).or_insert((0., 0, index));
+        let e = sums.entry(label).or_default();
         ensure!(
-            e.1 == 0 || cfg["combine"] != "reject",
+            e.1.is_empty() || cfg["combine"] != "reject",
             "第 {index} 行词项与第 {} 行重复",
-            e.2
+            e.1[0].1 + 1
         );
         e.0 = if cfg["combine"] == "max" {
             e.0.max(n)
@@ -233,8 +253,10 @@ fn map_rows(rows: &[Value], cfg: &Value, control: &RunControl) -> Result<Vec<Val
             e.0 + n
         };
         ensure!(e.0.is_finite(), "第 {index} 行合计超出数值范围");
-        e.1 += 1;
+        e.1.push(Origin(0, i));
     }
+    let groups = sums.len();
+    let zero = sums.values().filter(|v| v.0 == 0.).count();
     let mut sorted = sums
         .into_iter()
         .filter(|(_, v)| v.0 > 0. && v.0 >= minimum)
@@ -244,102 +266,22 @@ fn map_rows(rows: &[Value], cfg: &Value, control: &RunControl) -> Result<Vec<Val
         !sorted.is_empty(),
         "没有满足门槛的正权重，请检查权重列和最低权重"
     );
-    Ok(sorted.into_iter().map(|(label,(value,count,first))|json!({"term":label,"weight":value,"source_count":count,"first_row":first})).collect())
+    let mut out = Frame::new(
+        ["term", "weight", "source_count", "first_row"]
+            .map(str::to_string)
+            .to_vec(),
+        vec![],
+    )?;
+    for (label, (value, origins)) in sorted {
+        out.push(json!({"term":label,"weight":value,"source_count":origins.len(),"first_row":origins[0].1+1}),origins)?;
+    }
+    out.audit = json!({"merged_count":rows.len()-groups,"zero_weight_terms":zero,"below_minimum":groups-out.rows.len()-zero,"combine":cfg["combine"]});
+    Ok(out)
 }
 
-pub(super) struct View {
-    node: String,
-    method: &'static str,
-    input_count: usize,
-    key: String,
-    label: String,
-    data: Vec<Value>,
-    elapsed: f64,
-}
-impl View {
-    pub(super) fn record(&self, report: &mut textflow_compute::Report) {
-        report.operations.insert(
-            format!("@{}", self.node),
-            textflow_compute::StageRun {
-                method: self.method,
-                duration_ms: self.elapsed,
-                input_count: self.input_count,
-                output_count: self.data.len(),
-                details: json!({"result_key":self.key,"timing_scope":"node"}),
-                samples: vec![],
-            },
-        );
-    }
-    pub(super) fn sheet(&self) -> Result<Sheet<'_>> {
-        Sheet::json(&self.key, &self.label, &self.data)
-    }
-}
-pub(super) fn evaluate(
-    plan: &Plan,
-    db: Option<&Connection>,
-    tables: Option<&Tables>,
-    control: &RunControl,
-) -> Result<Vec<View>> {
-    let mut views = Vec::<View>::new();
-    for n in plan.ordered().filter(|n| is_view(&n.node_type)) {
-        control.check()?;
-        let start = Instant::now();
-        let c = &n.config;
-        let key = plan.result_key(n, &n.outputs[0].port_id);
-        let label = field(c, "view_title").trim();
-        let label = if label.is_empty() {
-            n.label.clone()
-        } else {
-            label.into()
-        };
-        let mut input_count = 0;
-        let data = if n.node_type == "table_input" {
-            source(db.context("需要打开项目")?, c)?
-        } else {
-            let (s, port, _) = plan.inputs(n).next().context("缺少上游表")?;
-            let from = plan.result_key(s, port);
-            let live;
-            let rows = if let Some(view) = views.iter().find(|v| v.key == from) {
-                &view.data
-            } else {
-                let t = tables.context("需要可读取的上游表")?;
-                let (len, _) = t.view(&from, 0)?;
-                ensure!(len <= MAX_ROWS, "上游结果超过 10 万行，请先筛选");
-                live = t.view(&from, len)?.1;
-                &live
-            };
-            input_count = rows.len();
-            if n.node_type == "map_terms" {
-                map_rows(rows, c, control)?
-            } else {
-                rows.iter()
-                    .take(c["view_limit"].as_u64().context("请设置数量")? as usize)
-                    .map(|v| {
-                        let mut r = v.clone();
-                        r["palette"] = c["palette"].clone();
-                        r["view_title"] = label.clone().into();
-                        r
-                    })
-                    .collect()
-            }
-        };
-        let method = crate::views::NODES
-            .iter()
-            .find(|(k, _)| *k == n.node_type)
-            .context("未知视图")?
-            .1;
-        views.push(View {
-            node: n.node_id.clone(),
-            method,
-            input_count,
-            key,
-            label,
-            data,
-            elapsed: history::ms(start.elapsed().as_secs_f64() * 1000.),
-        });
-    }
-    Ok(views)
-}
+mod evaluation;
+use evaluation::View;
+pub(super) use evaluation::{Problems, evaluate};
 
 pub(super) fn run(
     db: &Connection,
@@ -358,12 +300,13 @@ pub(super) fn run(
     let graph = &plan.graph;
     let digest = graph.snapshot_hash()?;
     super::notify(emit, 0.1, "读取数据表并检查列名", plan);
-    let views = evaluate(plan, Some(db), None, target.control)?;
+    let evaluated = evaluate(plan, db, None, target.control)?;
+    let views = &evaluated.views;
     let sheets = views.iter().map(View::sheet).collect::<Result<Vec<_>>>()?;
     let input = views
         .iter()
         .filter(|v| v.key.starts_with("source_rows"))
-        .map(|v| v.data.len())
+        .map(|v| v.frame.rows.len())
         .sum::<usize>();
     let mut files = textflow_files::Report {
         title: target.title,
@@ -374,9 +317,10 @@ pub(super) fn run(
     for sheet in &mut files.sheets {
         sheet.set_checkpoint(&check);
     }
-    let tables = archive.pack(key, false, &files.sheets)?;
+    let mut tables = archive.pack(key, false, &files.sheets)?;
+    evaluated.attach(&mut tables)?;
     super::notify(emit, 0.72, "生成表格与图形", plan);
-    let exports = outputs::write(target, &files, false)?;
+    let exports = outputs::write(target, &files, false, &evaluated.problems)?;
     let mut records = vec![];
     let bindings = plan.bindings();
     for n in plan.ordered() {
@@ -393,8 +337,8 @@ pub(super) fn run(
                 let k = plan.result_key(n, &port.port_id);
                 if let Some(v) = views.iter().find(|v| v.key == k) {
                     elapsed = v.elapsed;
-                    summary.push(format!("{} · {} 行", v.label, v.data.len()));
-                    previews[&port.port_id] = json!({"kind":"table","row_count":v.data.len(),"rows":&v.data[..5.min(v.data.len())]});
+                    summary.push(format!("{} · {} 行", v.label, v.frame.rows.len()));
+                    previews[&port.port_id] = json!({"kind":"table","row_count":v.frame.rows.len(),"rows":&v.frame.rows[..5.min(v.frame.rows.len())]});
                 }
             }
         }
@@ -425,6 +369,11 @@ pub(super) fn run(
             run[name] = value.clone();
         }
     }
+    for v in views {
+        run["execution_plan"]["operations"][format!("@{}", v.node)] = json!(v.operation());
+    }
+    evaluated.problems.annotate(&mut run);
+    let status = run["status"].clone();
     target.control.check()?;
     target.control.publish()?;
     history::persist(db, m, &mut run, plan, &tables, &exports)?;
@@ -435,7 +384,7 @@ pub(super) fn run(
         .context("找不到运行记录")?
         .push(run);
     m["incremental_state"] = json!({});
-    Ok(json!({"run_id":run_id,"project_id":key,"processed_document_count":0,"status":"completed"}))
+    Ok(json!({"run_id":run_id,"project_id":key,"processed_document_count":0,"status":status}))
 }
 
 #[cfg(test)]

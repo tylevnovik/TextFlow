@@ -119,7 +119,7 @@ fn same_named_sinks_keep_their_own_settings_across_reissue() -> Result<()> {
         cache: &cache,
         control: &control,
     };
-    let mut outputs = write(&target, &report, true)?;
+    let mut outputs = write(&target, &report, true, &Default::default())?;
     let verify = |dir: &Path, run: &str, exports: &[Export]| -> Result<HashMap<String, Vec<u8>>> {
         let mut files = HashMap::new();
         let mut seen = HashSet::new();

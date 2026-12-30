@@ -153,14 +153,14 @@ impl Plan {
         if super::plugin(&node.node_type).is_some() {
             return textflow_compute::result_key("wasm_table", self.plugin_ordinal(node));
         }
-        if crate::views::is_view(&node.node_type) {
+        if crate::views::is_view(&node.node_type) || super::is_table_step(node) {
             let ordinal = self
                 .ordered()
                 .take_while(|n| n.node_id != node.node_id)
                 .filter(|n| n.node_type == node.node_type)
                 .count()
                 + 1;
-            return textflow_compute::result_key(port, ordinal);
+            return textflow_compute::result_key(key(port), ordinal);
         }
         let base = key(port);
         if base == "audit_table" {

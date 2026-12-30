@@ -95,7 +95,7 @@ impl Plan {
             }
             // Use the same ordering predicate as compile_branches / compile_routes.
             if super::plan::is_table_step(n)
-                && let Some(step) = steps.next()
+                && let Some(step) = self.after.get(&n.node_id).or_else(|| steps.next())
             {
                 let ports: &[(&str, &str)] = match kind {
                     "join_results" => &[("left_table_in", "左表"), ("right_table_in", "右表")],
@@ -141,12 +141,6 @@ impl Plan {
             if SINKS.contains(&kind) {
                 if outputs::enabled(n) {
                     let keys = outputs::delivery_keys(self, n);
-                    if keys.contains("topic_summary_table")
-                        && !self.output_keys(n).contains("topic_summary_table")
-                    {
-                        b.notices
-                            .push("文档聚类将附带主题摘要。添加主题建模后，需要另接摘要。".into());
-                    }
                     b.delivery = keys.into_iter().collect();
                     b.delivery.sort();
                 } else {

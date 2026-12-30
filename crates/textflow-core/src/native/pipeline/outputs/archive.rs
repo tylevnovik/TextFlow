@@ -197,6 +197,19 @@ pub(super) fn write(
     if original.is_empty() {
         notes.push("旧记录未保存运行时的项目名，标题使用当前项目名。".into());
     }
+    if run["status"] == "partial" {
+        notes.insert(
+            0,
+            "部分完成 · 经确认只列出本次运行可用的结果。失败或跳过的分支没有被当作零值。"
+                .to_owned(),
+        );
+        notes.extend(
+            rows(&run["errors"])
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned),
+        );
+    }
     let scope = field(run, "run_scope_summary");
     notes.push(if scope.is_empty() {
         "旧记录未保存运行范围说明。".into()

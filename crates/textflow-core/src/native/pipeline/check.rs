@@ -185,9 +185,50 @@ pub fn inspect_workflow(workflow: &Workflow) -> Result<Inspection, Issue> {
     } else {
         None
     };
+    let mut bindings = plan.bindings();
+    let mut blocked = std::collections::BTreeMap::new();
+    let mut viable = !plan.table_only();
+    let mut failure = None;
+    for n in plan.ordered() {
+        let notice = if plan
+            .inputs(n)
+            .any(|(s, _, _)| blocked.contains_key(&s.node_id))
+        {
+            Some("上游字段需要修正，当前路径将跳过。".to_owned())
+        } else if n.node_type == "map_terms" {
+            let columns = crate::views::input_columns(&plan.graph, &n.node_id, 0, |_| vec![]);
+            ["term_field", "weight_field"]
+                .into_iter()
+                .map(|k| crate::model::field(&n.config, k).trim())
+                .find(|s| !columns.is_empty() && !columns.iter().any(|c| c == s))
+                .map(|s| format!("上游没有列「{s}」，请在「{}」重新选列。", n.label))
+        } else {
+            None
+        };
+        if let Some(why) = notice {
+            if failure.is_none() {
+                failure = Some(Issue {
+                    node_id: Some(n.node_id.clone()),
+                    message: why.clone(),
+                });
+            }
+            bindings
+                .nodes
+                .get_mut(&n.node_id)
+                .expect("plan binding")
+                .notices
+                .push(why.clone());
+            blocked.insert(n.node_id.clone(), why);
+        } else if n.node_type != "table_input" && !SINKS.contains(&n.node_type.as_str()) {
+            viable = true;
+        }
+    }
+    if !viable && let Some(error) = failure {
+        return Err(error);
+    }
     Ok(Inspection {
-        bindings: plan.bindings(),
-        table_only: plan.has("table_input"),
+        bindings,
+        table_only: plan.table_only(),
         dictionary,
         tokenize: plan.has("tokenize"),
         models: plan

@@ -1,18 +1,32 @@
 //! Runtime catalog for portable, typed table and chart steps.
 use serde_json::{Value, json};
-pub const NODES: &[(&str, &str)] = &[
-    ("table_input", "数据表输入"),
-    ("map_terms", "映射词项与权重"),
-    ("word_cloud", "词云图"),
-    ("ranking_chart", "排行图"),
-];
+use std::sync::LazyLock;
+mod frame;
+mod schema;
+pub use frame::column_slot;
+pub use schema::input_columns;
+pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+    [
+        ("table_input", "数据表输入"),
+        ("map_terms", "映射词项与权重"),
+        ("word_cloud", "词云图"),
+        ("ranking_chart", "排行图"),
+    ]
+    .into_iter()
+    .chain(
+        textflow_compute::frame::STEPS
+            .iter()
+            .map(|&(k, t, _)| (k, t)),
+    )
+    .collect()
+});
 pub fn is_view(kind: &str) -> bool {
     NODES.iter().any(|&(k, _)| k == kind)
 }
 fn param(key: &str, label: &str, default: Value, hint: &str) -> Value {
     json!({
         "param_id":key, "label":label, "default_value":default,
-        "kind": if default.is_number() {"number"} else {"string"}, "description":hint
+        "kind": if default.is_number() {"number"} else if default.is_boolean() {"boolean"} else {"string"}, "description":hint
     })
 }
 
@@ -109,21 +123,44 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                 ],
             )
         }
-        _ => unreachable!(),
+        _ => {
+            let (desc, params) = frame::spec(kind);
+            let binary = textflow_compute::frame::binary(kind);
+            (
+                desc,
+                Some(if binary {
+                    ("left_table_in", "AnyTable", "左表")
+                } else {
+                    ("table_in", "AnyTable", "数据表")
+                }),
+                textflow_compute::frame::output(kind).expect("registered operation"),
+                "ViewRows",
+                params,
+            )
+        }
     };
-    let inputs = edge
+    let mut inputs = edge
         .map(|(id, t, label)| json!({"port_id":id,"port_type":t,"label":label}))
         .into_iter()
         .collect::<Vec<_>>();
+    if textflow_compute::frame::binary(kind) {
+        inputs.push(json!({"port_id":"right_table_in","port_type":"AnyTable","label":"右表"}));
+    }
     let layout = params
         .iter()
         .map(|p| {
             let widget = match p["kind"].as_str() {
                 Some("enum") => "select",
                 Some("number") => "number",
+                Some("boolean") => "switch",
                 _ => "text",
             };
             let mut item = json!({"config_key":p["param_id"],"label":p["label"],"widget":widget});
+            if p["param_id"] == "limit" {
+                item["min"] = json!(0);
+                item["max"] = json!(textflow_compute::frame::MAX_ROWS);
+                item["step"] = json!(1);
+            }
             if p["param_id"] == "view_limit" {
                 item["min"] = json!(1);
                 item["max"] = json!(if kind == "word_cloud" { 160 } else { 16 });

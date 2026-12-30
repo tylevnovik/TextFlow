@@ -178,10 +178,6 @@ impl Plan {
         let mut types = HashSet::<&str>::new();
         for n in self.ordered() {
             let kind = n.node_type.as_str();
-            if (TABLES.contains(&kind) || super::plugin(kind).is_some()) && !is_route(n) {
-                o.table_steps.push(self.table_instruction(n)?);
-                continue;
-            }
             if !CORPUS.contains(&kind) && !BRANCHES.contains(&kind) && !is_route(n) {
                 continue;
             }
@@ -242,7 +238,12 @@ impl Plan {
         Ok(())
     }
     pub(in crate::native::pipeline) fn bind_reviews(&mut self, m: &Value) {
-        for task in &mut self.options.table_steps {
+        for task in self
+            .options
+            .table_steps
+            .iter_mut()
+            .chain(self.after.values_mut())
+        {
             if let Transform::ManualReviewGate(ref mut review) = task.action {
                 let id = review.review_id.trim();
                 review.status = rows(&m["review_tasks"])
@@ -252,5 +253,87 @@ impl Plan {
                     .map(|s| s.trim().to_lowercase());
             }
         }
+    }
+}
+
+impl Plan {
+    /// Lower table operations only when concrete pass and route ordinals are known.
+    /// Text-only requests remain self-contained and replayable by Compute.
+    pub(super) fn bind_tables(&mut self) -> Result<()> {
+        let mut counts = std::collections::HashMap::<&str, usize>::new();
+        for n in self.ordered().filter(|n| super::is_table_step(n)) {
+            *counts.entry(&n.node_type).or_default() += 1;
+        }
+        if counts.is_empty() {
+            return Ok(());
+        }
+        let owners = self.owners();
+        let mut later = std::collections::HashMap::new();
+        let mut native = Vec::new();
+        let mut seen = HashSet::new();
+        for n in self.ordered() {
+            if !super::is_table_step(n) {
+                seen.insert(n.node_id.as_str());
+                continue;
+            }
+            let step = self
+                .table_instruction(n)
+                .with_context(|| super::super::check::At(n.node_id.clone()))?;
+            let mut deferred = self.table_only()
+                || (counts[n.node_type.as_str()] > 1 && super::plugin(&n.node_type).is_none());
+            for (port, name) in [
+                ("left_table_in", "左表"),
+                ("right_table_in", "右表"),
+                ("metric_table_in", "指标表"),
+            ] {
+                if !step.inputs.contains_key(port)
+                    && let Some(table) = step.input_key(port)
+                {
+                    // A named input may only bind to a real publisher. Selecting
+                    // an empty canonical table by accident used to hide bad joins.
+                    let owner = owners.get(table).map(|&i| &self.graph.nodes[i]);
+                    let unambiguous = self
+                        .ordered()
+                        .filter(|s| s.outputs.iter().any(|p| super::key(&p.port_id) == table))
+                        .count()
+                        <= 1;
+                    let Some(owner) = owner.filter(|o| unambiguous && o.node_id != n.node_id)
+                    else {
+                        return Err(super::super::check::failure(
+                            n,
+                            format!(
+                                "「{}」的{name}（{port}）指定了 {table}，没有唯一的上游来源，请连接对应的表。",
+                                n.label
+                            ),
+                        ));
+                    };
+                    if super::is_table_step(owner) || crate::views::is_view(&owner.node_type) {
+                        if !seen.contains(owner.node_id.as_str()) {
+                            return Err(super::super::check::failure(
+                                n,
+                                format!(
+                                    "「{}」的{name}（{port}）需要实际连线，不能读取尚未生成的 {table}。",
+                                    n.label
+                                ),
+                            ));
+                        }
+                        deferred |= later.contains_key(&owner.node_id)
+                            || crate::views::is_view(&owner.node_type);
+                    }
+                }
+            }
+            deferred |= self.inputs(n).any(|(s, _, _)| {
+                later.contains_key(&s.node_id) || crate::views::is_view(&s.node_type)
+            });
+            if deferred {
+                later.insert(n.node_id.clone(), step);
+            } else {
+                native.push(step);
+            }
+            seen.insert(n.node_id.as_str());
+        }
+        self.options.table_steps = native;
+        self.after = later;
+        Ok(())
     }
 }

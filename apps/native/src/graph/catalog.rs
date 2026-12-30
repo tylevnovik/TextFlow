@@ -367,6 +367,21 @@ catalog! {
          "词项与权重 → 词项排行图",
          "词项与权重","排行图","可视化 排行图 柱状图 条形图 图表"),
     }
+    ("tables","整理表格",TableCellsMerge,"选列、筛选、追加、回选或汇总数据") {
+        ("select_columns",Columns3,"选择与改名","保留要用的字段，按顺序重命名","term、tf → 词项、次数","数据表","新列名表","选列 提取 字段 重排 列名"),
+        ("convert_column",Binary,"转换列类型","在原列转换或新增一列，区分缺值与无效值","发表日期 → 年份","数据表","转换后的表","数字 整数 布尔 文本 日期 类型转换"),
+        ("fill_missing",Replace,"处理缺失值","标记缺失、按规则填补或移除缺值行","空缺年份 → 缺失标记","数据表","处理后的表","空值 NA 均值 中位数 插补"),
+        ("filter_rows",Funnel,"筛选数据行","按文本、数值或缺值条件选取记录","出现次数 ≥ 5 → 高频行","数据表","入选行","过滤 保留 条件 行筛选"),
+        ("sort_rows",ListOrdered,"排序与截取","按指定列排序，选择是否保留末位并列","按文献数排前 20 名 → 排名表","数据表","有序表","Top N 取前 排序截取 rank 升序 降序"),
+        ("unique_rows",CopyMinus,"按键去重","按一个或多个字段去掉重复项","按 DOI 合并 → 唯一文献行","数据表","去重表","去重 合并唯一 distinct"),
+        ("derive_column",ChartNoAxesCombined,"计算新列","四则运算、占比、对数与文本处理","词频 ÷ 总词数 → 占比","数据表","附加新列","计算列 公式 相对频率 比率 变换 拼接"),
+        ("aggregate_rows",Group,"分组汇总","各组计算行数、总和、均值或样本标准差","按年份计数 → 年度汇总","数据表","每组一行","聚合 频数 分组 求和 统计 中位数 平均"),
+        ("append_rows",Layers,"纵向追加","按列名对齐后把两张表合在一起","两批记录 → 附来源的总表","左表与右表","追加表","堆叠 行拼接 union 合并"),
+        ("pivot_rows",TableProperties,"长表转宽表","将不同取值展开成列，指定重复值处理方法","年份、词项、计数 → 词项年度矩阵","长表","宽表","透视表 交叉表 pivot 列转置"),
+        ("unpivot_rows",TableRowsSplit,"宽表转长表","选定多列，展开为原列名和取值","年度矩阵 → 每个词每年一行","宽表","长表","取消透视 unpivot 拆列"),
+        ("select_keys",ListChecks,"按键回选","用右表的键选出左表记录，不放大重复行","文献表与入选 ID → 文献子集","数据表与键表","命中或未命中行","子集 分区 反选 筛选 semi join"),
+        ("term_set",Tags,"提取词集合","清除空项，按首次出现顺序去重计数","关键词列 → 唯一候选词列表","含词项的表","词集合","词表 候选词 列表 词项 去重"),
+    }
 }
 
 #[cfg(test)]
@@ -402,7 +417,7 @@ mod tests {
 
     #[test]
     fn cards_stay_short_and_distinct_in_the_compact_picker() {
-        assert_eq!(GROUPS.len(), 8);
+        assert_eq!(GROUPS.len(), 9);
         let mut ids = HashSet::new();
         let mut titles = HashSet::new();
         let mut group_icons = HashSet::new();

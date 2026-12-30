@@ -39,9 +39,20 @@ pub fn result_base(key: &str) -> &str {
         && index.parse::<usize>().is_ok_and(|n| n > 1)
         && !index.starts_with(['0', '+'])
         && (operator(base).is_some()
+            || crate::frame::STEPS.iter().any(|v| v.2 == base)
             || matches!(
                 base,
-                "audit_table"
+                "joined_table"
+                    | "matched_table"
+                    | "unmatched_table"
+                    | "conditional_route_summary"
+                    | "passed_table"
+                    | "blocked_table"
+                    | "result_gate_summary"
+                    | "approved_payload"
+                    | "blocked_payload"
+                    | "review_gate_summary"
+                    | "audit_table"
                     | "filtered_documents"
                     | "source_rows"
                     | "weighted_terms"

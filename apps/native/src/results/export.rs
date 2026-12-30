@@ -456,9 +456,22 @@ impl Studio {
     ) -> Form {
         let run_id = field(run, "run_id").to_owned();
         let inventory = Inventory::read(run);
-        let rebuild = history || files.is_empty();
+        let incomplete = run["status"] == "partial";
+        let rebuild = history || files.is_empty() || incomplete;
         let active = inventory.tables.iter().find(|t| t.key == current);
         let mut fields = vec![];
+        if incomplete {
+            let reasons = rows(&run["errors"])
+                .iter()
+                .filter_map(Value::as_str)
+                .take(3)
+                .collect::<Vec<_>>()
+                .join("。");
+            fields.push(Item::note(
+                "仅部分完成",
+                format!("{}。失效分支不会用过去的结果填补。", reasons),
+            ));
+        }
         if active.is_some() || !rebuild {
             let mut choices = vec![(
                 "include".into(),
@@ -483,7 +496,17 @@ impl Studio {
                 || files
                     .iter()
                     .any(|f| f.as_str().is_some_and(|p| p.ends_with(&format!(".{key}"))));
-            fields.push(Item::flag(key, label, on));
+            fields.push(Item::flag(key, label, on && (!incomplete || key != "html")));
+            if incomplete && key == "html" {
+                fields.push(
+                    Item::flag(
+                        "confirm_partial",
+                        "我已核对失败分支，允许用本次可用结果生成报告",
+                        false,
+                    )
+                    .hint("报告会注明部分完成及未生成结果的原因。"),
+                );
+            }
         }
         if !rebuild {
             fields.push(
@@ -525,6 +548,7 @@ impl Studio {
             fields,
         )
         .show_fields_when(|items, k| {
+            if k=="confirm_partial"{return value(items,"html")=="true";}
             !matches!(k, "from_snapshot" | "include_audit")
                 || !matches!(value(items, "scope"), "current" | "original")
         })
@@ -533,6 +557,10 @@ impl Studio {
         })
         .commit("开始导出", move |s, v, w, cx| {
             let formats = enabled(&v)?;
+            let confirm=if incomplete&&formats.contains(&"html"){
+                anyhow::ensure!(v["confirm_partial"]==true,"请核对失败分支并勾选确认，再生成部分报告。");
+                Some(run_id.clone())
+            }else{None};
             let scope = if v["scope"] == "current" {
                 "current"
             } else if rebuild {
@@ -550,7 +578,7 @@ impl Studio {
             s.send(
                 Op::ExportProject,
                 json!({
-                    "formats":formats,"run_id":run_id,"scope":scope,"current_table":current,
+                    "formats":formats,"run_id":run_id,"confirm_partial_run":confirm,"scope":scope,"current_table":current,
                     "from_snapshot":from_snapshot,"include_audit":v["include_audit"]==true
                 }),
                 w,

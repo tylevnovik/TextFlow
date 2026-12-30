@@ -66,9 +66,6 @@ pub(super) fn delivery_keys(plan: &Plan, node: &Node) -> std::collections::HashS
             )
         });
     }
-    if keys.contains("clustering_result") && !plan.has("topic_modeling") {
-        keys.insert("topic_summary_table".to_string());
-    }
     keys
 }
 pub(super) fn enabled(n: &Node) -> bool {
@@ -186,6 +183,7 @@ pub(super) fn write<'a>(
     delivery: &Delivery<'a>,
     report: &Report<'a>,
     parallel: bool,
+    problems: &super::views::Problems,
 ) -> Result<Vec<Export>> {
     let (plan, run_dir, run_id, cache) =
         (delivery.plan, delivery.dir, delivery.run, delivery.cache);
@@ -198,6 +196,7 @@ pub(super) fn write<'a>(
             *ordinal += 1;
             (node, *ordinal)
         })
+        .filter(|(n, _)| !problems.contains(&n.node_id))
         .collect::<Vec<_>>();
     for dir in ["outputs", "charts", "report"] {
         store::directory(run_dir, dir)?;
@@ -372,6 +371,12 @@ pub(in crate::native) fn export(
         latest
     };
     let formats = crate::export::parse_formats(p, false)?;
+    if run["status"] == "partial" && formats.contains(&"html") && scope != "original" {
+        ensure!(
+            !run_id.is_empty() && field(p, "confirm_partial_run") == run_id,
+            "这次运行仅部分完成。请核对失败分支，确认仅使用这次运行中可用的结果生成报告。"
+        );
+    }
     if !legacy && scope != "original" {
         crate::export::check_current_png(&formats, current)?;
     }
