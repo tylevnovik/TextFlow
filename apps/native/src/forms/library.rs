@@ -171,7 +171,8 @@ fn section_name(group: &Group) -> &'static str {
         "semantic" => "语义",
         "flow" => "编排",
         "export" => "导出",
-        "tables" => "整理表格",
+        "matrices" => "矩阵",
+        "tables" => "表格",
         "extensions" => "扩展",
         _ => group.label,
     }
@@ -883,6 +884,7 @@ impl Node {
             "semantic" => 6,
             "flow" => 2,
             "export" => 7,
+            "matrices" => 5,
             "tables" => 8,
             _ => 0,
         };

@@ -2,6 +2,7 @@
 //! socket carries the domain guarantees. A generic table may inspect that
 //! projection but can only regain its role by passing the relevant constructor.
 use super::{Frame, RunControl};
+pub(super) mod matrix;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
 
@@ -16,6 +17,92 @@ pub struct Operation {
     pub columns: &'static [&'static str],
 }
 pub const OPS: &[Operation] = &[
+    Operation {
+        kind: "term_matrix",
+        title: "构建词袋矩阵",
+        out: "term_space",
+        role: "FeatureMatrix",
+        input: ("AnyTable", "词项与文档长表"),
+        second: None,
+        columns: matrix::MATRIX,
+    },
+    Operation {
+        kind: "vector_matrix",
+        title: "映射数值向量",
+        out: "vector_space",
+        role: "FeatureMatrix",
+        input: ("AnyTable", "向量或数值列"),
+        second: None,
+        columns: matrix::MATRIX,
+    },
+    Operation {
+        kind: "matrix_clusters",
+        title: "向量分组",
+        out: "matrix_members",
+        role: "Membership",
+        input: ("FeatureMatrix", "原始矩阵"),
+        second: None,
+        columns: matrix::MEMBERS,
+    },
+    Operation {
+        kind: "matrix_projection",
+        title: "独立二维投影",
+        out: "matrix_coordinates",
+        role: "Projection2D",
+        input: ("FeatureMatrix", "原始矩阵"),
+        second: None,
+        columns: &["object_id", "x", "y", "unit", "space_id", "exclusion"],
+    },
+    Operation {
+        kind: "map_members",
+        title: "映射固定成员",
+        out: "provided_members",
+        role: "Membership",
+        input: ("AnyTable", "给定的归属表"),
+        second: None,
+        columns: matrix::MEMBERS,
+    },
+    Operation {
+        kind: "group_summary",
+        title: "汇总分组规模",
+        out: "group_summary",
+        role: "ViewRows",
+        input: ("Membership", "分组成员"),
+        second: None,
+        columns: &[
+            "group_id",
+            "group_size",
+            "share",
+            "assigned",
+            "total",
+            "closest_object",
+            "mean_distance",
+        ],
+    },
+    Operation {
+        kind: "compare_members",
+        title: "比较两份分组",
+        out: "group_agreement",
+        role: "ViewRows",
+        input: ("Membership", "第一份成员"),
+        second: Some(("Membership", "第二份成员")),
+        columns: &[
+            "objects",
+            "left_groups",
+            "right_groups",
+            "adjusted_rand",
+            "excluded",
+        ],
+    },
+    Operation {
+        kind: "matrix_evaluation",
+        title: "原空间评价",
+        out: "matrix_metrics",
+        role: "QualityMetrics",
+        input: ("FeatureMatrix", "评价矩阵"),
+        second: Some(("Membership", "分组成员")),
+        columns: matrix::METRICS,
+    },
     Operation {
         kind: "edge_graph",
         title: "边表构建网络",
@@ -124,7 +211,7 @@ impl Operation {
                 ),
                 "请选择网络分组方法"
             ),
-            _ => {}
+            _ => matrix::check(self.kind, c, left)?,
         }
         Ok(())
     }
@@ -140,7 +227,7 @@ impl Operation {
             "edge_graph" | "graph_position" | "graph_backbone" | "graph_partition" => {
                 crate::network::external::run(self, c, left, control)?
             }
-            _ => anyhow::bail!("缺少计算方法 {}", self.kind),
+            _ => matrix::run(self, c, left, right, control)?,
         };
         result.audit["object_type"] = json!(self.role);
         result.audit["format"] = json!(1);

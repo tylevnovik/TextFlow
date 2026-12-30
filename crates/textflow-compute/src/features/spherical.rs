@@ -69,7 +69,7 @@ impl Vectors {
                             if row.is_empty() {
                                 continue;
                             }
-                            let s = dot(row, dense).clamp(0., 1.);
+                            let s = dot(row, dense).clamp(-1., 1.);
                             if s > *b {
                                 *b = s;
                                 *l = Some(group);
@@ -82,7 +82,7 @@ impl Vectors {
                 if row.is_empty() {
                     continue;
                 }
-                let s = dot(row, scratch).clamp(0., 1.);
+                let s = dot(row, scratch).clamp(-1., 1.);
                 if s > best[i] {
                     best[i] = s;
                     labels[i] = Some(group);
@@ -101,7 +101,9 @@ impl Vectors {
         labels: &mut [Option<usize>],
         scratch: &mut Vec<f64>,
     ) {
-        best.fill(-1.);
+        // An exactly opposite vector has cosine -1 and is still a real
+        // observation. Only empty rows retain an unassigned sentinel.
+        best.fill(-2.);
         labels.fill(None);
         if centers.is_empty() || self.width == 0 {
             return;
@@ -147,7 +149,7 @@ impl Vectors {
                         }
                     }
                     for (k, &raw) in acc[..bn].iter().enumerate() {
-                        let s = raw.clamp(0., 1.);
+                        let s = raw.clamp(-1., 1.);
                         if s > *b {
                             *b = s;
                             *l = Some(block_start + k);
@@ -191,6 +193,7 @@ impl Vectors {
         }
         let width = self.width;
         let build_one = |group_rows: Vec<&Row>, slots: &mut [u32]| -> Option<Row> {
+            let first = group_rows.first().copied();
             let mut center = Row::new();
             for row in group_rows {
                 for &(column, value) in row {
@@ -208,6 +211,12 @@ impl Vectors {
             } else {
                 for &(c, _) in &center {
                     slots[c] = u32::MAX;
+                }
+                // Exactly cancelling signed directions have no unique mean.
+                // Use the first member deterministically instead of inventing
+                // a zero centroid, which would beat valid negative matches.
+                if center.iter().all(|v| v.1 == 0.) {
+                    return first.cloned();
                 }
                 unit(&mut center);
                 Some(center)
@@ -261,7 +270,7 @@ impl Vectors {
         let n = self.rows.len();
         let mut labels = vec![None; n];
         let mut next = vec![None; n];
-        let mut cosine = vec![-1.; n];
+        let mut cosine = vec![-2.; n];
         let mut scratch = vec![0.; self.width];
         // Choose the richest row, then the farthest remaining direction.
         // Identical inputs must never produce arbitrary extra classes.
@@ -289,7 +298,7 @@ impl Vectors {
             first = cosine
                 .iter()
                 .enumerate()
-                .filter(|(_, s)| **s >= 0. && **s < 1. - 1e-12)
+                .filter(|(i, s)| labels[*i].is_some() && **s < 1. - 1e-12)
                 .min_by(|a, b| a.1.total_cmp(b.1))
                 .map(|(i, _)| i);
         }
@@ -337,7 +346,7 @@ impl Vectors {
                     scratch[col] = v;
                 }
                 for i in members {
-                    cosine[i] = dot(&self.rows[i], &scratch[..self.width]).clamp(0., 1.);
+                    cosine[i] = dot(&self.rows[i], &scratch[..self.width]).clamp(-1., 1.);
                 }
                 for &(col, _) in c {
                     scratch[col] = 0.;
@@ -522,6 +531,22 @@ impl Vectors {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opposite_vectors_do_not_become_unassigned_or_orthogonal() {
+        let v = Vectors {
+            control: Default::default(),
+            width: 2,
+            rows: vec![vec![(0, 1.)], vec![(0, -1.)], vec![]],
+        };
+        let one = v.fit(1, 20);
+        assert_eq!(one.labels, [Some(0), Some(0), None]);
+        assert_eq!(one.cosine[1], -1.);
+        let two = v.fit(2, 20);
+        assert_eq!(two.info.groups, 2);
+        assert_eq!(two.info.zero_rows, 1);
+        assert_eq!(two.cosine[..2], [1., 1.]);
+    }
 
     #[test]
     fn spherical_kmeans_and_pca_are_bitwise_identical_across_threads() {

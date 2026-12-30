@@ -314,12 +314,17 @@ impl Studio {
                     && !columns[slot].is_empty()
                 {
                     let mut choices = columns[slot].clone();
+                    if item.key == "weight_field" && n.node_type == "edge_graph" {
+                        choices.insert(0, (String::new(), "每行权重为 1".into()));
+                    }
                     if item.key == "other_field" {
                         choices.insert(0, (String::new(), "改用右侧常数".into()));
                     }
                     let combo =
                         Item::combo(&item.key, &item.label, &item.value, choices).hint(&item.hint);
-                    *item = if matches!(item.key.as_str(), "term_field" | "weight_field") {
+                    *item = if item.key == "term_field"
+                        || item.key == "weight_field" && n.node_type == "map_terms"
+                    {
                         combo.required()
                     } else {
                         combo

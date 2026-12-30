@@ -371,6 +371,17 @@ catalog! {
          "词项与权重 → 词项排行图",
          "词项与权重","排行图","可视化 排行图 柱状图 条形图 图表"),
     }
+    ("matrices","矩阵与评价",Binary,"构建向量、比较分组和检验质量") {
+        ("term_matrix",TableProperties,"构建词袋矩阵","让文档或词项各占一行，选择权重后比较向量","词项文档次数 → 稀疏向量","词项文档长表","特征矩阵","构建词袋矩阵 矩阵向量 TF-IDF 二元 出现 频次 权重"),
+        ("vector_matrix",Binary,"映射数值向量","核对向量单位、模型、列顺序和维度","文本向量 → 按单元编号建矩阵","数值表或向量表","特征矩阵","映射数值向量 稠密矩阵 外部模型 嵌入"),
+        ("matrix_clusters",Group,"向量分组","在原空间聚类，保留每个对象编号与归属","文档向量 → 分组成员与距离","特征矩阵","成员表","向量分组 球面 K 均值 聚类 归属"),
+        ("matrix_projection",ChartScatter,"独立二维投影","从同一份矩阵计算两个坐标，分组不随之改变","原始向量 → 主成分坐标","特征矩阵","坐标表","独立二维投影 降维 PCA 坐标 散点"),
+        ("map_members",Tags,"映射固定成员","复用已有的对象归属或人工标签","文档编号与原组号 → 固定归属","对象归属表","成员表","映射固定成员 现有分组 给定标签 归属"),
+        ("group_summary",ListOrdered,"汇总分组规模","统计有效对象的组内数量、份额和代表对象","成员与距离 → 组内代表对象","成员表","分组汇总表","汇总分组规模 分组占比 份额 代表文档"),
+        ("compare_members",Scale,"比较两份分组","对齐相同的对象，比较分组是否一致","两份成员表 → 调整兰德指数","两份成员表","一致性表","比较两份分组 调整兰德指数 ARI 标签置换"),
+        ("matrix_evaluation",ClipboardCheck,"原空间评价","用向量和指定成员算轮廓系数及组间差异","矩阵和成员 → 轮廓系数","矩阵和成员表","质量指标表","原空间评价 聚类评估 silhouette Davies-Bouldin"),
+    }
+
     ("tables","整理表格",TableCellsMerge,"选列、筛选、追加、回选或汇总数据") {
         ("select_columns",Columns3,"选择与改名","保留要用的字段，按顺序重命名","term、tf → 词项、次数","数据表","新列名表","选列 提取 字段 重排 列名"),
         ("convert_column",Binary,"转换列类型","在原列转换或新增一列，区分缺值与无效值","发表日期 → 年份","数据表","转换后的表","数字 整数 布尔 文本 日期 类型转换"),
@@ -421,7 +432,7 @@ mod tests {
 
     #[test]
     fn cards_stay_short_and_distinct_in_the_compact_picker() {
-        assert_eq!(GROUPS.len(), 9);
+        assert_eq!(GROUPS.len(), 10);
         let mut ids = HashSet::new();
         let mut titles = HashSet::new();
         let mut group_icons = HashSet::new();

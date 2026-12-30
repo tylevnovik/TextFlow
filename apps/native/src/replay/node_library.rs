@@ -15,7 +15,7 @@ const COMMON: [&str; 6] = [
     "keyword_extraction",
     "save_csv",
 ];
-const GROUPS: [(&str, &str); 9] = [
+const GROUPS: [(&str, &str); 10] = [
     ("corpus", "corpus_input"),
     ("terms", "clean_text"),
     ("counts", "frequency_statistics"),
@@ -24,6 +24,7 @@ const GROUPS: [(&str, &str); 9] = [
     ("semantic", "semantic_embedding"),
     ("flow", "conditional_router"),
     ("export", "save_csv"),
+    ("matrices", "term_matrix"),
     ("tables", "select_columns"),
 ];
 

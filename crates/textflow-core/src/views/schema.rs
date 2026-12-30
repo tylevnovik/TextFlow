@@ -71,7 +71,13 @@ impl Resolver<'_> {
             other => other,
         });
         if !known.is_empty() {
-            return known.iter().map(|s| s.to_string()).collect();
+            return known
+                .iter()
+                .filter(|&&s| {
+                    s != "vector" || k != "semantic_embedding" || cfg["export_vectors"] != false
+                })
+                .map(|s| s.to_string())
+                .collect();
         }
         match k {
             "table_input" => {

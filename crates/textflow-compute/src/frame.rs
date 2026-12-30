@@ -64,6 +64,8 @@ pub struct Frame {
     pub audit: Value,
     #[serde(skip)]
     retained_bytes: usize,
+    #[serde(skip)]
+    matrix: Option<Box<object::matrix::Data>>,
 }
 
 impl Frame {
@@ -390,6 +392,22 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "retained_tokens",
             "documents_in_scope",
             "coverage_ratio",
+        ],
+        "semantic_embedding" => &[
+            "doc_id",
+            "title",
+            "year",
+            "unit_id",
+            "unit",
+            "unit_index",
+            "start_byte",
+            "end_byte",
+            "snippet",
+            "model",
+            "dimensions",
+            "windows",
+            "token_estimate",
+            "vector",
         ],
         "term_document_table" => &[
             "term",

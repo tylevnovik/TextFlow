@@ -39,12 +39,15 @@ pub struct Fragment {
 pub struct Recipe {
     pub key: &'static str,
     pub title: &'static str,
-    /// Consumer index in this list is always after its single predecessor.
+    /// Additional wires (producer, outlet, consumer, inlet) for multi-input steps.
+    pub links: &'static [(usize, &'static str, usize, &'static str)],
+    /// Each consumer follows its primary predecessor (used for layout).
     pub steps: &'static [(&'static str, usize, &'static str, &'static str)],
 }
 pub const RECIPES: &[Recipe] = &[
     Recipe {
         key: "frequencies",
+        links: &[],
         title: "词频、词云与排行",
         steps: &[
             ("corpus_input", 0, "", ""),
@@ -57,21 +60,27 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         key: "groups",
+        links: &[(3, "term_space", 6, "left_table_in")],
         title: "文档聚类与评估",
         steps: &[
             ("corpus_input", 0, "", ""),
             ("tokenize", 0, "corpus", "corpus_in"),
-            ("document_clustering", 1, "token_corpus", "token_corpus_in"),
             (
-                "cluster_evaluation",
-                2,
-                "document_cluster_table",
-                "document_cluster_table_in",
+                "term_document_analysis",
+                1,
+                "token_corpus",
+                "token_corpus_in",
             ),
+            ("term_matrix", 2, "term_document_table", "table_in"),
+            ("matrix_clusters", 3, "term_space", "table_in"),
+            ("matrix_projection", 3, "term_space", "table_in"),
+            ("matrix_evaluation", 4, "matrix_members", "right_table_in"),
+            ("group_summary", 4, "matrix_members", "table_in"),
         ],
     },
     Recipe {
         key: "graph",
+        links: &[(3, "graph_edge_table", 4, "graph_edge_table_in")],
         title: "共现网络与社区",
         steps: &[
             ("corpus_input", 0, "", ""),
@@ -98,6 +107,7 @@ pub const RECIPES: &[Recipe] = &[
     },
     Recipe {
         key: "table",
+        links: &[],
         title: "外部表格作图",
         steps: &[
             ("table_input", 0, "", ""),
@@ -497,18 +507,12 @@ impl Workflow {
             if i > skip {
                 let parent = &order[predecessor];
                 g.connect(parent, out, &id, input, &ws.port_compatibility)?;
-                if kind == "community_detection" {
-                    g.connect(
-                        parent,
-                        "graph_edge_table",
-                        &id,
-                        "graph_edge_table_in",
-                        &ws.port_compatibility,
-                    )?;
-                }
             }
             created.push(id.clone());
             order.push(id);
+        }
+        for &(from, out, to, input) in recipe.links {
+            g.connect(&order[from], out, &order[to], input, &ws.port_compatibility)?;
         }
         if skip > 0 {
             let addition: Vec<_> = g

@@ -77,6 +77,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             | "remove_special_chars",
         ) => Advanced,
         ("corpus_input", "preserve_selection_order") => Advanced,
+        ("matrix_clusters", "start_mode") | ("vector_matrix", "model_name") => Advanced,
         (
             "tokenize",
             "phrase_matching"
@@ -205,6 +206,9 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             "year_from" | "year_to" | "source_values" | "institution_values" | "category_values",
         ) => equals("mode", "filtered_subset"),
         ("tokenize", "ngram_min" | "ngram_max") => equals("enable_ngrams", "true"),
+        ("vector_matrix", "vector_field") => equals("vector_format", "vector"),
+        ("vector_matrix", "features") => equals("vector_format", "wide"),
+        ("matrix_clusters", "seed") => equals("start_mode", "seed"),
         ("cooccurrence_analysis", "cooccurrence_window" | "cross_sentence") => {
             equals("cooccurrence_unit", "window")
         }

@@ -530,6 +530,52 @@ fn semantic_saved_graph_uses_host_model_and_incremental_cache() -> Result<()> {
         full.results["semantic_search"],
         hot.results["semantic_search"]
     );
+    // The visible embedding table and an external feature table must be
+    // usable with the very same downstream projection and evaluator.
+    let mut shared = flow.clone();
+    let embed = shared
+        .nodes
+        .iter_mut()
+        .find(|n| n.node_type == "semantic_embedding")
+        .unwrap();
+    embed.config["export_vectors"] = json!(true);
+    let producer = embed.node_id.clone();
+    let mut add = |kind: &str| shared.add(ws.definition(kind).unwrap(), Default::default());
+    let matrix = add("vector_matrix");
+    let members = add("matrix_clusters");
+    let metrics = add("matrix_evaluation");
+    shared.node_mut(&members).unwrap().config["groups"] = json!(2);
+    for (from, out, to, input) in [
+        (&producer, "semantic_embedding", &matrix, "table_in"),
+        (&matrix, "vector_space", &members, "table_in"),
+        (&matrix, "vector_space", &metrics, "left_table_in"),
+        (&members, "matrix_members", &metrics, "right_table_in"),
+    ] {
+        shared.connect(from, out, to, input, &ws.port_compatibility)?;
+    }
+    call(&mut engine, SaveProject, project.workflow_patch(&shared))?;
+    let compared = call(&mut engine, RunWorkflow, run("incremental"))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(
+        compared.latest().unwrap()["status"],
+        "completed",
+        "{:?}",
+        compared.latest().unwrap()["node_runs"]
+    );
+    assert_eq!(compared.result_counts["vector_space"], 3);
+    assert_eq!(compared.results["matrix_metrics"][0]["cluster_size"], 3);
+    assert_eq!(
+        compared.results["matrix_metrics"][0]["evaluation_dimensions"],
+        compared.results["semantic_embedding"][0]["dimensions"]
+    );
+    assert_eq!(
+        compared.latest().unwrap()["execution_plan"]["operations"]["semantic_embedding"]["details"]
+            ["batches"][0]["inferred"],
+        0
+    );
     saved_query_variants(&mut engine, &ws, &flow, full.latest().unwrap())?;
     let keyword_run = saved_keyword_variants(&mut engine, &ws, &flow)?;
     call(

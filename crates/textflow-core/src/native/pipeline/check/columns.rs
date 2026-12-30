@@ -129,7 +129,15 @@ impl Columns {
                 }
                 derived.clone().unwrap_or_default()
             } else {
-                fixed.iter().map(|s| s.to_string()).collect()
+                fixed
+                    .iter()
+                    .filter(|&&s| {
+                        s != "vector"
+                            || kind != "semantic_embedding"
+                            || cfg["export_vectors"] != false
+                    })
+                    .map(|s| s.to_string())
+                    .collect()
             };
             if !fields.is_empty() {
                 self.headers

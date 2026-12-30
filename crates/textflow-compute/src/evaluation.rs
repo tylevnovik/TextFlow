@@ -21,6 +21,33 @@ fn valid_partition(n: usize, groups: usize) -> bool {
     groups >= 2 && groups < n
 }
 
+/// Shared metrics for an already aligned partition. No model is fitted here.
+/// Both sparse and dense sources provide normalized rows in the same space.
+pub(crate) fn evaluate_membership(
+    data: &Vectors,
+    indices: &[usize],
+    ids: &[&str],
+    labels: &[usize],
+    cfg: &AnalysisTuning,
+) -> Result<Vec<Value>> {
+    let points = indices
+        .iter()
+        .map(|&i| {
+            let row = &data.rows[i];
+            let norm = row.iter().map(|&(_, v)| v * v).sum::<f64>().sqrt();
+            Point::Vector(row, norm)
+        })
+        .collect::<Vec<_>>();
+    scoring::evaluate(
+        &points,
+        ids,
+        labels,
+        cfg,
+        &data.control,
+        cfg.cluster_breakdown,
+    )
+}
+
 /// Every replicate is compared with the deterministic partition of the same
 /// requested K. Empty rows never contribute to either partition.
 fn stability(

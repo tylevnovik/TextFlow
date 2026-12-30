@@ -389,3 +389,89 @@ fn external_network_id_survives_archive_and_rejects_cross_typed_rewiring() -> Re
     assert!(issue.message.contains("无向网络"));
     Ok(())
 }
+
+#[test]
+fn signed_feature_table_runs_without_text_and_persists_objects() -> Result<()> {
+    let mut c = Case::new()?;
+    let input = c.node(
+        "table_input",
+        json!({"table_text":"key,x,y\na,-1,0\nb,-3,1\nc,3,1\nd,1,0\ne,0,0"}),
+    );
+    let m = c.node(
+        "vector_matrix",
+        json!({"id_field":"key","unit":"record","vector_format":"wide","features":"x,y"}),
+    );
+    c.wire(&input, &m)?;
+    let members = c.node("matrix_clusters", json!({"groups":2}));
+    let points = c.node("matrix_projection", json!({}));
+    c.wire(&m, &members)?;
+    c.wire(&m, &points)?;
+    let q = c.node("matrix_evaluation", json!({}));
+    c.edge(&m, "vector_space", &q, "left_table_in")?;
+    c.edge(&members, "matrix_members", &q, "right_table_in")?;
+    c.run()?;
+    c.open()?;
+    assert_eq!(
+        c.last()["status"],
+        "completed",
+        "{:?}",
+        c.last()["node_runs"]
+    );
+    let p = c.ws.current_project.as_ref().unwrap();
+    assert_eq!(p.result_counts["vector_space"], 5);
+    assert_eq!(p.result_counts["matrix_members"], 5);
+    assert_eq!(p.result_counts["matrix_coordinates"], 5);
+    assert_eq!(p.results["matrix_members"][4]["exclusion"], "零向量");
+    assert_eq!(p.results["matrix_metrics"][0]["cluster_size"], 4);
+    assert_eq!(
+        p.results["matrix_metrics"][0]["space_id"],
+        p.results["vector_space"][0]["space_id"]
+    );
+    assert_eq!(
+        c.last()["execution_plan"]["operations"][format!("@{q}")]["details"]["eligible"],
+        4
+    );
+    Ok(())
+}
+
+#[test]
+fn ntrs_recipe_analyzes_the_same_documents_with_and_without_grouping() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    let base = Workflow::default();
+    let preset = textflow_core::workflow::RECIPES
+        .iter()
+        .find(|r| r.key == "groups")
+        .unwrap();
+    let (g, component) = base.insert_recipe(&c.ws, preset, Default::default())?;
+    c.g = g;
+    assert_eq!(component.nodes.len(), 8);
+    c.run()?;
+    c.open()?;
+    assert_eq!(
+        c.last()["status"],
+        "completed",
+        "{:?}",
+        c.last()["node_runs"]
+    );
+    let p = c.ws.current_project.as_ref().unwrap();
+    let count = p.result_counts["term_space"];
+    assert_eq!(count, 240, "{:?}", p.result_counts);
+    assert_eq!(p.result_counts["matrix_members"], count);
+    assert_eq!(p.result_counts["matrix_coordinates"], count);
+    let metrics = p.results["matrix_metrics"].clone();
+    assert_eq!(metrics[0]["cluster_size"], count);
+    assert_eq!(metrics[0]["cluster_count"], 4);
+    assert_eq!(
+        metrics[0]["space_id"],
+        p.results["term_space"][0]["space_id"]
+    );
+    c.g.ungroup(&component.id)?;
+    c.run()?;
+    assert_eq!(
+        c.ws.current_project.as_ref().unwrap().results["matrix_metrics"],
+        metrics
+    );
+    Ok(())
+}
