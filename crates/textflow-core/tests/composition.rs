@@ -2619,3 +2619,79 @@ fn document_changes_track_real_winners_rules_and_effective_year_per_branch() -> 
     }
     Ok(())
 }
+
+#[test]
+fn document_fields_are_branch_specific_readable_with_no_tokens_and_keep_empty_schema() -> Result<()>
+{
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    let input = c.node("corpus_input", json!({}));
+    let split = c.node(
+        "split_corpus",
+        json!({"split_strategy":"ordered","splits_text":"train:2\ntest:1"}),
+    );
+    c.edge(&input, "corpus", &split, "corpus_in")?;
+    let tag = c.node(
+        "select_partition",
+        json!({"mode":"annotate","partition_field":"fold"}),
+    );
+    let none = c.node("select_partition", json!({"labels_text":"unassigned"}));
+    for node in [&tag, &none] {
+        c.edge(&split, "split_assignment_table", node, "assignment_in")?;
+    }
+    let full = c.node(
+        "document_metadata",
+        json!({"fields_text":"fold,institution,year"}),
+    );
+    let empty = c.node(
+        "document_metadata",
+        json!({"fields_text":"source_profile,year"}),
+    );
+    c.edge(&tag, "selected_corpus", &full, "corpus_in")?;
+    c.edge(&none, "selected_corpus", &empty, "corpus_in")?;
+    let sorted = c.node("sort_rows", json!({"field":"source_profile"}));
+    c.wire(&empty, &sorted)?;
+    let list = c.node("select_columns", json!({"columns":"doc_id,fold"}));
+    c.wire(&full, &list)?;
+    c.run()?;
+    c.open()?;
+    assert_eq!(c.last()["status"], "completed", "{}", c.last()["errors"]);
+    let from = |id: &str| {
+        rows(&c.last()["artifacts"])
+            .iter()
+            .find(|a| a["kind"] == "table" && a["node_id"] == id)
+            .unwrap()
+    };
+    let empty_a = from(&empty);
+    let full_a = from(&full);
+    assert_eq!(empty_a["row_count"], 0);
+    assert_eq!(from(&sorted)["row_count"], 0);
+    assert_eq!(
+        c.ws.artifact_columns(field(empty_a, "artifact_id")),
+        ["doc_id", "source_profile", "year"]
+    );
+    assert_eq!(
+        c.ws.artifact_columns(field(full_a, "artifact_id")),
+        ["doc_id", "fold", "institution", "year"]
+    );
+    assert_ne!(full_a["result_key"], empty_a["result_key"]);
+    let t = c.stored(field(full_a, "result_key"))?;
+    assert_eq!(t.len(), 240);
+    assert_eq!(t.iter().filter(|d| d["fold"] == "test").count(), 80);
+    assert!(
+        c.ws.corpus
+            .iter()
+            .all(|d| d.get("fold").is_none() && d["extra_metadata"].get("fold").is_none())
+    );
+    assert_eq!(from(&list)["row_count"], 240);
+    assert!(
+        !rows(&c.last()["node_runs"])
+            .iter()
+            .any(|n| n["node_type"] == "tokenize")
+    );
+    let trace = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"result_key":from(&list)["result_key"],"index":0});
+    let proof = c.session.execute(TraceEvidence, &trace, |_| {})?.value;
+    assert_eq!(proof["rows"][0]["doc_id"], t[0]["doc_id"], "{proof}");
+    Ok(())
+}

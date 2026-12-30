@@ -177,7 +177,7 @@ impl Flow<'_> {
         let (len, _) = t.view(key, 0)?;
         frame::capacity(len, 1)?;
         let rows = t.view(key, len)?.1;
-        let fields = if let Some(declared) = t.plugin_columns.get(key) {
+        let fields = if let Some(declared) = t.declared_columns.get(key) {
             declared.clone()
         } else if rows.is_empty() {
             frame::columns(key).iter().map(|s| s.to_string()).collect()

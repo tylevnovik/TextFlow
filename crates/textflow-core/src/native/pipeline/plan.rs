@@ -174,6 +174,7 @@ impl Plan {
                             | "filter_by_metadata"
                             | "merge_corpora"
                             | "select_partition"
+                            | "document_metadata"
                             | "split_corpus"
                             | "bucket_by_time"
                     ),

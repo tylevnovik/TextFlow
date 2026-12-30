@@ -3,6 +3,7 @@
 pub(crate) mod branches;
 pub mod changes;
 use changes::Log;
+pub mod metadata;
 mod partitions;
 mod sampling;
 mod selection;

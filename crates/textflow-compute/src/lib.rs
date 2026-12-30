@@ -23,7 +23,7 @@ pub use corpus::branches::{
     CorpusFailure, Instruction as CorpusInstruction, Operation as CorpusOperation,
     Program as CorpusProgram, Wire,
 };
-pub use corpus::{CorpusStep, changes::DocumentChanges};
+pub use corpus::{CorpusStep, changes::DocumentChanges, metadata::MetadataTable};
 pub mod exchange;
 mod features;
 mod keyword_scopes;
@@ -366,6 +366,7 @@ fn run_impl(
             &mut tables,
             &mut operations,
             options.preview_stages,
+            control,
         )?;
         if !text_only && documents.is_empty() {
             return Err(
@@ -571,6 +572,9 @@ fn run_impl(
     analysis
         .document_changes
         .append(&mut tables.document_changes);
+    analysis
+        .declared_columns
+        .append(&mut tables.declared_columns);
     analysis.extra.append(&mut tables.extra);
     analysis.instances.append(&mut tables.instances);
     analysis.audit_table.append(&mut tables.audit_table);

@@ -18,7 +18,8 @@ pub(super) const TABLES: [&str; 4] = [
     "result_gate",
     "manual_review_gate",
 ];
-pub(super) const BRANCHES: [&str; 4] = [
+pub(super) const BRANCHES: [&str; 5] = [
+    "document_metadata",
     "merge_corpora",
     "bucket_by_time",
     "split_corpus",
@@ -225,7 +226,15 @@ impl Plan {
                     .validate()
                     .map_err(|err| super::super::check::failure(n, err.to_string()))?;
             }
-            if kind != "split_corpus" && kind != "bucket_by_time" {
+            if let CorpusOperation::DocumentMetadata(projection) = &action {
+                projection
+                    .columns()
+                    .map_err(|err| super::super::check::failure(n, err.to_string()))?;
+            }
+            if !matches!(
+                kind,
+                "split_corpus" | "bucket_by_time" | "document_metadata"
+            ) {
                 head = Wire {
                     node: n.node_id.clone(),
                     unmatched: false,

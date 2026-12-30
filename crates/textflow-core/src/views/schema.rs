@@ -133,6 +133,12 @@ impl Resolver<'_> {
                 .collect();
         }
         match k {
+            "document_metadata" => {
+                serde_json::from_value::<textflow_compute::MetadataTable>(cfg.clone())
+                    .ok()
+                    .and_then(|p| p.columns().ok())
+                    .unwrap_or_default()
+            }
             "table_input" => super::pasted_columns(field(cfg, "table_text")).unwrap_or_default(),
             "result_gate" | "conditional_router" | "manual_review_gate" => {
                 let payload = self

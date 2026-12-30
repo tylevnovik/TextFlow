@@ -169,7 +169,10 @@ impl Plan {
         }
         if crate::views::is_view(&node.node_type)
             || super::is_table_step(node)
-            || matches!(node.node_type.as_str(), "split_corpus" | "bucket_by_time")
+            || matches!(
+                node.node_type.as_str(),
+                "split_corpus" | "bucket_by_time" | "document_metadata"
+            )
         {
             let ordinal = self
                 .ordered()

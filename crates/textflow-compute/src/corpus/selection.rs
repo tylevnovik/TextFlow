@@ -187,7 +187,13 @@ mod tests {
         let run = |program: &Value, mut docs: Vec<Document>| -> Result<_> {
             let p: CorpusProgram = serde_json::from_value(program.clone())?;
             let mut steps = BTreeMap::new();
-            p.run(&mut docs, &mut Tables::default(), &mut steps, true)?;
+            p.run(
+                &mut docs,
+                &mut Tables::default(),
+                &mut steps,
+                true,
+                &Default::default(),
+            )?;
             Ok((docs, steps))
         };
         let (d, steps) = run(&program, original.clone())?;

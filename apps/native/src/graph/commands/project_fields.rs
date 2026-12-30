@@ -452,6 +452,28 @@ pub(super) fn item(
     }
     let ws = ws?;
     let label = p.label.as_str();
+    if (kind, key) == ("document_metadata", "fields_text") {
+        let values = field(cfg, key)
+            .split([',', '，', '\n'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let project = ws.clone();
+        return Some(
+            Item::checklist(key, label, values, vec![])
+                .choices_from(move |_| {
+                    corpus_columns(&project.corpus)
+                        .into_iter()
+                        .filter(|(name, _)| {
+                            !matches!(name.as_str(), "raw_text" | "doc_id")
+                                && !name.contains([',', '，', '\n'])
+                        })
+                        .collect()
+                })
+                .hint("可多选或自填分组字段。始终保留文档编号，清空后只取编号。"),
+        );
+    }
     if kind == "apply_review" && key == "review_set" {
         let selected = field(cfg, key);
         let options = textflow_core::views::review_choices(ws.current_project.as_ref()?, selected);
@@ -676,6 +698,25 @@ pub(super) fn save(
             if original.get(key).is_some() || !types.is_empty() {
                 next[key] = json!(types);
             }
+        }
+        return Ok(true);
+    }
+    if (kind, key) == ("document_metadata", "fields_text")
+        && let Some(submitted) = data[key].as_array()
+    {
+        let keys = submitted.iter().map(string).collect::<Vec<_>>();
+        ensure!(
+            keys.iter().all(|s| !s.contains([',', '，', '\n'])),
+            "请每次填写一个字段名称"
+        );
+        let fields_text = keys.join(",");
+        let chosen = textflow_core::workflow::MetadataTable { fields_text };
+        let fields = chosen.columns()?;
+        let current = textflow_core::workflow::MetadataTable {
+            fields_text: field(original, key).into(),
+        };
+        if current.columns().ok().as_ref() != Some(&fields) {
+            next[key] = chosen.fields_text.into();
         }
         return Ok(true);
     }

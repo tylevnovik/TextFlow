@@ -1,10 +1,25 @@
 //! Document operators are not post-analysis table views: their output can
 //! feed the normal preprocessing and tokenization pipeline.
 use serde_json::{Value, json};
-pub const DOCUMENT_NODES: &[(&str, &str)] = &[("select_partition", "按分组回选语料")];
+pub const DOCUMENT_NODES: &[(&str, &str)] = &[
+    ("select_partition", "按分组回选语料"),
+    ("document_metadata", "提取文档字段"),
+];
 
 pub(crate) fn definitions() -> impl Iterator<Item = Value> {
-    DOCUMENT_NODES.iter().map(|&(kind,title)|json!({
+    DOCUMENT_NODES.iter().map(|&(kind,title)|match kind {
+        "document_metadata"=>json!({
+            "type":kind,"title":title,"category":"analysis",
+            "description":"从相连语料提取一行一篇的字段表，保留分支中已经整理过的值。可用来连接外表，或按已有的文档分组做统计。",
+            "inputs":[{"port_id":"corpus_in","port_type":"CorpusTable","label":"此步语料"}],
+            "outputs":[{"port_id":"document_fields","port_type":"ViewRows","label":"文档字段表"}],
+            "params":[{"param_id":"fields_text","label":"提取哪些字段","kind":"string","default_value":"year,institution,source",
+            "description":"每行一个字段，也可用逗号分隔。可添加分组写入的新字段。文档编号始终保留，留空只提取编号。"}],
+            "runtime":{"step_id":"analysis","executor":"analysis.document_metadata","cacheable":true,"previewable":true},
+            "graph":{"size":{"w":320,"h":214},"toolbox_order":282},
+            "ui":{"schema_version":"1.0","layout":[{"config_key":"fields_text","label":"提取哪些字段","widget":"textarea"}]}
+        }),
+        _=>json!({
         "type":kind,"title":title,"category":"analysis",
         "description":"接入文档分配表或时间分桶表。按文档编号回到分组前的同一路语料，依原顺序取出指定组，或给文档增加分组字段。不会修改项目原文。",
         "inputs":[{"port_id":"assignment_in","port_type":"AnyTable","label":"分组或时间分桶表"}],
@@ -25,5 +40,5 @@ pub(crate) fn definitions() -> impl Iterator<Item = Value> {
             {"config_key":"labels_text","label":"保留的组名","widget":"textarea"},
             {"config_key":"partition_field","label":"新的字段名","widget":"text"}
         ]}
-    }))
+    })})
 }

@@ -49,6 +49,11 @@ impl Columns {
             } else if let Some(ws) = ws {
                 derived = Some(ws.artifact_columns(id));
             }
+        } else if kind == "document_metadata" {
+            derived = Some(
+                serde_json::from_value::<textflow_compute::MetadataTable>(cfg.clone())?
+                    .columns()?,
+            );
         } else if kind == "compose_report" {
             derived = Some(
                 textflow_files::ReportPanel::COLUMNS

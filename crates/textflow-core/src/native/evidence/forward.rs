@@ -19,6 +19,7 @@ pub(super) fn native_source(run: &Value, key: &str) -> bool {
             | "text_documents"
             | "audit_table"
             | "selected_corpus"
+            | "document_fields"
             | "document_changes"
             | "metadata_audit_table"
             | "split_assignments"
@@ -44,7 +45,11 @@ pub(super) fn native_source(run: &Value, key: &str) -> bool {
         })
 }
 
-pub(super) fn document_fields(row: &Value) -> impl Iterator<Item = &'static str> + '_ {
+pub(super) fn document_fields<'a>(
+    base: &str,
+    row: &'a Value,
+) -> impl Iterator<Item = &'static str> + 'a {
+    let metadata = base == "document_fields";
     let fields = [
         "doc_id",
         "doc_id_a",
@@ -54,6 +59,9 @@ pub(super) fn document_fields(row: &Value) -> impl Iterator<Item = &'static str>
         "matched_doc_id",
     ];
     fields.into_iter().enumerate().filter_map(move |(i, k)| {
+        if metadata && k != "doc_id" {
+            return None;
+        }
         let id = field(row, k);
         (!id.is_empty() && fields[..i].iter().all(|alt| field(row, alt) != id)).then_some(k)
     })
@@ -273,7 +281,7 @@ impl Search<'_> {
                 }
             } else {
                 let mut matched = false;
-                for name in document_fields(&row) {
+                for name in document_fields(base, &row) {
                     has_ids = true;
                     matched |= row[name] == *id;
                 }
@@ -439,7 +447,11 @@ fn unfamiliar_columns_never_bind_a_plugin_to_project_text() {
     assert!(native_source(&run, "frequency_table"));
     let record = json!({"doc_id":"a","source_doc_id":"a","target_doc_id":"b","doc_id_b":null});
     assert_eq!(
-        document_fields(&record).collect::<Vec<_>>(),
+        document_fields("document_fields", &record).collect::<Vec<_>>(),
+        ["doc_id"]
+    );
+    assert_eq!(
+        document_fields("similarity_table", &record).collect::<Vec<_>>(),
         ["doc_id", "target_doc_id"]
     );
 }

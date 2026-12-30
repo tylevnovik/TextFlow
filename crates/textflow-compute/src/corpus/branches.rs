@@ -35,6 +35,7 @@ pub enum Operation {
     MergeCorpora(Merge),
     BucketByTime(TimeBucket),
     SplitCorpus(Split),
+    DocumentMetadata(super::metadata::MetadataTable),
     SelectPartition(Selection),
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -106,6 +107,7 @@ impl Program {
         t: &mut Tables,
         ops: &mut BTreeMap<String, StageRun>,
         preview: bool,
+        control: &crate::RunControl,
     ) -> Result<()> {
         let mut streams = Streams::default();
         for w in self
@@ -128,7 +130,7 @@ impl Program {
             );
             let prior = t.document_changes.len();
             let op = node
-                .apply(&mut streams, t, preview)
+                .apply(&mut streams, t, preview, control)
                 .with_context(|| CorpusFailure::Node(node.id.clone()))?;
             for group in &mut t.document_changes[prior..] {
                 group.node = Some(node.id.clone());
@@ -146,7 +148,9 @@ impl Instruction {
         streams: &mut Streams<'a>,
         t: &mut Tables,
         preview: bool,
+        control: &crate::RunControl,
     ) -> Result<StageRun> {
+        control.check()?;
         let clock = Instant::now();
         let input = streams.read(&self.inputs[0])?;
         let n = input.len();
@@ -246,7 +250,18 @@ impl Instruction {
                 run
             }
             op => {
+                let mut projection = None;
                 let (key, column, method, rows) = match op {
+                    Operation::DocumentMetadata(cfg) => {
+                        let out = cfg.read(&input, control)?;
+                        projection = Some((out.columns, out.details));
+                        (
+                            "document_fields",
+                            "doc_id",
+                            "按当前语料提取文档字段",
+                            out.rows,
+                        )
+                    }
                     Operation::BucketByTime(cfg) => (
                         "time_bucket_assignments",
                         "time_bucket",
@@ -268,17 +283,22 @@ impl Instruction {
                 if preview {
                     run.samples = rows.iter().take(5).cloned().collect();
                 }
-                run.details = json!({"assigned":rows.len(),"unassigned":n-rows.len(),"field":column,
+                if let Some((columns, details)) = projection {
+                    run.details = details;
+                    t.declared_columns.insert(instance.clone(), columns);
+                } else {
+                    run.details = json!({"assigned":rows.len(),"unassigned":n-rows.len(),"field":column,
                     "unassigned_reason":if n==rows.len(){""}else{"未填写年份或无法读为整数"}});
-                streams.assignments.insert(
-                    self.id.as_str(),
-                    Assignment {
-                        source: &self.inputs[0],
-                        base: key,
-                        key: instance.clone(),
-                        column,
-                    },
-                );
+                    streams.assignments.insert(
+                        self.id.as_str(),
+                        Assignment {
+                            source: &self.inputs[0],
+                            base: key,
+                            key: instance.clone(),
+                            column,
+                        },
+                    );
+                }
                 if *ordinal == 1 {
                     ensure!(
                         t.extra.insert(key, rows).is_none(),
@@ -331,7 +351,7 @@ mod tests {
         let mut out = source.clone();
         let (mut tables, mut trace) = (Tables::default(), BTreeMap::new());
         let program: Program = serde_json::from_value(graph.clone())?;
-        program.run(&mut out, &mut tables, &mut trace, true)?;
+        program.run(&mut out, &mut tables, &mut trace, true, &Default::default())?;
         assert_eq!(out.len(), 5);
         assert_eq!(out[1].year, Some(2016));
         assert_eq!(tables.extra["split_assignments"].len(), 12);
@@ -345,7 +365,8 @@ mod tests {
                     &mut source.clone(),
                     &mut Tables::default(),
                     &mut BTreeMap::new(),
-                    false
+                    false,
+                    &Default::default()
                 )
                 .is_err()
         );
@@ -357,6 +378,7 @@ mod tests {
             &mut Tables::default(),
             &mut BTreeMap::new(),
             false,
+            &Default::default(),
         )?;
         assert_eq!(out.len(), source.len());
         Ok(())

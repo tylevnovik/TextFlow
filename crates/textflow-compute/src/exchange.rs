@@ -232,6 +232,7 @@ pub fn table_label(key: &str) -> &str {
         "keyness_table" => "关键性分析",
         "cluster_evaluation_table" => "聚类评估",
         "time_bucket_assignments" => "时间分桶",
+        "document_fields" => "文档字段表",
         "split_assignments" => "语料切分",
         "conditional_route_summary" => "条件路由",
         "matched_table" => "匹配记录",
@@ -288,7 +289,7 @@ pub fn sheets(t: &Tables) -> Result<Vec<Sheet<'_>>> {
             .context("找不到分析分支结果")?;
         sheet.key = key;
         sheet.label = &instance.label;
-        if let Some(declared) = t.plugin_columns.get(key) {
+        if let Some(declared) = t.declared_columns.get(key) {
             sheet.fields.clone_from(declared);
         }
         sheets.push(sheet);
@@ -377,7 +378,11 @@ fn base_sheets(t: &Tables) -> Result<Vec<Sheet<'_>>> {
         sheet!(filtered_documents),
     ];
     for (&key, rows) in &t.extra {
-        sheets.push(Sheet::json(key, table_label(key), rows)?);
+        let mut sheet = Sheet::json(key, table_label(key), rows)?;
+        if let Some(columns) = t.declared_columns.get(key) {
+            sheet.fields.clone_from(columns);
+        }
+        sheets.push(sheet);
     }
     Ok(sheets)
 }

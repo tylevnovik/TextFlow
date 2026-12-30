@@ -538,6 +538,7 @@ pub fn result_name(key: &str) -> &str {
         "audit_table" => "规则命中记录",
         "metadata_audit_table" => "元数据更改记录",
         "time_bucket_assignments" => "时间分桶",
+        "document_fields" => "文档字段表",
         "split_assignments" => "语料子集",
         "group_compare_table" => "分组比较",
         "keyness_table" => "关键性分析",

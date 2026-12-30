@@ -68,7 +68,7 @@ impl TableStep {
         if count == 0
             && let Some(schema) = &plugin.manifest.schema
         {
-            let columns = t.plugin_columns.get(input).cloned().unwrap_or_else(|| {
+            let columns = t.declared_columns.get(input).cloned().unwrap_or_else(|| {
                 crate::frame::columns(input)
                     .iter()
                     .map(|k| k.to_string())
@@ -85,7 +85,8 @@ impl TableStep {
         let mut op = StageRun::elapsed(timer, "Wasm · 表格插件", count, out.len());
         op.details = json!({"plugin_id":plugin.manifest.id,"version":plugin.manifest.version,"sha256":cfg.sha256,"input_table":input,"output_table":key,"params":plugin.manifest.configure(&cfg.params)?});
         if let Some(schema) = &plugin.manifest.schema {
-            t.plugin_columns.insert(key.clone(), schema.output_names());
+            t.declared_columns
+                .insert(key.clone(), schema.output_names());
             op.details["schema"] = json!(schema);
         }
         if preview {

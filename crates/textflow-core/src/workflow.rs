@@ -9,6 +9,7 @@ mod connections;
 mod defaults;
 pub(crate) mod documents;
 pub use documents::DOCUMENT_NODES;
+pub use textflow_compute::MetadataTable;
 mod experiments;
 pub use experiments::{
     Axis, ExperimentForecast, MAX_AXES, MAX_COMBINATIONS, expand_grid, experiment_stamp,

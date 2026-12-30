@@ -117,7 +117,7 @@ impl Walk<'_> {
                 }
                 continue;
             }
-            let keys: Vec<_> = super::forward::document_fields(row)
+            let keys: Vec<_> = super::forward::document_fields(base, row)
                 .filter(|_| has_corpus)
                 .collect();
             if keys.is_empty() {
