@@ -9,7 +9,25 @@ impl Studio {
         cx: &mut Context<Self>,
     ) -> bool {
         self.graph.checking = None;
-        let plan = match textflow_core::inspect_workflow(&self.graph.draft) {
+        let mut result = textflow_core::inspect_workflow(&self.graph.draft);
+        if result.is_err() && coach::editable(self).is_ok() {
+            let wiring = self.graph.draft.wiring(&self.ws);
+            if !wiring.choices.is_empty() || (always_show && !wiring.automatic.is_empty()) {
+                self.resolve_wires(wiring, w, cx);
+                return false;
+            }
+            if let Some(first) = wiring.automatic.first()
+                && let Ok(next) = self.graph.draft.with_wires(&self.ws, &wiring.automatic)
+            {
+                self.graph.install_connection(next, &first.to_node);
+                self.notice.done(format!(
+                    "已补齐 {} 条连接。Ctrl+K 查看依据，Ctrl+Z 可撤销",
+                    wiring.automatic.len()
+                ));
+                result = textflow_core::inspect_workflow(&self.graph.draft);
+            }
+        }
+        let plan = match result {
             Err(issue) => {
                 if self.page != Page::Workflow {
                     self.go(Page::Workflow, w, cx);
@@ -211,6 +229,19 @@ impl Studio {
                 ),
             ));
         }
+        let inferred = self
+            .graph
+            .draft
+            .edges
+            .iter()
+            .filter_map(|e| {
+                e.reason()
+                    .map(|why| [connection_label(&self.graph.draft, e), why.to_owned()])
+            })
+            .collect::<Vec<_>>();
+        if !inferred.is_empty() {
+            items.push(Item::paired_note("连接依据", inferred));
+        }
         let mut warnings = vec![];
         for n in &self.graph.draft.nodes {
             if let Some(b) = plan.bindings.nodes.get(&n.node_id) {
@@ -338,5 +369,104 @@ impl Studio {
             "原生工作流检查通过"
         };
         self.show(Form::new(title, items).detail(detail), w, cx);
+    }
+}
+
+impl Studio {
+    fn resolve_wires(&mut self, wiring: workflow::Wiring, w: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.graph.draft.clone();
+        let mut items = Vec::new();
+        if !wiring.automatic.is_empty() {
+            items.push(Item::paired_note(
+                "可以确定的连接",
+                wiring
+                    .automatic
+                    .iter()
+                    .map(|e| {
+                        [
+                            connection_label(&draft, e),
+                            e.reason().unwrap_or_default().to_owned(),
+                        ]
+                    })
+                    .collect(),
+            ));
+        }
+        // Resolve one input at a time. Assigning the left and right sides of
+        // a join in two independent pickers could infer an accidental self-join.
+        let alternatives = wiring.choices.into_iter().next().unwrap_or_default();
+        let choice = !alternatives.is_empty();
+        if let Some(edge) = alternatives.first() {
+            let Some(target) = draft.node(&edge.to_node) else {
+                return;
+            };
+            items.push(Item::note("请确认研究含义",if target.node_type=="institution_topic_analysis"{
+                "文档聚类直接统计每个机构的文档分组。选关键词聚类后还需要指定怎样处理词组。"
+            } else {
+                "请选择要接入的输出。其他输入可以稍后再接。若要使用多张表或同一张表的两份副本，也可取消后直接在画布上连线。"
+            }));
+            let options = alternatives
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    (
+                        i.to_string(),
+                        format!(
+                            "第 {} 个节点 · {}",
+                            draft
+                                .nodes
+                                .iter()
+                                .position(|n| n.node_id == e.from_node)
+                                .unwrap_or_default()
+                                + 1,
+                            connection_label(&draft, e)
+                        ),
+                    )
+                })
+                .collect();
+            items.push(
+                Item::pick("wire", &format!("接入「{}」", target.label), "", options)
+                    .required()
+                    .expandable(),
+            );
+        }
+        self.show(
+            Form::new(
+                if choice {
+                    "选择输入来源"
+                } else {
+                    "检查缺少的连线"
+                },
+                items,
+            )
+            .detail("应用后会在画布上画出实际连线，按 Ctrl+Z 可撤销。按 Ctrl+K 继续检查，F5 运行。")
+            .commit("应用连线", move |s, v, _, cx| {
+                coach::editable(s)?;
+                ensure!(s.graph.draft == draft, "工作流已更改，请重新检查");
+                let mut edges = wiring.automatic.clone();
+                if choice {
+                    let i = field(&v, "wire")
+                        .parse::<usize>()
+                        .context("请选择上游来源")?;
+                    let mut edge = alternatives
+                        .get(i)
+                        .context("来源已更改，请重新检查")?
+                        .clone();
+                    edge.extra
+                        .insert("binding_reason".into(), json!("手动选择输入来源"));
+                    edges.push(edge);
+                }
+                let next = draft.with_wires(&s.ws, &edges)?;
+                let end = edges.last().context("没有需要添加的连线")?;
+                s.graph.install_connection(next, &end.to_node);
+                s.notice.done(format!(
+                    "已添加 {} 条连线。Ctrl+K 查看依据，Ctrl+Z 可撤销",
+                    edges.len()
+                ));
+                cx.notify();
+                Ok(())
+            }),
+            w,
+            cx,
+        );
     }
 }

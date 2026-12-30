@@ -42,13 +42,11 @@ pub struct Output {
 impl Plan {
     pub(super) fn bindings(&self) -> BindingReport {
         let mut report = BindingReport::default();
-        let owners = self.owners();
         // Each analysis round has its own options, even on a shared text path.
         let rounds = std::iter::once(&self.options)
             .chain(self.options.text_routes.iter().map(|r| &r.options))
             .flat_map(|o| std::iter::once(o).chain(o.analysis_passes.iter().map(|p| &p.options)))
             .collect::<Vec<_>>();
-        let mut steps = self.options.table_steps.iter();
         for n in self.ordered() {
             let route = self.stream_of(n);
             let pass = self.pass(n);
@@ -67,7 +65,8 @@ impl Plan {
                 rounds[pass - 1]
             };
             b.explain(n, opt);
-            for (parent, outlet, inlet) in self.inputs(n) {
+            for (parent, edge) in self.wires(n) {
+                let (outlet, inlet) = (edge.from_port.as_str(), edge.to_port.as_str());
                 let label = n
                     .inputs
                     .iter()
@@ -81,7 +80,8 @@ impl Plan {
                     };
                     (s, p, format!("跳过「{}」", parent.label))
                 } else {
-                    (parent, outlet, String::new())
+                    let via = edge.reason().unwrap_or_default();
+                    (parent, outlet, via.to_owned())
                 };
                 b.inputs.push(Input {
                     port: inlet.into(),
@@ -93,50 +93,19 @@ impl Plan {
                     via,
                 });
             }
-            // Use the same ordering predicate as compile_branches / compile_routes.
-            if super::plan::is_table_step(n)
-                && let Some(step) = self.after.get(&n.node_id).or_else(|| steps.next())
+            if kind == "result_gate"
+                && !b.inputs.iter().any(|i| i.port == "payload_in")
+                && let Some(mut same) = b
+                    .inputs
+                    .iter()
+                    .find(|i| i.port == "metric_table_in")
+                    .cloned()
             {
-                let ports: &[(&str, &str)] = match kind {
-                    "join_results" => &[("left_table_in", "左表"), ("right_table_in", "右表")],
-                    "result_gate" => &[("metric_table_in", "指标表"), ("payload_in", "待放行表")],
-                    _ => &[],
-                };
-                for &(port, label) in ports {
-                    if step.inputs.contains_key(port) {
-                        continue;
-                    }
-                    if let Some(key) = step.input_key(port) {
-                        let source = owners
-                            .get(key)
-                            .map(|&i| &self.graph.nodes[i])
-                            .filter(|v| v.node_id != n.node_id);
-                        let via = if port == "payload_in" {
-                            "沿用指标表"
-                        } else {
-                            "按表名读取，未画线"
-                        };
-                        let name =
-                            source.map_or("未找到声明此表的节点", |s| s.label.as_str());
-                        b.notices
-                            .push(format!("{label}{via}，取自「{name}」的 {key}。"));
-                        b.inputs.push(Input {
-                            port: port.into(),
-                            label: label.into(),
-                            source: source.map(|v| v.node_id.clone()),
-                            upstream: name.into(),
-                            outlet: source
-                                .and_then(|s| {
-                                    s.outputs
-                                        .iter()
-                                        .find(|o| self.result_key(s, &o.port_id) == key)
-                                })
-                                .map_or_else(String::new, |p| p.port_id.clone()),
-                            key: key.into(),
-                            via: via.into(),
-                        });
-                    }
-                }
+                same.port = "payload_in".into();
+                same.label = "待放行表".into();
+                same.via = "沿用指标表".into();
+                b.notices.push("未另接待放行表，沿用指标表。".into());
+                b.inputs.push(same);
             }
             if SINKS.contains(&kind) {
                 if outputs::enabled(n) {

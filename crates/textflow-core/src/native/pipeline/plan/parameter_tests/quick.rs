@@ -347,6 +347,19 @@ fn audited_graphs_keep_their_bindings_and_move_missing_tables_to_preflight() -> 
             }
         }
 
+        if name == "hidden-join" {
+            let issue = crate::inspect_workflow(&g).expect_err("a named table must be a real edge");
+            assert!(issue.message.contains("right_table_in"));
+            let wiring = g.wiring(&ws);
+            assert_eq!(wiring.automatic.len(), 1);
+            assert!(
+                wiring.automatic[0]
+                    .reason()
+                    .unwrap()
+                    .contains("term_document_table")
+            );
+            g = g.with_wires(&ws, &wiring.automatic)?;
+        }
         let original = g.clone();
         let result = crate::inspect_workflow(&g);
         assert_eq!(g, original);
@@ -442,5 +455,82 @@ fn filtered_documents_are_accounted_for_even_when_their_vector_is_empty() -> Res
     assert_eq!(value["assigned"], 2);
     assert_eq!(value["empty"], 1);
     assert_eq!(value["examples"][0]["doc_id"], "001");
+    Ok(())
+}
+
+#[test]
+fn wiring_respects_roles_stale_picks_optional_observations_and_absent_tokenizers() -> Result<()> {
+    let mut ws = workspace()?;
+    for def in crate::views::definitions() {
+        ws.node_definitions.push(serde_json::from_value(def)?);
+    }
+    let make = |kinds: &[&str]| {
+        let mut graph = Workflow::default();
+        for k in kinds {
+            graph.add(ws.definition(k).unwrap(), Default::default());
+        }
+        graph
+    };
+    let g = make(&["corpus_input", "tokenize", "frequency_statistics"]);
+    let auto = g.wiring(&ws);
+    assert_eq!(auto.automatic.len(), 2);
+    let wired = g.with_wires(&ws, &auto.automatic)?;
+    assert!(g.edges.is_empty());
+    assert!(wired.with_wires(&ws, &auto.automatic).is_err());
+    assert!(wired.wiring(&ws).automatic.is_empty());
+    let b = crate::inspect_workflow(&wired).unwrap().bindings;
+    assert!(
+        b.nodes[&g.nodes[2].node_id].inputs[0]
+            .via
+            .contains("自动接线")
+    );
+    let raw = make(&["corpus_input", "frequency_statistics"]);
+    assert!(raw.wiring(&ws).automatic.is_empty());
+    let mut g = make(&["table_input", "table_input", "join_results"]);
+    let wiring = g.wiring(&ws);
+    assert!(wiring.automatic.is_empty());
+    assert_eq!(
+        wiring.choices.iter().map(Vec::len).collect::<Vec<_>>(),
+        [2, 2]
+    );
+    let chose = g.with_wires(&ws, &[wiring.choices[0][1].clone()])?;
+    let next = chose.wiring(&ws);
+    assert_eq!(next.automatic.len(), 1);
+    assert_eq!(next.automatic[0].from_node, g.nodes[0].node_id);
+    g.nodes[2].config["left_artifact"] = "source_rows".into();
+    assert!(g.wiring(&ws).automatic.is_empty());
+    let graph = make(&[
+        "keyword_clustering",
+        "document_clustering",
+        "institution_topic_analysis",
+    ]);
+    assert!(
+        graph
+            .wiring(&ws)
+            .choices
+            .iter()
+            .any(|group| group.len() == 2 && group[0].to_node == graph.nodes[2].node_id)
+    );
+    let optional = make(&[
+        "term_year_analysis",
+        "graph_metrics",
+        "technology_indicators",
+    ]);
+    let plan = optional.wiring(&ws);
+    assert!(
+        plan.automatic
+            .iter()
+            .all(|e| e.to_port != "graph_metric_table_in")
+    );
+    assert!(
+        plan.automatic
+            .iter()
+            .any(|e| e.to_port == "term_year_table_in")
+    );
+    let reversible = make(&["sort_rows", "filter_rows"]);
+    assert!(
+        reversible.wiring(&ws).automatic.is_empty(),
+        "must not choose cycle orientation"
+    );
     Ok(())
 }

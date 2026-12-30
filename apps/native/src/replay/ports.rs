@@ -255,6 +255,59 @@ impl Host {
                     && !s.graph.dirty)?,
                 "adapter not undone as one edit"
             );
+            self.port_pair(&empty, "table_input", "map_terms", cx)
+                .await?;
+            self.key("ctrl-k", cx)?;
+            self.frame(&format!("{prefix}-wire-preview"), cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft.edges.is_empty()
+                    && s.editor
+                        .as_ref()
+                        .is_some_and(|e| e.form.title == "检查缺少的连线"))?,
+                "inspection edited a draft"
+            );
+            self.submit(cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.graph.draft.edges.len() == 1
+                && s.graph.draft.edges[0].reason().is_some())?);
+            self.key("ctrl-z", cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.graph.draft.edges.is_empty()
+                && !s.graph.dirty)?);
+            self.update(cx, |s, w, cx| {
+                let mut g = s.graph.draft.clone();
+                g.add(
+                    s.ws.definition("table_input").unwrap(),
+                    workflow::Position { x: 100., y: 384. },
+                );
+                s.graph.load(Some(&g), true);
+                w.focus(&s.focus, cx);
+                cx.notify();
+            })?;
+            self.ready(cx).await?;
+            self.key("f5", cx)?;
+            self.frame(&format!("{prefix}-wire-choose"), cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft.edges.is_empty()
+                    && s.editor
+                        .as_ref()
+                        .is_some_and(|e| e.form.title == "选择输入来源"))?,
+                "ambiguous input was not offered"
+            );
+            self.click("form-submit", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft.edges.is_empty()
+                    && s.editor.as_ref().is_some_and(|e| e.error.is_some()))?,
+                "input without selection accepted"
+            );
+            self.enter("wire", "1", cx)?;
+            self.submit(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft.edges.len() == 1
+                    && s.graph.draft.edges[0].from_node
+                        == s.graph.draft.nodes[2].node_id)?,
+                "chosen table ignored"
+            );
         }
         self.table_figures(&empty, cx).await
     }
@@ -292,7 +345,7 @@ impl Host {
             for (a, out, b, input) in [
                 (&src, "source_rows", &map, "table_in"),
                 (&map, "weighted_terms", &cloud, "terms_in"),
-                (&map, "weighted_terms", &rank, "terms_in"),
+                // F5 should materialize the only compatible ranking input.
                 (&cloud, "term_cloud", &report, "report_in"),
                 (&rank, "term_ranking", &report, "report_in"),
             ] {
@@ -346,6 +399,11 @@ impl Host {
         self.submit(cx).await?;
         self.key("f5", cx)?;
         self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft.edges.len() == 5
+                && s.graph.draft.edges.iter().any(|e| e.reason().is_some()))?,
+            "F5 did not materialize the missing wire"
+        );
         for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
             capture::resize(self.h, size, cx).await?;
             self.ready(cx).await?;

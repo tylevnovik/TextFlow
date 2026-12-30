@@ -151,7 +151,7 @@ impl Plan {
             _ => &[],
         };
         for &(port, label) in required {
-            if instruction.input_key(port).is_none() {
+            if !instruction.inputs.contains_key(port) {
                 return Err(super::super::check::failure(
                     n,
                     format!(
@@ -267,13 +267,10 @@ impl Plan {
         if counts.is_empty() {
             return Ok(());
         }
-        let owners = self.owners();
         let mut later = std::collections::HashMap::new();
         let mut native = Vec::new();
-        let mut seen = HashSet::new();
         for n in self.ordered() {
             if !super::is_table_step(n) {
-                seen.insert(n.node_id.as_str());
                 continue;
             }
             let step = self
@@ -281,47 +278,6 @@ impl Plan {
                 .with_context(|| super::super::check::At(n.node_id.clone()))?;
             let mut deferred = self.table_only()
                 || (counts[n.node_type.as_str()] > 1 && super::plugin(&n.node_type).is_none());
-            for (port, name) in [
-                ("left_table_in", "左表"),
-                ("right_table_in", "右表"),
-                ("metric_table_in", "指标表"),
-            ] {
-                if !step.inputs.contains_key(port)
-                    && let Some(table) = step.input_key(port)
-                {
-                    // A named input may only bind to a real publisher. Selecting
-                    // an empty canonical table by accident used to hide bad joins.
-                    let owner = owners.get(table).map(|&i| &self.graph.nodes[i]);
-                    let unambiguous = self
-                        .ordered()
-                        .filter(|s| s.outputs.iter().any(|p| super::key(&p.port_id) == table))
-                        .count()
-                        <= 1;
-                    let Some(owner) = owner.filter(|o| unambiguous && o.node_id != n.node_id)
-                    else {
-                        return Err(super::super::check::failure(
-                            n,
-                            format!(
-                                "「{}」的{name}（{port}）指定了 {table}，没有唯一的上游来源，请连接对应的表。",
-                                n.label
-                            ),
-                        ));
-                    };
-                    if super::is_table_step(owner) || crate::views::is_view(&owner.node_type) {
-                        if !seen.contains(owner.node_id.as_str()) {
-                            return Err(super::super::check::failure(
-                                n,
-                                format!(
-                                    "「{}」的{name}（{port}）需要实际连线，不能读取尚未生成的 {table}。",
-                                    n.label
-                                ),
-                            ));
-                        }
-                        deferred |= later.contains_key(&owner.node_id)
-                            || crate::views::is_view(&owner.node_type);
-                    }
-                }
-            }
             deferred |= self.inputs(n).any(|(s, _, _)| {
                 later.contains_key(&s.node_id) || crate::views::is_view(&s.node_type)
             });
@@ -330,7 +286,6 @@ impl Plan {
             } else {
                 native.push(step);
             }
-            seen.insert(n.node_id.as_str());
         }
         self.options.table_steps = native;
         self.after = later;

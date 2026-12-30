@@ -9,7 +9,19 @@ impl CatalogEntry {
         Value::Object(
             self.params
                 .iter()
-                .map(|p| (p.param_id.clone(), p.default_value.clone()))
+                .map(|p| {
+                    // A default table name cannot establish left and right roles.
+                    let value = if matches!(
+                        (self.kind.as_str(), p.param_id.as_str()),
+                        ("join_results", "left_artifact" | "right_artifact")
+                            | ("result_gate", "metric_artifact")
+                    ) {
+                        Value::String(String::new())
+                    } else {
+                        p.default_value.clone()
+                    };
+                    (p.param_id.clone(), value)
+                })
                 .collect(),
         )
     }

@@ -200,7 +200,10 @@ impl Workflow {
         }
     }
 
-    fn ports<'a>(&'a self, edge: &Edge) -> Result<(&'a Node, &'a Port, &'a Node, &'a Port)> {
+    pub(super) fn ports<'a>(
+        &'a self,
+        edge: &Edge,
+    ) -> Result<(&'a Node, &'a Port, &'a Node, &'a Port)> {
         let source = self.node(&edge.from_node).context("连线起点已更改")?;
         let target = self.node(&edge.to_node).context("连线终点已更改")?;
         let output = source

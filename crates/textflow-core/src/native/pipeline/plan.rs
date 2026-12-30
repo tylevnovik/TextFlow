@@ -84,22 +84,7 @@ fn supported(k: &str) -> bool {
         || SINKS.contains(&k)
 }
 
-pub fn key(port: &str) -> &str {
-    match port {
-        "feature_term_table" => "selected_feature_terms",
-        "keyword_table" => "keyword_result",
-        "keyword_cluster_table" => "keyword_cluster_result",
-        "institution_keyword_table" => "institution_keyword_cooccurrence",
-        "institution_topic_table" => "institution_topic_cooccurrence",
-        "document_cluster_table" => "clustering_result",
-        "group_metric_table" => "group_compare_table",
-        "time_bucket_table" => "time_bucket_assignments",
-        "split_assignment_table" => "split_assignments",
-        "route_summary" => "conditional_route_summary",
-        "gate_summary" => "result_gate_summary",
-        other => other,
-    }
-}
+pub(crate) use crate::workflow::key;
 
 #[derive(Debug)]
 pub struct Plan {
@@ -293,16 +278,18 @@ impl Plan {
     pub fn ordered(&self) -> impl Iterator<Item = &Node> {
         self.batches.iter().flatten().map(|&i| &self.graph.nodes[i])
     }
-    pub fn inputs(&self, node: &Node) -> impl Iterator<Item = (&Node, &str, &str)> {
-        let i = self.indices[&node.node_id];
-        self.inputs[i].iter().map(|&idx| {
+    pub(super) fn wires(
+        &self,
+        node: &Node,
+    ) -> impl Iterator<Item = (&Node, &crate::workflow::Edge)> {
+        self.inputs[self.indices[&node.node_id]].iter().map(|&idx| {
             let link = &self.graph.edges[idx];
-            (
-                &self.graph.nodes[self.indices[&link.from_node]],
-                link.from_port.as_str(),
-                link.to_port.as_str(),
-            )
+            (&self.graph.nodes[self.indices[&link.from_node]], link)
         })
+    }
+    pub fn inputs(&self, node: &Node) -> impl Iterator<Item = (&Node, &str, &str)> {
+        self.wires(node)
+            .map(|(parent, e)| (parent, e.from_port.as_str(), e.to_port.as_str()))
     }
     pub fn producer(&self, kind: &str, port: &str) -> Option<(&Node, &str)> {
         self.producer_of(self.node(kind)?, port)
