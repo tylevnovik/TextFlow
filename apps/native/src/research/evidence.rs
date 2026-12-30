@@ -1,6 +1,7 @@
 //! The grid keeps the unsorted source record. Both the result page and an
 //! archived port use the same worker and the same confirmation form.
 use super::*;
+mod forward;
 use textflow_core::result_base;
 
 fn document_scope(key: &str) -> bool {
@@ -102,7 +103,11 @@ impl Studio {
             mini(
                 "trace-record",
                 Icon::Route,
-                "追溯来源与固定选集  Ctrl+Shift+E",
+                if self.page == Page::Corpus {
+                    "查看文档去向  Ctrl+Shift+E"
+                } else {
+                    "追溯来源与固定选集  Ctrl+Shift+E"
+                },
                 p,
             )
             .guided(self, p)
@@ -110,11 +115,16 @@ impl Studio {
         )
     }
     pub(crate) fn can_trace(&self) -> bool {
-        self.trace_origin().is_some_and(|(_, a)| {
-            self.grid.items.selected.is_some() || document_scope(field(a, "result_key"))
-        })
+        self.can_trace_document()
+            || self.trace_origin().is_some_and(|(_, a)| {
+                self.grid.items.selected.is_some() || document_scope(field(a, "result_key"))
+            })
     }
     pub(crate) fn request_trace(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.can_trace_document() {
+            self.choose_document_run(w, cx);
+            return;
+        }
         let Some((run, a)) = self.trace_origin() else {
             return;
         };
@@ -188,6 +198,10 @@ impl Studio {
         let query = v["query"].take();
         let key = field(&query, "result_key");
         let mode = field(&query, "mode");
+        if mode == "downstream" {
+            self.document_results(v, query, w, cx);
+            return;
+        }
         if mode == "related" {
             self.open_related(&v, &query, w, cx);
             return;
@@ -264,6 +278,26 @@ impl Studio {
                 actions.push(("losses".into(), "查看未进入结果的文档".into()));
             }
         }
+        let mut documents = vec![];
+        if matches!(mode, "evidence" | "losses") {
+            for (i, r) in items.iter().enumerate() {
+                let id = field(r, "doc_id");
+                let run = field(r, "run_id");
+                if !id.is_empty()
+                    && !run.is_empty()
+                    && r.get("raw_text").is_some()
+                    && !documents
+                        .iter()
+                        .any(|p: &Value| p["doc_id"] == id && p["run_id"] == run)
+                {
+                    actions.push((
+                        format!("doc-{}", documents.len()),
+                        format!("第 {} 条文档还参与了哪些结果", offset + i + 1),
+                    ));
+                    documents.push(json!({"mode":"downstream","doc_id":id,"run_id":run}));
+                }
+            }
+        }
         for (i, _) in items.iter().enumerate() {
             actions.push((
                 format!("read-{}", offset + i),
@@ -331,6 +365,10 @@ impl Studio {
                             s.send(Op::PinEvidence, query, w, cx);
                         }
                         "close" => {}
+                        a if a.starts_with("doc-") => {
+                            let i = a[4..].parse::<usize>()?;
+                            s.send(Op::TraceEvidence, documents[i].clone(), w, cx);
+                        }
                         "unmark" => {
                             s.analysis.brush = Default::default();
                             cx.notify();

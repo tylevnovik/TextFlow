@@ -1401,8 +1401,9 @@ pub(crate) fn context(s: &Studio) -> Answer {
                 Answer::new(
                     clip(field(&row, "title"),25),
                     format!(
-                        "项目有 {} 篇，当前列表有 {} 篇。核对所选文档的正文、年份和机构。快速统计使用当前筛选范围。",
-                        s.ws.corpus.len(), s.grid.items.visible.len()
+                        "项目有 {} 篇，当前列表有 {} 篇。{}",
+                        s.ws.corpus.len(), s.grid.items.visible.len(),
+                        if s.can_trace(){"按 Ctrl+Shift+E 查看文档去向。选一次运行，核对归档正文和关联行。"}else{"核对所选文档的正文、年份和机构。快速统计使用当前筛选范围。"}
                     ),
                 ).suggest(s, Task::DocumentInfo)
             } else if s.ws.corpus.is_empty() {

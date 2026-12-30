@@ -666,6 +666,7 @@ impl Studio {
                         )
                     },
                 )
+                .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
                 .when(selected.is_some(), |d| {
                     d.child(
                         link("view-document", "全部字段", p)

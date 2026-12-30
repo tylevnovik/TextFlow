@@ -118,6 +118,38 @@ impl Basis {
         }
     }
 
+    /// Both directions of evidence must use exactly the original sentence
+    /// boundaries. Within each segment apply the same optional vocabulary.
+    pub fn project_segments(
+        &self,
+        tokens: &mut Vec<String>,
+        raw: Option<&str>,
+    ) -> Result<Vec<std::ops::Range<usize>>> {
+        let segments = if self.count_unit == Some(PairUnit::Sentence)
+            || (self.window.is_some() && !self.cross_sentence)
+        {
+            textflow_compute::sentence_segments(tokens, raw, &|| Ok(()))?.0
+        } else {
+            std::iter::once(0..tokens.len()).collect()
+        };
+        let Some(vocab) = &self.focus else {
+            return Ok(segments);
+        };
+        let mut projected = Vec::with_capacity(segments.len());
+        let mut words = std::mem::take(tokens).into_iter();
+        for range in segments {
+            let index = tokens.len();
+            tokens.extend(
+                words
+                    .by_ref()
+                    .take(range.len())
+                    .filter(|word| vocab.retains(word)),
+            );
+            projected.push(index..tokens.len());
+        }
+        Ok(projected)
+    }
+
     /// The original token indices refer to the unfiltered stream. Compress
     /// each segment independently when a focus vocabulary is present.
     pub fn pair_hits(
@@ -127,35 +159,21 @@ impl Basis {
         a: &str,
         b: &str,
     ) -> Result<(Vec<usize>, Vec<usize>)> {
-        let segments = if self.count_unit == Some(PairUnit::Sentence)
-            || (self.window.is_some() && !self.cross_sentence)
-        {
-            textflow_compute::sentence_segments(tokens, raw, &|| Ok(()))?.0
-        } else {
-            std::iter::once(0..tokens.len()).collect()
-        };
+        let segments = self.project_segments(tokens, raw)?;
         let mut starts_out = Vec::new();
         let mut ends = Vec::new();
-        let mut index = 0;
-        let mut words = std::mem::take(tokens).into_iter();
         for range in segments {
-            tokens.extend(
-                words
-                    .by_ref()
-                    .take(range.len())
-                    .filter(|word| self.focus.as_ref().is_none_or(|v| v.retains(word))),
-            );
-            let slice = &tokens[index..];
+            let index = range.start;
+            let slice = &tokens[range.clone()];
             if let Some(width) = self.window {
                 for i in starts(slice, a, b, width) {
                     starts_out.push(index + i);
-                    ends.push((index + i + width).min(tokens.len()));
+                    ends.push((index + i + width).min(range.end));
                 }
             } else if slice.iter().any(|t| t == a) && slice.iter().any(|t| t == b) {
                 starts_out.push(index);
-                ends.push(tokens.len());
+                ends.push(range.end);
             }
-            index = tokens.len();
         }
         Ok((starts_out, ends))
     }

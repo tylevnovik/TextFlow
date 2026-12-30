@@ -31,8 +31,7 @@ impl Walk<'_> {
     ) -> Result<()> {
         let rid = field(run, "run_id");
         let base = result_base(key);
-        let has_corpus = matches!(base, "filtered_documents" | "audit_table")
-            || run["execution_plan"]["analysis_outputs"].get(key).is_some();
+        let has_corpus = super::forward::native_source(run, key);
         let route = run["execution_plan"]["analysis_outputs"][key]["route"]
             .as_u64()
             .unwrap_or(1) as usize;
@@ -118,15 +117,9 @@ impl Walk<'_> {
                 }
                 continue;
             }
-            let keys: &[&str] = if !has_corpus {
-                &[]
-            } else if row["doc_id"].is_string() {
-                &["doc_id"]
-            } else if row["doc_id_a"].is_string() && row["doc_id_b"].is_string() {
-                &["doc_id_a", "doc_id_b"]
-            } else {
-                &[]
-            };
+            let keys: Vec<_> = super::forward::document_fields(row)
+                .filter(|_| has_corpus)
+                .collect();
             if keys.is_empty() {
                 entry["record"] = serde_json::to_string(row)?.into();
                 if !matches!(base, "source_rows") {
@@ -137,7 +130,7 @@ impl Walk<'_> {
                 self.push(entry)?;
                 continue;
             }
-            for &name in keys {
+            for &name in &keys {
                 let id = field(row, name);
                 let d = self.original(rid, id)?;
                 let mut e = entry.clone();

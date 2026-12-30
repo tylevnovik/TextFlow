@@ -679,6 +679,17 @@ fn ntrs_excluded_patent_has_archived_text_and_no_retained_terms() -> Result<()> 
         assert!(!field(r, "raw_text").is_empty());
         assert!(field(r, "exclusion").contains("保留词为空"));
     }
+    let p = json!({"project_id":c.pid,"run_id":c.last()["run_id"],"mode":"downstream","doc_id":"NTRS-19780005931"});
+    let doc = c.session.execute(TraceEvidence, &p, |_| {})?.value;
+    assert_eq!(doc["in_scope"], true);
+    for key in ["clustering_result", "document_topic_table"] {
+        let step = rows(&doc["steps"])
+            .iter()
+            .find(|s| s["key"] == key)
+            .unwrap();
+        assert_eq!(step["selected"], 0);
+        assert!(field(step, "reason").contains("保留词为空"), "{step}");
+    }
     Ok(())
 }
 
@@ -2414,5 +2425,87 @@ fn column_units_survive_history_renames_and_reissued_reports_without_name_guessi
         textflow_core::views::Schema::archive(artifact).measures["tf"],
         Metric::Df
     );
+    Ok(())
+}
+
+#[test]
+fn document_forward_hits_match_archived_counts_cloud_and_pairs_after_an_edit() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    c.g = c.ws.workflow().unwrap().clone();
+    let freq =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "frequency_statistics")
+            .unwrap()
+            .node_id
+            .clone();
+    let mapping = c.node("map_terms", json!({"weight_field":"tf"}));
+    c.wire(&freq, &mapping)?;
+    let cloud = c.node("word_cloud", json!({"view_limit":40}));
+    c.edge(&mapping, "weighted_terms", &cloud, "terms_in")?;
+    let doc_id = field(&c.ws.corpus[0], "doc_id").to_owned();
+    let ext = c.node(
+        "table_input",
+        json!({"table_text":format!("doc_id,term\n{doc_id},laser")}),
+    );
+    let pass = c.node("select_columns", json!({"columns":"doc_id"}));
+    c.wire(&ext, &pass)?;
+    c.run()?;
+    let rid = c.last()["run_id"].clone();
+    let original = |key: &str| json!({"project_id":"project-open-papers-01","run_id":rid,"result_key":key,"index":0,"limit":50});
+    let forward = |id: &str| json!({"project_id":"project-open-papers-01","run_id":rid,"mode":"downstream","doc_id":id});
+    let query = forward(&doc_id);
+    let before = c.session.execute(TraceEvidence, &query, |_| {})?.value;
+    assert_eq!(before["in_scope"], true, "{before}");
+    fn table<'a>(v: &'a Value, key: &str) -> &'a Value {
+        rows(&v["steps"])
+            .iter()
+            .find(|s| s["key"] == key)
+            .unwrap_or_else(|| panic!("missing {key}"))
+    }
+    for key in ["source_rows", "selected_rows"] {
+        let step = table(&before, key);
+        assert_eq!(step["selected"], 0);
+        assert_eq!(step["incomplete"], true);
+    }
+    assert_eq!(table(&before, "filtered_documents")["selected"], 1);
+    for key in [
+        "frequency_table",
+        "term_year_table",
+        "cooccurrence_table",
+        "term_cloud",
+    ] {
+        let reverse = c
+            .session
+            .execute(TraceEvidence, &original(key), |_| {})?
+            .value;
+        let r = &reverse["rows"][0];
+        let doc = field(r, "doc_id");
+        assert!(!doc.is_empty(), "{key} returned no doc");
+        let proof = c
+            .session
+            .execute(TraceEvidence, &forward(doc), |_| {})?
+            .value;
+        let step = table(&proof, key);
+        assert_eq!(step["incomplete"], false, "{step}");
+        assert!(
+            rows(&step["indices"]).contains(&json!(0)),
+            "{key} {doc} {step}"
+        );
+        let selected = json!({"project_id":c.pid,"run_id":rid,"mode":"selected","result_key":key,"artifact_id":step["artifact_id"],"indices":step["indices"]});
+        let subset = c.session.execute(TraceEvidence, &selected, |_| {})?.value;
+        assert_eq!(subset["row_count"], step["selected"]);
+    }
+    let missing = c
+        .session
+        .execute(TraceEvidence, &forward("absent"), |_| {})?
+        .value;
+    assert_eq!(missing["in_scope"], false);
+    c.session.execute(UpdateCorpusDocument,&json!({"project_id":c.pid,"document":{"doc_id":doc_id,"title":"different","raw_text":"different text"}}),|_|{})?;
+    c.open()?;
+    let after = c.session.execute(TraceEvidence, &query, |_| {})?.value;
+    assert_eq!(before, after);
     Ok(())
 }

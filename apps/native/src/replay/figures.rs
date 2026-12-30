@@ -286,6 +286,60 @@ impl Host {
         })?;
         self.ready(cx).await
     }
+    async fn document_route(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.update(cx, |s, w, cx| {
+            s.go(Page::Corpus, w, cx);
+            w.focus(&s.focus, cx);
+        })?;
+        self.ready(cx).await?;
+        self.key("down", cx)?;
+        self.ready(cx).await?;
+        self.frame(&format!("{prefix}-doc-entry"), cx).await?;
+        self.visible_target("trace-record", 0, cx)?;
+        if prefix == "desktop" {
+            self.key("ctrl-shift-e", cx)?;
+        } else {
+            self.click("trace-record", 0, cx)?;
+        }
+        self.ready(cx).await?;
+        self.frame(&format!("{prefix}-doc-choice"), cx).await?;
+        self.submit(cx).await?;
+        let choice = self
+            .update(cx, |s, _, _| {
+                let field = s
+                    .editor
+                    .as_ref()?
+                    .form
+                    .fields
+                    .iter()
+                    .find(|i| i.key == "go")?;
+                let crate::forms::Kind::Pick(choices) = &field.kind else {
+                    return None;
+                };
+                choices
+                    .iter()
+                    .find(|(_, title)| title.contains("词频"))
+                    .map(|(k, _)| k.clone())
+            })?
+            .context("no frequency table for selected paper")?;
+        self.enter("go", &choice, cx)?;
+        self.frame(&format!("{prefix}-doc-route"), cx).await?;
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.form.title == "本表选集"))?,
+            "selected rows did not open"
+        );
+        self.frame(&format!("{prefix}-doc-subset"), cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        self.update(cx, |s, w, cx| s.go(Page::Results, w, cx))?;
+        self.ready(cx).await?;
+        Ok(())
+    }
+
     pub(super) async fn paper_figures(&self, cx: &mut AsyncApp) -> Result<()> {
         self.update(cx, |s, w, cx| {
             s.send(
@@ -358,6 +412,7 @@ impl Host {
         for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
             capture::resize(self.h, size, cx).await?;
             self.ready(cx).await?;
+            self.document_route(prefix, cx).await?;
             for key in [
                 "trend_plot",
                 "scatter_plot",
@@ -439,6 +494,15 @@ impl Host {
                         "no evidence for annual point"
                     );
                     self.frame(&format!("{prefix}-trend-proof"), cx).await?;
+                    self.enter("action", "doc-0", cx)?;
+                    self.submit(cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s
+                            .editor
+                            .as_ref()
+                            .is_some_and(|e| e.form.title == "文档去向"))?,
+                        "cannot follow a contribution back to its document"
+                    );
                     self.key("escape", cx)?;
                     self.ready(cx).await?;
                 }

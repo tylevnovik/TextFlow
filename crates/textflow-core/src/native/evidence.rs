@@ -25,6 +25,7 @@ use textflow_compute::{
     result_base, result_key,
 };
 
+mod forward;
 mod related;
 const MAX_LINKS: usize = 400_000;
 const MAX_PIN: usize = 96 << 20;
@@ -56,16 +57,9 @@ fn header<'a>(run: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|a| a["result_key"] == key && a["kind"] == "table")
 }
 pub(super) fn data(db: &Connection, run: &Value, key: &str) -> Result<Vec<Value>> {
-    let a = header(run, key).with_context(|| format!("原运行缺少表「{key}」"))?;
-    let (len,bytes):(i64,Vec<u8>)=db.query_row(
-        "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table' AND length(payload_json_gz)<=?3",
-        rusqlite::params![field(a,"artifact_id"),field(run,"run_id"),MAX_ARCHIVE as i64],|r|Ok((r.get(0)?,r.get(1)?))
-    ).with_context(||format!("无法读取原运行中「{key}」的快照"))?;
+    let (len, bytes) = table_blob(db, run, key)?;
     let values: Vec<Value> = archived(&bytes)?;
-    ensure!(
-        len == values.len() as i64 && a["row_count"] == len,
-        "归档表「{key}」的行数不符"
-    );
+    ensure!(len == values.len(), "归档表「{key}」的行数不符");
     Ok(values)
 }
 fn links(db: &Connection, run: &Value, a: &Value) -> Result<LinkMap> {
@@ -226,6 +220,10 @@ pub(super) fn trace(
     let meta = repository::file(&store::child(source.root(), "project.json")?)?;
     let db = source.db()?;
     let run = find_run(&meta, rid)?;
+    if p["mode"] == "downstream" {
+        ensure!(!save, "请在具体结果表中选择要固定的记录");
+        return forward::trace(source, &db, run, p, task);
+    }
     let key = field(p, "result_key");
     let a = header(run, key).context("原运行未保存这张表，请从运行记录选择表格产物")?;
     ensure!(
@@ -396,4 +394,17 @@ pub(super) fn trace(
         table_source::record(db, m, &info, Some(&snapshot))?;
         Ok(json!({"project_id":pid,"source":info}))
     })
+}
+
+fn table_blob(db: &Connection, run: &Value, key: &str) -> Result<(usize, Vec<u8>)> {
+    let a = header(run, key).with_context(|| format!("原运行缺少表「{key}」"))?;
+    let (len,bytes):(i64,Vec<u8>)=db.query_row(
+        "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table' AND length(payload_json_gz)<=?3",
+        rusqlite::params![field(a,"artifact_id"),field(run,"run_id"),MAX_ARCHIVE as i64],|r|Ok((r.get(0)?,r.get(1)?))
+    ).with_context(||format!("无法读取原运行中「{key}」的快照"))?;
+    ensure!(
+        a["row_count"] == len && len >= 0,
+        "归档表「{key}」的行数与原运行不符"
+    );
+    Ok((usize::try_from(len)?, bytes))
 }
