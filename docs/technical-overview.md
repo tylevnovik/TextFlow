@@ -14,7 +14,7 @@
 | 文件浏览器 | 导入、另存为、选择文件夹 | `files.rs` 和 `files/` 共用文件列表、目录导航和选择逻辑。“示例数据”指向 `resources/coach/`，选中 CSV 后点“打开”进入普通语料预览 |
 | 字段映射与导入 | 语料库 → 导入语料 | `ingest.rs`、`corpus.rs`，`native/corpus.rs`、`native/mapping.rs`、`textflow-files/src/input.rs`。预览和写入复用字段解释 |
 | 追溯命中 | 词表中心、分析结果 | `dictionary.rs`、`native/dictionary.rs`、`audit.rs`，检查词条编号、表类型、冲突顺序和启用状态 |
-| 添加节点 | 工作流 → 添加节点 | `graph/catalog.rs` 给出分组、用途、输入输出和示例，`forms/library.rs` 负责搜索、预览和命名。点“添加到画布”或按 Enter、Ctrl+Enter 后，`graph/commands.rs` 将高亮节点写入草稿。用 `-NodeLibraryOnly` 核对两种窗口大小下的鼠标和键盘操作 |
+| 添加节点 | 工作流 → 添加节点 | `graph/catalog.rs` 给出分组、用途、输入输出和示例，`forms/library.rs` 负责搜索、预览和命名。点“添加到画布”或按 Enter、Ctrl+Enter 后，`graph/commands.rs` 将高亮节点写入草稿。用 `--node-library-only` 核对两种窗口大小下的鼠标和键盘操作 |
 | 编辑、检查与运行 | 工作流 | `graph.rs`、`graph/commands`、`workflow.rs`、`native/pipeline`。编译器测试包括反序节点、跳过、缺失输入和环路 |
 | 临时分析 | 语料库 → 快速统计 | `results/quick.rs`、`textflow-core/src/quick.rs`，以当前可见文档编号和排序构造查询。输入指纹约束后续加载和导出 |
 | 正式分析 | F5 | `textflow-compute/src/lib.rs` 分配工作，`corpus` 处理文档范围，`prepare` 负责词项，`features`、`network`、`contrast` 和 `control` 产出表 |
@@ -27,7 +27,7 @@
 | 人工复核和对照实验 | 复核队列、对照实验 | `apps/native/src/research` 和 `textflow-core/src/native/{reviews,experiments,compare}.rs`。先校验覆盖参数，保留源流程和每组结果 |
 | 本机计算 | 设置 → 本机计算、工作流设置 | `preferences.rs`、`graph/commands.rs`、`textflow-core/src/engine.rs`。检查完整复算和增量运行的会话设置、旧流程确认。`verify_projection` 对照原生 JSON 接口与桌面类型化数据，包括按需加载的完整表 |
 | [模型中心](model-center.md) | 模型中心 | `apps/native/src/models.rs`、`textflow-core/src/native/models.rs`、`textflow-models`。检查内置模型、用户库优先级、下载、离线导入、取消与文件校验 |
-| 推理引擎 | 设置 → 本机计算 → 推理引擎 | `preferences.rs` 保存本机默认值。新建的语义方案和独立模型节点读取该设置，已有节点和复用的向量保留原配置。用 `-NodeLibraryOnly` 对照工作流草稿和已保存的方案 |
+| 推理引擎 | 设置 → 本机计算 → 推理引擎 | `preferences.rs` 保存本机默认值。新建的语义方案和独立模型节点读取该设置，已有节点和复用的向量保留原配置。用 `--node-library-only` 对照工作流草稿和已保存的方案 |
 | [语义分析](semantic.md) | 工作流 → 语义分析 | `graph/semantic.rs`、`native/pipeline/plan/semantics.rs`、`textflow-language` 和 `textflow-semantic`。通过 `textflow-neural` 调用独立的 `textflow-infer`，检查向量复用与分支结果 |
 
 ## 追踪一次变更

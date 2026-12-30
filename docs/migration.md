@@ -52,5 +52,5 @@ SQLite 项目要求已知的 `2026-05-v1` 数据库格式。词典和结果分�
 以下命令在临时工作区运行项目和工作流集成测试。`crates/textflow-core/tests/migration.rs` 检查迁移副本、历史产物和重新运行。测试资源来自 `resources/`，包括原生目录清单和教学项目。
 
 ```powershell
-bun run test:workflows
+cargo xtask test-workflows
 ```

@@ -37,13 +37,14 @@ fn main() -> Result<()> {
             );
         }
         Some("package") if args.len() >= 4 => {
+            let options = package::Options::parse(&args[4..])?;
             package::publish(
                 root,
-                &out,
+                options.output_dir.as_deref().unwrap_or(&out),
                 Path::new(&args[1]),
                 Path::new(&args[2]),
                 Path::new(&args[3]),
-                &package::Options::parse(&args[4..])?,
+                &options,
             )?;
         }
         Some("verify") if args.len() <= 3 => {
@@ -56,7 +57,7 @@ fn main() -> Result<()> {
             println!("{encoded}");
         }
         _ => bail!(
-            "Usage: textflow-dist resources | package STAGE BINARIES PLUGIN [--installer MAKENSIS] [--standalone-compute] | verify [DIRECTORY [REPORT.json]]"
+            "Usage: textflow-dist resources | package STAGE BINARIES PLUGIN [--output-dir DIRECTORY] [--installer MAKENSIS] [--standalone-compute] | verify [DIRECTORY [REPORT.json]]"
         ),
     }
     Ok(())

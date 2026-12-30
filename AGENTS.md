@@ -69,10 +69,10 @@ The product must be install-and-run without manual configuration of language run
 - Long-running tasks must not block UI
 
 ## Engine and packaging checks
-- Run `bun run lint` and `bun run test:desktop` for workspace changes. Use `bun run test:workflows` for project, I/O, migration, plugin and workflow changes.
+- Run `cargo xtask lint` and `cargo xtask test-desktop` for workspace changes. Use `cargo xtask test-workflows` for project, I/O, migration, plugin and workflow changes.
 - After changing bundled data or first-run logic run `cargo run --locked -p textflow-dist -- resources`, workflow tests in a fresh workspace, and package verification. Keep personal data out of the repository and release. Keep weights out of Git. Bundle only the reviewed, hash-verified files with their notices.
-- Run `bun run test:tools` for developer tools. Pin `gpui-liquid-glass` and its D3D11 renderer to the same upstream Git commit. On upgrades run `cargo test --locked -p gpui-liquid-glass --lib` and repeat the relevant GPUI replay.
-- Windows releases default to the Studio portable ZIP and SHA256SUMS. Run `bun run build` followed by `bun run test:package`. Only add `-Installer` or `-StandaloneCompute` when the user explicitly requests that specific package for the current build. A general build or release request does not opt into either. Keep the Compute and inference binaries inside Studio and verify inference with an empty user model library in each requested package.
+- Run `cargo xtask test-tools` for developer tools. Pin `gpui-liquid-glass` and its D3D11 renderer to the same upstream Git commit. On upgrades run `cargo test --locked -p gpui-liquid-glass --lib` and repeat the relevant GPUI replay.
+- Windows releases default to the Studio portable ZIP and SHA256SUMS. Run `cargo xtask build` followed by `cargo xtask test-package`. Only add `--installer` or `--standalone-compute` when the user explicitly requests that specific package for the current build. A general build or release request does not opt into either. Keep the Compute and inference binaries inside Studio and verify inference with an empty user model library in each requested package.
 - Use the pinned Rust toolchain. Keep macOS portability in mind when selecting dependencies.
 
 ## UX Rules
@@ -84,13 +84,13 @@ The product must be install-and-run without manual configuration of language run
 - New projects start with no documents, rules, nodes or runs. Keep presets opt-in.
 
 ## Native Desktop Validation
-- Use `bun run lint`, `bun run test:desktop` and `bun run test:workflows` for the Rust workspace and bundled workflow tests.
-- The native UI is not a Vite page. Use `bun run smoke:desktop:real` for the GPUI interaction replay and inspect the generated frames at desktop and compact sizes. For packaged resources see `scripts/smoke-native.ps1 -ApplicationRoot <app> -ReleaseCapture`.
+- Use `cargo xtask lint`, `cargo xtask test-desktop` and `cargo xtask test-workflows` for the Rust workspace and bundled workflow tests.
+- The native UI is not a Vite page. Use `cargo xtask smoke` for the GPUI interaction replay and inspect the generated frames at desktop and compact sizes. For packaged resources see `cargo xtask smoke --application-root <app> --release-capture`.
 - Use isolated workspaces for smoke tests. Packaging and verification commands are in `docs/development.md`.
-- For popup or positioning changes run `./scripts/smoke-native.ps1 -PickersOnly` and inspect transition frames. Exercise long lists at fractional desktop scaling.
-- For modal overlays and file drop zones run `./scripts/smoke-native.ps1 -ModalsOnly`. Check `modal-layout.csv` and the foreground and background tooltip frames in both window sizes.
-- For the first launch run `./scripts/smoke-native.ps1 -OpeningOnly` in a new workspace. Check both window sizes, keyboard traversal, skip, replay and cancellation. Verify that the pointer stops at the actual New Project button without opening the form. Check the two full-text views and the export, then repeat with a different file in a new project with the coach closed. Exercise the alternate and recovery paths with `-IntroductionOnly`. See [native validation](docs/development.md) for motion, scale and file-format checks.
-- For guided practice run `./scripts/smoke-native.ps1` separately with `-CoachOnly`, `-CoachToolsOnly`, `-CoachPathsOnly` and `-CoachSearchOnly`. Use `-ApplicationRoot <app> -ReleaseCapture -CoachLabsOnly` for workshops requiring packaged models and the sample plugin. Check both window sizes, saved progress, project isolation, and actual exported content.
+- For popup or positioning changes run `cargo xtask smoke --pickers-only` and inspect transition frames. Exercise long lists at fractional desktop scaling.
+- For modal overlays and file drop zones run `cargo xtask smoke --modals-only`. Check `modal-layout.csv` and the foreground and background tooltip frames in both window sizes.
+- For the first launch run `cargo xtask smoke --opening-only` in a new workspace. Check both window sizes, keyboard traversal, skip, replay and cancellation. Verify that the pointer stops at the actual New Project button without opening the form. Check the two full-text views and the export, then repeat with a different file in a new project with the coach closed. Exercise the alternate and recovery paths with `--introduction-only`. See [native validation](docs/development.md) for motion, scale and file-format checks.
+- For guided practice run `cargo xtask smoke` separately with `--coach-only`, `--coach-tools-only`, `--coach-paths-only` and `--coach-search-only`. Use `--application-root <app> --release-capture --coach-labs-only` for workshops requiring packaged models and the sample plugin. Check both window sizes, saved progress, project isolation, and actual exported content.
 
 ## CI/CD Diagnosis Rules
 - Future agents can check GitHub Actions workflow status and logs directly from the terminal if the local system has an authenticated GitHub CLI (`gh`).

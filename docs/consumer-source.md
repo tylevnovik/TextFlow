@@ -22,10 +22,10 @@
 
 ## 如何复核
 
-从仓库根目录运行本地校验。脚本会检查条号、记录数、字面匹配分布和文件摘要，运行 Studio 无需安装 Node.js 或联网。
+从仓库根目录运行本地校验。工具会检查条号、记录数、字面匹配分布和文件摘要，可离线完成。
 
 ```powershell
-node scripts/verify-consumer-source.mjs
+cargo xtask verify-consumer-source
 ```
 
 要与原始网页比较，可以在临时目录中保存商务部页面。以下命令只读取项目内的 CSV，校验期间不会覆盖随包数据。
@@ -33,7 +33,7 @@ node scripts/verify-consumer-source.mjs
 ```powershell
 $source = New-TemporaryFile
 Invoke-WebRequest -Uri 'https://policy.mofcom.gov.cn/claw/clawContent.shtml?id=5018' -OutFile $source.FullName
-node scripts/verify-consumer-source.mjs $source.FullName
+cargo xtask verify-consumer-source $source.FullName
 ```
 
 脚本从原始 HTML 重新提取条文，再逐字节比对。若页面结构或内容有变，请用公报复核差异。随包 CSV 的 SHA-256 为 `24e55926fd52dec4cdd5ae6010af85dab23e2c604b959cdb0860d5e837014c0e`。

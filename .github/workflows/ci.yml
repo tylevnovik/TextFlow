@@ -26,22 +26,18 @@ jobs:
             /*
             !/deprecated/
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
       - name: Check pinned toolchain and repository versions
         shell: pwsh
         run: |
           rustup show active-toolchain
           if ($LASTEXITCODE) { throw "Rust toolchain setup failed." }
-          bun run config:check
+          cargo xtask config-check
 
       - name: Check formatting and Clippy
-        run: bun run lint
+        run: cargo xtask lint
 
       - name: Test the packaging, documentation and replay tools
-        run: bun run test:tools
+        run: cargo xtask test-tools
 
       - name: Test Rust plugin SDK and example
         run: cargo test --manifest-path plugins/rust/Cargo.toml --locked --target-dir target/plugin-sdk
@@ -50,7 +46,7 @@ jobs:
         run: cargo test --locked -p gpui-liquid-glass --lib
 
       - name: Run Rust tests including capture
-        run: bun run test:desktop
+        run: cargo xtask test-desktop
 
       - name: Check shipping features
         run: cargo check --locked --workspace --all-targets
@@ -59,4 +55,4 @@ jobs:
         run: cargo run --locked -p textflow-dist -- resources
 
       - name: Exercise project lifecycle, workflows, migration and WebAssembly
-        run: bun run test:workflows
+        run: cargo xtask test-workflows

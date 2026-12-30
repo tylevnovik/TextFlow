@@ -1,6 +1,6 @@
 # TextFlow 后续性能优化路线图（2026-12-28）
 
-> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
+> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。复测命令已更新为现行 Rust 工具的用法。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
 
 > 本文档沉淀 TextFlow 在完成纯 Rust CPU 推理与 Vulkan Compute GPU 推理一期优化后的全部剩余优化项、源码定位、预期收益与验收标准，供后续按优先级逐项推进。
 
@@ -199,7 +199,7 @@
 2. **严格等价回归**：
    - 非神经算法：校验 `1T` vs `6T` 输出**逐位一致**，平手决胜序、边界值、空文档、超长文本与取消信号完全一致；
    - 神经推理：按 `compare-cpu` 13 语料 / 8 模型全量检查 token 一致性、`grp=0`、`stab=0` 与精度阈值；
-   - 全仓库门禁：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、`bun run test:tools`、`bun run test:desktop`。
+   - 全仓库门禁：`cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`、`cargo xtask test-tools`、`cargo xtask test-desktop`。
 3. **只保留实测净收益**：若某项微调在目标规模上无稳定收益或带来代码复杂度失衡，直接回退并在报告中记录实测结果。
 
 ---

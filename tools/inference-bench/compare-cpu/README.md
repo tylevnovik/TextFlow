@@ -9,7 +9,7 @@
 在仓库根目录执行。将路径替换为已准备的本地文件，输出路径应当尚不存在。
 
 ```powershell
-bun tools/inference-bench/compare-cpu/main.mjs `
+cargo xtask compare-cpu `
   --worker '<textflow-infer.exe>' --model-dir '<模型库>' `
   --model bge-small-zh-v1.5 --corpus '<句对.jsonl>' `
   --order length --batch 16 --threads 6 --output '<新报告.json>'
@@ -44,7 +44,7 @@ UTF-8 JSON 数组或每行一条记录的 JSONL。保留重复记录，不做分
 
 ## 复现本地样本
 
-自备 JSONL 可直接用 `main.mjs`，无需下面的步骤。复核[历史基准](../../../docs/benchmark-inference.md)时，可在本机用已经取得的 ATEC、LCQMC 与 XNLI 测试集，以及 T2Retrieval 语料库生成相同的子集。保留原始记录顺序。抽样会将原文写到指定的新目录，源数据和抽样目录都应放在仓库外，勿上传。只有下列 Parquet 转换示例需要开发机已安装 Python 和 PyArrow，产品和评测工具均不依赖它们。
+自备 JSONL 可直接用 `cargo xtask compare-cpu`，无需下面的步骤。复核[历史基准](../../../docs/benchmark-inference.md)时，可在本机用已经取得的 ATEC、LCQMC 与 XNLI 测试集，以及 T2Retrieval 语料库生成相同的子集。保留原始记录顺序。抽样会将原文写到指定的新目录，源数据和抽样目录都应放在仓库外，勿上传。只有下列 Parquet 转换示例需要开发机已安装 Python 和 PyArrow，产品和评测工具均不依赖它们。
 
 将 Parquet 文件依次命名为 `atec.parquet`、`lcqmc.parquet`、`nli/zh.parquet`、`nli/en.parquet` 和 `t2.parquet`，在本地开发环境中运行以下示例。若已经按同样格式准备好 UTF-8 JSONL，可跳过转换。
 
@@ -67,7 +67,7 @@ for name in ("atec", "lcqmc", "t2", "nli/zh", "nli/en"):
 ```
 
 ```powershell
-bun tools/inference-bench/compare-cpu/samples.mjs --source '<JSONL 目录>' --output '<新样本目录>'
+cargo xtask cpu-samples --source '<JSONL 目录>' --output '<新样本目录>'
 ```
 
 抽样器只读取本地文件，`manifest.json` 保留源文件和样本的行数、SHA-256。默认以 `textflow-v1/{dataset}/{row_index}` 的 SHA-256 升序抽样，下标从 0 开始。用 `--order length --batch 16` 比较，按报告中的 `frames_sha256` 核对实际推理请求。输入文件、抽样方法和用途如下。
@@ -100,7 +100,7 @@ for language in ("zh", "en"):
 
 ## 复测工作进程吞吐
 
-`throughput.mjs` 和质量评测共用语料校验、句对展开和长度排序。它把整理后的文档或句对通过标准输入交给 [Rust 计时工具](../worker/README.md)。无需另存文本，报告不含逐条输入和预测。文档必须为单行且不能指定查询前缀。XNLI 和重排的两个字段均按 JSON 字符串传输。
+`cargo xtask cpu-throughput` 和质量评测共用语料校验、句对展开和长度排序。它把整理后的文档或句对通过标准输入交给 [Rust 计时工具](../worker/README.md)。无需另存文本，报告不含逐条输入和预测。文档必须为单行且不能指定查询前缀。XNLI 和重排的两个字段均按 JSON 字符串传输。
 
 ```powershell
 cargo build --locked --release --manifest-path tools/inference-bench/worker/Cargo.toml
@@ -109,7 +109,7 @@ $bench = 'tools/inference-bench/worker/target/release/textflow-worker-bench.exe'
 $worker = 'D:\TextFlow\textflow-infer.exe'
 $models = 'D:\TextFlowModels'
 $samples = 'D:\bench\samples'
-bun tools/inference-bench/compare-cpu/throughput.mjs --bench $bench --worker $worker `
+cargo xtask cpu-throughput --bench $bench --worker $worker `
   --model-dir $models --model bge-small-zh-v1.5 --corpus "$samples\pairs-256.jsonl" `
   --threads 6 --batch 16 --group 6 --rounds 4 --repeats 5 --output D:\bench\bge-speed.json
 ```
@@ -120,10 +120,10 @@ bun tools/inference-bench/compare-cpu/throughput.mjs --bench $bench --worker $wo
 
 ### 在自己的 CPU 上选线程数和批量
 
-用 `tune.mjs` 在同一型号和环境下逐组试跑。准备一份代表实际工作负载的样本。如果需要验证，再准备一份同格式且内容不重复的样本。短句和长段落建议分开测。下面复用上例中的路径，`new-pairs.jsonl` 是另外准备的验证集。
+用 `cargo xtask cpu-tune` 在同一型号和环境下逐组试跑。准备一份代表实际工作负载的样本。如果需要验证，再准备一份同格式且内容不重复的样本。短句和长段落建议分开测。下面复用上例中的路径，`new-pairs.jsonl` 是另外准备的验证集。
 
 ```powershell
-bun tools/inference-bench/compare-cpu/tune.mjs --bench $bench --worker $worker `
+cargo xtask cpu-tune --bench $bench --worker $worker `
   --model-dir $models --model bge-small-zh-v1.5 --corpus "$samples\pairs-256.jsonl" `
   --validation "$samples\new-pairs.jsonl" --threads 4,6,8,12,16 --batch 8,16,32 `
   --rounds 2 --repeats 3 --output D:\bench\bge-grid.json
@@ -134,12 +134,12 @@ bun tools/inference-bench/compare-cpu/tune.mjs --bench $bench --worker $worker `
 提供 `--validation` 时，先检查展开后的完整输入是否与筛选集重合。每个选中的参数组合在验证集上运行一次完整的后端轮换，各后端均有一次排在第一位，仍按 `--repeats` 指定的次数计时。复测不再调整选择。终端打印每个后端的选中参数，`--output` 指定的新文件还会保存全部原始计时。报告不含原文或预测。省略验证集时只提供初选结果。
 
 - `selected[].validation_speedup` 比较各自选参后的验证吞吐量，参照组是同样做过筛选的 RTen。`trials`、`validation` 内每次试跑自己的 `speedup` 仍与同一组参数下的 RTen 比较。
-- 选参不评价模型精度。尤其原始 INT8 的 RTen 结果可能随批量改变。切换前用 `main.mjs` 和实际下游任务核对结果。
+- 选参不评价模型精度。尤其原始 INT8 的 RTen 结果可能随批量改变。切换前用 `cargo xtask compare-cpu` 和实际下游任务核对结果。
 - 选参不会改写项目或设备配置。Compute 用 `--threads` 传线程数，在 JSON 请求的 `options.semantic` 中填写 `backend` 和 `batch_size`。`group` 由主程序自动决定。
 
 ### 复现 Windows x64 对照
 
-完整的测试条件和结论见[专用 CPU 引擎说明](../../../docs/cpu-inference.md)。[质量记录](../results/cpu-quality-windows-x64.json)按 `workloads` 的键关联[工作进程与 Compute 耗时](../results/cpu-speed-windows-x64.json)和[参数筛选与复测记录](../results/cpu-tuning-windows-x64.json)，`sample` 对应上文的样本文件名。每项质量记录由 `main.mjs` 生成，稳定性和分组可同时检查。
+完整的测试条件和结论见[专用 CPU 引擎说明](../../../docs/cpu-inference.md)。[质量记录](../results/cpu-quality-windows-x64.json)按 `workloads` 的键关联[工作进程与 Compute 耗时](../results/cpu-speed-windows-x64.json)和[参数筛选与复测记录](../results/cpu-tuning-windows-x64.json)，`sample` 对应上文的样本文件名。复测时用 `cargo xtask compare-cpu` 生成同格式质量记录，可同时检查稳定性和分组。
 
 | 工作负载 | 文件 | 测速参数 |
 | --- | --- | --- |
@@ -152,7 +152,7 @@ bun tools/inference-bench/compare-cpu/tune.mjs --bench $bench --worker $worker `
 
 **参数筛选。** 用中文 BGE Small FP32 分别测短句和段落。测试 6、8、12、16 线程与每批 4、8、16、32、64 条的所有组合，再加上 1 和 4 线程、每批 16 条，共 22 组。除主表的 6 线程、每批 16 条外，各组运行 2 轮，每轮预热 1 遍再计时 3 遍，每项显式指定 `--group` 为线程数、8 和 ⌊128 / 每批条数⌋ 三者中的最小值，普通 RTen 始终为 1。这样在 6 线程、每批 32 条时也能保留原始 4 批与自动调整后 3 批的对照。另测原始行序以及 `--group 1 --plain`，各 2 轮、每轮计时 5 遍，单批传输还测中文 BGE Small INT8 的短句。这些附加对照不参与选参。
 
-参数筛选所在的机器还有其他任务运行。对主表、筛选和附加对照的每一整组，从开始到结束采样两次其他常驻进程的累计 CPU 时间，差值之和除以经过时间，估算后台占用的逻辑处理器数。若超过 2.5 则重测整组，使用第一组不超过阈值的记录，速度高低不参与取舍。56 组中有 17 组因此重测。独立复测和 Compute 的计时按单次进程使用相同的占用上限。各项 `external_cpu_samples` 中最后一个数对应保留的测量，之前的数来自放弃的测量。该方法遗漏中途退出或新启动的进程，无法保证完全隔离。普通的 `throughput.mjs`、`tune.mjs` 不监控其他进程，复测时请自行选择负载较低的时段。
+参数筛选所在的机器还有其他任务运行。对主表、筛选和附加对照的每一整组，从开始到结束采样两次其他常驻进程的累计 CPU 时间，差值之和除以经过时间，估算后台占用的逻辑处理器数。若超过 2.5 则重测整组，使用第一组不超过阈值的记录，速度高低不参与取舍。56 组中有 17 组因此重测。独立复测和 Compute 的计时按单次进程使用相同的占用上限。各项 `external_cpu_samples` 中最后一个数对应保留的测量，之前的数来自放弃的测量。该方法遗漏中途退出或新启动的进程，无法保证完全隔离。普通的 `cargo xtask cpu-throughput`、`cargo xtask cpu-tune` 不监控其他进程，复测时请自行选择负载较低的时段。
 
 **独立复测。** 对每个后端、每类输入，选热运行耗时中位数最小的一组参数。短句从 `pairs-2048.jsonl` 的两部分各跳过最初的 128 对，去掉任一句出现在筛选集中的句对，剩余 1,792 对展开为 3,584 句。按相同的段落抽样规则取前 320 段，跳过前 64 段并排除与它们完全相同的文本，保留 256 段。按 `orders` 指定的顺序轮换 4 轮，每轮换新进程，预热 1 遍再计时 3 遍。各后端使用各自选中的参数。另用对应参数复核词元数、截断和向量差异。
 
@@ -173,7 +173,7 @@ Compute 整体时间从创建进程前开始，到标准输出读完且进程退
 ## 测试
 
 ```powershell
-bun test tools/inference-bench/compare-cpu
+cargo test --locked --manifest-path tools/xtask/Cargo.toml --lib cpu::
 $env:TEXTFLOW_MODEL_DIR = '<八个已校验模型所在的目录>'
 cargo test --locked --release -p textflow-infer --test specialized -- --ignored --test-threads=1
 ```

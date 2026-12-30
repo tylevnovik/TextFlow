@@ -1,10 +1,10 @@
 # TextFlow 纯 Rust GPU 推理引擎优化报告（2026-12-28）
 
-> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
+> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。复测命令已更新为现行 Rust 工具的用法。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
 
 ## 1. 结论总览
 
-在 **AMD Radeon RX 7900 XTX**（24 GB 显存，ReBAR 已开启，Vulkan `1.4.349` / 驱动 `26.8.1`，支持 `VK_KHR_cooperative_matrix` 16×16×16 `f16×f16+f32→f32` 与 Wave32 子组算术）+ **Ryzen 7 7800X3D**（8C/16T）+ Windows 11 Pro x64（Rust `1.101.0`、Bun `1.3.14`）环境下，本次新增零下载、零新增依赖 crate 的纯 Rust **Vulkan Compute GPU 引擎**（`Backend::SpecializedGpu`，协议名 `"specialized_gpu"`，UI 标签 `"专用 GPU · 实验"`），并对既有 `Backend::Directml` 做了安全调度优化。
+在 **AMD Radeon RX 7900 XTX**（24 GB 显存，ReBAR 已开启，Vulkan `1.4.349` / 驱动 `26.8.1`，支持 `VK_KHR_cooperative_matrix` 16×16×16 `f16×f16+f32→f32` 与 Wave32 子组算术）+ **Ryzen 7 7800X3D**（8C/16T）+ Windows 11 Pro x64（Rust `1.101.0`）环境下，本次新增零下载、零新增依赖 crate 的纯 Rust **Vulkan Compute GPU 引擎**（`Backend::SpecializedGpu`，协议名 `"specialized_gpu"`，UI 标签 `"专用 GPU · 实验"`），并对既有 `Backend::Directml` 做了安全调度优化。
 
 统一“按长度排序”口径下（`threads=6`，`repeats=5`，`b=16, g=8` / `b=64, g=2`），全部 **12 组隔离负载**实测对比：
 
@@ -103,7 +103,7 @@
 
 ## 5. 13 语料 / 8 模型精度与稳定性审计（`gpu_v2`）
 
-数据来源：`scratch/gpu_v2/quality/*.json`（`bun tools/inference-bench/compare-cpu/main.mjs --order length --batch 16 --threads 6 --backends rten,specialized_gpu --check-group 6 [--check-stability]`）。全部 **13/13** 退出码 `0`、`tokens` 与 `rten` 完全一致、全部 `grouped.changed_rows = 0`、全部 `stability`（`(b=1, t=6)` 与 `(b=16, t=1)`）`changed_rows = 0`。
+数据来源：`scratch/gpu_v2/quality/*.json`（当前复测参数见 `cargo xtask compare-cpu --order length --batch 16 --threads 6 --backends rten,specialized_gpu --check-group 6 [--check-stability]`）。全部 **13/13** 退出码 `0`、`tokens` 与 `rten` 完全一致、全部 `grouped.changed_rows = 0`、全部 `stability`（`(b=1, t=6)` 与 `(b=16, t=1)`）`changed_rows = 0`。
 
 | 语料 | 模型 | Tokens（=RTen） | `max_abs` vs RTen | `mean_cosine` | `min_cosine` | 核心业务指标（GPU / RTen） | `grp` 变更 | 稳定性变更 |
 | --- | --- | ---: | ---: | ---: | ---: | --- | ---: | --- |
@@ -140,8 +140,8 @@
 | `cargo fmt --all -- --check` | 通过 |
 | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | 通过（0 警告） |
 | `cargo test --locked --workspace` | 通过（0 失败，含 `spirv_pipelines_compile_on_available_vulkan_gpu`） |
-| `bun run test:tools` | 通过（`native-notices` 9、`worker-bench` 16、`bun test` 63 / 3,192 expects，0 失败） |
-| `bun run test:desktop`（`cargo test --locked --workspace --all-features`） | 通过（0 失败） |
+| 工具测试 | 通过（`native-notices` 9、`worker-bench` 16、原脚本测试 63 / 3,192 expects，0 失败） |
+| 工作区测试（`cargo test --locked --workspace --all-features`） | 通过（0 失败） |
 | `cargo test --locked -p textflow-infer --release --test specialized -- --ignored` | 通过（4/4，含新增 `gpu_models_match_rten_on_mixed_and_overflow_frames`） |
 | `cargo test --locked -p textflow-infer --release --test verified_models -- --ignored` | 通过（2/2） |
 | `git diff Cargo.lock` | 无新增 GPU crate（仅保留仓库既有改动） |
@@ -157,12 +157,12 @@ $env:TEXTFLOW_MODEL_DIR = './models'
 cargo build --release --locked -p textflow-infer -p textflow-compute
 cargo build --release --locked --manifest-path tools/inference-bench/worker/Cargo.toml
 cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-bun run test:tools && bun run test:desktop
+cargo xtask test-tools && cargo xtask test-desktop
 cargo test --locked -p textflow-infer --release --test specialized -- --ignored
 cargo test --locked -p textflow-infer --release --test verified_models -- --ignored
 
 # 质量审计示例
-bun tools/inference-bench/compare-cpu/main.mjs `
+cargo xtask compare-cpu `
   --worker target\release\textflow-infer.exe --model-dir $env:TEXTFLOW_MODEL_DIR `
   --model bge-small-zh-v1.5 --corpus ./samples/pairs-256.jsonl `
   --order length --batch 16 --threads 6 --backends rten,specialized_gpu `
@@ -173,5 +173,5 @@ bun tools/inference-bench/compare-cpu/main.mjs `
 ```
 
 **边界与说明**：
-- 未运行 `bun run build`（桌面端安装包/便携版打包）。
+- 未运行发布构建（桌面端安装包/便携版打包）。
 - 无 `VK_KHR_cooperative_matrix` 或无 Wave32 的 GPU 自动回退至 Vulkan 1.1 FP32 tiled 路径（`+fp32+vk-tiled`）；本机 RX 7900 XTX 上主要验证了 `+fp16+vk-coop` 路径，FP32 回退路径已通过管线编译测试但未单独跑全量 13 语料精度压测。

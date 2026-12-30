@@ -54,4 +54,4 @@
 
 [会话](../crates/textflow-core/src/native/pipeline/session.rs)维护规则、请求、插件和导出缓存。[整次结果复用](../crates/textflow-core/src/native/pipeline/memo.rs)还核对当前数据库连接的 `data_version`、项目与标题、图摘要、请求输入摘要及最近运行编号。需要从数据库重新取得压缩表时会核对其长度与内容摘要。`result_reuse_source`、`reused_documents` 和 `io` 下的 `rules_reused`、`request_reused`、`program_reused` 分别表示不同层次的复用。
 
-修改流程解释、执行或存储逻辑后，先运行 `cargo test --locked -p textflow-core`。再用 `bun run test:workflows` 覆盖教学项目、真实连线、迁移、取消、历史导出和插件。语义测试区分无需权重的图预检和提供本地模型后的真实推理，不能用前者证明后者成功。
+修改流程解释、执行或存储逻辑后，先运行 `cargo test --locked -p textflow-core`。再用 `cargo xtask test-workflows` 覆盖教学项目、真实连线、迁移、取消、历史导出和插件。语义测试区分无需权重的图预检和提供本地模型后的真实推理，不能用前者证明后者成功。

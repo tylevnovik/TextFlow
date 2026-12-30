@@ -265,11 +265,11 @@ PNG 的排行榜和词云设置只影响该 PNG 节点。HTML 使用自己的图
 
 ## 在本机复核语义参数
 
-想确认“提高门槛后留下的是否正好是这些行”，可在源码目录用 Bun 跑下列验收。第一行只跑小型单元测试。第二条命令需要已构建的 Compute、同目录的 `textflow-infer` 和下列五个模型 `bge-small-zh-v1.5`、`mmarco-reranker`、`chinese-sentiment-bert`、`chinese-ner`、`minilm-xnli`。完整包已包含所需模型，`--model-dir` 可指向单独新建的空用户库。把示例路径换成本机位置，报告每次指定新文件。
+想确认“提高门槛后留下的是否正好是这些行”，可在源码目录用 Rust 工具执行下列验收。第一行只跑小型单元测试。第二条命令需要已构建的 Compute、同目录的 `textflow-infer` 和下列五个模型 `bge-small-zh-v1.5`、`mmarco-reranker`、`chinese-sentiment-bert`、`chinese-ner`、`minilm-xnli`。完整包已包含所需模型，`--model-dir` 可指向单独新建的空用户库。把示例路径换成本机位置，报告每次指定新文件。
 
 ```powershell
-bun test ./scripts/tests/node-semantic.test.mjs
-bun scripts/verify-node-semantic.mjs --exe "D:\check\bin\textflow-compute.exe" `
+cargo test --locked --manifest-path tools/xtask/Cargo.toml --lib nodes::
+cargo xtask verify-node-semantic --exe "D:\check\bin\textflow-compute.exe" `
   --corpus "D:\check\query.json" --model-dir "D:\check\models" `
   --scratch "D:\check\scratch" --report "D:\check\node-semantic-01.json" --threads 4
 ```

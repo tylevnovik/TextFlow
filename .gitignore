@@ -1,12 +1,9 @@
 # Local outputs and dependency caches
-node_modules/
 dist/
 build/
 coverage/
 target/
 .tmp/
-.bun-cache/
-.npm-cache/
 *.log
 screenshots_smoke/
 out-wiki/

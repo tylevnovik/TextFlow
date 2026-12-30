@@ -14,7 +14,7 @@ TextFlow 在本机完成文本预处理、统计挖掘和语义分析。Windows 
 | 配置并执行 | 编辑节点和连线、调参、预检、运行、取消、进度和增量复用 | `textflow-core/tests/native_samples.rs`，工作流回放 |
 | 查看统计 | 词频、词项与文档、词项与年份、共现、按词追溯语境与导出 | `textflow-kernels`，`textflow-core` 的语境与长表测试 |
 | 进一步分析 | 特征词、[关键词与术语提取](yake.md)与聚类、文档聚类、机构关键词与机构主题、主题、相似文档（余弦、Jaccard、Dice）、分组与网络分析 | `textflow-compute`，三条教学流程与内置节点连接图 |
-| [本机语义分析](semantic.md) | 内置模型和用户库管理、文件校验、向量、检索与重排、主题和地图、研究指标、情感、实体、零样本分类与立场 | `textflow-core/tests/semantic_workflow.rs`、`textflow-compute/tests/semantic_branches.rs`、`scripts/verify-semantic-release.mjs` 和桌面回放 |
+| [本机语义分析](semantic.md) | 内置模型和用户库管理、文件校验、向量、检索与重排、主题和地图、研究指标、情感、实体、零样本分类与立场 | `textflow-core/tests/semantic_workflow.rs`、`textflow-compute/tests/semantic_branches.rs`、`tools/xtask/src/semantic/mod.rs` 和桌面回放 |
 | [扩展表格计算](wasm.md) | 设置 → 表格插件，检查来源和版本后启用，在工作流中连接输入表、设参数、导出结果 | `textflow-wasm`，`textflow-core/tests/wasm_plugins.rs`，桌面与独立引擎对照 |
 | 解释与复算 | 图表和行详情、节点预览、快照、日志、历史比较、人工复核、参数实验与独立重放 | 项目生命周期、图形回放、`textflow-compute.exe` |
 | 导出 | CSV、XLSX、PNG 和离线 HTML，按已保存的结果补齐导出 | `textflow-files`，归档和安装包验证 |

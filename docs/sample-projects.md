@@ -23,7 +23,7 @@
 
 ```powershell
 cargo run --locked -p textflow-dist -- resources
-bun run test:workflows
+cargo xtask test-workflows
 ```
 
 第一条命令在临时目录中恢复三个项目，对照文件清单、元数据、文档、词条、表结构与摘要。第二条命令运行新工作区、节点执行、导出、复跑和迁移检查。发布时对实际打包资源再执行[安装验收](development.md#windows-分发)。

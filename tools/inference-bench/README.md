@@ -21,7 +21,7 @@ cargo run --release --locked --manifest-path $manifest -- `
 
 只指定 `--worker`、`--model-dir` 和 `--corpus` 时，其余选项默认使用示例中的值。`--model` 支持八个内置推理模型。每次可请求 1–256 个线程，1–64 条文本一批，1–1000 轮热运行。最后一批按实际行数发送。请求帧超过 16 MiB 时应调小批量。
 
-`rten_parallel`、`specialized`、`specialized_q8` 和 `specialized_gpu` 支持 `--group` 合并多批发送。用 `--plain` 对照普通向量回复。模型、分组和传输格式见[工作进程工具](worker/README.md)。用[质量对照和自动选参工具](compare-cpu/README.md)检查预测、检索、标签和批次稳定性，或让 `tune.mjs` 在本机为每个后端分别试选线程数和批量。引擎适用范围见[本地 CPU 推理](../../docs/cpu-inference.md)。
+`rten_parallel`、`specialized`、`specialized_q8` 和 `specialized_gpu` 支持 `--group` 合并多批发送。用 `--plain` 对照普通向量回复。模型、分组和传输格式见[工作进程工具](worker/README.md)。用[质量对照和自动选参工具](compare-cpu/README.md)检查预测、检索、标签和批次稳定性，或让 `cargo xtask cpu-tune` 在本机为每个后端分别试选线程数和批量。引擎适用范围见[本地 CPU 推理](../../docs/cpu-inference.md)。
 
 ## 读懂结果
 

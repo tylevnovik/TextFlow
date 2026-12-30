@@ -1,10 +1,10 @@
 # TextFlow 纯 Rust CPU 推理引擎优化报告（2026-12-28）
 
-> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
+> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。复测命令已更新为现行 Rust 工具的用法。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
 
 ## 1. 结论总览
 
-在 **AMD Ryzen 7 7800X3D**（8C/16T，96 MB L3 V-Cache，支持 `avx512f/bw/vl/vnni/bf16`）与 Windows 11 Pro x64（Rust `1.101.0`、Bun `1.3.14`）环境下，本次对 `textflow-infer` 与 `textflow-neural` 的 AVX-512 算子、寄存器零溢出微内核、融合层与调度器完成了第三版（`SPECIALIZED_REVISION = "3"`）升级。
+在 **AMD Ryzen 7 7800X3D**（8C/16T，96 MB L3 V-Cache，支持 `avx512f/bw/vl/vnni/bf16`）与 Windows 11 Pro x64（Rust `1.101.0`）环境下，本次对 `textflow-infer` 与 `textflow-neural` 的 AVX-512 算子、寄存器零溢出微内核、融合层与调度器完成了第三版（`SPECIALIZED_REVISION = "3"`）升级。
 
 严格隔离的 **11 组基准负载**对比 Codex 基线（`worker-ship3.exe`，`sha256=d687adab7fb6...`）全部取得正向提升：
 
@@ -178,8 +178,8 @@
 ### 8.3 自动化验证结果
 
 - `cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`：**0 警告、0 错误**
-- `bun run test:tools`：`textflow-native-notices` **9 passed**、`textflow-worker-bench` **15 passed**
-- `bun run test:desktop`：**814 passed, 0 failed, 28 ignored**
+- 工具测试：`textflow-native-notices` **9 passed**、`textflow-worker-bench` **15 passed**
+- 工作区测试：**814 passed, 0 failed, 28 ignored**
 - 8 模型 ignored 集成测试（`TEXTFLOW_MODEL_DIR=./models`）：
   - `specialized.rs`：**3/3 passed**（19.70s）
   - `verified_models.rs`：**2/2 passed**（11.81s）
@@ -191,7 +191,7 @@
 ```powershell
 # 1. 格式、静态检查与全量测试
 cargo fmt --all -- --check && cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-bun run test:tools && bun run test:desktop
+cargo xtask test-tools && cargo xtask test-desktop
 
 # 2. 8 模型集成测试
 $env:TEXTFLOW_MODEL_DIR = "./models"
@@ -204,4 +204,4 @@ cargo build --release --locked -p textflow-infer -p textflow-compute
 
 **范围说明 / 注意事项**：
 
-- 未执行 `bun run build`（Windows 便携包 / 安装包及独立 compute 包打包不在本次范围）
+- 未执行发布构建（Windows 便携包 / 安装包及独立 compute 包打包不在本次范围）

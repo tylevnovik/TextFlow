@@ -26,7 +26,7 @@ C-Value 在两组语料上的 F1@10 都较高。TF-IDF 排的是词项，缺少�
 
 ## 无模型方法的速度
 
-Windows x64，AMD Ryzen 7 7800X3D，8 核 16 线程。Rust 1.101.0，MSVC，发布配置静态运行库。评测工具使用 Bun 1.3.14。单位为毫秒，每列取 5 次中位数。前两列时间是整批文档的引擎耗时，第三列是 6 线程的进程总耗时，英文一侧相同。最后三行是文档对排序，不参与关键词评分。
+Windows x64，AMD Ryzen 7 7800X3D，8 核 16 线程。Rust 1.101.0，MSVC，发布配置静态运行库。表内数据来自原版评测工具，文末提供现行 Rust 复测命令。单位为毫秒，每列取 5 次中位数。前两列时间是整批文档的引擎耗时，第三列是 6 线程的进程总耗时，英文一侧相同。最后三行是文档对排序，不参与关键词评分。
 
 | 方法 | 中文 1 线程 | 中文 6 线程 | 中文进程 | 英文 1 线程 | 英文 6 线程 | 英文进程 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -169,14 +169,14 @@ foreach ($length in 1, 2) {
         $mode = if ($length * $pool -eq 32) { 'all' } else { 'semantic' }
         $e5 = Join-Path $out "e5-$length-$pool.json"
         $bge = Join-Path $out "bge-$length-$pool.json"
-        bun scripts/benchmark-keywords.mjs @common @flags --mode $mode --repeats 5 --out $e5
+        cargo xtask benchmark-keywords @common @flags --mode $mode --repeats 5 --out $e5
         if ($LASTEXITCODE) { throw 'E5 benchmark failed' }
-        bun scripts/benchmark-keywords.mjs @common @flags --mode semantic --language zh --model bge-small-zh-v1.5-int8 --out $bge
+        cargo xtask benchmark-keywords @common @flags --mode semantic --language zh --model bge-small-zh-v1.5-int8 --out $bge
         if ($LASTEXITCODE) { throw 'BGE benchmark failed' }
         $reports += @($e5, $bge)
     }
 }
-bun scripts/summarize-keywords.mjs --out (Join-Path $out 'summary.csv') @reports
+cargo xtask summarize-keywords --out (Join-Path $out 'summary.csv') @reports
 ```
 
-只比较无模型方法时，运行 `bun scripts/benchmark-keywords.mjs --exe $exe --data $data --scratch $out --threads 6 --mode lexical --repeats 5 --out "$out/lexical.json"`。加 `--limit 20` 可先用每种语言的前 20 篇检查环境。工具不联网，也不会自行安装模型。
+只比较无模型方法时，运行 `cargo xtask benchmark-keywords --exe $exe --data $data --scratch $out --threads 6 --mode lexical --repeats 5 --out "$out/lexical.json"`。加 `--limit 20` 可先用每种语言的前 20 篇检查环境。工具不联网，也不会自行安装模型。

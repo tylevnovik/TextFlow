@@ -9,7 +9,7 @@ pub(super) mod examples;
 pub(super) const KEYWORD_CSV: &str = "keywords-windows-x64.csv";
 const KEYWORD_LINK: &str = "../tools/inference-bench/results/keywords-windows-x64.csv";
 
-// For a new benchmark, use scripts/summarize-keywords.mjs, review the
+// For a new benchmark, use cargo xtask summarize-keywords, review the
 // aggregate-only output for paths, document text and other private values,
 // then update this SHA-256 over the UTF-8 file with LF line endings.
 pub(super) fn check_keyword_csv(bytes: &[u8]) -> Result<()> {
@@ -303,6 +303,7 @@ fn icon(bin: &Path) -> Result<PathBuf> {
 
 #[derive(Default)]
 pub(super) struct Options {
+    pub(super) output_dir: Option<PathBuf>,
     installer: Option<PathBuf>,
     standalone_compute: bool,
 }
@@ -313,6 +314,13 @@ impl Options {
         let mut args = flags.iter();
         while let Some(arg) = args.next() {
             match arg.to_str() {
+                Some("--output-dir") if options.output_dir.is_none() => {
+                    let dir = args
+                        .next()
+                        .filter(|v| !v.is_empty() && !v.to_string_lossy().starts_with("--"))
+                        .context("--output-dir requires a directory")?;
+                    options.output_dir = Some(std::path::absolute(dir)?);
+                }
                 Some("--installer") if options.installer.is_none() => {
                     let path = args
                         .next()
@@ -430,6 +438,12 @@ mod tests {
         let parse =
             |flags: &[&str]| Options::parse(&flags.iter().map(Into::into).collect::<Vec<_>>());
         assert_eq!(parse(&[])?.artifacts(), [PORTABLE]);
+        let custom = parse(&["--output-dir", "dist/release candidate"])?;
+        assert_eq!(custom.artifacts(), [PORTABLE]);
+        assert_eq!(
+            custom.output_dir,
+            Some(std::path::absolute("dist/release candidate")?)
+        );
         let installer = ["--installer", "D:/Program Files/NSIS/makensis.exe"];
         assert_eq!(parse(&installer)?.artifacts(), [PORTABLE, SETUP]);
         assert_eq!(
@@ -441,6 +455,9 @@ mod tests {
             ARTIFACTS
         );
         for flags in [
+            &["--output-dir"][..],
+            &["--output-dir", "--standalone-compute"],
+            &["--output-dir", "one", "--output-dir", "two"],
             &["makensis.exe"][..],
             &["--installer"],
             &["--installer", "--standalone-compute"],

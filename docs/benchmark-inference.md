@@ -25,7 +25,7 @@
 
 ## 发行包的端到端复测
 
-[验收程序](../scripts/verify-semantic-release.mjs)对独立 Compute 和 Studio 包中的原生程序使用相同的输入、模型与参数。复核时分别记录各场景表格指纹、行数和模型摘要，同时检查缓存限额、中文示例与离线导入。复现命令见[文末](#复现)。
+[验收程序](../tools/xtask/src/semantic/mod.rs)对独立 Compute 和 Studio 包中的原生程序使用相同的输入、模型与参数。复核时分别记录各场景表格指纹、行数和模型摘要，同时检查缓存限额、中文示例与离线导入。复现命令见[文末](#复现)。
 
 ### v0.3.0 正式版
 
@@ -173,11 +173,11 @@ cargo run --release --locked --manifest-path $manifest -- `
   --backend rten --threads 6 --batch 16 --repeats 3
 ```
 
-[端到端验收](../scripts/verify-semantic-release.mjs)需要八个本地模型和实际的论文、专利语料。使用完整 Compute 包时，`TEXTFLOW_MODEL_DIR` 可指定新建的空用户库。请提供 Compute 查询格式的 `query.json`，包含至少 32 条编号唯一的文档、标题、年份、中英文正文、机构、来源与研究领域，至少五条含中文。报告路径必须尚不存在。普通测试不会联网获取这些数据。
+[端到端验收](../tools/xtask/src/semantic/mod.rs)需要八个本地模型和实际的论文、专利语料。使用完整 Compute 包时，`TEXTFLOW_MODEL_DIR` 可指定新建的空用户库。请提供 Compute 查询格式的 `query.json`，包含至少 32 条编号唯一的文档、标题、年份、中英文正文、机构、来源与研究领域，至少五条含中文。报告路径必须尚不存在。普通测试不会联网获取这些数据。
 
 ```powershell
 $scratch = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("tf-eval-" + [guid]::NewGuid()))
-bun scripts/verify-semantic-release.mjs --exe "$bin\textflow-compute.exe" `
+cargo xtask verify-semantic-release --exe "$bin\textflow-compute.exe" `
   --model-dir $env:TEXTFLOW_MODEL_DIR --corpus "$bench\real\query.json" `
   --scratch $scratch.FullName --threads 6 --report "$scratch\release.json"
 ```

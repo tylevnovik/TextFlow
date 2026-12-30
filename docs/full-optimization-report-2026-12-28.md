@@ -1,10 +1,10 @@
 # TextFlow 全栈性能优化总结报告（2026-12-28）
 
-> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
+> 这份记录来自 0.4.2 集成前的专项测试。文中的耗时和质量指标只对应当时的代码、样本与硬件。复测命令已更新为现行 Rust 工具的用法。集成版修正了 FP16 次正规数舍入和 FP32 分块精度记录，并将 Vulkan 引擎修订号更新为 2。文中 scratch 下的文件是本机测量记录，不随源码或安装包分发。[当前复测步骤](development.md#验证-vulkan-两条计算路径)。
 
 ## 1. 结论总览
 
-在 **AMD Ryzen 7 7800X3D**（8C/16T）+ **AMD Radeon RX 7900 XTX**（24 GB 显存，ReBAR 已开启，Vulkan `1.4.349` / 驱动 `26.8.1`，Wave32、`VK_KHR_cooperative_matrix` 16×16×16、子组算术可用）+ Windows 11 Pro x64（Rust `1.101.0`、Bun `1.3.14`）上，本次按 [optimization-roadmap-2026-12-28.md](optimization-roadmap-2026-12-28.md) 完成了 **P0（语义后处理 S1–S4）**、**P1（传统算法与预处理 C1–C5）**、**第一阶段 CPU 深度优化（含 `spherical.rs` `O(n_blocks·V)` 内存修复与 YAKE 零正则扫描）** 以及 **P2（GPU 推理引擎 v4：G1、G2 双槽异步流水 + 零拷贝解码 + 按需管线编译、G3 A/C 交错实验裁决、G4 零拷贝合并上传、G5 回退路径验证）**。
+在 **AMD Ryzen 7 7800X3D**（8C/16T）+ **AMD Radeon RX 7900 XTX**（24 GB 显存，ReBAR 已开启，Vulkan `1.4.349` / 驱动 `26.8.1`，Wave32、`VK_KHR_cooperative_matrix` 16×16×16、子组算术可用）+ Windows 11 Pro x64（Rust `1.101.0`）上，本次按 [optimization-roadmap-2026-12-28.md](optimization-roadmap-2026-12-28.md) 完成了 **P0（语义后处理 S1–S4）**、**P1（传统算法与预处理 C1–C5）**、**第一阶段 CPU 深度优化（含 `spherical.rs` `O(n_blocks·V)` 内存修复与 YAKE 零正则扫描）** 以及 **P2（GPU 推理引擎 v4：G1、G2 双槽异步流水 + 零拷贝解码 + 按需管线编译、G3 A/C 交错实验裁决、G4 零拷贝合并上传、G5 回退路径验证）**。
 
 核心实测结果：
 
@@ -228,8 +228,8 @@
 | `cargo fmt --all -- --check` | 通过 |
 | `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings` | 通过（0 警告） |
 | `cargo test --locked --workspace` | 通过（0 失败） |
-| `bun run test:tools`（含 `wiki.test.mjs`） | 通过（`native-notices` 9、`worker-bench`、`bun test` 63 / 3,195 expects，0 失败） |
-| `bun run test:desktop`（`cargo test --locked --workspace --all-features`） | 通过（0 失败） |
+| 工具测试（含 Wiki 转换） | 通过（`native-notices` 9、`worker-bench`、原脚本测试 63 / 3,195 expects，0 失败） |
+| 工作区测试（`cargo test --locked --workspace --all-features`） | 通过（0 失败） |
 | `cargo test --locked -p textflow-infer --release --test specialized -- --ignored` | 通过（4/4） |
 | `cargo test --locked -p textflow-infer --release --test verified_models -- --ignored` | 通过（2/2） |
 | `git diff Cargo.lock` | 通过（零新增 GPU/算法 crate） |
@@ -244,8 +244,8 @@ $env:TEXTFLOW_MODEL_DIR = './models'
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace
-bun run test:tools
-bun run test:desktop
+cargo xtask test-tools
+cargo xtask test-desktop
 cargo test --locked -p textflow-infer --release --test specialized -- --ignored
 cargo test --locked -p textflow-infer --release --test verified_models -- --ignored
 

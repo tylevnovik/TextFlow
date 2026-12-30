@@ -4,12 +4,12 @@
 
 ## 复查现有原生路径
 
-按[开发说明](development.md)执行 `bun run build`。把日志末尾 `Staged application` 右侧的路径填入 `$app`。先在独立临时工作区验证实际发布资源，再用同一个双路径请求测量编译和复用。以下探针可在不依赖旧版工具的情况下运行。
+按[开发说明](development.md)执行 `cargo xtask build`。把日志末尾 `Staged application` 右侧的路径填入 `$app`。先在独立临时工作区验证实际发布资源，再用同一个双路径请求测量编译和复用。以下探针可在不依赖旧版工具的情况下运行。
 
 ```powershell
 $app = 'D:\build\target\native-stage-xxxxxxxxxx\studio'
-./scripts/test-native-workflows.ps1 -ApplicationRoot $app -ReleaseTests
-./scripts/smoke-native.ps1 -ApplicationRoot $app -ReleaseCapture -RoutesOnly
+cargo xtask test-workflows --application-root $app --release-tests
+cargo xtask smoke --application-root $app --release-capture --routes-only
 # 使用上一行给出的 Route request 路径
 $routes = 'D:\tests\tf-replay-xxxxxxxxxxxx\routes.json.gz'
 foreach ($n in 1, 6) {
@@ -56,7 +56,7 @@ foreach ($n in 1, 6) {
 
 ## 多路径、词表编译和请求传输
 
-当时的 `-RoutesOnly` 在新工作区用 GPUI 操作旧版示例 03，依次添加窗口 11 的共现分析和最低词频 9 的过滤分支。生成的复算输入包含 360 篇文档和 68,827 条规则，流程中实际入选 260 篇，合计 57 个执行节点。下面的行数、时间和摘要仅对应这份历史输入。现行[多路径操作步骤](native-tour.md)使用 NASA 题名，需另做测量。
+当时的 `--routes-only` 在新工作区用 GPUI 操作旧版示例 03，依次添加窗口 11 的共现分析和最低词频 9 的过滤分支。生成的复算输入包含 360 篇文档和 68,827 条规则，流程中实际入选 260 篇，合计 57 个执行节点。下面的行数、时间和摘要仅对应这份历史输入。现行[多路径操作步骤](native-tour.md)使用 NASA 题名，需另做测量。
 
 [多路径探针](../crates/textflow-compute/examples/route_probe.rs)将同一请求先联合处理，再分别计算两条路径并还原表名，按轮交替次序。预热一轮，正式测量 5 轮。联合时第二条路径可以复用第一条路径过滤前的 260 篇文档。在两个线程设置和两种执行方式间，53 张表的 71,467 行输出一致，表摘要以 `ae7bd7646f43` 开头。
 

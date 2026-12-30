@@ -42,11 +42,11 @@
 
 ## 复核随包文件
 
-三个 CSV 使用 UTF-8、LF 换行，首行均为 `编号,标题,摘要,年份,机构`。Studio 使用本地文件，运行练习无需联网或安装 Node.js。开发者可以在仓库根目录运行[核验脚本](../scripts/verify-workshop-sources.mjs)。
+三个 CSV 使用 UTF-8、LF 换行，首行均为 `编号,标题,摘要,年份,机构`。Studio 使用本地文件，运行练习无需联网。开发者可以在仓库根目录运行[核验工具](../tools/xtask/src/sources/workshop.rs)。
 
 ```powershell
-node scripts/verify-workshop-sources.mjs
-node scripts/verify-workshop-sources.mjs --online
+cargo xtask verify-workshop-sources
+cargo xtask verify-workshop-sources --online
 ```
 
 第一条命令离线核对行数、编号、标题、公布年、发布机关、短语字面次数及 SHA-256。第二条再从表中的六个官方页面读取原始 HTML，核对文件名、文号和日期，按条款号提取原文并逐行比对。脚本不执行网页代码，也不写回 CSV。

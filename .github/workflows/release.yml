@@ -25,16 +25,12 @@ jobs:
             /*
             !/deprecated/
 
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
       - name: Check pinned toolchain and repository versions
         shell: pwsh
         run: |
           rustup show active-toolchain
           if ($LASTEXITCODE) { throw "Rust toolchain setup failed." }
-          bun run config:check
+          cargo xtask config-check
 
       - name: Check the release tag
         shell: pwsh
@@ -43,23 +39,23 @@ jobs:
           if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag and product versions do not match." }
 
       - name: Test release tools
-        run: bun run test:tools
+        run: cargo xtask test-tools
 
       - name: Run Rust workspace tests
-        run: bun run test:desktop
+        run: cargo xtask test-desktop
 
       - name: Build portable Studio
-        run: bun run build
+        run: cargo xtask build
 
       - name: Exercise release resources and the shipped WebAssembly plugin
         shell: pwsh
         run: |
           $stage = @(Get-ChildItem target -Directory -Filter 'native-stage-*')
           if ($stage.Count -ne 1) { throw "Expected one fresh release tree." }
-          & ./scripts/test-native-workflows.ps1 -ApplicationRoot (Join-Path $stage[0].FullName 'studio') -ReleaseTests
+          cargo xtask test-workflows --application-root (Join-Path $stage[0].FullName 'studio') --release-tests
 
       - name: Verify portable Studio and its bundled engine
-        run: bun run test:package
+        run: cargo xtask test-package
 
       - name: Create draft for manual review
         shell: pwsh

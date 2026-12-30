@@ -115,28 +115,28 @@ TextFlow Studio 是一款在本机运行的文本分析工作台。导入论文�
 
 ## 从源码开发
 
-Windows 开发环境需要 Git、Rust MSVC、Visual Studio C++ 构建工具、Windows SDK 和 Bun 1.3.14。Rust 版本和 WebAssembly 目标由 `rust-toolchain.toml` 固定。Bun 只运行仓库脚本，不需要安装前端依赖。生成安装程序时另需 NSIS 3。
+Windows 开发环境需要 Git、Rust MSVC、Visual Studio C++ 构建工具、Windows SDK。Rust 版本和 WebAssembly 目标由 `rust-toolchain.toml` 固定。仓库工具由 Rust 编写，首次运行 `cargo xtask --help` 会按独立锁文件编译。生成安装程序时另需 NSIS 3。
 
 ```powershell
 git clone https://github.com/tylevnovik/TextFlow.git
 Set-Location TextFlow
-bun run config:check
-bun run dev
+cargo xtask config-check
+cargo xtask dev
 ```
 
 在仓库根目录执行常用验证与打包命令。图形回放需要可用的 Windows 桌面。
 
 ```powershell
-bun run lint
-bun run test:desktop
-bun run test:tools
-bun run test:workflows
-bun run smoke:desktop:real
-bun run build
-bun run test:package
+cargo xtask lint
+cargo xtask test-desktop
+cargo xtask test-tools
+cargo xtask test-workflows
+cargo xtask smoke
+cargo xtask build
+cargo xtask test-package
 ```
 
-`bun run build` 默认在 `dist/native` 只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包包含 Compute、推理程序和 8 个校验过的模型。只有明确需要时才用 `-Installer` 加打 Windows 安装版或用 `-StandaloneCompute` 加打独立 Compute ZIP，详见[Windows 分发](docs/development.md#windows-分发)。模型权重不进入源码库，加速包、个人工作区和开发用归档目录不进入发行物。仅编译命令行和推理程序用 `bun run build:compute`。直接开发运行或只编译时，可从模型中心离线导入所需模型。
+`cargo xtask build` 默认在 `dist/native` 只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包包含 Compute、推理程序和 8 个校验过的模型。只有明确需要时才用 `--installer` 加打 Windows 安装版或用 `--standalone-compute` 加打独立 Compute ZIP，详见[Windows 分发](docs/development.md#windows-分发)。模型权重不进入源码库，加速包、个人工作区和开发用归档目录不进入发行物。仅编译命令行和推理程序用 `cargo xtask build-compute`。直接开发运行或只编译时，可从模型中心离线导入所需模型。
 
 版本由 [textflow.config.json](textflow.config.json) 管理。旧前端、Python 引擎和历史文档保存在 [deprecated/](deprecated/README.md)，已退出构建、测试和发行流程。
 

@@ -1,0 +1,40 @@
+# Keep maintenance tools independently buildable, including on the Linux Wiki runner.
+[workspace]
+resolver = "3"
+
+[package]
+name = "textflow-xtask"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+clap = { version = "4", features = ["derive"] }
+crc32fast = "1"
+csv = "1"
+flate2 = "1"
+percent-encoding = "2"
+regex = "1"
+roxmltree = "0.21"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+sha2 = "0.11"
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+tempfile = "3"
+toml_edit = "0.25"
+unicode-normalization = "0.1"
+ureq = { version = "3.5", default-features = false, features = ["native-tls-no-default"] }
+wait-timeout = "0.2"
+walkdir = "2"
+
+[dev-dependencies]
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_ProcessStatus", "Win32_Foundation"] }
+
+[profile.dev]
+debug = 0

@@ -83,4 +83,4 @@
 
 原生实现依据 Campos 等人的 [YAKE 方法概览](https://www.di.ubi.pt/~rcampos/assets/files/ECIR2018Poster1.pdf) 和[作者介绍局部特征与计算公式的材料](https://www.di.ubi.pt/~rcampos/assets/files/TPDL2018Apr.pdf#page=16) 独立编写。Rust 实现使用自己的词表、切句、词形归并和去重逻辑。中英文混排、标点、罕见功能词和几乎同分的候选可能与旧版结果不同。已有项目的原始结果应保留作历史对照。
 
-开发时可运行 `bun run test:workflows` 检查教学流程的关键词结果。`textflow-compute` 的 `yake`、`incremental`、`analysis_passes` 和 `text_routes` 测试覆盖固定样例、阈值、缓存、分支和输出。`textflow-core` 的 `keyword_methods_map_engine_defaults_and_validate_known_methods` 测试检查工作流参数转换。
+开发时可运行 `cargo xtask test-workflows` 检查教学流程的关键词结果。`textflow-compute` 的 `yake`、`incremental`、`analysis_passes` 和 `text_routes` 测试覆盖固定样例、阈值、缓存、分支和输出。`textflow-core` 的 `keyword_methods_map_engine_defaults_and_validate_known_methods` 测试检查工作流参数转换。
