@@ -53,7 +53,7 @@ impl Studio {
                 track.keywords(),
             )?;
         }
-        for def in &self.ws.node_definitions {
+        for def in self.ws.node_definitions.iter() {
             check(
                 Target::Coach(Goal::Add(def.kind.clone())),
                 format!("添加{}", def.title),

@@ -217,7 +217,7 @@ fn catalog_connected_graph() -> Result<()> {
         .iter()
         .map(|n| n.node_type.clone())
         .collect::<HashSet<_>>();
-    for spec in &ws.node_definitions {
+    for spec in ws.node_definitions.iter() {
         if !kinds.contains(&spec.kind)
             && !textflow_core::views::is_view(&spec.kind)
             && !textflow_core::semantic::NODES

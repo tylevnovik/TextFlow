@@ -619,12 +619,14 @@ mod tests {
         let c: Catalog =
             serde_json::from_str(include_str!("../../../../resources/native-catalog.json"))?;
         let mut ws = Workspace {
-            node_definitions: c.node_definitions,
+            node_definitions: c.node_definitions.into(),
             port_compatibility: c.port_compatibility,
             ..Default::default()
         };
         for d in crate::views::definitions() {
-            ws.node_definitions.push(serde_json::from_value(d)?);
+            ws.node_definitions
+                .to_mut()
+                .push(serde_json::from_value(d)?);
         }
         Ok(ws)
     }

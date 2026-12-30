@@ -350,7 +350,7 @@ mod tests {
             &key,
         )];
         let mut ws = Workspace::default();
-        ws.node_definitions.push(CatalogEntry {
+        ws.node_definitions.to_mut().push(CatalogEntry {
             kind: kind.clone(),
             params: vec![field],
             ui: json!({"layout":[{"config_key":key,"min":1,"step":1}]}),

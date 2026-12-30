@@ -508,7 +508,9 @@ mod tests {
         add(&mut duplicate, &ws, "dictionary_input");
         assert!(first_node(c, &duplicate, &ws, Step::Sources).is_err());
         assert!(c.check_path(&duplicate, &ws, "practice").is_err());
-        ws.node_definitions.retain(|d| d.kind != "clean_text");
+        ws.node_definitions
+            .to_mut()
+            .retain(|d| d.kind != "clean_text");
         assert!(first_node(c, &flow, &ws, Step::Prepare).is_err());
         Ok(())
     }

@@ -408,7 +408,7 @@ impl Session {
         if action == Action::LoadWorkspace {
             // JSON clients can request the same complete projection as the UI.
             // The UI path keeps typed rows and avoids serializing the corpus.
-            let mut index = self.load_index()?;
+            let (mut index, _) = self.load_index(false)?;
             if let Some(source) = ProjectSource::resolve(&self.config.workspace, &index)? {
                 let (project, corpus) = source.project()?;
                 index["current_project"] = project;
@@ -426,19 +426,29 @@ impl Session {
             emit,
         )
     }
-    fn load_index(&mut self) -> Result<Value> {
+    fn load_index(&mut self, typed: bool) -> Result<(Value, bool)> {
         self.source = None;
         self.audit = None;
         self.quick = None;
         self.concordance_cache = None;
-        let mut index = crate::native_index::load_cached(&self.config, &mut self.manifest_cache)?;
+        let (mut index, builtin) = if typed {
+            crate::native_index::workspace_index(&self.config, &mut self.manifest_cache)?
+        } else {
+            (
+                crate::native_index::load_cached(&self.config, &mut self.manifest_cache)?,
+                false,
+            )
+        };
         index["current_project"] = Value::Null;
         index["corpus"] = json!([]);
-        Ok(index)
+        Ok((index, builtin))
     }
-    fn project_index(&mut self, index: Value) -> Result<Box<Workspace>> {
+    fn project_index(&mut self, (index, builtin): (Value, bool)) -> Result<Box<Workspace>> {
         let source = ProjectSource::resolve(&self.config.workspace, &index);
         let mut ws = Box::new(serde_json::from_value::<Workspace>(index)?);
+        if builtin {
+            ws.node_definitions = std::borrow::Cow::Borrowed(&crate::workflow::registry().entries);
+        }
         crate::native::plugins::extend(&self.config.workspace, &mut ws);
         crate::native::models::attach(&self.config.workspace, &mut ws);
         let attach = || -> Result<_> {
@@ -466,7 +476,7 @@ impl Session {
         Ok(ws)
     }
     fn workspace(&mut self) -> Result<Box<Workspace>> {
-        self.load_index()
+        self.load_index(true)
             .and_then(|index| self.project_index(index))
             .context("无法打开本地工作区")
     }

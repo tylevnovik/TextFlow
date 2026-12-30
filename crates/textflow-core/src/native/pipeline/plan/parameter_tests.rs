@@ -40,7 +40,7 @@ fn early_v2_token_topics_run_after_a_tokenizer_bridge_without_keyword_clusters()
     use crate::workflow::{ConnectionRoute, Edge, Port, Position};
     let data = Catalog::load()?;
     let ws = crate::model::Workspace {
-        node_definitions: data.node_definitions,
+        node_definitions: data.node_definitions.into(),
         port_compatibility: data.port_compatibility,
         ..Default::default()
     };

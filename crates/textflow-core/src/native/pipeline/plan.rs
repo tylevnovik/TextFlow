@@ -919,7 +919,7 @@ mod tests {
             } else {
                 "token_corpus_in"
             };
-            let definition = &crate::workflow::registry().entries[k];
+            let definition = crate::workflow::registry().get(k).unwrap();
             node.inputs = definition.inputs.clone();
             node.outputs = definition.outputs.clone();
             if !prev.is_empty() {

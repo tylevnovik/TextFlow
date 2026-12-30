@@ -95,7 +95,7 @@ pub(crate) fn extend(root: &Path, workspace: &mut Workspace) {
                         .any(|n| n.kind == definition.kind),
                     "Wasm 节点与目录冲突"
                 );
-                workspace.node_definitions.push(definition);
+                workspace.node_definitions.to_mut().push(definition);
             }
             workspace.wasm_plugins.push(serde_json::to_value(entry)?);
         }

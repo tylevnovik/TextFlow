@@ -9,7 +9,9 @@ pub struct Workspace {
     pub recent_projects: Vec<Summary>,
     pub current_project: Option<Project>,
     pub corpus: Corpus,
-    pub node_definitions: Vec<CatalogEntry>,
+    /// The installed built-ins share the compiler registry. Custom catalogs
+    /// and workspace-specific table plugins receive an owned slice.
+    pub node_definitions: std::borrow::Cow<'static, [CatalogEntry]>,
     pub port_compatibility: Compatibility,
     pub profiles: Vec<Value>,
     #[serde(default)]

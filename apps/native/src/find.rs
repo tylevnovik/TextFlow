@@ -391,7 +391,7 @@ fn guide_entries(s: &Studio, section: Section) -> Vec<Entry> {
         entries.splice(at..at, paths);
     }
     if section == Section::All || section == Section::Nodes {
-        for def in &s.ws.node_definitions {
+        for def in s.ws.node_definitions.iter() {
             entries.push(Entry::new(
                 Target::Coach(Goal::Add(def.kind.clone())),
                 Page::Workflow,
@@ -406,7 +406,7 @@ fn guide_entries(s: &Studio, section: Section) -> Vec<Entry> {
         }
     }
     if section == Section::All || section == Section::Parameters {
-        for def in &s.ws.node_definitions {
+        for def in s.ws.node_definitions.iter() {
             for param in &def.params {
                 entries.push(Entry::new(
                     Target::Coach(Goal::Parameter(

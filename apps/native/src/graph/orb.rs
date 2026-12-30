@@ -381,7 +381,7 @@ mod tests {
     fn every_catalog_node_and_visible_port_has_bounded_explanations() {
         let ws = workspace();
         assert_eq!(ws.node_definitions.len(), 49);
-        for def in &ws.node_definitions {
+        for def in ws.node_definitions.iter() {
             let mut flow = Workflow::default();
             let id = flow.add(def, Position::default());
             let info = NodeInfo::find(&ws, &flow, &id).unwrap();
@@ -508,7 +508,7 @@ mod tests {
         plugin.title = "PRIVATE".into();
         plugin.description = "PRIVATE".into();
         flow.node_mut(&id).unwrap().node_type = plugin.kind.clone();
-        ws.node_definitions.push(plugin);
+        ws.node_definitions.to_mut().push(plugin);
         let info = NodeInfo::find(&ws, &flow, &id).unwrap();
         for (title, body) in [
             info.overview("running", true, false, false),

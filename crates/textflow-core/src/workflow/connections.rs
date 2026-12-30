@@ -68,25 +68,37 @@ impl Node {
 }
 
 pub(crate) struct Registry {
-    pub entries: HashMap<String, CatalogEntry>,
+    pub entries: Vec<CatalogEntry>,
+    by_kind: HashMap<String, usize>,
+    pub header: Value,
     pub compatibility: Compatibility,
+}
+
+impl Registry {
+    pub(crate) fn get(&self, kind: &str) -> Option<&CatalogEntry> {
+        self.entries.get(*self.by_kind.get(kind)?)
+    }
 }
 
 pub(crate) fn registry() -> &'static Registry {
     static INDEX: LazyLock<Registry> = LazyLock::new(|| {
         // Self-contained even when called by the CLI without a workspace.
-        let mut v: Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../resources/native-catalog.json"
-        )))
-        .expect("built-in catalog");
+        let mut v: Value =
+            serde_json::from_slice(crate::native_index::BUNDLED).expect("built-in catalog");
         crate::native_index::register_nodes(&mut v).expect("consistent built-in ids");
         let entries: Vec<CatalogEntry> = serde_json::from_value(v["node_definitions"].take())
             .expect("typed built-in definitions");
+        v["node_definitions"] = serde_json::json!([]);
         Registry {
-            entries: entries.into_iter().map(|d| (d.kind.clone(), d)).collect(),
-            compatibility: serde_json::from_value(v["port_compatibility"].take())
+            by_kind: entries
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (d.kind.clone(), i))
+                .collect(),
+            entries,
+            compatibility: serde_json::from_value(v["port_compatibility"].clone())
                 .expect("built-in port types"),
+            header: v,
         }
     });
     &INDEX
@@ -105,7 +117,7 @@ impl Compatibility {
     ) -> Result<bool> {
         let tokens = needs_tokens(output, input);
         fn expected<'p>(n: &Node, p: &'p Port, inlet: bool) -> Result<&'p Port> {
-            let Some(d) = registry().entries.get(&n.node_type) else {
+            let Some(d) = registry().get(&n.node_type) else {
                 return Ok(p);
             };
             if inlet && n.early_analysis_input() {
@@ -459,7 +471,7 @@ mod contract_tests {
     use serde_json::json;
     fn editor() -> Workspace {
         Workspace {
-            node_definitions: registry().entries.values().cloned().collect(),
+            node_definitions: std::borrow::Cow::Borrowed(&registry().entries),
             port_compatibility: serde_json::from_value(
                 serde_json::from_str::<Value>(include_str!(
                     "../../../../resources/native-catalog.json"
@@ -482,8 +494,8 @@ mod contract_tests {
         for record in csv.records() {
             let r = record?;
             let mut g = Workflow::default();
-            let from = g.add(&registry().entries[&r[0]], Position::default());
-            let to = g.add(&registry().entries[&r[2]], Position::default());
+            let from = g.add(registry().get(&r[0]).unwrap(), Position::default());
+            let to = g.add(registry().get(&r[2]).unwrap(), Position::default());
             let e = Edge {
                 from_node: from,
                 from_port: r[1].into(),
@@ -541,7 +553,7 @@ mod contract_tests {
     fn cross_network_binding_rejected_during_edit_and_saved_graph_check() -> Result<()> {
         let ws = editor();
         let mut g = Workflow::default();
-        let mut add = |kind: &str| g.add(&registry().entries[kind], Position::default());
+        let mut add = |kind: &str| g.add(registry().get(kind).unwrap(), Position::default());
         let a = add("build_network");
         let b = add("build_network");
         let c = add("community_detection");

@@ -113,7 +113,7 @@ impl NodeBinding {
     pub(super) fn resolve(&mut self, n: &Node, o: &Options) {
         let kind = n.node_type.as_str();
         self.engine = env!("CARGO_PKG_VERSION").into();
-        let Some(def) = crate::workflow::registry().entries.get(kind) else {
+        let Some(def) = crate::workflow::registry().get(kind) else {
             if let Some(digest) = kind.strip_prefix("wasm_") {
                 self.settings.insert("插件内容摘要".into(), digest.into());
                 self.notices

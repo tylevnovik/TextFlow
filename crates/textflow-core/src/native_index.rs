@@ -305,6 +305,11 @@ pub(crate) fn template(config: &Config) -> PathBuf {
     config.resources.join("bundled_sample_workspace")
 }
 
+pub(crate) const BUNDLED: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../resources/native-catalog.json"
+));
+
 struct CatalogCache {
     path: PathBuf,
     mtime: SystemTime,
@@ -402,7 +407,27 @@ pub(crate) fn catalog(config: &Config) -> Result<Value> {
 }
 
 pub(crate) fn load_cached(config: &Config, cache: &mut ManifestCache) -> Result<Value> {
-    let mut value = catalog(config)?;
+    with_projects(config, cache, catalog(config)?)
+}
+
+/// The native UI already consumes typed definitions. Do not repeatedly build
+/// and clone the large untyped catalog just to deserialize it back into rows.
+/// A different catalog on disk still goes through all normal file validation.
+pub(crate) fn workspace_index(config: &Config, cache: &mut ManifestCache) -> Result<(Value, bool)> {
+    let path = config.resources.join("native-catalog.json");
+    if fs::read(path)?.as_slice() == BUNDLED {
+        let header = crate::workflow::registry().header.clone();
+        ensure!(
+            header["schema_version"] == "1.0"
+                && header["product_version"] == env!("CARGO_PKG_VERSION")
+                && !rows(&header["profiles"]).is_empty(),
+            "目录版本不匹配"
+        );
+        return Ok((with_projects(config, cache, header)?, true));
+    }
+    Ok((load_cached(config, cache)?, false))
+}
+fn with_projects(config: &Config, cache: &mut ManifestCache, mut value: Value) -> Result<Value> {
     let revision = value["builtin_samples_revision"]
         .as_u64()
         .context("示例版本缺失")?;
@@ -484,6 +509,50 @@ mod tests {
             "changed"
         );
         assert!(project_summaries(&live, 8).is_err());
+    }
+
+    #[test]
+    fn identical_builtin_catalogs_share_nodes_but_never_workspace_changes() -> Result<()> {
+        use crate::engine::{Action::LoadWorkspace, Session};
+        use std::borrow::Cow;
+        let tmp = tempfile::tempdir()?;
+        let cfg = Config {
+            workspace: tmp.path().join("ws"),
+            resources: tmp.path().to_path_buf(),
+        };
+        fs::create_dir_all(cfg.workspace.join("projects"))?;
+        let path = cfg.resources.join("native-catalog.json");
+        fs::write(&path, BUNDLED)?;
+        let mut s = Session::new(cfg.clone());
+        let mut load = || -> Result<_> {
+            Ok(s.execute(LoadWorkspace, &json!({}), |_| {})?
+                .workspace
+                .unwrap())
+        };
+        let mut a = load()?;
+        let b = load()?;
+        assert!(matches!(a.node_definitions, Cow::Borrowed(_)));
+        assert_eq!(a.node_definitions.as_ptr(), b.node_definitions.as_ptr());
+        let full = catalog(&cfg)?;
+        let definitions = rows(&full["node_definitions"]);
+        assert_eq!(definitions.len(), a.node_definitions.len());
+        for (raw, node) in definitions.iter().zip(a.node_definitions.iter()) {
+            assert_eq!(raw["type"], node.kind);
+            assert_eq!(raw["title"], node.title);
+            assert_eq!(rows(&raw["params"]).len(), node.params.len());
+        }
+        let original = b.node_definitions[0].title.clone();
+        a.node_definitions.to_mut()[0].title = "仅这一份".into();
+        assert_eq!(b.node_definitions[0].title, original);
+        let mut changed: Value = serde_json::from_slice(BUNDLED)?;
+        changed["node_definitions"][0]["title"] = "本地目录".into();
+        fs::write(&path, serde_json::to_vec(&changed)?)?;
+        let local = load()?;
+        assert!(matches!(local.node_definitions, Cow::Owned(_)));
+        assert_eq!(local.node_definitions[0].title, "本地目录");
+        fs::write(&path, BUNDLED)?;
+        assert_eq!(load()?.node_definitions[0].title, original);
+        Ok(())
     }
 
     #[test]

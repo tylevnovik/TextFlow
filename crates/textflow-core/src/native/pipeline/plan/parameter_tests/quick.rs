@@ -7,7 +7,7 @@ use crate::{
 fn workspace() -> Result<Workspace> {
     let catalog = Catalog::load()?;
     Ok(Workspace {
-        node_definitions: catalog.node_definitions,
+        node_definitions: catalog.node_definitions.into(),
         port_compatibility: catalog.port_compatibility,
         corpus: (1..=7)
             .map(|i| json!({"doc_id":format!("{i:03}")}))
@@ -321,7 +321,9 @@ fn raw_frequency_shortcut_has_an_executable_atomic_repair() -> Result<()> {
 fn audited_graphs_keep_their_bindings_and_move_missing_tables_to_preflight() -> Result<()> {
     let mut ws = workspace()?;
     for d in crate::semantic_nodes::definitions() {
-        ws.node_definitions.push(serde_json::from_value(d)?);
+        ws.node_definitions
+            .to_mut()
+            .push(serde_json::from_value(d)?);
     }
     let fixture = include_bytes!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -488,7 +490,9 @@ fn filtered_documents_are_accounted_for_even_when_their_vector_is_empty() -> Res
 fn wiring_respects_roles_stale_picks_optional_observations_and_absent_tokenizers() -> Result<()> {
     let mut ws = workspace()?;
     for def in crate::views::definitions() {
-        ws.node_definitions.push(serde_json::from_value(def)?);
+        ws.node_definitions
+            .to_mut()
+            .push(serde_json::from_value(def)?);
     }
     let make = |kinds: &[&str]| {
         let mut graph = Workflow::default();
