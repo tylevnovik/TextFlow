@@ -1,8 +1,10 @@
-//! Editor wiring rules are stricter than serialized port compatibility.
+//! One connection contract for the editor, automatic wiring and saved plans.
 //! Old shortcuts remain readable and repairable without changing their schema.
-use super::{Edge, Node, Port, Position, Workflow};
+use super::{CatalogEntry, Compatibility, Edge, Node, Port, Position, Workflow};
 use crate::model::Workspace;
 use anyhow::{Context, Result, ensure};
+use serde_json::Value;
+use std::{collections::HashMap, sync::LazyLock};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionRoute {
@@ -53,40 +55,86 @@ impl Node {
     }
 }
 
-fn needs_tokens(output: &Port, input: &Port) -> bool {
-    matches!(
-        output.port_type.as_str(),
-        "CorpusTable" | "ProjectCorpus" | "ScopedCorpus" | "CleanCorpus" | "NormalizedCorpus"
-    ) && matches!(
-        input.port_type.as_str(),
-        "TokenCorpus" | "FilteredTokenCorpus" | "SemanticInput"
-    )
+pub(crate) struct Registry {
+    pub entries: HashMap<String, CatalogEntry>,
+    pub compatibility: Compatibility,
 }
 
-impl Workflow {
-    /// Resolve the exact same route for highlighting, the picker and commit.
-    /// A partially constructed graph can still have unrelated missing inputs.
-    pub fn connection_route(
+pub(crate) fn registry() -> &'static Registry {
+    static INDEX: LazyLock<Registry> = LazyLock::new(|| {
+        // Self-contained even when called by the CLI without a workspace.
+        let mut v: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/native-catalog.json"
+        )))
+        .expect("built-in catalog");
+        crate::native_index::register_nodes(&mut v).expect("consistent built-in ids");
+        let entries: Vec<CatalogEntry> = serde_json::from_value(v["node_definitions"].take())
+            .expect("typed built-in definitions");
+        Registry {
+            entries: entries.into_iter().map(|d| (d.kind.clone(), d)).collect(),
+            compatibility: serde_json::from_value(v["port_compatibility"].take())
+                .expect("built-in port types"),
+        }
+    });
+    &INDEX
+}
+
+impl Compatibility {
+    /// True means an explicit tokenizer bridge is required. A saved edge
+    /// cannot manufacture such a bridge at execution time.
+    pub(crate) fn role<'a>(
         &self,
-        ws: &Workspace,
         source: &Node,
         output: &Port,
         target: &Node,
         input: &Port,
-    ) -> Result<ConnectionRoute> {
+        peers: impl Iterator<Item = &'a Edge>,
+    ) -> Result<bool> {
         let tokens = needs_tokens(output, input);
+        fn expected<'p>(n: &Node, p: &'p Port, inlet: bool) -> Result<&'p Port> {
+            let Some(d) = registry().entries.get(&n.node_type) else {
+                return Ok(p);
+            };
+            if inlet && n.early_analysis_input() {
+                return Ok(p);
+            }
+            let list = if inlet { &d.inputs } else { &d.outputs };
+            let canonical = list
+                .iter()
+                .find(|k| k.port_id == p.port_id && (k.port_type == p.port_type
+                // Early exports used the id as the output type and "Corpus"
+                // on tokenizers. Resolve only exact, catalog-backed aliases.
+                || !inlet && p.port_type==p.port_id
+                || inlet && n.node_type=="tokenize" && p.port_id=="corpus_in" && p.port_type=="Corpus"))
+                .with_context(|| {
+                    format!(
+                        "「{}」的{}端口 {}（{}）与节点目录不符，请重新添加该步骤。",
+                        n.label,
+                        if inlet { "输入" } else { "输出" },
+                        p.port_id,
+                        p.port_type
+                    )
+                })?;
+            Ok(canonical)
+        }
         target.check_early_link(source, &output.port_id, &input.port_id, tokens)?;
+        if input.port_type == "SemanticInput" && !tokens {
+            ensure!(
+                matches!(
+                    output.port_type.as_str(),
+                    "TokenCorpus" | "FilteredTokenCorpus"
+                ),
+                "请连接分词或过滤后的词项端口"
+            );
+        }
+        let output = expected(source, output, false)?;
+        let input = expected(target, input, true)?;
+        let multiple = input.extra.get("allow_multiple") == Some(&Value::Bool(true));
+        let tokens = needs_tokens(output, input);
         ensure!(
-            tokens || ws.port_compatibility.can_link(output, input),
+            tokens || self.can_link(output, input),
             "端口类型不兼容，请从上游输出连接到对应的数据输入"
-        );
-        ensure!(
-            !source.bypassed() && !target.bypassed(),
-            "请先启用要连接的节点"
-        );
-        ensure!(
-            !self.cyclic(&source.node_id, &target.node_id),
-            "连接会形成循环，请改选下游节点"
         );
         for (node, port) in [(source, output), (target, input)] {
             // The summary table is available in both corpus and table modes.
@@ -128,7 +176,20 @@ impl Workflow {
                 "候选词表需要关键词提取或特征词筛选的结果"
             );
         }
-        for edge in self.edges.iter().filter(|e| e.to_node == target.node_id) {
+        for edge in peers {
+            if matches!(
+                input.port_id.as_str(),
+                "graph_node_table_in" | "graph_edge_table_in"
+            ) && matches!(
+                edge.to_port.as_str(),
+                "graph_node_table_in" | "graph_edge_table_in"
+            ) {
+                ensure!(
+                    edge.from_node == source.node_id,
+                    "节点表与边表必须来自同一个建图节点。当前另一张表来自 {}。",
+                    edge.from_node
+                );
+            }
             ensure!(
                 target.node_type != "institution_topic_analysis" || edge.to_port == input.port_id,
                 "机构主题分析只能选择一种输入，请先断开另一条聚类连线"
@@ -140,11 +201,48 @@ impl Workflow {
                 edge.from_node != source.node_id || edge.from_port != output.port_id,
                 "已存在这条连线"
             );
-            ensure!(
-                input.extra.get("allow_multiple").is_some_and(|v| v == true),
-                "此输入已有连线，请先断开"
-            );
+            ensure!(multiple, "此输入已有连线，请先断开");
         }
+        Ok(tokens)
+    }
+}
+
+fn needs_tokens(output: &Port, input: &Port) -> bool {
+    matches!(
+        output.port_type.as_str(),
+        "CorpusTable" | "ProjectCorpus" | "ScopedCorpus" | "CleanCorpus" | "NormalizedCorpus"
+    ) && matches!(
+        input.port_type.as_str(),
+        "TokenCorpus" | "FilteredTokenCorpus" | "SemanticInput"
+    )
+}
+
+impl Workflow {
+    /// Resolve the exact same route for highlighting, the picker and commit.
+    /// A partially constructed graph can still have unrelated missing inputs.
+    pub fn connection_route(
+        &self,
+        ws: &Workspace,
+        source: &Node,
+        output: &Port,
+        target: &Node,
+        input: &Port,
+    ) -> Result<ConnectionRoute> {
+        ensure!(
+            !source.bypassed() && !target.bypassed(),
+            "请先启用要连接的节点"
+        );
+        ensure!(
+            !self.cyclic(&source.node_id, &target.node_id),
+            "连接会形成循环，请改选下游节点"
+        );
+        let tokens = ws.port_compatibility.role(
+            source,
+            output,
+            target,
+            input,
+            self.edges.iter().filter(|e| e.to_node == target.node_id),
+        )?;
         if !tokens {
             return Ok(ConnectionRoute::Direct);
         }
@@ -335,5 +433,126 @@ impl Workflow {
         let candidate = self.connected(ws, &edge, &route, position).ok()?;
         crate::inspect_workflow(&candidate).ok()?;
         Some((candidate, route, edge.to_node))
+    }
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use serde_json::json;
+    fn editor() -> Workspace {
+        Workspace {
+            node_definitions: registry().entries.values().cloned().collect(),
+            port_compatibility: serde_json::from_value(
+                serde_json::from_str::<Value>(include_str!(
+                    "../../../../resources/native-catalog.json"
+                ))
+                .unwrap()["port_compatibility"]
+                    .take(),
+            )
+            .unwrap(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn audit_each_recorded_pair_in_both_router_modes() -> Result<()> {
+        let ws = editor();
+        let bytes = include_bytes!("../../../../docs/node-audit/connections.csv");
+        let mut csv = csv::Reader::from_reader(&bytes[..]);
+        let mut count = 0;
+        let mut diffs = Vec::new();
+        for record in csv.records() {
+            let r = record?;
+            let mut g = Workflow::default();
+            let from = g.add(&registry().entries[&r[0]], Position::default());
+            let to = g.add(&registry().entries[&r[2]], Position::default());
+            let e = Edge {
+                from_node: from,
+                from_port: r[1].into(),
+                to_node: to,
+                to_port: r[3].into(),
+                ..Default::default()
+            };
+            for i in [5, 6] {
+                if i == 6 {
+                    for n in g
+                        .nodes
+                        .iter_mut()
+                        .filter(|n| n.node_type == "conditional_router")
+                    {
+                        n.config["source_kind"] = json!("table_field");
+                    }
+                }
+                let (s, a, t, b) = g.ports(&e)?;
+                let decision = g.connection_route(&ws, s, a, t, b);
+                let role = registry()
+                    .compatibility
+                    .role(s, a, t, b, std::iter::empty());
+                let actual = match decision {
+                    Ok(ConnectionRoute::Direct) => {
+                        assert!(!role?);
+                        "Direct"
+                    }
+                    Ok(ConnectionRoute::InsertTokenizer) => {
+                        assert!(role?);
+                        "InsertTokenizer"
+                    }
+                    Ok(ConnectionRoute::ViaTokenizer(_)) => {
+                        assert!(role?);
+                        "ViaTokenizer"
+                    }
+                    Err(why) => {
+                        assert!(!why.to_string().is_empty());
+                        "—"
+                    }
+                };
+                if r[i] != *actual {
+                    diffs.push(format!(
+                        "{}.{} -> {}.{} {} {} => {actual}",
+                        &r[0], &r[1], &r[2], &r[3], i, &r[i]
+                    ));
+                }
+            }
+            count += 1;
+        }
+        assert_eq!(count, 1059);
+        assert!(diffs.is_empty(), "{:?}", &diffs[..diffs.len().min(10)]);
+        Ok(())
+    }
+    #[test]
+    fn cross_network_binding_rejected_during_edit_and_saved_graph_check() -> Result<()> {
+        let ws = editor();
+        let mut g = Workflow::default();
+        let mut add = |kind: &str| g.add(&registry().entries[kind], Position::default());
+        let a = add("build_network");
+        let b = add("build_network");
+        let c = add("community_detection");
+        g.connect(
+            &a,
+            "graph_node_table",
+            &c,
+            "graph_node_table_in",
+            &ws.port_compatibility,
+        )?;
+        let e = Edge {
+            edge_id: "mismatched".into(),
+            from_node: b,
+            from_port: "graph_edge_table".into(),
+            to_node: c.clone(),
+            to_port: "graph_edge_table_in".into(),
+            ..Default::default()
+        };
+        let (s, out, d, input) = g.ports(&e)?;
+        let why = g
+            .connection_route(&ws, s, out, d, input)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("同一个建图节点"));
+        g.edges.push(e);
+        let issue = crate::inspect_workflow(&g).unwrap_err();
+        assert_eq!(issue.node_id, Some(c));
+        assert!(issue.message.contains(&why));
+        Ok(())
     }
 }

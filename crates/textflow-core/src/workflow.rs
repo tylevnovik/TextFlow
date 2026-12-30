@@ -10,6 +10,7 @@ mod defaults;
 mod tiers;
 mod wiring;
 pub use connections::ConnectionRoute;
+pub(crate) use connections::registry;
 pub use tiers::{ParameterState, Tier, parameter_state, parameter_tier};
 pub use wiring::Wiring;
 pub(crate) use wiring::key;

@@ -2,10 +2,9 @@
 //! important here: queries, inline tables, plugin options and text dictionaries
 //! belong to the protected project snapshot, not to every step in the log.
 use super::NodeBinding;
-use crate::workflow::{CatalogEntry, Node, Param, ParameterState, parameter_state, parameter_tier};
+use crate::workflow::{Node, Param, ParameterState, parameter_state, parameter_tier};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::LazyLock};
 use textflow_compute::Options;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -17,22 +16,6 @@ pub struct Setting {
     pub value: String,
     pub source: String,
     pub condition: String,
-}
-
-pub(in crate::native::pipeline) fn builtins() -> &'static HashMap<String, CatalogEntry> {
-    static INDEX: LazyLock<HashMap<String, CatalogEntry>> = LazyLock::new(|| {
-        // Self-contained even when called by the CLI without a workspace.
-        let mut v: Value = serde_json::from_str(include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../resources/native-catalog.json"
-        )))
-        .expect("built-in catalog");
-        crate::native_index::register_nodes(&mut v).expect("consistent built-in ids");
-        let entries: Vec<CatalogEntry> = serde_json::from_value(v["node_definitions"].take())
-            .expect("typed built-in definitions");
-        entries.into_iter().map(|d| (d.kind.clone(), d)).collect()
-    });
-    &INDEX
 }
 
 fn simple(v: &Value) -> &str {
@@ -123,7 +106,7 @@ impl NodeBinding {
     pub(super) fn resolve(&mut self, n: &Node, o: &Options) {
         let kind = n.node_type.as_str();
         self.engine = env!("CARGO_PKG_VERSION").into();
-        let Some(def) = builtins().get(kind) else {
+        let Some(def) = crate::workflow::registry().entries.get(kind) else {
             if let Some(digest) = kind.strip_prefix("wasm_") {
                 self.settings.insert("插件内容摘要".into(), digest.into());
                 self.notices

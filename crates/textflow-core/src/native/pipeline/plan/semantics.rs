@@ -258,12 +258,6 @@ mod tests {
     use crate::workflow::{CatalogEntry, Edge};
     fn graph() -> Workflow {
         let mut g = super::super::tests::graph();
-        let p = &mut g.node_mut("filter_terms").unwrap().outputs[0];
-        p.port_id = "filtered_token_corpus".into();
-        p.port_type = "FilteredTokenCorpus".into();
-        for e in g.edges.iter_mut().filter(|e| e.from_node == "filter_terms") {
-            e.from_port = "filtered_token_corpus".into();
-        }
         let mut ids = HashMap::new();
         for item in crate::semantic_nodes::definitions() {
             let d: CatalogEntry = serde_json::from_value(item).unwrap();

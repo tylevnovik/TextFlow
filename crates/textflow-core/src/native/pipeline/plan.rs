@@ -216,6 +216,43 @@ impl Plan {
             ready = next;
         }
         ensure!(visited == n, "计算图存在环路，请检查连线");
+        let rules = &crate::workflow::registry().compatibility;
+        for (to, incoming) in inputs.iter().enumerate().filter(|(i, _)| active[*i]) {
+            let b = &graph.nodes[to];
+            for (i, &j) in incoming.iter().enumerate() {
+                let e = &graph.edges[j];
+                let a = &graph.nodes[indices[&e.from_node]];
+                if a.bypassed() {
+                    continue;
+                }
+                let output = a.outputs.iter().find(|p| p.port_id == e.from_port).unwrap();
+                let input = b.inputs.iter().find(|p| p.port_id == e.to_port).unwrap();
+                let via = rules
+                    .role(
+                        a,
+                        output,
+                        b,
+                        input,
+                        incoming[..i].iter().map(|&k| &graph.edges[k]),
+                    )
+                    .with_context(|| {
+                        format!(
+                            "「{}」的输入「{}」与「{}」的输出「{}」不匹配",
+                            b.label, input.label, a.label, output.label
+                        )
+                    })
+                    .context(super::check::At(b.node_id.clone()))?;
+                if via {
+                    return Err(super::check::failure(
+                        b,
+                        format!(
+                            "「{}」的「{}」需要词项。请插入切词节点，再接到这个端口。",
+                            b.label, input.label
+                        ),
+                    ));
+                }
+            }
+        }
         let selection = if kinds.contains_key("table_input") && !kinds.contains_key("corpus_input")
         {
             super::input::Selection::All
@@ -847,7 +884,7 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workflow::{Edge, Port};
+    use crate::workflow::Edge;
     pub(super) fn graph() -> Workflow {
         let mut graph = Workflow::default();
         for k in [
@@ -877,19 +914,19 @@ mod tests {
             } else {
                 "token_corpus_in"
             };
-            node.outputs.push(Port {
-                port_id: "out".into(),
-                ..Port::default()
-            });
-            node.inputs.push(Port {
-                port_id: input.into(),
-                ..Port::default()
-            });
+            let definition = &crate::workflow::registry().entries[k];
+            node.inputs = definition.inputs.clone();
+            node.outputs = definition.outputs.clone();
             if !prev.is_empty() {
                 graph.edges.push(Edge {
                     edge_id: k.into(),
                     from_node: prev.into(),
-                    from_port: "out".into(),
+                    from_port: match prev {
+                        "corpus_input" => "corpus",
+                        "tokenize" => "token_corpus",
+                        _ => "filtered_token_corpus",
+                    }
+                    .into(),
                     to_node: k.into(),
                     to_port: input.into(),
                     ..Edge::default()
@@ -1046,11 +1083,13 @@ mod tests {
     fn analytics_can_also_read_the_tokens_before_a_filter() -> Result<()> {
         let mut g = graph();
         g.node_mut("filter_terms").unwrap().config = json!({"min_term_frequency":9});
-        g.edges
+        let e = g
+            .edges
             .iter_mut()
             .find(|e| e.to_node == "frequency_statistics")
-            .unwrap()
-            .from_node = "tokenize".into();
+            .unwrap();
+        e.from_node = "tokenize".into();
+        e.from_port = "token_corpus".into();
         let plan = Plan::compile(g)?;
         assert_eq!(plan.route_names().len(), 2);
         assert_eq!(
@@ -1096,6 +1135,7 @@ mod tests {
     fn reject_cycles_disconnected_and_ambiguous_inputs() {
         let mut g = graph();
         g.edges[0].from_node = "filter_terms".into();
+        g.edges[0].from_port = "filtered_token_corpus".into();
         assert!(Plan::compile(g).unwrap_err().to_string().contains("环路"));
         let mut g = graph();
         g.edges.pop();
@@ -1105,6 +1145,7 @@ mod tests {
         // Feeding both of them into one single-input port is still ambiguous.
         let mut another = g.edges[4].clone();
         another.from_node = "tokenize".into();
+        another.from_port = "token_corpus".into();
         another.edge_id = "unfiltered-too".into();
         g.edges.push(another);
         assert!(Plan::compile(g).is_err());
