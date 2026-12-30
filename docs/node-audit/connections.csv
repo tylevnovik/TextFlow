@@ -1,0 +1,1060 @@
+﻿上游类型,输出端口,下游类型,输入端口,can_link,编辑器默认模式,路由改表模式,上游名称,下游名称
+apply_dictionary_rules,audit_table,conditional_router,table_in,1,—,Direct,套用词表,条件路由
+apply_dictionary_rules,audit_table,focus_terms,term_table_in,1,—,—,套用词表,聚焦词项
+apply_dictionary_rules,audit_table,join_results,left_table_in,1,Direct,Direct,套用词表,连接结果表
+apply_dictionary_rules,audit_table,join_results,right_table_in,1,Direct,Direct,套用词表,连接结果表
+apply_dictionary_rules,audit_table,manual_review_gate,payload_in,1,Direct,Direct,套用词表,人工复核门禁
+apply_dictionary_rules,audit_table,result_gate,metric_table_in,1,Direct,Direct,套用词表,结果门禁
+apply_dictionary_rules,audit_table,result_gate,payload_in,1,Direct,Direct,套用词表,结果门禁
+apply_dictionary_rules,audit_table,save_csv,table_in,1,Direct,Direct,套用词表,保存 CSV
+apply_dictionary_rules,audit_table,save_html_report,report_in,1,Direct,Direct,套用词表,保存 HTML 报告
+apply_dictionary_rules,audit_table,save_xlsx,table_in,1,Direct,Direct,套用词表,保存 XLSX
+apply_dictionary_rules,token_corpus,apply_dictionary_rules,token_corpus_in,1,Direct,Direct,套用词表,套用词表
+apply_dictionary_rules,token_corpus,cooccurrence_analysis,token_corpus_in,1,Direct,Direct,套用词表,共现分析
+apply_dictionary_rules,token_corpus,document_clustering,token_corpus_in,1,Direct,Direct,套用词表,文档聚类
+apply_dictionary_rules,token_corpus,feature_term_selection,token_corpus_in,1,Direct,Direct,套用词表,特征词筛选
+apply_dictionary_rules,token_corpus,filter_terms,token_corpus_in,1,Direct,Direct,套用词表,过滤词项
+apply_dictionary_rules,token_corpus,focus_terms,token_corpus_in,1,Direct,Direct,套用词表,聚焦词项
+apply_dictionary_rules,token_corpus,frequency_statistics,token_corpus_in,1,Direct,Direct,套用词表,词频统计
+apply_dictionary_rules,token_corpus,group_compare,token_corpus_in,1,Direct,Direct,套用词表,分组比较
+apply_dictionary_rules,token_corpus,keyness_analysis,token_corpus_in,1,Direct,Direct,套用词表,关键性分析
+apply_dictionary_rules,token_corpus,keyword_extraction,token_corpus_in,1,Direct,Direct,套用词表,关键词提取
+apply_dictionary_rules,token_corpus,semantic_embedding,token_corpus_in,1,Direct,Direct,套用词表,文本向量
+apply_dictionary_rules,token_corpus,semantic_ner,token_corpus_in,1,Direct,Direct,套用词表,命名实体识别
+apply_dictionary_rules,token_corpus,semantic_sentiment,token_corpus_in,1,Direct,Direct,套用词表,情感分析
+apply_dictionary_rules,token_corpus,semantic_stance,token_corpus_in,1,Direct,Direct,套用词表,立场识别
+apply_dictionary_rules,token_corpus,semantic_zero_shot,token_corpus_in,1,Direct,Direct,套用词表,零样本分类
+apply_dictionary_rules,token_corpus,similarity_analysis,token_corpus_in,1,Direct,Direct,套用词表,相似度计算
+apply_dictionary_rules,token_corpus,term_document_analysis,token_corpus_in,1,Direct,Direct,套用词表,词项文档分析
+apply_dictionary_rules,token_corpus,term_year_analysis,token_corpus_in,1,Direct,Direct,套用词表,词项年份分析
+apply_dictionary_rules,token_corpus,topic_modeling,token_corpus_in,1,Direct,Direct,套用词表,主题建模
+bucket_by_time,time_bucket_table,conditional_router,table_in,1,—,Direct,时间分桶,条件路由
+bucket_by_time,time_bucket_table,focus_terms,term_table_in,1,—,—,时间分桶,聚焦词项
+bucket_by_time,time_bucket_table,join_results,left_table_in,1,Direct,Direct,时间分桶,连接结果表
+bucket_by_time,time_bucket_table,join_results,right_table_in,1,Direct,Direct,时间分桶,连接结果表
+bucket_by_time,time_bucket_table,manual_review_gate,payload_in,1,Direct,Direct,时间分桶,人工复核门禁
+bucket_by_time,time_bucket_table,result_gate,metric_table_in,1,Direct,Direct,时间分桶,结果门禁
+bucket_by_time,time_bucket_table,result_gate,payload_in,1,Direct,Direct,时间分桶,结果门禁
+bucket_by_time,time_bucket_table,save_csv,table_in,1,Direct,Direct,时间分桶,保存 CSV
+bucket_by_time,time_bucket_table,save_html_report,report_in,1,Direct,Direct,时间分桶,保存 HTML 报告
+bucket_by_time,time_bucket_table,save_xlsx,table_in,1,Direct,Direct,时间分桶,保存 XLSX
+build_network,graph_edge_table,community_detection,graph_edge_table_in,1,Direct,Direct,构建网络,社区发现
+build_network,graph_edge_table,conditional_router,table_in,1,—,Direct,构建网络,条件路由
+build_network,graph_edge_table,focus_terms,term_table_in,1,—,—,构建网络,聚焦词项
+build_network,graph_edge_table,graph_metrics,graph_edge_table_in,1,Direct,Direct,构建网络,网络指标
+build_network,graph_edge_table,join_results,left_table_in,1,Direct,Direct,构建网络,连接结果表
+build_network,graph_edge_table,join_results,right_table_in,1,Direct,Direct,构建网络,连接结果表
+build_network,graph_edge_table,link_prediction,graph_edge_table_in,1,Direct,Direct,构建网络,链接预测
+build_network,graph_edge_table,main_path_analysis,graph_edge_table_in,1,Direct,Direct,构建网络,主路径分析
+build_network,graph_edge_table,manual_review_gate,payload_in,1,Direct,Direct,构建网络,人工复核门禁
+build_network,graph_edge_table,result_gate,metric_table_in,1,Direct,Direct,构建网络,结果门禁
+build_network,graph_edge_table,result_gate,payload_in,1,Direct,Direct,构建网络,结果门禁
+build_network,graph_edge_table,save_csv,table_in,1,Direct,Direct,构建网络,保存 CSV
+build_network,graph_edge_table,save_html_report,report_in,1,Direct,Direct,构建网络,保存 HTML 报告
+build_network,graph_edge_table,save_xlsx,table_in,1,Direct,Direct,构建网络,保存 XLSX
+build_network,graph_node_table,community_detection,graph_node_table_in,1,Direct,Direct,构建网络,社区发现
+build_network,graph_node_table,conditional_router,table_in,1,—,Direct,构建网络,条件路由
+build_network,graph_node_table,focus_terms,term_table_in,1,—,—,构建网络,聚焦词项
+build_network,graph_node_table,graph_metrics,graph_node_table_in,1,Direct,Direct,构建网络,网络指标
+build_network,graph_node_table,join_results,left_table_in,1,Direct,Direct,构建网络,连接结果表
+build_network,graph_node_table,join_results,right_table_in,1,Direct,Direct,构建网络,连接结果表
+build_network,graph_node_table,link_prediction,graph_node_table_in,1,Direct,Direct,构建网络,链接预测
+build_network,graph_node_table,main_path_analysis,graph_node_table_in,1,Direct,Direct,构建网络,主路径分析
+build_network,graph_node_table,manual_review_gate,payload_in,1,Direct,Direct,构建网络,人工复核门禁
+build_network,graph_node_table,result_gate,metric_table_in,1,Direct,Direct,构建网络,结果门禁
+build_network,graph_node_table,result_gate,payload_in,1,Direct,Direct,构建网络,结果门禁
+build_network,graph_node_table,save_csv,table_in,1,Direct,Direct,构建网络,保存 CSV
+build_network,graph_node_table,save_html_report,report_in,1,Direct,Direct,构建网络,保存 HTML 报告
+build_network,graph_node_table,save_xlsx,table_in,1,Direct,Direct,构建网络,保存 XLSX
+clean_text,clean_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,套用词表
+clean_text,clean_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,共现分析
+clean_text,clean_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,文档聚类
+clean_text,clean_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,特征词筛选
+clean_text,clean_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,过滤词项
+clean_text,clean_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,聚焦词项
+clean_text,clean_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,词频统计
+clean_text,clean_corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,分组比较
+clean_text,clean_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,关键性分析
+clean_text,clean_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,关键词提取
+clean_text,clean_corpus,normalize_text,corpus_in,1,Direct,Direct,基础清洗,统一写法
+clean_text,clean_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,基础清洗,文本向量
+clean_text,clean_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,基础清洗,命名实体识别
+clean_text,clean_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,基础清洗,情感分析
+clean_text,clean_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,基础清洗,立场识别
+clean_text,clean_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,基础清洗,零样本分类
+clean_text,clean_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,相似度计算
+clean_text,clean_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,词项文档分析
+clean_text,clean_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,词项年份分析
+clean_text,clean_corpus,tokenize,corpus_in,1,Direct,Direct,基础清洗,切词
+clean_text,clean_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,基础清洗,主题建模
+cluster_evaluation,cluster_evaluation_table,conditional_router,table_in,1,—,Direct,聚类评估,条件路由
+cluster_evaluation,cluster_evaluation_table,focus_terms,term_table_in,1,—,—,聚类评估,聚焦词项
+cluster_evaluation,cluster_evaluation_table,join_results,left_table_in,1,Direct,Direct,聚类评估,连接结果表
+cluster_evaluation,cluster_evaluation_table,join_results,right_table_in,1,Direct,Direct,聚类评估,连接结果表
+cluster_evaluation,cluster_evaluation_table,manual_review_gate,payload_in,1,Direct,Direct,聚类评估,人工复核门禁
+cluster_evaluation,cluster_evaluation_table,result_gate,metric_table_in,1,Direct,Direct,聚类评估,结果门禁
+cluster_evaluation,cluster_evaluation_table,result_gate,payload_in,1,Direct,Direct,聚类评估,结果门禁
+cluster_evaluation,cluster_evaluation_table,save_csv,table_in,1,Direct,Direct,聚类评估,保存 CSV
+cluster_evaluation,cluster_evaluation_table,save_html_report,report_in,1,Direct,Direct,聚类评估,保存 HTML 报告
+cluster_evaluation,cluster_evaluation_table,save_xlsx,table_in,1,Direct,Direct,聚类评估,保存 XLSX
+community_detection,community_table,conditional_router,table_in,1,—,Direct,社区发现,条件路由
+community_detection,community_table,focus_terms,term_table_in,1,—,—,社区发现,聚焦词项
+community_detection,community_table,join_results,left_table_in,1,Direct,Direct,社区发现,连接结果表
+community_detection,community_table,join_results,right_table_in,1,Direct,Direct,社区发现,连接结果表
+community_detection,community_table,manual_review_gate,payload_in,1,Direct,Direct,社区发现,人工复核门禁
+community_detection,community_table,result_gate,metric_table_in,1,Direct,Direct,社区发现,结果门禁
+community_detection,community_table,result_gate,payload_in,1,Direct,Direct,社区发现,结果门禁
+community_detection,community_table,save_csv,table_in,1,Direct,Direct,社区发现,保存 CSV
+community_detection,community_table,save_html_report,report_in,1,Direct,Direct,社区发现,保存 HTML 报告
+community_detection,community_table,save_xlsx,table_in,1,Direct,Direct,社区发现,保存 XLSX
+conditional_router,matched_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,—,条件路由,套用词表
+conditional_router,matched_corpus,bucket_by_time,corpus_in,1,Direct,—,条件路由,时间分桶
+conditional_router,matched_corpus,clean_text,corpus_in,1,Direct,—,条件路由,基础清洗
+conditional_router,matched_corpus,conditional_router,corpus_in,1,Direct,—,条件路由,条件路由
+conditional_router,matched_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,共现分析
+conditional_router,matched_corpus,deduplicate_documents,corpus_in,1,Direct,—,条件路由,文档去重
+conditional_router,matched_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,—,条件路由,文档聚类
+conditional_router,matched_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,—,条件路由,特征词筛选
+conditional_router,matched_corpus,filter_by_metadata,corpus_in,1,Direct,—,条件路由,按元数据筛选
+conditional_router,matched_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,—,条件路由,过滤词项
+conditional_router,matched_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,—,条件路由,聚焦词项
+conditional_router,matched_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,—,条件路由,词频统计
+conditional_router,matched_corpus,group_compare,token_corpus_in,1,InsertTokenizer,—,条件路由,分组比较
+conditional_router,matched_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,关键性分析
+conditional_router,matched_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,—,条件路由,关键词提取
+conditional_router,matched_corpus,merge_corpora,corpus_in,1,Direct,—,条件路由,合并语料
+conditional_router,matched_corpus,normalize_metadata,corpus_in,1,Direct,—,条件路由,元数据标准化
+conditional_router,matched_corpus,normalize_text,corpus_in,1,Direct,—,条件路由,统一写法
+conditional_router,matched_corpus,sample_corpus,corpus_in,1,Direct,—,条件路由,语料抽样
+conditional_router,matched_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,—,条件路由,文本向量
+conditional_router,matched_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,—,条件路由,命名实体识别
+conditional_router,matched_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,—,条件路由,情感分析
+conditional_router,matched_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,—,条件路由,立场识别
+conditional_router,matched_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,—,条件路由,零样本分类
+conditional_router,matched_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,相似度计算
+conditional_router,matched_corpus,split_corpus,corpus_in,1,Direct,—,条件路由,语料切分
+conditional_router,matched_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,词项文档分析
+conditional_router,matched_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,词项年份分析
+conditional_router,matched_corpus,tokenize,corpus_in,1,Direct,—,条件路由,切词
+conditional_router,matched_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,—,条件路由,主题建模
+conditional_router,matched_table,conditional_router,table_in,1,—,Direct,条件路由,条件路由
+conditional_router,matched_table,focus_terms,term_table_in,1,—,—,条件路由,聚焦词项
+conditional_router,matched_table,join_results,left_table_in,1,—,Direct,条件路由,连接结果表
+conditional_router,matched_table,join_results,right_table_in,1,—,Direct,条件路由,连接结果表
+conditional_router,matched_table,manual_review_gate,payload_in,1,—,Direct,条件路由,人工复核门禁
+conditional_router,matched_table,result_gate,metric_table_in,1,—,Direct,条件路由,结果门禁
+conditional_router,matched_table,result_gate,payload_in,1,—,Direct,条件路由,结果门禁
+conditional_router,matched_table,save_csv,table_in,1,—,Direct,条件路由,保存 CSV
+conditional_router,matched_table,save_html_report,report_in,1,—,Direct,条件路由,保存 HTML 报告
+conditional_router,matched_table,save_xlsx,table_in,1,—,Direct,条件路由,保存 XLSX
+conditional_router,route_summary,conditional_router,table_in,1,—,Direct,条件路由,条件路由
+conditional_router,route_summary,focus_terms,term_table_in,1,—,—,条件路由,聚焦词项
+conditional_router,route_summary,join_results,left_table_in,1,Direct,Direct,条件路由,连接结果表
+conditional_router,route_summary,join_results,right_table_in,1,Direct,Direct,条件路由,连接结果表
+conditional_router,route_summary,manual_review_gate,payload_in,1,Direct,Direct,条件路由,人工复核门禁
+conditional_router,route_summary,result_gate,metric_table_in,1,Direct,Direct,条件路由,结果门禁
+conditional_router,route_summary,result_gate,payload_in,1,Direct,Direct,条件路由,结果门禁
+conditional_router,route_summary,save_csv,table_in,1,Direct,Direct,条件路由,保存 CSV
+conditional_router,route_summary,save_html_report,report_in,1,Direct,Direct,条件路由,保存 HTML 报告
+conditional_router,route_summary,save_xlsx,table_in,1,Direct,Direct,条件路由,保存 XLSX
+conditional_router,unmatched_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,—,条件路由,套用词表
+conditional_router,unmatched_corpus,bucket_by_time,corpus_in,1,Direct,—,条件路由,时间分桶
+conditional_router,unmatched_corpus,clean_text,corpus_in,1,Direct,—,条件路由,基础清洗
+conditional_router,unmatched_corpus,conditional_router,corpus_in,1,Direct,—,条件路由,条件路由
+conditional_router,unmatched_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,共现分析
+conditional_router,unmatched_corpus,deduplicate_documents,corpus_in,1,Direct,—,条件路由,文档去重
+conditional_router,unmatched_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,—,条件路由,文档聚类
+conditional_router,unmatched_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,—,条件路由,特征词筛选
+conditional_router,unmatched_corpus,filter_by_metadata,corpus_in,1,Direct,—,条件路由,按元数据筛选
+conditional_router,unmatched_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,—,条件路由,过滤词项
+conditional_router,unmatched_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,—,条件路由,聚焦词项
+conditional_router,unmatched_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,—,条件路由,词频统计
+conditional_router,unmatched_corpus,group_compare,token_corpus_in,1,InsertTokenizer,—,条件路由,分组比较
+conditional_router,unmatched_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,关键性分析
+conditional_router,unmatched_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,—,条件路由,关键词提取
+conditional_router,unmatched_corpus,merge_corpora,corpus_in,1,Direct,—,条件路由,合并语料
+conditional_router,unmatched_corpus,normalize_metadata,corpus_in,1,Direct,—,条件路由,元数据标准化
+conditional_router,unmatched_corpus,normalize_text,corpus_in,1,Direct,—,条件路由,统一写法
+conditional_router,unmatched_corpus,sample_corpus,corpus_in,1,Direct,—,条件路由,语料抽样
+conditional_router,unmatched_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,—,条件路由,文本向量
+conditional_router,unmatched_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,—,条件路由,命名实体识别
+conditional_router,unmatched_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,—,条件路由,情感分析
+conditional_router,unmatched_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,—,条件路由,立场识别
+conditional_router,unmatched_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,—,条件路由,零样本分类
+conditional_router,unmatched_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,相似度计算
+conditional_router,unmatched_corpus,split_corpus,corpus_in,1,Direct,—,条件路由,语料切分
+conditional_router,unmatched_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,词项文档分析
+conditional_router,unmatched_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,—,条件路由,词项年份分析
+conditional_router,unmatched_corpus,tokenize,corpus_in,1,Direct,—,条件路由,切词
+conditional_router,unmatched_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,—,条件路由,主题建模
+conditional_router,unmatched_table,conditional_router,table_in,1,—,Direct,条件路由,条件路由
+conditional_router,unmatched_table,focus_terms,term_table_in,1,—,—,条件路由,聚焦词项
+conditional_router,unmatched_table,join_results,left_table_in,1,—,Direct,条件路由,连接结果表
+conditional_router,unmatched_table,join_results,right_table_in,1,—,Direct,条件路由,连接结果表
+conditional_router,unmatched_table,manual_review_gate,payload_in,1,—,Direct,条件路由,人工复核门禁
+conditional_router,unmatched_table,result_gate,metric_table_in,1,—,Direct,条件路由,结果门禁
+conditional_router,unmatched_table,result_gate,payload_in,1,—,Direct,条件路由,结果门禁
+conditional_router,unmatched_table,save_csv,table_in,1,—,Direct,条件路由,保存 CSV
+conditional_router,unmatched_table,save_html_report,report_in,1,—,Direct,条件路由,保存 HTML 报告
+conditional_router,unmatched_table,save_xlsx,table_in,1,—,Direct,条件路由,保存 XLSX
+cooccurrence_analysis,cooccurrence_table,build_network,cooccurrence_table_in,1,Direct,Direct,共现分析,构建网络
+cooccurrence_analysis,cooccurrence_table,conditional_router,table_in,1,—,Direct,共现分析,条件路由
+cooccurrence_analysis,cooccurrence_table,focus_terms,term_table_in,1,—,—,共现分析,聚焦词项
+cooccurrence_analysis,cooccurrence_table,join_results,left_table_in,1,Direct,Direct,共现分析,连接结果表
+cooccurrence_analysis,cooccurrence_table,join_results,right_table_in,1,Direct,Direct,共现分析,连接结果表
+cooccurrence_analysis,cooccurrence_table,manual_review_gate,payload_in,1,Direct,Direct,共现分析,人工复核门禁
+cooccurrence_analysis,cooccurrence_table,result_gate,metric_table_in,1,Direct,Direct,共现分析,结果门禁
+cooccurrence_analysis,cooccurrence_table,result_gate,payload_in,1,Direct,Direct,共现分析,结果门禁
+cooccurrence_analysis,cooccurrence_table,save_csv,table_in,1,Direct,Direct,共现分析,保存 CSV
+cooccurrence_analysis,cooccurrence_table,save_html_report,report_in,1,Direct,Direct,共现分析,保存 HTML 报告
+cooccurrence_analysis,cooccurrence_table,save_png,render_in,1,Direct,Direct,共现分析,保存 PNG
+cooccurrence_analysis,cooccurrence_table,save_xlsx,table_in,1,Direct,Direct,共现分析,保存 XLSX
+corpus_input,corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,套用词表
+corpus_input,corpus,bucket_by_time,corpus_in,1,Direct,Direct,语料输入,时间分桶
+corpus_input,corpus,clean_text,corpus_in,1,Direct,Direct,语料输入,基础清洗
+corpus_input,corpus,conditional_router,corpus_in,1,Direct,—,语料输入,条件路由
+corpus_input,corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,共现分析
+corpus_input,corpus,deduplicate_documents,corpus_in,1,Direct,Direct,语料输入,文档去重
+corpus_input,corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,文档聚类
+corpus_input,corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,特征词筛选
+corpus_input,corpus,filter_by_metadata,corpus_in,1,Direct,Direct,语料输入,按元数据筛选
+corpus_input,corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,过滤词项
+corpus_input,corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,聚焦词项
+corpus_input,corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,词频统计
+corpus_input,corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,分组比较
+corpus_input,corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,关键性分析
+corpus_input,corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,关键词提取
+corpus_input,corpus,merge_corpora,corpus_in,1,Direct,Direct,语料输入,合并语料
+corpus_input,corpus,normalize_metadata,corpus_in,1,Direct,Direct,语料输入,元数据标准化
+corpus_input,corpus,normalize_text,corpus_in,1,Direct,Direct,语料输入,统一写法
+corpus_input,corpus,sample_corpus,corpus_in,1,Direct,Direct,语料输入,语料抽样
+corpus_input,corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料输入,文本向量
+corpus_input,corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料输入,命名实体识别
+corpus_input,corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料输入,情感分析
+corpus_input,corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料输入,立场识别
+corpus_input,corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料输入,零样本分类
+corpus_input,corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,相似度计算
+corpus_input,corpus,split_corpus,corpus_in,1,Direct,Direct,语料输入,语料切分
+corpus_input,corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,词项文档分析
+corpus_input,corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,词项年份分析
+corpus_input,corpus,tokenize,corpus_in,1,Direct,Direct,语料输入,切词
+corpus_input,corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料输入,主题建模
+deduplicate_documents,deduped_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,套用词表
+deduplicate_documents,deduped_corpus,bucket_by_time,corpus_in,1,Direct,Direct,文档去重,时间分桶
+deduplicate_documents,deduped_corpus,clean_text,corpus_in,1,Direct,Direct,文档去重,基础清洗
+deduplicate_documents,deduped_corpus,conditional_router,corpus_in,1,Direct,—,文档去重,条件路由
+deduplicate_documents,deduped_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,共现分析
+deduplicate_documents,deduped_corpus,deduplicate_documents,corpus_in,1,Direct,Direct,文档去重,文档去重
+deduplicate_documents,deduped_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,文档聚类
+deduplicate_documents,deduped_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,特征词筛选
+deduplicate_documents,deduped_corpus,filter_by_metadata,corpus_in,1,Direct,Direct,文档去重,按元数据筛选
+deduplicate_documents,deduped_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,过滤词项
+deduplicate_documents,deduped_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,聚焦词项
+deduplicate_documents,deduped_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,词频统计
+deduplicate_documents,deduped_corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,分组比较
+deduplicate_documents,deduped_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,关键性分析
+deduplicate_documents,deduped_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,关键词提取
+deduplicate_documents,deduped_corpus,merge_corpora,corpus_in,1,Direct,Direct,文档去重,合并语料
+deduplicate_documents,deduped_corpus,normalize_metadata,corpus_in,1,Direct,Direct,文档去重,元数据标准化
+deduplicate_documents,deduped_corpus,normalize_text,corpus_in,1,Direct,Direct,文档去重,统一写法
+deduplicate_documents,deduped_corpus,sample_corpus,corpus_in,1,Direct,Direct,文档去重,语料抽样
+deduplicate_documents,deduped_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,文档去重,文本向量
+deduplicate_documents,deduped_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,文档去重,命名实体识别
+deduplicate_documents,deduped_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,文档去重,情感分析
+deduplicate_documents,deduped_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,文档去重,立场识别
+deduplicate_documents,deduped_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,文档去重,零样本分类
+deduplicate_documents,deduped_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,相似度计算
+deduplicate_documents,deduped_corpus,split_corpus,corpus_in,1,Direct,Direct,文档去重,语料切分
+deduplicate_documents,deduped_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,词项文档分析
+deduplicate_documents,deduped_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,词项年份分析
+deduplicate_documents,deduped_corpus,tokenize,corpus_in,1,Direct,Direct,文档去重,切词
+deduplicate_documents,deduped_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,文档去重,主题建模
+dictionary_input,dictionary_set,apply_dictionary_rules,dictionary_set_in,1,Direct,Direct,词表输入,套用词表
+dictionary_input,dictionary_set,overlay_dictionary_rules,dictionary_set_in,1,Direct,Direct,词表输入,叠加临时词表规则
+dictionary_input,dictionary_set,select_dictionary_tables,dictionary_set_in,1,Direct,Direct,词表输入,选择词表分表
+document_clustering,document_cluster_table,cluster_evaluation,document_cluster_table_in,1,Direct,Direct,文档聚类,聚类评估
+document_clustering,document_cluster_table,conditional_router,table_in,1,—,Direct,文档聚类,条件路由
+document_clustering,document_cluster_table,focus_terms,term_table_in,1,—,—,文档聚类,聚焦词项
+document_clustering,document_cluster_table,institution_topic_analysis,document_cluster_table_in,1,Direct,Direct,文档聚类,机构主题分析
+document_clustering,document_cluster_table,join_results,left_table_in,1,Direct,Direct,文档聚类,连接结果表
+document_clustering,document_cluster_table,join_results,right_table_in,1,Direct,Direct,文档聚类,连接结果表
+document_clustering,document_cluster_table,manual_review_gate,payload_in,1,Direct,Direct,文档聚类,人工复核门禁
+document_clustering,document_cluster_table,result_gate,metric_table_in,1,Direct,Direct,文档聚类,结果门禁
+document_clustering,document_cluster_table,result_gate,payload_in,1,Direct,Direct,文档聚类,结果门禁
+document_clustering,document_cluster_table,save_csv,table_in,1,Direct,Direct,文档聚类,保存 CSV
+document_clustering,document_cluster_table,save_html_report,report_in,1,Direct,Direct,文档聚类,保存 HTML 报告
+document_clustering,document_cluster_table,save_png,render_in,1,Direct,Direct,文档聚类,保存 PNG
+document_clustering,document_cluster_table,save_xlsx,table_in,1,Direct,Direct,文档聚类,保存 XLSX
+feature_term_selection,feature_term_table,conditional_router,table_in,1,—,Direct,特征词筛选,条件路由
+feature_term_selection,feature_term_table,focus_terms,term_table_in,1,Direct,Direct,特征词筛选,聚焦词项
+feature_term_selection,feature_term_table,join_results,left_table_in,1,Direct,Direct,特征词筛选,连接结果表
+feature_term_selection,feature_term_table,join_results,right_table_in,1,Direct,Direct,特征词筛选,连接结果表
+feature_term_selection,feature_term_table,keyword_clustering,feature_term_table_in,1,Direct,Direct,特征词筛选,关键词聚类
+feature_term_selection,feature_term_table,manual_review_gate,payload_in,1,Direct,Direct,特征词筛选,人工复核门禁
+feature_term_selection,feature_term_table,result_gate,metric_table_in,1,Direct,Direct,特征词筛选,结果门禁
+feature_term_selection,feature_term_table,result_gate,payload_in,1,Direct,Direct,特征词筛选,结果门禁
+feature_term_selection,feature_term_table,save_csv,table_in,1,Direct,Direct,特征词筛选,保存 CSV
+feature_term_selection,feature_term_table,save_html_report,report_in,1,Direct,Direct,特征词筛选,保存 HTML 报告
+feature_term_selection,feature_term_table,save_xlsx,table_in,1,Direct,Direct,特征词筛选,保存 XLSX
+filter_by_metadata,filtered_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,套用词表
+filter_by_metadata,filtered_corpus,bucket_by_time,corpus_in,1,Direct,Direct,按元数据筛选,时间分桶
+filter_by_metadata,filtered_corpus,clean_text,corpus_in,1,Direct,Direct,按元数据筛选,基础清洗
+filter_by_metadata,filtered_corpus,conditional_router,corpus_in,1,Direct,—,按元数据筛选,条件路由
+filter_by_metadata,filtered_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,共现分析
+filter_by_metadata,filtered_corpus,deduplicate_documents,corpus_in,1,Direct,Direct,按元数据筛选,文档去重
+filter_by_metadata,filtered_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,文档聚类
+filter_by_metadata,filtered_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,特征词筛选
+filter_by_metadata,filtered_corpus,filter_by_metadata,corpus_in,1,Direct,Direct,按元数据筛选,按元数据筛选
+filter_by_metadata,filtered_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,过滤词项
+filter_by_metadata,filtered_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,聚焦词项
+filter_by_metadata,filtered_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,词频统计
+filter_by_metadata,filtered_corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,分组比较
+filter_by_metadata,filtered_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,关键性分析
+filter_by_metadata,filtered_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,关键词提取
+filter_by_metadata,filtered_corpus,merge_corpora,corpus_in,1,Direct,Direct,按元数据筛选,合并语料
+filter_by_metadata,filtered_corpus,normalize_metadata,corpus_in,1,Direct,Direct,按元数据筛选,元数据标准化
+filter_by_metadata,filtered_corpus,normalize_text,corpus_in,1,Direct,Direct,按元数据筛选,统一写法
+filter_by_metadata,filtered_corpus,sample_corpus,corpus_in,1,Direct,Direct,按元数据筛选,语料抽样
+filter_by_metadata,filtered_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,按元数据筛选,文本向量
+filter_by_metadata,filtered_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,按元数据筛选,命名实体识别
+filter_by_metadata,filtered_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,按元数据筛选,情感分析
+filter_by_metadata,filtered_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,按元数据筛选,立场识别
+filter_by_metadata,filtered_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,按元数据筛选,零样本分类
+filter_by_metadata,filtered_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,相似度计算
+filter_by_metadata,filtered_corpus,split_corpus,corpus_in,1,Direct,Direct,按元数据筛选,语料切分
+filter_by_metadata,filtered_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,词项文档分析
+filter_by_metadata,filtered_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,词项年份分析
+filter_by_metadata,filtered_corpus,tokenize,corpus_in,1,Direct,Direct,按元数据筛选,切词
+filter_by_metadata,filtered_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,按元数据筛选,主题建模
+filter_terms,filtered_token_corpus,cooccurrence_analysis,token_corpus_in,1,Direct,Direct,过滤词项,共现分析
+filter_terms,filtered_token_corpus,document_clustering,token_corpus_in,1,Direct,Direct,过滤词项,文档聚类
+filter_terms,filtered_token_corpus,feature_term_selection,token_corpus_in,1,Direct,Direct,过滤词项,特征词筛选
+filter_terms,filtered_token_corpus,focus_terms,token_corpus_in,1,Direct,Direct,过滤词项,聚焦词项
+filter_terms,filtered_token_corpus,frequency_statistics,token_corpus_in,1,Direct,Direct,过滤词项,词频统计
+filter_terms,filtered_token_corpus,group_compare,token_corpus_in,1,Direct,Direct,过滤词项,分组比较
+filter_terms,filtered_token_corpus,keyness_analysis,token_corpus_in,1,Direct,Direct,过滤词项,关键性分析
+filter_terms,filtered_token_corpus,keyword_extraction,token_corpus_in,1,Direct,Direct,过滤词项,关键词提取
+filter_terms,filtered_token_corpus,semantic_embedding,token_corpus_in,1,Direct,Direct,过滤词项,文本向量
+filter_terms,filtered_token_corpus,semantic_ner,token_corpus_in,1,Direct,Direct,过滤词项,命名实体识别
+filter_terms,filtered_token_corpus,semantic_sentiment,token_corpus_in,1,Direct,Direct,过滤词项,情感分析
+filter_terms,filtered_token_corpus,semantic_stance,token_corpus_in,1,Direct,Direct,过滤词项,立场识别
+filter_terms,filtered_token_corpus,semantic_zero_shot,token_corpus_in,1,Direct,Direct,过滤词项,零样本分类
+filter_terms,filtered_token_corpus,similarity_analysis,token_corpus_in,1,Direct,Direct,过滤词项,相似度计算
+filter_terms,filtered_token_corpus,term_document_analysis,token_corpus_in,1,Direct,Direct,过滤词项,词项文档分析
+filter_terms,filtered_token_corpus,term_year_analysis,token_corpus_in,1,Direct,Direct,过滤词项,词项年份分析
+filter_terms,filtered_token_corpus,topic_modeling,token_corpus_in,1,Direct,Direct,过滤词项,主题建模
+focus_terms,focus_term_summary,conditional_router,table_in,1,—,Direct,聚焦词项,条件路由
+focus_terms,focus_term_summary,focus_terms,term_table_in,1,—,—,聚焦词项,聚焦词项
+focus_terms,focus_term_summary,join_results,left_table_in,1,Direct,Direct,聚焦词项,连接结果表
+focus_terms,focus_term_summary,join_results,right_table_in,1,Direct,Direct,聚焦词项,连接结果表
+focus_terms,focus_term_summary,manual_review_gate,payload_in,1,Direct,Direct,聚焦词项,人工复核门禁
+focus_terms,focus_term_summary,result_gate,metric_table_in,1,Direct,Direct,聚焦词项,结果门禁
+focus_terms,focus_term_summary,result_gate,payload_in,1,Direct,Direct,聚焦词项,结果门禁
+focus_terms,focus_term_summary,save_csv,table_in,1,Direct,Direct,聚焦词项,保存 CSV
+focus_terms,focus_term_summary,save_html_report,report_in,1,Direct,Direct,聚焦词项,保存 HTML 报告
+focus_terms,focus_term_summary,save_xlsx,table_in,1,Direct,Direct,聚焦词项,保存 XLSX
+focus_terms,focused_token_corpus,cooccurrence_analysis,token_corpus_in,1,Direct,Direct,聚焦词项,共现分析
+focus_terms,focused_token_corpus,document_clustering,token_corpus_in,1,—,—,聚焦词项,文档聚类
+focus_terms,focused_token_corpus,feature_term_selection,token_corpus_in,1,—,—,聚焦词项,特征词筛选
+focus_terms,focused_token_corpus,focus_terms,token_corpus_in,1,—,—,聚焦词项,聚焦词项
+focus_terms,focused_token_corpus,frequency_statistics,token_corpus_in,1,Direct,Direct,聚焦词项,词频统计
+focus_terms,focused_token_corpus,group_compare,token_corpus_in,1,Direct,Direct,聚焦词项,分组比较
+focus_terms,focused_token_corpus,keyness_analysis,token_corpus_in,1,Direct,Direct,聚焦词项,关键性分析
+focus_terms,focused_token_corpus,keyword_extraction,token_corpus_in,1,—,—,聚焦词项,关键词提取
+focus_terms,focused_token_corpus,semantic_embedding,token_corpus_in,1,—,—,聚焦词项,文本向量
+focus_terms,focused_token_corpus,semantic_ner,token_corpus_in,1,—,—,聚焦词项,命名实体识别
+focus_terms,focused_token_corpus,semantic_sentiment,token_corpus_in,1,—,—,聚焦词项,情感分析
+focus_terms,focused_token_corpus,semantic_stance,token_corpus_in,1,—,—,聚焦词项,立场识别
+focus_terms,focused_token_corpus,semantic_zero_shot,token_corpus_in,1,—,—,聚焦词项,零样本分类
+focus_terms,focused_token_corpus,similarity_analysis,token_corpus_in,1,—,—,聚焦词项,相似度计算
+focus_terms,focused_token_corpus,term_document_analysis,token_corpus_in,1,Direct,Direct,聚焦词项,词项文档分析
+focus_terms,focused_token_corpus,term_year_analysis,token_corpus_in,1,Direct,Direct,聚焦词项,词项年份分析
+focus_terms,focused_token_corpus,topic_modeling,token_corpus_in,1,—,—,聚焦词项,主题建模
+frequency_statistics,frequency_table,conditional_router,table_in,1,—,Direct,词频统计,条件路由
+frequency_statistics,frequency_table,focus_terms,term_table_in,1,—,—,词频统计,聚焦词项
+frequency_statistics,frequency_table,join_results,left_table_in,1,Direct,Direct,词频统计,连接结果表
+frequency_statistics,frequency_table,join_results,right_table_in,1,Direct,Direct,词频统计,连接结果表
+frequency_statistics,frequency_table,manual_review_gate,payload_in,1,Direct,Direct,词频统计,人工复核门禁
+frequency_statistics,frequency_table,result_gate,metric_table_in,1,Direct,Direct,词频统计,结果门禁
+frequency_statistics,frequency_table,result_gate,payload_in,1,Direct,Direct,词频统计,结果门禁
+frequency_statistics,frequency_table,save_csv,table_in,1,Direct,Direct,词频统计,保存 CSV
+frequency_statistics,frequency_table,save_html_report,report_in,1,Direct,Direct,词频统计,保存 HTML 报告
+frequency_statistics,frequency_table,save_png,render_in,1,Direct,Direct,词频统计,保存 PNG
+frequency_statistics,frequency_table,save_xlsx,table_in,1,Direct,Direct,词频统计,保存 XLSX
+graph_metrics,graph_metric_table,conditional_router,table_in,1,—,Direct,网络指标,条件路由
+graph_metrics,graph_metric_table,focus_terms,term_table_in,1,—,—,网络指标,聚焦词项
+graph_metrics,graph_metric_table,join_results,left_table_in,1,Direct,Direct,网络指标,连接结果表
+graph_metrics,graph_metric_table,join_results,right_table_in,1,Direct,Direct,网络指标,连接结果表
+graph_metrics,graph_metric_table,manual_review_gate,payload_in,1,Direct,Direct,网络指标,人工复核门禁
+graph_metrics,graph_metric_table,result_gate,metric_table_in,1,Direct,Direct,网络指标,结果门禁
+graph_metrics,graph_metric_table,result_gate,payload_in,1,Direct,Direct,网络指标,结果门禁
+graph_metrics,graph_metric_table,save_csv,table_in,1,Direct,Direct,网络指标,保存 CSV
+graph_metrics,graph_metric_table,save_html_report,report_in,1,Direct,Direct,网络指标,保存 HTML 报告
+graph_metrics,graph_metric_table,save_xlsx,table_in,1,Direct,Direct,网络指标,保存 XLSX
+graph_metrics,graph_metric_table,technology_indicators,graph_metric_table_in,1,Direct,Direct,网络指标,技术指标
+group_compare,group_metric_table,conditional_router,table_in,1,—,Direct,分组比较,条件路由
+group_compare,group_metric_table,focus_terms,term_table_in,1,—,—,分组比较,聚焦词项
+group_compare,group_metric_table,join_results,left_table_in,1,Direct,Direct,分组比较,连接结果表
+group_compare,group_metric_table,join_results,right_table_in,1,Direct,Direct,分组比较,连接结果表
+group_compare,group_metric_table,manual_review_gate,payload_in,1,Direct,Direct,分组比较,人工复核门禁
+group_compare,group_metric_table,result_gate,metric_table_in,1,Direct,Direct,分组比较,结果门禁
+group_compare,group_metric_table,result_gate,payload_in,1,Direct,Direct,分组比较,结果门禁
+group_compare,group_metric_table,save_csv,table_in,1,Direct,Direct,分组比较,保存 CSV
+group_compare,group_metric_table,save_html_report,report_in,1,Direct,Direct,分组比较,保存 HTML 报告
+group_compare,group_metric_table,save_xlsx,table_in,1,Direct,Direct,分组比较,保存 XLSX
+institution_keyword_analysis,institution_keyword_table,conditional_router,table_in,1,—,Direct,机构关键词分析,条件路由
+institution_keyword_analysis,institution_keyword_table,focus_terms,term_table_in,1,—,—,机构关键词分析,聚焦词项
+institution_keyword_analysis,institution_keyword_table,join_results,left_table_in,1,Direct,Direct,机构关键词分析,连接结果表
+institution_keyword_analysis,institution_keyword_table,join_results,right_table_in,1,Direct,Direct,机构关键词分析,连接结果表
+institution_keyword_analysis,institution_keyword_table,manual_review_gate,payload_in,1,Direct,Direct,机构关键词分析,人工复核门禁
+institution_keyword_analysis,institution_keyword_table,result_gate,metric_table_in,1,Direct,Direct,机构关键词分析,结果门禁
+institution_keyword_analysis,institution_keyword_table,result_gate,payload_in,1,Direct,Direct,机构关键词分析,结果门禁
+institution_keyword_analysis,institution_keyword_table,save_csv,table_in,1,Direct,Direct,机构关键词分析,保存 CSV
+institution_keyword_analysis,institution_keyword_table,save_html_report,report_in,1,Direct,Direct,机构关键词分析,保存 HTML 报告
+institution_keyword_analysis,institution_keyword_table,save_xlsx,table_in,1,Direct,Direct,机构关键词分析,保存 XLSX
+institution_topic_analysis,institution_topic_table,conditional_router,table_in,1,—,Direct,机构主题分析,条件路由
+institution_topic_analysis,institution_topic_table,focus_terms,term_table_in,1,—,—,机构主题分析,聚焦词项
+institution_topic_analysis,institution_topic_table,join_results,left_table_in,1,Direct,Direct,机构主题分析,连接结果表
+institution_topic_analysis,institution_topic_table,join_results,right_table_in,1,Direct,Direct,机构主题分析,连接结果表
+institution_topic_analysis,institution_topic_table,manual_review_gate,payload_in,1,Direct,Direct,机构主题分析,人工复核门禁
+institution_topic_analysis,institution_topic_table,result_gate,metric_table_in,1,Direct,Direct,机构主题分析,结果门禁
+institution_topic_analysis,institution_topic_table,result_gate,payload_in,1,Direct,Direct,机构主题分析,结果门禁
+institution_topic_analysis,institution_topic_table,save_csv,table_in,1,Direct,Direct,机构主题分析,保存 CSV
+institution_topic_analysis,institution_topic_table,save_html_report,report_in,1,Direct,Direct,机构主题分析,保存 HTML 报告
+institution_topic_analysis,institution_topic_table,save_png,render_in,1,Direct,Direct,机构主题分析,保存 PNG
+institution_topic_analysis,institution_topic_table,save_xlsx,table_in,1,Direct,Direct,机构主题分析,保存 XLSX
+join_results,joined_table,conditional_router,table_in,1,—,Direct,连接结果表,条件路由
+join_results,joined_table,focus_terms,term_table_in,1,—,—,连接结果表,聚焦词项
+join_results,joined_table,join_results,left_table_in,1,Direct,Direct,连接结果表,连接结果表
+join_results,joined_table,join_results,right_table_in,1,Direct,Direct,连接结果表,连接结果表
+join_results,joined_table,manual_review_gate,payload_in,1,Direct,Direct,连接结果表,人工复核门禁
+join_results,joined_table,result_gate,metric_table_in,1,Direct,Direct,连接结果表,结果门禁
+join_results,joined_table,result_gate,payload_in,1,Direct,Direct,连接结果表,结果门禁
+join_results,joined_table,save_csv,table_in,1,Direct,Direct,连接结果表,保存 CSV
+join_results,joined_table,save_html_report,report_in,1,Direct,Direct,连接结果表,保存 HTML 报告
+join_results,joined_table,save_xlsx,table_in,1,Direct,Direct,连接结果表,保存 XLSX
+keyness_analysis,keyness_table,conditional_router,table_in,1,—,Direct,关键性分析,条件路由
+keyness_analysis,keyness_table,focus_terms,term_table_in,1,—,—,关键性分析,聚焦词项
+keyness_analysis,keyness_table,join_results,left_table_in,1,Direct,Direct,关键性分析,连接结果表
+keyness_analysis,keyness_table,join_results,right_table_in,1,Direct,Direct,关键性分析,连接结果表
+keyness_analysis,keyness_table,manual_review_gate,payload_in,1,Direct,Direct,关键性分析,人工复核门禁
+keyness_analysis,keyness_table,result_gate,metric_table_in,1,Direct,Direct,关键性分析,结果门禁
+keyness_analysis,keyness_table,result_gate,payload_in,1,Direct,Direct,关键性分析,结果门禁
+keyness_analysis,keyness_table,save_csv,table_in,1,Direct,Direct,关键性分析,保存 CSV
+keyness_analysis,keyness_table,save_html_report,report_in,1,Direct,Direct,关键性分析,保存 HTML 报告
+keyness_analysis,keyness_table,save_xlsx,table_in,1,Direct,Direct,关键性分析,保存 XLSX
+keyword_clustering,keyword_cluster_table,conditional_router,table_in,1,—,Direct,关键词聚类,条件路由
+keyword_clustering,keyword_cluster_table,focus_terms,term_table_in,1,—,—,关键词聚类,聚焦词项
+keyword_clustering,keyword_cluster_table,institution_topic_analysis,keyword_cluster_table_in,1,Direct,Direct,关键词聚类,机构主题分析
+keyword_clustering,keyword_cluster_table,join_results,left_table_in,1,Direct,Direct,关键词聚类,连接结果表
+keyword_clustering,keyword_cluster_table,join_results,right_table_in,1,Direct,Direct,关键词聚类,连接结果表
+keyword_clustering,keyword_cluster_table,manual_review_gate,payload_in,1,Direct,Direct,关键词聚类,人工复核门禁
+keyword_clustering,keyword_cluster_table,result_gate,metric_table_in,1,Direct,Direct,关键词聚类,结果门禁
+keyword_clustering,keyword_cluster_table,result_gate,payload_in,1,Direct,Direct,关键词聚类,结果门禁
+keyword_clustering,keyword_cluster_table,save_csv,table_in,1,Direct,Direct,关键词聚类,保存 CSV
+keyword_clustering,keyword_cluster_table,save_html_report,report_in,1,Direct,Direct,关键词聚类,保存 HTML 报告
+keyword_clustering,keyword_cluster_table,save_png,render_in,1,Direct,Direct,关键词聚类,保存 PNG
+keyword_clustering,keyword_cluster_table,save_xlsx,table_in,1,Direct,Direct,关键词聚类,保存 XLSX
+keyword_extraction,keyword_table,conditional_router,table_in,1,—,Direct,关键词提取,条件路由
+keyword_extraction,keyword_table,focus_terms,term_table_in,1,Direct,Direct,关键词提取,聚焦词项
+keyword_extraction,keyword_table,institution_keyword_analysis,keyword_table_in,1,Direct,Direct,关键词提取,机构关键词分析
+keyword_extraction,keyword_table,join_results,left_table_in,1,Direct,Direct,关键词提取,连接结果表
+keyword_extraction,keyword_table,join_results,right_table_in,1,Direct,Direct,关键词提取,连接结果表
+keyword_extraction,keyword_table,manual_review_gate,payload_in,1,Direct,Direct,关键词提取,人工复核门禁
+keyword_extraction,keyword_table,result_gate,metric_table_in,1,Direct,Direct,关键词提取,结果门禁
+keyword_extraction,keyword_table,result_gate,payload_in,1,Direct,Direct,关键词提取,结果门禁
+keyword_extraction,keyword_table,save_csv,table_in,1,Direct,Direct,关键词提取,保存 CSV
+keyword_extraction,keyword_table,save_html_report,report_in,1,Direct,Direct,关键词提取,保存 HTML 报告
+keyword_extraction,keyword_table,save_png,render_in,1,Direct,Direct,关键词提取,保存 PNG
+keyword_extraction,keyword_table,save_xlsx,table_in,1,Direct,Direct,关键词提取,保存 XLSX
+link_prediction,link_prediction_table,conditional_router,table_in,1,—,Direct,链接预测,条件路由
+link_prediction,link_prediction_table,focus_terms,term_table_in,1,—,—,链接预测,聚焦词项
+link_prediction,link_prediction_table,join_results,left_table_in,1,Direct,Direct,链接预测,连接结果表
+link_prediction,link_prediction_table,join_results,right_table_in,1,Direct,Direct,链接预测,连接结果表
+link_prediction,link_prediction_table,manual_review_gate,payload_in,1,Direct,Direct,链接预测,人工复核门禁
+link_prediction,link_prediction_table,result_gate,metric_table_in,1,Direct,Direct,链接预测,结果门禁
+link_prediction,link_prediction_table,result_gate,payload_in,1,Direct,Direct,链接预测,结果门禁
+link_prediction,link_prediction_table,save_csv,table_in,1,Direct,Direct,链接预测,保存 CSV
+link_prediction,link_prediction_table,save_html_report,report_in,1,Direct,Direct,链接预测,保存 HTML 报告
+link_prediction,link_prediction_table,save_xlsx,table_in,1,Direct,Direct,链接预测,保存 XLSX
+main_path_analysis,main_path_table,conditional_router,table_in,1,—,Direct,主路径分析,条件路由
+main_path_analysis,main_path_table,focus_terms,term_table_in,1,—,—,主路径分析,聚焦词项
+main_path_analysis,main_path_table,join_results,left_table_in,1,Direct,Direct,主路径分析,连接结果表
+main_path_analysis,main_path_table,join_results,right_table_in,1,Direct,Direct,主路径分析,连接结果表
+main_path_analysis,main_path_table,manual_review_gate,payload_in,1,Direct,Direct,主路径分析,人工复核门禁
+main_path_analysis,main_path_table,result_gate,metric_table_in,1,Direct,Direct,主路径分析,结果门禁
+main_path_analysis,main_path_table,result_gate,payload_in,1,Direct,Direct,主路径分析,结果门禁
+main_path_analysis,main_path_table,save_csv,table_in,1,Direct,Direct,主路径分析,保存 CSV
+main_path_analysis,main_path_table,save_html_report,report_in,1,Direct,Direct,主路径分析,保存 HTML 报告
+main_path_analysis,main_path_table,save_xlsx,table_in,1,Direct,Direct,主路径分析,保存 XLSX
+manual_review_gate,approved_payload,conditional_router,table_in,1,—,Direct,人工复核门禁,条件路由
+manual_review_gate,approved_payload,focus_terms,term_table_in,1,—,—,人工复核门禁,聚焦词项
+manual_review_gate,approved_payload,join_results,left_table_in,1,Direct,Direct,人工复核门禁,连接结果表
+manual_review_gate,approved_payload,join_results,right_table_in,1,Direct,Direct,人工复核门禁,连接结果表
+manual_review_gate,approved_payload,manual_review_gate,payload_in,1,Direct,Direct,人工复核门禁,人工复核门禁
+manual_review_gate,approved_payload,result_gate,metric_table_in,1,Direct,Direct,人工复核门禁,结果门禁
+manual_review_gate,approved_payload,result_gate,payload_in,1,Direct,Direct,人工复核门禁,结果门禁
+manual_review_gate,approved_payload,save_csv,table_in,1,Direct,Direct,人工复核门禁,保存 CSV
+manual_review_gate,approved_payload,save_html_report,report_in,1,Direct,Direct,人工复核门禁,保存 HTML 报告
+manual_review_gate,approved_payload,save_xlsx,table_in,1,Direct,Direct,人工复核门禁,保存 XLSX
+manual_review_gate,blocked_payload,conditional_router,table_in,1,—,Direct,人工复核门禁,条件路由
+manual_review_gate,blocked_payload,focus_terms,term_table_in,1,—,—,人工复核门禁,聚焦词项
+manual_review_gate,blocked_payload,join_results,left_table_in,1,Direct,Direct,人工复核门禁,连接结果表
+manual_review_gate,blocked_payload,join_results,right_table_in,1,Direct,Direct,人工复核门禁,连接结果表
+manual_review_gate,blocked_payload,manual_review_gate,payload_in,1,Direct,Direct,人工复核门禁,人工复核门禁
+manual_review_gate,blocked_payload,result_gate,metric_table_in,1,Direct,Direct,人工复核门禁,结果门禁
+manual_review_gate,blocked_payload,result_gate,payload_in,1,Direct,Direct,人工复核门禁,结果门禁
+manual_review_gate,blocked_payload,save_csv,table_in,1,Direct,Direct,人工复核门禁,保存 CSV
+manual_review_gate,blocked_payload,save_html_report,report_in,1,Direct,Direct,人工复核门禁,保存 HTML 报告
+manual_review_gate,blocked_payload,save_xlsx,table_in,1,Direct,Direct,人工复核门禁,保存 XLSX
+manual_review_gate,review_gate_summary,conditional_router,table_in,1,—,Direct,人工复核门禁,条件路由
+manual_review_gate,review_gate_summary,focus_terms,term_table_in,1,—,—,人工复核门禁,聚焦词项
+manual_review_gate,review_gate_summary,join_results,left_table_in,1,Direct,Direct,人工复核门禁,连接结果表
+manual_review_gate,review_gate_summary,join_results,right_table_in,1,Direct,Direct,人工复核门禁,连接结果表
+manual_review_gate,review_gate_summary,manual_review_gate,payload_in,1,Direct,Direct,人工复核门禁,人工复核门禁
+manual_review_gate,review_gate_summary,result_gate,metric_table_in,1,Direct,Direct,人工复核门禁,结果门禁
+manual_review_gate,review_gate_summary,result_gate,payload_in,1,Direct,Direct,人工复核门禁,结果门禁
+manual_review_gate,review_gate_summary,save_csv,table_in,1,Direct,Direct,人工复核门禁,保存 CSV
+manual_review_gate,review_gate_summary,save_html_report,report_in,1,Direct,Direct,人工复核门禁,保存 HTML 报告
+manual_review_gate,review_gate_summary,save_xlsx,table_in,1,Direct,Direct,人工复核门禁,保存 XLSX
+merge_corpora,corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,套用词表
+merge_corpora,corpus,bucket_by_time,corpus_in,1,Direct,Direct,合并语料,时间分桶
+merge_corpora,corpus,clean_text,corpus_in,1,Direct,Direct,合并语料,基础清洗
+merge_corpora,corpus,conditional_router,corpus_in,1,Direct,—,合并语料,条件路由
+merge_corpora,corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,共现分析
+merge_corpora,corpus,deduplicate_documents,corpus_in,1,Direct,Direct,合并语料,文档去重
+merge_corpora,corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,文档聚类
+merge_corpora,corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,特征词筛选
+merge_corpora,corpus,filter_by_metadata,corpus_in,1,Direct,Direct,合并语料,按元数据筛选
+merge_corpora,corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,过滤词项
+merge_corpora,corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,聚焦词项
+merge_corpora,corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,词频统计
+merge_corpora,corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,分组比较
+merge_corpora,corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,关键性分析
+merge_corpora,corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,关键词提取
+merge_corpora,corpus,merge_corpora,corpus_in,1,Direct,Direct,合并语料,合并语料
+merge_corpora,corpus,normalize_metadata,corpus_in,1,Direct,Direct,合并语料,元数据标准化
+merge_corpora,corpus,normalize_text,corpus_in,1,Direct,Direct,合并语料,统一写法
+merge_corpora,corpus,sample_corpus,corpus_in,1,Direct,Direct,合并语料,语料抽样
+merge_corpora,corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,合并语料,文本向量
+merge_corpora,corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,合并语料,命名实体识别
+merge_corpora,corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,合并语料,情感分析
+merge_corpora,corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,合并语料,立场识别
+merge_corpora,corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,合并语料,零样本分类
+merge_corpora,corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,相似度计算
+merge_corpora,corpus,split_corpus,corpus_in,1,Direct,Direct,合并语料,语料切分
+merge_corpora,corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,词项文档分析
+merge_corpora,corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,词项年份分析
+merge_corpora,corpus,tokenize,corpus_in,1,Direct,Direct,合并语料,切词
+merge_corpora,corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,合并语料,主题建模
+normalize_metadata,metadata_audit_table,conditional_router,table_in,1,—,Direct,元数据标准化,条件路由
+normalize_metadata,metadata_audit_table,focus_terms,term_table_in,1,—,—,元数据标准化,聚焦词项
+normalize_metadata,metadata_audit_table,join_results,left_table_in,1,Direct,Direct,元数据标准化,连接结果表
+normalize_metadata,metadata_audit_table,join_results,right_table_in,1,Direct,Direct,元数据标准化,连接结果表
+normalize_metadata,metadata_audit_table,manual_review_gate,payload_in,1,Direct,Direct,元数据标准化,人工复核门禁
+normalize_metadata,metadata_audit_table,result_gate,metric_table_in,1,Direct,Direct,元数据标准化,结果门禁
+normalize_metadata,metadata_audit_table,result_gate,payload_in,1,Direct,Direct,元数据标准化,结果门禁
+normalize_metadata,metadata_audit_table,save_csv,table_in,1,Direct,Direct,元数据标准化,保存 CSV
+normalize_metadata,metadata_audit_table,save_html_report,report_in,1,Direct,Direct,元数据标准化,保存 HTML 报告
+normalize_metadata,metadata_audit_table,save_xlsx,table_in,1,Direct,Direct,元数据标准化,保存 XLSX
+normalize_metadata,normalized_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,套用词表
+normalize_metadata,normalized_corpus,bucket_by_time,corpus_in,1,Direct,Direct,元数据标准化,时间分桶
+normalize_metadata,normalized_corpus,clean_text,corpus_in,1,Direct,Direct,元数据标准化,基础清洗
+normalize_metadata,normalized_corpus,conditional_router,corpus_in,1,Direct,—,元数据标准化,条件路由
+normalize_metadata,normalized_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,共现分析
+normalize_metadata,normalized_corpus,deduplicate_documents,corpus_in,1,Direct,Direct,元数据标准化,文档去重
+normalize_metadata,normalized_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,文档聚类
+normalize_metadata,normalized_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,特征词筛选
+normalize_metadata,normalized_corpus,filter_by_metadata,corpus_in,1,Direct,Direct,元数据标准化,按元数据筛选
+normalize_metadata,normalized_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,过滤词项
+normalize_metadata,normalized_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,聚焦词项
+normalize_metadata,normalized_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,词频统计
+normalize_metadata,normalized_corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,分组比较
+normalize_metadata,normalized_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,关键性分析
+normalize_metadata,normalized_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,关键词提取
+normalize_metadata,normalized_corpus,merge_corpora,corpus_in,1,Direct,Direct,元数据标准化,合并语料
+normalize_metadata,normalized_corpus,normalize_metadata,corpus_in,1,Direct,Direct,元数据标准化,元数据标准化
+normalize_metadata,normalized_corpus,normalize_text,corpus_in,1,Direct,Direct,元数据标准化,统一写法
+normalize_metadata,normalized_corpus,sample_corpus,corpus_in,1,Direct,Direct,元数据标准化,语料抽样
+normalize_metadata,normalized_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,元数据标准化,文本向量
+normalize_metadata,normalized_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,元数据标准化,命名实体识别
+normalize_metadata,normalized_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,元数据标准化,情感分析
+normalize_metadata,normalized_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,元数据标准化,立场识别
+normalize_metadata,normalized_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,元数据标准化,零样本分类
+normalize_metadata,normalized_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,相似度计算
+normalize_metadata,normalized_corpus,split_corpus,corpus_in,1,Direct,Direct,元数据标准化,语料切分
+normalize_metadata,normalized_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,词项文档分析
+normalize_metadata,normalized_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,词项年份分析
+normalize_metadata,normalized_corpus,tokenize,corpus_in,1,Direct,Direct,元数据标准化,切词
+normalize_metadata,normalized_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,元数据标准化,主题建模
+normalize_text,audit_table,conditional_router,table_in,1,—,Direct,统一写法,条件路由
+normalize_text,audit_table,focus_terms,term_table_in,1,—,—,统一写法,聚焦词项
+normalize_text,audit_table,join_results,left_table_in,1,Direct,Direct,统一写法,连接结果表
+normalize_text,audit_table,join_results,right_table_in,1,Direct,Direct,统一写法,连接结果表
+normalize_text,audit_table,manual_review_gate,payload_in,1,Direct,Direct,统一写法,人工复核门禁
+normalize_text,audit_table,result_gate,metric_table_in,1,Direct,Direct,统一写法,结果门禁
+normalize_text,audit_table,result_gate,payload_in,1,Direct,Direct,统一写法,结果门禁
+normalize_text,audit_table,save_csv,table_in,1,Direct,Direct,统一写法,保存 CSV
+normalize_text,audit_table,save_html_report,report_in,1,Direct,Direct,统一写法,保存 HTML 报告
+normalize_text,audit_table,save_xlsx,table_in,1,Direct,Direct,统一写法,保存 XLSX
+normalize_text,normalized_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,套用词表
+normalize_text,normalized_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,共现分析
+normalize_text,normalized_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,文档聚类
+normalize_text,normalized_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,特征词筛选
+normalize_text,normalized_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,过滤词项
+normalize_text,normalized_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,聚焦词项
+normalize_text,normalized_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,词频统计
+normalize_text,normalized_corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,分组比较
+normalize_text,normalized_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,关键性分析
+normalize_text,normalized_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,关键词提取
+normalize_text,normalized_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,统一写法,文本向量
+normalize_text,normalized_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,统一写法,命名实体识别
+normalize_text,normalized_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,统一写法,情感分析
+normalize_text,normalized_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,统一写法,立场识别
+normalize_text,normalized_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,统一写法,零样本分类
+normalize_text,normalized_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,相似度计算
+normalize_text,normalized_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,词项文档分析
+normalize_text,normalized_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,词项年份分析
+normalize_text,normalized_corpus,tokenize,corpus_in,1,Direct,Direct,统一写法,切词
+normalize_text,normalized_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,统一写法,主题建模
+overlay_dictionary_rules,dictionary_set,apply_dictionary_rules,dictionary_set_in,1,Direct,Direct,叠加临时词表规则,套用词表
+overlay_dictionary_rules,dictionary_set,overlay_dictionary_rules,dictionary_set_in,1,Direct,Direct,叠加临时词表规则,叠加临时词表规则
+overlay_dictionary_rules,dictionary_set,select_dictionary_tables,dictionary_set_in,1,Direct,Direct,叠加临时词表规则,选择词表分表
+result_gate,blocked_table,conditional_router,table_in,1,—,Direct,结果门禁,条件路由
+result_gate,blocked_table,focus_terms,term_table_in,1,—,—,结果门禁,聚焦词项
+result_gate,blocked_table,join_results,left_table_in,1,Direct,Direct,结果门禁,连接结果表
+result_gate,blocked_table,join_results,right_table_in,1,Direct,Direct,结果门禁,连接结果表
+result_gate,blocked_table,manual_review_gate,payload_in,1,Direct,Direct,结果门禁,人工复核门禁
+result_gate,blocked_table,result_gate,metric_table_in,1,Direct,Direct,结果门禁,结果门禁
+result_gate,blocked_table,result_gate,payload_in,1,Direct,Direct,结果门禁,结果门禁
+result_gate,blocked_table,save_csv,table_in,1,Direct,Direct,结果门禁,保存 CSV
+result_gate,blocked_table,save_html_report,report_in,1,Direct,Direct,结果门禁,保存 HTML 报告
+result_gate,blocked_table,save_xlsx,table_in,1,Direct,Direct,结果门禁,保存 XLSX
+result_gate,gate_summary,conditional_router,table_in,1,—,Direct,结果门禁,条件路由
+result_gate,gate_summary,focus_terms,term_table_in,1,—,—,结果门禁,聚焦词项
+result_gate,gate_summary,join_results,left_table_in,1,Direct,Direct,结果门禁,连接结果表
+result_gate,gate_summary,join_results,right_table_in,1,Direct,Direct,结果门禁,连接结果表
+result_gate,gate_summary,manual_review_gate,payload_in,1,Direct,Direct,结果门禁,人工复核门禁
+result_gate,gate_summary,result_gate,metric_table_in,1,Direct,Direct,结果门禁,结果门禁
+result_gate,gate_summary,result_gate,payload_in,1,Direct,Direct,结果门禁,结果门禁
+result_gate,gate_summary,save_csv,table_in,1,Direct,Direct,结果门禁,保存 CSV
+result_gate,gate_summary,save_html_report,report_in,1,Direct,Direct,结果门禁,保存 HTML 报告
+result_gate,gate_summary,save_xlsx,table_in,1,Direct,Direct,结果门禁,保存 XLSX
+result_gate,passed_table,conditional_router,table_in,1,—,Direct,结果门禁,条件路由
+result_gate,passed_table,focus_terms,term_table_in,1,—,—,结果门禁,聚焦词项
+result_gate,passed_table,join_results,left_table_in,1,Direct,Direct,结果门禁,连接结果表
+result_gate,passed_table,join_results,right_table_in,1,Direct,Direct,结果门禁,连接结果表
+result_gate,passed_table,manual_review_gate,payload_in,1,Direct,Direct,结果门禁,人工复核门禁
+result_gate,passed_table,result_gate,metric_table_in,1,Direct,Direct,结果门禁,结果门禁
+result_gate,passed_table,result_gate,payload_in,1,Direct,Direct,结果门禁,结果门禁
+result_gate,passed_table,save_csv,table_in,1,Direct,Direct,结果门禁,保存 CSV
+result_gate,passed_table,save_html_report,report_in,1,Direct,Direct,结果门禁,保存 HTML 报告
+result_gate,passed_table,save_xlsx,table_in,1,Direct,Direct,结果门禁,保存 XLSX
+sample_corpus,sampled_corpus,apply_dictionary_rules,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,套用词表
+sample_corpus,sampled_corpus,bucket_by_time,corpus_in,1,Direct,Direct,语料抽样,时间分桶
+sample_corpus,sampled_corpus,clean_text,corpus_in,1,Direct,Direct,语料抽样,基础清洗
+sample_corpus,sampled_corpus,conditional_router,corpus_in,1,Direct,—,语料抽样,条件路由
+sample_corpus,sampled_corpus,cooccurrence_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,共现分析
+sample_corpus,sampled_corpus,deduplicate_documents,corpus_in,1,Direct,Direct,语料抽样,文档去重
+sample_corpus,sampled_corpus,document_clustering,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,文档聚类
+sample_corpus,sampled_corpus,feature_term_selection,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,特征词筛选
+sample_corpus,sampled_corpus,filter_by_metadata,corpus_in,1,Direct,Direct,语料抽样,按元数据筛选
+sample_corpus,sampled_corpus,filter_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,过滤词项
+sample_corpus,sampled_corpus,focus_terms,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,聚焦词项
+sample_corpus,sampled_corpus,frequency_statistics,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,词频统计
+sample_corpus,sampled_corpus,group_compare,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,分组比较
+sample_corpus,sampled_corpus,keyness_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,关键性分析
+sample_corpus,sampled_corpus,keyword_extraction,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,关键词提取
+sample_corpus,sampled_corpus,merge_corpora,corpus_in,1,Direct,Direct,语料抽样,合并语料
+sample_corpus,sampled_corpus,normalize_metadata,corpus_in,1,Direct,Direct,语料抽样,元数据标准化
+sample_corpus,sampled_corpus,normalize_text,corpus_in,1,Direct,Direct,语料抽样,统一写法
+sample_corpus,sampled_corpus,sample_corpus,corpus_in,1,Direct,Direct,语料抽样,语料抽样
+sample_corpus,sampled_corpus,semantic_embedding,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料抽样,文本向量
+sample_corpus,sampled_corpus,semantic_ner,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料抽样,命名实体识别
+sample_corpus,sampled_corpus,semantic_sentiment,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料抽样,情感分析
+sample_corpus,sampled_corpus,semantic_stance,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料抽样,立场识别
+sample_corpus,sampled_corpus,semantic_zero_shot,token_corpus_in,0,InsertTokenizer,InsertTokenizer,语料抽样,零样本分类
+sample_corpus,sampled_corpus,similarity_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,相似度计算
+sample_corpus,sampled_corpus,split_corpus,corpus_in,1,Direct,Direct,语料抽样,语料切分
+sample_corpus,sampled_corpus,term_document_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,词项文档分析
+sample_corpus,sampled_corpus,term_year_analysis,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,词项年份分析
+sample_corpus,sampled_corpus,tokenize,corpus_in,1,Direct,Direct,语料抽样,切词
+sample_corpus,sampled_corpus,topic_modeling,token_corpus_in,1,InsertTokenizer,InsertTokenizer,语料抽样,主题建模
+select_dictionary_tables,dictionary_set,apply_dictionary_rules,dictionary_set_in,1,Direct,Direct,选择词表分表,套用词表
+select_dictionary_tables,dictionary_set,overlay_dictionary_rules,dictionary_set_in,1,Direct,Direct,选择词表分表,叠加临时词表规则
+select_dictionary_tables,dictionary_set,select_dictionary_tables,dictionary_set_in,1,Direct,Direct,选择词表分表,选择词表分表
+semantic_clusters,semantic_clusters,conditional_router,table_in,1,—,Direct,语义聚类,条件路由
+semantic_clusters,semantic_clusters,focus_terms,term_table_in,1,—,—,语义聚类,聚焦词项
+semantic_clusters,semantic_clusters,join_results,left_table_in,1,Direct,Direct,语义聚类,连接结果表
+semantic_clusters,semantic_clusters,join_results,right_table_in,1,Direct,Direct,语义聚类,连接结果表
+semantic_clusters,semantic_clusters,manual_review_gate,payload_in,1,Direct,Direct,语义聚类,人工复核门禁
+semantic_clusters,semantic_clusters,result_gate,metric_table_in,1,Direct,Direct,语义聚类,结果门禁
+semantic_clusters,semantic_clusters,result_gate,payload_in,1,Direct,Direct,语义聚类,结果门禁
+semantic_clusters,semantic_clusters,save_csv,table_in,1,Direct,Direct,语义聚类,保存 CSV
+semantic_clusters,semantic_clusters,save_html_report,report_in,1,Direct,Direct,语义聚类,保存 HTML 报告
+semantic_clusters,semantic_clusters,save_png,render_in,1,Direct,Direct,语义聚类,保存 PNG
+semantic_clusters,semantic_clusters,save_xlsx,table_in,1,Direct,Direct,语义聚类,保存 XLSX
+semantic_duplicates,semantic_duplicates,conditional_router,table_in,1,—,Direct,语义去重,条件路由
+semantic_duplicates,semantic_duplicates,focus_terms,term_table_in,1,—,—,语义去重,聚焦词项
+semantic_duplicates,semantic_duplicates,join_results,left_table_in,1,Direct,Direct,语义去重,连接结果表
+semantic_duplicates,semantic_duplicates,join_results,right_table_in,1,Direct,Direct,语义去重,连接结果表
+semantic_duplicates,semantic_duplicates,manual_review_gate,payload_in,1,Direct,Direct,语义去重,人工复核门禁
+semantic_duplicates,semantic_duplicates,result_gate,metric_table_in,1,Direct,Direct,语义去重,结果门禁
+semantic_duplicates,semantic_duplicates,result_gate,payload_in,1,Direct,Direct,语义去重,结果门禁
+semantic_duplicates,semantic_duplicates,save_csv,table_in,1,Direct,Direct,语义去重,保存 CSV
+semantic_duplicates,semantic_duplicates,save_html_report,report_in,1,Direct,Direct,语义去重,保存 HTML 报告
+semantic_duplicates,semantic_duplicates,save_png,render_in,1,Direct,Direct,语义去重,保存 PNG
+semantic_duplicates,semantic_duplicates,save_xlsx,table_in,1,Direct,Direct,语义去重,保存 XLSX
+semantic_embedding,semantic_embedding,conditional_router,table_in,1,—,Direct,文本向量,条件路由
+semantic_embedding,semantic_embedding,focus_terms,term_table_in,1,—,—,文本向量,聚焦词项
+semantic_embedding,semantic_embedding,join_results,left_table_in,1,Direct,Direct,文本向量,连接结果表
+semantic_embedding,semantic_embedding,join_results,right_table_in,1,Direct,Direct,文本向量,连接结果表
+semantic_embedding,semantic_embedding,manual_review_gate,payload_in,1,Direct,Direct,文本向量,人工复核门禁
+semantic_embedding,semantic_embedding,result_gate,metric_table_in,1,Direct,Direct,文本向量,结果门禁
+semantic_embedding,semantic_embedding,result_gate,payload_in,1,Direct,Direct,文本向量,结果门禁
+semantic_embedding,semantic_embedding,save_csv,table_in,1,Direct,Direct,文本向量,保存 CSV
+semantic_embedding,semantic_embedding,save_html_report,report_in,1,Direct,Direct,文本向量,保存 HTML 报告
+semantic_embedding,semantic_embedding,save_png,render_in,1,Direct,Direct,文本向量,保存 PNG
+semantic_embedding,semantic_embedding,save_xlsx,table_in,1,Direct,Direct,文本向量,保存 XLSX
+semantic_embedding,semantic_embedding,semantic_clusters,embedding_in,1,Direct,Direct,文本向量,语义聚类
+semantic_embedding,semantic_embedding,semantic_duplicates,embedding_in,1,Direct,Direct,文本向量,语义去重
+semantic_embedding,semantic_embedding,semantic_keywords,embedding_in,1,Direct,Direct,文本向量,语义关键词
+semantic_embedding,semantic_embedding,semantic_neighbors,embedding_in,1,Direct,Direct,文本向量,语义近邻网络
+semantic_embedding,semantic_embedding,semantic_projection,embedding_in,1,Direct,Direct,文本向量,语义地图
+semantic_embedding,semantic_embedding,semantic_research,embedding_in,1,Direct,Direct,文本向量,研究趋势与关联
+semantic_embedding,semantic_embedding,semantic_search,embedding_in,1,Direct,Direct,文本向量,语义检索
+semantic_embedding,semantic_embedding,semantic_topics,embedding_in,1,Direct,Direct,文本向量,语义主题
+semantic_keywords,semantic_keywords,conditional_router,table_in,1,—,Direct,语义关键词,条件路由
+semantic_keywords,semantic_keywords,focus_terms,term_table_in,1,—,—,语义关键词,聚焦词项
+semantic_keywords,semantic_keywords,join_results,left_table_in,1,Direct,Direct,语义关键词,连接结果表
+semantic_keywords,semantic_keywords,join_results,right_table_in,1,Direct,Direct,语义关键词,连接结果表
+semantic_keywords,semantic_keywords,manual_review_gate,payload_in,1,Direct,Direct,语义关键词,人工复核门禁
+semantic_keywords,semantic_keywords,result_gate,metric_table_in,1,Direct,Direct,语义关键词,结果门禁
+semantic_keywords,semantic_keywords,result_gate,payload_in,1,Direct,Direct,语义关键词,结果门禁
+semantic_keywords,semantic_keywords,save_csv,table_in,1,Direct,Direct,语义关键词,保存 CSV
+semantic_keywords,semantic_keywords,save_html_report,report_in,1,Direct,Direct,语义关键词,保存 HTML 报告
+semantic_keywords,semantic_keywords,save_png,render_in,1,Direct,Direct,语义关键词,保存 PNG
+semantic_keywords,semantic_keywords,save_xlsx,table_in,1,Direct,Direct,语义关键词,保存 XLSX
+semantic_neighbors,semantic_neighbors,conditional_router,table_in,1,—,Direct,语义近邻网络,条件路由
+semantic_neighbors,semantic_neighbors,focus_terms,term_table_in,1,—,—,语义近邻网络,聚焦词项
+semantic_neighbors,semantic_neighbors,join_results,left_table_in,1,Direct,Direct,语义近邻网络,连接结果表
+semantic_neighbors,semantic_neighbors,join_results,right_table_in,1,Direct,Direct,语义近邻网络,连接结果表
+semantic_neighbors,semantic_neighbors,manual_review_gate,payload_in,1,Direct,Direct,语义近邻网络,人工复核门禁
+semantic_neighbors,semantic_neighbors,result_gate,metric_table_in,1,Direct,Direct,语义近邻网络,结果门禁
+semantic_neighbors,semantic_neighbors,result_gate,payload_in,1,Direct,Direct,语义近邻网络,结果门禁
+semantic_neighbors,semantic_neighbors,save_csv,table_in,1,Direct,Direct,语义近邻网络,保存 CSV
+semantic_neighbors,semantic_neighbors,save_html_report,report_in,1,Direct,Direct,语义近邻网络,保存 HTML 报告
+semantic_neighbors,semantic_neighbors,save_png,render_in,1,Direct,Direct,语义近邻网络,保存 PNG
+semantic_neighbors,semantic_neighbors,save_xlsx,table_in,1,Direct,Direct,语义近邻网络,保存 XLSX
+semantic_ner,semantic_ner,conditional_router,table_in,1,—,Direct,命名实体识别,条件路由
+semantic_ner,semantic_ner,focus_terms,term_table_in,1,—,—,命名实体识别,聚焦词项
+semantic_ner,semantic_ner,join_results,left_table_in,1,Direct,Direct,命名实体识别,连接结果表
+semantic_ner,semantic_ner,join_results,right_table_in,1,Direct,Direct,命名实体识别,连接结果表
+semantic_ner,semantic_ner,manual_review_gate,payload_in,1,Direct,Direct,命名实体识别,人工复核门禁
+semantic_ner,semantic_ner,result_gate,metric_table_in,1,Direct,Direct,命名实体识别,结果门禁
+semantic_ner,semantic_ner,result_gate,payload_in,1,Direct,Direct,命名实体识别,结果门禁
+semantic_ner,semantic_ner,save_csv,table_in,1,Direct,Direct,命名实体识别,保存 CSV
+semantic_ner,semantic_ner,save_html_report,report_in,1,Direct,Direct,命名实体识别,保存 HTML 报告
+semantic_ner,semantic_ner,save_png,render_in,1,Direct,Direct,命名实体识别,保存 PNG
+semantic_ner,semantic_ner,save_xlsx,table_in,1,Direct,Direct,命名实体识别,保存 XLSX
+semantic_projection,semantic_projection,conditional_router,table_in,1,—,Direct,语义地图,条件路由
+semantic_projection,semantic_projection,focus_terms,term_table_in,1,—,—,语义地图,聚焦词项
+semantic_projection,semantic_projection,join_results,left_table_in,1,Direct,Direct,语义地图,连接结果表
+semantic_projection,semantic_projection,join_results,right_table_in,1,Direct,Direct,语义地图,连接结果表
+semantic_projection,semantic_projection,manual_review_gate,payload_in,1,Direct,Direct,语义地图,人工复核门禁
+semantic_projection,semantic_projection,result_gate,metric_table_in,1,Direct,Direct,语义地图,结果门禁
+semantic_projection,semantic_projection,result_gate,payload_in,1,Direct,Direct,语义地图,结果门禁
+semantic_projection,semantic_projection,save_csv,table_in,1,Direct,Direct,语义地图,保存 CSV
+semantic_projection,semantic_projection,save_html_report,report_in,1,Direct,Direct,语义地图,保存 HTML 报告
+semantic_projection,semantic_projection,save_png,render_in,1,Direct,Direct,语义地图,保存 PNG
+semantic_projection,semantic_projection,save_xlsx,table_in,1,Direct,Direct,语义地图,保存 XLSX
+semantic_rerank,semantic_rerank,conditional_router,table_in,1,—,Direct,相关性重排,条件路由
+semantic_rerank,semantic_rerank,focus_terms,term_table_in,1,—,—,相关性重排,聚焦词项
+semantic_rerank,semantic_rerank,join_results,left_table_in,1,Direct,Direct,相关性重排,连接结果表
+semantic_rerank,semantic_rerank,join_results,right_table_in,1,Direct,Direct,相关性重排,连接结果表
+semantic_rerank,semantic_rerank,manual_review_gate,payload_in,1,Direct,Direct,相关性重排,人工复核门禁
+semantic_rerank,semantic_rerank,result_gate,metric_table_in,1,Direct,Direct,相关性重排,结果门禁
+semantic_rerank,semantic_rerank,result_gate,payload_in,1,Direct,Direct,相关性重排,结果门禁
+semantic_rerank,semantic_rerank,save_csv,table_in,1,Direct,Direct,相关性重排,保存 CSV
+semantic_rerank,semantic_rerank,save_html_report,report_in,1,Direct,Direct,相关性重排,保存 HTML 报告
+semantic_rerank,semantic_rerank,save_png,render_in,1,Direct,Direct,相关性重排,保存 PNG
+semantic_rerank,semantic_rerank,save_xlsx,table_in,1,Direct,Direct,相关性重排,保存 XLSX
+semantic_research,research_convergence,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_convergence,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_convergence,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_convergence,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_convergence,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_convergence,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_convergence,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_convergence,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_convergence,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_convergence,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_convergence,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_disciplines,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_disciplines,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_disciplines,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_disciplines,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_disciplines,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_disciplines,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_disciplines,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_disciplines,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_disciplines,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_disciplines,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_disciplines,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_drift,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_drift,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_drift,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_drift,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_drift,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_drift,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_drift,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_drift,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_drift,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_drift,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_drift,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_emerging,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_emerging,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_emerging,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_emerging,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_emerging,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_emerging,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_emerging,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_emerging,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_emerging,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_emerging,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_emerging,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_gaps,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_gaps,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_gaps,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_gaps,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_gaps,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_gaps,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_gaps,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_gaps,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_gaps,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_gaps,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_gaps,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_institutions,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_institutions,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_institutions,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_institutions,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_institutions,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_institutions,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_institutions,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_institutions,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_institutions,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_institutions,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_institutions,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_novelty,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_novelty,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_novelty,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_novelty,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_novelty,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_novelty,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_novelty,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_novelty,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_novelty,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_novelty,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_novelty,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_routes,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_routes,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_routes,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_routes,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_routes,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_routes,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_routes,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_routes,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_routes,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_routes,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_routes,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_research,research_transfer,conditional_router,table_in,1,—,Direct,研究趋势与关联,条件路由
+semantic_research,research_transfer,focus_terms,term_table_in,1,—,—,研究趋势与关联,聚焦词项
+semantic_research,research_transfer,join_results,left_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_transfer,join_results,right_table_in,1,Direct,Direct,研究趋势与关联,连接结果表
+semantic_research,research_transfer,manual_review_gate,payload_in,1,Direct,Direct,研究趋势与关联,人工复核门禁
+semantic_research,research_transfer,result_gate,metric_table_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_transfer,result_gate,payload_in,1,Direct,Direct,研究趋势与关联,结果门禁
+semantic_research,research_transfer,save_csv,table_in,1,Direct,Direct,研究趋势与关联,保存 CSV
+semantic_research,research_transfer,save_html_report,report_in,1,Direct,Direct,研究趋势与关联,保存 HTML 报告
+semantic_research,research_transfer,save_png,render_in,1,Direct,Direct,研究趋势与关联,保存 PNG
+semantic_research,research_transfer,save_xlsx,table_in,1,Direct,Direct,研究趋势与关联,保存 XLSX
+semantic_search,semantic_search,conditional_router,table_in,1,—,Direct,语义检索,条件路由
+semantic_search,semantic_search,focus_terms,term_table_in,1,—,—,语义检索,聚焦词项
+semantic_search,semantic_search,join_results,left_table_in,1,Direct,Direct,语义检索,连接结果表
+semantic_search,semantic_search,join_results,right_table_in,1,Direct,Direct,语义检索,连接结果表
+semantic_search,semantic_search,manual_review_gate,payload_in,1,Direct,Direct,语义检索,人工复核门禁
+semantic_search,semantic_search,result_gate,metric_table_in,1,Direct,Direct,语义检索,结果门禁
+semantic_search,semantic_search,result_gate,payload_in,1,Direct,Direct,语义检索,结果门禁
+semantic_search,semantic_search,save_csv,table_in,1,Direct,Direct,语义检索,保存 CSV
+semantic_search,semantic_search,save_html_report,report_in,1,Direct,Direct,语义检索,保存 HTML 报告
+semantic_search,semantic_search,save_png,render_in,1,Direct,Direct,语义检索,保存 PNG
+semantic_search,semantic_search,save_xlsx,table_in,1,Direct,Direct,语义检索,保存 XLSX
+semantic_search,semantic_search,semantic_rerank,search_in,1,Direct,Direct,语义检索,相关性重排
+semantic_sentiment,semantic_sentiment,conditional_router,table_in,1,—,Direct,情感分析,条件路由
+semantic_sentiment,semantic_sentiment,focus_terms,term_table_in,1,—,—,情感分析,聚焦词项
+semantic_sentiment,semantic_sentiment,join_results,left_table_in,1,Direct,Direct,情感分析,连接结果表
+semantic_sentiment,semantic_sentiment,join_results,right_table_in,1,Direct,Direct,情感分析,连接结果表
+semantic_sentiment,semantic_sentiment,manual_review_gate,payload_in,1,Direct,Direct,情感分析,人工复核门禁
+semantic_sentiment,semantic_sentiment,result_gate,metric_table_in,1,Direct,Direct,情感分析,结果门禁
+semantic_sentiment,semantic_sentiment,result_gate,payload_in,1,Direct,Direct,情感分析,结果门禁
+semantic_sentiment,semantic_sentiment,save_csv,table_in,1,Direct,Direct,情感分析,保存 CSV
+semantic_sentiment,semantic_sentiment,save_html_report,report_in,1,Direct,Direct,情感分析,保存 HTML 报告
+semantic_sentiment,semantic_sentiment,save_png,render_in,1,Direct,Direct,情感分析,保存 PNG
+semantic_sentiment,semantic_sentiment,save_xlsx,table_in,1,Direct,Direct,情感分析,保存 XLSX
+semantic_stance,semantic_stance,conditional_router,table_in,1,—,Direct,立场识别,条件路由
+semantic_stance,semantic_stance,focus_terms,term_table_in,1,—,—,立场识别,聚焦词项
+semantic_stance,semantic_stance,join_results,left_table_in,1,Direct,Direct,立场识别,连接结果表
+semantic_stance,semantic_stance,join_results,right_table_in,1,Direct,Direct,立场识别,连接结果表
+semantic_stance,semantic_stance,manual_review_gate,payload_in,1,Direct,Direct,立场识别,人工复核门禁
+semantic_stance,semantic_stance,result_gate,metric_table_in,1,Direct,Direct,立场识别,结果门禁
+semantic_stance,semantic_stance,result_gate,payload_in,1,Direct,Direct,立场识别,结果门禁
+semantic_stance,semantic_stance,save_csv,table_in,1,Direct,Direct,立场识别,保存 CSV
+semantic_stance,semantic_stance,save_html_report,report_in,1,Direct,Direct,立场识别,保存 HTML 报告
+semantic_stance,semantic_stance,save_png,render_in,1,Direct,Direct,立场识别,保存 PNG
+semantic_stance,semantic_stance,save_xlsx,table_in,1,Direct,Direct,立场识别,保存 XLSX
+semantic_topics,semantic_topic_terms,conditional_router,table_in,1,—,Direct,语义主题,条件路由
+semantic_topics,semantic_topic_terms,focus_terms,term_table_in,1,—,—,语义主题,聚焦词项
+semantic_topics,semantic_topic_terms,join_results,left_table_in,1,Direct,Direct,语义主题,连接结果表
+semantic_topics,semantic_topic_terms,join_results,right_table_in,1,Direct,Direct,语义主题,连接结果表
+semantic_topics,semantic_topic_terms,manual_review_gate,payload_in,1,Direct,Direct,语义主题,人工复核门禁
+semantic_topics,semantic_topic_terms,result_gate,metric_table_in,1,Direct,Direct,语义主题,结果门禁
+semantic_topics,semantic_topic_terms,result_gate,payload_in,1,Direct,Direct,语义主题,结果门禁
+semantic_topics,semantic_topic_terms,save_csv,table_in,1,Direct,Direct,语义主题,保存 CSV
+semantic_topics,semantic_topic_terms,save_html_report,report_in,1,Direct,Direct,语义主题,保存 HTML 报告
+semantic_topics,semantic_topic_terms,save_png,render_in,1,Direct,Direct,语义主题,保存 PNG
+semantic_topics,semantic_topic_terms,save_xlsx,table_in,1,Direct,Direct,语义主题,保存 XLSX
+semantic_topics,semantic_topics,conditional_router,table_in,1,—,Direct,语义主题,条件路由
+semantic_topics,semantic_topics,focus_terms,term_table_in,1,—,—,语义主题,聚焦词项
+semantic_topics,semantic_topics,join_results,left_table_in,1,Direct,Direct,语义主题,连接结果表
+semantic_topics,semantic_topics,join_results,right_table_in,1,Direct,Direct,语义主题,连接结果表
+semantic_topics,semantic_topics,manual_review_gate,payload_in,1,Direct,Direct,语义主题,人工复核门禁
+semantic_topics,semantic_topics,result_gate,metric_table_in,1,Direct,Direct,语义主题,结果门禁
+semantic_topics,semantic_topics,result_gate,payload_in,1,Direct,Direct,语义主题,结果门禁
+semantic_topics,semantic_topics,save_csv,table_in,1,Direct,Direct,语义主题,保存 CSV
+semantic_topics,semantic_topics,save_html_report,report_in,1,Direct,Direct,语义主题,保存 HTML 报告
+semantic_topics,semantic_topics,save_png,render_in,1,Direct,Direct,语义主题,保存 PNG
+semantic_topics,semantic_topics,save_xlsx,table_in,1,Direct,Direct,语义主题,保存 XLSX
+semantic_zero_shot,semantic_zero_shot,conditional_router,table_in,1,—,Direct,零样本分类,条件路由
+semantic_zero_shot,semantic_zero_shot,focus_terms,term_table_in,1,—,—,零样本分类,聚焦词项
+semantic_zero_shot,semantic_zero_shot,join_results,left_table_in,1,Direct,Direct,零样本分类,连接结果表
+semantic_zero_shot,semantic_zero_shot,join_results,right_table_in,1,Direct,Direct,零样本分类,连接结果表
+semantic_zero_shot,semantic_zero_shot,manual_review_gate,payload_in,1,Direct,Direct,零样本分类,人工复核门禁
+semantic_zero_shot,semantic_zero_shot,result_gate,metric_table_in,1,Direct,Direct,零样本分类,结果门禁
+semantic_zero_shot,semantic_zero_shot,result_gate,payload_in,1,Direct,Direct,零样本分类,结果门禁
+semantic_zero_shot,semantic_zero_shot,save_csv,table_in,1,Direct,Direct,零样本分类,保存 CSV
+semantic_zero_shot,semantic_zero_shot,save_html_report,report_in,1,Direct,Direct,零样本分类,保存 HTML 报告
+semantic_zero_shot,semantic_zero_shot,save_png,render_in,1,Direct,Direct,零样本分类,保存 PNG
+semantic_zero_shot,semantic_zero_shot,save_xlsx,table_in,1,Direct,Direct,零样本分类,保存 XLSX
+similarity_analysis,similarity_table,conditional_router,table_in,1,—,Direct,相似度计算,条件路由
+similarity_analysis,similarity_table,focus_terms,term_table_in,1,—,—,相似度计算,聚焦词项
+similarity_analysis,similarity_table,join_results,left_table_in,1,Direct,Direct,相似度计算,连接结果表
+similarity_analysis,similarity_table,join_results,right_table_in,1,Direct,Direct,相似度计算,连接结果表
+similarity_analysis,similarity_table,manual_review_gate,payload_in,1,Direct,Direct,相似度计算,人工复核门禁
+similarity_analysis,similarity_table,result_gate,metric_table_in,1,Direct,Direct,相似度计算,结果门禁
+similarity_analysis,similarity_table,result_gate,payload_in,1,Direct,Direct,相似度计算,结果门禁
+similarity_analysis,similarity_table,save_csv,table_in,1,Direct,Direct,相似度计算,保存 CSV
+similarity_analysis,similarity_table,save_html_report,report_in,1,Direct,Direct,相似度计算,保存 HTML 报告
+similarity_analysis,similarity_table,save_xlsx,table_in,1,Direct,Direct,相似度计算,保存 XLSX
+split_corpus,split_assignment_table,conditional_router,table_in,1,—,Direct,语料切分,条件路由
+split_corpus,split_assignment_table,focus_terms,term_table_in,1,—,—,语料切分,聚焦词项
+split_corpus,split_assignment_table,join_results,left_table_in,1,Direct,Direct,语料切分,连接结果表
+split_corpus,split_assignment_table,join_results,right_table_in,1,Direct,Direct,语料切分,连接结果表
+split_corpus,split_assignment_table,manual_review_gate,payload_in,1,Direct,Direct,语料切分,人工复核门禁
+split_corpus,split_assignment_table,result_gate,metric_table_in,1,Direct,Direct,语料切分,结果门禁
+split_corpus,split_assignment_table,result_gate,payload_in,1,Direct,Direct,语料切分,结果门禁
+split_corpus,split_assignment_table,save_csv,table_in,1,Direct,Direct,语料切分,保存 CSV
+split_corpus,split_assignment_table,save_html_report,report_in,1,Direct,Direct,语料切分,保存 HTML 报告
+split_corpus,split_assignment_table,save_xlsx,table_in,1,Direct,Direct,语料切分,保存 XLSX
+technology_classification,technology_classification_table,conditional_router,table_in,1,—,Direct,技术分类,条件路由
+technology_classification,technology_classification_table,focus_terms,term_table_in,1,—,—,技术分类,聚焦词项
+technology_classification,technology_classification_table,join_results,left_table_in,1,Direct,Direct,技术分类,连接结果表
+technology_classification,technology_classification_table,join_results,right_table_in,1,Direct,Direct,技术分类,连接结果表
+technology_classification,technology_classification_table,manual_review_gate,payload_in,1,Direct,Direct,技术分类,人工复核门禁
+technology_classification,technology_classification_table,result_gate,metric_table_in,1,Direct,Direct,技术分类,结果门禁
+technology_classification,technology_classification_table,result_gate,payload_in,1,Direct,Direct,技术分类,结果门禁
+technology_classification,technology_classification_table,save_csv,table_in,1,Direct,Direct,技术分类,保存 CSV
+technology_classification,technology_classification_table,save_html_report,report_in,1,Direct,Direct,技术分类,保存 HTML 报告
+technology_classification,technology_classification_table,save_png,render_in,1,Direct,Direct,技术分类,保存 PNG
+technology_classification,technology_classification_table,save_xlsx,table_in,1,Direct,Direct,技术分类,保存 XLSX
+technology_indicators,technology_indicator_table,conditional_router,table_in,1,—,Direct,技术指标,条件路由
+technology_indicators,technology_indicator_table,focus_terms,term_table_in,1,—,—,技术指标,聚焦词项
+technology_indicators,technology_indicator_table,join_results,left_table_in,1,Direct,Direct,技术指标,连接结果表
+technology_indicators,technology_indicator_table,join_results,right_table_in,1,Direct,Direct,技术指标,连接结果表
+technology_indicators,technology_indicator_table,manual_review_gate,payload_in,1,Direct,Direct,技术指标,人工复核门禁
+technology_indicators,technology_indicator_table,result_gate,metric_table_in,1,Direct,Direct,技术指标,结果门禁
+technology_indicators,technology_indicator_table,result_gate,payload_in,1,Direct,Direct,技术指标,结果门禁
+technology_indicators,technology_indicator_table,save_csv,table_in,1,Direct,Direct,技术指标,保存 CSV
+technology_indicators,technology_indicator_table,save_html_report,report_in,1,Direct,Direct,技术指标,保存 HTML 报告
+technology_indicators,technology_indicator_table,save_xlsx,table_in,1,Direct,Direct,技术指标,保存 XLSX
+technology_indicators,technology_indicator_table,technology_classification,technology_indicator_table_in,1,Direct,Direct,技术指标,技术分类
+term_document_analysis,term_document_table,conditional_router,table_in,1,—,Direct,词项文档分析,条件路由
+term_document_analysis,term_document_table,focus_terms,term_table_in,1,—,—,词项文档分析,聚焦词项
+term_document_analysis,term_document_table,join_results,left_table_in,1,Direct,Direct,词项文档分析,连接结果表
+term_document_analysis,term_document_table,join_results,right_table_in,1,Direct,Direct,词项文档分析,连接结果表
+term_document_analysis,term_document_table,manual_review_gate,payload_in,1,Direct,Direct,词项文档分析,人工复核门禁
+term_document_analysis,term_document_table,result_gate,metric_table_in,1,Direct,Direct,词项文档分析,结果门禁
+term_document_analysis,term_document_table,result_gate,payload_in,1,Direct,Direct,词项文档分析,结果门禁
+term_document_analysis,term_document_table,save_csv,table_in,1,Direct,Direct,词项文档分析,保存 CSV
+term_document_analysis,term_document_table,save_html_report,report_in,1,Direct,Direct,词项文档分析,保存 HTML 报告
+term_document_analysis,term_document_table,save_xlsx,table_in,1,Direct,Direct,词项文档分析,保存 XLSX
+term_year_analysis,term_year_table,conditional_router,table_in,1,—,Direct,词项年份分析,条件路由
+term_year_analysis,term_year_table,focus_terms,term_table_in,1,—,—,词项年份分析,聚焦词项
+term_year_analysis,term_year_table,join_results,left_table_in,1,Direct,Direct,词项年份分析,连接结果表
+term_year_analysis,term_year_table,join_results,right_table_in,1,Direct,Direct,词项年份分析,连接结果表
+term_year_analysis,term_year_table,manual_review_gate,payload_in,1,Direct,Direct,词项年份分析,人工复核门禁
+term_year_analysis,term_year_table,result_gate,metric_table_in,1,Direct,Direct,词项年份分析,结果门禁
+term_year_analysis,term_year_table,result_gate,payload_in,1,Direct,Direct,词项年份分析,结果门禁
+term_year_analysis,term_year_table,save_csv,table_in,1,Direct,Direct,词项年份分析,保存 CSV
+term_year_analysis,term_year_table,save_html_report,report_in,1,Direct,Direct,词项年份分析,保存 HTML 报告
+term_year_analysis,term_year_table,save_xlsx,table_in,1,Direct,Direct,词项年份分析,保存 XLSX
+term_year_analysis,term_year_table,technology_indicators,term_year_table_in,1,Direct,Direct,词项年份分析,技术指标
+tokenize,token_corpus,apply_dictionary_rules,token_corpus_in,1,Direct,Direct,切词,套用词表
+tokenize,token_corpus,cooccurrence_analysis,token_corpus_in,1,Direct,Direct,切词,共现分析
+tokenize,token_corpus,document_clustering,token_corpus_in,1,Direct,Direct,切词,文档聚类
+tokenize,token_corpus,feature_term_selection,token_corpus_in,1,Direct,Direct,切词,特征词筛选
+tokenize,token_corpus,filter_terms,token_corpus_in,1,Direct,Direct,切词,过滤词项
+tokenize,token_corpus,focus_terms,token_corpus_in,1,Direct,Direct,切词,聚焦词项
+tokenize,token_corpus,frequency_statistics,token_corpus_in,1,Direct,Direct,切词,词频统计
+tokenize,token_corpus,group_compare,token_corpus_in,1,Direct,Direct,切词,分组比较
+tokenize,token_corpus,keyness_analysis,token_corpus_in,1,Direct,Direct,切词,关键性分析
+tokenize,token_corpus,keyword_extraction,token_corpus_in,1,Direct,Direct,切词,关键词提取
+tokenize,token_corpus,semantic_embedding,token_corpus_in,1,Direct,Direct,切词,文本向量
+tokenize,token_corpus,semantic_ner,token_corpus_in,1,Direct,Direct,切词,命名实体识别
+tokenize,token_corpus,semantic_sentiment,token_corpus_in,1,Direct,Direct,切词,情感分析
+tokenize,token_corpus,semantic_stance,token_corpus_in,1,Direct,Direct,切词,立场识别
+tokenize,token_corpus,semantic_zero_shot,token_corpus_in,1,Direct,Direct,切词,零样本分类
+tokenize,token_corpus,similarity_analysis,token_corpus_in,1,Direct,Direct,切词,相似度计算
+tokenize,token_corpus,term_document_analysis,token_corpus_in,1,Direct,Direct,切词,词项文档分析
+tokenize,token_corpus,term_year_analysis,token_corpus_in,1,Direct,Direct,切词,词项年份分析
+tokenize,token_corpus,topic_modeling,token_corpus_in,1,Direct,Direct,切词,主题建模
+topic_modeling,document_topic_table,conditional_router,table_in,1,—,Direct,主题建模,条件路由
+topic_modeling,document_topic_table,focus_terms,term_table_in,1,—,—,主题建模,聚焦词项
+topic_modeling,document_topic_table,join_results,left_table_in,1,Direct,Direct,主题建模,连接结果表
+topic_modeling,document_topic_table,join_results,right_table_in,1,Direct,Direct,主题建模,连接结果表
+topic_modeling,document_topic_table,manual_review_gate,payload_in,1,Direct,Direct,主题建模,人工复核门禁
+topic_modeling,document_topic_table,result_gate,metric_table_in,1,Direct,Direct,主题建模,结果门禁
+topic_modeling,document_topic_table,result_gate,payload_in,1,Direct,Direct,主题建模,结果门禁
+topic_modeling,document_topic_table,save_csv,table_in,1,Direct,Direct,主题建模,保存 CSV
+topic_modeling,document_topic_table,save_html_report,report_in,1,Direct,Direct,主题建模,保存 HTML 报告
+topic_modeling,document_topic_table,save_xlsx,table_in,1,Direct,Direct,主题建模,保存 XLSX
+topic_modeling,topic_summary_table,conditional_router,table_in,1,—,Direct,主题建模,条件路由
+topic_modeling,topic_summary_table,focus_terms,term_table_in,1,—,—,主题建模,聚焦词项
+topic_modeling,topic_summary_table,join_results,left_table_in,1,Direct,Direct,主题建模,连接结果表
+topic_modeling,topic_summary_table,join_results,right_table_in,1,Direct,Direct,主题建模,连接结果表
+topic_modeling,topic_summary_table,manual_review_gate,payload_in,1,Direct,Direct,主题建模,人工复核门禁
+topic_modeling,topic_summary_table,result_gate,metric_table_in,1,Direct,Direct,主题建模,结果门禁
+topic_modeling,topic_summary_table,result_gate,payload_in,1,Direct,Direct,主题建模,结果门禁
+topic_modeling,topic_summary_table,save_csv,table_in,1,Direct,Direct,主题建模,保存 CSV
+topic_modeling,topic_summary_table,save_html_report,report_in,1,Direct,Direct,主题建模,保存 HTML 报告
+topic_modeling,topic_summary_table,save_png,render_in,1,Direct,Direct,主题建模,保存 PNG
+topic_modeling,topic_summary_table,save_xlsx,table_in,1,Direct,Direct,主题建模,保存 XLSX
+topic_modeling,topic_term_table,conditional_router,table_in,1,—,Direct,主题建模,条件路由
+topic_modeling,topic_term_table,focus_terms,term_table_in,1,—,—,主题建模,聚焦词项
+topic_modeling,topic_term_table,join_results,left_table_in,1,Direct,Direct,主题建模,连接结果表
+topic_modeling,topic_term_table,join_results,right_table_in,1,Direct,Direct,主题建模,连接结果表
+topic_modeling,topic_term_table,manual_review_gate,payload_in,1,Direct,Direct,主题建模,人工复核门禁
+topic_modeling,topic_term_table,result_gate,metric_table_in,1,Direct,Direct,主题建模,结果门禁
+topic_modeling,topic_term_table,result_gate,payload_in,1,Direct,Direct,主题建模,结果门禁
+topic_modeling,topic_term_table,save_csv,table_in,1,Direct,Direct,主题建模,保存 CSV
+topic_modeling,topic_term_table,save_html_report,report_in,1,Direct,Direct,主题建模,保存 HTML 报告
+topic_modeling,topic_term_table,save_xlsx,table_in,1,Direct,Direct,主题建模,保存 XLSX
