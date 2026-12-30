@@ -72,6 +72,30 @@ fn describe(fields: &mut Vec<Item>, b: &NodeBinding, run: Option<&Value>) {
             b.delivery.join("、"),
         ));
     }
+    if !b.parameters.is_empty() {
+        let title = format!(
+            "参数依据 · 引擎 {} · 处理路径 {} · 分析轮次 {}",
+            b.engine, b.route, b.pass
+        );
+        fields.push(Item::paired_note(
+            &title,
+            b.parameters
+                .iter()
+                .map(|p| {
+                    let mut detail = if p.requested == p.value {
+                        p.value.clone()
+                    } else {
+                        format!("{} → {}", p.requested, p.value)
+                    };
+                    detail.push_str(&format!(" · {}", p.source));
+                    if !p.condition.is_empty() {
+                        detail.push_str(&format!("\n{}", p.condition));
+                    }
+                    [format!("{} · {}", p.label, p.level), detail]
+                })
+                .collect(),
+        ));
+    }
 }
 
 fn binding(n: &Value) -> Option<NodeBinding> {

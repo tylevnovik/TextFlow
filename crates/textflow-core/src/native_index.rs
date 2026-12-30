@@ -314,33 +314,9 @@ struct CatalogCache {
 
 static CATALOG_CACHE: OnceLock<Mutex<Option<CatalogCache>>> = OnceLock::new();
 
-pub(crate) fn catalog(config: &Config) -> Result<Value> {
-    let catalog = config.resources.join("native-catalog.json");
-    let canonical = catalog.canonicalize().ok();
-    let meta = fs::metadata(&catalog).ok();
-    let stamp = canonical
-        .as_ref()
-        .zip(meta.as_ref())
-        .and_then(|(p, m)| Some((p.clone(), m.modified().ok()?, m.len())));
-    if let Some((ref path, mtime, len)) = stamp {
-        let cell = CATALOG_CACHE.get_or_init(|| Mutex::new(None));
-        if let Ok(guard) = cell.lock()
-            && let Some(c) = guard.as_ref()
-            && c.path == *path
-            && c.mtime == mtime
-            && c.len == len
-        {
-            return Ok(c.value.clone());
-        }
-    }
-    let mut value = file(&catalog)?;
-    ensure!(
-        value["schema_version"] == "1.0"
-            && value["product_version"] == env!("CARGO_PKG_VERSION")
-            && !rows(&value["node_definitions"]).is_empty()
-            && !rows(&value["profiles"]).is_empty(),
-        "目录版本不匹配"
-    );
+/// Used by the editor catalog and by headless plan explanations. The latter
+/// must also work when a request has no active project or UI.
+pub(crate) fn register_nodes(value: &mut Value) -> Result<()> {
     // Compose the built-ins before attaching workspace plugins. The editor,
     // headless clients and experiment validation must share one definition.
     let nodes = value["node_definitions"]
@@ -376,6 +352,37 @@ pub(crate) fn catalog(config: &Config) -> Result<Value> {
             "内置节点类型为空或重复（{kind}）"
         );
     }
+    Ok(())
+}
+
+pub(crate) fn catalog(config: &Config) -> Result<Value> {
+    let catalog = config.resources.join("native-catalog.json");
+    let canonical = catalog.canonicalize().ok();
+    let meta = fs::metadata(&catalog).ok();
+    let stamp = canonical
+        .as_ref()
+        .zip(meta.as_ref())
+        .and_then(|(p, m)| Some((p.clone(), m.modified().ok()?, m.len())));
+    if let Some((ref path, mtime, len)) = stamp {
+        let cell = CATALOG_CACHE.get_or_init(|| Mutex::new(None));
+        if let Ok(guard) = cell.lock()
+            && let Some(c) = guard.as_ref()
+            && c.path == *path
+            && c.mtime == mtime
+            && c.len == len
+        {
+            return Ok(c.value.clone());
+        }
+    }
+    let mut value = file(&catalog)?;
+    ensure!(
+        value["schema_version"] == "1.0"
+            && value["product_version"] == env!("CARGO_PKG_VERSION")
+            && !rows(&value["node_definitions"]).is_empty()
+            && !rows(&value["profiles"]).is_empty(),
+        "目录版本不匹配"
+    );
+    register_nodes(&mut value)?;
     if let Some((path, mtime, len)) = stamp
         && SystemTime::now()
             .duration_since(mtime)

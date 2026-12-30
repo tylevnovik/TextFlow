@@ -1,5 +1,6 @@
 //! Frozen, display-independent evidence from a compiled plan. Never recompile today's
 //! graph to describe an older run, and never copy input text or arbitrary plugin options.
+mod parameters;
 use super::{Plan, outputs, plan::SINKS};
 use crate::workflow::Node;
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,10 @@ pub struct NodeBinding {
     pub inputs: Vec<Input>,
     pub outputs: Vec<Output>,
     pub settings: BTreeMap<String, String>,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
+    pub parameters: Vec<parameters::Setting>,
     pub notices: Vec<String>,
     pub delivery: Vec<String>,
 }
@@ -65,6 +70,7 @@ impl Plan {
                 rounds[pass - 1]
             };
             b.explain(n, opt);
+            b.resolve(n, opt);
             for (parent, edge) in self.wires(n) {
                 let (outlet, inlet) = (edge.from_port.as_str(), edge.to_port.as_str());
                 let label = n

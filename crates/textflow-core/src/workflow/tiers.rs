@@ -156,6 +156,139 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
     }
 }
 
+// Rendering, validation and guided navigation must agree. A dependency gives
+// one valid route to reveal the field, never a value to apply automatically.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParameterState {
+    Shown,
+    Hidden,
+    Requires(&'static str, &'static str),
+}
+
+pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str) -> ParameterState {
+    use ParameterState::*;
+    let method = get("keyword_method");
+    let require = |on: bool, key: &'static str, value: &'static str| {
+        if on { Shown } else { Requires(key, value) }
+    };
+    let equals = |key: &'static str, value: &'static str| require(get(key) == value, key, value);
+    let ranker = matches!(
+        method,
+        "textrank" | "positionrank" | "topicrank" | "multipartiterank"
+    );
+    match (kind, key) {
+        ("institution_topic_analysis", "topic_model_k" | "institution_topic_algorithm") => {
+            equals("institution_topic_basis", "refit")
+        }
+        ("table_input", "table_text") => equals("artifact_id", ""),
+        ("fill_missing", "data_type" | "replacement") => equals("missing_mode", "fill"),
+        ("fill_missing", "new_field") => equals("missing_mode", "flag"),
+        ("aggregate_rows" | "pivot_rows", "value_field") => {
+            require(get("aggregation") != "count", "aggregation", "sum")
+        }
+        ("filter_rows", "values_text") => require(
+            !matches!(get("operator"), "missing" | "present"),
+            "operator",
+            "eq",
+        ),
+        ("derive_column", "other_field" | "constant") => require(
+            !matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase")
+                && (key == "other_field" || get("other_field").is_empty()),
+            "calculation",
+            "add",
+        ),
+        ("corpus_input", "selected_doc_ids" | "preserve_selection_order") => {
+            equals("mode", "selected_documents")
+        }
+        (
+            "corpus_input",
+            "year_from" | "year_to" | "source_values" | "institution_values" | "category_values",
+        ) => equals("mode", "filtered_subset"),
+        ("tokenize", "ngram_min" | "ngram_max") => equals("enable_ngrams", "true"),
+        ("cooccurrence_analysis", "cooccurrence_window" | "cross_sentence") => {
+            equals("cooccurrence_unit", "window")
+        }
+        ("community_detection", "leiden_seed" | "leiden_resolution" | "leiden_restarts") => {
+            equals("community_method", "leiden")
+        }
+        ("build_network", "edge_source") => equals("binary_edges", "false"),
+        ("graph_metrics", "path_distance") => equals("unweighted_paths", "false"),
+        (
+            "institution_keyword_analysis",
+            "institution_keyword_aliases" | "institution_keyword_delimiters",
+        ) => require(
+            get("institution_keyword_counting") != "whole",
+            "institution_keyword_counting",
+            "full",
+        ),
+        (
+            "institution_topic_analysis",
+            "institution_topic_aliases" | "institution_topic_delimiters",
+        ) => require(
+            get("institution_topic_counting") != "whole",
+            "institution_topic_counting",
+            "full",
+        ),
+        ("tokenize", "lemma_exceptions_text") => equals("english_lemma", "true"),
+        ("semantic_keywords", "mmr_lambda") => equals("mmr", "true"),
+        (
+            "semantic_search",
+            "bm25_k1" | "bm25_b" | "rrf_constant" | "semantic_weight" | "lexical_weight",
+        ) => equals("hybrid", "true"),
+        ("normalize_text", "regex_rule_priority") => equals("apply_regex_rules", "true"),
+        ("normalize_text", "normalization_order") if get("normalize_numbers") != "true" => {
+            Requires("normalize_numbers", "true")
+        }
+        ("normalize_text", "normalization_order") => equals("normalize_time_expr", "true"),
+        ("sample_corpus", "seed") => equals("sample_mode", "random"),
+        ("sample_corpus", "sample_size") => {
+            require(get("_sample_by") != "ratio", "_sample_by", "size")
+        }
+        ("sample_corpus", "sample_ratio") => equals("_sample_by", "ratio"),
+        ("split_corpus", "seed") => equals("split_strategy", "ratio"),
+        ("keyword_extraction", "project_scoring") => require(
+            !matches!(method, "c_value" | "nc_value"),
+            "keyword_method",
+            "tfidf",
+        ),
+        (
+            "keyword_extraction",
+            "yake_include_title" | "yake_include_keywords" | "yake_max_words",
+        ) => require(matches!(method, "yake" | "auto"), "keyword_method", "yake"),
+        ("keyword_extraction", "rank_window" | "rank_damping" | "rank_iterations") => {
+            require(ranker, "keyword_method", "textrank")
+        }
+        ("keyword_extraction", "term_support") => require(
+            ranker || matches!(method, "rake" | "c_value" | "nc_value"),
+            "keyword_method",
+            "rake",
+        ),
+        ("keyword_extraction", "nc_context_weight") => equals("keyword_method", "nc_value"),
+        ("topic_modeling", "nmf_iterations") => equals("topic_algorithm", "nmf"),
+        ("topic_modeling", "lda_iterations") => equals("topic_algorithm", "lda"),
+        ("focus_terms", "selected_only") => require(
+            get("term_source") != "keywords",
+            "term_source",
+            "feature_terms",
+        ),
+        ("focus_terms", "project_keywords_only") => require(
+            get("term_source") != "feature_terms",
+            "term_source",
+            "keywords",
+        ),
+        ("save_csv" | "save_png" | "save_xlsx" | "save_html_report", _) => {
+            let switch = match kind {
+                "save_csv" => "export_csv",
+                "save_png" => "export_png",
+                "save_xlsx" => "export_xlsx",
+                _ => "export_html_report",
+            };
+            require(key == switch || get(switch) != "false", switch, "true")
+        }
+        _ => Shown,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
