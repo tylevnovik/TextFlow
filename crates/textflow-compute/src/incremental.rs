@@ -123,8 +123,18 @@ pub(crate) fn preparation_options(
     }
     Ok(normalized)
 }
+/// Use only alongside a digest of this path's selected rules. Offsets into a
+/// shared snapshot can change when an unrelated branch edits its own rules.
+pub(crate) fn scoped_options(o: &Options, including_filter: bool) -> Result<serde_json::Value> {
+    let mut normalized = preparation_options(o, including_filter)?;
+    normalized
+        .as_object_mut()
+        .unwrap()
+        .shift_remove("dictionary_spans");
+    Ok(normalized)
+}
 pub(crate) fn prefix(o: &Options, dictionary_digest: &str, cjk: bool) -> Result<Sha256> {
-    let normalized = preparation_options(o, false)?;
+    let normalized = scoped_options(o, false)?;
     // Keep the dictionary's canonical hash, never the mutable DB version or
     // the table count. Every edit and priority change invalidates old entries.
     let normalized = serde_json::to_vec(&(

@@ -164,7 +164,7 @@ pub(super) fn stream(
         stage,
         docs,
         dict,
-        incremental::preparation_options(o, true)?,
+        incremental::scoped_options(o, true)?,
         o.include_tokens,
     ))
 }
@@ -348,6 +348,9 @@ impl Slice {
             "table_steps",
             "analysis_passes",
             "text_routes",
+            // The stream includes the selected rules in order. Pool offsets
+            // alone may have moved after a different branch was edited.
+            "dictionary_spans",
         ] {
             all.shift_remove(key);
         }

@@ -3,7 +3,7 @@
 //! may be fused. Fail before execution on an unimplemented or ambiguous branch.
 mod analysis;
 mod branches;
-mod dictionary;
+pub(super) mod dictionary;
 #[cfg(test)]
 mod parameter_tests;
 mod paths;
@@ -101,6 +101,7 @@ pub struct Plan {
     pub batches: Vec<Vec<usize>>,
     slots: HashMap<String, schedule::Slot>,
     streams: paths::Streams,
+    pub(super) dictionaries: dictionary::Routing,
     indices: HashMap<String, usize>,
     kinds: HashMap<String, usize>,
     inputs: Vec<Vec<usize>>,
@@ -172,6 +173,7 @@ impl Plan {
             ensure!(
                 previous.is_none()
                     || crate::views::is_view(&node.node_type)
+                    || RESOURCES[1..].contains(&node.node_type.as_str())
                     || paths::table(node)
                     || plugin(&node.node_type).is_some()
                     || SINKS.contains(&node.node_type.as_str())
@@ -282,8 +284,10 @@ impl Plan {
             super::input::Selection::compile(&source.config)
                 .context(super::check::At(source.node_id.clone()))?
         };
+        let dictionaries = dictionary::Routing::resolve(&graph, None)?;
         let mut plan = Self {
             graph,
+            dictionaries,
             target: None,
             partial: None,
             selection,
@@ -559,12 +563,27 @@ impl Plan {
             }
         }
         let mut dict = "dictionary_input";
+        let mut visited = HashSet::new();
         for n in self
             .ordered()
             .filter(|n| RESOURCES[1..].contains(&n.node_type.as_str()))
         {
+            if !visited.insert(n.node_type.as_str()) {
+                return Err(super::check::failure(
+                    n,
+                    "同一条分词路径存在多套词表。请将不同选表或临时规则接到各自的分词步骤。".into(),
+                ));
+            }
             self.require(&n.node_type, "dictionary_set_in", &[dict])?;
             dict = &n.node_type;
+        }
+        for stage in ["normalize_text", "tokenize"] {
+            if self
+                .node(stage)
+                .is_some_and(|n| self.inputs(n).any(|(_, _, p)| p == "dictionary_set_in"))
+            {
+                self.require(stage, "dictionary_set_in", &[dict])?;
+            }
         }
         self.require("apply_dictionary_rules", "dictionary_set_in", &[dict])?;
         self.require("focus_terms", "token_corpus_in", &[last])?;

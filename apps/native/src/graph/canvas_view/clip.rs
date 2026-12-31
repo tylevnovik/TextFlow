@@ -1,6 +1,6 @@
 //! Bound tessellation and rasterization by what the user can actually see.
-//! A symmetric socket cubic is the endpoint segment at s=t²(3−2t), plus
-//! (3t(1−t)(1−2t)·arm, 0). Clip that segment conservatively, then extract
+//! A socket cubic is the endpoint segment at s=t²(3−2t), plus
+//! (3t(1−t)·((1−2t)·arm + shift), 0). Clip that segment conservatively, then extract
 //! the corresponding *exact* piece of the original curve by subdivision.
 type Pair = (f32, f32);
 type Curve = [Pair; 4];
@@ -39,14 +39,26 @@ fn split([a, b, c, d]: Curve, t: f32) -> (Curve, Curve) {
     ([a, ab, p, mid], [mid, q, cd, d])
 }
 
-pub(super) fn visible(from: Pair, to: Pair, arm: f32, size: Pair) -> Option<Curve> {
+pub(super) fn visible(from: Pair, to: Pair, arm: f32, shift: f32, size: Pair) -> Option<Curve> {
     let (mut lo, mut hi) = (0., 1.);
     if !range(from.1, to.1, size.1, 0., &mut lo, &mut hi)
-        || !range(from.0, to.0, size.0, arm.abs(), &mut lo, &mut hi)
+        || !range(
+            from.0,
+            to.0,
+            size.0,
+            arm.abs() + shift.abs(),
+            &mut lo,
+            &mut hi,
+        )
     {
         return None;
     }
-    let mut curve = [from, (from.0 + arm, from.1), (to.0 - arm, to.1), to];
+    let mut curve = [
+        from,
+        (from.0 + arm + shift, from.1),
+        (to.0 - arm + shift, to.1),
+        to,
+    ];
     let last = if hi < 1. {
         let t = inverse(hi, true);
         curve = split(curve, t).0;
@@ -64,28 +76,37 @@ pub(super) fn visible(from: Pair, to: Pair, arm: f32, size: Pair) -> Option<Curv
 mod tests {
     use super::*;
     #[test]
+    fn paired_wires_retain_their_anchors_and_separate_in_the_middle() {
+        for shift in [-11., 11.] {
+            let c = visible((0., 0.), (28., 200.), 16.5, shift, (600., 400.)).unwrap();
+            assert_eq!(c[0], (0., 0.));
+            assert_eq!(c[3], (28., 200.));
+            assert_eq!(split(c, 0.5).0[3], (14. + shift * 0.75, 100.));
+        }
+    }
+    #[test]
     fn tall_and_reversed_curves_preserve_the_visible_ports() {
         let port = (65., 43.);
         let end = (276., 75_000.);
         let size = (600., 412.);
-        let c = visible(port, end, 87., size).unwrap();
+        let c = visible(port, end, 87., 0., size).unwrap();
         assert_eq!(c[0], port);
         assert_eq!(c[1].1, port.1);
         assert!((422.0..425.).contains(&c[3].1));
-        let r = visible(end, port, 87., size).unwrap();
+        let r = visible(end, port, 87., 0., size).unwrap();
         assert_eq!(r[3], port);
         assert_eq!(r[2].1, port.1);
         assert!((422.0..425.).contains(&r[0].1));
-        assert!(visible((-100., -12.), (300., -12.), 34., size).is_none());
-        assert!(visible((-4_000., 12.), (-900., 400.), 100., size).is_none());
-        assert!(visible((-4_000., 12.), (4_000., 400.), 100., size).is_some());
+        assert!(visible((-100., -12.), (300., -12.), 34., 0., size).is_none());
+        assert!(visible((-4_000., 12.), (-900., 400.), 100., 0., size).is_none());
+        assert!(visible((-4_000., 12.), (4_000., 400.), 100., 0., size).is_some());
     }
     #[test]
     fn near_view_and_turning_wires_are_never_cut_off_inside() {
-        assert!(visible((-12., 5.), (-12., 5.), 96., (400., 300.)).is_some());
+        assert!(visible((-12., 5.), (-12., 5.), 96., 0., (400., 300.)).is_some());
         let c = [(100., 27.), (155., 27.), (5., 55.), (60., 55.)];
-        assert_eq!(visible(c[0], c[3], 55., (400., 300.)), Some(c));
-        let across = visible((700., 700.), (-700., -700.), 87., (400., 300.)).unwrap();
+        assert_eq!(visible(c[0], c[3], 55., 0., (400., 300.)), Some(c));
+        let across = visible((700., 700.), (-700., -700.), 87., 0., (400., 300.)).unwrap();
         assert!(across[0].1 > 300. && across[3].1 < 0.);
         // t=1/2 of the original curve is in the trimmed piece too.
         let (mut a, mut b) = (0., 1.);

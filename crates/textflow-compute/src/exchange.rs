@@ -562,7 +562,14 @@ fn scoped_report<'a>(
         summary: vec![
             ("文档", report.document_count.to_string()),
             ("保留词项", report.token_count.to_string()),
-            ("启用规则", report.enabled_rules.to_string()),
+            (
+                if report.routes.is_empty() {
+                    "启用规则"
+                } else {
+                    "单路径最多启用规则"
+                },
+                report.enabled_rules.to_string(),
+            ),
             ("分析耗时", format!("{:.1} ms", report.duration_ms)),
         ],
         notes,

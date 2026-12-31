@@ -203,7 +203,7 @@ pub fn execute(
         let started = store::now()?;
         let clock = Instant::now();
         let mut plan =
-            compile(m, variant, p)?.bind_ready(&plugin_workspace, plugin_cache, failed)?;
+            compile(m, variant, p)?.bind_ready(db, &plugin_workspace, plugin_cache, failed)?;
         plan.access = Some((plugin_workspace.clone(), key.to_owned()));
         plan.verify_resume(db)?;
         plan.bind_project_inputs(m);
@@ -241,8 +241,7 @@ pub fn execute(
             )?;
         }
         let compile_ms = clock.elapsed().as_secs_f64() * 1000.;
-        let wf = &plan.graph;
-        let workflow_hash = wf.snapshot_hash()?;
+        let workflow_hash = plan.graph.snapshot_hash()?;
         notify(emit, 0.03, "读取工作流范围和规则", &plan);
         control.check()?;
         let read = Instant::now();
@@ -272,7 +271,8 @@ pub fn execute(
             }
         }
         control.check()?;
-        let (rules, rules_reused) = rule_cache.read(db, &plan, incremental, &control)?;
+        let (rules, rules_reused) = rule_cache.read(db, &mut plan, incremental, &control)?;
+        let wf = &plan.graph;
         let (scope, query) = input::Scope::read(db, &plan, dir, rules, &control)?;
         let decision = control.admission(&query)?;
         // An incremental hit never loads model weights or builds an index.

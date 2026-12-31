@@ -1013,7 +1013,7 @@ fn run(s: &Studio) -> Answer {
     if flow.nodes.is_empty() {
         return Answer::new(
             "当前工作流为空",
-            "先添加「语料输入」，再加入处理和分析节点，连接后按 Ctrl+K 检查流程。",
+            "按 Ctrl+G 从常用流程开始，双击展开每一步。也可以自己添加「选择项目语料」或「读取数据表」，连接后按 Ctrl+K 检查。",
         )
         .suggest(s, Task::AddNode);
     }
@@ -1051,6 +1051,16 @@ fn run(s: &Studio) -> Answer {
             .suggest(s, Task::Check)
         }
         Ok(plan) => {
+            if let Some(message) = plan.independent.first() {
+                return Answer::new(
+                    "有些步骤需要修正",
+                    format!(
+                        "{}。按 Ctrl+K 核对受影响的路径。其余独立步骤可以继续，报告需确认后生成。",
+                        clip(message.trim_end_matches('。'), 72)
+                    ),
+                )
+                .suggest(s, Task::Check);
+            }
             if let Some(id) = plan
                 .models
                 .iter()

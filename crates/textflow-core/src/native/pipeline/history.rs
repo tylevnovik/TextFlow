@@ -477,7 +477,8 @@ impl Details<'_> {
             .collect::<HashMap<_, _>>();
         let mut records = vec![];
         let plan = self.plan;
-        let bindings = plan.bindings();
+        let mut bindings = plan.bindings();
+        let paths = plan.dictionary_paths();
         for node in plan.ordered() {
             let kind = node.node_type.as_str();
             let export = self.exports.iter().find(|e| e.node == node.node_id);
@@ -549,6 +550,20 @@ impl Details<'_> {
                     )
                 } else if let Some(info) = op {
                     (info.output_count, Value::Array(info.samples.clone()))
+                } else if plan::RESOURCES.contains(&kind) && !self.report.routes.is_empty() {
+                    let mut samples = vec![];
+                    let mut count = 0;
+                    for (index, (path, route)) in paths.iter().zip(&self.report.routes).enumerate()
+                    {
+                        if path.contains(&node.node_id) {
+                            count += 1;
+                            if samples.len() < 5 {
+                                samples.push(json!({"text_route": index+1,"enabled_rules":route.enabled_rules,
+                                    "sha256":route.dictionary_sha256.as_deref().unwrap_or_else(||field(self.trace,"dictionary_hash"))}));
+                            }
+                        }
+                    }
+                    (count, Value::Array(samples))
                 } else if plan::RESOURCES.contains(&kind) {
                     (
                         self.report.enabled_rules,
@@ -585,12 +600,37 @@ impl Details<'_> {
                         ),
                     )
                 };
-                counts.push(format!("{} · {} 条", port.label, n));
+                if plan::RESOURCES.contains(&kind) && !self.report.routes.is_empty() {
+                    counts.push(format!("{} · 供 {} 条文本路径使用", port.label, n));
+                } else {
+                    counts.push(format!("{} · {} 条", port.label, n));
+                }
                 previews[alias] = json!({"kind":"table","row_count":n,"rows":samples});
             }
+            let route = self.report.routes.get(plan.stream_of(node) - 1);
+            let hit = local(kind)
+                && route.map_or_else(
+                    || self.trace["cache_hits"].as_u64().unwrap_or(0) > 0,
+                    |r| r.documents > 0 && r.reused == r.documents,
+                );
             let mut record = json!({"node_id":node.node_id,"text_route":plan.stream_of(node),"label":node.label,"node_type":kind,"status":"completed",
-                "duration_ms":ms(duration),"timing_scope":scope,"cache_hit":local(kind)&&self.trace["cache_hits"].as_u64().unwrap_or(0)>0,
+                "duration_ms":ms(duration),"timing_scope":scope,"cache_hit":hit,
                 "output_ports":ports,"output_summary":counts.join("，"),"output_previews":previews,"sample_outputs":[]});
+            if matches!(
+                kind,
+                "normalize_text" | "tokenize" | "apply_dictionary_rules"
+            ) && let Some(binding) = bindings.nodes.get_mut(&node.node_id)
+                && let Some(route) = route
+            {
+                binding
+                    .settings
+                    .insert("本路径启用规则".into(), route.enabled_rules.to_string());
+                if let Some(sha) = &route.dictionary_sha256 {
+                    binding
+                        .settings
+                        .insert("本路径词表 SHA-256".into(), sha.clone());
+                }
+            }
             record["binding"] = json!(bindings.nodes.get(&node.node_id));
             if kind == "semantic_research"
                 && let Some(info) = op

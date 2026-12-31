@@ -122,9 +122,9 @@ pub(crate) fn phrase_labels(
         return labels;
     }
     let mut generated = HashMap::new();
-    for r in rules
-        .iter()
-        .filter(|r| r.enabled && r.kind == Kind::PhraseLexicon && r.source.contains(' '))
+    for (_, r) in options
+        .selected_rules(rules)
+        .filter(|(_, r)| r.enabled && r.kind == Kind::PhraseLexicon && r.source.contains(' '))
     {
         let key = phrase_key(&r.source, None);
         if r.target.as_deref().is_none_or(|s| s.is_empty() || s == key) {

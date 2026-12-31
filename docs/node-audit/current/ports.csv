@@ -25,9 +25,11 @@ bucket_by_time,输出,time_bucket_table,时间分桶表,AnyTable,—,是,是,"{"
 clean_text,输入,corpus_in,语料输入,CorpusTable,否,是,是,{}
 clean_text,输出,clean_corpus,清洗后语料,CleanCorpus,—,是,是,{}
 normalize_text,输入,corpus_in,清洗后语料,CleanCorpus,否,是,是,{}
+normalize_text,输入,dictionary_set_in,本路径的词表（可选）,DictionarySet,否,是,是,"{""optional"":true}"
 normalize_text,输出,normalized_corpus,标准化语料,NormalizedCorpus,—,是,是,{}
 normalize_text,输出,audit_table,标准化审计,AuditTable,—,是,是,"{""result_bundle_key"":""audit_table"",""include_in_html_audit"":true}"
 tokenize,输入,corpus_in,标准化语料,NormalizedCorpus,否,是,是,{}
+tokenize,输入,dictionary_set_in,本路径的词表（可选）,DictionarySet,否,是,是,"{""optional"":true}"
 tokenize,输出,token_corpus,Token 语料,TokenCorpus,—,是,是,{}
 dictionary_input,输出,dictionary_set,词表,DictionarySet,—,是,是,{}
 select_dictionary_tables,输入,dictionary_set_in,词表输入,DictionarySet,否,是,是,{}

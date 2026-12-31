@@ -546,6 +546,12 @@
               "port_id": "corpus_in",
               "port_type": "CleanCorpus",
               "label": "清洗后语料"
+            },
+            {
+              "port_id": "dictionary_set_in",
+              "port_type": "DictionarySet",
+              "label": "本路径的词表（可选）",
+              "optional": true
             }
           ],
           "outputs": [
@@ -595,6 +601,12 @@
               "port_id": "corpus_in",
               "port_type": "NormalizedCorpus",
               "label": "标准化语料"
+            },
+            {
+              "port_id": "dictionary_set_in",
+              "port_type": "DictionarySet",
+              "label": "本路径的词表（可选）",
+              "optional": true
             }
           ],
           "outputs": [

@@ -226,6 +226,10 @@ pub struct Options {
     pub normalize_time_expr: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub normalization_order: NormalizationOrder,
+    /// Ordered, non-overlapping source slices for this text path. None means
+    /// the complete snapshot, Some([]) is an explicit empty selection.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictionary_spans: Option<Vec<std::ops::Range<usize>>>,
     pub apply_regex_rules: bool,
     pub first_match: bool,
     // Omit new defaults to preserve the canonical digest of older requests.
@@ -401,6 +405,7 @@ impl Default for Options {
             normalize_time_expr: false,
             normalization_order: NormalizationOrder::NumbersFirst,
             apply_regex_rules: true,
+            dictionary_spans: None,
             first_match: false,
             language_mode: LanguageMode::Mixed,
             tokenizer_backend: TokenizerBackend::Default,
@@ -551,6 +556,10 @@ pub struct Report {
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub phrase_labels: std::collections::BTreeMap<String, String>,
     pub enabled_rules: usize,
+    /// Digest of the selected rules on this route. The request still has
+    /// its own complete dictionary digest for exact snapshot validation.
+    #[serde(skip)]
+    pub(crate) scoped_dictionary: Option<String>,
     pub batches: Vec<&'static str>,
     pub clusters: Clusters,
     /// Worker budget. Small partitions still use sequential kernels.

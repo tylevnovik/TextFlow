@@ -388,28 +388,43 @@ impl Graph {
         camera
     }
     fn fit(&self, width: f32, height: f32, pad: f32) -> Camera {
+        self.fit_region(width, height, pad, 1.25, |_| true)
+    }
+    fn fit_region(
+        &self,
+        width: f32,
+        height: f32,
+        pad: f32,
+        cap: f32,
+        include: impl Fn(&str) -> bool,
+    ) -> Camera {
         let (mut x1, mut y1, mut x2, mut y2) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        if self.draft.nodes.is_empty() {
+        for n in self
+            .draft
+            .nodes
+            .iter()
+            .filter(|n| self.groups.visible(&n.node_id) && include(&n.node_id))
+        {
+            x1 = x1.min(self.axis.map(n.position.x) * SX);
+            y1 = y1.min(self.visual_y(n) * SY);
+            x2 = x2.max(self.axis.map(n.position.x) * SX + WIDTH);
+            let card = if self.groups.folded(&n.node_id).is_some() {
+                HEIGHT
+            } else {
+                node_height(n)
+            };
+            y2 = y2.max(self.visual_y(n) * SY + card);
+        }
+        if x1 > x2 {
             return Camera {
                 x: pad,
                 y: pad,
                 z: 1.,
             };
         }
-        for n in self
-            .draft
-            .nodes
-            .iter()
-            .filter(|n| self.groups.visible(&n.node_id))
-        {
-            x1 = x1.min(self.axis.map(n.position.x) * SX);
-            y1 = y1.min(self.visual_y(n) * SY);
-            x2 = x2.max(self.axis.map(n.position.x) * SX + WIDTH);
-            y2 = y2.max(self.visual_y(n) * SY + node_height(n));
-        }
         let z = ((width - 2. * pad) / (x2 - x1))
             .min((height - 2. * pad) / (y2 - y1))
-            .clamp(0.00001, 1.25);
+            .clamp(0.00001, cap);
         Camera {
             x: (width - (x1 + x2) * z) / 2.,
             y: (height - (y1 + y2) * z) / 2.,

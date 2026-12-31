@@ -34,11 +34,12 @@ impl Workflow {
         }) {
             return Ok(sub);
         }
-        let rules = self
+        let routing = plan::dictionary::Routing::resolve(self, Some(&sub))?;
+        let rules = sub
             .nodes
             .iter()
-            .filter(|n| !n.bypassed() && plan::RESOURCES.contains(&n.node_type.as_str()))
-            .map(|n| n.node_id.as_str())
+            .flat_map(|n| routing.for_node(&n.node_id))
+            .map(String::as_str)
             .collect::<Vec<_>>();
         if rules.is_empty() {
             return Ok(sub);

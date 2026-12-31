@@ -172,6 +172,21 @@ impl Plan {
                     via,
                 });
             }
+            if matches!(kind, "tokenize" | "normalize_text")
+                && !b.inputs.iter().any(|i| i.port == "dictionary_set_in")
+                && let Some(id) = self.dictionaries.for_node(&n.node_id).last()
+                && let Some(source) = self.graph.node(id)
+            {
+                b.inputs.push(Input {
+                    port: "dictionary_set_in".into(),
+                    label: "词表来源".into(),
+                    source: Some(id.clone()),
+                    upstream: source.label.clone(),
+                    outlet: "dictionary_set".into(),
+                    key: self.result_key(source, "dictionary_set"),
+                    via: "同一条文本处理路径使用同一套规则".into(),
+                });
+            }
             if kind == "result_gate"
                 && !b.inputs.iter().any(|i| i.port == "payload_in")
                 && let Some(mut same) = b

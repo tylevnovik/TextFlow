@@ -141,12 +141,34 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
             }
         }
     }
-    let dictionary = if plan.has("dictionary_input") {
-        let (selected, extra) = plan.rule_selection().map_err(|error| Issue {
-            node_id: plan
-                .ordered()
-                .find(|n| n.node_type == "overlay_dictionary_rules")
-                .map(|n| n.node_id.clone()),
+    let mut invalid = plan.invalid_overlays();
+    if let Some(project) = ws.and_then(|w| w.current_project.as_ref()) {
+        invalid.extend(
+            plan.invalid_tables(
+                project
+                    .dictionary_set
+                    .collections
+                    .values()
+                    .flat_map(|c| c.tables.iter().map(|t| (t.id.clone(), t.enabled))),
+            ),
+        );
+    }
+    let remaining = if let Some((id, message)) = invalid.first_key_value() {
+        Some(
+            Plan::compile(workflow.clone())
+                .and_then(|p| p.isolate(&invalid))
+                .map_err(|_| Issue {
+                    node_id: Some(id.clone()),
+                    message: message.clone(),
+                })?,
+        )
+    } else {
+        None
+    };
+    let usable = remaining.as_ref().unwrap_or(&plan);
+    let dictionary = if usable.has("dictionary_input") {
+        let (selected, extra) = usable.rule_selection().map_err(|error| Issue {
+            node_id: error.downcast_ref::<At>().map(|at| at.0.clone()),
             message: format!("{error:#}"),
         })?;
         Some((selected, extra.len() as u64))
@@ -159,7 +181,12 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
         plan.bind_sources(&pr.table_sources);
     }
     let mut bindings = plan.bindings();
-    let mut independent = vec![];
+    for (id, msg) in &invalid {
+        if let Some(b) = bindings.nodes.get_mut(id) {
+            b.notices.push(msg.clone());
+        }
+    }
+    let mut independent = invalid.values().cloned().collect::<Vec<_>>();
     if let Some(ws) = ws {
         let missing = plan
             .options
@@ -188,7 +215,11 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
         }
         if !unavailable.is_empty()
             && Plan::compile(workflow.clone())
-                .and_then(|p| p.isolate(&unavailable))
+                .and_then(|p| {
+                    let mut all = invalid.clone();
+                    all.extend(unavailable.clone());
+                    p.isolate(&all)
+                })
                 .is_ok()
         {
             independent.extend(unavailable.into_values());

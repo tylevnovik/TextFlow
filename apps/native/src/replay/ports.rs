@@ -60,6 +60,7 @@ impl Host {
             self.ready(cx).await?;
             self.component_cards(prefix, &empty, cx).await?;
             self.component_versions(prefix, cx).await?;
+            self.dictionary_paths(prefix, &empty, cx).await?;
             let (source, consumer) = self
                 .port_pair(&empty, "build_network", "graph_metrics", cx)
                 .await?;
@@ -750,6 +751,101 @@ impl Host {
         self.ready(cx).await?;
         self.enter("action", key, cx)?;
         self.submit(cx).await
+    }
+
+    async fn dictionary_paths(
+        &self,
+        prefix: &str,
+        empty: &Workflow,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        self.update(cx, |s, w, cx| {
+            s.graph.load(Some(empty), true);
+            w.focus(&s.focus, cx);
+            cx.notify();
+        })?;
+        self.ready(cx).await?;
+        self.component_action("rules", cx).await?;
+        let first = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            first.components().len() == 1 && first.nodes.len() == 8,
+            "incomplete rules preset"
+        );
+        self.key("ctrl-g", cx)?;
+        self.ready(cx).await?;
+        self.enter("action", "rules", cx)?;
+        self.frame(&format!("{prefix}-rule-recipe"), cx).await?;
+        self.submit(cx).await?;
+        let both = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        ensure!(
+            both.nodes.len() == 14 && both.components().len() == 2,
+            "rules must share exactly two roots"
+        );
+        textflow_core::inspect_workflow(&both).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let mut cards = vec![];
+        for group in both.components() {
+            let bounds = self.visible_target(&format!("component-card-{}", group.id), 0, cx)?;
+            ensure!(
+                bounds.top() >= px(115.)
+                    && bounds.bottom() < px((if prefix == "desktop" { 800. } else { 501. }) - 55.),
+                "component partly hidden {prefix} {bounds:?}"
+            );
+            cards.push(bounds);
+        }
+        ensure!(!cards[0].intersects(&cards[1]));
+        self.frame(&format!("{prefix}-rule-pair"), cx).await?;
+        let apply = both
+            .nodes
+            .iter()
+            .find(|n| n.node_type == "apply_dictionary_rules")
+            .unwrap()
+            .node_id
+            .clone();
+        self.update(cx, |s, w, cx| {
+            s.graph.center(&apply);
+            s.edit_node(w, cx)
+        })?;
+        self.ready(cx).await?;
+        let field = "check_rewritten_stopwords";
+        ensure!(self.update(cx, |s, _, _| {
+            s.editor
+                .as_ref()
+                .is_some_and(|e| !e.visible_keys().contains(&field))
+        })?);
+        self.click("node-tier-advanced", 0, cx)?;
+        self.ready(cx).await?;
+        self.enter("conflict_resolution", "first_match", cx)?;
+        self.update(cx, |s, _, _| s.editor.as_ref().unwrap().scroll_to(2000.))?;
+        self.ready(cx).await?;
+        let switch = "form-switch-check_rewritten_stopwords";
+        let area = self.visible_target(switch, 0, cx)?;
+        let orb = self.visible_target("coach-open", 0, cx)?;
+        ensure!(
+            !area.intersects(&orb),
+            "help covers the post-rewrite rule switch"
+        );
+        self.frame(&format!("{prefix}-rule-order"), cx).await?;
+        self.click(switch, 0, cx)?;
+        self.submit(cx).await?;
+        let edited = self.update(cx, |s, _, _| s.graph.draft.clone())?;
+        let cfg = &edited.node(&apply).unwrap().config;
+        ensure!(
+            cfg["conflict_resolution"] == "first_match" && cfg[field] == false,
+            "independent rule controls {cfg}"
+        );
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == both)?,
+            "rule edit undo"
+        );
+        self.key("ctrl-z", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.graph.draft == first)?,
+            "recipe undo"
+        );
+        Ok(())
     }
 
     async fn component_versions(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {

@@ -3,6 +3,22 @@ use std::collections::HashMap;
 mod clip;
 mod sockets;
 
+// Endpoints for different wires must remain distinct when two components
+// collapse. Count each crossing once, then space the ends in edge order.
+#[derive(Clone, Copy, Default)]
+struct Fan {
+    total: usize,
+    next: usize,
+}
+impl Fan {
+    fn anchor(&mut self) -> f32 {
+        let i = self.next;
+        self.next += 1;
+        let span = self.total.saturating_sub(1) as f32;
+        let step = (HEIGHT - 28.) / span.max(1.);
+        HEIGHT * 0.5 + (i as f32 - span * 0.5) * step.min(22.)
+    }
+}
 #[derive(Clone, Copy)]
 struct Tile {
     x: f32,
@@ -25,6 +41,7 @@ impl Studio {
         n: &Node,
         t: Tile,
         order: usize,
+        boundary: [Fan; 2],
         p: Palette,
         cx: &Context<Self>,
     ) -> impl IntoElement {
@@ -124,17 +141,7 @@ impl Studio {
         if let Some(component) = component
             && z >= labels::COMPACT_ZOOM
         {
-            let lead = &component.nodes[0];
-            let visible = |id: &str| self.graph.groups.representative(id) == lead;
-            let mut entry = 0;
-            let mut exit = 0;
-            for e in &self.graph.draft.edges {
-                match (visible(&e.from_node), visible(&e.to_node)) {
-                    (true, false) => exit += 1,
-                    (false, true) => entry += 1,
-                    _ => {}
-                }
-            }
+            let [entry, exit] = boundary.map(|f| f.total);
             let failed = component
                 .nodes
                 .iter()
@@ -513,6 +520,21 @@ impl Studio {
             .map(|n| (n.node_id.as_str(), (tile(n, camera), n)))
             .collect::<HashMap<_, _>>();
         let mut arcs = vec![];
+        let mut boundaries = HashMap::<&str, [Fan; 2]>::new();
+        if g.groups.has_folds() {
+            for e in &g.draft.edges {
+                let start = g.groups.representative(&e.from_node);
+                let end = g.groups.representative(&e.to_node);
+                if start != end {
+                    if g.groups.folded(start).is_some() {
+                        boundaries.entry(start).or_default()[1].total += 1;
+                    }
+                    if g.groups.folded(end).is_some() {
+                        boundaries.entry(end).or_default()[0].total += 1;
+                    }
+                }
+            }
+        }
         let mut links = HashMap::new();
         let mut missing = 0;
         for e in &g.draft.edges {
@@ -533,13 +555,18 @@ impl Studio {
             *links
                 .entry((&e.to_node, false, &e.to_port))
                 .or_insert(0usize) += 1;
-            let from = if g.groups.folded(start).is_some() {
-                Some(HEIGHT * 0.5)
+            let mut lane = 0.;
+            let from = if let Some(boundary) = boundaries.get_mut(start) {
+                let port = boundary[1].anchor();
+                lane = HEIGHT * 0.5 - port;
+                Some(port)
             } else {
                 ports::anchor(source, true, &e.from_port)
             };
-            let to = if g.groups.folded(end).is_some() {
-                Some(HEIGHT * 0.5)
+            let to = if let Some(boundary) = boundaries.get_mut(end) {
+                let port = boundary[0].anchor();
+                lane += HEIGHT * 0.5 - port;
+                Some(port)
             } else {
                 ports::anchor(target, false, &e.to_port)
             };
@@ -554,6 +581,7 @@ impl Studio {
                     to.unwrap_or(26.),
                     direction,
                     broken,
+                    lane,
                 ));
             }
         }
@@ -670,14 +698,22 @@ impl Studio {
                         }
                         y += step;
                     }
-                    for (a, target, start, finish, direction, broken) in arcs {
+                    for (a, target, start, finish, direction, broken, lane) in arcs {
                         let from = a.x + WIDTH * z;
                         let to = target.x;
                         let y = a.y + start * z;
                         let end = target.y + finish * z;
-                        let arm = ports::arm(to - from, z);
+                        // For a steep link the two anchors can be distinct
+                        // while the middles are only a fraction of a pixel apart.
+                        let shift =
+                            if lane != 0. && (end - y).abs() > (to - from).abs().max(48. * z) {
+                                (end - y).signum() * lane.clamp(-32., 32.) * 0.5 * z
+                            } else {
+                                0.
+                            };
+                        let arm = ports::arm(to - from, z).max(shift.abs() * 1.5);
                         let Some([a0, a1, a2, a3]) =
-                            clip::visible((from, y), (to, end), arm, (width, height))
+                            clip::visible((from, y), (to, end), arm, shift, (width, height))
                         else {
                             continue;
                         };
@@ -707,19 +743,20 @@ impl Studio {
                                 },
                             );
                         }
+                        let mid_x = (from + to) * 0.5 + shift * 0.75;
                         if on
                             && z >= labels::INDEX_ZOOM
-                            && (-10.0..width + 10.).contains(&((from + to) * 0.5))
+                            && (-10.0..width + 10.).contains(&mid_x)
                             && (-10.0..height + 10.).contains(&((y + end) * 0.5))
                         {
-                            // At t=1/2 the symmetric cubic has midpoint
-                            // (P0+P3)/2 and tangent proportional to P3-P0-(arm,0).
+                            // Shifting both controls equally translates the midpoint
+                            // by 3/4 of that shift without changing its tangent.
                             let (dx, dy) = (to - from - arm, end - y);
                             let len = dx.hypot(dy);
                             if len > 4. {
                                 let factor = (6. * z).clamp(3., 6.) / len;
                                 let (dx, dy) = (factor * dx, factor * dy);
-                                let middle = b.origin + coord((from + to) * 0.5, (y + end) * 0.5);
+                                let middle = b.origin + coord(mid_x, (y + end) * 0.5);
                                 let mut arrow = PathBuilder::fill();
                                 arrow.move_to(middle + coord(dx, dy));
                                 arrow.line_to(middle + coord(-dx - 0.85 * dy, -dy + 0.85 * dx));
@@ -767,7 +804,19 @@ impl Studio {
             {
                 continue;
             }
-            scene = scene.child(self.node_tile(n, t, i, p, cx));
+            scene = scene.child(
+                self.node_tile(
+                    n,
+                    t,
+                    i,
+                    boundaries
+                        .get(n.node_id.as_str())
+                        .copied()
+                        .unwrap_or_default(),
+                    p,
+                    cx,
+                ),
+            );
             if z >= 0.115 && g.groups.folded(&n.node_id).is_none() {
                 for output in [false, true] {
                     for (index, port) in ports::side(n, output).iter().enumerate() {

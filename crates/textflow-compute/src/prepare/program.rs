@@ -36,7 +36,12 @@ fn enabled(rule: &Rule, options: &Options) -> bool {
 // expressions and large phrase lists can grow while matching; run those
 // normally and release them at the end of this request.
 fn eligible(rules: &Arc<[Rule]>, options: &Options) -> bool {
-    if Arc::strong_count(rules) < 2 || !(1024..=140_000).contains(&rules.len()) {
+    // Compiled row indices refer to absolute offsets, while the persistent
+    // digest of a scoped selection deliberately ignores the offsets.
+    if options.dictionary_spans.is_some()
+        || Arc::strong_count(rules) < 2
+        || !(1024..=140_000).contains(&rules.len())
+    {
         return false;
     }
     let mut bytes = 0;
@@ -75,6 +80,7 @@ impl<'a> Program<'a> {
             fingerprint: key,
             compiled,
         }) = cache.as_ref().and_then(|s| s.0.as_ref())
+            && options.dictionary_spans.is_none()
             && *key == fingerprint
             && old.upgrade().is_some_and(|r| Arc::ptr_eq(&r, rules))
         {
@@ -131,6 +137,7 @@ impl Compiled {
         has_cjk: bool,
         filter_only: bool,
     ) -> Result<Self> {
+        options.validate_dictionary(rules.len())?;
         let raw = stage == Stage::Raw;
         let use_chinese = raw
             && options.language_mode != LanguageMode::En
@@ -146,9 +153,9 @@ impl Compiled {
             && options.phrase_matching != PhraseMatching::Legacy
             && options.preserve_domain_phrases
         {
-            for rule in rules
-                .iter()
-                .filter(|r| r.kind == Kind::PhraseLexicon && enabled(r, options))
+            for (_, rule) in options
+                .selected_rules(rules)
+                .filter(|(_, r)| r.kind == Kind::PhraseLexicon && enabled(r, options))
             {
                 let target = phrase_key(&rule.source, rule.target.as_deref());
                 for spelling in [rule.source.as_str(), &target] {
@@ -175,9 +182,8 @@ impl Compiled {
         } else {
             rules.len()
         });
-        for (row, rule) in rules
-            .iter()
-            .enumerate()
+        for (row, rule) in options
+            .selected_rules(rules)
             .filter(|(_, r)| stage != Stage::Filtered && enabled(r, options))
         {
             let target = rule.target.as_deref().unwrap_or("");

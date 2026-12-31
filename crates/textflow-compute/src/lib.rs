@@ -18,6 +18,7 @@ mod plugins;
 pub use contrast::{Comparison, CountUnit, PAdjustment, Smoothing};
 pub use control::{Condition, Operator, TableFailure, TableStep, Transform};
 mod corpus;
+mod dictionary;
 mod evaluation;
 pub use corpus::branches::{
     CorpusFailure, Instruction as CorpusInstruction, Operation as CorpusOperation,
@@ -200,6 +201,7 @@ fn validate(input: &Query) -> Result<bool> {
     for o in
         std::iter::once(&input.options).chain(input.options.text_routes.iter().map(|r| &r.options))
     {
+        o.validate_dictionary(input.rules.len())?;
         ensure!(
             bound(o) && o.analysis_passes.iter().all(|p| bound(&p.options)),
             "请先读取并核对所选词集合，无法使用未绑定的输入"
@@ -366,6 +368,8 @@ fn run_impl(
         options,
         rules,
     } = query;
+    let scoped_dictionary = options.scoped_digest(&rules)?;
+    let dictionary_digest = scoped_dictionary.clone().or(dictionary_digest);
     let mut tables = Tables::default();
     let mut operations = std::collections::BTreeMap::new();
     let mut batches = Vec::new();
@@ -652,6 +656,7 @@ fn run_impl(
         preparation,
         phrase_labels,
         enabled_rules,
+        scoped_dictionary,
         batches,
         clusters,
         parallelism,

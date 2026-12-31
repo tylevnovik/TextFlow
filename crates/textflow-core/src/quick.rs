@@ -154,6 +154,28 @@ pub(crate) fn selected_rules(
     selection: &std::collections::HashSet<String>,
     control: &textflow_compute::RunControl,
 ) -> Result<Vec<Rule>> {
+    indexed_rules(
+        tx,
+        regex,
+        |group, table| {
+            selection.is_empty()
+                || selection.contains(&group.to_lowercase())
+                || selection.contains(&table.to_lowercase())
+        },
+        control,
+        |_, _, _| Ok(()),
+    )
+}
+
+/// Report each completed table after any tie-break retry so recorded
+/// ranges always refer to the final ordered snapshot.
+pub(crate) fn indexed_rules(
+    tx: &Connection,
+    regex: bool,
+    include: impl Fn(&str, &str) -> bool,
+    control: &textflow_compute::RunControl,
+    mut record: impl FnMut(&str, &str, std::ops::Range<usize>) -> Result<()>,
+) -> Result<Vec<Rule>> {
     let budget = control.memory_budget()?;
     let mut payload = 0u64;
     let mut meta=tx.prepare("SELECT t.kind,t.table_id FROM dictionary_collections c JOIN dictionary_tables t USING(kind)
@@ -170,10 +192,7 @@ pub(crate) fn selected_rules(
     'table: while let Some(row) = tables.next()? {
         let group = row.get_ref(0)?.as_str()?;
         let table = row.get_ref(1)?.as_str()?;
-        if !selection.is_empty()
-            && !selection.contains(&group.to_lowercase())
-            && !selection.contains(&table.to_lowercase())
-        {
+        if !include(group, table) {
             continue;
         }
         let kind = serde_json::from_value(Value::String(group.into()))?;
@@ -184,6 +203,9 @@ pub(crate) fn selected_rules(
             let mut items = stmt.query([table, group])?;
             loop {
                 let Some(item) = items.next()? else {
+                    if values.len() > base {
+                        record(group, table, base..values.len())?;
+                    }
                     continue 'table;
                 };
                 if !retry {

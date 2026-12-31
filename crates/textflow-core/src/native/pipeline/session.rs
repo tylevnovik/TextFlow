@@ -47,6 +47,7 @@ struct Entry {
 #[derive(Default)]
 pub(super) struct Rules {
     entry: Option<Entry>,
+    scopes: super::plan::dictionary::Windows,
     pub(super) requests: textflow_compute::SnapshotCache,
     pub(super) programs: textflow_compute::ProgramCache,
     pub(super) analysis: Option<Box<super::memo::Analysis>>,
@@ -56,7 +57,7 @@ impl Rules {
     pub(super) fn read(
         &mut self,
         db: &Connection,
-        plan: &Plan,
+        plan: &mut Plan,
         incremental: bool,
         control: &textflow_compute::RunControl,
     ) -> Result<(Arc<[Rule]>, bool)> {
@@ -64,13 +65,30 @@ impl Rules {
         // both the selected rules and the new results have been recorded.
         let revision: i64 = db.query_row("PRAGMA data_version", [], |r| r.get(0))?;
         let selection = store::digest(&json!([
-            plan.options.uses_regex_rules(),
+            plan.dictionary_scopes(),
             plan.ordered()
                 .filter(|n| RESOURCES.contains(&n.node_type.as_str()))
-                .map(|n| (&n.node_type, &n.config))
+                .map(|n| (&n.node_id, &n.node_type, &n.config))
                 .collect::<Vec<_>>()
         ]))?;
-        self.load(revision, selection, incremental, || plan.rules(db, control))
+        let mut next = None;
+        let reusable = incremental && !plan.options.text_routes.is_empty();
+        let retained = reusable.then(|| std::mem::take(&mut self.branches));
+        let result = self.load(revision, selection, incremental, || {
+            let (rules, scopes) = plan.rules(db, control)?;
+            next = Some(scopes);
+            Ok(rules)
+        })?;
+        if let Some(scopes) = next {
+            self.scopes = scopes;
+        }
+        // The independent branch cache checks every selected rule and
+        // document. An edit in a sibling must not evict unrelated analyses.
+        if let Some(cache) = retained {
+            self.branches = cache;
+        }
+        self.scopes.bind(&mut plan.options)?;
+        Ok(result)
     }
 
     fn load(

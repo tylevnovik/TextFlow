@@ -36,7 +36,7 @@
 |F01 隐含上游|[接线建议](../../crates/textflow-core/src/workflow/wiring.rs)|连接缺右表时，只有唯一可确定的来源可补成真实边。两个可能来源要先选择。检查重复键带来的结果行数。|
 |F02 伴随输出|[分组归档](../../crates/textflow-core/src/native/pipeline/history/groups.rs)|分别查看文档组、主题和机构内部摘要。导出只连一个端口，增加另一种模型后仍应导出原来的表。|
 |F03 机构与主题|[机构统计](../../crates/textflow-compute/src/features/affiliations.rs)|分别选择沿用文档成员、按词簇贡献统计、用候选词重新拟合。核对分母和缺失机构。接入固定标签时不需要训练。|
-|F04 设定来源|[条件与层级](../../crates/textflow-core/src/workflow/tiers.rs)和[运行解释](../../crates/textflow-core/src/native/pipeline/binding/parameters.rs)|关闭上层开关，配置仍在。重新检查子项是否生效。独立词云的上限只由制图步骤控制。|
+|F04 设定来源|[条件与层级](../../crates/textflow-core/src/workflow/tiers.rs)和[运行解释](../../crates/textflow-core/src/native/pipeline/binding/parameters.rs)|关闭上层开关，配置仍在。重新检查子项是否生效。独立词云的上限只由制图步骤控制。用两份[词表流程](../../crates/textflow-core/src/native/pipeline/plan/dictionary/routing.rs)检查选表、临时规则、同词优先级和改写后再检查停用词。|
 |F05 分母和去向|[证据](../../crates/textflow-core/src/native/evidence.rs)|180 篇专利只得到 179 个成员，反查 NTRS-19780005931，检查归档原文与过滤后空词。重开后核验固定证据。|
 |F06 可连接性|[共享端口规则](../../crates/textflow-core/src/workflow/connections.rs)|对照[生成器](../../apps/native/src/graph/catalog/inventory.rs)的模式变化。分词桥接实际插入节点，跨实例混接网络的节点表与边表应被拒绝。|
 |F07 跨来源|[文件读入与校验](../../crates/textflow-core/src/native/table_source.rs)|删掉测试源文件后快照仍能制图。用同样大小、内容不同的文件替换路径引用时阻止该分支。检查器区分文件、历史、固定证据和粘贴输入。|

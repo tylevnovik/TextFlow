@@ -163,6 +163,39 @@ pub const RECIPES: &[Recipe] = &[
         ],
     },
     Recipe {
+        key: "rules",
+        title: "词表规则与词频",
+        links: &[
+            (3, "dictionary_set", 4, "dictionary_set_in"),
+            (3, "dictionary_set", 6, "dictionary_set_in"),
+        ],
+        steps: &[
+            ("corpus_input", 0, "", ""),
+            ("dictionary_input", 0, "", ""),
+            (
+                "select_dictionary_tables",
+                1,
+                "dictionary_set",
+                "dictionary_set_in",
+            ),
+            (
+                "overlay_dictionary_rules",
+                2,
+                "dictionary_set",
+                "dictionary_set_in",
+            ),
+            ("normalize_text", 0, "corpus", "corpus_in"),
+            ("tokenize", 4, "normalized_corpus", "corpus_in"),
+            (
+                "apply_dictionary_rules",
+                5,
+                "token_corpus",
+                "token_corpus_in",
+            ),
+            ("frequency_statistics", 6, "token_corpus", "token_corpus_in"),
+        ],
+    },
+    Recipe {
         key: "correlations",
         links: &[],
         title: "词频指标的秩相关",
@@ -558,7 +591,12 @@ impl Workflow {
                 .nodes
                 .iter()
                 .any(|n| !n.bypassed() && n.node_type == "corpus_input");
-        let skip = if has_tokens {
+        // A recipe with independent roots must keep its own text path.
+        // Reuse only the explicit project roots, with their current settings.
+        let multiple_roots = recipe.steps.iter().skip(1).any(|s| s.2.is_empty());
+        let skip = if multiple_roots {
+            0
+        } else if has_tokens {
             2
         } else if has_source {
             1
@@ -571,10 +609,30 @@ impl Workflow {
                 order.push(String::new());
                 continue;
             }
-            let col = if i == skip {
+            if multiple_roots
+                && out.is_empty()
+                && matches!(kind, "corpus_input" | "dictionary_input")
+            {
+                let mut roots = self
+                    .nodes
+                    .iter()
+                    .filter(|n| !n.bypassed() && n.node_type == kind);
+                if let Some(root) = roots.next() {
+                    ensure!(roots.next().is_none(), "请先核对重复的项目语料或词表输入");
+                    order.push(root.node_id.clone());
+                    continue;
+                }
+            }
+            let col = if i == skip || out.is_empty() {
                 0
             } else {
-                depths[predecessor] + 1
+                let mut depth = depths[predecessor];
+                for &(src, _, dst, _) in recipe.links {
+                    if dst == i && src < i {
+                        depth = depth.max(depths[src]);
+                    }
+                }
+                depth + 1
             };
             depths[i] = col;
             let row = positions.entry(col).or_insert(0);
@@ -612,7 +670,7 @@ impl Workflow {
                     n.config["labels_text"] = name.into();
                 }
             }
-            if i > skip {
+            if i > skip && !out.is_empty() {
                 let parent = &order[predecessor];
                 g.connect(parent, out, &id, input, &ws.port_compatibility)?;
             }

@@ -88,6 +88,10 @@ impl Plan {
     fn corpus_inputs(&self, n: &Node) -> Result<Vec<Wire>> {
         let sources = self
             .inputs(n)
+            .filter(|(_, _, port)| {
+                *port != "dictionary_set_in"
+                    || !matches!(n.node_type.as_str(), "normalize_text" | "tokenize")
+            })
             .map(|(source, port, name)| {
                 ensure!(
                     name == "corpus_in",

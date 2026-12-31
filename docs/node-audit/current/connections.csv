@@ -639,8 +639,10 @@ deduplicate_documents,deduped_corpus,semantic_stance,token_corpus_in,否,先添�
 deduplicate_documents,deduped_corpus,document_metadata,corpus_in,是,直接,
 deduplicate_documents,deduped_corpus,select_documents,corpus_in,是,直接,
 dictionary_input,dictionary_set,apply_dictionary_rules,dictionary_set_in,是,直接,
+dictionary_input,dictionary_set,normalize_text,dictionary_set_in,是,直接,
 dictionary_input,dictionary_set,overlay_dictionary_rules,dictionary_set_in,是,直接,
 dictionary_input,dictionary_set,select_dictionary_tables,dictionary_set_in,是,直接,
+dictionary_input,dictionary_set,tokenize,dictionary_set_in,是,直接,
 document_clustering,document_cluster_table,cluster_evaluation,document_cluster_table_in,是,直接,
 document_clustering,document_cluster_table,conditional_router,table_in,是,受限 · 该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源,默认 / 表格 → 直接
 document_clustering,document_group_summary,conditional_router,table_in,是,受限 · 该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源,默认 / 表格 → 直接
@@ -1870,8 +1872,10 @@ normalize_text,audit_table,select_keys,left_table_in,是,直接,
 normalize_text,audit_table,select_keys,right_table_in,是,直接,
 normalize_text,audit_table,term_set,table_in,是,直接,
 overlay_dictionary_rules,dictionary_set,apply_dictionary_rules,dictionary_set_in,是,直接,
+overlay_dictionary_rules,dictionary_set,normalize_text,dictionary_set_in,是,直接,
 overlay_dictionary_rules,dictionary_set,overlay_dictionary_rules,dictionary_set_in,是,直接,
 overlay_dictionary_rules,dictionary_set,select_dictionary_tables,dictionary_set_in,是,直接,
+overlay_dictionary_rules,dictionary_set,tokenize,dictionary_set_in,是,直接,
 result_gate,passed_table,conditional_router,table_in,是,受限 · 该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源,默认 / 表格 → 直接
 result_gate,blocked_table,conditional_router,table_in,是,受限 · 该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源,默认 / 表格 → 直接
 result_gate,gate_summary,conditional_router,table_in,是,受限 · 该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源,默认 / 表格 → 直接
@@ -2043,8 +2047,10 @@ sample_corpus,sampled_corpus,semantic_stance,token_corpus_in,否,先添加分词
 sample_corpus,sampled_corpus,document_metadata,corpus_in,是,直接,
 sample_corpus,sampled_corpus,select_documents,corpus_in,是,直接,
 select_dictionary_tables,dictionary_set,apply_dictionary_rules,dictionary_set_in,是,直接,
+select_dictionary_tables,dictionary_set,normalize_text,dictionary_set_in,是,直接,
 select_dictionary_tables,dictionary_set,overlay_dictionary_rules,dictionary_set_in,是,直接,
 select_dictionary_tables,dictionary_set,select_dictionary_tables,dictionary_set_in,是,直接,
+select_dictionary_tables,dictionary_set,tokenize,dictionary_set_in,是,直接,
 similarity_analysis,similarity_table,conditional_router,table_in,是,受限 · 该端口与条件路由的数据来源不符，请先在节点中切换语料或表格来源,默认 / 表格 → 直接
 similarity_analysis,similarity_table,focus_terms,term_table_in,是,受限 · 请接关键词、特征词或提取词集合的结果,
 similarity_analysis,similarity_table,join_results,left_table_in,是,直接,

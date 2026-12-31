@@ -33,6 +33,9 @@ pub struct RouteSummary {
     pub documents: usize,
     pub tokens: usize,
     pub reused: usize,
+    pub enabled_rules: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictionary_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared_from: Option<usize>,
     pub duration_ms: f64,
@@ -46,6 +49,8 @@ impl RouteSummary {
     fn from_run(r: &Report) -> Self {
         Self {
             documents: r.document_count,
+            enabled_rules: r.enabled_rules,
+            dictionary_sha256: r.scoped_dictionary.clone(),
             tokens: r.token_count,
             reused: r.reuse.as_ref().map_or(0, |r| r.hits),
             shared_from: r.reuse.as_ref().and_then(|r| r.shared_from),

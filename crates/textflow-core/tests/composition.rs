@@ -9,6 +9,8 @@ use textflow_core::{
 
 #[path = "composition/bulk.rs"]
 mod bulk;
+#[path = "composition/dictionaries.rs"]
+mod dictionaries;
 #[path = "composition/field_cases.rs"]
 mod field_cases;
 #[path = "composition/library.rs"]

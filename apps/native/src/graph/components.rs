@@ -27,6 +27,9 @@ impl Groups {
             .retain(|id| self.entries.iter().any(|g| &g.id == id));
         self.marked.retain(|id| flow.node(id).is_some());
     }
+    pub(super) fn has_folds(&self) -> bool {
+        self.open.len() < self.entries.len()
+    }
     pub(super) fn group(&self, id: &str) -> Option<&Component> {
         self.owner.get(id).map(|&i| &self.entries[i])
     }
@@ -174,6 +177,35 @@ impl Graph {
         self.reveal_selected();
         if let Some(node) = self.draft.node(&self.selected) {
             let z = self.camera.z.clamp(0.84, 1.12);
+            // When a new component reuses an existing source, retain the
+            // connection in the viewport if both ends stay readable.
+            let lead = self.selected.as_str();
+            let mut neighbors = HashSet::from([lead]);
+            for e in &self.draft.edges {
+                let from = self.groups.representative(&e.from_node);
+                let to = self.groups.representative(&e.to_node);
+                if from == lead {
+                    neighbors.insert(to);
+                }
+                if to == lead {
+                    neighbors.insert(from);
+                }
+            }
+            if neighbors.len() > 1 {
+                let top = 46.;
+                let mut overview = self.fit_region(
+                    self.width,
+                    (self.height - top - self.bottom_inset()).max(60.),
+                    8.,
+                    z,
+                    |id| neighbors.contains(id),
+                );
+                if overview.z >= labels::COMPACT_ZOOM {
+                    overview.y += top;
+                    self.camera = overview;
+                    return;
+                }
+            }
             self.camera = Camera {
                 x: self.width * 0.5 - z * (self.axis.map(node.position.x) * SX + WIDTH * 0.5),
                 y: self.center_y() - z * (self.visual_y(node) * SY + HEIGHT * 0.5),
@@ -344,7 +376,9 @@ impl Studio {
             fields.push(
                 Item::note(
                     &format!("{} · 展开后可逐项修改", recipe.title),
-                    names.join(" · "),
+                    if recipe.key=="rules"{
+                        format!("{}。\n插入两份可以比较不同规则。共用项目语料和词表总开关，每份单独选表、追加临时规则和分词。",names.join(" · "))
+                    }else{names.join(" · ")},
                 )
                 .keyed(recipe.key),
             );

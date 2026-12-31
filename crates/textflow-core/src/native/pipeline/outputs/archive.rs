@@ -214,7 +214,12 @@ pub(super) fn write(
         ("运行时间", field(run, "started_at").into()),
         ("处理文档", run["processed_document_count"].to_string()),
     ];
-    for (key, label) in [("token_count", "保留词项"), ("enabled_rules", "启用规则")] {
+    let rules = if rows(&plan["text_routes"]).is_empty() {
+        "启用规则"
+    } else {
+        "单路径最多启用规则"
+    };
+    for (key, label) in [("token_count", "保留词项"), ("enabled_rules", rules)] {
         if let Some(count) = plan[key].as_u64() {
             summary.push((label, count.to_string()));
         }

@@ -160,12 +160,18 @@ impl Plan {
 
     fn subgraph(&self, path: &Chain) -> Workflow {
         let mut graph = self.graph.clone();
+        let dictionary = self
+            .dictionaries
+            .for_node(&self.graph.nodes[path.prep["tokenize"]].node_id);
         graph.nodes.retain(|n| {
             if !enabled(n) {
                 return true;
             }
             let i = self.indices[&n.node_id];
             let k = n.node_type.as_str();
+            if RESOURCES.contains(&k) {
+                return dictionary.contains(&n.node_id);
+            }
             if PREP.contains(&k) {
                 return path.prep.get(k) == Some(&i);
             }

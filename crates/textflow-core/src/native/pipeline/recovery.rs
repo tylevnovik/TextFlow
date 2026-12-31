@@ -99,11 +99,7 @@ impl Plan {
             n.node_type.as_str(),
             "tokenize" | "normalize_text" | "apply_dictionary_rules"
         ) {
-            sources.extend(
-                self.ordered()
-                    .filter(|s| plan::RESOURCES.contains(&s.node_type.as_str()))
-                    .map(|s| s.node_id.clone()),
-            );
+            sources.extend(self.dictionaries.for_node(&n.node_id).iter().cloned());
         }
         sources.sort();
         sources.dedup();
@@ -249,11 +245,13 @@ impl Plan {
 impl Plan {
     pub(super) fn bind_ready(
         self,
+        db: &rusqlite::Connection,
         workspace: &std::path::Path,
         programs: &mut crate::native::plugins::Programs,
         failed: &Failures,
     ) -> Result<Self> {
         let mut faults = failed.clone();
+        faults.extend(self.dictionary_failures(db)?);
         let mut plugins = HashMap::new();
         for n in self.ordered() {
             let Some(digest) = plan::plugin(&n.node_type) else {
