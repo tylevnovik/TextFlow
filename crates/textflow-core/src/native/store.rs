@@ -15,7 +15,7 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-pub(super) mod archive;
+use crate::archive::checksum;
 pub(super) mod corpus;
 
 const PENDING: &str = "native_pending_v1";
@@ -31,17 +31,6 @@ pub(crate) fn digest(payload: &Value) -> Result<String> {
         write!(&mut s, "{b:02x}")?;
     }
     Ok(s)
-}
-
-fn checksum(record: &Value, key: &str) -> Result<Option<String>> {
-    let Some(value) = record.get(key) else {
-        return Ok(None);
-    };
-    let digest = value
-        .as_str()
-        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .context("归档摘要格式无效")?;
-    Ok(Some(digest.to_owned()))
 }
 
 pub(super) fn id(prefix: &str) -> String {

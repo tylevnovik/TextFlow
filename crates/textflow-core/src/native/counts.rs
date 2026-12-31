@@ -49,7 +49,7 @@ impl SavedCounts {
         let mut db = source.db()?;
         let tx = db.transaction()?;
         for (i, key) in keys.iter().copied().enumerate() {
-            let (n, bytes) = store::archive::TableRef::find(record, key)?.read(&tx, None, None)?;
+            let (n, bytes) = crate::archive::TableRef::find(record, key)?.read(&tx, None, None)?;
             let decoder = BufReader::new(GzDecoder::new(&bytes[..]));
             counts
                 .read_reader(i, decoder, n)

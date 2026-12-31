@@ -71,14 +71,7 @@ fn extension(path: &Path) -> Result<String> {
 pub(super) fn sha(bytes: &[u8]) -> String {
     hex(Sha256::digest(bytes).into())
 }
-pub(super) fn hex(bytes: [u8; 32]) -> String {
-    use std::fmt::Write;
-    let mut hash = String::with_capacity(64);
-    for byte in bytes {
-        write!(hash, "{byte:02x}").unwrap();
-    }
-    hash
-}
+pub(super) use crate::archive::hex;
 fn load(path: &Path, control: &RunControl) -> Result<Vec<u8>> {
     control.check_memory_now()?;
     let mut f = File::open(path).context("找不到输入表格，请检查文件是否移动或重新选择")?;

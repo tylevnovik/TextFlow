@@ -186,13 +186,9 @@ fn two_paths_use_different_frequency_populations_and_reject_a_mismatched_final_s
         .iter_mut()
         .find(|a| a["artifact_id"] == queries[0]["artifact_id"])
         .unwrap();
-    assert!(
-        entry
-            .as_object_mut()
-            .unwrap()
-            .remove("table_binding_sha256")
-            .is_some()
-    );
+    for key in ["table_binding_sha256", "preview_binding_sha256"] {
+        assert!(entry.as_object_mut().unwrap().remove(key).is_some());
+    }
     std::fs::write(&manifest, serde_json::to_vec(&legacy)?)?;
     let err = c
         .session

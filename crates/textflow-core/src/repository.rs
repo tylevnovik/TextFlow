@@ -1,5 +1,6 @@
 //! Native, read-only projection of the v2 project schema. All migrations and
 //! writes are owned by the engine. Connections are closed between commands.
+mod history;
 use crate::model::{field, rows};
 use anyhow::{Context, Result, bail, ensure};
 use flate2::read::GzDecoder;
@@ -16,6 +17,7 @@ use std::{
 pub struct ProjectSource {
     root: PathBuf,
     id: String,
+    archive: history::Cache,
 }
 
 /// One command owns this value until it refreshes the workspace. Always
@@ -66,6 +68,7 @@ impl ProjectSource {
         let source = Self {
             root: root.to_owned(),
             id: id.into(),
+            archive: Default::default(),
         };
         let (project, _) = source.project()?;
         let _: crate::model::Project =
@@ -97,6 +100,7 @@ impl ProjectSource {
         Ok(Some(Self {
             root,
             id: id.to_string(),
+            archive: Default::default(),
         }))
     }
     pub fn matches(&self, project_id: &str) -> bool {
@@ -235,15 +239,11 @@ impl ProjectSource {
         result["rows"] = data;
         Ok(result)
     }
-    pub(crate) fn packed(&self, key: &str, artifact: bool) -> Result<Option<crate::table::Packed>> {
+    pub(crate) fn packed_result(&self, key: &str) -> Result<Option<crate::table::Packed>> {
         use rusqlite::OptionalExtension;
+        ensure!(key != "report_files", "文件清单不是数据表");
         let db = self.db()?;
-        let sql = if artifact {
-            "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND row_count>=?2"
-        } else {
-            ensure!(key != "report_files", "文件清单不是数据表");
-            "SELECT row_count,payload_json_gz FROM result_tables WHERE result_key=?1 AND row_count>=?2"
-        };
+        let sql = "SELECT row_count,payload_json_gz FROM result_tables WHERE result_key=?1 AND row_count>=?2";
         let record = db
             .query_row(
                 sql,
@@ -269,34 +269,6 @@ impl ProjectSource {
         let mut result = json!({"key":key});
         result["rows"] = rows;
         Ok(result)
-    }
-    pub fn artifact(&self, id: &str, preview: Option<usize>) -> Result<Value> {
-        let db = self.db()?;
-        Self::artifact_from_db(&db, id, preview)
-    }
-    pub(crate) fn artifact_from_db(
-        db: &Connection,
-        id: &str,
-        preview: Option<usize>,
-    ) -> Result<Value> {
-        if let Some(limit) = preview {
-            let mut value=db.query_row(
-                "SELECT artifact_id,run_id,node_id,kind,row_count,preview_json FROM artifacts WHERE artifact_id=?1",
-                [id], |r|{
-                    let mut value=artifact_header(r)?;
-                    let mut rows=json_cell(r.get(5)?,json!([]));
-                    if let Some(lines)=rows.as_array_mut(){lines.truncate(limit);}
-                    value["rows"]=rows;Ok(value)
-                })?;
-            value["preview_rows"] = rows(&value["rows"]).len().into();
-            return Ok(value);
-        }
-        let blob = db.query_row(
-            "SELECT payload_json_gz FROM artifacts WHERE artifact_id=?1",
-            [id],
-            |r| r.get::<_, Vec<u8>>(0),
-        )?;
-        payload(&blob)
     }
 }
 

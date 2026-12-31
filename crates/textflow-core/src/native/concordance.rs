@@ -314,7 +314,7 @@ struct Words {
 struct CorpusCacheKey {
     project_id: String,
     run_id: String,
-    stream: store::archive::TableRef,
+    stream: crate::archive::TableRef,
     is_yake: bool,
     prefixes: Option<Value>,
     snapshot: store::corpus::Snapshot,

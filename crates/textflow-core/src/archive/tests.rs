@@ -28,7 +28,7 @@ fn fixture() -> Result<(Connection, Value, Vec<u8>, Vec<u8>)> {
         "INSERT INTO workflow_origins VALUES('a','run',?1)",
         [&links],
     )?;
-    seal(&mut a, &blob, Some(&links))?;
+    seal(&mut a, &blob, r#"[{"v":1}]"#, Some(&links))?;
     let run = json!({"run_id":"run","artifacts":[a],"execution_plan":{
         "analysis_outputs":{"key":{"node_id":"owner"}}}});
     Ok((db, run, blob, links))
@@ -61,7 +61,11 @@ fn decoded_rows_enforce_both_sizes_and_the_frozen_output() -> Result<()> {
         .as_object_mut()
         .unwrap()
         .remove("origins_binding_sha256");
-    seal(record, &bytes, Some(&[]))?;
+    record
+        .as_object_mut()
+        .unwrap()
+        .remove("preview_binding_sha256");
+    seal(record, &bytes, "[]", Some(&[]))?;
     let large = TableRef::find(&run, "key")?;
     assert!(large.bounded_rows(&db, 1, text.len() - 1).is_err());
     assert_eq!(large.bounded_rows(&db, 1, text.len())?.len(), 1);
@@ -110,6 +114,7 @@ fn reject_wrong_owners_counts_kinds_and_ambiguous_labels() -> Result<()> {
         ("kind", json!("export")),
         ("node_id", Value::Null),
         ("row_count", json!(-1)),
+        ("preview_binding_sha256", json!("invalid")),
         ("table_binding_sha256", json!("invalid")),
         ("origins_binding_sha256", Value::Null),
     ] {
@@ -168,7 +173,11 @@ fn measure_archive_binding() -> Result<()> {
     let (db, run, _, _) = fixture()?;
     let mut old = run["artifacts"][0].clone();
     old["has_origins"] = false.into();
-    for name in ["table_binding_sha256", "origins_binding_sha256"] {
+    for name in [
+        "table_binding_sha256",
+        "origins_binding_sha256",
+        "preview_binding_sha256",
+    ] {
         old.as_object_mut().unwrap().remove(name);
     }
     // Compress a real JSON row stream that is much larger than the preview.
@@ -189,7 +198,7 @@ fn measure_archive_binding() -> Result<()> {
         params![n, bytes],
     )?;
     let mut current = old.clone();
-    seal(&mut current, &bytes, None)?;
+    seal(&mut current, &bytes, "[]", None)?;
     let tables = [
         TableRef::from_record(&run, &old)?,
         TableRef::from_record(&run, &current)?,

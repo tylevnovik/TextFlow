@@ -2,21 +2,42 @@
 //! The v2 SQLite table has no result_key column. Newly published entries
 //! bind that key and the owner to the exact compressed bytes. No remapping
 //! by row count, preview or current result is permitted.
-use super::checksum;
+
 use crate::model::rows;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub(crate) fn hex(bytes: [u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut hash = String::with_capacity(64);
+    for byte in bytes {
+        write!(hash, "{byte:02x}").unwrap();
+    }
+    hash
+}
+
+pub(crate) fn checksum(record: &Value, key: &str) -> Result<Option<String>> {
+    let Some(value) = record.get(key) else {
+        return Ok(None);
+    };
+    let digest = value
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .context("归档摘要格式无效")?;
+    Ok(Some(digest.to_owned()))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(in crate::native) struct TableRef {
+pub(crate) struct TableRef {
     run: String,
     id: String,
     key: String,
     node: Option<String>,
     count: Option<i64>,
     payload: Option<String>,
+    preview: Option<String>,
     origins: Option<String>,
 }
 
@@ -38,7 +59,7 @@ fn required(record: &Value, key: &str) -> Result<String> {
 impl TableRef {
     /// Metadata only. Store this small descriptor alongside the compiled
     /// bindings, then read under the transaction that actually uses the table.
-    pub(in crate::native) fn from_record(run: &Value, record: &Value) -> Result<Self> {
+    pub(crate) fn from_record(run: &Value, record: &Value) -> Result<Self> {
         Self::bind(
             required(run, "run_id")?,
             &run["execution_plan"]["analysis_outputs"],
@@ -69,7 +90,8 @@ impl TableRef {
             .transpose()?;
         let payload = checksum(record, "table_binding_sha256")?;
         let origins = checksum(record, "origins_binding_sha256")?;
-        if payload.is_some() || origins.is_some() {
+        let preview = checksum(record, "preview_binding_sha256")?;
+        if payload.is_some() || origins.is_some() || preview.is_some() {
             ensure!(
                 node.is_some()
                     && count.is_some()
@@ -86,11 +108,12 @@ impl TableRef {
             node,
             count,
             payload,
+            preview,
             origins,
         })
     }
 
-    pub(in crate::native) fn find(run: &Value, key: &str) -> Result<Self> {
+    pub(crate) fn find(run: &Value, key: &str) -> Result<Self> {
         let mut found = rows(&run["artifacts"])
             .iter()
             .filter(|a| a["kind"] == "table" && a["result_key"] == key);
@@ -119,16 +142,16 @@ impl TableRef {
         }
         hash.update(self.count.unwrap_or_default().to_le_bytes());
         hash.update(bytes);
-        crate::native::table_source::hex(hash.finalize().into())
+        hex(hash.finalize().into())
     }
 
-    pub(in crate::native) fn run_id(&self) -> &str {
+    pub(crate) fn run_id(&self) -> &str {
         &self.run
     }
 
     /// Resume has already resolved a unique node output port on the frozen
     /// graph. It must still name the same record after binding the project.
-    pub(in crate::native) fn matches_output(
+    pub(crate) fn matches_output(
         &self,
         run_id: &str,
         node_id: &str,
@@ -141,13 +164,13 @@ impl TableRef {
             && self.count.and_then(|n| usize::try_from(n).ok()) == Some(rows)
     }
 
-    pub(in crate::native) fn verify(&self, db: &Connection) -> Result<()> {
+    pub(crate) fn verify(&self, db: &Connection) -> Result<()> {
         self.query(db, Fetch::Metadata, None, None).map(|_| ())
     }
 
     /// Revalidate a cached projection without retaining a database handle,
     /// allocating a second BLOB or decoding document rows a second time.
-    pub(in crate::native) fn current(&self, db: &Connection) -> Result<bool> {
+    pub(crate) fn current(&self, db: &Connection) -> Result<bool> {
         if self.payload.is_none() {
             return Ok(false);
         }
@@ -157,7 +180,7 @@ impl TableRef {
 
     /// Bounds apply in SQLite before materializing the BLOB. Callers retain
     /// their own decompressed byte, row-shape and cancellation policies.
-    pub(in crate::native) fn read(
+    pub(crate) fn read(
         &self,
         db: &Connection,
         max_rows: Option<usize>,
@@ -168,7 +191,7 @@ impl TableRef {
 
     /// A bounded, fully decoded selection for row transforms and short
     /// comparisons. Large result readers keep their streaming or packed path.
-    pub(in crate::native) fn bounded_rows(
+    pub(crate) fn bounded_rows(
         &self,
         db: &Connection,
         max_rows: usize,
@@ -232,13 +255,7 @@ impl TableRef {
         let mut data = Vec::new();
         if fetch != Fetch::Metadata {
             let blob = row.get_ref(1)?.as_blob()?;
-            if let Some(expected) = &self.payload {
-                ensure!(
-                    self.digest(b"table", blob) == *expected,
-                    "归档表内容校验失败，请检查「{}」的原运行或项目备份",
-                    self.key
-                );
-            }
+            self.check_payload(blob)?;
             if fetch == Fetch::Read {
                 data = blob.to_vec();
             }
@@ -247,11 +264,45 @@ impl TableRef {
         Ok((count, data))
     }
 
-    pub(in crate::native) fn read_origins(
-        &self,
-        db: &Connection,
-        max_compressed: usize,
-    ) -> Result<Vec<u8>> {
+    pub(crate) fn check_payload(&self, blob: &[u8]) -> Result<()> {
+        if let Some(expected) = &self.payload {
+            ensure!(
+                self.digest(b"table", blob) == *expected,
+                "归档表内容校验失败，请检查「{}」的原运行或项目备份",
+                self.key
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_preview(&self, bytes: &[u8]) -> Result<()> {
+        if let Some(expected) = &self.preview {
+            ensure!(
+                self.digest(b"preview", bytes) == *expected,
+                "归档表「{}」预览内容校验失败",
+                self.key
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_header(&self, header: &Value) -> Result<()> {
+        ensure!(
+            header["artifact_id"] == self.id
+                && header["run_id"] == self.run
+                && header["kind"] == "table"
+                && self
+                    .node
+                    .as_ref()
+                    .is_none_or(|node| header["node_id"] == *node)
+                && self.count.is_none_or(|count| header["row_count"] == count),
+            "归档表「{}」的编号、节点或行数与历史记录不符",
+            self.key
+        );
+        Ok(())
+    }
+
+    pub(crate) fn read_origins(&self, db: &Connection, max_compressed: usize) -> Result<Vec<u8>> {
         self.verify(db)?;
         let bytes: Vec<u8> = db.prepare_cached(
             "SELECT payload_gz FROM workflow_origins WHERE artifact_id=?1 AND run_id=?2 AND length(payload_gz)<=?3"
@@ -269,13 +320,15 @@ impl TableRef {
 
 /// Seal only newly appended tables. A missing legacy digest must never be
 /// backfilled from the bytes that a reader is trying to validate.
-pub(in crate::native) fn seal(
+pub(crate) fn seal(
     record: &mut Value,
     payload: &[u8],
+    preview: &str,
     origins: Option<&[u8]>,
 ) -> Result<()> {
     let table = TableRef::bind(required(record, "run_id")?, &Value::Null, record)?;
     record["table_binding_sha256"] = table.digest(b"table", payload).into();
+    record["preview_binding_sha256"] = table.digest(b"preview", preview.as_bytes()).into();
     if let Some(data) = origins {
         record["origins_binding_sha256"] = table.digest(b"origins", data).into();
     }

@@ -66,7 +66,7 @@ pub(super) fn data(db: &Connection, run: &Value, key: &str) -> Result<Vec<Value>
     Ok(values)
 }
 fn links(db: &Connection, run: &Value, a: &Value) -> Result<LinkMap> {
-    let bytes = store::archive::TableRef::from_record(run, a)?.read_origins(db, MAX_ARCHIVE)?;
+    let bytes = crate::archive::TableRef::from_record(run, a)?.read_origins(db, MAX_ARCHIVE)?;
     let map: LinkMap = archived(&bytes)?;
     ensure!(a["row_count"] == map.1.len(), "来源索引与归档表行数不符");
     Ok(map)
@@ -523,5 +523,5 @@ pub(super) fn trace(
 }
 
 fn table_blob(db: &Connection, run: &Value, key: &str) -> Result<(usize, Vec<u8>)> {
-    store::archive::TableRef::find(run, key)?.read(db, None, Some(MAX_ARCHIVE))
+    crate::archive::TableRef::find(run, key)?.read(db, None, Some(MAX_ARCHIVE))
 }

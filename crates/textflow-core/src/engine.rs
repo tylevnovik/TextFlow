@@ -506,9 +506,19 @@ impl Session {
                 Action::LoadQuickTable => {
                     self.quick.as_ref().context("请重新统计")?.packed(payload)?
                 }
-                Action::LoadResult => source.packed(key, false)?,
+                Action::LoadResult => source.packed_result(key)?,
                 Action::LoadArtifactPayload => {
-                    source.packed(crate::model::field(payload, "artifact_id"), true)?
+                    let body = source.archive_body(crate::model::field(payload, "artifact_id"))?;
+                    let Some(table) = body.packed()? else {
+                        return Ok(Reply {
+                            value: body.json()?,
+                            panel: None,
+                            workspace: None,
+                            concordance: None,
+                            packed: None,
+                        });
+                    };
+                    Some(table)
                 }
                 _ => None,
             };

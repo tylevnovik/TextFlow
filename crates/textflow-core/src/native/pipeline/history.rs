@@ -162,8 +162,9 @@ impl Archive<'_> {
     fn artifact(&mut self, node: &str, kind: &str, t: &Table) -> Result<&mut Value> {
         let id = store::id("artifact");
         let preview = rows(&t.preview).len();
+        let preview_json = t.preview.to_string();
         self.db.execute("INSERT INTO artifacts (artifact_id,run_id,node_id,kind,row_count,preview_json,payload_json_gz,created_at)
-            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,self.run,node,kind,t.count as i64,t.preview.to_string(),t.data.as_slice(),self.now])?;
+            VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![id,self.run,node,kind,t.count as i64,preview_json,t.data.as_slice(),self.now])?;
         if let Some(payload) = &t.lineage {
             self.db.execute(
                 "INSERT INTO workflow_origins(artifact_id,run_id,payload_gz) VALUES(?1,?2,?3)",
@@ -176,7 +177,12 @@ impl Archive<'_> {
             "row_count":t.count,"preview_rows":preview}));
         let record = self.records.last_mut().unwrap();
         if kind == "table" {
-            store::archive::seal(record, &t.data, t.lineage.as_ref().map(|v| v.as_slice()))?;
+            crate::archive::seal(
+                record,
+                &t.data,
+                &preview_json,
+                t.lineage.as_ref().map(|v| v.as_slice()),
+            )?;
         }
         if let Some(label) = &t.sheet_label {
             record["sheet_label"] = json!(label);

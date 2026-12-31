@@ -198,7 +198,7 @@ pub(super) fn write(
             !key.is_empty() && a["run_id"] == run_id,
             "历史产物缺少名称或所属运行不一致"
         );
-        let (count, blob) = crate::native::store::archive::TableRef::from_record(run, a)?
+        let (count, blob) = crate::archive::TableRef::from_record(run, a)?
             .read(&tx, None, None)
             .with_context(|| format!("在该次运行中无法核对「{}」", exchange::table_label(key)))?;
         let count = i64::try_from(count)?;

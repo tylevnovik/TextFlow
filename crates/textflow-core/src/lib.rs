@@ -1,4 +1,5 @@
 //! Project, workflow and analysis models shared by the native client and its tools.
+mod archive;
 mod audit;
 mod materialize;
 pub use textflow_kernels::runtime::{limit as thread_limit, prefer_threads};

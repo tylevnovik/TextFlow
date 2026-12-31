@@ -201,7 +201,7 @@ pub(super) fn archive_table<T: serde::de::DeserializeOwned>(
     key: &str,
 ) -> Result<Vec<T>> {
     let (count, bytes) =
-        store::archive::TableRef::find(run, key)?.read(&source.db()?, None, None)?;
+        crate::archive::TableRef::find(run, key)?.read(&source.db()?, None, None)?;
     let decoder = std::io::BufReader::new(GzDecoder::new(bytes.as_slice()));
     let data: Vec<T> =
         serde_json::from_reader(decoder).with_context(|| format!("无法读取 {key}"))?;

@@ -95,7 +95,7 @@ impl<'a> Target<'a> {
         mut f: impl FnMut(Value) -> Result<()>,
     ) -> Result<usize> {
         let run = self.record(m)?;
-        let (count, bytes) = store::archive::TableRef::find(run, self.key)?.read(db, None, None)?;
+        let (count, bytes) = crate::archive::TableRef::find(run, self.key)?.read(db, None, None)?;
         let mut ids = HashSet::new();
         let n = scan(GzDecoder::new(bytes.as_slice()), |row| {
             let id = field(&row, "doc_id");

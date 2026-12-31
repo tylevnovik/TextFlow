@@ -58,7 +58,7 @@ pub(in crate::native) fn prepare<'a>(
     let cache_key = CorpusCacheKey {
         project_id: project_id.to_owned(),
         run_id: id.to_owned(),
-        stream: store::archive::TableRef::find(run, &expected)?,
+        stream: crate::archive::TableRef::find(run, &expected)?,
         is_yake: basis.yake.is_some(),
         prefixes: prefixes_applied
             .then(|| run["execution_plan"]["keyword_prefixes"][&expected].clone()),

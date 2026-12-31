@@ -3,8 +3,9 @@
 //! replaces the whole previous set, including missing or invalid versions.
 use super::{CheckedGraph, Plan};
 use crate::{
+    archive::TableRef,
     model::{field, rows},
-    native::{store::archive::TableRef, table_source::Description},
+    native::table_source::Description,
     views::Schema,
 };
 use anyhow::{Context, Result};

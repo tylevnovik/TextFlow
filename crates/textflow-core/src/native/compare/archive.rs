@@ -1,6 +1,6 @@
 //! Read a historical table row by row. A preview may be incomplete and
 //! result_tables belongs to the most recent run, not to this comparison.
-use crate::native::store::archive::TableRef;
+use crate::archive::TableRef;
 use flate2::read::GzDecoder;
 use rusqlite::Connection;
 use serde::{

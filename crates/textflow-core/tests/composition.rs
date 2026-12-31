@@ -7,6 +7,8 @@ use textflow_core::{
     workflow::Workflow,
 };
 
+#[path = "composition/archives.rs"]
+mod archives;
 #[path = "composition/bulk.rs"]
 mod bulk;
 #[path = "composition/dictionaries.rs"]

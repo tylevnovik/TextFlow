@@ -170,7 +170,7 @@ fn matching_rows(
 // to contain all visible hits. A missing/corrupt archive leaves no evidence.
 fn small_table(db: &rusqlite::Connection, run: &Value, a: &Value, limit: usize) -> Option<Value> {
     let key = a["result_key"].as_str()?;
-    let table = super::store::archive::TableRef::find(run, key).ok()?;
+    let table = crate::archive::TableRef::find(run, key).ok()?;
     table
         .bounded_rows(db, limit, 32 << 20)
         .ok()
