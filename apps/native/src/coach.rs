@@ -66,7 +66,7 @@ pub(crate) struct Coach {
     pending: Option<Stage>,
     practice: practice::Session,
     message: String,
-    comparison: Option<String>,
+    comparison: Option<receipts::Comparison>,
     reference_note: Option<(FocusHandle, String)>,
 }
 
@@ -296,7 +296,6 @@ impl Studio {
         self.coach.showing = false;
         self.coach.goal = None;
         self.coach.message.clear();
-        self.coach.comparison = None;
         if let Some(b) = &mut self.coach.book {
             b.closed = true;
         }
@@ -339,21 +338,12 @@ impl Studio {
         &self,
         data: &Value,
     ) -> Option<textflow_core::engine::RowMatch<'static>> {
-        if self.practice_active()
-            && data["project_id"] == self.pid()
+        let book = self.coach.book.as_ref()?;
+        let probe = book.comparison_probe(self.pid(), latest(self), data)?;
+        (self.practice_active()
             && self.coach.project == self.pid()
-            && let Some(b) = &self.coach.book
-            && b.track == Track::Example
-            && b.course == 2
-            && self.coach_imported(b.course)
-            && !b.first.is_empty()
-            && data["left_run_id"] == b.first
-            && data["right_run_id"] == latest(self)
-        {
-            Some(readout::keyword_query())
-        } else {
-            None
-        }
+            && self.coach_imported(book.course))
+        .then_some(probe)
     }
     pub(crate) fn coach_observe(&mut self, op: Op, v: &Value) {
         self.observe_short_export(op, v);
@@ -390,26 +380,14 @@ impl Studio {
         if b.track != Track::Example || b.first.is_empty() || run.is_empty() {
             return;
         }
-        if op == Op::CompareRuns
-            && v["right_run_id"] == run
-            && v["left_run_id"] == b.first
-            && run != b.first
-        {
-            b.compared = run;
-            if let Some(e) = &mut b.keyword_example {
-                e.counts = readout::keyword_query().counts(v);
-            }
-            // Wait for the matched keyword rows from this very comparison,
-            // even when the underlying lesson immediately advances to export.
-            if visible {
-                self.coach.comparison = self.lesson_comparison(v);
-            }
-        } else if op == Op::ExportProject && b.formats.observe(v, &run, b.course) {
+        if op == Op::CompareRuns {
+            self.coach.comparison = b.observe_comparison(&pr.id, &run, v);
+        } else if b.formats.observe(v, &run, b.course) {
             b.exported = run;
             if visible {
                 self.coach.message.clear();
             }
-        } else if visible && op == Op::ExportProject && b.stage() == Stage::Export {
+        } else if visible && b.stage() == Stage::Export {
             self.coach.message = b.formats.missing(&run, b.course);
         }
     }

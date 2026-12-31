@@ -114,9 +114,9 @@ impl Studio {
             .editor
             .as_ref()
             .is_some_and(|e| e.form.has_role(FormRole::RunComparison))
-            && let Some(note) = &self.coach.comparison
+            && let Some(note) = self.lesson_comparison()
         {
-            details.1.clone_from(note);
+            details.1 = note;
         }
         if !self.coach.message.is_empty() {
             details.1.clone_from(&self.coach.message);

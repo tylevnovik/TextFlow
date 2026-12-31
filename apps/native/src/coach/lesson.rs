@@ -137,6 +137,15 @@ impl Bookmark {
     pub(super) fn valid(&self) -> bool {
         self.index < self.len() && self.course < COURSES.len()
     }
+    pub(super) fn comparison_ready(&self, s: &Studio) -> bool {
+        s.coach.project == s.pid()
+            && self.compared_run(
+                s.pid(),
+                latest(s),
+                s.editor.as_ref().map(|editor| &editor.form),
+                s.coach.comparison.as_ref(),
+            )
+    }
     pub(super) fn ready(&self, s: &Studio) -> bool {
         let c = self.course;
         let run = latest(s);
@@ -166,7 +175,7 @@ impl Bookmark {
             Inspect => readout::has_result(s, c) || (c != 2 && readout::has_evidence(s, c)),
             Evidence => readout::has_evidence(s, c),
             Rerun => self.matches_run(s, true),
-            Compare => !run.is_empty() && self.compared == run && self.matches_run(s, true),
+            Compare => self.comparison_ready(s) && self.matches_run(s, true),
             Export => {
                 self.exported == run
                     && s.project()

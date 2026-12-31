@@ -217,9 +217,9 @@ impl Studio {
             .editor
             .as_ref()
             .is_some_and(|e| e.form.has_role(FormRole::RunComparison))
-            && let Some(note) = &self.coach.comparison
+            && let Some(note) = self.lesson_comparison()
         {
-            return Some(("这次改动的影响".into(), note.clone()));
+            return Some(("这次改动的影响".into(), note));
         }
         let destination = editor.coach_destination(w, cx);
         let key = editor
