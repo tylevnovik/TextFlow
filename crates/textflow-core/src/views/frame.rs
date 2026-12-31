@@ -1,10 +1,128 @@
-//! Shared table parameters. The same field roles drive the native column picker.
-use super::{choice, param};
+//! A transform field declares its editor role, disclosure and dependencies
+//! together. Only the original JSON parameter is published in the catalog.
+use crate::workflow::{ParameterState, Tier};
 use serde_json::{Value, json};
-fn col(key: &str, label: &str) -> Value {
-    param(key, label, json!(""), "从当前输入表选列，或填写完整列名。")
+use std::{collections::HashMap, sync::LazyLock};
+use textflow_compute::frame::Step;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColumnPicker {
+    pub slot: usize,
+    pub multiple: bool,
+    pub blank: Option<&'static str>,
+    pub required: bool,
+    pub show_empty_list: bool,
 }
-fn name(default: &str) -> Value {
+
+impl ColumnPicker {
+    fn single(slot: usize) -> Self {
+        Self {
+            slot,
+            multiple: false,
+            blank: None,
+            required: false,
+            show_empty_list: false,
+        }
+    }
+    fn group() -> Self {
+        Self {
+            multiple: true,
+            ..Self::single(0)
+        }
+    }
+}
+
+enum When {
+    Always,
+    Equals(&'static str, &'static str),
+    FilterValue,
+    Measure,
+    Operand,
+    Constant,
+}
+
+pub(crate) struct Field {
+    value: Value,
+    picker: Option<ColumnPicker>,
+    pub(crate) tier: Tier,
+    when: When,
+}
+
+impl Field {
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            picker: None,
+            tier: Tier::Basic,
+            when: When::Always,
+        }
+    }
+    fn column(mut self, picker: ColumnPicker) -> Self {
+        self.picker = Some(picker);
+        self
+    }
+    fn advanced(mut self) -> Self {
+        self.tier = Tier::Advanced;
+        self
+    }
+    fn when(mut self, when: When) -> Self {
+        self.when = when;
+        self
+    }
+    pub(crate) fn state<'a>(&self, get: impl Fn(&str) -> &'a str) -> ParameterState {
+        use ParameterState::*;
+        match self.when {
+            When::Equals(k, v) if get(k) != v => Requires(k, v),
+            When::FilterValue if matches!(get("operator"), "missing" | "present") => {
+                Requires("operator", "eq")
+            }
+            When::Measure if get("aggregation") == "count" => Requires("aggregation", "sum"),
+            When::Operand | When::Constant
+                if matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase") =>
+            {
+                Requires("calculation", "add")
+            }
+            When::Constant if !get("other_field").is_empty() => {
+                NeedsInput("other_field", "如需使用常数，请先清空右侧列。")
+            }
+            _ => Shown,
+        }
+    }
+}
+
+type Form = (&'static str, Vec<Field>);
+static FORMS: LazyLock<HashMap<Step, Form>> =
+    LazyLock::new(|| Step::ALL.iter().map(|&step| (step, form(step))).collect());
+
+pub(super) fn spec(step: Step) -> (&'static str, Vec<Value>) {
+    let (desc, fields) = &FORMS[&step];
+    (
+        desc,
+        fields.iter().map(|field| field.value.clone()).collect(),
+    )
+}
+
+pub(crate) fn table_field(kind: &str, key: &str) -> Option<&'static Field> {
+    FORMS
+        .get(&Step::from_kind(kind)?)?
+        .1
+        .iter()
+        .find(|f| f.value["param_id"] == key)
+}
+
+fn param(key: &str, label: &str, default: Value, hint: &str) -> Field {
+    Field::new(super::param(key, label, default, hint))
+}
+
+fn choice(key: &str, label: &str, options: &[(&str, &str)]) -> Field {
+    Field::new(super::choice(key, label, options))
+}
+
+fn col(key: &str, label: &str) -> Field {
+    param(key, label, json!(""), "从当前输入表选列，或填写完整列名。")
+        .column(ColumnPicker::single(0))
+}
+fn name(default: &str) -> Field {
     param(
         "new_field",
         "结果列名",
@@ -12,7 +130,7 @@ fn name(default: &str) -> Value {
         "避免与现有列重名。",
     )
 }
-fn ty() -> Value {
+fn ty() -> Field {
     choice(
         "data_type",
         "目标类型",
@@ -25,14 +143,15 @@ fn ty() -> Value {
         ],
     )
 }
-fn invalid() -> Value {
+fn invalid() -> Field {
     choice(
         "invalid",
         "遇到无效值",
         &[("error", "停止此分支并指出行号"), ("null", "记为空并计数")],
     )
+    .advanced()
 }
-fn keys(key: &str, label: &str) -> Value {
+fn keys(key: &str, label: &str) -> Field {
     param(
         key,
         label,
@@ -40,10 +159,11 @@ fn keys(key: &str, label: &str) -> Value {
         "按顺序填写列名，多个列名用逗号分隔。",
     )
 }
-pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
+fn form(step: Step) -> (&'static str, Vec<Field>) {
+    use Step::*;
     let source = || col("field", "数据列");
-    match kind {
-        "select_columns" => (
+    match step {
+        SelectColumns => (
             "只保留需要的列，按填写顺序排列。原表仍可从上一步查看。",
             vec![param(
                 "columns",
@@ -52,7 +172,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 "例如 term=词项,tf=出现次数。留空保留全部列。",
             )],
         ),
-        "convert_column" => (
+        ConvertColumn => (
             "转换前先检查缺失和无效值。编码或前导零有意义时请保留文本。",
             vec![
                 source(),
@@ -66,7 +186,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 invalid(),
             ],
         ),
-        "fill_missing" => (
+        FillMissing => (
             "把空白文本和空值视为缺失。数字 0 会被保留。",
             vec![
                 source(),
@@ -82,17 +202,18 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                         ("error", "遇到缺值停止此分支"),
                     ],
                 ),
-                name("缺失"),
+                name("缺失").when(When::Equals("missing_mode", "flag")),
                 param(
                     "replacement",
                     "指定值",
                     json!("0"),
                     "只在选择指定值时使用。",
-                ),
-                ty(),
+                )
+                .when(When::Equals("missing_mode", "fill")),
+                ty().when(When::Equals("missing_mode", "fill")),
             ],
         ),
-        "filter_rows" => (
+        FilterRows => (
             "只保留满足条件的行。缺失值需要明确选择是否保留。",
             vec![
                 source(),
@@ -118,10 +239,11 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                     "比较值",
                     json!(""),
                     "列表使用逗号分隔。大小比较使用数字，缺值判断不需要填。",
-                ),
+                )
+                .when(When::FilterValue),
             ],
         ),
-        "sort_rows" => (
+        SortRows => (
             "稳定排序后选前几行。缺值总在最后，分值相同的行保持原顺序。",
             vec![
                 source(),
@@ -141,10 +263,11 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                     "保留末位并列",
                     json!(true),
                     "最后一行出现并列时保留并列项。",
-                ),
+                )
+                .advanced(),
             ],
         ),
-        "unique_rows" => (
+        UniqueRows => (
             "按一列或多列识别重复行，保留各组原始行号。",
             vec![
                 keys("keys", "去重依据"),
@@ -159,7 +282,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
             ],
         ),
-        "derive_column" => (
+        DeriveColumn => (
             "由已有列计算一个新值。除数为零时留空并计数。",
             vec![
                 col("field", "左列"),
@@ -179,24 +302,31 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                         ("concat", "拼接文本"),
                     ],
                 ),
-                col("other_field", "右列"),
+                col("other_field", "右列")
+                    .column(ColumnPicker {
+                        blank: Some("改用右侧常数"),
+                        ..ColumnPicker::single(0)
+                    })
+                    .when(When::Operand),
                 param(
                     "constant",
                     "右侧常数",
                     json!(""),
                     "不填右列时可以填常数。单列计算无需填写。",
-                ),
+                )
+                .when(When::Constant),
                 param(
                     "concat_separator",
                     "拼接分隔符",
                     json!(""),
                     "放在两列之间，最多 32 个字符。右侧缺值时只保留左侧，左侧缺值时结果留空。",
-                ),
+                )
+                .when(When::Equals("calculation", "concat")),
                 name("计算值"),
                 invalid(),
             ],
         ),
-        "standardize_values" => (
+        StandardizeValues => (
             "在整张表或各组内换算一个数值列，保留原值、有效行数、基准值、除数与缺值原因。",
             vec![
                 col("value_field", "要换算的列"),
@@ -205,7 +335,8 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                     "按哪些列分组",
                     json!(""),
                     "留空使用整张输入表。绘制热图时，选行名列可以在每行内换算。",
-                ),
+                )
+                .column(ColumnPicker::group()),
                 choice(
                     "scale_method",
                     "换算方法",
@@ -233,15 +364,16 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
             ],
         ),
-        "aggregate_rows" | "pivot_rows" => {
+        AggregateRows | PivotRows => {
             let mut params = vec![
                 param(
                     "group_by",
                     "按哪些列分组",
                     json!(""),
                     "多列用逗号分隔。留空汇总整张表。",
-                ),
-                col("value_field", "度量列"),
+                )
+                .column(ColumnPicker::group()),
+                col("value_field", "度量列").when(When::Measure),
                 choice(
                     "aggregation",
                     "汇总方式",
@@ -259,7 +391,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                     ],
                 ),
             ];
-            if kind == "pivot_rows" {
+            if step == PivotRows {
                 params.insert(1, col("pivot_field", "转为列名的字段"));
                 (
                     "把不同取值展开成列。没有观测的组合保留为空，重复观测按所选方式汇总。",
@@ -273,7 +405,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 )
             }
         }
-        "unpivot_rows" => (
+        UnpivotRows => (
             "将并列的年份或度量列逐行展开，其余列作为标识保留。",
             vec![
                 keys("columns", "要展开的列"),
@@ -297,7 +429,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
             ],
         ),
-        "append_rows" => (
+        AppendRows => (
             "先放左表，再追加右表。按列名对齐，可标记每一行来自哪张表。",
             vec![
                 choice(
@@ -316,11 +448,11 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
             ],
         ),
-        "select_keys" => (
+        SelectKeys => (
             "用右表的键选出左表数据。键按值和类型精确匹配，右表重复不会放大行数。",
             vec![
                 col("field", "左表键"),
-                col("right_field", "右表键"),
+                col("right_field", "右表键").column(ColumnPicker::single(1)),
                 choice(
                     "membership",
                     "保留左表中",
@@ -331,7 +463,7 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
             ],
         ),
-        "term_set" => (
+        TermSet => (
             "提取非空词项，去除首尾空白，按首次出现顺序去重并保留来源计数。",
             vec![
                 col("field", "词项列"),
@@ -343,25 +475,12 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 ),
             ],
         ),
-        _ => unreachable!(),
     }
 }
 
-pub fn multiple_columns(kind: &str, key: &str) -> bool {
-    matches!(
-        (kind, key),
-        ("correlate_columns", "numeric_columns")
-            | (
-                "standardize_values" | "aggregate_rows" | "pivot_rows",
-                "group_by"
-            )
-    )
-}
-
-pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
+fn object_slot(kind: &str, key: &str) -> Option<usize> {
     match (kind, key) {
-        _ if multiple_columns(kind, key) => Some(0),
-        ("standardize_values", "value_field") => Some(0),
+        ("correlate_columns", "numeric_columns") => Some(0),
         (
             "matrix_study",
             "id_field"
@@ -375,7 +494,6 @@ pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
         ("group_institutions", "id_field" | "institution_field" | "year_field") => Some(1),
         ("class_evaluation" | "class_curve", "truth_id" | "truth_field") => Some(1),
         ("select_documents" | "class_scores", "id_field") => Some(0),
-        ("select_keys", "right_field") => Some(1),
         (
             _,
             "measure_field" | "year_field" | "x_field" | "y_field" | "series_field" | "size_field"
@@ -396,9 +514,46 @@ pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
             | "vertex_y_field",
         ) => Some(1),
         ("edge_graph", "from_field" | "to_field" | "weight_field") => Some(0),
-        ("map_terms", "term_field" | "weight_field" | "term_group_field")
-        | ("aggregate_rows" | "pivot_rows", "pivot_field" | "value_field") => Some(0),
-        (_, "field" | "other_field") if textflow_compute::frame::output(kind).is_some() => Some(0),
+        ("map_terms", "term_field" | "weight_field" | "term_group_field") => Some(0),
+        (_, "field" | "other_field")
+            if textflow_compute::frame::object::operation(kind).is_some() =>
+        {
+            Some(0)
+        }
         _ => None,
     }
+}
+
+pub fn column_picker(kind: &str, key: &str) -> Option<ColumnPicker> {
+    if let Some(field) = table_field(kind, key) {
+        return field.picker;
+    }
+    let slot = object_slot(kind, key)?;
+    let multiple = matches!((kind, key), ("correlate_columns", "numeric_columns"));
+    let blank = match (kind, key) {
+        ("edge_graph", "weight_field") => Some("每行权重为 1"),
+        ("map_terms", "term_group_field") => Some("不分组，按词项合并"),
+        ("scatter_chart", "label_field") => Some("不使用此列"),
+        (
+            _,
+            "series_field" | "size_field" | "lower_field" | "upper_field" | "pair_status_field"
+            | "pair_method_field" | "vertex_group_field" | "vertex_size_field",
+        ) if kind.ends_with("_chart") => Some("不使用此列"),
+        _ => None,
+    };
+    Some(ColumnPicker {
+        slot,
+        multiple,
+        blank,
+        show_empty_list: multiple,
+        required: key == "term_field" || (key == "weight_field" && kind == "map_terms"),
+    })
+}
+
+pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
+    column_picker(kind, key).map(|picker| picker.slot)
+}
+
+pub fn multiple_columns(kind: &str, key: &str) -> bool {
+    column_picker(kind, key).is_some_and(|picker| picker.multiple)
 }

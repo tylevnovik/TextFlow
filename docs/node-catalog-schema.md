@@ -1,20 +1,26 @@
 # 原生节点目录与端口契约
 
-目录用于创建节点、解释参数和指导连线。项目保存每个节点实例的配置、位置和端口。图能否执行由实际的 [Plan::compile](../crates/textflow-core/src/native/pipeline/plan.rs) 判定，新增目录行不会自动注册一个算子。
+目录用于创建节点、解释参数和指导连线。项目保存每个节点实例的配置、位置和端口。[Plan::compile](../crates/textflow-core/src/native/pipeline/plan.rs) 校验连接和执行安排，[工作流预检](../crates/textflow-core/src/native/pipeline/check.rs) 继续核对已知列与参数，运行时按实际数据和资源再检查。单独新增目录行不会注册算子。
 
 想按分析问题选择参数，请参阅[工作流节点怎么调](workflow-parameters.md)。下文说明开发者需要维护的持久化字段、端口和编译约束。
 
 ## 定义来自哪里
 
-| 来源 | 数量 | 加入时机 |
+内置节点由 [register_nodes](../crates/textflow-core/src/native_index.rs) 合成。工作台从资源目录读静态文件，离线检查与参数解释通过 [registry](../crates/textflow-core/src/workflow/connections.rs) 读编入程序的同一份资源，两条路径复用注册函数。变更静态文件后要同时重新编译并检查打包资源。
+
+| 来源 | 数量 | 职责 |
 | --- | ---: | --- |
-| [resources/native-catalog.json](../resources/native-catalog.json) | 49 | `native_index::catalog` 读取静态定义，含 2 个输入、15 个处理、26 个分析、4 个输出和 2 个编排元素。 |
-| [semantic_nodes.rs](../crates/textflow-core/src/semantic_nodes.rs) | 14 | 在同一个目录函数中按 [NODES](../crates/textflow-language/src/config.rs) 生成语义参数、端口和布局。可选模型列表取自本机支持的模型清单。 |
-| [native/plugins.rs](../crates/textflow-core/src/native/plugins.rs) | 随工作区变化 | 在工作区投影和 `GetNodeCatalog` 时追加已启用的 Wasm 表格插件。禁用插件仍可在登记表中查看。 |
+| [resources/native-catalog.json](../resources/native-catalog.json) | 50 | 2 个输入、15 个处理、26 个分析、5 个输出和 2 个编排元素。 |
+| [语义参数](../crates/textflow-core/src/semantic_nodes.rs) | 14 | 按 [NODES](../crates/textflow-language/src/config.rs) 定义任务、模型选项与端口。 |
+| [文档节点](../crates/textflow-core/src/workflow/documents.rs) | 3 | 按分组回选、提取文档字段、按编号回选。 |
+| [视图](../crates/textflow-core/src/views.rs) | 5 | 表输入、词项映射、词云、排行与组合报告。 |
+| [对象操作](../crates/textflow-compute/src/frame/object.rs) | 30 | `OPS` 登记研究对象与图形操作，其中 8 个输出 `Figure`。 |
+| [表变换](../crates/textflow-compute/src/frame/steps.rs) | 14 | `Step` 提供稳定标识、名称、输入槽位、输出键和列推断方式。 |
+| [工作区插件](../crates/textflow-core/src/native/plugins.rs) | 随工作区变化 | 追加已启用且登记过的 Wasm 表格插件。 |
 
-未安装插件时，Studio 有 **63 项定义、61 种可执行节点**。`group` 和 `note` 仅用于编排。7 份导入配置在 `profiles`，不计入节点数。`native_samples` 中覆盖传统节点的连线图有 49 项、47 个执行记录。14 个语义节点另由 `semantic_workflow` 的预设和编译测试覆盖。
+[程序校验的清单](node-audit/current/README.md) 共 116 项内置定义，含 135 个输入、142 个输出和 659 个参数。去除编排用的 `group`、`note` 后有 114 种可执行节点。导入配置 `profiles` 和用户安装的插件单独计数。清单按工作台的 10 个用途分区展示，同一分区可以包含多个来源的节点。
 
-静态目录顶层包含 `schema_version`、`product_version`、`builtin_samples_revision`、`node_definitions`、`port_compatibility`、`profiles` 和 `plugin_errors`。读取时检查模式版本 `1.0`、当前包版本、非空节点和配置列表，合并语义定义后检查类型名非空且唯一。首次创建工作区时，教学模板的 `builtin_samples_revision` 必须与目录匹配。资源位置和工作区初始化见[原生工作流运行时](workflow-runtime.md)。
+静态目录顶层包含 `schema_version`、`product_version`、`builtin_samples_revision`、`node_definitions`、`port_compatibility`、`profiles` 和 `plugin_errors`。加载时检查模式版本 `1.0`、包版本、非空节点和配置列表。注册时移除旧复核门的 `on_missing` 参数，合并动态定义、标注参数层级并检查类型名非空且唯一。教学模板的 `builtin_samples_revision` 必须与目录匹配。资源位置和工作区初始化见[原生工作流运行时](workflow-runtime.md)。
 
 ## 定义、实例和参数
 
@@ -66,17 +72,52 @@
 
 ## 连线规则
 
+工作台通过 [Workflow::connection_route](../crates/textflow-core/src/workflow/connections.rs) 检查启用状态、端口角色和已有连线，决定能否直连、复用现有切词节点或补入新切词节点。保存的图需要包含已经确认的实际路径。
+
 `Workflow::connect` 查找两端实例及端口，通过 `Compatibility::can_link` 检查类型，再拒绝成环和重复的连线。输入端口未明确声明 `allow_multiple = true` 时，只能有一条入边。导入旧图后仍需进行编译预检，端口类型通过只是第一步。
 
-| 目标输入 | 允许的来源 |
+| 端口 | 连接要求 |
 | --- | --- |
 | 同类型普通端口 | 来源和目标的 `port_type` 相同。 |
 | 语料层级 | 依 `port_compatibility.corpus_order` 比较下标，来源下标小于或等于目标下标时允许连接。具体算子仍须满足所需的上游语义。 |
 | `AnyTable`、`AnyRenderable`、`AnyAnalysisResult` | 分别检查 `table_sources`、`renderable_sources` 和 `analysis_result_sources`。为保留旧图的图表连接，`can_link` 也允许部分已知表端口接入 `AnyRenderable`。 |
 | `SemanticInput` | 仅接收 `TokenCorpus` 或 `FilteredTokenCorpus`。 |
+| `ViewRows` 与研究对象 | 可接入同类型、`AnyTable` 和 `AnyAnalysisResult`。`Figure`、`TermFigure` 和 `ReportLayout` 可额外接入 `AnyRenderable`。 |
+| `FigureInput` | 组合报告的输入可连接多张 `Figure` 或 `TermFigure`。 |
 | 语义输出 | `SemanticTable`、`SemanticVectors`、`SemanticSearch` 均可接入以上三类通用结果端口。 |
 
-端口编号与结果键有时不同。例如 `keyword_table` 对应 `keyword_result`，`feature_term_table` 对应 `selected_feature_terms`。映射见 `plan::key`。同类分析有多个实例时，`textflow_compute::result_key` 会生成 `frequency_table`、`frequency_table__2` 等独立键。结果追溯应同时读取实际连接、节点编号和运行记录中的输出绑定。
+端口编号与结果键有时不同。例如 `keyword_table` 对应 `keyword_result`，`feature_term_table` 对应 `selected_feature_terms`。映射见 [workflow::key](../crates/textflow-core/src/workflow/wiring.rs)。同类分析有多个实例时，`textflow_compute::result_key` 会生成 `frequency_table`、`frequency_table__2` 等独立键。结果追溯应同时读取实际连接、节点编号和运行记录中的输出绑定。
+
+### 表变换的执行、列与实例
+
+以“按键回选”为例，`select_keys` 消费 `left_table_in` 上要保留的原行和 `right_table_in` 上的键集合。两条线的创建顺序可以颠倒。左键 `field` 从槽 0 选列，右键 `right_field` 从槽 1 选列。输出 `matched_rows` 的列沿用左表，命中行的 `Origin(0, i)` 和 `Origin(1, j)` 分别指向两份直接输入的物理行。右表重复键不会放大结果。第二个实例使用 `matched_rows__2`，查看证据时还需核对运行、节点编号和实际输入表。
+
+- [Compute 表变换](../crates/textflow-compute/src/frame/steps.rs) 在 `steps!` 中声明 14 个成员。同一声明生成枚举、按名称查找、固定顺序和兼容的 `STEPS` 元组列表。`Inputs::Single` 使用 `table_in`，`Inputs::Pair` 使用有序左右端口。`Step::apply` 选择算法，[Schema::derive](../crates/textflow-compute/src/frame/meaning.rs) 逐项决定列的度量是否仍然成立。图里的 `join_results` 由控制流单独编译，带可选顶点表的网络图由对象契约负责。
+- [Core 表单](../crates/textflow-core/src/views/frame.rs) 在同一字段声明旁给出默认值、选择哪一路的列、是否多选、层级和显示条件。[工作台](../apps/native/src/graph/commands.rs) 用 `column_picker` 选择控件，[参数解释](../crates/textflow-core/src/native/pipeline/binding/parameters.rs) 和精灵按相同的层级与依赖说明哪些字段生效。输出列名和含改名语法的表达式保持文本输入。
+- [编辑器列建议](../crates/textflow-core/src/views/schema.rs) 和[执行预检](../crates/textflow-core/src/native/pipeline/check/columns.rs) 均调用 `Step::header`。建议模式允许尚未配置完成的保列节点展示已知字段。预检模式仍检查字段名称和参数。透视后的列名由真实取值决定，因此预检不把已知分组列当成完整结果。均值和中位数填补在预检时只要求输入列存在，执行时再检查有效观测。真实空表不能凭空产生填充值。
+- [执行](../crates/textflow-core/src/native/pipeline/views/evaluation.rs) 按输入槽读取上游，调用 `frame::transform`，保存实际列、输入表、逐行来源和审计数据。[实例绑定](../crates/textflow-core/src/native/pipeline/plan/schedule.rs) 负责结果键。[检查点](../crates/textflow-core/src/native/pipeline/views/checkpoints.rs) 只复用符合条件的已核验结果。
+
+### 条柱图误差范围
+
+“分组条柱图”只有在“分组并排”、不换算占比、同一位置不合并时才接受原始观测的上下界。编辑一对已有的上下界后，若切换到堆积、换算占比或汇总并应用修改，工作台会清空刚失效的两项映射。撤销可恢复上一次编辑。仅更改图名不清空映射。打开历史图不改写配置，直接请求传入冲突的上下界、只传入一个端点或引用不存在的列时仍报错。执行检查、字段显示与编辑使用同一个 [BarBounds 策略](../crates/textflow-compute/src/frame/object/visual.rs)。
+
+### 新增一个表变换
+
+1. 先约定持久化的 `kind`、`out`、端口、参数名、旧图缺字段时的行为以及空表和错误示例。在 `steps!` 追加一行，保持旧标识和已有顺序。选定列策略，在 `Step::apply` 与 `Schema::step_measures` 完成穷尽匹配。算法检查资源限制和取消，记录直接输入的行来源。
+2. 在 `views/frame.rs` 中按枚举成员声明字段。检查哪些字段读上游，哪些字段创建新列。需要用户选择的口径要保留明确的未选状态。在[卡片目录](../apps/native/src/graph/catalog.rs) 使用枚举成员添加图标、用途、示例和搜索词，标题和节点标识从契约读取。精灵使用正常目录与工作台控件。
+3. 并行开发时先让一人提交共享契约和可编译的入口，再分别实现算法与单测、Core 表单与工作流验收、Studio 卡片与交互验证。每个共享文件同一时间只由一人修改。合入时复核变更后的实际目录、连接与历史绑定。新增图形操作走 `OPS`、[绘图参数](../crates/textflow-core/src/views/plots.rs)、[图形计算](../crates/textflow-compute/src/frame/object/visual.rs) 和[场景](../crates/textflow-files/src/charts/figure/scene.rs)，另查导出和来源。
+4. 为[逐项计算测试](../crates/textflow-compute/src/frame/steps/tests.rs) 和[工作流契约测试](../crates/textflow-core/tests/table_contract.rs) 增加独立期望。测试应覆盖真实目录创建、空表、错误字段、左右接线、重复实例、重新打开项目和归档来源。下面的清单校验按已提交的基线比较，运行时保持 `TEXTFLOW_REFRESH_NODE_AUDIT` 未设置。若产品有意新增或修改定义，先检查差异，再按[清单维护说明](node-audit/current/README.md) 单独更新。
+
+```powershell
+cargo test --locked -p textflow-compute --lib frame::
+cargo test --locked -p textflow-core --test table_contract --test composition
+cargo test --locked -p textflow-studio --features capture -- graph::commands::tests graph::catalog:: forms::node::tests --nocapture
+cargo xtask lint
+cargo xtask test-desktop
+cargo xtask test-workflows
+```
+
+原生交互和打包后图表回放使用[开发验证说明](development.md)中的独立工作区、两档窗口和 `--figures-only`。参数选择器的位置或交互有变时另跑 `--pickers-only`。
 
 ## 14 个语义节点怎样连接
 

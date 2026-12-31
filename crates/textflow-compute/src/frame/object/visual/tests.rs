@@ -324,3 +324,20 @@ fn focusing_keeps_other_series_as_evidence_of_coverage_only() -> Result<()> {
     assert_eq!(f.audit["absent_year_sample"], json!([2003]));
     Ok(())
 }
+
+#[test]
+fn conflicting_bar_bounds_in_external_requests_are_not_discarded() {
+    let data = json!([{"label":"x","v":2,"lo":1,"hi":3}]);
+    for cfg in [
+        json!({"plot_mode":"grouped","lower_field":"lo"}),
+        json!({"plot_mode":"grouped","lower_field":"lo","upper_field":"hi","combine":"sum"}),
+        json!({"plot_mode":"grouped","lower_field":"lo","upper_field":"hi","share":true}),
+        json!({"plot_mode":"stacked","lower_field":"lo","upper_field":"hi"}),
+        json!({"plot_mode":"grouped","lower_field":"absent","upper_field":"hi"}),
+    ] {
+        assert!(
+            sample("value_chart", cfg.clone(), data.clone()).is_err(),
+            "{cfg}"
+        );
+    }
+}

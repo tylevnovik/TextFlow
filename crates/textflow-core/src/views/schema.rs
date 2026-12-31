@@ -27,10 +27,10 @@ pub fn input_schema(
     let port = match (n.node_type.as_str(), slot) {
         ("result_gate", 0) => "metric_table_in",
         ("result_gate", _) | ("manual_review_gate", _) => "payload_in",
-        ("network_chart", 1) => "vertices_in",
-        (k, 0) if frame::binary(k) => "left_table_in",
-        (k, 1) if frame::binary(k) => "right_table_in",
-        _ => "table_in",
+        (kind, _) => super::frame_ports(kind)
+            .get(slot)
+            .copied()
+            .unwrap_or("table_in"),
     };
     let mut resolver = Resolver {
         g,
@@ -152,27 +152,27 @@ impl Resolver<'_> {
                     .unwrap_or_default()
             }
             _ if frame::output(k).is_some() || k == "join_results" => {
-                let binary = frame::binary(k);
-                let columns = self
-                    .input(n, if binary { "left_table_in" } else { "table_in" }, depth)
-                    .columns;
-                if columns.is_empty()
-                    || matches!(k, "filter_rows" | "sort_rows" | "unique_rows")
-                    || (k == "fill_missing" && cfg["missing_mode"] != "flag")
-                {
+                let ports = super::frame_ports(k);
+                let columns = self.input(n, ports[0], depth).columns;
+                if columns.is_empty() {
                     return columns;
                 }
                 let Ok(left) = Frame::new(columns, vec![]) else {
                     return vec![];
                 };
-                let right = if binary {
-                    Frame::new(self.input(n, "right_table_in", depth).columns, vec![]).ok()
+                let right = ports
+                    .get(1)
+                    .and_then(|port| Frame::new(self.input(n, port, depth).columns, vec![]).ok());
+                if let Some(step) = frame::Step::from_kind(k) {
+                    step.header(cfg, &left, right.as_ref(), frame::HeaderUse::Suggest)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default()
                 } else {
-                    None
-                };
-                frame::transform(k, cfg, &left, right.as_ref(), &Default::default())
-                    .map(|f| f.columns)
-                    .unwrap_or_default()
+                    frame::transform(k, cfg, &left, right.as_ref(), &Default::default())
+                        .map(|f| f.columns)
+                        .unwrap_or_default()
+                }
             }
             _ => vec![],
         }
@@ -188,8 +188,7 @@ pub(crate) fn inherited_ports(
 ) -> Option<(&'static str, Option<&'static str>)> {
     Some(match kind {
         "word_cloud" | "ranking_chart" => ("terms_in", None),
-        "map_terms" | "heatmap_chart" => ("table_in", None),
-        "network_chart" => ("table_in", Some("vertices_in")),
+        "map_terms" => ("table_in", None),
         "result_gate" | "conditional_router" | "manual_review_gate"
             if port.ends_with("summary") =>
         {
@@ -198,8 +197,12 @@ pub(crate) fn inherited_ports(
         "result_gate" if !payload => ("metric_table_in", None),
         "result_gate" | "manual_review_gate" => ("payload_in", None),
         "conditional_router" => ("table_in", None),
-        "append_rows" | "join_results" | "select_keys" => ("left_table_in", Some("right_table_in")),
-        k if frame::STEPS.iter().any(|s| s.0 == k) && k != "term_set" => ("table_in", None),
-        _ => return None,
+        _ => {
+            let ports = match kind {
+                "join_results" | "heatmap_chart" | "network_chart" => super::frame_ports(kind),
+                _ => frame::Step::from_kind(kind)?.inherited_inputs()?.ports(),
+            };
+            (ports[0], ports.get(1).copied())
+        }
     })
 }

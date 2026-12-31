@@ -99,18 +99,12 @@ impl Columns {
                 );
             }
         } else if frame::output(kind).is_some() || kind == "join_results" {
-            let binary = frame::binary(kind);
-            let first = if binary { "left_table_in" } else { "table_in" };
-            let second = if kind == "network_chart" {
-                "vertices_in"
-            } else {
-                "right_table_in"
-            };
+            let ports = crate::views::active_frame_ports(kind, cfg, |name| port(name).is_some());
+            let first = ports[0];
+            let right = ports.get(1).and_then(|name| input(name));
             if let Some(left) = input(first)
-                && (!(binary || kind == "network_chart" && port(second).is_some())
-                    || input(second).is_some())
+                && (ports.len() == 1 || right.is_some())
             {
-                let right = input(second);
                 if let Some(op) = frame::object::operation(kind) {
                     op.check(cfg, left, right)
                         .with_context(|| format!("「{}」请检查输入和参数", n.label))?;
@@ -120,19 +114,20 @@ impl Columns {
                             .map(|s| s.to_string())
                             .collect(),
                     );
+                } else if let Some(step) = frame::Step::from_kind(kind) {
+                    derived = step
+                        .header(cfg, left, right, frame::HeaderUse::Validate)
+                        .with_context(|| format!("「{}」输入字段需要调整", n.label))?;
                 } else {
                     let out = frame::transform(kind, cfg, left, right, &Default::default())
                         .with_context(|| format!("「{}」输入字段需要调整", n.label))?;
-                    // Pivot column names are drawn from actual values.
-                    if kind != "pivot_rows" {
-                        derived = Some(out.columns);
-                    }
+                    derived = Some(out.columns);
                 }
             }
             if kind == "join_results" {
                 if let (Some(l), Some(r)) = (
                     port(first).and_then(|key| self.pastes.get(key)),
-                    port(second).and_then(|key| self.pastes.get(key)),
+                    port(ports[1]).and_then(|key| self.pastes.get(key)),
                 ) {
                     let forecast = frame::forecast_join(l, r, cfg, &Default::default())?;
                     b.settings.insert(

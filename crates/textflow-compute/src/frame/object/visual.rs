@@ -14,6 +14,30 @@ mod distribution;
 mod heat;
 mod network;
 
+/// A pair of measured bounds applies to a single unscaled observation.
+/// The editor uses the same rule to decide when the pair is editable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarBounds {
+    Enabled,
+    RequiresGrouped,
+    RequiresAbsolute,
+    RequiresSingleValue,
+}
+
+impl BarBounds {
+    pub fn policy(mode: &str, share: bool, combine: &str) -> Self {
+        if mode != "grouped" {
+            Self::RequiresGrouped
+        } else if share {
+            Self::RequiresAbsolute
+        } else if combine != "reject" {
+            Self::RequiresSingleValue
+        } else {
+            Self::Enabled
+        }
+    }
+}
+
 fn limit(cfg: &Value, k: &str, lo: usize, hi: usize) -> Result<usize> {
     cfg[k]
         .as_u64()
@@ -112,7 +136,8 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame, right: Option<&Frame>)
             );
             ensure!(
                 get("lower_field").is_empty()
-                    || (mode == "grouped" && get("combine") == "reject" && c["share"] != true),
+                    || BarBounds::policy(mode, c["share"] == true, get("combine"))
+                        == BarBounds::Enabled,
                 "误差范围仅用于原值，不能汇总、归一或堆积"
             );
         }
