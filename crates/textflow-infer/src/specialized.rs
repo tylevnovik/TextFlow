@@ -5,6 +5,7 @@ mod attention;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod attention_avx512;
+mod batches;
 mod block;
 pub(super) mod gpu;
 mod layout;
@@ -23,6 +24,14 @@ use linear::{Linear, QuantBuf};
 use textflow_models::Model;
 use textflow_neural::{Backend, Input, Prediction};
 use weights::{Embedding, Weights};
+
+/// Truncated rows retain their metadata and never enter a physical batch.
+fn valid_indices(rows: &[Encoded]) -> Vec<usize> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(i, row)| (!row.truncated).then_some(i))
+        .collect()
+}
 
 impl Head<Linear> {
     fn run(&self, x: &[f32], q_tmp: &mut QuantBuf, parallel: bool) -> Result<Vec<f32>> {

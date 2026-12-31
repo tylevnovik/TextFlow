@@ -484,16 +484,22 @@ fn try_probe_gpu(m: &Model) -> bool {
     false
 }
 
-#[test]
-#[ignore = "requires the eight verified models in TEXTFLOW_MODEL_DIR and a Vulkan GPU"]
-fn gpu_models_match_rten_on_mixed_and_overflow_frames() {
-    let probe = model("bge-small-zh-v1.5").unwrap();
-    if !try_probe_gpu(probe) {
+fn gpu_available() -> bool {
+    if !try_probe_gpu(model("bge-small-zh-v1.5").unwrap()) {
         assert_ne!(
             std::env::var("TEXTFLOW_TEST_VULKAN").as_deref(),
             Ok("1"),
             "Vulkan test requested but no usable device or model was found"
         );
+        return false;
+    }
+    true
+}
+
+#[test]
+#[ignore = "requires the eight verified models in TEXTFLOW_MODEL_DIR and a Vulkan GPU"]
+fn gpu_models_match_rten_on_mixed_and_overflow_frames() {
+    if !gpu_available() {
         return;
     }
     for id in [
@@ -592,4 +598,60 @@ fn gpu_models_match_rten_on_mixed_and_overflow_frames() {
             "{id} specialized_gpu grouped batches mismatch"
         );
     }
+}
+
+#[test]
+#[ignore = "requires BGE Small in TEXTFLOW_MODEL_DIR and a Vulkan GPU"]
+fn gpu_models_restore_order_across_three_waves_and_reuse_grown_buffers() {
+    if !gpu_available() {
+        return;
+    }
+    let model = model("bge-small-zh-v1.5").unwrap();
+    let input: Vec<_> = (0..96)
+        .map(|i| {
+            let n = if matches!(i, 2 | 42 | 87) {
+                550
+            } else {
+                380 + i % 11
+            };
+            single(&format!("{} 第{i}句", "人 ".repeat(n)))
+        })
+        .collect();
+    let batches: Vec<_> = input
+        .chunks(12)
+        .map(|items| json!({"items": items}))
+        .collect();
+    let short = json!({"items": [&input[0], &input[2]]});
+    let mut frames = vec![short.clone()];
+    frames.extend(batches.iter().cloned());
+    frames.push(json!({"batches": batches}));
+    frames.push(json!({"vectors": {"batches": batches}}));
+    frames.push(short);
+    let mut results = infer(model, Backend::SpecializedGpu, "3", &frames);
+    let after = results.pop().unwrap();
+    let compact = results.pop().unwrap();
+    let together = results.pop().unwrap();
+    let before = results.remove(0);
+    let separate: Vec<_> = results.into_iter().flatten().collect();
+    check_shape(model, &input, &together);
+    assert_eq!(together.iter().filter(|row| row.truncated).count(), 3);
+    let tokens: usize = together
+        .iter()
+        .filter(|r| !r.truncated)
+        .map(|r| r.tokens)
+        .sum();
+    // Even the largest supported wave (16,384 tokens) must reuse slot zero.
+    assert!(tokens > 2 * 16_384, "only {tokens} non-truncated tokens");
+    assert!(
+        json!(before) == json!(after),
+        "small request changed after scratch growth"
+    );
+    assert!(
+        json!(together) == json!(separate),
+        "wave boundaries changed predictions"
+    );
+    assert!(
+        json!(compact) == json!(separate),
+        "compact multi-wave reply changed"
+    );
 }

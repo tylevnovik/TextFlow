@@ -8,6 +8,7 @@
 mod spirv;
 #[allow(unsafe_code)]
 mod vk;
+mod waves;
 
 use super::{
     layout::{Head, Layer, Norm, Profile, Projection},
@@ -624,7 +625,7 @@ impl GpuEncoder {
         &self.name
     }
 
-    pub(crate) fn max_wave_tokens(&self) -> usize {
+    fn max_wave_tokens(&self) -> usize {
         let base = if self.profile.width >= 1024 {
             8192usize
         } else {
@@ -740,33 +741,17 @@ impl GpuEncoder {
         Ok(())
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn run_indices(
-        &mut self,
-        inputs: &[Input],
-        rows: &[Encoded],
-        indices: &[usize],
-    ) -> Result<Vec<Prediction>> {
-        if indices.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.run_waves(inputs, rows, &[indices])
-    }
-
     /// Execute one or more waves with dual-slot host/GPU pipelining:
     /// while wave `w` runs on the GPU, wave `w+1`'s metadata and command buffer
     /// are recorded in the alternate slot, and wave `w`'s readback is decoded
     /// while wave `w+1` runs.
-    pub(crate) fn run_waves(
+    fn run_waves(
         &mut self,
         inputs: &[Input],
         rows: &[Encoded],
         waves: &[&[usize]],
-    ) -> Result<Vec<Prediction>> {
-        let total_out: usize = waves.iter().map(|w| w.len()).sum();
-        if total_out == 0 {
-            return Ok(Vec::new());
-        }
+        output: &mut [Prediction],
+    ) -> Result<()> {
         let use_tiled_attn = self.pipes.attn_all_tiled.is_some();
 
         // Pre-size shared scratch for the largest wave so no wave reallocates
@@ -791,7 +776,6 @@ impl GpuEncoder {
         }
         self.ensure_scratch(max_m_pad, max_b_pad, max_meta_bytes)?;
 
-        let mut preds = Vec::with_capacity(total_out);
         let mut cur_meta = self.record_wave(0, rows, waves[0])?;
         self.ctx.submit_slot(0)?;
 
@@ -807,12 +791,12 @@ impl GpuEncoder {
             if let Some((next_slot, _)) = &next_meta {
                 self.ctx.submit_slot(*next_slot)?;
             }
-            self.decode_wave(cur_slot, inputs, rows, waves[w], &cur_meta, &mut preds)?;
+            self.decode_wave(cur_slot, inputs, rows, waves[w], &cur_meta, output)?;
             if let Some((_, meta)) = next_meta {
                 cur_meta = meta;
             }
         }
-        Ok(preds)
+        Ok(())
     }
 
     fn record_wave(
@@ -1267,7 +1251,7 @@ impl GpuEncoder {
         rows: &[Encoded],
         indices: &[usize],
         meta: &WaveMeta,
-        out: &mut Vec<Prediction>,
+        out: &mut [Prediction],
     ) -> Result<()> {
         let stride = self.model.dimensions;
         let raw_bytes = &self
@@ -1289,7 +1273,7 @@ impl GpuEncoder {
                     vec.push(v);
                 }
                 pred.values = vec;
-                out.push(pred);
+                out[idx] = pred;
             }
             Ok(())
         } else {
@@ -1308,12 +1292,12 @@ impl GpuEncoder {
                 } else {
                     meta.spans[i]
                 };
-                out.push(decode::prediction(
+                out[idx] = decode::prediction(
                     self.model,
                     &values[s * stride..(s + len) * stride],
                     &rows[idx],
                     &inputs[idx].text,
-                )?);
+                )?;
             }
             Ok(())
         }

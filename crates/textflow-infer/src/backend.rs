@@ -5,36 +5,47 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use textflow_models::{Model, ModelStore};
 
-use crate::{Options, encode::Padded, schedule::Pools, specialized};
+use crate::{Options, encode::Padded, schedule::GraphPools, specialized};
 use textflow_neural::Backend;
 
-pub(crate) enum Engine {
-    Cpu {
-        network: Network,
-        pools: Pools,
-    },
-    #[cfg(all(windows, target_arch = "x86_64"))]
-    Windows(Box<crate::windows::Accelerated>, Option<rayon::ThreadPool>),
+/// A dispatch pool may tokenize or pack weights even for a GPU network.
+/// Only graph execution needs a second level of RTen worker pools.
+pub(crate) struct Engine {
+    pub(crate) network: Network,
+    pub(crate) dispatch: Option<rayon::ThreadPool>,
 }
 
 pub(crate) enum Network {
-    Graph(Box<CpuGraph>),
+    Graph {
+        graph: Box<CpuGraph>,
+        pools: GraphPools,
+    },
     Specialized(Box<specialized::Encoder>),
-    SpecializedGpu(Box<specialized::gpu::GpuEncoder>),
+    Vulkan(Box<specialized::gpu::GpuEncoder>),
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    Windows(Box<crate::windows::Accelerated>),
 }
 
 impl Engine {
     pub(crate) fn name(&self) -> &str {
-        match self {
-            Self::Cpu { network, .. } => match network {
-                Network::Graph(graph) if graph.parallel => textflow_neural::RTEN_PARALLEL_ENGINE,
-                Network::Graph(_) => "rten/0.28.0",
-                Network::Specialized(worker) => worker.name(),
-                Network::SpecializedGpu(worker) => worker.name(),
-            },
+        match &self.network {
+            Network::Graph { graph, .. } if graph.parallel => textflow_neural::RTEN_PARALLEL_ENGINE,
+            Network::Graph { .. } => "rten/0.28.0",
+            Network::Specialized(worker) => worker.name(),
+            Network::Vulkan(worker) => worker.name(),
             #[cfg(all(windows, target_arch = "x86_64"))]
-            Self::Windows(w, _) => w.name(),
+            Network::Windows(w) => w.name(),
         }
+    }
+}
+
+// These are CPU lanes, including tokenizer workers for accelerated backends.
+fn lanes(threads: usize, backend: Backend) -> usize {
+    match backend {
+        Backend::Rten => 1,
+        Backend::RtenParallel => threads.min(textflow_neural::MAX_GROUP_BATCHES),
+        Backend::Specialized | Backend::SpecializedQ8 | Backend::SpecializedGpu => threads,
+        Backend::Ort | Backend::Directml => threads.min(4),
     }
 }
 
@@ -45,37 +56,39 @@ pub(crate) fn open(
     options: &Options,
     gpu: Option<specialized::gpu::Device>,
 ) -> Result<Engine> {
-    let pools = Pools::new(options.threads, options.backend)?;
+    let lanes = lanes(options.threads, options.backend);
+    let dispatch = if lanes > 1 {
+        Some(
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(lanes)
+                .thread_name(|i| format!("textflow-batch-{i}"))
+                .build()?,
+        )
+    } else {
+        None
+    };
     let network = match options.backend {
-        Backend::Rten | Backend::RtenParallel => Network::Graph(Box::new(CpuGraph::new(
+        Backend::Rten | Backend::RtenParallel => Network::Graph {
+            graph: Box::new(CpuGraph::new(model, weights, options.backend.grouped())?),
+            pools: GraphPools::new(options.threads, lanes),
+        },
+        Backend::Specialized | Backend::SpecializedQ8 => Network::Specialized(Box::new(
+            specialized::Encoder::new(model, weights, options.backend, dispatch.as_ref())?,
+        )),
+        Backend::SpecializedGpu => Network::Vulkan(Box::new(specialized::gpu::GpuEncoder::new(
             model,
             weights,
-            options.backend.grouped(),
+            gpu.ok_or_else(|| anyhow::anyhow!("Vulkan 设备未初始化"))?,
+            dispatch.as_ref(),
         )?)),
-        Backend::Specialized | Backend::SpecializedQ8 => Network::Specialized(Box::new(
-            specialized::Encoder::new(model, weights, options.backend, pools.dispatch.as_ref())?,
-        )),
-        Backend::SpecializedGpu => {
-            Network::SpecializedGpu(Box::new(specialized::gpu::GpuEncoder::new(
-                model,
-                weights,
-                gpu.ok_or_else(|| anyhow::anyhow!("Vulkan 设备未初始化"))?,
-                pools.dispatch.as_ref(),
-            )?))
-        }
         #[cfg(all(windows, target_arch = "x86_64"))]
-        Backend::Ort | Backend::Directml => {
-            return Ok(Engine::Windows(
-                Box::new(crate::windows::Accelerated::new(
-                    _store, model, weights, options,
-                )?),
-                pools.dispatch,
-            ));
-        }
+        Backend::Ort | Backend::Directml => Network::Windows(Box::new(
+            crate::windows::Accelerated::new(_store, model, weights, options)?,
+        )),
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         Backend::Ort | Backend::Directml => anyhow::bail!("该系统不支持所选加速后端，请选择 RTen"),
     };
-    Ok(Engine::Cpu { network, pools })
+    Ok(Engine { network, dispatch })
 }
 
 pub(crate) fn input_names(model: &Model, actual: &[&str]) -> Result<()> {
@@ -136,5 +149,31 @@ impl CpuGraph {
             ensure!(shape.as_slice() == expected, "分类器输出形状与注册配置不同");
             Ok(values)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenizer_lanes_follow_the_selected_backend_and_thread_limit() {
+        for backend in Backend::ALL {
+            assert_eq!(lanes(1, backend), 1);
+        }
+        assert_eq!(lanes(16, Backend::Rten), 1);
+        assert_eq!(
+            lanes(16, Backend::RtenParallel),
+            textflow_neural::MAX_GROUP_BATCHES
+        );
+        for backend in [
+            Backend::Specialized,
+            Backend::SpecializedQ8,
+            Backend::SpecializedGpu,
+        ] {
+            assert_eq!(lanes(16, backend), 16);
+        }
+        assert_eq!(lanes(16, Backend::Ort), 4);
+        assert_eq!(lanes(16, Backend::Directml), 4);
     }
 }
