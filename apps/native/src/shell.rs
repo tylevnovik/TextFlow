@@ -3,6 +3,9 @@ use super::graph::Graph;
 use super::grid::Grid;
 use super::*;
 
+mod replies;
+mod tasks;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Page {
     Projects,
@@ -77,13 +80,19 @@ pub enum Confirm {
 // Snapshot the approved execution policy before asynchronous draft saving.
 // The old workflow's profile stays untouched when the user runs it once.
 struct RunRequest {
+    project_id: String,
     workflow_id: String,
     payload: Value,
 }
 
 impl RunRequest {
-    fn workflow(flow: &Workflow, incremental: bool) -> Self {
+    fn matches_saved(&self, project_id: &str, flow: &Workflow) -> bool {
+        self.project_id == project_id && self.workflow_id == flow.workflow_id
+    }
+
+    fn workflow(project_id: &str, flow: &Workflow, incremental: bool) -> Self {
         Self {
+            project_id: project_id.into(),
             workflow_id: flow.workflow_id.clone(),
             payload: run_payload(
                 flow,
@@ -144,7 +153,6 @@ pub struct Studio {
     run_after_save: Option<RunRequest>,
     pub node_progress: std::collections::HashMap<String, Value>,
     pub last_import: Option<Value>,
-    pub last_action: Option<Op>,
 }
 
 impl Studio {
@@ -211,7 +219,6 @@ impl Studio {
             run_after_save: None,
             node_progress: Default::default(),
             last_import: None,
-            last_action: None,
         };
         let weak = cx.weak_entity();
         w.on_window_should_close(cx, move |w, cx| {
@@ -321,459 +328,6 @@ impl Studio {
         self.coach_install(op, changed, cx);
     }
 
-    fn progress(&mut self, p: Progress) {
-        if let Some(detail) = p.detail.as_ref() {
-            if let Some(resources) = detail.get("resources") {
-                self.monitor.admission(resources);
-            }
-            for key in ["node_states", "node_state_delta"] {
-                if let Some(map) = detail[key].as_object() {
-                    self.node_progress
-                        .extend(map.iter().map(|(k, v)| (k.clone(), v.clone())));
-                }
-            }
-        }
-        self.progress = Some(p);
-    }
-    pub fn send(&mut self, op: Op, mut data: Value, w: &mut Window, cx: &mut Context<Self>) {
-        self.rejected = None;
-        if self.busy.is_some() {
-            self.rejected = Some("请等待当前任务完成".into());
-            self.notice.attention("请等待当前任务完成");
-            cx.notify();
-            return;
-        }
-        if self.graph.dirty
-            && matches!(
-                op,
-                Op::OpenProject
-                    | Op::DuplicateProject
-                    | Op::CreateProject
-                    | Op::CreateProjectFromTemplate
-                    | Op::DeleteProject
-                    | Op::ImportProjectPackage
-                    | Op::LoadWorkspace
-                    | Op::RunExperimentMatrix
-            )
-        {
-            self.rejected = Some("请先保存或撤销工作流修改".into());
-            self.notice.attention("请先保存或撤销工作流修改");
-            cx.notify();
-            return;
-        }
-        if !matches!(op, Op::LoadWorkspace | Op::SaveProject)
-            && !op.manages_models()
-            && data.get("project_id").is_none()
-            && !self.pid().is_empty()
-        {
-            data["project_id"] = json!(self.pid());
-        }
-        if matches!(
-            op,
-            Op::LoadQuickTable | Op::LoadResult | Op::LoadArtifactPayload
-        ) {
-            data["columnar"] = true.into();
-        }
-        if op == Op::CompareRuns {
-            self.coach_compare_request(&mut data);
-        }
-        self.error = None;
-        let control = if op.stoppable() {
-            engine::RunControl::watched().with_memory_reserve_mib(self.prefs.reserve_mib)
-        } else {
-            engine::RunControl::default()
-        };
-        let result = (|| -> anyhow::Result<_> {
-            if self.engine.is_none() {
-                self.engine = Some(Engine::spawn(Config::detect()?)?)
-            }
-            self.workshop_request(op, &data);
-            self.engine
-                .as_ref()
-                .unwrap()
-                .submit_watched(op, data, control.clone())
-        })();
-        let rx = match result {
-            Ok(rx) => rx,
-            Err(e) => {
-                self.rejected = Some(format!("{e:#}"));
-                self.fail(format!("{e:#}"), cx);
-                return;
-            }
-        };
-        self.control = control;
-        self.monitor.begin(op);
-        self.busy = Some(op);
-        if matches!(op, Op::RunWorkflow | Op::RunExperimentMatrix) {
-            self.node_progress.clear();
-        }
-        self.progress(Progress {
-            progress: 0.,
-            message: if self.ready {
-                "正在准备任务…"
-            } else {
-                "正在打开本地工作区…"
-            }
-            .into(),
-            detail: None,
-        });
-        cx.spawn_in(w, async move |this, cx| {
-            while let Ok(event) = rx.recv().await {
-                match event {
-                    Event::Progress(p) => {
-                        if this
-                            .update(cx, |view, cx| {
-                                view.progress(p);
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                    Event::Complete(result) => {
-                        let _ = this.update_in(cx, |s, w, cx| {
-                            let monitor_focus =
-                                s.monitor.panel.as_ref().and_then(|_| w.focused(cx));
-                            s.monitor.finish();
-                            s.busy = None;
-                            s.progress = None;
-                            s.control = Default::default();
-                            match result {
-                                Ok(reply) => {
-                                    s.pending = None;
-                                    s.received(op, reply, w, cx)
-                                }
-                                Err(err) => {
-                                    if op == Op::VerifyModel {
-                                        s.models.failed_check();
-                                    }
-                                    if op == Op::ImportProjectFiles {
-                                        s.import.stale = true;
-                                    }
-                                    if let Some(mut edit) =
-                                        s.pending.take().filter(|_| !err.was_committed())
-                                    {
-                                        edit.error = Some(err.to_string());
-                                        edit.focus(w, cx);
-                                        s.editor = Some(edit);
-                                    }
-                                    s.fail(err.into_message(), cx)
-                                }
-                            }
-                            // A reply can open a form or restore one after failure.
-                            // Defer its focus until the monitor above it closes.
-                            if let Some(focus) = monitor_focus
-                                && !s.confirm.active()
-                                && !focus.is_focused(w)
-                                && let Some(panel) = &mut s.monitor.panel
-                            {
-                                panel.previous = w.focused(cx);
-                                w.focus(&focus, cx);
-                            }
-                            cx.notify();
-                        });
-                        return;
-                    }
-                }
-            }
-            let _ = this.update(cx, |s, cx| {
-                s.fail("后台连接意外关闭，请重新加载。".into(), cx)
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
-        self.quick_session.pending = Value::Null;
-        // Keep engine errors in the normal dismissible status panel. They
-        // can come from a command unrelated to the current coach prompt.
-        self.coach.cancel();
-        self.monitor.finish();
-        self.error = Some(message);
-        self.control = Default::default();
-        self.busy = None;
-        self.progress = None;
-        self.run_after_save = None;
-        self.graph.saving = false;
-        cx.notify();
-    }
-    fn received(&mut self, op: Op, reply: Reply, w: &mut Window, cx: &mut Context<Self>) {
-        self.last_action = Some(op);
-        if let Some(snapshot) = reply.workspace {
-            self.install(snapshot, op, cx)
-        }
-        let v = reply.value;
-        if v["stopped"] == true && op.stoppable() {
-            self.quick_session.pending = Value::Null;
-            self.coach.cancel();
-            self.run_after_save = None;
-            if op == Op::InspectSources && !self.import.active {
-                self.import.discard();
-            }
-            self.node_progress.clear();
-            if self.editor.is_none()
-                && self.guide.is_none()
-                && self.monitor.panel.is_none()
-                && !self.confirm.active()
-                && !self.search.focus_handle(cx).is_focused(w)
-            {
-                w.focus(&self.focus, cx);
-            }
-            self.notice.attention(field(&v, "message").to_string());
-            return;
-        }
-        self.coach_observe(op, &v);
-        if matches!(op, Op::ExportProject | Op::CompareRuns) {
-            self.practice_store_receipt(cx);
-        }
-        match op {
-            Op::LoadWorkspace => {}
-            op if op.manages_models() => self.model_reply(op, v),
-            Op::InspectPlugin => self.plugin_info(v, w, cx),
-            Op::InstallPlugin => self.notice.done("插件已启用，可在工作流中添加"),
-            Op::SetPluginEnabled => self.notice.done(if v["enabled"] == true {
-                "插件已启用"
-            } else {
-                "插件已停用，使用该插件的流程需重新启用后运行"
-            }),
-            Op::ListReviewTasks if v["classification_view"].is_string() => {
-                self.review_reply(v, w, cx)
-            }
-            Op::CreateReviewTask if v["classification_queue"] == true => {
-                self.review_queue_reply(&v, w, cx)
-            }
-            Op::CreateReviewTask | Op::ResolveReviewTask
-                if textflow_core::semantic::classification_column(field(
-                    &v["task"],
-                    "review_type",
-                ))
-                .is_some() =>
-            {
-                self.notice
-                    .done("人工核定已单独保存。可在复核队列查看记录或导出复核表。");
-            }
-            Op::CreateReviewTask => {
-                self.history.open_only = false;
-                self.go(Page::Reviews, w, cx);
-                self.grid.items.selected = self.grid.items.visible.last().copied();
-                self.grid.scroll.scroll_to_item(
-                    self.grid.items.visible.len().saturating_sub(1),
-                    ScrollStrategy::Nearest,
-                );
-                self.notice.done("已加入复核队列");
-            }
-            Op::ResolveReviewTask => {
-                self.dict.loaded = Default::default();
-                self.notice
-                    .done(if v["task"]["resolution"]["decision"] == "reject" {
-                        "已记录，未采纳建议"
-                    } else {
-                        "已应用修改并保存记录"
-                    });
-            }
-            Op::SaveExperimentSpec => {
-                self.go(Page::Experiments, w, cx);
-                if let Some(index) = self
-                    .data()
-                    .iter()
-                    .position(|e| e["experiment_id"] == v["experiment"]["experiment_id"])
-                {
-                    self.grid.items.selected = Some(index);
-                    self.grid
-                        .scroll
-                        .scroll_to_item(index, ScrollStrategy::Nearest);
-                }
-                self.notice.done("已保存实验方案");
-            }
-            Op::OpenProject
-            | Op::CreateProject
-            | Op::CreateProjectFromTemplate
-            | Op::DuplicateProject
-            | Op::ImportProjectPackage => {
-                if self.ws.corpus.is_empty() {
-                    self.go(Page::Corpus, w, cx)
-                } else {
-                    self.go(Page::Overview, w, cx)
-                }
-                if v["migration"].is_object() {
-                    self.migration_report(&v["migration"], w, cx);
-                }
-            }
-            Op::DeleteProject => self.go(Page::Projects, w, cx),
-            Op::ListComponentVersions | Op::LoadComponentVersion | Op::SaveComponentVersion => {
-                if let Err(err) = self.component_reply(op, v, w, cx) {
-                    self.notice.attention(format!("{err:#}"));
-                }
-            }
-            Op::ListProjectTemplates => self.template_form(v, w, cx),
-            Op::ListImportTemplates => self.import_template_form(v, w, cx),
-            Op::ListRunAttempts => self.attempts_detail(&v, w, cx),
-            Op::ProfileArtifact => self.profile_detail(v, w, cx),
-            Op::PreviewPanel => {
-                if let Some(image) = reply.panel {
-                    self.show_panel(v, *image, w, cx)
-                }
-            }
-            Op::TraceEvidence => self.trace_detail(v, w, cx),
-            Op::PinEvidence => {
-                self.notice.done(format!(
-                    "已固定 {} 行，可在「数据表输入」中复用",
-                    v["source"]["row_count"]
-                ));
-            }
-            Op::InspectTableSource => self.table_source_preview(v, w, cx),
-            Op::StoreTableSource => self.table_source_ready(v),
-            Op::InspectSources => {
-                self.import.stale = false;
-                self.import.file = self
-                    .import
-                    .file
-                    .min(rows(&v["samples"]).len().saturating_sub(1));
-                self.import.preview = v;
-                if !self.import.active
-                    && let Some(i) = self.import.blocked_file()
-                {
-                    self.import.select_file(i);
-                }
-                reset(&self.aux);
-                self.import.active = true;
-                self.go(Page::Corpus, w, cx);
-            }
-            Op::ImportProjectFiles => {
-                if v["imported_documents"] == 0 {
-                    self.notice
-                        .attention("没有记录入库，请在预览里检查正文列和去重方式。");
-                } else {
-                    self.import = Default::default();
-                    // The corpus already displays the counts and a link to
-                    // skipped or renamed rows. A toast covers the first text
-                    // the user needs to verify on a short display.
-                    self.last_import = Some(v);
-                }
-                self.go(Page::Corpus, w, cx);
-            }
-            Op::DeleteCorpusView => {
-                self.import.scope = corpus::Scope::All;
-                self.clear_query(w, cx);
-                self.notice.done("视图已移除");
-            }
-            Op::QuickAnalyze => self.show_quick(v, w, cx),
-            Op::CompareCounts => {
-                if let Some(table) = reply.packed {
-                    self.show_counts(v, table, w, cx)
-                }
-            }
-            Op::Concordance => {
-                if let Some(data) = reply.concordance {
-                    self.receive_evidence(data, w, cx);
-                }
-            }
-            Op::LoadQuickTable | Op::LoadResult => {
-                let mut res = v;
-                if res["key"] == self.analysis.key
-                    && (op == Op::LoadQuickTable) == self.analysis.quick.is_some()
-                {
-                    self.analysis.full = Some(match reply.packed {
-                        Some(table) => results::Complete::from_packed(table),
-                        None => res["rows"].take().into(),
-                    });
-                    self.rebuild_grid(cx);
-                    self.notice.done("已加载完整结果表");
-                }
-            }
-            Op::LoadTable => {
-                self.dict.loaded = v.into();
-                self.rebuild_grid(cx);
-            }
-            Op::EditTable | Op::ImportDictionarySheet => {
-                if let Some(id) = v["table_id"].as_str() {
-                    self.dict.table = id.to_owned();
-                }
-                self.notice.done("词表已更新");
-                self.dict.loaded = Default::default();
-                if self.page == Page::Dictionary {
-                    self.load_sheet(w, cx)
-                }
-            }
-            Op::RunWorkflow | Op::RunExperimentMatrix => {
-                self.dict.loaded = Default::default();
-                if v["status"] == "partial" {
-                    self.notice.attention(
-                        "部分完成。可用结果已保存，请在运行详情核对失败步骤和待确认报告。",
-                    );
-                } else if v["targeted"] == true {
-                    self.notice.done("局部运行完成，未运行其他分支或导出文件");
-                } else {
-                    self.notice.done("运行完成，结果已保存");
-                }
-                if op == Op::RunWorkflow {
-                    if v["targeted"] == true {
-                        if let Some(key) = self.project().and_then(|pr| {
-                            let r = pr.latest()?;
-                            rows(&r["target_scope"]["outputs"])
-                                .iter()
-                                .filter_map(|target| target["result_key"].as_str())
-                                .find(|&key| pr.result_counts.contains_key(key))
-                                .map(str::to_owned)
-                        }) {
-                            self.analysis.key = key;
-                            self.analysis.chart = true;
-                        }
-                    } else {
-                        self.focus_classifier_output();
-                    }
-                }
-                self.go(Page::Results, w, cx);
-            }
-            Op::ExportQuick | Op::ExportProject | Op::ExportConcordance | Op::ExportCounts => {
-                self.export = Some(v);
-                self.export_detail(w, cx)
-            }
-            Op::SaveProject => {
-                if let Some(request) = self.run_after_save.take() {
-                    if request.workflow_id == self.graph.draft.workflow_id {
-                        self.send(Op::RunWorkflow, request.payload, w, cx);
-                    } else {
-                        self.notice
-                            .attention("保存后工作流已切换，请核对当前流程后再运行。");
-                    }
-                } else {
-                    self.notice.done("已保存");
-                }
-            }
-            Op::LoadArtifactPreview | Op::LoadArtifactPayload => {
-                if let Some(table) = reply.packed {
-                    self.history.more = false;
-                    self.history.artifact = results::Complete::from_packed(table);
-                    self.history.tab = 4;
-                    self.go(Page::History, w, cx);
-                } else {
-                    self.artifact_detail(v, op, w, cx)
-                }
-            }
-            Op::CompareRuns => self.compare_detail(v, w, cx),
-            Op::ExportProjectBackup | Op::ExportDictionarySheet => self.show(
-                Form::new("导出完成", vec![Item::note("保存位置", field(&v, "path"))]),
-                w,
-                cx,
-            ),
-            _ => {
-                self.notice.done("已保存");
-            }
-        }
-        if self.busy.is_none()
-            && self.page == Page::Dictionary
-            && op != Op::LoadTable
-            && self.dict.loaded["id"] != self.dict.table
-            && !self.dict.table.is_empty()
-        {
-            self.load_sheet(w, cx)
-        }
-        self.coach_witness(Some(op));
-        self.coach_settle(w, cx);
-    }
-
     pub fn run(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy.is_some() {
             self.notice.attention("请等待当前任务完成");
@@ -828,7 +382,7 @@ impl Studio {
     }
 
     fn start_workflow(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        let request = RunRequest::workflow(self.pid(), &self.graph.draft, self.graph.incremental);
         self.start_request(request, w, cx)
     }
 
@@ -840,7 +394,8 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        let mut request =
+            RunRequest::workflow(self.pid(), &self.graph.draft, self.graph.incremental);
         request.payload["resume"] = json!(choice);
         request.payload["resume_stamp"] = stamp.into();
         request.payload["canvas_hash"] = canvas.into();
@@ -854,7 +409,8 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        let mut request =
+            RunRequest::workflow(self.pid(), &self.graph.draft, self.graph.incremental);
         request.payload["targets"] = json!(targets);
         request.payload["canvas_hash"] = hash.into();
         self.start_request(request, w, cx)
@@ -862,8 +418,17 @@ impl Studio {
 
     fn start_request(&mut self, request: RunRequest, w: &mut Window, cx: &mut Context<Self>) {
         if self.graph.dirty {
-            self.run_after_save = Some(request);
-            self.save_graph(w, cx)
+            if self.busy.is_some() {
+                self.notice.attention("请等待当前任务完成");
+                cx.notify();
+                return;
+            }
+            self.save_graph(w, cx);
+            // save_graph may return early or fail to enqueue. Only an accepted
+            // save can own a continuation, just as it can own a pending editor.
+            if self.busy == Some(Op::SaveProject) {
+                self.run_after_save = Some(request);
+            }
         } else {
             self.send(Op::RunWorkflow, request.payload, w, cx)
         }
@@ -1944,7 +1509,7 @@ mod tests {
         };
         let mut copied = flow.clone();
         copied.mark_native().unwrap();
-        let request = RunRequest::workflow(&flow, true);
+        let request = RunRequest::workflow("project", &flow, true);
         assert_eq!(request.workflow_id, flow.workflow_id);
         assert_eq!(
             request.payload,
@@ -1956,7 +1521,7 @@ mod tests {
         );
         assert!(!flow.native_profile());
         assert_eq!(
-            RunRequest::workflow(&copied, false).payload,
+            RunRequest::workflow("project", &copied, false).payload,
             json!({"run_mode":"full"})
         );
         assert_eq!(
