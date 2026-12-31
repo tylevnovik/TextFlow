@@ -30,7 +30,7 @@ impl Engine {
     pub(crate) fn name(&self) -> &str {
         match &self.network {
             Network::Graph { graph, .. } if graph.parallel => textflow_neural::RTEN_PARALLEL_ENGINE,
-            Network::Graph { .. } => "rten/0.28.0",
+            Network::Graph { .. } => textflow_neural::RTEN_ENGINE,
             Network::Specialized(worker) => worker.name(),
             Network::Vulkan(worker) => worker.name(),
             #[cfg(all(windows, target_arch = "x86_64"))]
