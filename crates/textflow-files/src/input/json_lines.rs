@@ -37,8 +37,11 @@ fn scan(
         if line.trim().is_empty() {
             continue;
         }
-        let value = serde_json::from_str::<Map<String, Value>>(&line)
-            .with_context(|| format!("JSONL 第 {number} 行需要一个完整对象"))?;
+        let super::UniqueKeyJson(value) =
+            serde_json::from_str(&line).with_context(|| format!("JSONL 第 {number} 行解析失败"))?;
+        let Value::Object(value) = value else {
+            anyhow::bail!("JSONL 第 {number} 行需要一个完整对象");
+        };
         consume(value)?;
         count += 1;
     }

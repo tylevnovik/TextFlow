@@ -9,7 +9,7 @@ mod records;
 mod zeroes;
 pub use delimited::Delimiter;
 pub use encoding::TextEncoding;
-pub use records::TextUnit;
+pub use records::{TextUnit, UniqueKeyJson};
 use serde::{Deserialize, Serialize};
 use std::io::Read;
 
@@ -412,7 +412,7 @@ impl FileReader {
                     let source =
                         String::from_utf8(bytes).context("读取文本失败，请检查文件编码")?;
                     if ext == "json" {
-                        let mut v = serde_json::from_str(&source)?;
+                        let UniqueKeyJson(mut v) = serde_json::from_str(&source)?;
                         drop(source);
                         self.record_paths = records::paths(&v);
                         let records = records::select(&mut v, self.options.json_path.as_deref())?;

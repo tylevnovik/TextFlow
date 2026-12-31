@@ -29,6 +29,71 @@ fn confirmation(request: &Value, preview: &Value, mode: DedupMode) -> Value {
 
 #[test]
 #[ignore = "Uses the bundled native catalog"]
+fn duplicate_jsonl_fields_block_preview_and_roll_back_the_entire_import() -> Result<()> {
+    let (temp, mut session) = sandbox()?;
+    let mut call = |op, p: &Value| session.execute(op, p, |_| {});
+    call(LoadWorkspace, &json!({}))?;
+    let created = call(CreateProject, &json!({"name":"JSONL 重复字段"}))?
+        .workspace
+        .unwrap();
+    let project = created.current_project.unwrap();
+    let imported = created.recent_projects[0].path.join("corpus/imported");
+    let good = temp.path().join("first.json");
+    let late = temp.path().join("late.jsonl");
+    fs::write(&good, r#"{"doc_id":"existing","raw_text":"第一份文件"}"#)?;
+    let mut lines = (0..520)
+        .map(|i| format!("{{\"doc_id\":\"record-{i}\",\"raw_text\":\"正文 {i}\"}}\n"))
+        .collect::<String>();
+    fs::write(&late, &lines)?;
+    let request = json!({
+        "project_id":project.id,
+        "file_paths":[good,late],
+        "import_template":project.import_template,
+        "interactive":true,
+    });
+    let preview = call(InspectSources, &request)?.value;
+    assert_eq!(preview["samples"][1]["count"], 520);
+    let confirmed = confirmation(&request, &preview, DedupMode::Rows);
+
+    lines.push_str(r#"{"doc_id":"last","raw_text":"末行","year":2021,"year":2023}"#);
+    fs::write(&late, lines)?;
+    let preview = call(InspectSources, &request)?.value;
+    assert_eq!(preview["samples"][0]["count"], 1);
+    assert_eq!(preview["samples"][1]["count"], 0);
+    let preview_error = preview["samples"][1]["error"].as_str().unwrap();
+    assert!(preview_error.contains("JSONL 第 521 行"), "{preview_error}");
+    assert!(
+        preview_error.contains(r#"重复字段 "year""#),
+        "{preview_error}"
+    );
+
+    let stale = call(ImportProjectFiles, &confirmed)
+        .err()
+        .context("confirmation accepted a source changed after preview")?;
+    assert!(format!("{stale:#}").contains("预览后已改变"), "{stale:#}");
+
+    // A direct import without a digest reaches the parser after the first
+    // source has been inserted inside the transaction.
+    let mut direct = request;
+    direct["interactive"] = false.into();
+    let failure = call(ImportProjectFiles, &direct)
+        .err()
+        .context("import accepted a duplicate JSONL field")?;
+    let error = format!("{failure:#}");
+    assert!(error.contains("JSONL 第 521 行"), "{error}");
+    assert!(error.contains(r#"重复字段 "year""#), "{error}");
+
+    let reopened = call(OpenProject, &json!({"project_id":project.id}))?
+        .workspace
+        .unwrap();
+    assert_eq!(reopened.current_project.unwrap().source_files.len(), 0);
+    assert!(reopened.corpus.is_empty());
+    assert_eq!(fs::read_dir(imported)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Uses the bundled native catalog"]
 fn chosen_columns_drive_preview_import_and_next_template_even_beyond_the_sample() -> Result<()> {
     use textflow_core::ingest::{mapping_slots, revise_with_columns, select_body_column};
     let (temp, mut session) = sandbox()?;
