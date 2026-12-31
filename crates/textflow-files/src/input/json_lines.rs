@@ -1,7 +1,7 @@
 //! JSONL can acquire new fields on its last line. Discover their union in
 //! first-seen order without retaining every document. A full import then
 //! fills bounded, rectangular batches from the same verified source copy.
-use super::{BatchHandler, ReadOptions, Table, encoding};
+use super::{BatchHandler, ReadOptions, SparseTable, Table, encoding};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value};
 use std::{
@@ -53,6 +53,38 @@ fn project(fields: &[String], mut row: Map<String, Value>) -> Vec<Value> {
         .map(|f| row.get_mut(f).map(Value::take).unwrap_or_default())
         .collect()
 }
+
+/// Sparse projection for callers that map each line straight into a record:
+/// keep only the keys present on that line, in first-seen field order, instead
+/// of allocating a null cell for every field the file ever mentions.
+pub(super) fn sparse(
+    path: &Path,
+    options: &mut ReadOptions,
+    limit: usize,
+    check: &super::Checkpoint,
+) -> Result<SparseTable> {
+    let mut found = HashSet::<String>::new();
+    let mut fields = Vec::new();
+    let mut rows = Vec::new();
+    let count = scan(path, options, check, |row| {
+        for key in row.keys() {
+            if found.insert(key.clone()) {
+                fields.push(key.clone());
+            }
+        }
+        if rows.len() < limit {
+            rows.push(row);
+        }
+        Ok(())
+    })?;
+    super::validate_fields(&fields)?;
+    Ok(SparseTable {
+        fields,
+        rows,
+        count,
+    })
+}
+
 pub(super) fn read(
     path: &Path,
     options: &mut ReadOptions,

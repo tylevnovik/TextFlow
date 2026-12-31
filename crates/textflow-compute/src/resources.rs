@@ -22,6 +22,9 @@ pub struct InputSize {
     pub documents: u64,
     pub text_bytes: u64,
     pub max_text_bytes: u64,
+    /// Heap owned by per-document metadata: map nodes, keys and nested values.
+    #[serde(default)]
+    pub metadata_bytes: u64,
     pub tokens: Option<u64>,
     /// Estimated counts for supplied token streams, never the sampled words.
     #[serde(default, skip_serializing_if = "Option::is_none")]

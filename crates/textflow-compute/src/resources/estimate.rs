@@ -40,6 +40,9 @@ pub fn measure(query: &Query) -> InputSize {
         if let Some(total) = &mut input.tokens {
             *total = total.saturating_add(words.len() as u64);
         }
+        input.metadata_bytes = input
+            .metadata_bytes
+            .saturating_add(metadata_bytes(&doc.metadata));
         if let Some(raw) = &doc.raw_text {
             input.push(raw);
         } else {
@@ -55,6 +58,24 @@ pub fn measure(query: &Query) -> InputSize {
     }
     sample::inspect(query, &mut input);
     input
+}
+
+/// Heap cost of a metadata tree once it is owned by the request. Inline
+/// `Value` slots live inside `Document` and are counted by its size; map
+/// nodes, key strings and string/array payloads are additional allocations.
+pub fn metadata_bytes(value: &serde_json::Value) -> u64 {
+    match value {
+        serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => 0,
+        serde_json::Value::String(s) => s.len() as u64,
+        serde_json::Value::Array(items) => items.iter().fold(32 * items.len() as u64, |n, v| {
+            n.saturating_add(metadata_bytes(v))
+        }),
+        serde_json::Value::Object(map) => map.iter().fold(0u64, |n, (k, v)| {
+            n.saturating_add(64)
+                .saturating_add(k.len() as u64)
+                .saturating_add(metadata_bytes(v))
+        }),
+    }
 }
 
 fn sum(values: impl IntoIterator<Item = u64>) -> u64 {
@@ -394,6 +415,7 @@ pub(super) fn scheduled(
     }
     let corpus = sum([
         input.text_bytes,
+        input.metadata_bytes,
         rows::<Document>(input.documents),
         input.documents.saturating_mul(80),
         input.tokens.unwrap_or_default().saturating_mul(40),

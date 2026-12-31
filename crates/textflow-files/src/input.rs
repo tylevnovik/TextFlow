@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
 use calamine::{Data, Reader, open_workbook_auto};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::{collections::HashSet, path::Path};
 mod delimited;
 mod encoding;
@@ -126,6 +126,100 @@ impl Table {
         )
     }
 }
+/// JSON records kept in their original sparse shape: a row stores only the
+/// keys written for it, instead of allocating a null cell for every column in
+/// the union of fields. Callers that map records directly to documents avoid
+/// the rectangular cost of [`Table`].
+#[derive(Debug)]
+pub struct SparseTable {
+    /// Union of keys in first-seen order.
+    pub fields: Vec<String>,
+    pub rows: Vec<Map<String, Value>>,
+    pub count: usize,
+}
+
+/// Read a JSON value in the same shapes as [`from_json`] without densifying
+/// rows. Only the first `limit` records are retained; `count` reports the
+/// total number of records.
+pub fn sparse_json(v: Value, limit: usize) -> Result<SparseTable> {
+    let mut fields = Vec::new();
+    let mut seen = HashSet::new();
+    let (rows, count) = match v {
+        Value::Array(rows) => {
+            let total = rows.len();
+            let mut out = Vec::with_capacity(total.min(limit));
+            for (i, row) in rows.into_iter().enumerate() {
+                let Value::Object(map) = row else {
+                    bail!("JSON 第 {} 条记录不是对象", i + 1);
+                };
+                for key in map.keys() {
+                    if seen.insert(key.clone()) {
+                        fields.push(key.clone());
+                    }
+                }
+                if out.len() < limit {
+                    out.push(map);
+                }
+            }
+            (out, total)
+        }
+        Value::Object(mut map) if !map.is_empty() && map.values().all(Value::is_array) => {
+            let n = map.values().next().unwrap().as_array().unwrap().len();
+            ensure!(
+                map.values()
+                    .all(|v| v.as_array().is_some_and(|a| a.len() == n)),
+                "JSON 各列长度不同"
+            );
+            for key in map.keys() {
+                if seen.insert(key.clone()) {
+                    fields.push(key.clone());
+                }
+            }
+            let mut out = Vec::with_capacity(n.min(limit));
+            for i in 0..n.min(limit) {
+                out.push(map.iter_mut().map(|(k, v)| (k.clone(), v[i].take())).collect());
+            }
+            (out, n)
+        }
+        Value::Object(map) => {
+            for key in map.keys() {
+                fields.push(key.clone());
+            }
+            (vec![map], 1)
+        }
+        _ => bail!("JSON 需要对象或对象数组"),
+    };
+    validate_fields(&fields)?;
+    Ok(SparseTable {
+        fields,
+        rows,
+        count,
+    })
+}
+
+/// Columnar JSON keeps one cell per row and column, so every key is explicit
+/// even when its value is null.
+fn validate_fields(fields: &[String]) -> Result<()> {
+    ensure!(!fields.is_empty(), "没有找到表头");
+    let mut seen = HashSet::new();
+    for (i, f) in fields.iter().enumerate() {
+        ensure!(!f.trim().is_empty(), "表头第 {} 列缺少名称", i + 1);
+        ensure!(seen.insert(f), "重复列名「{f}」，请先修改列名");
+    }
+    Ok(())
+}
+
+/// Read JSONL records without filling absent keys with null cells.
+pub fn sparse_jsonl(path: &Path, limit: usize) -> Result<SparseTable> {
+    let mut options = ReadOptions::default();
+    json_lines::sparse(
+        path,
+        &mut options,
+        limit,
+        &Checkpoint::default(),
+    )
+}
+
 pub fn value_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -254,7 +348,28 @@ fn workbook(
 
 /// Accept JSON row records or named column arrays. Preserve JSON types in extra metadata.
 pub fn from_json(v: Value, limit: usize) -> Result<Table> {
-    object_table(v, limit, None, &Checkpoint::default())
+    from_json_within(v, limit, None)
+}
+
+/// Rectangular JSON materialization with an optional cell-slot budget. A
+/// sparse array becomes rows × columns cells with null fills; when the caller
+/// knows the remaining memory it can reject an oversized expansion before any
+/// rows are allocated. Prefer [`sparse_json`] when rows map straight to
+/// records.
+pub fn from_json_within(v: Value, limit: usize, budget: Option<u64>) -> Result<Table> {
+    object_table(v, limit, None, &Checkpoint::default(), budget)
+}
+
+fn check_dense_budget(rows: usize, fields: usize, budget: Option<u64>) -> Result<()> {
+    let Some(budget) = budget else { return Ok(()) };
+    let bytes = (rows as u64)
+        .saturating_mul(fields as u64)
+        .saturating_mul(size_of::<Value>() as u64);
+    ensure!(
+        bytes <= budget,
+        "JSON 展开为 {rows} 行 × {fields} 列至少需要 {bytes} 字节，超过可用内存预算 {budget} 字节。请拆分文件，或改用 JSONL 分批读取。"
+    );
+    Ok(())
 }
 
 fn object_table(
@@ -262,6 +377,7 @@ fn object_table(
     limit: usize,
     mut batch: Option<&mut BatchHandler<'_>>,
     check: &Checkpoint,
+    budget: Option<u64>,
 ) -> Result<Table> {
     let rows = match v {
         Value::Array(rows) => rows,
@@ -273,6 +389,7 @@ fn object_table(
                 "JSON 各列长度不同"
             );
             let mut out = Table::empty(map.keys().cloned().collect())?;
+            check_dense_budget(n.min(limit), out.fields.len(), budget)?;
             for i in 0..n.min(limit) {
                 check.row(i)?;
                 out.rows
@@ -302,6 +419,7 @@ fn object_table(
     }
     let mut out = Table::empty(fields)?;
     let total = rows.len();
+    check_dense_budget(total.min(limit), out.fields.len(), budget)?;
     for mut r in rows.into_iter().take(limit) {
         check.row(out.count)?;
         out.rows.push(
@@ -417,7 +535,7 @@ impl FileReader {
                         self.record_paths = records::paths(&v);
                         let records = records::select(&mut v, self.options.json_path.as_deref())?;
                         drop(v);
-                        return object_table(records, limit, batch, &self.checkpoint);
+                        return object_table(records, limit, batch, &self.checkpoint, None);
                     }
                     let title = self.text_title.clone().unwrap_or_else(|| {
                         path.file_stem()
@@ -485,6 +603,70 @@ mod tests {
         })
         .unwrap();
         assert_eq!((n, count), (1240, 1240));
+    }
+    #[test]
+    fn sparse_json_preserves_tail_keys_nulls_nesting_and_row_order() {
+        let rows = json!([
+            {"id":"a","text":"first","k1":"shared"},
+            {"id":"b","text":"second","none":null,"nested":{"tags":["x","y"]}},
+            {"id":"c","text":"third","tail":"late"}
+        ]);
+        let all = sparse_json(rows.clone(), usize::MAX).unwrap();
+        assert_eq!(all.fields, ["id", "text", "k1", "none", "nested", "tail"]);
+        assert_eq!(all.count, 3);
+        assert_eq!(all.rows.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
+            vec![json!("a"), json!("b"), json!("c")]);
+        assert!(!all.rows[0].contains_key("secret"));
+        assert!(!all.rows[0].contains_key("tail"));
+        assert!(all.rows[1].contains_key("none") && all.rows[1]["none"].is_null());
+        assert_eq!(all.rows[1]["nested"], json!({"tags":["x","y"]}));
+        assert_eq!(all.rows[2]["tail"], "late");
+        let one = sparse_json(rows, 1).unwrap();
+        assert_eq!(one.count, 3);
+        assert_eq!(one.rows.len(), 1);
+        assert_eq!(one.fields.last().unwrap(), "tail");
+        assert!(sparse_json(json!(["not", "object"]), 10).is_err());
+        assert!(sparse_json(json!([]), 10).is_err());
+        assert!(sparse_json(json!({"a":[1],"b":[2]}), 10).is_ok());
+        assert!(sparse_json(json!({"a":[1],"b":[]}), 10).is_err());
+    }
+    #[test]
+    fn sparse_jsonl_keeps_the_tail_field_order_and_explicit_nulls() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("rows.jsonl");
+        fs::write(
+            &p,
+            "{\"id\":\"a\",\"text\":\"one\",\"k\":\"v\"}\n\n{\"id\":\"b\",\"text\":\"two\",\"none\":null,\"nested\":{\"n\":[1]}}\n{\"id\":\"c\",\"text\":\"three\",\"tail\":\"late\"}\n",
+        )
+        .unwrap();
+        let all = sparse_jsonl(&p, usize::MAX).unwrap();
+        assert_eq!(all.fields, ["id", "text", "k", "none", "nested", "tail"]);
+        assert_eq!(all.count, 3);
+        assert_eq!(all.rows[0]["id"], "a");
+        assert!(!all.rows[0].contains_key("tail"));
+        assert!(all.rows[1].contains_key("none") && all.rows[1]["none"].is_null());
+        assert_eq!(all.rows[2]["tail"], "late");
+        let limited = sparse_jsonl(&p, 2).unwrap();
+        assert_eq!((limited.count, limited.rows.len()), (3, 2));
+    }
+    #[test]
+    fn rectangular_json_expansion_checks_the_cell_budget_first() {
+        let mut row = serde_json::Map::new();
+        row.insert("text".into(), json!("body"));
+        let rows: Vec<Value> = (0..800)
+            .map(|i| {
+                let mut r = row.clone();
+                r.insert(format!("k{i:04}"), json!(i));
+                Value::Object(r)
+            })
+            .collect();
+        let budget = 1024u64;
+        let error = from_json_within(Value::Array(rows.clone()), usize::MAX, Some(budget))
+            .unwrap_err();
+        assert!(error.to_string().contains("800 行 × 801 列"), "{error}");
+        assert!(error.to_string().contains("超过可用内存预算"), "{error}");
+        let table = from_json_within(Value::Array(rows), usize::MAX, Some(u64::MAX)).unwrap();
+        assert_eq!((table.rows.len(), table.fields.len()), (800, 801));
     }
     #[test]
     fn typed_json_hidden_fields_and_years() {

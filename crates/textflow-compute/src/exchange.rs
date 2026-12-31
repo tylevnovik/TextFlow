@@ -70,7 +70,7 @@ pub fn load_with_budget(path: &Path, budget: Budget) -> Result<Query> {
         return read_request_with_budget(flate2::bufread::MultiGzDecoder::new(input), budget)
             .context("无法读取运行请求快照");
     }
-    let records = if ext == "json" {
+    let documents = if ext == "json" {
         let file = File::open(path).with_context(|| format!("无法读取 {}", path.display()))?;
         let mut bytes = Vec::new();
         input::measured(file, budget).read_to_end(&mut bytes)?;
@@ -97,10 +97,98 @@ pub fn load_with_budget(path: &Path, budget: Budget) -> Result<Query> {
         {
             return Err(error.into());
         }
-        textflow_files::from_json(parsed, usize::MAX)?
+        // Map records straight to documents. Sparse rows never allocate a
+        // null cell for every column another row happens to define.
+        sparse_documents(textflow_files::sparse_json(parsed, usize::MAX)?, &ext)?
+    } else if ext == "jsonl" {
+        sparse_documents(textflow_files::sparse_jsonl(path, usize::MAX)?, &ext)?
     } else {
-        textflow_files::read(path, usize::MAX)?
+        dense_documents(textflow_files::read(path, usize::MAX)?, &ext)?
     };
+    Ok(Query {
+        documents,
+        ..Default::default()
+    })
+}
+
+fn sparse_documents(records: textflow_files::SparseTable, ext: &str) -> Result<Vec<Document>> {
+    let fields = &records.fields;
+    let index = |names: &[&str]| {
+        names.iter().find_map(|name| {
+            fields
+                .iter()
+                .position(|s| s.trim().eq_ignore_ascii_case(name))
+        })
+    };
+    let text = index(&[
+        "raw_text", "abstract", "content", "text", "正文", "摘要", "AB", "summary",
+    ])
+    .context("缺少 raw_text、abstract、content、text、正文或摘要列")?;
+    let title = index(&["title", "标题", "TI", "题名", "名称"]);
+    let source = index(&["source", "来源", "SO"]);
+    let institution = index(&["institution", "机构", "单位", "申请人"]);
+    let year = index(&["year", "年份", "PY", "公开年"]);
+    let id = index(&["doc_id", "id", "编号", "UT"]);
+    let mapped = [Some(text), title, source, institution, year, id];
+    // Preserve nonstandard fields (e.g. discipline, CPC and document type)
+    // for metadata filters and research nodes when the input is a raw table.
+    let extra = fields
+        .iter()
+        .enumerate()
+        .filter(|(i, name)| !mapped.contains(&Some(*i)) && !name.trim().is_empty())
+        .collect::<Vec<_>>();
+    let mut documents = Vec::with_capacity(records.rows.len());
+    for (i, mut row) in records.rows.into_iter().enumerate() {
+        let get = |idx: Option<usize>| {
+            idx.and_then(|j| row.get(&fields[j]))
+                .map(textflow_files::value_text)
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+        };
+        let title = get(title);
+        let body = get(Some(text)).unwrap_or_default();
+        let raw_text = match title.as_deref() {
+            Some(t) if ext != "txt" && !body.is_empty() && t != body => {
+                format!("{t}\n\n{body}")
+            }
+            Some(t) if ext != "txt" && body.is_empty() => t.to_owned(),
+            _ => body,
+        };
+        let year = get(year)
+            .map(|s| {
+                textflow_files::year(&Value::String(s))
+                    .with_context(|| format!("第 {} 行年份无效", i + 2))
+            })
+            .transpose()?;
+        let doc_id = get(id).unwrap_or_else(|| format!("doc-{}", i + 1));
+        let source = get(source);
+        let institution = get(institution);
+        // Keep only the keys written on this row, including explicit nulls.
+        let mut metadata = serde_json::Map::new();
+        for (j, name) in &extra {
+            if let Some(value) = row.remove(&fields[*j]) {
+                metadata.insert(name.trim().to_owned(), value);
+            }
+        }
+        documents.push(Document {
+            doc_id,
+            title,
+            source,
+            institution,
+            raw_text: Some(raw_text),
+            year,
+            metadata: if metadata.is_empty() {
+                Value::Null
+            } else {
+                Value::Object(metadata)
+            },
+            ..Default::default()
+        });
+    }
+    Ok(documents)
+}
+
+fn dense_documents(records: textflow_files::Table, ext: &str) -> Result<Vec<Document>> {
     let index = |names: &[&str]| {
         names.iter().find_map(|name| {
             records
@@ -177,10 +265,7 @@ pub fn load_with_budget(path: &Path, budget: Budget) -> Result<Query> {
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    Ok(Query {
-        documents,
-        ..Default::default()
-    })
+    Ok(documents)
 }
 
 pub fn summarize(report: &Report) -> Value {
@@ -803,6 +888,46 @@ mod request_tests {
         archive.extend(b"junk");
         fs::write(&file, &archive)?;
         assert!(load(&file).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn sparse_json_and_jsonl_keep_row_order_tail_keys_nulls_and_nested_fields() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let rows = [
+            r#"{"id":"a","text":"first","k1":"keep"}"#,
+            r#"{"id":"b","text":"second","none":null,"nested":{"tags":["x","y"]}}"#,
+            r#"{"id":"c","text":"third","tail":"late"}"#,
+        ];
+        let json = temp.path().join("rows.json");
+        fs::write(&json, format!("[{}]", rows.join(",")))?;
+        let jsonl = temp.path().join("rows.jsonl");
+        fs::write(&jsonl, format!("{}\n", rows.join("\n")))?;
+        for path in [&json, &jsonl] {
+            let q = load(path)?;
+            assert_eq!(
+                q.documents.iter().map(|d| d.doc_id.as_str()).collect::<Vec<_>>(),
+                ["a", "b", "c"]
+            );
+            assert_eq!(q.documents[0].metadata, json!({"k1":"keep"}));
+            let absent = q.documents[0].metadata.as_object().unwrap();
+            assert!(!absent.contains_key("tail") && !absent.contains_key("none"));
+            let meta = q.documents[1].metadata.as_object().unwrap();
+            assert!(meta.contains_key("none") && meta["none"].is_null());
+            assert_eq!(meta["nested"], json!({"tags":["x","y"]}));
+            assert_eq!(q.documents[2].metadata, json!({"tail":"late"}));
+            let mut docs = q.documents;
+            let steps: Vec<crate::corpus::CorpusStep> = serde_json::from_value(json!([
+                {"step":"filter_by_metadata","config":{"field":"nested.tags","operator":"contains","values_text":"y"}}
+            ]))?;
+            let mut tables = Tables::default();
+            let mut trace = std::collections::BTreeMap::new();
+            crate::corpus::apply(&steps, &mut docs, &mut tables, &mut trace, false)?;
+            assert_eq!(
+                docs.iter().map(|d| d.doc_id.as_str()).collect::<Vec<_>>(),
+                ["b"]
+            );
+        }
         Ok(())
     }
 

@@ -32,6 +32,43 @@ fn models(report: &Estimate) -> u64 {
 }
 
 #[test]
+fn metadata_is_part_of_the_loaded_request_estimate() {
+    let options = sparse();
+    let raw: Vec<Document> = (0..4)
+        .map(|_| Document {
+            doc_id: "a".into(),
+            raw_text: Some("text".repeat(4)),
+            ..Default::default()
+        })
+        .collect();
+    let plain = Query {
+        documents: raw.clone(),
+        options: options.clone(),
+        ..Default::default()
+    };
+    let heavy = Query {
+        documents: raw
+            .into_iter()
+            .enumerate()
+            .map(|(i, mut doc)| {
+                doc.metadata = json!({"note": format!("{i:0>64}")});
+                doc
+            })
+            .collect(),
+        options: options.clone(),
+        ..Default::default()
+    };
+    let base = measure(&plain);
+    let with_meta = measure(&heavy);
+    assert_eq!(base.metadata_bytes, 0);
+    assert_eq!(with_meta.metadata_bytes, 4 * (64 + 4 + 64));
+    let low = estimate(base, &options, 1);
+    let high = estimate(with_meta, &options, 1);
+    assert_eq!(high.request_bytes - low.request_bytes, with_meta.metadata_bytes);
+    assert_eq!(high.bytes() - low.bytes(), with_meta.metadata_bytes);
+}
+
+#[test]
 fn measure_uses_actual_selected_stream_and_utf8_fallback() {
     let mut q: Query = serde_json::from_value(json!({
         "documents":[{"doc_id":"a","raw_text":"太阳能","tokens":["太阳","能"],"filtered_tokens":["太阳能"]},
