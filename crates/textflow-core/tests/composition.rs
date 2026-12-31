@@ -17,6 +17,8 @@ mod library;
 mod network;
 #[path = "composition/plugin.rs"]
 mod plugin;
+#[path = "composition/presentation.rs"]
+mod presentation;
 #[path = "composition/resume.rs"]
 mod resume;
 #[path = "composition/standardize.rs"]
@@ -906,6 +908,56 @@ fn every_mapped_chart_shares_its_marks_across_table_history_png_and_html() -> Re
     let empty = c.session.execute(TraceEvidence, &p, |_| {})?.value;
     assert_eq!(empty["row_count"], 0);
     assert!(empty["notes"][0].as_str().unwrap().contains("观测"));
+    let prior = c.last()["run_id"].clone();
+    for id in &ids {
+        let cfg = &mut c.g.node_mut(id).unwrap().config;
+        cfg["palette"] = "ink".into();
+        cfg["font_scale"] = 105.into();
+        cfg["view_title"] = "图表样式复验".into();
+        for (k, title) in [("x_caption", "横轴名称"), ("y_caption", "纵轴名称")] {
+            if cfg.get(k).is_some() {
+                cfg[k] = title.into();
+            }
+        }
+    }
+    c.run()?;
+    assert_eq!(c.last()["status"], "completed", "{:?}", c.last()["errors"]);
+    for id in &ids {
+        assert_eq!(c.record(id)["reuse_source"], prior, "{}", c.record(id));
+        assert_eq!(
+            c.record(id)["step_reuse"]["decision"],
+            "restyled",
+            "{}",
+            c.record(id)
+        );
+    }
+    let capture = |c: &Case| -> Result<Vec<_>> {
+        let p = c.ws.current_project.as_ref().unwrap();
+        let mut images = rows(&p.results["report_files"])
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|f| f.ends_with(".svg"))
+            .map(|f| std::fs::read(c.ws.active_summary().unwrap().path.join(f)))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        images.sort();
+        assert_eq!(images.len(), 8);
+        Ok(images)
+    };
+    let warm = capture(&c)?;
+    c.ws = c
+        .session
+        .execute(
+            RunWorkflow,
+            &json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"full"}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap();
+    assert!(
+        warm == capture(&c)?,
+        "drawing change altered compared with full rendering"
+    );
+
     Ok(())
 }
 
@@ -3740,7 +3792,13 @@ fn ntrs_correlation_recipe_reuses_observations_and_keeps_paired_evidence() -> Re
         "{:?}",
         c.record(&pairs)
     );
-    assert_ne!(c.record(&heat)["reuse_source"], second);
+    assert_eq!(c.record(&heat)["reuse_source"], second);
+    let op = &c.last()["execution_plan"]["operations"][format!("@{heat}")]["details"];
+    assert_eq!(op["checkpoint_decision"], "restyled");
+    let after = c.stored("heatmap_plot")?;
+    let spec: Value = serde_json::from_str(after[0]["view_spec"].as_str().unwrap())?;
+    assert_eq!(spec["palette"], "ink");
+    assert_eq!(after[index]["y"].as_f64(), Some(pearson));
     assert_eq!(before, c.stored("correlation_table")?);
     Ok(())
 }

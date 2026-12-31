@@ -8,6 +8,7 @@ pub(super) mod matrix;
 mod visual;
 use anyhow::{Result, ensure};
 use serde_json::{Value, json};
+pub use visual::repaint;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Operation {

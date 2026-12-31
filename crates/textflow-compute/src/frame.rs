@@ -635,7 +635,20 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "term_group",
             "group_order",
         ],
-        "term_cloud" | "term_ranking" => &[
+        "term_cloud" => &[
+            "term",
+            "weight",
+            "source_count",
+            "first_row",
+            "term_group",
+            "group_order",
+            "palette",
+            "view_title",
+            "view_spec",
+            "layout_status",
+            "cloud_layout",
+        ],
+        "term_ranking" => &[
             "term",
             "weight",
             "source_count",

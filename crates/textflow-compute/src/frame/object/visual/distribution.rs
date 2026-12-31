@@ -21,9 +21,6 @@ impl Build<'_> {
         ensure!(groups.len() <= 8, "分布图最多 8 个系列");
         if self.spec.mode == "box" {
             self.spec.note = "线性插值分位数 · 须止于 1.5 倍四分位距内的观测".into();
-            if self.get("x_caption").is_empty() {
-                self.spec.x_caption = self.get("series_field").into();
-            }
             for (group, mut rows) in groups {
                 rows.sort_by(|a, b| a.0.total_cmp(&b.0));
                 let q1 = quantile(&rows, 0.25);
@@ -56,9 +53,6 @@ impl Build<'_> {
             };
             let step = (max - min) / count as f64;
             self.spec.note = "等宽分箱 · 横轴为中点 · 左闭右开，最后一箱含右端点".into();
-            if self.get("y_caption").is_empty() {
-                self.spec.y_caption = "记录数".into();
-            }
             let mut edges = (0..count)
                 .map(|j| min + step * j as f64)
                 .collect::<Vec<_>>();

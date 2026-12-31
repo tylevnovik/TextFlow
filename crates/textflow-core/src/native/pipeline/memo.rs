@@ -280,6 +280,15 @@ pub(super) fn analysis(kind: &str) -> bool {
 }
 pub(super) fn annotate(trace: &mut Value, source: &str, plan: &Plan) {
     trace["result_reuse_source"] = source.into();
+    if let Some(ops) = trace["operations"].as_object_mut() {
+        for item in ops.values_mut() {
+            let info = &mut item["details"];
+            if info["checkpoint_key"].is_string() {
+                info["checkpoint_decision"] = "complete_result".into();
+                info["checkpoint_source"] = source.into();
+            }
+        }
+    }
     trace["cache_hits"] = plan
         .ordered()
         .filter(|n| analysis(&n.node_type))
@@ -306,7 +315,36 @@ impl Write for Budget {
 /// The audit uses the same hit definition for table-only and mixed runs.
 /// A checkpoint refers to a completed step, possibly from an attempt whose
 /// exports never committed. It is never a link to the current result table.
-pub(super) fn record_reuse(run: &mut Value) {
+pub(super) fn record_reuse(run: &mut Value, history: &[Value]) {
+    // Compare the nearest committed occurrence of each instance in the
+    // same workflow. A partial or local run may omit unrelated steps.
+    let mut previous = std::collections::HashMap::new();
+    let mut wanted = run["execution_plan"]["operations"]
+        .as_object()
+        .into_iter()
+        .flat_map(|ops| ops.iter())
+        .filter(|(_, op)| op["details"]["checkpoint_key"].is_string())
+        .map(|(id, _)| id.clone())
+        .collect::<std::collections::HashSet<_>>();
+    if !wanted.is_empty() {
+        for prior in history
+            .iter()
+            .rev()
+            .filter(|r| r["workflow_id"] == run["workflow_id"])
+        {
+            if let Some(ops) = prior["execution_plan"]["operations"].as_object() {
+                for (id, op) in ops {
+                    let d = &op["details"];
+                    if d["checkpoint_input"].is_string() && wanted.remove(id) {
+                        previous.insert(id, (&prior["run_id"], d));
+                    }
+                }
+            }
+            if wanted.is_empty() {
+                break;
+            }
+        }
+    }
     let Some(obj) = run.as_object_mut() else {
         return;
     };
@@ -322,7 +360,23 @@ pub(super) fn record_reuse(run: &mut Value) {
                 continue;
             }
             let id = row["node_id"].as_str().unwrap_or_default().to_owned();
-            let op = &plan["operations"][format!("@{id}")]["details"];
+            let key = format!("@{id}");
+            let op = &plan["operations"][&key]["details"];
+            if op["checkpoint_key"].is_string() {
+                let mut comparison = json!({"decision":if plan["result_reuse_source"].is_string(){
+                    json!("complete_result")
+                }else{op["checkpoint_decision"].clone()}});
+                if let Some(&(prior, then)) = previous.get(&key) {
+                    comparison["previous_run"] = prior.clone();
+                    for name in ["input", "calculation", "style"] {
+                        let k = format!("checkpoint_{name}");
+                        if op[&k].is_string() && then[&k].is_string() {
+                            comparison[name] = (op[&k] == then[&k]).into();
+                        }
+                    }
+                }
+                row["step_reuse"] = comparison;
+            }
             let source = if analysis(row["node_type"].as_str().unwrap_or_default()) {
                 plan["result_reuse_source"].as_str()
             } else {

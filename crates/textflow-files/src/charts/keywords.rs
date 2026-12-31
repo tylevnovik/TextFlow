@@ -4,8 +4,9 @@ use super::figure::{Publication, publication::Scaling};
 use super::{Chart, PALETTE, Result, Sheet, clip, escape, ranking, svg_options};
 use std::{cmp::Reverse, collections::BTreeMap, fmt::Write as _};
 
-#[derive(Clone, Copy)]
-struct Label {
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Label {
     x: f32,
     y: f32,
     w: f32,
@@ -47,14 +48,16 @@ pub(super) fn cloud(words: &[(String, f64)]) -> Result<Option<Chart>> {
             color: PALETTE[i % PALETTE.len()],
         })
         .collect::<Vec<_>>();
+    let style = Publication::default();
+    let saved = arrange(&words, &style, false)?;
     weighted_cloud(
         &words,
-        "关键词云",
-        "个项目关键词  ·  按综合得分优先排布",
+        &saved,
+        ("关键词云", "个项目关键词  ·  按综合得分优先排布"),
         "keyword_wordcloud",
         "",
         &mut Vec::new(),
-        &Publication::default(),
+        &style,
     )
 }
 pub(super) struct Word<'a> {
@@ -63,18 +66,36 @@ pub(super) struct Word<'a> {
     pub score: f64,
     pub color: &'a str,
 }
-pub(super) fn weighted_cloud(
-    words: &[Word<'_>],
-    title: &str,
-    caption: &str,
-    key: &str,
-    legend: &str,
-    marks: &mut Vec<super::figure::Mark>,
-    style: &Publication,
-) -> Result<Option<Chart>> {
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Glyph {
+    Unmeasured,
+    NoRoom,
+    Placed {
+        #[serde(rename = "bounds")]
+        box_: Label,
+        x: f32,
+        y: f32,
+        size: f32,
+    },
+}
+impl Glyph {
+    pub(super) fn status(self) -> &'static str {
+        match self {
+            Self::Placed { .. } => "已排入",
+            Self::NoRoom => "未排入，空间不足",
+            Self::Unmeasured => "未排入，未取得字形尺寸",
+        }
+    }
+}
+
+/// Resolve font metrics and collisions once. Repainting (including an
+/// archived subset) uses only the saved boxes and local text, never SVG input.
+pub(super) fn arrange(words: &[Word<'_>], style: &Publication, legend: bool) -> Result<Vec<Glyph>> {
     let Some(peak) = words.first().map(|w| w.score) else {
-        return Ok(None);
+        return Ok(vec![]);
     };
+    let mut result = vec![Glyph::Unmeasured; words.len()];
     let mut metrics = String::new();
     let weight = style.cloud_weight();
     let rotation = if style.cloud_seed == 0 {
@@ -96,21 +117,12 @@ pub(super) fn weighted_cloud(
         ..style.clone()
     };
     let tree = resvg::usvg::Tree::from_str(&metrics_style.frame("", "", &metrics), &svg_options())?;
-    let mut body = legend.to_owned();
     let mut placed = vec![];
-    for (
-        i,
-        Word {
-            term,
-            hint,
-            score,
-            color,
-        },
-    ) in words.iter().enumerate()
-    {
+    for (i, Word { score, .. }) in words.iter().enumerate() {
         let Some(node) = tree.node_by_id(&format!("t{i}")) else {
             continue;
         };
+        result[i] = Glyph::NoRoom;
         let bounds = node.abs_bounding_box();
         let w = bounds.width().max(1.);
         let h = bounds.height().max(1.);
@@ -132,24 +144,15 @@ pub(super) fn weighted_cloud(
                 w: w * rate * 1.08 + pad + 2.,
                 h: h * rate + pad,
             };
-            if let Some(hit) =
-                label.place(&placed, rotation + 2.399_963 * i as f32, !legend.is_empty())
-            {
+            if let Some(hit) = label.place(&placed, rotation + 2.399_963 * i as f32, legend) {
                 let x = hit.x - (bounds.x() + w * 0.5 - 60.) * rate;
                 let y = hit.y - (bounds.y() + h * 0.5 - 200.) * rate;
-                let _ = write!(
-                    body,
-                    r#"<g><title>{1} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="{weight}" fill="{color}">{0}</text></g>"#,
-                    escape(&clip(term, 36)),
-                    escape(hint)
-                );
-                marks.push(super::figure::Mark {
-                    row: i,
-                    x: hit.x - hit.w * 0.5,
-                    y: hit.y - hit.h * 0.5,
-                    w: hit.w,
-                    h: hit.h,
-                });
+                result[i] = Glyph::Placed {
+                    box_: hit,
+                    x,
+                    y,
+                    size,
+                };
                 placed.push(hit);
                 break;
             }
@@ -157,6 +160,71 @@ pub(super) fn weighted_cloud(
             if size < 15. {
                 break;
             }
+        }
+    }
+    Ok(result)
+}
+pub(super) fn weighted_cloud(
+    words: &[Word<'_>],
+    saved: &[Glyph],
+    (title, caption): (&str, &str),
+    key: &str,
+    legend: &str,
+    marks: &mut Vec<super::figure::Mark>,
+    style: &Publication,
+) -> Result<Option<Chart>> {
+    anyhow::ensure!(saved.len() == words.len(), "词项和排版记录数量不符");
+    let mut body = legend.to_owned();
+    let weight = style.cloud_weight();
+    let mut placed = Vec::new();
+    for (
+        i,
+        (
+            Word {
+                term,
+                hint,
+                score,
+                color,
+            },
+            &glyph,
+        ),
+    ) in words.iter().zip(saved).enumerate()
+    {
+        if let Glyph::Placed {
+            box_: hit,
+            x,
+            y,
+            size,
+        } = glyph
+        {
+            anyhow::ensure!(
+                (0.0..=1200.).contains(&x)
+                    && (0.0..=740.).contains(&y)
+                    && size > 0.
+                    && size <= 90.
+                    && hit.w > 0.
+                    && hit.h > 0.
+                    && hit.x - hit.w * 0.5 >= 41.99
+                    && hit.y - hit.h * 0.5 >= if legend.is_empty() { 127.99 } else { 173.99 }
+                    && hit.x + hit.w * 0.5 <= 1158.01
+                    && hit.y + hit.h * 0.5 <= 658.01
+                    && !placed.iter().any(|b| hit.intersects(b)),
+                "词云排版记录越界或重叠"
+            );
+            let _ = write!(
+                body,
+                r#"<g><title>{1} · {score:.5}</title><text x="{x:.2}" y="{y:.2}" font-size="{size:.2}" font-weight="{weight}" fill="{color}">{0}</text></g>"#,
+                escape(&clip(term, 36)),
+                escape(hint)
+            );
+            marks.push(super::figure::Mark {
+                row: i,
+                x: hit.x - hit.w * 0.5,
+                y: hit.y - hit.h * 0.5,
+                w: hit.w,
+                h: hit.h,
+            });
+            placed.push(hit);
         }
     }
     if placed.is_empty() {

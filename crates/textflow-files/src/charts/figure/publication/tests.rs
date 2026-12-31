@@ -131,7 +131,9 @@ fn cloud_keeps_full_labels_and_auditable_overflow_at_physical_widths() -> Result
             ..Default::default()
         };
         let mut original = words(&style)?;
-        let placed = figure::mark_term_layout("term_cloud", &mut original)?;
+        let stats = figure::mark_term_layout("term_cloud", &mut original)?;
+        let placed = stats.placed;
+        assert_eq!(placed + stats.no_room + stats.unmeasured, original.len());
         assert!((4..160).contains(&placed));
         assert_eq!(
             original
@@ -179,6 +181,63 @@ fn cloud_keeps_full_labels_and_auditable_overflow_at_physical_widths() -> Result
                 );
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn filtered_clouds_preserve_rank_position_category_and_original_omissions() -> Result<()> {
+    for grouped in [false, true] {
+        let mut data = words(&Publication::default())?;
+        if grouped {
+            for (i, r) in data.iter_mut().enumerate() {
+                let g = 1 + i % 3;
+                r["term_group"] = format!("来源 {g}").into();
+                r["group_order"] = g.into();
+            }
+        }
+        let s = figure::mark_term_layout("term_cloud", &mut data)?;
+        let (full, marks) = figure::term_chart("term_cloud", &data)?;
+        assert!(s.no_room > 0 && s.placed > 5);
+        let hidden = data
+            .iter()
+            .find(|r| r["layout_status"] != "已排入")
+            .unwrap()
+            .clone();
+        let error = figure::term_chart("term_cloud", std::slice::from_ref(&hidden))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("没有排进"));
+        // Order and hidden rows in the current table do not renumber marks.
+        let select = [5, 2, 1];
+        let mut subset = vec![hidden];
+        subset.extend(select.map(|i| data[marks[i].row].clone()));
+        let (filtered, replayed) = figure::term_chart("term_cloud", &subset)?;
+        assert_eq!(replayed.len(), 3);
+        for (m, id) in replayed.iter().zip(select.into_iter().rev()) {
+            let old = &marks[id];
+            assert_eq!(data[old.row], subset[m.row]);
+            assert_eq!((m.x, m.y, m.w, m.h), (old.x, old.y, old.w, old.h));
+            let fragment = format!(
+                "<text x=\"{:.2}\"",
+                serde_json::from_str::<Value>(data[old.row]["cloud_layout"].as_str().unwrap())?[1]
+                    ["placed"]["x"]
+                    .as_f64()
+                    .unwrap()
+            );
+            let at = full.svg.find(&fragment).unwrap();
+            let end = full.svg[at..].find("</text>").unwrap();
+            assert!(filtered.svg.contains(&full.svg[at..at + end]));
+        }
+        let mut malformed = subset.clone();
+        malformed[1]["cloud_layout"] = Value::Null;
+        assert!(figure::term_chart("term_cloud", &malformed).is_err());
+        malformed[1]["cloud_layout"] = subset[2]["cloud_layout"].clone();
+        assert!(figure::term_chart("term_cloud", &malformed).is_err());
+        let mut layout: Value = serde_json::from_str(subset[1]["cloud_layout"].as_str().unwrap())?;
+        layout[1]["placed"]["bounds"]["w"] = 5000.into();
+        malformed[1]["cloud_layout"] = layout.to_string().into();
+        assert!(figure::term_chart("term_cloud", &malformed).is_err());
     }
     Ok(())
 }

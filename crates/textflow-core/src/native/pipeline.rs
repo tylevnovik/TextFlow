@@ -540,7 +540,7 @@ pub fn execute(
         control.check_memory_now()?;
         plan.omitted_records(&mut run);
         problems.annotate(&mut run);
-        memo::record_reuse(&mut run);
+        memo::record_reuse(&mut run, rows(&m["run_history"]));
         plan.describe_scope(&mut run);
         let status = run["status"].clone();
         history::persist(db, m, &mut run, &plan, tables, exports)?;

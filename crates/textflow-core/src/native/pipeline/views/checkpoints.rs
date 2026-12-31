@@ -15,7 +15,14 @@ use std::{
 const ITEM: usize = 8 << 20;
 const TOTAL: usize = 96 << 20;
 const MAX_ITEMS: usize = 1024;
-const FORMAT: &str = "textflow-frame-5";
+const FORMAT: &str = "textflow-frame-6";
+#[derive(Debug, Clone)]
+pub(super) struct Identity {
+    pub key: String,
+    pub input: String,
+    pub calculation: String,
+    pub style: Option<String>,
+}
 
 pub(in crate::native::pipeline) struct Checkpoints {
     db: Option<Connection>,
@@ -121,10 +128,9 @@ impl Checkpoints {
     pub(super) fn identity(
         &mut self,
         n: &Node,
-        label: &str,
         keys: &[String],
         args: &[Arc<Frame>],
-    ) -> Option<String> {
+    ) -> Option<Identity> {
         self.db.as_ref()?;
         // Single-output pure transformations. Joins and authorization steps
         // are lowered independently. Always revalidate references, approvals,
@@ -144,16 +150,23 @@ impl Checkpoints {
             }
             hashes.push(self.fingerprints.get(key)?.clone());
         }
-        textflow_compute::fingerprint(&(
+        let input = textflow_compute::fingerprint(&hashes).ok()?;
+        let (calculation, style) = super::presentation::signatures(n)?;
+        let key = textflow_compute::fingerprint(&(
             FORMAT,
             env!("CARGO_PKG_VERSION"),
             &n.node_type,
             &n.outputs[0].port_id,
-            label,
-            &n.config,
-            hashes,
+            &calculation,
+            &input,
         ))
-        .ok()
+        .ok()?;
+        Some(Identity {
+            key,
+            input,
+            calculation,
+            style,
+        })
     }
     pub(super) fn read(
         &self,

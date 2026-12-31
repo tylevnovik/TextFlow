@@ -306,8 +306,6 @@ impl Build<'_> {
         } else {
             ("recall", "precision")
         };
-        self.spec.x_caption = if roc { "假阳性率" } else { "召回率" }.into();
-        self.spec.y_caption = if roc { "真阳性率" } else { "精确率" }.into();
         self.spec.note = if roc {
             format!("ROC · 曲线下面积 {area:.4} · 同分一起进入，起点为空预测")
         } else {
@@ -426,6 +424,48 @@ pub(super) fn run(
 ) -> Result<Frame> {
     let get = |k: &str| text(c, k).to_owned();
     let ty = family(op.out).context("未知图表类型")?;
+    let mut spec = Spec {
+        key: op.out.into(),
+        mode: get("plot_mode"),
+        gap: get("gap_policy"),
+        x_log: ty == Family::Scatter && c["x_log"] == true,
+        y_log: matches!(ty, Family::Trend | Family::Scatter) && c["y_log"] == true,
+        seed: if text(c, "plot_mode") == "fixed" {
+            0
+        } else {
+            c["seed"].as_u64().unwrap_or_default() as u32
+        },
+        ..Default::default()
+    };
+    presentation(&mut spec, op, c)?;
+    let mut b = Build {
+        ty,
+        c,
+        spec,
+        placement: None,
+        control,
+        missing: vec![],
+        omitted: 0,
+        added: 0,
+        details: json!({}),
+    };
+    if op.kind == "curve_chart" {
+        let dots = b.curve(t)?;
+        return b.finish(op, dots);
+    }
+    let eligible = b.eligible(t)?;
+    let dots = match ty {
+        Family::Network => b.network(&eligible, right)?,
+        Family::Distribution => b.distribution(&eligible)?,
+        Family::Scatter => b.scatter(&eligible)?,
+        _ => b.aggregate(&eligible)?,
+    };
+    b.finish(op, dots)
+}
+
+fn presentation(spec: &mut Spec, op: &Operation, c: &Value) -> Result<()> {
+    let ty = family(op.out).context("未知图表类型")?;
+    let get = |k: &str| text(c, k).to_owned();
     let axis = |caption: &str, default: &str| {
         if text(c, caption).is_empty() {
             match text(c, default) {
@@ -457,54 +497,52 @@ pub(super) fn run(
         Family::Network => ("", ""),
         Family::Flow => ("from_field", "to_field"),
     };
-    let spec = Spec {
-        publication: textflow_files::figure::Publication::from_config(c)?,
-        key: op.out.into(),
-        title: if get("view_title").is_empty() {
-            op.title.into()
-        } else {
-            get("view_title")
-        },
-        palette: get("palette"),
-        x_caption: axis("x_caption", x),
-        y_caption: axis("y_caption", y),
-        mode: get("plot_mode"),
-        gap: get("gap_policy"),
-        x_log: ty == Family::Scatter && c["x_log"] == true,
-        y_log: matches!(ty, Family::Trend | Family::Scatter) && c["y_log"] == true,
-        labels: c["plot_labels"] == true,
-        grid: c["grid_lines"] != false,
-        seed: if text(c, "plot_mode") == "fixed" {
-            0
-        } else {
-            c["seed"].as_u64().unwrap_or_default() as u32
-        },
-        ..Default::default()
-    };
-    let mut b = Build {
-        ty,
-        c,
-        spec,
-        placement: None,
-        control,
-        missing: vec![],
-        omitted: 0,
-        added: 0,
-        details: json!({}),
-    };
+    spec.x_caption = axis("x_caption", x);
+    spec.y_caption = axis("y_caption", y);
     if op.kind == "curve_chart" {
-        let dots = b.curve(t)?;
-        return b.finish(op, dots);
+        let roc = spec.mode == "roc";
+        spec.x_caption = if roc { "假阳性率" } else { "召回率" }.into();
+        spec.y_caption = if roc { "真阳性率" } else { "精确率" }.into();
+    } else if ty == Family::Distribution {
+        if spec.mode == "box" {
+            if text(c, "x_caption").is_empty() {
+                spec.x_caption = get("series_field");
+            }
+        } else if text(c, "y_caption").is_empty() {
+            spec.y_caption = "记录数".into();
+        }
     }
-    let eligible = b.eligible(t)?;
-    let dots = match ty {
-        Family::Network => b.network(&eligible, right)?,
-        Family::Distribution => b.distribution(&eligible)?,
-        Family::Scatter => b.scatter(&eligible)?,
-        _ => b.aggregate(&eligible)?,
-    };
-    b.finish(op, dots)
+    spec.publication = textflow_files::figure::Publication::from_config(c)?;
+    let title = text(c, "view_title");
+    spec.title = if title.is_empty() { op.title } else { title }.into();
+    spec.palette = text(c, "palette").into();
+    spec.labels = c["plot_labels"] == true;
+    spec.grid = c["grid_lines"] != false;
+    Ok(())
 }
-
+/// Materialize a new view from a previously verified mark table. Leave all
+/// data-bearing fields, the full-axis domain and every row's provenance intact.
+pub fn repaint(kind: &str, c: &Value, frame: &mut Frame, control: &RunControl) -> Result<bool> {
+    let op = super::operation(kind)
+        .filter(|op| op.role == "Figure")
+        .context("没有图表定义")?;
+    let mut spec: Spec =
+        serde_json::from_value(frame.audit["spec"].clone()).context("图表检查点没有完整规格")?;
+    presentation(&mut spec, op, c)?;
+    spec.checked(op.out)?;
+    let display = serde_json::to_value(&spec)?;
+    if frame.audit["spec"] == display {
+        return Ok(false);
+    }
+    let wire = Value::String(serde_json::to_string(&spec)?);
+    for (i, row) in frame.rows.iter_mut().enumerate() {
+        check_step(control, i)?;
+        row["view_spec"] = wire.clone();
+        row["view_title"] = spec.title.clone().into();
+    }
+    frame.audit["spec"] = display;
+    frame.check()?;
+    Ok(true)
+}
 #[cfg(test)]
 mod tests;

@@ -280,6 +280,56 @@ pub(super) fn resume_notes(fields: &mut Vec<Item>, r: &Value) {
     }
 }
 
+fn step_decision(n: &Value, op: &Value) -> Vec<Item> {
+    let mut notes = vec![];
+    let compare = &n["step_reuse"];
+    let decision = match field(compare, "decision") {
+        "reused" => "检查点中的数据和设置都适用，直接读取此前完成的表。",
+        "restyled" if n["node_type"] == "word_cloud" => {
+            "保留已排入词的字号、位置和点击范围。已按本次设置更新图名或外观，无需重新排词。"
+        }
+        "restyled" => {
+            "已读取上次保存的制图数据，按本次显示设置重绘。没有重新筛选、汇总或计算网络布局。"
+        }
+        "computed" => "未找到内容和输入都通过核对的检查点，已计算并保存新的检查点。",
+        "transient" => "本次计算成功。检查点超过预算或未能写入，不影响正式归档。",
+        "full" => "按完整运行要求重新计算，并更新检查点。",
+        "complete_result" => "复用整次计算结果，未单独读取本步检查点。",
+        _ => "",
+    };
+    if !decision.is_empty() {
+        notes.push(Item::note("这一步怎样执行", decision));
+        let prior = field(compare, "previous_run");
+        if !prior.is_empty() {
+            let columns = [
+                ("input", "输入内容和顺序"),
+                ("calculation", "计算设置"),
+                ("style", "显示设置"),
+            ]
+            .into_iter()
+            .filter_map(|(key, label)| {
+                compare[key].as_bool().map(|same| {
+                    [
+                        label.to_owned(),
+                        if same { "相同" } else { "已变化" }.to_owned(),
+                    ]
+                })
+            })
+            .collect::<Vec<_>>();
+            if !columns.is_empty() {
+                notes.push(Item::paired_note(
+                    &format!("与本步上次运行对照 · {prior}"),
+                    columns,
+                ));
+            }
+        }
+    }
+    if let Some(count) = op["layout_count"].as_u64() {
+        notes.push(Item::note("原图排版",format!("已排入 {count} 项。空间不足 {} 项，未取得字形尺寸 {} 项。超过展示上限而未参与排版 {} 项。",op["layout_no_room"].as_u64().unwrap_or_default(),op["layout_unmeasured"].as_u64().unwrap_or_default(),op["excluded_count"].as_u64().unwrap_or_default())));
+    }
+    notes
+}
+
 pub(super) fn record(r: &Value, n: &Value, review: Review) -> Vec<Item> {
     let mut fields = vec![Item::note(
         "正在查看历史记录",
@@ -311,9 +361,15 @@ pub(super) fn record(r: &Value, n: &Value, review: Review) -> Vec<Item> {
         fields.push(Item::note("以下为原运行记录", field(r, "run_id")));
     }
     let plan = &r["execution_plan"];
+    fields.extend(step_decision(
+        n,
+        &plan["operations"][format!("@{id}")]["details"],
+    ));
     if let Some(source) = n["reuse_source"].as_str() {
         let why = if plan["result_reuse_source"] == source {
             "输入、有效流程和输出设置都一致。当前运行另存一份结果。"
+        } else if n["step_reuse"].is_object() {
+            "按输入数据、行序和计算设置核对本步。来源是完成这一步的运行，可能与上次运行不同。"
         } else if plan["analysis_reuse_source"] == source {
             "语料、规则、模型版本和分析参数一致。图表与导出按这次的设置处理。"
         } else if plan["analysis_checkpoints"][id] == source {

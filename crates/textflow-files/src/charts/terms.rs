@@ -10,6 +10,7 @@ struct Item {
     weight: f64,
     row: usize,
     group: Option<usize>,
+    placement: Option<(usize, keywords::Glyph)>,
 }
 
 fn legend(
@@ -44,6 +45,7 @@ pub(super) fn mapped_scene(
     s: &Sheet<'_>,
     base: &str,
     marks: &mut Vec<figure::Mark>,
+    capture: Option<&mut Vec<(usize, usize, keywords::Glyph)>>,
 ) -> Result<Option<Chart>> {
     let first = s.row(0)?;
     let style = figure::Publication::terms(&first)?;
@@ -96,7 +98,17 @@ pub(super) fn mapped_scene(
             } else {
                 (term.to_string(), term.to_string(), None)
             };
+            let placement = if cloud && !row["cloud_layout"].is_null() {
+                let raw = row["cloud_layout"]
+                    .as_str()
+                    .filter(|s| s.len() <= 512)
+                    .ok_or_else(|| anyhow::anyhow!("请使用保存的词云排版记录"))?;
+                Some(serde_json::from_str::<(usize, keywords::Glyph)>(raw)?)
+            } else {
+                None
+            };
             items.push(Item {
+                placement,
                 term: label,
                 hint,
                 weight,
@@ -108,7 +120,19 @@ pub(super) fn mapped_scene(
     if items.is_empty() {
         return Ok(None);
     }
-    items.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    let frozen = cloud && items.iter().any(|i| i.placement.is_some());
+    if frozen {
+        let mut ranks = std::collections::BTreeSet::new();
+        ensure!(
+            items.iter().all(|item| item
+                .placement
+                .is_some_and(|(i, _)| i < 160 && ranks.insert(i))),
+            "词云的排版顺序重复或不完整"
+        );
+        items.sort_by_key(|item| item.placement.unwrap().0);
+    } else {
+        items.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+    }
     let color = |i: usize, item: &Item| palette[item.group.unwrap_or(i) % palette.len()];
     let mut body = legend(&groups, &style, palette);
     if cloud {
@@ -119,18 +143,41 @@ pub(super) fn mapped_scene(
                 term: &item.term,
                 hint: &item.hint,
                 score: item.weight,
-                color: color(i, item),
+                color: color(item.placement.map_or(i, |(rank, _)| rank), item),
             })
             .collect::<Vec<_>>();
+        let boxes = if frozen {
+            items
+                .iter()
+                .map(|item| item.placement.unwrap().1)
+                .collect::<Vec<_>>()
+        } else {
+            keywords::arrange(&words, &style, !body.is_empty())?
+        };
+        if let Some(capture) = capture {
+            capture.extend(
+                items
+                    .iter()
+                    .zip(&boxes)
+                    .enumerate()
+                    .map(|(i, (item, &glyph))| {
+                        (item.row, item.placement.map_or(i, |(k, _)| k), glyph)
+                    }),
+            );
+        }
         let chart = keywords::weighted_cloud(
             &words,
-            &title,
-            &format!("项已排入 · 候选 {} 项", items.len()),
+            &boxes,
+            (&title, &format!("项已排入 · 候选 {} 项", items.len())),
             base,
             &body,
             marks,
             &style,
         )?;
+        ensure!(
+            !frozen || chart.is_some(),
+            "选中的词都没有排进原图。请扩大筛选范围或调整词云版式后运行。"
+        );
         for mark in marks {
             mark.row = items[mark.row].row;
         }

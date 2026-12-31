@@ -78,7 +78,8 @@ pub(in crate::native::pipeline) struct View {
     pub(super) frame: Arc<Frame>,
     pub(super) elapsed: f64,
     inputs: Vec<String>,
-    identity: Option<String>,
+    identity: Option<super::checkpoints::Identity>,
+    decision: &'static str,
     source: Option<String>,
 }
 impl View {
@@ -86,7 +87,13 @@ impl View {
         let mut details = self.frame.audit.clone();
         details["timing_scope"] = "node".into();
         if let Some(id) = &self.identity {
-            details["checkpoint_key"] = id.clone().into();
+            details["checkpoint_key"] = id.key.clone().into();
+            details["checkpoint_input"] = id.input.clone().into();
+            details["checkpoint_calculation"] = id.calculation.clone().into();
+            details["checkpoint_decision"] = self.decision.into();
+            if let Some(style) = &id.style {
+                details["checkpoint_style"] = style.clone().into();
+            }
         }
         if let Some(id) = &self.source {
             details["checkpoint_source"] = id.clone().into();
@@ -247,13 +254,19 @@ impl Flow<'_> {
                 _ => "Wasm · 表格插件",
             });
         let second = args.get(1).map(Arc::as_ref);
-        let identity = self.checkpoints.identity(n, label, &inputs, &args);
+        let identity = self.checkpoints.identity(n, &inputs, &args);
         let prior = identity
-            .as_deref()
-            .and_then(|id| self.checkpoints.read(id, &args, control));
+            .as_ref()
+            .and_then(|id| self.checkpoints.read(&id.key, &args, control));
         let mut source = None;
+        let mut decision = "";
         control.check()?;
-        let outputs = if let Some((run, frame)) = prior {
+        let outputs = if let Some((run, mut frame)) = prior {
+            decision = if super::presentation::refresh(n, label, &mut frame, control)? {
+                "restyled"
+            } else {
+                "reused"
+            };
             source = Some(run);
             vec![(n.outputs[0].port_id.as_str(), frame)]
         } else if let Some(step) = step {
@@ -317,27 +330,21 @@ impl Flow<'_> {
                     let input = &args[0];
                     let limit = c["view_limit"].as_u64().context("请设置数量")? as usize;
                     let mut f = input.project(0..limit.min(input.rows.len()), control)?;
-                    let style = crate::figure::Publication::from_config(c)?;
-                    let mut spec = serde_json::to_value(style)?;
-                    if f.rows.first().is_some_and(|r| r["group_order"] != 0) {
-                        spec["grouped"] = true.into();
-                    }
-                    let spec = serde_json::to_string(&spec)?;
                     f.columns.extend([
                         "palette".into(),
                         "view_title".into(),
                         "view_spec".into(),
                         "layout_status".into(),
                     ]);
-                    for r in &mut f.rows {
-                        r["palette"] = c["palette"].clone();
-                        r["view_title"] = label.into();
-                        r["view_spec"] = spec.clone().into();
+                    if kind == "word_cloud" {
+                        f.columns.push("cloud_layout".into());
                     }
-                    let placed =
+                    super::presentation::terms(&mut f, c, label)?;
+                    let stats =
                         crate::figure::mark_term_layout(&n.outputs[0].port_id, &mut f.rows)?;
                     f.audit = json!({"limit":limit,"excluded_count":input.rows.len()-f.rows.len(),
-                        "layout_count":placed,"layout_omitted":f.rows.len()-placed});
+                        "layout_count":stats.placed,"layout_omitted":f.rows.len()-stats.placed,
+                        "layout_unmeasured":stats.unmeasured,"layout_no_room":stats.no_room});
                     f
                 }
                 _ => frame::transform(kind, c, &args[0], second, control)?,
@@ -362,7 +369,13 @@ impl Flow<'_> {
             {
                 control.check()?;
                 // A checkpoint write failure must not fail the operation.
-                let _ = self.checkpoints.save(id, &frame);
+                decision = if self.checkpoints.save(&id.key, &frame).is_err() {
+                    "transient"
+                } else if self.checkpoints.incremental {
+                    "computed"
+                } else {
+                    "full"
+                };
             }
             let frame = Arc::new(frame);
             ensure!(!self.available.contains_key(&key), "表名冲突 {key}");
@@ -375,6 +388,7 @@ impl Flow<'_> {
                 frame,
                 inputs: inputs.clone(),
                 identity: identity.clone(),
+                decision,
                 source: source.clone(),
                 elapsed: history::ms(start.elapsed().as_secs_f64() * 1000.),
             });

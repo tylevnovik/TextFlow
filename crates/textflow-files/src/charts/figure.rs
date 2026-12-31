@@ -53,22 +53,48 @@ pub fn term_scene(key: &str, rows: &[serde_json::Value]) -> Result<Preview> {
     super::preview_png(&chart, &mut bytes)?;
     Ok(Preview { png: bytes, marks })
 }
-/// Record the layout of the unfiltered snapshot. A later interactive filter
-/// may make room for other words and never overwrites this original evidence.
-pub fn mark_term_layout(key: &str, rows: &mut [serde_json::Value]) -> Result<usize> {
+#[derive(Default, Debug)]
+pub struct LayoutStats {
+    pub placed: usize,
+    pub unmeasured: usize,
+    pub no_room: usize,
+}
+/// Store every candidate's original position or the reason it was omitted.
+/// An interactive subset never rearranges words or creates new placements.
+pub fn mark_term_layout(key: &str, rows: &mut [serde_json::Value]) -> Result<LayoutStats> {
+    let mut stats = LayoutStats::default();
     if rows.is_empty() {
-        return Ok(0);
+        return Ok(stats);
     }
-    let (_, marks) = term_chart(key, rows)?;
-    for row in &mut *rows {
-        row["layout_status"] = "未排入，空间或字形受限".into();
+    let mut saved = vec![];
+    let (_, marks) = term_chart_inner(key, rows, Some(&mut saved))?;
+    if key == "term_cloud" {
+        ensure!(saved.len() == rows.len(), "未取得完整的词云排版记录");
+        for (i, rank, glyph) in saved {
+            match glyph {
+                super::keywords::Glyph::Placed { .. } => {}
+                super::keywords::Glyph::Unmeasured => stats.unmeasured += 1,
+                super::keywords::Glyph::NoRoom => stats.no_room += 1,
+            }
+            rows[i]["layout_status"] = glyph.status().into();
+            rows[i]["cloud_layout"] = serde_json::to_string(&(rank, glyph))?.into();
+        }
+    } else {
+        for m in &marks {
+            rows[m.row]["layout_status"] = "已排入".into();
+        }
     }
-    for m in &marks {
-        rows[m.row]["layout_status"] = "已排入".into();
-    }
-    Ok(marks.len())
+    stats.placed = marks.len();
+    Ok(stats)
 }
 fn term_chart(key: &str, rows: &[serde_json::Value]) -> Result<(Chart, Vec<Mark>)> {
+    term_chart_inner(key, rows, None)
+}
+fn term_chart_inner(
+    key: &str,
+    rows: &[serde_json::Value],
+    capture: Option<&mut Vec<(usize, usize, super::keywords::Glyph)>>,
+) -> Result<(Chart, Vec<Mark>)> {
     let max = if key == "term_cloud" { 160 } else { 16 };
     ensure!(
         matches!(key, "term_cloud" | "term_ranking") && !rows.is_empty() && rows.len() <= max,
@@ -86,7 +112,7 @@ fn term_chart(key: &str, rows: &[serde_json::Value]) -> Result<(Chart, Vec<Mark>
     );
     let sheet = crate::Sheet::json(key, "词项与权重", rows)?;
     let mut marks = Vec::new();
-    let chart = super::mapped_scene(&sheet, key, &mut marks)?
+    let chart = super::mapped_scene(&sheet, key, &mut marks, capture)?
         .ok_or_else(|| anyhow::anyhow!("没有正权重的词项"))?;
     Ok((chart, marks))
 }

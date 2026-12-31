@@ -354,6 +354,7 @@ pub(super) use checkpoints::Checkpoints;
 mod evaluation;
 mod metrics;
 mod panels;
+mod presentation;
 use evaluation::View;
 pub(super) use evaluation::{
     Problems, evaluate,
@@ -464,7 +465,7 @@ pub(super) fn run(
     }
     plan.omitted_records(&mut run);
     evaluated.problems.annotate(&mut run);
-    super::memo::record_reuse(&mut run);
+    super::memo::record_reuse(&mut run, crate::model::rows(&m["run_history"]));
     plan.describe_scope(&mut run);
     let status = run["status"].clone();
     target.control.check()?;

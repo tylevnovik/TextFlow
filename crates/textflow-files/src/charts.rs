@@ -292,7 +292,7 @@ pub(crate) fn configured_with_sources(
     Ok(out)
 }
 fn mapped_chart(s: &Sheet<'_>, base: &str) -> Result<Option<Chart>> {
-    mapped_scene(s, base, &mut Vec::new())
+    mapped_scene(s, base, &mut Vec::new(), None)
 }
 fn render_sheet(
     s: &Sheet<'_>,
