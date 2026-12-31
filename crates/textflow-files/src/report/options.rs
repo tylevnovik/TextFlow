@@ -63,6 +63,9 @@ pub struct ExportOptions {
     pub charts: ChartOptions,
     pub preview_rows: usize,
     pub include_charts: bool,
+    /// Fair share for large raster batches in a shared worker pool. A scheduling
+    /// hint only, never part of the chart fingerprint or the saved settings.
+    pub raster_workers: Option<usize>,
 }
 impl Default for ExportOptions {
     fn default() -> Self {
@@ -72,6 +75,7 @@ impl Default for ExportOptions {
             charts: ChartOptions::default(),
             preview_rows: 12,
             include_charts: true,
+            raster_workers: None,
         }
     }
 }

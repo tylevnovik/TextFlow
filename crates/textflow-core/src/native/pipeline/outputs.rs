@@ -212,6 +212,55 @@ fn packing_uses_retained_tables_and_pixels_instead_of_the_input_length() -> Resu
     Ok(())
 }
 
+/// Discover the shared font catalog once, while the worker reads project
+/// dictionaries. Avoid speculative work on memory-constrained machines.
+/// Actual rendering and the subsequent run keep their own admission checks.
+pub(super) fn prefetch_fonts(plan: &Plan, control: &RunControl) -> Result<()> {
+    static QUEUED: std::sync::Once = std::sync::Once::new();
+    if !QUEUED.is_completed()
+        && plan.ordered().any(|n| {
+            matches!(
+                n.node_type.as_str(),
+                "save_png" | "save_svg" | "save_html_report"
+            ) && enabled(n)
+                && (n.node_type != "save_html_report" || n.config["include_charts"] != false)
+        })
+        && control
+            .memory_budget()?
+            .usable_bytes
+            .is_some_and(|b| b >= 64 << 20)
+        && runtime::threads() > 1
+    {
+        QUEUED.call_once(|| {
+            runtime::install(|| {
+                rayon::spawn(|| {
+                    let _ = std::panic::catch_unwind(textflow_files::warm_fonts);
+                })
+            })
+        });
+    }
+    Ok(())
+}
+
+// Keep parallel raster batches from each taking the entire pool while
+// other exports and the archive are still being written. HTML starts in
+// a later phase and does not count against these slots.
+fn raster_share(workers: usize, images: usize, others: usize) -> Option<usize> {
+    if images == 0 || (images == 1 && others == 0) {
+        return None;
+    }
+    Some((workers.saturating_sub(others) / images).max(1))
+}
+
+#[test]
+fn print_jobs_share_the_pool_without_starving_or_throttling_lone_exports() {
+    assert_eq!(raster_share(16, 1, 0), None);
+    assert_eq!(raster_share(4, 0, 2), None);
+    assert_eq!(raster_share(4, 1, 2), Some(2));
+    assert_eq!(raster_share(16, 3, 1), Some(5));
+    assert_eq!(raster_share(2, 4, 3), Some(1));
+}
+
 pub(super) fn write<'a>(
     delivery: &Delivery<'a>,
     report: &Report<'a>,
@@ -234,16 +283,29 @@ pub(super) fn write<'a>(
     for dir in ["outputs", "charts", "report"] {
         store::directory(run_dir, dir)?;
     }
+    let raster_workers = if parallel {
+        let jobs = sinks
+            .iter()
+            .filter(|(n, _)| enabled(n) && n.node_type != "save_html_report");
+        let images = jobs
+            .clone()
+            .filter(|(n, _)| n.node_type == "save_png")
+            .count();
+        raster_share(runtime::threads(), images, jobs.count() - images)
+    } else {
+        None
+    };
     let mut notes = report.notes.clone();
     notes.push(run_note(delivery));
     let write = |&(node, ordinal): &(&'a Node, usize)| -> Result<Export> {
         let start = Instant::now();
         let (format, folder, default, formats) = sink(node);
         let keys = delivery_keys(plan, node);
-        let settings = options::parse(
+        let mut settings = options::parse(
             node,
             crate::export::ImageInputs::read(keys.iter().map(String::as_str)),
         )?;
+        settings.raster_workers = raster_workers;
         let selected = report
             .sheets
             .iter()

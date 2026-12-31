@@ -103,17 +103,6 @@ impl Job<'_> {
             emit(Progress::admission(0.22, &cold));
             cold.ensure_allowed()?;
         }
-        if cold.mode == crate::resources::Mode::Normal
-            && !cold.tight()
-            && cold.estimate.threads > 1
-            && (plan.has("save_png") || plan.has("save_svg") || plan.has("save_html_report"))
-        {
-            runtime::install(|| {
-                rayon::spawn(|| {
-                    let _ = std::panic::catch_unwind(textflow_files::warm_fonts);
-                })
-            });
-        }
         if let Some(available) = rules.analysis.take()
             && self.incremental
             && super::memo::Analysis::safe(plan)

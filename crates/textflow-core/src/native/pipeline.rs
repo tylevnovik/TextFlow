@@ -271,6 +271,7 @@ pub fn execute(
             }
         }
         control.check()?;
+        outputs::prefetch_fonts(&plan, &control)?;
         let (rules, rules_reused) = rule_cache.read(db, &mut plan, incremental, &control)?;
         let wf = &plan.graph;
         let (scope, query) = input::Scope::read(db, &plan, dir, rules, &control)?;

@@ -396,7 +396,7 @@ impl PanelFigure {
             (vec![], 0)
         };
         if formats.png {
-            let (mut png, n) = Report::png_files(dir, charts, dpi, cache, available, check)?;
+            let (mut png, n) = Report::png_files(dir, charts, dpi, cache, None, available, check)?;
             Report::bind_chart_sources(&mut png, sources.to_vec())?;
             paths.extend(png);
             hits += n;

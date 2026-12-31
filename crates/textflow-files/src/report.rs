@@ -30,6 +30,25 @@ fn raster_slots(dpi: u32, workers: usize, available: Option<u64>, needed: u64) -
     limit.min(workers).max(1)
 }
 
+// A whole batch of thumbnails can consume less than a single standard
+// publication raster. In that case leave scheduling to the pool. Always
+// obey the live memory budget, including at non-default print sizes.
+fn batch_slots(
+    dpi: u32,
+    workers: usize,
+    share: Option<usize>,
+    remaining: usize,
+    available: Option<u64>,
+    widest: u64,
+) -> usize {
+    let possible = workers.min(remaining);
+    let cap = if widest.saturating_mul(possible as u64) <= charts::png_workspace(320) {
+        possible
+    } else {
+        share.map_or(possible, |n| n.clamp(1, possible))
+    };
+    raster_slots(dpi, cap, available, widest)
+}
 #[derive(Default, Clone, Copy)]
 pub struct Formats {
     pub csv: bool,
@@ -277,12 +296,20 @@ impl Report<'_> {
                 files.extend(svg);
             }
             if formats.png {
-                let (mut png, n) = Self::png_files(dir, &charts, dpi, cache, available, &|| {
-                    for sheet in &self.sheets {
-                        sheet.checkpoint()?;
-                    }
-                    Ok(())
-                })?;
+                let (mut png, n) = Self::png_files(
+                    dir,
+                    &charts,
+                    dpi,
+                    cache,
+                    options.raster_workers,
+                    available,
+                    &|| {
+                        for sheet in &self.sheets {
+                            sheet.checkpoint()?;
+                        }
+                        Ok(())
+                    },
+                )?;
                 hits.fetch_add(n, Ordering::Relaxed);
                 Self::bind_chart_sources(&mut png, sources)?;
                 files.extend(png);
@@ -335,6 +362,7 @@ impl Report<'_> {
         charts: &[charts::Chart],
         dpi: u32,
         cache: Option<&ExportCache>,
+        worker_limit: Option<usize>,
         available: &Available<'_>,
         check: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<(Vec<OutputFile>, usize)> {
@@ -380,7 +408,14 @@ impl Report<'_> {
                 .map(|c| c.workspace(dpi))
                 .max()
                 .unwrap_or(1);
-            let slots = raster_slots(dpi, workers, available()?, widest).min(pending.len());
+            let slots = batch_slots(
+                dpi,
+                workers,
+                worker_limit,
+                pending.len(),
+                available()?,
+                widest,
+            );
             let (group, rest) = pending.split_at(slots);
             if let [one] = group {
                 files.push(draw(one)?);
@@ -544,6 +579,12 @@ mod tests {
     #[test]
     fn raster_width_follows_dpi_and_available_bytes_and_preserves_cache_hits() -> Result<()> {
         let frame = charts::png_workspace(320);
+        let small = charts::png_workspace(96);
+        assert_eq!(batch_slots(320, 4, Some(2), 5, Some(frame * 10), frame), 2);
+        assert_eq!(batch_slots(320, 4, None, 5, Some(frame * 10), frame), 4);
+        assert_eq!(batch_slots(96, 4, Some(2), 5, Some(frame * 10), small), 4);
+        assert_eq!(batch_slots(96, 4, Some(2), 5, Some(small), small), 1);
+        assert_eq!(batch_slots(96, 4, Some(2), 5, Some(frame * 10), frame), 2);
         assert_eq!(frame, 1800 * 1110 * 8 + (1 << 20));
         assert_eq!(
             raster_slots(320, 16, Some(frame * 11), charts::png_workspace(320)),

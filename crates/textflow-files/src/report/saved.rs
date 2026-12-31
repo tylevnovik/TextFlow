@@ -297,7 +297,7 @@ impl ArchiveWriter<'_> {
             files.extend(svg);
         }
         if formats.png {
-            let (mut png, _) = Report::png_files(dir, &charts, dpi, None, available, check)?;
+            let (mut png, _) = Report::png_files(dir, &charts, dpi, None, None, available, check)?;
             Report::bind_chart_sources(&mut png, chart_sources)?;
             files.extend(png);
         }
