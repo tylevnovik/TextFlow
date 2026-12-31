@@ -388,7 +388,7 @@ fn saved_semantic_branch_exports_the_actual_phrase_bounds() -> Result<()> {
     )?;
     fs::write(
         root.join("project.json"),
-        serde_json::to_vec(&json!({"run_history":[{
+        serde_json::to_vec(&json!({"id":"pkg","run_history":[{
             "run_id":"r","status":"completed",
             "execution_plan":{"analysis_outputs":{"semantic_keywords__3":{"route":2}}},
             "artifacts":[{"artifact_id":"a","kind":"table","result_key":"filtered_documents__2"}]

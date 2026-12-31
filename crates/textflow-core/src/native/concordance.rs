@@ -10,7 +10,7 @@ mod yake;
 use super::store;
 use crate::{
     model::{field, rows},
-    repository::{self, ProjectSource},
+    repository::ProjectSource,
 };
 use anyhow::{Context, Result, ensure};
 use excerpt::SourceMarks;
@@ -339,12 +339,8 @@ pub(crate) fn saved_cached(
         !id.is_empty() && source.matches(project_id),
         "当前项目或运行记录已变更"
     );
-    let root = source.root();
-    let project = repository::file(&store::child(root, "project.json")?)?;
-    let run = rows(&project["run_history"])
-        .iter()
-        .find(|r| field(r, "run_id") == id && matches!(field(r, "status"), "completed" | "partial"))
-        .context("找不到原运行记录")?;
+    let project = store::manifest(source)?;
+    let run = crate::archive::result_run(&project, id)?.context("找不到原运行记录")?;
     prepare(source, run, p, cache, CacheScope::Session)?.resolve(target)
 }
 

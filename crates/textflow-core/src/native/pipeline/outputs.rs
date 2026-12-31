@@ -533,7 +533,7 @@ pub(in crate::native) fn export(
     let mut task = Task::start(control, emit);
     task.step(0.01, "核对运行记录")?;
     let root = src.root();
-    let manifest = crate::repository::file(&root.join("project.json"))?;
+    let manifest = store::manifest(src)?;
     ensure!(
         manifest["id"] == p["project_id"],
         "当前项目已切换，请重新载入"
@@ -561,9 +561,7 @@ pub(in crate::native) fn export(
         || (scope != "original" && p["from_snapshot"] == true);
     let run_id = field(p, "run_id");
     let run = if from_snapshot {
-        history
-            .iter()
-            .find(|r| !run_id.is_empty() && r["run_id"] == run_id)
+        crate::archive::lookup_run(&manifest, run_id)?
             .context("当前项目中已找不到所选运行，请重新载入")?
     } else {
         let latest = history.last().context("请先运行工作流")?;

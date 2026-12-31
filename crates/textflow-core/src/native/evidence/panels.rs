@@ -62,7 +62,7 @@ pub(crate) fn preview(
 ) -> Result<(Value, Screen)> {
     let mut task = Task::start(control, emit);
     task.step(0.04, "核对组合图与原运行")?;
-    let meta = repository::file(&store::child(source.root(), "project.json")?)?;
+    let meta = store::manifest(source)?;
     ensure!(
         meta["id"] == p["project_id"],
         "当前项目已切换，请重新选择组合图"

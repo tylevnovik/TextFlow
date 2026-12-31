@@ -50,13 +50,46 @@ fn warmed_readers_reject_crossed_previews_payloads_and_manifest_bindings() -> Re
     assert_eq!(packed.len(), 4096);
     assert_eq!(packed.cell(4095, "label"), "a4095");
     let result = c.session.call(CompareRuns, &comparison, |_| {})?;
+    assert_eq!(result["project_id"], c.pid);
     assert_eq!(result["matched_rows"]["left"], 1);
     assert_eq!(result["matched_rows"]["right"], 0);
 
-    // Same path, same size, same modification time. Cached metadata must not
-    // authorize the table after a change to the published binding.
+    // Reject a different project and an ambiguous run before consulting the database.
     let path = root.join("project.json");
     let saved = fs::read_to_string(&path)?;
+    let mut missing = comparison.clone();
+    missing.as_object_mut().unwrap().remove("project_id");
+    assert!(c.session.call(CompareRuns, &missing, |_| {}).is_err());
+    let mut swapped: Value = serde_json::from_str(&saved)?;
+    swapped["id"] = "other-project".into();
+    fs::write(&path, serde_json::to_vec(&swapped)?)?;
+    let err = c
+        .session
+        .call(CompareRuns, &comparison, |_| {})
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("项目身份"), "{err:#}");
+    swapped["id"] = c.pid.clone().into();
+    swapped["run_history"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"run_id": first["run_id"], "status": "failed"}));
+    fs::write(&path, serde_json::to_vec(&swapped)?)?;
+    let err = c
+        .session
+        .call(CompareRuns, &comparison, |_| {})
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("运行编号重复"), "{err:#}");
+    let selection = json!({"project_id":c.pid,"run_id":first["run_id"],"scope":"current",
+        "current_table":"source_rows","result_key":"source_rows","formats":["csv"]});
+    for op in [TraceEvidence, ExportProject] {
+        let err = c.session.call(op, &selection, |_| {}).unwrap_err();
+        assert!(format!("{err:#}").contains("运行编号重复"), "{err:#}");
+    }
+    fs::write(&path, &saved)?;
+    c.session.call(CompareRuns, &comparison, |_| {})?;
+
+    // Same path, same size, same modification time. Cached metadata must not
+    // authorize the table after a change to the published binding.
     let stamp = path.metadata()?.modified()?;
     let digest = field(original, "table_binding_sha256");
     let forged = saved.replacen(digest, &"f".repeat(64), 1);

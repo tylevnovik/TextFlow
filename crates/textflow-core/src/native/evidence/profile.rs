@@ -80,7 +80,7 @@ pub(in crate::native) fn run(
     mut task: Task<'_>,
 ) -> Result<Value> {
     task.step(0.03, "核对运行与表格编号")?;
-    let meta = repository::file(&store::child(source.root(), "project.json")?)?;
+    let meta = store::manifest(source)?;
     let run = find_run(&meta, field(p, "run_id"))?;
     let a = header(run, field(p, "result_key")).context("运行未保存这张表")?;
     ensure!(

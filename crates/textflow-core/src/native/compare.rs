@@ -5,7 +5,7 @@ mod search;
 mod topics;
 use crate::{
     model::{field, rows, string},
-    repository::{ProjectSource, file},
+    repository::ProjectSource,
 };
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -177,13 +177,9 @@ fn small_table(db: &rusqlite::Connection, run: &Value, a: &Value, limit: usize) 
         .map(Value::Array)
 }
 pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
-    let m = file(&src.root().join("project.json"))?;
-    let find = |key: &str| {
-        rows(&m["run_history"])
-            .iter()
-            .find(|v| v["run_id"] == p[key])
-            .context("找不到指定的运行记录")
-    };
+    let m = super::store::manifest(src)?;
+    let find =
+        |key: &str| crate::archive::lookup_run(&m, field(p, key))?.context("找不到指定的运行记录");
     let (left, right) = (find("left_run_id")?, find("right_run_id")?);
     let limit = p
         .get("top_k")
@@ -195,6 +191,7 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
         .transpose()?
         .unwrap_or(25) as usize;
     let mut result = compare(src.root(), left, right);
+    result["project_id"] = m["id"].clone();
     let db = src.db().ok();
     ranking::enrich(
         &mut result,

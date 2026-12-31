@@ -9,6 +9,25 @@ use rusqlite::{Connection, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+/// Resolve the original owner before filtering on status. Two records
+/// with one ID are ambiguous even when only one of them completed.
+pub(crate) fn lookup_run<'a>(manifest: &'a Value, id: &str) -> Result<Option<&'a Value>> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let mut records = rows(&manifest["run_history"])
+        .iter()
+        .filter(|r| r["run_id"] == id);
+    let run = records.next();
+    ensure!(records.next().is_none(), "运行编号重复，无法确定原运行");
+    Ok(run)
+}
+
+pub(crate) fn result_run<'a>(manifest: &'a Value, id: &str) -> Result<Option<&'a Value>> {
+    Ok(lookup_run(manifest, id)?
+        .filter(|r| matches!(r["status"].as_str(), Some("completed" | "partial"))))
+}
+
 pub(crate) fn hex(bytes: [u8; 32]) -> String {
     use std::fmt::Write;
     let mut hash = String::with_capacity(64);

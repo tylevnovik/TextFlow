@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     model::{field, rows},
-    repository::{self, ProjectSource},
+    repository::ProjectSource,
 };
 use anyhow::{Context, Result, ensure};
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
@@ -49,10 +49,7 @@ fn archived<T: DeserializeOwned>(blob: &[u8]) -> Result<T> {
     Ok(out)
 }
 fn find_run<'a>(m: &'a Value, id: &str) -> Result<&'a Value> {
-    rows(&m["run_history"])
-        .iter()
-        .find(|r| r["run_id"] == id && matches!(field(r, "status"), "completed" | "partial"))
-        .context("找不到有可用结果的原运行记录")
+    crate::archive::result_run(m, id)?.context("找不到有可用结果的原运行记录")
 }
 fn header<'a>(run: &'a Value, key: &str) -> Option<&'a Value> {
     rows(&run["artifacts"])
@@ -256,7 +253,7 @@ pub(super) fn trace(
     let rid = field(p, "run_id");
     let pid = field(p, "project_id");
     task.step(0.04, "核对运行与产物")?;
-    let meta = repository::file(&store::child(source.root(), "project.json")?)?;
+    let meta = store::manifest(source)?;
     let db = source.db()?;
     let run = find_run(&meta, rid)?;
     if p["mode"] == "downstream" {

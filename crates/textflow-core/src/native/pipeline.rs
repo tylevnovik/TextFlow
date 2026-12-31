@@ -155,9 +155,8 @@ fn check_dictionary_baseline(manifest: &Value, payload: &Value, hash: &str) -> R
         .as_str()
         .filter(|id| !id.is_empty())
         .context("缺少用来对比的运行编号。")?;
-    let baseline = rows(&manifest["run_history"])
-        .iter()
-        .find(|r| r["run_id"] == id && r["status"] == "completed")
+    let baseline = crate::archive::lookup_run(manifest, id)?
+        .filter(|r| r["status"] == "completed")
         .context("找不到用来对比的运行记录。本次没有运行。")?;
     ensure!(
         !hash.is_empty()

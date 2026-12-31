@@ -11,7 +11,7 @@
 |后端和数值|[Neural](../../crates/textflow-neural/src/lib.rs)、[模型目录](../../crates/textflow-models/src/catalog.rs)、[推理程序](../../crates/textflow-infer/src/main.rs)|协议、模型指纹、引擎标签、精度、截断、词元及行顺序各有含义。协议 2 使用有界分帧。改变受支持的外形或解码需双端和独立探针验收。改变数值结果需同步引擎版本及缓存身份。同一后端先查逐行一致，跨精度按任务指标和既有容差判定|
 |项目、历史和证据|Core [store](../../crates/textflow-core/src/native/store.rs)、[history](../../crates/textflow-core/src/native/pipeline/history.rs)、[finalize](../../crates/textflow-core/src/native/pipeline/finalize.rs)|`project.json` 是清单，`project.db` 记录语料和制品。`run_id`、`artifact_id`、`node_id`、`result_key`、行数和可用摘要共同限定表。旧记录只能按实际存在的字段核验。缺表、空表、缺失值和数值零分开。历史来源不可替换成当前结果。摘要能发现内容不一致，不能证明文件由谁制作|
 |图表和文件|[实例后缀](../../crates/textflow-files/src/instance.rs)、[输出](../../crates/textflow-files/src/output.rs)、[报告](../../crates/textflow-files/src/report.rs)|按登记的结果基名识别 `__2` 等后缀，插件键保留原文。声明列优先，保留空列和额外列。数据顺序、缺年、分母、度量、单位、来源与用户选集随本次运行和实例走。导出回执按实际产生的文件生成|
-|新手引导和交互|Studio [前台命令](../../apps/native/src/shell/tasks.rs)、[表单身份](../../apps/native/src/forms/role.rs)、[引导](../../apps/native/src/coach.rs)|控件标题可变。用角色、控件 ID、实际位置、项目和运行回执核对操作。引导进度只进偏好，业务按钮独立可用，确认和撤销仍由用户完成|
+|新手引导和交互|Studio [前台命令](../../apps/native/src/shell/tasks.rs)、[表单身份](../../apps/native/src/forms/role.rs)、[引导](../../apps/native/src/coach.rs)|控件标题可变。用角色、控件 ID、实际位置、项目和运行回执核对操作。`CompareRuns` 回执带已核实的项目号，两侧运行号和行查询必须与当前操作一致。引导进度只进偏好，业务按钮独立可用，确认和撤销仍由用户完成|
 
 ## 一次修改应让哪一层失效
 

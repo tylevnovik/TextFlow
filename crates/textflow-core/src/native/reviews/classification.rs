@@ -81,12 +81,7 @@ impl<'a> Target<'a> {
         json!({"run_id":self.run,"result_key":self.key,"doc_id":doc})
     }
     fn record(self, m: &Value) -> Result<&Value> {
-        rows(&m["run_history"])
-            .iter()
-            .find(|r| {
-                r["run_id"] == self.run && matches!(field(r, "status"), "completed" | "partial")
-            })
-            .context("找不到已完成的原运行，请重新载入项目")
+        crate::archive::result_run(m, self.run)?.context("找不到已完成的原运行，请重新载入项目")
     }
     fn scan(
         self,
@@ -226,11 +221,7 @@ fn select<R>(
 }
 
 pub(in crate::native) fn inspect(src: &ProjectSource, p: &Value) -> Result<Value> {
-    let m = crate::repository::file(&store::child(src.root(), "project.json")?)?;
-    ensure!(
-        src.matches(field(&m, "id")),
-        "当前项目已发生变化，请重新载入"
-    );
+    let m = store::manifest(src)?;
     let t = Target::parse(&p["target_ref"])?;
     if p["classification_view"] == "detail" {
         let mut result = evidence::read(src, &m, t)?;

@@ -3,7 +3,7 @@
 use super::store;
 use crate::{
     model::{field, rows, string},
-    repository::{self, ProjectSource},
+    repository::ProjectSource,
     result_base,
     table::{Changes, Counts, Packed, Selection},
 };
@@ -41,10 +41,9 @@ impl SavedCounts {
             "请选择同一次运行中的两张同类表"
         );
         let mut counts = Counts::new(base)?;
-        let project = repository::file(&store::child(source.root(), "project.json")?)?;
-        let record = rows(&project["run_history"])
-            .iter()
-            .find(|r| r["run_id"] == run && r["status"] == "completed")
+        let project = store::manifest(source)?;
+        let record = crate::archive::lookup_run(&project, run)?
+            .filter(|r| r["status"] == "completed")
             .context("没有找到要对照的完整运行")?;
         let mut db = source.db()?;
         let tx = db.transaction()?;

@@ -143,6 +143,17 @@ fn publish_metadata(tmp: tempfile::NamedTempFile, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Recheck the on-disk identity when reading history. The open source
+/// proves which project the user selected, not what now occupies its path.
+pub(super) fn manifest(source: &crate::repository::ProjectSource) -> Result<Value> {
+    let m = file(&child(source.root(), "project.json")?)?;
+    ensure!(
+        source.matches(field(&m, "id")),
+        "项目身份已变化，请重新打开项目"
+    );
+    Ok(m)
+}
+
 /// Resolve one application-owned child. Defend against junctions and symlinks
 /// in a project moved here from another computer.
 pub(super) fn child(parent: &Path, name: &str) -> Result<PathBuf> {
