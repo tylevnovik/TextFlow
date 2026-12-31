@@ -25,7 +25,7 @@ mod reviews;
 mod store;
 mod templates;
 use crate::{
-    engine::{Action, Config},
+    engine::{Action, Config, Route},
     model::{Progress, field},
     repository::ProjectSource,
 };
@@ -77,76 +77,27 @@ pub(crate) fn dispatch(
         session.workspace = cfg.workspace.clone();
         session.control.start();
     }
-    if matches!(action, GetNodeCatalog | NativeIndex) {
-        return if action == NativeIndex {
-            crate::native_index::load(cfg)
-        } else {
-            crate::native_index::catalog(cfg)
-        };
-    }
-    if action == InspectSources {
-        return corpus::inspect(
-            src.filter(|project| project.matches(field(p, "project_id"))),
-            p,
-            emit,
-            &session.control,
-        );
-    }
-    if matches!(
-        action,
-        LoadTable | LoadResult | LoadArtifactPreview | LoadArtifactPayload
-    ) {
-        anyhow::bail!("当前项目已切换或没有打开，请重新载入后再试");
-    }
-    if !matches!(
-        action,
-        CreateProject
-            | SaveExperimentSpec
-            | ListExperimentSpecs
-            | RunExperimentMatrix
-            | CompareRuns
-            | ListRunArtifacts
-            | CreateReviewTask
-            | ResolveReviewTask
-            | ListReviewTasks
-            | ApplyReviewResolution
-            | RunWorkflow
-            | ExportProject
-            | ExportProjectBackup
-            | ImportProjectPackage
-            | DuplicateProject
-            | CreateProjectFromTemplate
-            | SaveComponentVersion
-            | ListComponentVersions
-            | LoadComponentVersion
-            | SaveProjectTemplate
-            | ListProjectTemplates
-            | SaveImportTemplate
-            | ListImportTemplates
-            | LoadImportTemplate
-            | CreateCorpusView
-            | UpdateCorpusView
-            | DeleteCorpusView
-            | SaveIngestionSpec
-            | ListIngestionSpecs
-            | EditTable
-            | ImportDictionarySheet
-            | ExportDictionarySheet
-            | ImportProjectFiles
-            | ListRunAttempts
-            | PreviewPanel
-            | ProfileArtifact
-            | TraceEvidence
-            | PinEvidence
-            | InspectTableSource
-            | StoreTableSource
-            | UpdateCorpusDocument
-            | DeleteCorpusDocument
-            | OpenProject
-            | DeleteProject
-            | SaveProject
-    ) {
-        anyhow::bail!("无法执行项目命令 {action:?}");
+    match action.route() {
+        Route::Catalog => {
+            return if action == NativeIndex {
+                crate::native_index::load(cfg)
+            } else {
+                crate::native_index::catalog(cfg)
+            };
+        }
+        Route::Inspect => {
+            return corpus::inspect(
+                src.filter(|project| project.matches(field(p, "project_id"))),
+                p,
+                emit,
+                &session.control,
+            );
+        }
+        Route::Source => anyhow::bail!("当前项目已切换或没有打开，请重新载入后再试"),
+        Route::Local | Route::Models | Route::Plugins => {
+            anyhow::bail!("无法执行项目命令 {action:?}")
+        }
+        Route::Project => {}
     }
     let _guard = store::lock(&cfg.workspace)?;
     let projects = store::child(&cfg.workspace, "projects")?;

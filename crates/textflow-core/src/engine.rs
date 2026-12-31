@@ -3,165 +3,15 @@ use crate::model::{Progress, Workspace};
 use crate::repository::ProjectSource;
 use anyhow::{Context, Result, ensure};
 use async_channel::{Receiver, Sender};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     env,
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Action {
-    LoadWorkspace,
-    GetNodeCatalog,
-    InspectPlugin,
-    InstallPlugin,
-    SetPluginEnabled,
-    ListModels,
-    SetModelRoot,
-    InstallModel,
-    VerifyModel,
-    RemoveModel,
-    CreateProject,
-    CreateProjectFromTemplate,
-    OpenProject,
-    DuplicateProject,
-    DeleteProject,
-    ImportProjectFiles,
-    InspectTableSource,
-    StoreTableSource,
-    ListRunAttempts,
-    TraceEvidence,
-    PreviewPanel,
-    ProfileArtifact,
-    PinEvidence,
-    RunWorkflow,
-    ExportProject,
-    ExportProjectBackup,
-    ImportProjectPackage,
-    SaveComponentVersion,
-    ListComponentVersions,
-    LoadComponentVersion,
-    SaveProjectTemplate,
-    ListProjectTemplates,
-    SaveImportTemplate,
-    ListImportTemplates,
-    LoadImportTemplate,
-    SaveProject,
-    UpdateCorpusDocument,
-    DeleteCorpusDocument,
-    ImportDictionarySheet,
-    ExportDictionarySheet,
-    CreateReviewTask,
-    ListReviewTasks,
-    ResolveReviewTask,
-    ApplyReviewResolution,
-    SaveExperimentSpec,
-    ListExperimentSpecs,
-    RunExperimentMatrix,
-    CompareRuns,
-    SaveIngestionSpec,
-    ListIngestionSpecs,
-    CreateCorpusView,
-    UpdateCorpusView,
-    DeleteCorpusView,
-    LoadArtifactPreview,
-    LoadArtifactPayload,
-    ListRunArtifacts,
-    InspectSources,
-    LoadTable,
-    EditTable,
-    LoadResult,
-    CompareCounts,
-    ExportCounts,
-    Concordance,
-    ExportConcordance,
-    NativeIndex,
-    QuickAnalyze,
-    LoadQuickTable,
-    ExportQuick,
-    ClearQuick,
-}
-
-impl Action {
-    pub fn manages_models(self) -> bool {
-        matches!(
-            self,
-            Self::ListModels
-                | Self::SetModelRoot
-                | Self::InstallModel
-                | Self::VerifyModel
-                | Self::RemoveModel
-        )
-    }
-    pub fn stoppable(self) -> bool {
-        matches!(
-            self,
-            Self::InspectSources
-                | Self::InspectTableSource
-                | Self::StoreTableSource
-                | Self::TraceEvidence
-                | Self::ProfileArtifact
-                | Self::PreviewPanel
-                | Self::PinEvidence
-                | Self::InstallModel
-                | Self::VerifyModel
-                | Self::ImportProjectFiles
-                | Self::QuickAnalyze
-                | Self::ExportProject
-                | Self::ExportQuick
-                | Self::ExportProjectBackup
-                | Self::ImportProjectPackage
-                | Self::DuplicateProject
-                | Self::RunWorkflow
-                | Self::RunExperimentMatrix
-        )
-    }
-    pub fn refresh(self) -> bool {
-        !self.manages_models()
-            && !matches!(
-                self,
-                Self::GetNodeCatalog
-                    | Self::InspectPlugin
-                    | Self::ExportProjectBackup
-                    | Self::SaveComponentVersion
-                    | Self::ListComponentVersions
-                    | Self::LoadComponentVersion
-                    | Self::SaveProjectTemplate
-                    | Self::ListProjectTemplates
-                    | Self::SaveImportTemplate
-                    | Self::ListImportTemplates
-                    | Self::LoadImportTemplate
-                    | Self::ExportDictionarySheet
-                    | Self::ListReviewTasks
-                    | Self::ListExperimentSpecs
-                    | Self::CompareRuns
-                    | Self::ListIngestionSpecs
-                    | Self::LoadArtifactPreview
-                    | Self::LoadArtifactPayload
-                    | Self::ListRunArtifacts
-                    | Self::ListRunAttempts
-                    | Self::TraceEvidence
-                    | Self::ProfileArtifact
-                    | Self::PreviewPanel
-                    | Self::InspectSources
-                    | Self::InspectTableSource
-                    | Self::LoadTable
-                    | Self::LoadResult
-                    | Self::CompareCounts
-                    | Self::ExportCounts
-                    | Self::Concordance
-                    | Self::ExportConcordance
-                    | Self::ExportProject
-                    | Self::NativeIndex
-                    | Self::QuickAnalyze
-                    | Self::LoadQuickTable
-                    | Self::ExportQuick
-                    | Self::ClearQuick
-            )
-    }
-}
+mod action;
+pub use action::Action;
+pub(crate) use action::Route;
 
 /// Premultiplied pixels prepared on the project worker, ready for the
 /// desktop renderer without a second decode on the event loop.
@@ -351,15 +201,7 @@ impl Session {
         payload: &Value,
         emit: &mut dyn FnMut(Progress),
     ) -> Result<Value> {
-        if matches!(
-            action,
-            Action::DeleteProject
-                | Action::OpenProject
-                | Action::CreateProject
-                | Action::CreateProjectFromTemplate
-                | Action::DuplicateProject
-                | Action::ImportProjectPackage
-        ) {
+        if action.switches_project() {
             // Drop the previous project's database handles and memoized
             // results, but keep cancellation attached to this request.
             let control = std::mem::take(&mut self.workflows.control);
@@ -379,7 +221,7 @@ impl Session {
                     &self.workflows.control,
                 );
             }
-            Action::InspectPlugin | Action::InstallPlugin | Action::SetPluginEnabled => {
+            action if action.route() == Route::Plugins => {
                 return crate::native::plugins::command(&self.config.workspace, action, payload);
             }
             Action::CompareCounts => {
@@ -699,15 +541,7 @@ impl Session {
             }
         }
         let workspace = if action.refresh() {
-            if matches!(
-                action,
-                Action::DeleteProject
-                    | Action::OpenProject
-                    | Action::CreateProject
-                    | Action::CreateProjectFromTemplate
-                    | Action::DuplicateProject
-                    | Action::ImportProjectPackage
-            ) {
+            if action.switches_project() {
                 self.manifest_cache.clear();
             } else if let Some(source) = &self.source {
                 self.manifest_cache.invalidate(source.root());
@@ -742,23 +576,7 @@ impl Engine {
             .spawn(move || {
                 let mut session = Session::new(config);
                 while let Ok(req) = rx.recv_blocking() {
-                    if matches!(
-                        req.action,
-                        Action::LoadResult
-                            | Action::LoadQuickTable
-                            | Action::LoadTable
-                            | Action::ProfileArtifact
-                            | Action::LoadArtifactPreview
-                            | Action::LoadArtifactPayload
-                            | Action::ListRunArtifacts
-                            | Action::CompareRuns
-                            | Action::CompareCounts
-                            | Action::Concordance
-                            | Action::InspectSources
-                            | Action::GetNodeCatalog
-                            | Action::NativeIndex
-                    ) && req.events.is_closed()
-                    {
+                    if req.action.may_skip_when_closed() && req.events.is_closed() {
                         continue;
                     }
                     let result = session
