@@ -33,6 +33,9 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
     if kind.starts_with("wasm_") {
         return Basic;
     }
+    if let Some(field) = crate::views::table_field(kind, key) {
+        return field.tier;
+    }
     match (kind, key) {
         ("matrix_stability", "stability_runs") => Basic,
         ("semantic_search", "bm25_k1" | "bm25_b") => Expert,
@@ -134,9 +137,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             "compose_report",
             "page_width_mm" | "panel_axes" | "common_legend" | "comparison_basis",
         ) => Advanced,
-        ("map_terms", "minimum" | "term_group_field")
-        | ("sort_rows", "keep_ties")
-        | ("convert_column" | "derive_column", "invalid") => Advanced,
+        ("map_terms", "minimum" | "term_group_field") => Advanced,
         (
             _,
             "conflict_resolution"
@@ -222,6 +223,9 @@ pub fn institution_fit_control(key: &str) -> bool {
 
 pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str) -> ParameterState {
     use ParameterState::*;
+    if let Some(field) = crate::views::table_field(kind, key) {
+        return field.state(get);
+    }
     let method = get("keyword_method");
     let require = |on: bool, key: &'static str, value: &'static str| {
         if on { Shown } else { Requires(key, value) }
@@ -361,29 +365,6 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
                 equals("combine", "reject")
             }
         }
-        ("fill_missing", "data_type" | "replacement") => equals("missing_mode", "fill"),
-        ("fill_missing", "new_field") => equals("missing_mode", "flag"),
-        ("aggregate_rows" | "pivot_rows", "value_field") => {
-            require(get("aggregation") != "count", "aggregation", "sum")
-        }
-        ("filter_rows", "values_text") => require(
-            !matches!(get("operator"), "missing" | "present"),
-            "operator",
-            "eq",
-        ),
-        ("derive_column", "concat_separator") => equals("calculation", "concat"),
-        ("derive_column", "constant")
-            if !get("other_field").is_empty()
-                && !matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase") =>
-        {
-            NeedsInput("other_field", "如需使用常数，请先清空右侧列。")
-        }
-        ("derive_column", "other_field" | "constant") => require(
-            !matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase")
-                && (key == "other_field" || get("other_field").is_empty()),
-            "calculation",
-            "add",
-        ),
         ("corpus_input", "selected_doc_ids" | "preserve_selection_order") => {
             equals("mode", "selected_documents")
         }

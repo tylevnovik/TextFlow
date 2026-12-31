@@ -316,12 +316,12 @@ impl Studio {
         } else {
             Default::default()
         };
-        let column_slot = |key: &str| textflow_core::views::column_slot(&n.node_type, key);
+        let picker = |key: &str| textflow_core::views::column_picker(&n.node_type, key);
         let columns = [0, 1].map(|slot| {
             if def
                 .params
                 .iter()
-                .any(|p| column_slot(&p.param_id) == Some(slot))
+                .any(|p| picker(&p.param_id).is_some_and(|p| p.slot == slot))
             {
                 project_fields::input_fields(g, &id, slot, &self.ws)
             } else {
@@ -335,16 +335,18 @@ impl Studio {
                 panels::edit(&mut items, g, n, config);
             }
             for item in &mut items {
-                if textflow_core::views::multiple_columns(&n.node_type, &item.key)
-                    && (!columns[0].is_empty() || n.node_type == "correlate_columns")
-                {
+                let Some(role) = picker(&item.key) else {
+                    continue;
+                };
+                let source = &columns[role.slot];
+                if role.multiple && (!source.is_empty() || role.show_empty_list) {
                     let values = field(config, &item.key)
                         .split([',', '，', '\n'])
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .collect();
-                    let options = columns[0]
+                    let options = source
                         .iter()
                         .filter(|(name, _)| !name.contains([',', '，', '\n']))
                         .cloned()
@@ -353,39 +355,14 @@ impl Studio {
                         Item::checklist(&item.key, &item.label, values, options).hint(&item.hint);
                     continue;
                 }
-                if let Some(slot) = column_slot(&item.key)
-                    && !columns[slot].is_empty()
-                {
-                    let mut choices = columns[slot].clone();
-                    if item.key == "weight_field" && n.node_type == "edge_graph" {
-                        choices.insert(0, (String::new(), "每行权重为 1".into()));
-                    }
-                    if n.node_type.ends_with("_chart")
-                        && (matches!(
-                            item.key.as_str(),
-                            "series_field"
-                                | "size_field"
-                                | "lower_field"
-                                | "upper_field"
-                                | "pair_status_field"
-                                | "pair_method_field"
-                                | "vertex_group_field"
-                                | "vertex_size_field"
-                        ) || n.node_type == "scatter_chart" && item.key == "label_field")
-                    {
-                        choices.insert(0, (String::new(), "不使用此列".into()));
-                    }
-                    if item.key == "term_group_field" {
-                        choices.insert(0, (String::new(), "不分组，按词项合并".into()));
-                    }
-                    if item.key == "other_field" {
-                        choices.insert(0, (String::new(), "改用右侧常数".into()));
+                if !source.is_empty() {
+                    let mut choices = source.clone();
+                    if let Some(blank) = role.blank {
+                        choices.insert(0, (String::new(), blank.into()));
                     }
                     let combo =
                         Item::combo(&item.key, &item.label, &item.value, choices).hint(&item.hint);
-                    *item = if item.key == "term_field"
-                        || item.key == "weight_field" && n.node_type == "map_terms"
-                    {
+                    *item = if role.required {
                         combo.required()
                     } else {
                         combo

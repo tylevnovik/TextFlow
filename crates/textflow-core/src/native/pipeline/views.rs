@@ -45,16 +45,9 @@ pub(super) fn validate(plan: &Plan) -> Result<()> {
 }
 
 fn frame_ports(plan: &Plan, node: &Node) -> &'static [&'static str] {
-    let kind = node.node_type.as_str();
-    if textflow_compute::frame::binary(kind) {
-        &["left_table_in", "right_table_in"]
-    } else if kind == "network_chart"
-        && (node.config["plot_mode"] == "fixed" || plan.inputs(node).any(|v| v.2 == "vertices_in"))
-    {
-        &["table_in", "vertices_in"]
-    } else {
-        &["table_in"]
-    }
+    crate::views::active_frame_ports(&node.node_type, &node.config, |port| {
+        plan.inputs(node).any(|v| v.2 == port)
+    })
 }
 
 fn validate_node(plan: &Plan, node: &Node) -> Result<()> {

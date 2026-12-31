@@ -33,30 +33,78 @@ pub(crate) fn bind_correlation_heatmap(c: &mut Value) {
 pub use promote::{BranchEdit, HISTORY_ROW_LIMIT, chart_kinds, history_indices, reuse_kinds};
 pub use reviews::review_choices;
 mod schema;
-pub use frame::{column_slot, multiple_columns};
+pub(crate) use frame::table_field;
+pub use frame::{ColumnPicker, column_picker, column_slot, multiple_columns};
 pub(crate) use schema::inherited_ports;
 pub use schema::{input_columns, input_schema};
-pub use textflow_compute::frame::STEPS as TABLE_STEPS;
 pub use textflow_compute::frame::Schema;
 use textflow_compute::frame::object;
+pub use textflow_compute::frame::{STEPS as TABLE_STEPS, Step as TableTransform};
 pub use textflow_files::metrics;
-pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> = LazyLock::new(|| {
+#[derive(Clone, Copy)]
+enum View {
+    Input,
+    Terms,
+    Cloud,
+    Ranking,
+    Report,
+    Object(&'static object::Operation),
+    Table(TableTransform),
+}
+
+impl View {
+    fn identity(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Input => ("table_input", "数据表输入"),
+            Self::Terms => ("map_terms", "映射词项与权重"),
+            Self::Cloud => ("word_cloud", "词云图"),
+            Self::Ranking => ("ranking_chart", "排行图"),
+            Self::Report => ("compose_report", "组合报告"),
+            Self::Object(op) => (op.kind, op.title),
+            Self::Table(step) => (step.spec().kind, step.spec().title),
+        }
+    }
+}
+
+fn declared() -> impl Iterator<Item = View> {
     [
-        ("table_input", "数据表输入"),
-        ("map_terms", "映射词项与权重"),
-        ("word_cloud", "词云图"),
-        ("ranking_chart", "排行图"),
-        ("compose_report", "组合报告"),
+        View::Input,
+        View::Terms,
+        View::Cloud,
+        View::Ranking,
+        View::Report,
     ]
     .into_iter()
-    .chain(object::OPS.iter().map(|op| (op.kind, op.title)))
-    .chain(
-        textflow_compute::frame::STEPS
-            .iter()
-            .map(|&(k, t, _)| (k, t)),
-    )
-    .collect()
-});
+    .chain(object::OPS.iter().map(View::Object))
+    .chain(TableTransform::ALL.iter().copied().map(View::Table))
+}
+
+pub static NODES: LazyLock<Vec<(&'static str, &'static str)>> =
+    LazyLock::new(|| declared().map(View::identity).collect());
+
+/// Slot order is the row-origin address space. The network is the only object
+/// with an optional side table. The editor can address it before it is wired.
+pub(crate) fn frame_ports(kind: &str) -> &'static [&'static str] {
+    if kind == "network_chart" {
+        &["table_in", "vertices_in"]
+    } else {
+        textflow_compute::frame::inputs(kind).ports()
+    }
+}
+
+pub(crate) fn active_frame_ports(
+    kind: &str,
+    cfg: &Value,
+    connected: impl FnOnce(&str) -> bool,
+) -> &'static [&'static str] {
+    let ports = frame_ports(kind);
+    if kind == "network_chart" && cfg["plot_mode"] != "fixed" && !connected(ports[1]) {
+        &ports[..1]
+    } else {
+        ports
+    }
+}
+
 pub fn is_view(kind: &str) -> bool {
     NODES.iter().any(|&(k, _)| k == kind)
 }
@@ -75,9 +123,11 @@ fn choice(key: &str, label: &str, options: &[(&str, &str)]) -> Value {
     json!({"param_id":key, "label":label, "kind":"enum","default_value":options[0].0,"options":entries})
 }
 
-fn definition(kind: &str, title: &str, order: usize) -> Value {
-    let (description, edge, output, ty, mut params) = match kind {
-        "table_input" => (
+fn definition(view: View, order: usize) -> Value {
+    let (kind, title) = view.identity();
+    let ports = frame_ports(kind);
+    let (description, edge, output, ty, mut params) = match view {
+        View::Input => (
             "选择本地文件、已接入的数据源、历史结果，或粘贴带列名的 CSV、TSV。",
             None,
             "source_rows",
@@ -103,7 +153,7 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                 ),
             ],
         ),
-        "map_terms" => (
+        View::Terms => (
             "指定词项列和数值列。先合并同名词，再按最低权重筛选。",
             Some(("table_in", "AnyTable", "数据表")),
             "weighted_terms",
@@ -139,7 +189,7 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                 param("minimum", "最低权重", json!(0.0), "只绘制大于零的权重。"),
             ],
         ),
-        "compose_report" => (
+        View::Report => (
             "将 1 至 8 张图排进同一节，核对顺序和图注。运行后可预览整图，也可接到 PNG、SVG 或 HTML 节点。",
             Some(("figures_in", "FigureInput", "图表")),
             "report_panels",
@@ -193,8 +243,8 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                 ),
             ],
         ),
-        "word_cloud" | "ranking_chart" => {
-            let cloud = kind == "word_cloud";
+        View::Cloud | View::Ranking => {
+            let cloud = matches!(view, View::Cloud);
             let hint = if cloud {
                 "1–160，空间不足的词保留在映射表中。"
             } else {
@@ -226,36 +276,32 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                 ],
             )
         }
-        _ => {
-            let op = object::operation(kind);
-            let (desc, params) = if let Some(visual) = op.filter(|d| d.role == "Figure") {
-                plots::spec(visual.out, visual.title)
-            } else if op.is_some() {
-                objects::spec(kind)
+        View::Table(step) => {
+            let (desc, params) = frame::spec(step);
+            let label = if ports.len() == 2 {
+                "左表"
             } else {
-                frame::spec(kind)
+                "数据表"
             };
-            let (role, label) = op.map_or(
-                (
-                    "AnyTable",
-                    if textflow_compute::frame::binary(kind) {
-                        "左表"
-                    } else {
-                        "数据表"
-                    },
-                ),
-                |d| d.input,
-            );
-            let binary = textflow_compute::frame::binary(kind);
             (
                 desc,
-                Some(if binary {
-                    ("left_table_in", role, label)
-                } else {
-                    ("table_in", role, label)
-                }),
-                textflow_compute::frame::output(kind).expect("registered operation"),
-                op.map_or("ViewRows", |d| d.role),
+                Some((ports[0], "AnyTable", label)),
+                step.spec().out,
+                "ViewRows",
+                params,
+            )
+        }
+        View::Object(op) => {
+            let (desc, params) = if op.role == "Figure" {
+                plots::spec(op.out, op.title)
+            } else {
+                objects::spec(op.kind)
+            };
+            (
+                desc,
+                Some((ports[0], op.input.0, op.input.1)),
+                op.out,
+                op.role,
                 params,
             )
         }
@@ -270,14 +316,15 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
     if kind == "compose_report" {
         inputs[0]["allow_multiple"] = true.into();
     }
-    if kind == "network_chart" {
-        inputs.push(json!({"port_id":"vertices_in","port_type":"AnyTable","label":"顶点属性表（可选）","optional":true}));
-    }
-    if textflow_compute::frame::binary(kind) {
-        let (role, label) = object::operation(kind)
-            .and_then(|d| d.second)
-            .unwrap_or(("AnyTable", "右表"));
-        inputs.push(json!({"port_id":"right_table_in","port_type":role,"label":label}));
+    if let Some(&second) = ports.get(1) {
+        if kind == "network_chart" {
+            inputs.push(json!({"port_id":second,"port_type":"AnyTable","label":"顶点属性表（可选）","optional":true}));
+        } else {
+            let (role, label) = object::operation(kind)
+                .and_then(|d| d.second)
+                .unwrap_or(("AnyTable", "右表"));
+            inputs.push(json!({"port_id":second,"port_type":role,"label":label}));
+        }
     }
     let layout = params
         .iter()
@@ -310,10 +357,7 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
 }
 
 pub(crate) fn definitions() -> impl Iterator<Item = Value> {
-    NODES
-        .iter()
-        .enumerate()
-        .map(|(i, &(kind, title))| definition(kind, title, i))
+    declared().enumerate().map(|(i, view)| definition(view, i))
 }
 
 /// Read only the first record for the editor. Full row validation happens on execution.
