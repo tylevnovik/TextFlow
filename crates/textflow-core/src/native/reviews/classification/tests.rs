@@ -190,6 +190,28 @@ fn preview_sampling_and_snapshot_are_independent_of_live_edits() -> Result<()> {
 }
 
 #[test]
+fn classification_checks_the_full_projection_even_when_the_model_input_matches() -> Result<()> {
+    let (_root, src, mut p) = fixture()?;
+    p["classification_view"] = "detail".into();
+    let manifest = src.root().join("project.json");
+    let input = src.root().join("runs/a/corpus_snapshot.json");
+    let mut run = repository::file(&manifest)?;
+    let mut docs = repository::file(&input)?;
+    run["run_history"][0]["execution_plan"]["corpus_sha256"] =
+        crate::native::table_source::sha(&fs::read(&input)?).into();
+    fs::write(&manifest, serde_json::to_vec(&run)?)?;
+    inspect(&src, &p)?;
+    docs[0]["source"] = "changed metadata only".into();
+    fs::write(input, serde_json::to_vec(&docs)?)?;
+    let err = inspect(&src, &p).unwrap_err();
+    assert!(
+        format!("{err:#}").contains("原文快照内容校验失败"),
+        "{err:#}"
+    );
+    Ok(())
+}
+
+#[test]
 fn other_classifier_types_keep_their_own_candidates_and_legacy_scores() -> Result<()> {
     for (key, row, label) in [
         (

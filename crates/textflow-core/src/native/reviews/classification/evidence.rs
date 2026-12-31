@@ -70,16 +70,16 @@ pub(super) fn read(src: &ProjectSource, m: &Value, t: Target<'_>) -> Result<Valu
     })?;
     ensure!(!row.is_null(), "本次归档表中没有该文档");
     let prediction = Prediction::read(t, &row)?;
-    let dir = store::child(&store::child(src.root(), "runs")?, t.run)?;
-    let file = File::open(store::child(&dir, "corpus_snapshot.json")?)
-        .context("找不到该次运行的原文快照。为避免错配，未使用当前语料。")?;
+    let snapshot = store::corpus::Snapshot::for_run(src.root(), t.record(m)?)?;
     let mut raw = Value::Null;
-    scan(file, |mut doc| {
-        if doc["doc_id"] == t.doc {
-            ensure!(raw.is_null(), "原文快照中有重复编号");
-            raw = doc["raw_text"].take();
-        }
-        Ok(())
+    snapshot.scan(|reader| {
+        scan(reader, |mut doc| {
+            if doc["doc_id"] == t.doc {
+                ensure!(raw.is_null(), "原文快照中有重复编号");
+                raw = doc["raw_text"].take();
+            }
+            Ok(())
+        })
     })?;
     let original = raw.as_str().context("原文快照中没有这篇文档的正文")?;
     let title = field(&row, "title");

@@ -18,7 +18,7 @@ pub use excerpt::{Excerpt, Spelling};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::HashMap, fs, time::SystemTime};
+use std::{collections::HashMap, fs};
 use textflow_compute::{Document, tuning::PairUnit};
 pub(crate) use windows::Basis;
 
@@ -314,15 +314,15 @@ struct Words {
 struct CorpusCacheKey {
     project_id: String,
     run_id: String,
-    stream_key: String,
+    stream: store::archive::TableRef,
     is_yake: bool,
-    prefixes_applied: bool,
-    snapshot_mtime: Option<SystemTime>,
-    snapshot_len: u64,
+    prefixes: Option<Value>,
+    snapshot: store::corpus::Snapshot,
 }
 
 pub(crate) struct CorpusCache {
     key: CorpusCacheKey,
+    receipt: store::corpus::Receipt,
     originals: HashMap<String, Document>,
     words: Vec<(String, Vec<String>)>,
 }
@@ -345,11 +345,16 @@ pub(crate) fn saved_cached(
         .iter()
         .find(|r| field(r, "run_id") == id && matches!(field(r, "status"), "completed" | "partial"))
         .context("找不到原运行记录")?;
-    prepare(source, run, p, cache)?.resolve(target)
+    prepare(source, run, p, cache, CacheScope::Session)?.resolve(target)
+}
+
+pub(super) enum CacheScope {
+    Session,
+    Request,
 }
 
 mod prepared;
-pub(crate) use prepared::prepare;
+pub(super) use prepared::prepare;
 
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn saved(source: &ProjectSource, p: &Value, target: Target) -> Result<Concordance> {

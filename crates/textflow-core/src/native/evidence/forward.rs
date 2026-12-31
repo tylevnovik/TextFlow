@@ -354,21 +354,18 @@ pub(super) fn trace(
         !id.is_empty() && source.matches(field(p, "project_id")),
         "请选择当前项目的一篇文档"
     );
-    let dir = store::child(&store::child(source.root(), "runs")?, rid)?;
-    let original = store::child(&dir, "corpus_snapshot.json")?;
+    let snapshot = store::corpus::Snapshot::for_run(source.root(), run)?;
     let mut doc = None;
     task.step(0.08, "在原运行中核对文档编号")?;
-    scan(
-        std::fs::File::open(original).context("这次运行没有归档语料，请选择使用项目正文的运行")?,
-        task.control,
-        |_, row: Document| {
+    snapshot.scan(|reader| {
+        scan(reader, task.control, |_, row: Document| {
             if row.doc_id == id {
                 ensure!(doc.is_none(), "原运行的文档编号重复，无法确定是哪一篇");
                 doc = Some(row);
             }
             Ok(())
-        },
-    )?;
+        })
+    })?;
     let query = json!({"run_id":rid,"doc_id":id,"mode":"downstream"});
     let pid = field(p, "project_id");
     let Some(doc) = doc else {

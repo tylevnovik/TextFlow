@@ -80,18 +80,21 @@ impl<'a> Target<'a> {
     fn reference(self, doc: &str) -> Value {
         json!({"run_id":self.run,"result_key":self.key,"doc_id":doc})
     }
+    fn record(self, m: &Value) -> Result<&Value> {
+        rows(&m["run_history"])
+            .iter()
+            .find(|r| {
+                r["run_id"] == self.run && matches!(field(r, "status"), "completed" | "partial")
+            })
+            .context("找不到已完成的原运行，请重新载入项目")
+    }
     fn scan(
         self,
         db: &Connection,
         m: &Value,
         mut f: impl FnMut(Value) -> Result<()>,
     ) -> Result<usize> {
-        let run = rows(&m["run_history"])
-            .iter()
-            .find(|r| {
-                r["run_id"] == self.run && matches!(field(r, "status"), "completed" | "partial")
-            })
-            .context("找不到已完成的原运行，请重新载入项目")?;
+        let run = self.record(m)?;
         let (count, bytes) = store::archive::TableRef::find(run, self.key)?.read(db, None, None)?;
         let mut ids = HashSet::new();
         let n = scan(GzDecoder::new(bytes.as_slice()), |row| {

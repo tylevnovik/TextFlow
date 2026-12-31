@@ -41,6 +41,7 @@ fn reject_crossed_equal_length_tables_and_origins_before_decoding() -> Result<()
     let limit = blob.len();
     assert_eq!(table.read(&db, Some(1), Some(limit))?, (1, blob));
     assert_eq!(table.read_origins(&db, links.len())?, links);
+    assert!(table.current(&db)?);
     assert!(table.read(&db, Some(0), None).is_err());
     assert!(table.read(&db, None, Some(limit - 1)).is_err());
     assert!(table.read_origins(&db, links.len() - 1).is_err());
@@ -56,6 +57,7 @@ fn reject_crossed_equal_length_tables_and_origins_before_decoding() -> Result<()
     assert_eq!(switched.len(), limit);
     db.execute("UPDATE artifacts SET payload_json_gz=?1", [&switched])?;
     table.verify(&db)?; // planning checks metadata without fetching rows
+    assert!(table.current(&db).is_err());
     assert!(table.read(&db, None, None).is_err());
     let other = gzip(br#"[["input"],[[[0,1]]]]"#)?;
     db.execute("UPDATE workflow_origins SET payload_gz=?1", [&other])?;
@@ -116,6 +118,7 @@ fn legacy_records_retain_their_own_limits_and_available_identity() -> Result<()>
     )?;
     let table = TableRef::find(&old, "k")?;
     assert_eq!(table.read(&db, Some(0), None)?, (0, bytes));
+    assert!(!table.current(&db)?);
     db.execute("UPDATE artifacts SET run_id='other'", [])?;
     assert!(table.read(&db, None, None).is_err());
     assert!(old["artifacts"][0].get("table_binding_sha256").is_none());

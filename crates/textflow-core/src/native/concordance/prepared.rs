@@ -10,11 +10,12 @@ pub(crate) struct Prepared<'a> {
     postings: Option<HashMap<String, Vec<usize>>>,
 }
 
-pub(crate) fn prepare<'a>(
+pub(in crate::native) fn prepare<'a>(
     source: &ProjectSource,
     run: &Value,
     p: &Value,
     cache: &'a mut Option<CorpusCache>,
+    scope: CacheScope,
 ) -> Result<Prepared<'a>> {
     let id = field(p, "run_id");
     let project_id = field(p, "project_id");
@@ -50,28 +51,38 @@ pub(crate) fn prepare<'a>(
         .unwrap_or(1);
     let expected = textflow_compute::result_key("filtered_documents", usize::try_from(stream)?);
     let basis = Basis::archived(source, run, p)?;
-    let dir = store::child(&store::child(root, "runs")?, id)?;
-    let path = store::child(&dir, "corpus_snapshot.json")?;
-    let meta = fs::metadata(&path).context("找不到原文快照，请检查运行目录")?;
+    let snapshot = store::corpus::Snapshot::for_run(root, run)?;
     let prefixes_applied = run["execution_plan"].get("keyword_prefixes").is_some()
         && phrases::details(&run["execution_plan"], key)
             .is_some_and(textflow_compute::excludes_appended_ngrams);
     let cache_key = CorpusCacheKey {
         project_id: project_id.to_owned(),
         run_id: id.to_owned(),
-        stream_key: expected.clone(),
+        stream: store::archive::TableRef::find(run, &expected)?,
         is_yake: basis.yake.is_some(),
-        prefixes_applied,
-        snapshot_mtime: meta.modified().ok(),
-        snapshot_len: meta.len(),
+        prefixes: prefixes_applied
+            .then(|| run["execution_plan"]["keyword_prefixes"][&expected].clone()),
+        snapshot,
     };
-    if cache.as_ref().is_none_or(|c| c.key != cache_key) {
-        let bytes = fs::read(&path).context("找不到原文快照，请检查运行目录")?;
+    let reuse = match cache.as_ref() {
+        Some(c) if c.key == cache_key => {
+            matches!(scope, CacheScope::Request)
+                || (cache_key.snapshot.current(&c.receipt)?
+                    && cache_key.stream.current(&source.db()?)?)
+        }
+        _ => false,
+    };
+    if !reuse {
+        // Release the obsolete projection and any protected handle before
+        // opening its replacement, even if decoding that replacement fails.
+        *cache = None;
+        let (bytes, receipt) = cache_key.snapshot.load()?;
         let orig_vec = if basis.yake.is_some() {
             yake::originals(&bytes)?
         } else {
             serde_json::from_slice(&bytes).context("无法读取原文快照")?
         };
+        drop(bytes);
         let mut originals = HashMap::with_capacity(orig_vec.len());
         for mut doc in orig_vec {
             let doc_id = std::mem::take(&mut doc.doc_id);
@@ -90,13 +101,20 @@ pub(crate) fn prepare<'a>(
                 d.year = Some(y);
             }
         }
-        prefixes::apply(&dir, &run["execution_plan"], key, &expected, &mut words)?;
+        prefixes::apply(
+            cache_key.snapshot.directory(),
+            &run["execution_plan"],
+            key,
+            &expected,
+            &mut words,
+        )?;
         let words = words
             .into_iter()
             .map(|w| (w.doc_id, w.filtered_tokens))
             .collect();
         *cache = Some(CorpusCache {
             key: cache_key,
+            receipt,
             originals,
             words,
         });

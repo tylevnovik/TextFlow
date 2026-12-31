@@ -2,6 +2,7 @@
 //! The v2 SQLite table has no result_key column. Newly published entries
 //! bind that key and the owner to the exact compressed bytes. No remapping
 //! by row count, preview or current result is permitted.
+use super::checksum;
 use crate::model::rows;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, params};
@@ -19,23 +20,19 @@ pub(in crate::native) struct TableRef {
     origins: Option<String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fetch {
+    Metadata,
+    Check,
+    Read,
+}
+
 fn required(record: &Value, key: &str) -> Result<String> {
     Ok(record[key]
         .as_str()
         .filter(|v| !v.is_empty())
         .with_context(|| format!("归档表缺少有效的 {key}"))?
         .to_owned())
-}
-
-fn checksum(record: &Value, key: &str) -> Result<Option<String>> {
-    let Some(value) = record.get(key) else {
-        return Ok(None);
-    };
-    let digest = value
-        .as_str()
-        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .context("归档摘要格式无效")?;
-    Ok(Some(digest.to_owned()))
 }
 
 impl TableRef {
@@ -126,7 +123,17 @@ impl TableRef {
     }
 
     pub(in crate::native) fn verify(&self, db: &Connection) -> Result<()> {
-        self.query(db, false, None, None).map(|_| ())
+        self.query(db, Fetch::Metadata, None, None).map(|_| ())
+    }
+
+    /// Revalidate a cached projection without retaining a database handle,
+    /// allocating a second BLOB or decoding document rows a second time.
+    pub(in crate::native) fn current(&self, db: &Connection) -> Result<bool> {
+        if self.payload.is_none() {
+            return Ok(false);
+        }
+        self.query(db, Fetch::Check, None, None)?;
+        Ok(true)
     }
 
     /// Bounds apply in SQLite before materializing the BLOB. Callers retain
@@ -137,13 +144,13 @@ impl TableRef {
         max_rows: Option<usize>,
         max_compressed: Option<usize>,
     ) -> Result<(usize, Vec<u8>)> {
-        self.query(db, true, max_rows, max_compressed)
+        self.query(db, Fetch::Read, max_rows, max_compressed)
     }
 
     fn query(
         &self,
         db: &Connection,
-        payload: bool,
+        fetch: Fetch,
         max_rows: Option<usize>,
         max_compressed: Option<usize>,
     ) -> Result<(usize, Vec<u8>)> {
@@ -167,7 +174,7 @@ impl TableRef {
             self.count,
             limit(max_rows),
             limit(max_compressed),
-            payload,
+            fetch != Fetch::Metadata,
             self.node
         ])?;
         let row = result.next()?.with_context(|| {
@@ -177,7 +184,8 @@ impl TableRef {
             )
         })?;
         let count = usize::try_from(row.get::<_, i64>(0)?)?;
-        let data = if payload {
+        let mut data = Vec::new();
+        if fetch != Fetch::Metadata {
             let blob = row.get_ref(1)?.as_blob()?;
             if let Some(expected) = &self.payload {
                 ensure!(
@@ -186,10 +194,10 @@ impl TableRef {
                     self.key
                 );
             }
-            blob.to_vec()
-        } else {
-            Vec::new()
-        };
+            if fetch == Fetch::Read {
+                data = blob.to_vec();
+            }
+        }
         ensure!(result.next()?.is_none(), "归档表编号重复");
         Ok((count, data))
     }
