@@ -5,6 +5,7 @@
 //! (`+fp32+vk-tiled`). All 8 catalog models run in one command buffer submission
 //! per wave with zero external crates and zero runtime DLL downloads.
 
+mod queue;
 mod spirv;
 #[allow(unsafe_code)]
 mod vk;
@@ -736,64 +737,6 @@ impl GpuEncoder {
                         out_buf,
                     ],
                 );
-            }
-        }
-        Ok(())
-    }
-
-    /// Execute one or more waves with dual-slot host/GPU pipelining:
-    /// while wave `w` runs on the GPU, wave `w+1`'s metadata and command buffer
-    /// are recorded in the alternate slot, and wave `w`'s readback is decoded
-    /// while wave `w+1` runs.
-    fn run_waves(
-        &mut self,
-        inputs: &[Input],
-        rows: &[Encoded],
-        waves: &[&[usize]],
-        output: &mut [Prediction],
-    ) -> Result<()> {
-        let use_tiled_attn = self.pipes.attn_all_tiled.is_some();
-
-        // Pre-size shared scratch for the largest wave so no wave reallocates
-        // buffers while the previous wave is still executing on the GPU.
-        let mut max_m_pad = 0usize;
-        let mut max_b_pad = 0usize;
-        let mut max_meta_bytes = 0u64;
-        for &indices in waves {
-            let n_spans = indices.len();
-            let total_tok: usize = indices.iter().map(|&i| rows[i].len()).sum();
-            let num_tiles: usize = if use_tiled_attn {
-                indices.iter().map(|&i| rows[i].len().div_ceil(8)).sum()
-            } else {
-                0
-            };
-            let m_pad = total_tok.next_multiple_of(64);
-            let b_pad = n_spans.next_multiple_of(64);
-            max_m_pad = max_m_pad.max(m_pad);
-            max_b_pad = max_b_pad.max(b_pad.max(n_spans));
-            max_meta_bytes =
-                max_meta_bytes.max(((total_tok * 4 + n_spans * 2 + num_tiles * 2) * 4) as u64);
-        }
-        self.ensure_scratch(max_m_pad, max_b_pad, max_meta_bytes)?;
-
-        let mut cur_meta = self.record_wave(0, rows, waves[0])?;
-        self.ctx.submit_slot(0)?;
-
-        for w in 0..waves.len() {
-            let cur_slot = w & 1;
-            let next_meta = if w + 1 < waves.len() {
-                let next_slot = (w + 1) & 1;
-                Some((next_slot, self.record_wave(next_slot, rows, waves[w + 1])?))
-            } else {
-                None
-            };
-            self.ctx.wait_slot(cur_slot)?;
-            if let Some((next_slot, _)) = &next_meta {
-                self.ctx.submit_slot(*next_slot)?;
-            }
-            self.decode_wave(cur_slot, inputs, rows, waves[w], &cur_meta, output)?;
-            if let Some((_, meta)) = next_meta {
-                cur_meta = meta;
             }
         }
         Ok(())

@@ -1,6 +1,9 @@
 //! Vulkan keeps the original order of valid sequences. Its wave size is a
 //! device limit, independent of CPU bucket costs and logical request batches.
-use super::GpuEncoder;
+use super::{
+    GpuEncoder,
+    queue::{self, Queue},
+};
 use crate::{encode::Encoded, specialized::valid_indices};
 use anyhow::Result;
 use textflow_neural::{Input, Prediction};
@@ -33,12 +36,59 @@ impl GpuEncoder {
         rows: &[Encoded],
         output: &mut [Prediction],
     ) -> Result<()> {
+        // Check before growing scratch or writing any host-mapped metadata.
+        self.ctx.ensure_usable()?;
         let valid = valid_indices(rows);
         let waves = plan(rows, &valid, self.max_wave_tokens());
         if waves.is_empty() {
             return Ok(());
         }
         self.run_waves(inputs, rows, &waves, output)
+    }
+    /// Execute one or more waves with dual-slot host/GPU pipelining:
+    /// while wave `w` runs on the GPU, wave `w+1`'s metadata and command buffer
+    /// are recorded in the alternate slot, and wave `w`'s readback is decoded
+    /// while wave `w+1` runs.
+    fn run_waves(
+        &mut self,
+        inputs: &[Input],
+        rows: &[Encoded],
+        waves: &[&[usize]],
+        output: &mut [Prediction],
+    ) -> Result<()> {
+        let use_tiled_attn = self.pipes.attn_all_tiled.is_some();
+
+        // Pre-size shared scratch for the largest wave so no wave reallocates
+        // buffers while the previous wave is still executing on the GPU.
+        let mut max_m_pad = 0usize;
+        let mut max_b_pad = 0usize;
+        let mut max_meta_bytes = 0u64;
+        for &indices in waves {
+            let n_spans = indices.len();
+            let total_tok: usize = indices.iter().map(|&i| rows[i].len()).sum();
+            let num_tiles: usize = if use_tiled_attn {
+                indices.iter().map(|&i| rows[i].len().div_ceil(8)).sum()
+            } else {
+                0
+            };
+            let m_pad = total_tok.next_multiple_of(64);
+            let b_pad = n_spans.next_multiple_of(64);
+            max_m_pad = max_m_pad.max(m_pad);
+            max_b_pad = max_b_pad.max(b_pad.max(n_spans));
+            max_meta_bytes =
+                max_meta_bytes.max(((total_tok * 4 + n_spans * 2 + num_tiles * 2) * 4) as u64);
+        }
+        self.ensure_scratch(max_m_pad, max_b_pad, max_meta_bytes)?;
+
+        // Keep the queue handle alive independently of the encoder borrow.
+        let queue = self.ctx.clone();
+        queue::execute(
+            &queue,
+            self,
+            waves,
+            |gpu, slot, indices| gpu.record_wave(slot, rows, indices),
+            |gpu, slot, indices, meta| gpu.decode_wave(slot, inputs, rows, indices, meta, output),
+        )
     }
 }
 

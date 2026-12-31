@@ -4,11 +4,15 @@
 //! `LOAD_LIBRARY_SEARCH_SYSTEM32` (never PATH or the working directory).
 #![allow(clippy::too_many_arguments, dead_code)]
 
+use super::queue::{Queue, Submission};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     ptr,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicI32, Ordering},
+    },
 };
 
 pub(super) const VK_SUCCESS: i32 = 0;
@@ -835,6 +839,7 @@ pub(super) struct ContextInner {
     destroy_instance: FnDestroyInstance,
     device: *mut c_void,
     queue: *mut c_void,
+    drain_error: AtomicI32,
     fns: DevFns,
     mem_props: VkPhysicalDeviceMemoryProperties,
     pipe_cache: u64,
@@ -1536,6 +1541,7 @@ impl VkContext {
             destroy_instance,
             device,
             queue,
+            drain_error: AtomicI32::new(VK_SUCCESS),
             fns,
             mem_props,
             pipe_cache,
@@ -1972,7 +1978,22 @@ impl VkContext {
         self.copy_buffer_slot(0, src, src_off, dst, dst_off, size);
     }
 
-    pub(super) fn submit_slot(&self, slot: usize) -> Result<()> {
+    pub(super) fn submit_and_wait(&self) -> Result<()> {
+        Submission::start(self, 0)?.wait()
+    }
+}
+
+impl Queue for VkContext {
+    fn ensure_usable(&self) -> Result<()> {
+        let rc = self.inner.drain_error.load(Ordering::Relaxed);
+        ensure!(
+            rc == VK_SUCCESS,
+            "Vulkan 队列未能排空 ({rc})，请重新启动推理进程"
+        );
+        Ok(())
+    }
+
+    fn submit_slot(&self, slot: usize) -> Result<()> {
         let cmd = self.inner.cmd_bufs[slot];
         let fence = self.inner.fences[slot];
         let rc = unsafe { (self.inner.fns.end_cmd_buf)(cmd) };
@@ -1995,7 +2016,7 @@ impl VkContext {
         Ok(())
     }
 
-    pub(super) fn wait_slot(&self, slot: usize) -> Result<()> {
+    fn wait_slot(&self, slot: usize) -> Result<()> {
         let fence = self.inner.fences[slot];
         let rc =
             unsafe { (self.inner.fns.wait_for_fences)(self.inner.device, 1, &fence, 1, u64::MAX) };
@@ -2003,8 +2024,12 @@ impl VkContext {
         Ok(())
     }
 
-    pub(super) fn submit_and_wait(&self) -> Result<()> {
-        self.submit_slot(0)?;
-        self.wait_slot(0)
+    fn drain_or_disable(&self) {
+        // A failed submit may have reset the fence without signalling it.
+        // Wait on the queue itself, before any command or buffer is reused.
+        let rc = unsafe { (self.inner.fns.queue_wait_idle)(self.inner.queue) };
+        if rc != VK_SUCCESS {
+            self.inner.drain_error.store(rc, Ordering::Relaxed);
+        }
     }
 }
