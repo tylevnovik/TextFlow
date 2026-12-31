@@ -175,6 +175,9 @@ impl Archive<'_> {
             "path":format!("project.db:artifacts/{id}/payload"),"preview_path":format!("project.db:artifacts/{id}/preview"),
             "row_count":t.count,"preview_rows":preview}));
         let record = self.records.last_mut().unwrap();
+        if kind == "table" {
+            store::archive::seal(record, &t.data, t.lineage.as_ref().map(|v| v.as_slice()))?;
+        }
         if let Some(label) = &t.sheet_label {
             record["sheet_label"] = json!(label);
         }

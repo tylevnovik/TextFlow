@@ -243,22 +243,48 @@ pub(super) fn select(
     info["storage"] = mode.into();
     info["created_at"] = store::now()?.into();
     task.commit("准备保存表格", "记录项目数据源")?;
-    store::mutate(root, pid, |db, m| {
-        if mode == "reference" {
-            store::atomic(
-                &granted(workspace, pid, &id, true)?,
-                &json!({"path":path,"binding":store::digest(&info)?}),
-            )?;
-        }
-        record(
-            db,
-            m,
-            &info,
-            (mode == "snapshot").then_some(stored.as_slice()),
-        )?;
-        Ok(json!({"project_id":pid,"node_id":node,"source":info,"draft":request["draft"]}))
-    })
+    save_source(workspace, root, pid, &info, &path, &stored)?;
+    Ok(json!({"project_id":pid,"node_id":node,"source":info,"draft":request["draft"]}))
 }
+
+/// A host grant must exist before the project can reference it. Roll back
+/// only a grant created here, and never roll it back after SQLite committed.
+fn save_source(
+    workspace: &Path,
+    root: &Path,
+    project: &str,
+    info: &Value,
+    original: &Path,
+    snapshot: &[u8],
+) -> Result<()> {
+    let reference = info["storage"] == "reference";
+    let mut created = None;
+    let result = store::mutate(root, project, |db, m| {
+        record(db, m, info, (!reference).then_some(snapshot))?;
+        if reference {
+            let path = granted(workspace, project, field(info, "id"), true)?;
+            store::save_new(
+                &path,
+                &json!({"path":original,"binding":store::digest(info)?}),
+            )?;
+            created = Some(path);
+        }
+        Ok(())
+    });
+    if let Err(error) = &result
+        && !error.is::<crate::outcome::Committed>()
+        && let Some(path) = created
+        && let Err(io) = std::fs::remove_file(&path)
+        && io.kind() != std::io::ErrorKind::NotFound
+    {
+        return result
+            .with_context(|| format!("未能清理本次表格路径授权 {}（{io}）", path.display()));
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests;
 
 pub(super) fn read(
     db: &Connection,

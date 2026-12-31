@@ -371,6 +371,7 @@ pub fn execute(
         } = &product;
         let mut trace = history::trace(&plan, report, &workflow_hash, &dictionary_hash, compile_ms);
         trace["execution_hash"] = json!(execution_hash);
+        trace["corpus_sha256"] = json!(scope.corpus_sha256);
         trace["project_name"] = json!(title);
         trace["report_notes"] = json!(report_notes);
         trace["token_count"] = json!(report.token_count);

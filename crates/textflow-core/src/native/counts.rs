@@ -49,17 +49,10 @@ impl SavedCounts {
         let mut db = source.db()?;
         let tx = db.transaction()?;
         for (i, key) in keys.iter().copied().enumerate() {
-            let artifact = rows(&record["artifacts"])
-                .iter()
-                .find(|a| a["result_key"] == key && a["kind"] == "table")
-                .with_context(|| format!("这次运行没有保存 {key}"))?;
-            let (n,bytes):(i64,Vec<u8>)=tx.query_row(
-                "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND node_id=?3 AND kind='table'",
-                [field(artifact,"artifact_id"),run,field(artifact,"node_id")],|r|Ok((r.get(0)?,r.get(1)?))
-            ).context("对照表已移除或所属节点不符")?;
+            let (n, bytes) = store::archive::TableRef::find(record, key)?.read(&tx, None, None)?;
             let decoder = BufReader::new(GzDecoder::new(&bytes[..]));
             counts
-                .read_reader(i, decoder, usize::try_from(n)?)
+                .read_reader(i, decoder, n)
                 .with_context(|| format!("无法对照 {key}"))?;
         }
         tx.commit()?;

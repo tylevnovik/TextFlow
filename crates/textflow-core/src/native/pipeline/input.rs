@@ -21,6 +21,7 @@ pub struct Scope {
     pub count: usize,
     pub sample: Vec<Value>,
     pub summary: String,
+    pub corpus_sha256: String,
 }
 
 /// The corpus snapshot is the full original projection (including unknown
@@ -94,8 +95,9 @@ impl Scope {
                     || p.options.keyness.is_some()
                     || p.options.keyword_method != textflow_compute::KeywordMethod::Tfidf
             });
-        let mut out =
-            BufWriter::with_capacity(65536, File::create_new(dir.join("corpus_snapshot.json"))?);
+        let file = File::create_new(dir.join("corpus_snapshot.json"))?;
+        let mut snapshot = crate::native::store::DigestIo::new(file);
+        let mut out = BufWriter::with_capacity(65536, &mut snapshot);
         let mut writer = serde_json::Serializer::new(&mut out);
         let mut seq = writer.serialize_seq(None)?;
         plan.selection.scan(db, |row|{
@@ -114,6 +116,8 @@ impl Scope {
         })?;
         seq.end()?;
         out.flush()?;
+        drop(out);
+        let corpus_sha256 = crate::native::table_source::hex(snapshot.finish());
         control.check()?;
         let count = documents.len();
         if count == 0
@@ -145,6 +149,7 @@ impl Scope {
                 count,
                 sample,
                 summary,
+                corpus_sha256,
             },
             Query {
                 documents,

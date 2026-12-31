@@ -66,10 +66,7 @@ pub(super) fn data(db: &Connection, run: &Value, key: &str) -> Result<Vec<Value>
     Ok(values)
 }
 fn links(db: &Connection, run: &Value, a: &Value) -> Result<LinkMap> {
-    let bytes:Vec<u8>=db.query_row(
-        "SELECT payload_gz FROM workflow_origins WHERE artifact_id=?1 AND run_id=?2 AND length(payload_gz)<=?3",
-        rusqlite::params![field(a,"artifact_id"),field(run,"run_id"),MAX_ARCHIVE as i64],|r|r.get(0)
-    ).context("该产物的来源索引不可用")?;
+    let bytes = store::archive::TableRef::from_record(run, a)?.read_origins(db, MAX_ARCHIVE)?;
     let map: LinkMap = archived(&bytes)?;
     ensure!(a["row_count"] == map.1.len(), "来源索引与归档表行数不符");
     Ok(map)
@@ -526,14 +523,5 @@ pub(super) fn trace(
 }
 
 fn table_blob(db: &Connection, run: &Value, key: &str) -> Result<(usize, Vec<u8>)> {
-    let a = header(run, key).with_context(|| format!("原运行缺少表「{key}」"))?;
-    let (len,bytes):(i64,Vec<u8>)=db.query_row(
-        "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table' AND length(payload_json_gz)<=?3",
-        rusqlite::params![field(a,"artifact_id"),field(run,"run_id"),MAX_ARCHIVE as i64],|r|Ok((r.get(0)?,r.get(1)?))
-    ).with_context(||format!("无法读取原运行中「{key}」的快照"))?;
-    ensure!(
-        a["row_count"] == len && len >= 0,
-        "归档表「{key}」的行数与原运行不符"
-    );
-    Ok((usize::try_from(len)?, bytes))
+    store::archive::TableRef::find(run, key)?.read(db, None, Some(MAX_ARCHIVE))
 }

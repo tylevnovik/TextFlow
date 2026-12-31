@@ -8,12 +8,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
+
+pub(super) mod archive;
+pub(super) mod corpus;
 
 const PENDING: &str = "native_pending_v1";
 const METADATA: [&str; 3] = ["import_template", "corpus_views", "ingestion_specs"];
@@ -28,6 +31,17 @@ pub(crate) fn digest(payload: &Value) -> Result<String> {
         write!(&mut s, "{b:02x}")?;
     }
     Ok(s)
+}
+
+fn checksum(record: &Value, key: &str) -> Result<Option<String>> {
+    let Some(value) = record.get(key) else {
+        return Ok(None);
+    };
+    let digest = value
+        .as_str()
+        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        .context("归档摘要格式无效")?;
+    Ok(Some(digest.to_owned()))
 }
 
 pub(super) fn id(prefix: &str) -> String {
@@ -84,10 +98,29 @@ fn write_atomic<T>(path: &Path, write: impl FnOnce(&mut File) -> Result<T>) -> R
     Ok(reply)
 }
 
-/// Hash the buffered writes actually accepted by the file. The digest lets
-/// the next workspace projection verify the value without parsing it again.
-struct ManifestWriter<'a>(&'a mut File, Sha256);
-impl Write for ManifestWriter<'_> {
+/// Hash exactly the bytes accepted by the inner stream. Place buffering
+/// outside this adapter so both snapshots and manifests hash whole blocks.
+pub(super) struct DigestIo<T>(T, Sha256);
+
+impl<T> DigestIo<T> {
+    pub(super) fn new(inner: T) -> Self {
+        Self(inner, Sha256::new())
+    }
+
+    pub(super) fn finish(self) -> [u8; 32] {
+        self.1.finalize().into()
+    }
+}
+
+impl<T: Read> Read for DigestIo<T> {
+    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(bytes)?;
+        self.1.update(&bytes[..n]);
+        Ok(n)
+    }
+}
+
+impl<T: Write> Write for DigestIo<T> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let n = self.0.write(bytes)?;
         self.1.update(&bytes[..n]);
@@ -259,9 +292,9 @@ fn publish(
         digest
     } else {
         write_atomic(&path, |file| {
-            let mut writer = ManifestWriter(file, Sha256::new());
+            let mut writer = DigestIo::new(file);
             write_json(&mut writer, m)?;
-            Ok(writer.1.finalize().into())
+            Ok(writer.finish())
         })?
     };
     db.execute("DELETE FROM schema_meta WHERE key=?1", [PENDING])?;

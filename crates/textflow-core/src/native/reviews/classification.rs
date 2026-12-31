@@ -80,26 +80,22 @@ impl<'a> Target<'a> {
     fn reference(self, doc: &str) -> Value {
         json!({"run_id":self.run,"result_key":self.key,"doc_id":doc})
     }
+    fn record(self, m: &Value) -> Result<&Value> {
+        rows(&m["run_history"])
+            .iter()
+            .find(|r| {
+                r["run_id"] == self.run && matches!(field(r, "status"), "completed" | "partial")
+            })
+            .context("找不到已完成的原运行，请重新载入项目")
+    }
     fn scan(
         self,
         db: &Connection,
         m: &Value,
         mut f: impl FnMut(Value) -> Result<()>,
     ) -> Result<usize> {
-        let run = rows(&m["run_history"])
-            .iter()
-            .find(|r| {
-                r["run_id"] == self.run && matches!(field(r, "status"), "completed" | "partial")
-            })
-            .context("找不到已完成的原运行，请重新载入项目")?;
-        let artifact = rows(&run["artifacts"])
-            .iter()
-            .find(|a| a["kind"] == "table" && a["result_key"] == self.key)
-            .context("本次运行未保存该分类表")?;
-        let (count,bytes):(i64,Vec<u8>)=db.query_row(
-            "SELECT row_count,payload_json_gz FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table'",
-            [field(artifact,"artifact_id"),self.run],|r| Ok((r.get(0)?,r.get(1)?))
-        ).context("未找到原分类结果归档")?;
+        let run = self.record(m)?;
+        let (count, bytes) = store::archive::TableRef::find(run, self.key)?.read(db, None, None)?;
         let mut ids = HashSet::new();
         let n = scan(GzDecoder::new(bytes.as_slice()), |row| {
             let id = field(&row, "doc_id");
@@ -109,7 +105,7 @@ impl<'a> Target<'a> {
             );
             f(row)
         })?;
-        ensure!(usize::try_from(count)? == n, "归档结果数量不符，请检查项目");
+        ensure!(count == n, "归档结果数量不符，请检查项目");
         Ok(n)
     }
 }

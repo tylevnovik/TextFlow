@@ -1,21 +1,21 @@
 use super::*;
-use concordance::Spelling;
+use concordance::{CacheScope, Spelling};
 
 impl Walk<'_> {
-    fn original(&mut self, rid: &str, id: &str) -> Result<&Document> {
+    fn original(&mut self, run: &Value, id: &str) -> Result<&Document> {
+        let rid = field(run, "run_id");
         if !self.originals.contains_key(rid) {
-            let dir = store::child(&store::child(self.source.root(), "runs")?, rid)?;
-            let path = store::child(&dir, "corpus_snapshot.json")?;
-            let f = std::fs::File::open(path).context("原运行没有可用的语料快照")?;
-            let docs: Vec<Document> =
-                serde_json::from_reader(BufReader::new(f)).context("原文快照不可读")?;
+            let snapshot = store::corpus::Snapshot::for_run(self.source.root(), run)?;
             let mut map = HashMap::new();
-            for d in docs {
-                ensure!(
-                    !d.doc_id.is_empty() && map.insert(d.doc_id.clone(), d).is_none(),
-                    "快照中的文档编号缺失或重复"
-                );
-            }
+            snapshot.scan(|reader| {
+                crate::table::stream::scan(reader, self.control, |_, d: Document| {
+                    ensure!(
+                        !d.doc_id.is_empty() && map.insert(d.doc_id.clone(), d).is_none(),
+                        "快照中的文档编号缺失或重复"
+                    );
+                    Ok(())
+                })
+            })?;
             self.originals.insert(rid.into(), map);
         }
         self.originals[rid]
@@ -45,7 +45,13 @@ impl Walk<'_> {
         let mut storage = if batch { self.cache.take() } else { None };
         let request = json!({"run_id":rid,"project_id":self.pid,"result_key":key});
         let lookup = if batch {
-            let mut lookup = concordance::prepare(self.source, run, &request, &mut storage)?;
+            let mut lookup = concordance::prepare(
+                self.source,
+                run,
+                &request,
+                &mut storage,
+                CacheScope::Request,
+            )?;
             lookup.index_terms(
                 ids.iter()
                     .filter_map(|&i| table.get(i))
@@ -79,7 +85,14 @@ impl Walk<'_> {
                     let mut p = request.clone();
                     p["target"] = json!(&query);
                     p["expected_count"] = row["cooccurrence_count"].clone();
-                    concordance::prepare(self.source, run, &p, &mut self.cache)?.resolve(query)?
+                    concordance::prepare(
+                        self.source,
+                        run,
+                        &p,
+                        &mut self.cache,
+                        CacheScope::Request,
+                    )?
+                    .resolve(query)?
                 };
                 let mut hits = 0;
                 let mut matched = 0;
@@ -177,7 +190,7 @@ impl Walk<'_> {
             }
             for &name in &keys {
                 let id = field(row, name);
-                let d = self.original(rid, id)?;
+                let d = self.original(run, id)?;
                 let mut e = entry.clone();
                 e["doc_id"] = id.into();
                 e["title"] = json!(d.title);
