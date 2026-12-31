@@ -3,7 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod frame;
+mod handshake;
+mod request;
 mod vectors;
+
+pub use handshake::{Handshake, HandshakeError};
+pub use request::{ReplyFormat, Request};
 
 pub const PROTOCOL: u32 = 2;
 pub const MAX_BATCH: usize = 64;
@@ -17,7 +23,12 @@ pub const MAX_GROUP_ROWS: usize = 128;
 // independent of the wire protocol and the version of the desktop app.
 const SPECIALIZED_REVISION: &str = "3";
 const SPECIALIZED_GPU_REVISION: &str = "2";
+// Fixed engines must match the versions shipped with the verified runtime.
+// Keep the original cache namespaces stable while rejecting unrelated workers.
+pub const RTEN_ENGINE: &str = "rten/0.28.0";
 pub const RTEN_PARALLEL_ENGINE: &str = "rten_parallel/0.28.0+pack";
+pub const ORT_ENGINE: &str = "ort/1.24.4";
+pub const DIRECTML_ENGINE: &str = "directml/1.15.4+ort/1.24.4";
 
 /// Local feature class for the vector cache. The host needs to compute this
 /// before launching a worker, including on machines with no installed models.
@@ -97,21 +108,17 @@ impl Backend {
     }
 
     pub fn accepts(self, engine: &str) -> bool {
-        if self == Self::RtenParallel {
-            return engine == RTEN_PARALLEL_ENGINE;
-        }
-        if self.specialized_gpu() {
-            return self.gpu_precision(engine).is_some();
-        }
-        if self.specialized() {
-            return engine
+        match self {
+            Self::Rten => engine == RTEN_ENGINE,
+            Self::RtenParallel => engine == RTEN_PARALLEL_ENGINE,
+            Self::Ort => engine == ORT_ENGINE,
+            Self::Directml => engine == DIRECTML_ENGINE,
+            Self::SpecializedGpu => self.gpu_precision(engine).is_some(),
+            Self::Specialized | Self::SpecializedQ8 => engine
                 .strip_prefix(&self.cache_namespace())
                 .and_then(|rest| rest.strip_prefix('+'))
-                .is_some_and(|kernel| !kernel.trim().is_empty());
+                .is_some_and(|kernel| !kernel.trim().is_empty()),
         }
-        engine
-            .split_once('/')
-            .is_some_and(|(name, version)| name == self.name() && !version.trim().is_empty())
     }
 
     /// Require the worker to confirm the numerical policy used for the cache

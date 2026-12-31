@@ -2,23 +2,16 @@ use super::{Options, Task, corpus::Corpus};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::{
-    io::{BufRead, Read, Write},
+    io::{BufRead, Write},
     time::Instant,
 };
-use textflow_neural::{FRAME_BYTES, PROTOCOL, Prediction, Reply};
+use textflow_neural::{HandshakeError, PROTOCOL, Prediction, Reply, ReplyFormat, frame};
 
 fn read(input: &mut impl BufRead, buffer: &mut Vec<u8>) -> Result<Reply> {
-    buffer.clear();
-    let size = input
-        .by_ref()
-        .take(FRAME_BYTES as u64 + 1)
-        .read_until(b'\n', buffer)?;
-    ensure!(size > 0, "Worker closed stdout");
-    ensure!(
-        buffer.last() == Some(&b'\n'),
-        "Incomplete or oversized worker reply"
-    );
-    let message = serde_json::from_slice(buffer).context("Invalid worker reply")?;
+    let payload = frame::read(input, buffer)
+        .context("Incomplete or oversized worker reply")?
+        .context("Worker closed stdout")?;
+    let message = serde_json::from_slice(payload).context("Invalid worker reply")?;
     if let Reply::Error { message } = message {
         bail!("Worker error: {message}")
     }
@@ -96,34 +89,40 @@ pub(super) fn run(
     mut progress: impl FnMut(),
 ) -> Result<Value> {
     let mut buffer = Vec::new();
-    let Reply::Ready {
-        protocol,
-        engine,
-        fingerprint,
-    } = read(&mut input, &mut buffer)?
-    else {
-        bail!("Expected ready handshake")
-    };
+    let reply = read(&mut input, &mut buffer)?;
     let startup = start.elapsed();
-    ensure!(
-        protocol == PROTOCOL && protocol == 2,
-        "Expected worker protocol 2, received {protocol}"
-    );
-    ensure!(
-        options
-            .backend
-            .accepts_model(&engine, &options.model.id, &options.model.precision),
-        "Requested {}, got {engine}",
-        options.backend.name()
-    );
+    let handshake = reply
+        .into_handshake(
+            options.backend,
+            &options.model.id,
+            &options.model.precision,
+            None,
+            false,
+        )
+        .map_err(|error| match error {
+            HandshakeError::UnexpectedEvent | HandshakeError::Profile => {
+                anyhow::anyhow!("Expected ready handshake")
+            }
+            HandshakeError::Protocol => anyhow::anyhow!("Expected worker protocol {PROTOCOL}"),
+            HandshakeError::Engine => anyhow::anyhow!(
+                "Requested {} but received a different engine",
+                options.backend.name()
+            ),
+            HandshakeError::Fingerprint => anyhow::anyhow!("Invalid model fingerprint"),
+        })?;
+    let engine = handshake.engine;
+    let fingerprint = handshake.fingerprint;
+    let expected_format = if options.compact() {
+        ReplyFormat::Vectors {
+            dimensions: options.model.dimensions,
+        }
+    } else {
+        ReplyFormat::Predictions
+    };
     let (requested, activation_quantization) = options
         .backend
         .precision(&options.model.id, &options.model.precision);
     let precision = options.backend.gpu_precision(&engine).unwrap_or(requested);
-    ensure!(
-        fingerprint.len() == 64 && fingerprint.bytes().all(|b| b.is_ascii_hexdigit()),
-        "Invalid model fingerprint"
-    );
     progress();
     let mut seconds = Vec::with_capacity(options.repeats + 1);
     let mut expected_tokens = None;
@@ -136,15 +135,10 @@ pub(super) fn run(
             output.write_all(&frame.bytes)?;
             output.flush()?;
             let reply = read(&mut input, &mut buffer)?;
-            let expected_format = match &reply {
-                Reply::Vectors { dimensions, .. } => {
-                    options.compact() && *dimensions == options.model.dimensions
-                }
-                Reply::Predictions { .. } => !options.compact(),
-                _ => false,
-            };
-            ensure!(expected_format, "Unexpected reply format or dimensions");
-            let rows = reply.into_predictions().map_err(anyhow::Error::msg)?;
+            let rows = expected_format
+                .decode(reply)
+                .map_err(anyhow::Error::msg)
+                .context("Unexpected reply format, dimensions or values")?;
             ensure!(
                 rows.len() == frame.count,
                 "Expected {} rows, got {}",
@@ -183,7 +177,7 @@ pub(super) fn run(
     let tokens = expected_tokens.context("Missing token count")?;
     let l2_error = (options.model.task == Task::Embedding).then_some(norm_error);
     Ok(json!({
-        "protocol":protocol,"model":options.model.id,"task":options.model.task,
+        "protocol":PROTOCOL,"model":options.model.id,"task":options.model.task,
         "precision":precision,"source_precision":options.model.precision,
         "activation_quantization":activation_quantization,
         "reply_format":if options.compact() { "f32_le_base64" } else { "json" },
