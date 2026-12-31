@@ -274,8 +274,10 @@ impl Studio {
         Command { op, mut data }: Command,
         control: engine::RunControl,
     ) -> anyhow::Result<Receiver<Event>> {
-        if op == Op::CompareRuns {
-            self.coach_compare_request(&mut data);
+        if op == Op::CompareRuns
+            && let Some(probe) = self.comparison_probe(&data)
+        {
+            probe.supply_if_absent(&mut data);
         }
         self.workshop_request(op, &data);
         self.worker.submit(op, data, control)

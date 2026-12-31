@@ -335,8 +335,12 @@ impl Studio {
         w.focus(&self.focus, cx);
         cx.notify()
     }
-    pub(crate) fn coach_compare_request(&self, data: &mut Value) {
+    pub(crate) fn comparison_probe(
+        &self,
+        data: &Value,
+    ) -> Option<textflow_core::engine::RowMatch<'static>> {
         if self.practice_active()
+            && data["project_id"] == self.pid()
             && self.coach.project == self.pid()
             && let Some(b) = &self.coach.book
             && b.track == Track::Example
@@ -346,7 +350,9 @@ impl Studio {
             && data["left_run_id"] == b.first
             && data["right_run_id"] == latest(self)
         {
-            data["match_rows"] = readout::keyword_query();
+            Some(readout::keyword_query())
+        } else {
+            None
         }
     }
     pub(crate) fn coach_observe(&mut self, op: Op, v: &Value) {
@@ -391,8 +397,7 @@ impl Studio {
         {
             b.compared = run;
             if let Some(e) = &mut b.keyword_example {
-                let counts = &v["matched_rows"];
-                e.counts = counts["left"].as_u64().zip(counts["right"].as_u64());
+                e.counts = readout::keyword_query().counts(v);
             }
             // Wait for the matched keyword rows from this very comparison,
             // even when the underlying lesson immediately advances to export.

@@ -144,10 +144,16 @@ fn exact_count(rows: &Value, expected: u64, column: &str, value: &str) -> Option
     }
     Some(data.iter().filter(|row| row[column] == value).count() as i64)
 }
-fn matching_rows(db: &rusqlite::Connection, run: &Value, query: &Value) -> Option<i64> {
-    let key = query["table"].as_str()?;
-    let column = query["column"].as_str()?;
-    let text = query["value"].as_str()?;
+fn matching_rows(
+    db: &rusqlite::Connection,
+    run: &Value,
+    query: crate::engine::RowMatch<'_>,
+) -> Option<i64> {
+    let crate::engine::RowMatch {
+        table: key,
+        column,
+        value: text,
+    } = query;
     let mut tables = rows(&run["artifacts"])
         .iter()
         .filter(|a| a["result_key"] == key && a["kind"] == "table" && a["run_id"] == run["run_id"]);
@@ -201,7 +207,7 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
         limit,
         field(p, "term").trim(),
     );
-    if let Some(query) = p.get("match_rows")
+    if let Some(query) = crate::engine::RowMatch::requested(p)
         && let Some(conn) = db.as_ref()
         && let (Some(a), Some(b)) = (
             matching_rows(conn, left, query),
@@ -209,6 +215,7 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
         )
     {
         result["matched_rows"] = metric(a, b);
+        result["matched_rows"]["query"] = json!(query);
     }
     let queries = search::compare(db.as_ref(), left, right);
     if !queries.is_empty() {

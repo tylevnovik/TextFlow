@@ -10,8 +10,10 @@ use std::{
 };
 
 mod action;
+mod compare;
 pub use action::Action;
 pub(crate) use action::Route;
+pub use compare::RowMatch;
 
 /// Premultiplied pixels prepared on the project worker, ready for the
 /// desktop renderer without a second decode on the event loop.

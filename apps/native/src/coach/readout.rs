@@ -588,8 +588,12 @@ impl KeywordExample {
     }
 }
 
-pub(super) fn keyword_query() -> Value {
-    serde_json::json!({"table":key(2),"column":"keyword","value":phrase(2)})
+pub(super) fn keyword_query() -> textflow_core::engine::RowMatch<'static> {
+    textflow_core::engine::RowMatch {
+        table: key(2),
+        column: "keyword",
+        value: phrase(2),
+    }
 }
 
 pub(super) fn keyword_example(s: &Studio) -> Option<KeywordExample> {
