@@ -27,6 +27,8 @@ mod resume;
 mod standardize;
 #[path = "composition/summaries.rs"]
 mod summaries;
+#[path = "composition/versions.rs"]
+mod versions;
 
 struct Case {
     session: Session,

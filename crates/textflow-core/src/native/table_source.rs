@@ -39,9 +39,12 @@ fn extension(path: &Path) -> Result<String> {
     Ok(ext)
 }
 pub(super) fn sha(bytes: &[u8]) -> String {
+    hex(Sha256::digest(bytes).into())
+}
+pub(super) fn hex(bytes: [u8; 32]) -> String {
     use std::fmt::Write;
     let mut hash = String::with_capacity(64);
-    for byte in Sha256::digest(bytes) {
+    for byte in bytes {
         write!(hash, "{byte:02x}").unwrap();
     }
     hash

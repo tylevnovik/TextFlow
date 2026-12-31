@@ -1,6 +1,7 @@
 mod filter;
 mod program;
 mod substitutions;
+pub(crate) mod versions;
 mod words;
 use crate::{
     Audit, ConflictResolution, Document, Kind, LanguageMode, NormalizationOrder, Options,
@@ -658,7 +659,12 @@ impl<'a> Program<'a> {
         split(&text[last..], parts)
     }
 
-    fn tokenize(&self, text: &str, doc: &mut Prepared) -> Result<Vec<String>> {
+    fn tokenize(
+        &self,
+        text: &str,
+        doc: &mut Prepared,
+        record: &mut impl versions::Capture,
+    ) -> Result<Vec<String>> {
         let o = self.options;
         let mut parts = Vec::new();
         let legacy = o.phrase_matching == PhraseMatching::Legacy;
@@ -778,6 +784,7 @@ impl<'a> Program<'a> {
             doc.early.unrecognized += missed(&plain[last..]);
         }
         let n = parts.len();
+        record.segmented(&parts);
         parts.retain(|t| t.chars().count() >= o.min_token_length_before_filter);
         doc.early.before_filter_length = n - parts.len();
         if o.enable_ngrams {
@@ -884,7 +891,14 @@ impl<'a> Program<'a> {
         doc.keyword_end = doc.keyword_end.map(|_| kept);
     }
 
-    pub fn prepare(&self, (index, row): (usize, Document)) -> Result<Prepared> {
+    pub fn prepare(&self, input: (usize, Document)) -> Result<Prepared> {
+        self.prepare_captured(input, &mut ())
+    }
+    fn prepare_captured(
+        &self,
+        (index, row): (usize, Document),
+        capture: &mut impl versions::Capture,
+    ) -> Result<Prepared> {
         let mut doc = Prepared {
             synthetic_title: row.synthetic_title(),
             id: row.doc_id.into(),
@@ -908,11 +922,14 @@ impl<'a> Program<'a> {
                 doc.early.input_empty = raw.trim().is_empty();
                 let original = record.then(|| raw.chars().take(350).collect::<String>());
                 let text = clean(raw, self.options);
+                capture.clean(&text);
                 doc.early.clean_empty = text.trim().is_empty();
                 let clean = record.then(|| text.chars().take(350).collect::<String>());
                 let normalized = self.normalize(text, &mut doc)?;
                 doc.early.normalized_empty = normalized.is_empty();
-                let tokens = self.tokenize(&normalized, &mut doc)?;
+                capture.normalized(&normalized);
+                let tokens = self.tokenize(&normalized, &mut doc, capture)?;
+                capture.tokens(&tokens);
                 let mut preview=record.then(||Box::new(serde_json::json!({
                     "doc_id":doc.id,"title":doc.title,"raw_text":original,"clean_text":clean,"normalized_text":normalized.chars().take(350).collect::<String>(),
                     "tokens":tokens.iter().take(50).collect::<Vec<_>>(),"phrase_hits":doc.phrases.iter().take(30).collect::<Vec<_>>()})));

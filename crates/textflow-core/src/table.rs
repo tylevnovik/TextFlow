@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 pub use textflow_files::clipboard_row;
 use textflow_kernels::runtime;
+pub mod changes;
 mod packed;
 pub mod profile;
 pub(crate) mod stream;

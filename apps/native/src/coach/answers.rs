@@ -226,6 +226,36 @@ fn asks_for_figure(query: &str) -> bool {
         .any(|s| query.contains(s))
 }
 
+fn asks_for_comparison(query: &str) -> bool {
+    [
+        "处理前后",
+        "清洗前后",
+        "过滤掉",
+        "被过滤",
+        "被删了",
+        "被删除",
+        "被替换",
+        "对照原文",
+        "词不见了",
+    ]
+    .iter()
+    .any(|x| query.contains(x))
+        && [
+            "怎么",
+            "怎样",
+            "如何",
+            "为什么",
+            "哪里",
+            "哪一步",
+            "能否",
+            "原因",
+            "？",
+            "?",
+        ]
+        .iter()
+        .any(|x| query.contains(x))
+}
+
 fn asks_for_profile(query: &str) -> bool {
     [
         "整表概况",
@@ -256,6 +286,12 @@ fn asks_for_profile(query: &str) -> bool {
 
 pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
     use Question::*;
+    if s.editor.is_none() && asks_for_comparison(query) {
+        return Some(Answer::new(
+            "核对一篇文档的处理过程",
+            "在「语料库」选一篇文档，按 Ctrl+Shift+E，选择当时的运行。在「查看关联行或处理前后」选「对照处理前后」。有多条路径时，先核对表名。\n\n想知道某个词为什么没了，先看「应用词典」，再看「过滤词项」。底色标出变化，序号从 1 起算。长文可以在「下一步」定位到某一处变化。只有选「固定完整对照」并确认才会存入项目。",
+        ));
+    }
     if s.editor.is_none() && asks_for_profile(query) {
         let action = if s.can_profile() {
             "按 Ctrl+Shift+U 打开「整表概况」，选择想核对的列。"
@@ -1525,6 +1561,8 @@ mod tests {
 
     #[test]
     fn figure_help_keeps_direct_commands_and_general_chart_questions_separate() {
+        assert!(asks_for_comparison("为什么这个词被过滤掉了"));
+        assert!(!asks_for_comparison("过滤词项"));
         assert!(asks_for_profile("怎么查某一列的缺失率？"));
         assert!(!asks_for_profile("添加处理缺失值"));
         assert!(!asks_for_profile("列统计"));

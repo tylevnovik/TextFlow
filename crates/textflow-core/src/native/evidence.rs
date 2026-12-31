@@ -28,6 +28,7 @@ use textflow_compute::{
 mod forward;
 pub(super) mod profile;
 mod related;
+mod versions;
 pub(super) const MAX_LINKS: usize = 400_000;
 const MAX_PIN: usize = 96 << 20;
 const MAX_ARCHIVE: usize = 256 << 20;
@@ -274,7 +275,13 @@ pub(super) fn trace(
     ensure!(
         matches!(
             mode,
-            "evidence" | "selected" | "losses" | "upstream" | "scale_scope" | "vertex_rows"
+            "evidence"
+                | "selected"
+                | "losses"
+                | "upstream"
+                | "scale_scope"
+                | "vertex_rows"
+                | "versions"
         ) || (!save && mode == "related"),
         "回查方式无效"
     );
@@ -335,7 +342,21 @@ pub(super) fn trace(
     let vertices = result_base(key) == "network_plot" && op["vertex_rows"].is_array();
     let raw_selection = matches!(mode, "selected" | "upstream" | "vertex_rows");
     let mut trusted = true;
-    if raw_selection {
+    let mut review = None;
+    if mode == "versions" {
+        ensure!(
+            ids.len() == 1 && p["artifact_id"] == a["artifact_id"],
+            "请先选择一篇文档和当次产物"
+        );
+        review = Some(versions::inspect(
+            &mut walk,
+            run,
+            a,
+            *ids.first().unwrap(),
+            &p["jump"],
+            &mut task,
+        )?);
+    } else if raw_selection {
         let (base, subset) = if mode == "vertex_rows" {
             ensure!(vertices, "此图没有单独接入顶点属性表");
             let input = op["input_tables"][1]
@@ -426,6 +447,16 @@ pub(super) fn trace(
         .try_fold(0u64, u64::checked_add)
         .context("贡献总数超过可表示范围")?;
     if !save {
+        if let Some(review) = review {
+            ensure!(
+                p["sha256"].is_null() || p["sha256"] == sha,
+                "对照内容有变化，请重新选择文档核实"
+            );
+            return Ok(
+                json!({"project_id":pid,"query":proof.query,"review":review,"row_count":n,
+                "sha256":sha,"snapshot_bytes":snapshot.len()}),
+            );
+        }
         let offset = p["offset"]
             .as_u64()
             .unwrap_or(0)
@@ -456,7 +487,9 @@ pub(super) fn trace(
     );
     let frame = Frame::from_rows(proof.rows)?;
     let id = store::id("table-src");
-    let title = if mode == "vertex_rows" {
+    let title = if mode == "versions" {
+        "处理前后"
+    } else if mode == "vertex_rows" {
         "顶点属性"
     } else if raw_selection {
         "选集"

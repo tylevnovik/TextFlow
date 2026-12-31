@@ -2,6 +2,7 @@
 //! archived port use the same worker and the same confirmation form.
 use super::*;
 mod forward;
+mod versions;
 use textflow_core::result_base;
 
 // A trace can cross historical runs. Use its actual table ordinal, not the
@@ -220,6 +221,12 @@ impl Studio {
         let query = v["query"].take();
         let key = field(&query, "result_key");
         let mode = field(&query, "mode");
+        if mode == "versions" {
+            if let Err(err) = self.document_versions(v, query, w, cx) {
+                self.notice.attention(format!("无法显示处理对照 · {err:#}"));
+            }
+            return;
+        }
         if mode == "downstream" {
             self.document_results(v, query, w, cx);
             return;
@@ -272,6 +279,11 @@ impl Studio {
         }
         if total > 0 {
             actions.push(("pin".into(), format!("将这 {total} 条固定到项目")));
+        }
+        if matches!(result_base(key), "filtered_documents" | "text_documents")
+            && rows(&query["indices"]).len() == 1
+        {
+            actions.push(("versions".into(), "对照这篇文档的处理前后".into()));
         }
         if mode != "losses" {
             if mode != "evidence" {

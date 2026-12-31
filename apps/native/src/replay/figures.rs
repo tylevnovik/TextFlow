@@ -2,6 +2,8 @@
 //! runs in an isolated workspace and never changes the installed sample.
 use super::*;
 
+mod long_text;
+
 /// A chart with invisible pixels can still have valid row bindings and hit
 /// targets. Exclude the header, footnote, save action and the surrounding UI.
 fn check_ink(path: &std::path::Path, stage: Bounds<Pixels>, scale: f32) -> Result<()> {
@@ -420,7 +422,7 @@ impl Host {
         })?;
         self.ready(cx).await
     }
-    async fn document_route(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+    async fn open_comparison(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
         self.update(cx, |s, w, cx| {
             s.go(Page::Corpus, w, cx);
             w.focus(&s.focus, cx);
@@ -430,7 +432,7 @@ impl Host {
         self.ready(cx).await?;
         self.frame(&format!("{prefix}-doc-entry"), cx).await?;
         self.visible_target("trace-record", 0, cx)?;
-        if prefix == "desktop" {
+        if prefix.starts_with("desktop") {
             self.key("ctrl-shift-e", cx)?;
         } else {
             self.click("trace-record", 0, cx)?;
@@ -438,6 +440,45 @@ impl Host {
         self.ready(cx).await?;
         self.frame(&format!("{prefix}-doc-choice"), cx).await?;
         self.submit(cx).await?;
+        let versions = self
+            .update(cx, |s, _, _| {
+                let field = s
+                    .editor
+                    .as_ref()?
+                    .form
+                    .fields
+                    .iter()
+                    .find(|f| f.key == "go")?;
+                let crate::forms::Kind::Pick(choices) = &field.kind else {
+                    return None;
+                };
+                choices
+                    .iter()
+                    .find(|(k, _)| k.starts_with("changes-"))
+                    .map(|(k, _)| k.clone())
+            })?
+            .context("no saved token stream for document comparison")?;
+        self.enter("go", &versions, cx)?;
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.form.title == "对照处理前后"))?,
+            "document versions did not open"
+        );
+        Ok(())
+    }
+    async fn document_route(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+        self.open_comparison(prefix, cx).await?;
+        for stage in ["normalize", "dictionary", "filter"] {
+            self.enter("phase", stage, cx)?;
+            self.frame(&format!("{prefix}-document-{stage}"), cx)
+                .await?;
+        }
+        self.enter("next", "forward", cx)?;
+        self.submit(cx).await?;
+
         let choice = self
             .update(cx, |s, _, _| {
                 let field = s
@@ -894,7 +935,8 @@ impl Host {
         })??;
         self.frame("compact-local-result", cx).await?;
         self.continue_chart(cx).await?;
-        self.combination_experiment(cx).await
+        self.combination_experiment(cx).await?;
+        self.long_document(cx).await
     }
 
     async fn continue_chart(&self, cx: &mut AsyncApp) -> Result<()> {

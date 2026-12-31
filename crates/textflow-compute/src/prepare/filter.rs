@@ -82,6 +82,13 @@ enum Rejection {
 
 impl BeforeFilter {
     pub(crate) fn filter(&mut self, o: &Options) -> Preparation {
+        self.filter_observed(o, |_, _, _| {})
+    }
+    pub(super) fn filter_observed(
+        &mut self,
+        o: &Options,
+        event: impl Fn(&str, usize, &'static str) + Sync,
+    ) -> Preparation {
         let docs = &mut self.docs;
         let protected =
             |term: &str| o.keep_single_char_important_terms && self.single.contains(term);
@@ -190,7 +197,8 @@ impl BeforeFilter {
         let filter = |doc: &mut Prepared| {
             let mut summary = doc.early.summary(doc.tokens.len());
             let mut examples = Vec::new();
-            let mut removed = |t: &str, reason: &'static str| {
+            let mut removed = |t: &str, reason: &'static str, pos: usize| {
+                event(&doc.id, pos, reason);
                 if doc.preview.is_some() && examples.len() < 10 {
                     examples.push((t.chars().take(80).collect::<String>(), reason));
                 }
@@ -209,7 +217,7 @@ impl BeforeFilter {
                 };
                 if too_short && !protected(t) {
                     summary.min_length += 1;
-                    return removed(t, "min_length");
+                    return removed(t, "min_length", pos);
                 }
                 let too_long = o.max_token_length > 0
                     && if t.is_ascii() {
@@ -219,7 +227,7 @@ impl BeforeFilter {
                     };
                 if too_long {
                     summary.max_length += 1;
-                    return removed(t, "max_length");
+                    return removed(t, "max_length", pos);
                 }
                 let is_numeric = o.filter_numeric_tokens
                     && if t.is_ascii() {
@@ -229,7 +237,7 @@ impl BeforeFilter {
                     };
                 if is_numeric {
                     summary.numeric += 1;
-                    return removed(t, "numeric");
+                    return removed(t, "numeric", pos);
                 }
                 if !excluded.is_empty()
                     && let Some(rejection) = excluded.get(t)
@@ -237,11 +245,11 @@ impl BeforeFilter {
                     let kind = match rejection {
                         Rejection::TermFrequency => {
                             summary.min_tf += 1;
-                            return removed(t, "min_tf");
+                            return removed(t, "min_tf", pos);
                         }
                         Rejection::DocumentFrequency => {
                             summary.min_df += 1;
-                            return removed(t, "min_df");
+                            return removed(t, "min_df", pos);
                         }
                         Rejection::PartOfSpeech(kind) => kind,
                     };
@@ -259,7 +267,7 @@ impl BeforeFilter {
                             action: "drop".into(),
                         });
                     }
-                    return removed(t, "pos");
+                    return removed(t, "pos", pos);
                 }
                 kept += usize::from(pos < original_end);
                 true

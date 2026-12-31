@@ -53,6 +53,7 @@ mod network;
 pub use network::{Backbone, Community, Network};
 mod passes;
 mod prepare;
+pub use prepare::versions::{DocumentVersions, inspect_document};
 pub use prepare::{PhrasePreview, ProgramCache, phrase_key, preview_phrase};
 mod projection;
 pub use projection::AnalysisFailure;

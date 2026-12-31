@@ -144,6 +144,17 @@ impl Studio {
                     format!("前 {n} 行")
                 };
                 choices.push((i.to_string(), format!("{} · {range}", title(step))));
+                if n == 1
+                    && matches!(
+                        result_base(field(step, "key")),
+                        "filtered_documents" | "text_documents"
+                    )
+                {
+                    choices.push((
+                        format!("changes-{i}"),
+                        format!("对照处理前后 · {}", title(step)),
+                    ));
+                }
                 matched.push(status(step));
             } else if step["incomplete"] == true {
                 uncertain.push(status(step));
@@ -166,9 +177,9 @@ impl Studio {
         let mut fields = vec![Item::note("运行时的文档", text)];
         if choices.len() > 1 {
             fields.push(
-                Item::pick("go", "查看对应的结果行", "close", choices)
+                Item::pick("go", "查看关联行或处理前后", "close", choices)
                     .expandable()
-                    .hint("选择一张表，再点「确定」。可查看关联行、追溯上游或固定选集。"),
+                    .hint("选表查看关联行，或按当时的设置复算处理步骤。选择后点「确定」。"),
             );
         }
         for (heading, info) in [
@@ -182,7 +193,10 @@ impl Studio {
         }
         self.show(Form::new("文档去向",fields).detail(subtitle)
             .commit("确定",move |s,value,w,cx|{
-                if let Ok(i)=field(&value,"go").parse::<usize>(){
+                if let Some(i)=field(&value,"go").strip_prefix("changes-"){
+                    let step=&data[i.parse::<usize>()?];
+                    s.send(Op::TraceEvidence,json!({"run_id":rid,"result_key":step["key"],"artifact_id":step["artifact_id"],"indices":step["indices"],"mode":"versions"}),w,cx);
+                }else if let Ok(i)=field(&value,"go").parse::<usize>(){
                     let step=&data[i];
                     s.send(Op::TraceEvidence,json!({"run_id":rid,"result_key":step["key"],"artifact_id":step["artifact_id"],"indices":step["indices"],"mode":"selected"}),w,cx);
                 }

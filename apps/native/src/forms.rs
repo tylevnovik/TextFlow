@@ -1,5 +1,6 @@
 use super::*;
 mod choices;
+mod comparison;
 mod guide;
 mod library;
 mod node;
@@ -88,6 +89,7 @@ pub struct Item {
     pub hint: String,
     choice_hint: Option<fn(&str) -> &'static str>,
     paired_rows: Option<Rc<[[String; 2]]>>,
+    comparison: Option<Rc<comparison::Columns>>,
     expandable: bool,
     pub required: bool,
 }
@@ -108,6 +110,7 @@ impl Item {
             hint: String::new(),
             choice_hint: None,
             paired_rows: None,
+            comparison: None,
             expandable: false,
             required: false,
         }
@@ -141,6 +144,9 @@ impl Item {
     }
 
     fn note_body(&self, p: Palette) -> Div {
+        if let Some(pair) = &self.comparison {
+            return pair.render(p);
+        }
         let Some(rows) = &self.paired_rows else {
             return text(self.value.clone(), 13.5, ink(p)).line_height(px(22.));
         };
