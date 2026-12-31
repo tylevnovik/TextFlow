@@ -140,6 +140,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
         (
             _,
             "conflict_resolution"
+            | "check_rewritten_stopwords"
             | "split_delimiters"
             | "keep_first_institution"
             | "year_source_field"
@@ -231,6 +232,23 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         "textrank" | "positionrank" | "topicrank" | "multipartiterank"
     );
     match (kind, key) {
+        ("apply_dictionary_rules", "check_rewritten_stopwords") => {
+            if get("apply_stopwords") == "false" {
+                Requires("apply_stopwords", "true")
+            } else {
+                require(
+                    [
+                        "apply_standard_terms",
+                        "apply_synonym_map",
+                        "apply_near_synonym_map",
+                    ]
+                    .iter()
+                    .any(|k| get(k) != "false"),
+                    "apply_standard_terms",
+                    "true",
+                )
+            }
+        }
         ("compose_report", "comparison_basis") => require(
             matches!(get("panel_axes"), "x" | "y" | "both") || get("common_legend") == "true",
             "panel_axes",

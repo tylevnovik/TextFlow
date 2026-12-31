@@ -82,6 +82,7 @@ fn effective(n: &Node, k: &str, o: &Options) -> Option<Value> {
         ("apply_dictionary_rules", "apply_synonym_map") => json!(o.apply_synonym_map),
         ("apply_dictionary_rules", "apply_near_synonym_map") => json!(o.apply_near_synonym_map),
         ("apply_dictionary_rules", "apply_stopwords") => json!(o.apply_stopwords),
+        ("apply_dictionary_rules", "check_rewritten_stopwords") => json!(o.checks_after_rewrite()),
         ("apply_dictionary_rules", "apply_exclusion_terms") => json!(o.apply_exclusion_terms),
         ("keyword_extraction", "keyword_method") => json!(o.keyword_method),
         ("keyword_clustering", "keyword_cluster_k") => {
@@ -245,6 +246,15 @@ impl NodeBinding {
             };
             let state = if let Some(why) = images.inactive_reason(key) {
                 ParameterState::NeedsInput("render_in", why)
+            } else if kind == "apply_dictionary_rules"
+                && key == "check_rewritten_stopwords"
+                && (!o.apply_stopwords
+                    || !(o.apply_standard_terms || o.apply_synonym_map || o.apply_near_synonym_map))
+            {
+                ParameterState::NeedsInput(
+                    "dictionary_set_in",
+                    "需启用停用词和至少一类改写规则。请同时核对词表输入总开关。",
+                )
             } else if kind == "network_chart"
                 && key.starts_with("vertex_")
                 && !self.inputs.iter().any(|i| i.port == "vertices_in")

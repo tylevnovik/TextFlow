@@ -868,7 +868,7 @@ impl<'a> Program<'a> {
                 }
             }
             let out = mapped.unwrap_or(&token);
-            if (!matched || o.conflict_resolution != ConflictResolution::FirstMatch)
+            if (!matched || o.checks_after_rewrite())
                 && let Some(rule) = stop_map
                     .and_then(|map| map.get(lower(out).as_ref()))
                     .map(|&index| &self.rules[index])

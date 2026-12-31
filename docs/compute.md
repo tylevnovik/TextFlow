@@ -122,7 +122,7 @@
 
 `rules` 中每条规则包含 `kind`、`source`，可选 `id`、`target`、`enabled`。可用类型为 `regex_rules`、`phrase_lexicon`、`custom_lexicon`、`exclusion_terms`、`standard_terms`、`synonym_map`、`near_synonym_map`、`stopwords`。禁用的规则不参与处理。普通正则优先使用 Rust regex，环视、反向引用与分组替换见[正则示例及限制](regex.md)。
 
-先删除排除词，接着按标准词、同义词、近义词顺序匹配。默认 `conflict_resolution` 为 `priority`，同类有多个映射时后面的不同映射生效，再对映射后的词判停用。设为 `first_match` 时同类优先使用最早匹配的映射，映射命中后跳过停用检查。审计位置从 0 起算，词典命中对应输入词序，词性过滤对应映射后的词序。
+先删除排除词，接着按标准词、同义词、近义词顺序匹配。同类同词去重后，`conflict_resolution` 取 `priority` 时按实际载入顺序选择末条不同的映射，取 `first_match` 时选择首条。显式设置 `check_rewritten_stopwords` 可以独立选择是否对改写结果继续查停用词。未提供该字段的 Compute 请求沿用原来两种组合，分别为继续检查和跳过检查。未命中映射的词仍按停用词开关处理。审计位置从 0 起算，词典命中对应输入词序，词性过滤对应映射后的词序。
 
 下表列出常用 `options`。未指定时采用默认值。
 

@@ -83,7 +83,8 @@ apply_dictionary_rules,apply_synonym_map,应用同义词,boolean,基础,true,tru
 apply_dictionary_rules,apply_near_synonym_map,应用近义词,boolean,基础,true,true,显示,[],
 apply_dictionary_rules,apply_stopwords,应用停用词,boolean,基础,true,true,显示,[],
 apply_dictionary_rules,apply_exclusion_terms,应用排除词,boolean,基础,true,true,显示,[],
-apply_dictionary_rules,conflict_resolution,冲突处理,enum,高级,"""priority""","""priority""",显示,"[{""value"":""priority"",""label"":""按词表优先级""},{""value"":""first_match"",""label"":""命中首条后停止""}]",
+apply_dictionary_rules,conflict_resolution,同类同词有多种改法时,enum,高级,"""priority""","""priority""",显示,"[{""value"":""priority"",""label"":""取去重后的末条""},{""value"":""first_match"",""label"":""取首条""}]",按载入顺序去掉完全相同的规则，再在同一类改写中选择。先检查排除词，再依次查标准词、同义词、近义词。
+apply_dictionary_rules,check_rewritten_stopwords,改写后再查停用词,boolean,高级,true,true,显示,[],把甲改为乙，而乙是停用词时，打开会再删掉乙。关闭则保留改写得到的乙。
 filter_terms,min_term_frequency,最小词频,number,基础,1,1,显示,[],词项在本条路径全部文档中的总出现次数。
 filter_terms,min_document_frequency,最少出现文档数,number,基础,1,1,显示,[],同一个词在单篇里重复出现只计一篇。可用来排除仅在个别文档频繁出现的词。
 filter_terms,min_token_length,最小词长,number,基础,2,2,显示,[],

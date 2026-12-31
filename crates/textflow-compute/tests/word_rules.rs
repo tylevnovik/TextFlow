@@ -75,6 +75,52 @@ fn first_match_uses_earliest_mapping_and_stops_before_stopwords() {
 }
 
 #[test]
+fn mapping_precedence_and_stopwords_after_a_rewrite_are_independent() {
+    let mut request = json!({"stage":"tokens","documents":[{"doc_id":"a","tokens":["Alpha","Beta","Gamma","Block"]}],
+        "rules":[
+          {"id":"first","kind":"standard_terms","source":"Alpha","target":"Beta"},
+          {"id":"last","kind":"standard_terms","source":"Alpha","target":"Gamma"},
+          {"id":"copy","kind":"standard_terms","source":"Alpha","target":"Beta"},
+          {"id":"beta","kind":"stopwords","source":"Beta"},
+          {"id":"gamma","kind":"stopwords","source":"Gamma"},
+          {"id":"exclude","kind":"exclusion_terms","source":"Block"},
+          {"id":"ignored","kind":"standard_terms","source":"Block","target":"Other"}],
+        "options":{"include_tokens":true,"audit":true}});
+    let mut identities = std::collections::HashSet::new();
+    for (order, id, word) in [
+        ("first_match", "first", "Beta"),
+        ("priority", "last", "Gamma"),
+    ] {
+        for check in [true, false] {
+            request["options"]["conflict_resolution"] = order.into();
+            request["options"]["check_rewritten_stopwords"] = check.into();
+            let report = run(request.clone());
+            assert!(identities.insert(report.input_sha256));
+            let terms = &report.tables.filtered_documents[0].filtered_tokens;
+            if check {
+                assert!(terms.is_empty());
+            } else {
+                assert_eq!(terms, &[word]);
+            }
+            let mut audit = vec![id];
+            if check {
+                audit.push(if id == "first" { "beta" } else { "gamma" });
+            }
+            audit.extend(["beta", "gamma", "exclude"]);
+            assert_eq!(
+                report
+                    .tables
+                    .audit_table
+                    .iter()
+                    .map(|r| r.rule_entry_id.as_str())
+                    .collect::<Vec<_>>(),
+                audit
+            );
+        }
+    }
+}
+
+#[test]
 fn function_words_leave_an_audit_record_but_custom_important_terms_stay() {
     let mut input = json!({"stage":"tokens","documents":[{"doc_id":"X","tokens":["我们","在","北京","的","大学","Rust"]}],
         "rules":[{"kind":"custom_lexicon","source":"在"}],

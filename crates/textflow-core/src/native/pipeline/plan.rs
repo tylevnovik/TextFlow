@@ -769,6 +769,7 @@ impl Plan {
                 "apply_dictionary_rules",
                 &[
                     "conflict_resolution",
+                    "check_rewritten_stopwords",
                     "apply_standard_terms",
                     "apply_synonym_map",
                     "apply_near_synonym_map",

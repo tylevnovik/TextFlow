@@ -72,20 +72,27 @@
         },
         {
           "param_id": "conflict_resolution",
-          "label": "冲突处理",
+          "label": "同类同词有多种改法时",
           "kind": "enum",
           "default_value": "priority",
-          "description": "",
+          "description": "按载入顺序去掉完全相同的规则，再在同一类改写中选择。先检查排除词，再依次查标准词、同义词、近义词。",
           "options": [
             {
               "value": "priority",
-              "label": "按词表优先级"
+              "label": "取去重后的末条"
             },
             {
               "value": "first_match",
-              "label": "命中首条后停止"
+              "label": "取首条"
             }
           ]
+        },
+        {
+          "param_id": "check_rewritten_stopwords",
+          "label": "改写后再查停用词",
+          "kind": "boolean",
+          "default_value": true,
+          "description": "把甲改为乙，而乙是停用词时，打开会再删掉乙。关闭则保留改写得到的乙。"
         }
       ],
       "runtime": {
@@ -138,7 +145,12 @@
           {
             "widget": "select",
             "config_key": "conflict_resolution",
-            "label": "冲突处理"
+            "label": "同类同词有多种改法时"
+          },
+          {
+            "widget": "switch",
+            "config_key": "check_rewritten_stopwords",
+            "label": "改写后再查停用词"
           }
         ]
       }

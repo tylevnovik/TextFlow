@@ -239,6 +239,10 @@ pub struct Options {
     pub keep_original_order: bool,
     #[serde(skip_serializing_if = "is_default")]
     pub conflict_resolution: ConflictResolution,
+    /// An explicit choice is independent of how duplicate mappings are ranked.
+    /// A request without this field retains its recorded two-mode behaviour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub check_rewritten_stopwords: Option<bool>,
     #[serde(skip_serializing_if = "is_default")]
     pub filter_by_pos: bool,
     pub use_custom_lexicon: bool,
@@ -371,6 +375,13 @@ impl Options {
     }
 }
 
+impl Options {
+    pub fn checks_after_rewrite(&self) -> bool {
+        self.check_rewritten_stopwords
+            .unwrap_or(self.conflict_resolution != ConflictResolution::FirstMatch)
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Self {
@@ -396,6 +407,7 @@ impl Default for Options {
             preserve_english_case: false,
             keep_original_order: true,
             conflict_resolution: ConflictResolution::Priority,
+            check_rewritten_stopwords: None,
             filter_by_pos: false,
             use_custom_lexicon: true,
             use_phrase_lexicon: true,

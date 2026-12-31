@@ -270,7 +270,7 @@ impl NodeBinding {
                     "改写后检查停用词",
                     if !o.apply_stopwords {
                         "已关闭"
-                    } else if n.config["conflict_resolution"] == "first_match" {
+                    } else if !o.checks_after_rewrite() {
                         "匹配改写时跳过"
                     } else {
                         "继续检查"

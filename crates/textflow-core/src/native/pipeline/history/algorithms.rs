@@ -23,14 +23,13 @@ pub(super) fn fallback(node: &Node, phrase_table: bool) -> &'static str {
             }
         }
         "apply_dictionary_rules" if cfg["conflict_resolution"] == "first_match" => {
-            "同类规则首条优先 · 命中后停止"
+            "同类同词取首条映射"
         }
         "filter_terms" if cfg["filter_by_pos"] == true => "词频与中文词性过滤 · jieba-rs",
         "overlay_dictionary_rules" => "按节点顺序叠加本次临时规则",
         "select_dictionary_tables" => "按分表编号或类型选择规则",
-        "clean_text" | "normalize_text" | "apply_dictionary_rules" | "filter_terms" => {
-            "逐文档规则处理"
-        }
+        "apply_dictionary_rules" => "同类同词去重后取末条映射",
+        "clean_text" | "normalize_text" | "filter_terms" => "逐文档规则处理",
         "feature_term_selection" => match field(cfg, "feature_ranking") {
             "coverage" => "特征词排序 · 覆盖文档数",
             "mean" => "特征词排序 · 篇均 TF-IDF",

@@ -652,7 +652,8 @@
             "apply_near_synonym_map": true,
             "apply_stopwords": true,
             "apply_exclusion_terms": true,
-            "conflict_resolution": "priority"
+            "conflict_resolution": "priority",
+            "check_rewritten_stopwords": true
           },
           "ui_state": {
             "collapsed": false,
