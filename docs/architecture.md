@@ -39,12 +39,12 @@ flowchart TB
 |项目、导入、工作台命令|[Studio](../apps/native/AGENTS.md) 的 `ingest`、`shell/tasks` 和 [Core](../crates/textflow-core/AGENTS.md) 的 `engine/action`、`native/corpus`|`cargo test --locked -p textflow-studio --features capture shell::`，Core 的 `engine::`|
 |画布、端口、参数和新节点|[节点族和增量开发](node-catalog-schema.md)、[真实节点清单](node-audit/current/README.md)、[计划和作用域](../crates/textflow-core/src/native/pipeline/AGENTS.md)|`cargo test --locked -p textflow-core --test table_contract --test target_planning`|
 |清洗、规则、关键词、分析和图调度|[Compute](../crates/textflow-compute/AGENTS.md) 的 `prepare`、`branches`、`passes`、`projection`。词项窗口、稀疏相似度与线程池在 [Kernels](../crates/textflow-kernels/AGENTS.md)|`cargo test --locked -p textflow-kernels -p textflow-compute --lib`，多实例另跑 `analysis_passes`|
-|模型、协议、缓存、语义算法|模型来源在 [Models](../crates/textflow-models/src/lib.rs)，消息在 [Neural](../crates/textflow-neural/src/lib.rs)，组批、子进程和复用见 [Language](../crates/textflow-language/AGENTS.md)，向量到指标见 [Semantic](../crates/textflow-semantic/AGENTS.md)|`cargo test --locked -p textflow-neural -p textflow-models -p textflow-language -p textflow-semantic`|
+|模型、协议、缓存、语义算法|模型来源在 [Models](../crates/textflow-models/AGENTS.md)，消息在 [Neural](../crates/textflow-neural/AGENTS.md)，组批、子进程和复用见 [Language](../crates/textflow-language/AGENTS.md)，向量到指标见 [Semantic](../crates/textflow-semantic/AGENTS.md)|`cargo test --locked -p textflow-neural -p textflow-models -p textflow-language -p textflow-semantic`|
 |推理内核、分桶和设备|[Infer](../crates/textflow-infer/AGENTS.md) 的 `backend`、`schedule`、`specialized`。仅改变物理层时，保持逻辑批次、精度、模型指纹和行序|`cargo test --locked -p textflow-infer`，再用只读模型库跑真实后端|
 |保存、历史、兼容和复现|[存储](../crates/textflow-core/src/native/AGENTS.md)、[归档身份](../crates/textflow-core/src/archive.rs)、[只读投影](../crates/textflow-core/src/repository.rs)。写入同一项目先经过工作区锁|`cargo test --locked -p textflow-core --test composition`，跨版本用 `archive_probe`|
 |表、词云、交互图和文件|[Files](../crates/textflow-files/AGENTS.md) 拥有导出格式和场景，Core 负责选表、度量和归档，`apps/native/src/results` 负责屏幕交互|`cargo test --locked -p textflow-files`，核对实际文件内容及来源|
 |练习、定位与首用|[Coach](../apps/native/src/coach/AGENTS.md) 和[首用设计](first-use-design.md)。普通项目功能先脱离引导验收|`cargo xtask smoke --opening-only` 与相关练习回放，检查宽窄窗口|
-|扩展、依赖和交付|[插件 SDK](wasm.md)、[编排工具](../tools/xtask/AGENTS.md)、[分发校验](../tools/native-dist/src/main.rs)|`cargo xtask architecture`、`cargo xtask test-tools`，其余见[开发说明](development.md)|
+|扩展、依赖和交付|[Wasm 宿主](../crates/textflow-wasm/AGENTS.md)、[插件 SDK](wasm.md)、[编排工具](../tools/xtask/AGENTS.md)、[分发校验](../tools/native-dist/AGENTS.md)|`cargo xtask architecture`、`cargo xtask test-tools`，其余见[开发说明](development.md)|
 
 ### 一次运行经过哪些边界
 
