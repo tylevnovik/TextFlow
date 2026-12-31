@@ -167,15 +167,13 @@ impl Studio {
             .detail("保存正文或元数据后需要重新运行工作流。")
             .with_role(forms::FormRole::DocumentEditor)
             .commit("保存文档", move |s, mut v, w, cx| {
-                let raw = field(&v, "year").trim();
-                v["year"] = if raw.is_empty() {
-                    Value::Null
-                } else {
-                    let year = raw
-                        .parse::<u32>()
-                        .map_err(|_| anyhow::anyhow!("年份应为数字"))?;
-                    ensure!((1..=9999).contains(&year), "年份无效");
-                    json!(year)
+                let raw = field(&v, "year").trim().to_owned();
+                v["year"] = match table::year_value(&Value::String(raw)) {
+                    table::YearValue::Empty => Value::Null,
+                    table::YearValue::Year(year) => json!(year),
+                    table::YearValue::Unrecognized => {
+                        anyhow::bail!("年份应为 1 至 9999 的年份、2024.0 形式的数值或标准日期")
+                    }
                 };
                 if !doc.is_null() {
                     v["doc_id"] = doc["doc_id"].clone();

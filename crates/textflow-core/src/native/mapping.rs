@@ -8,7 +8,7 @@ use anyhow::{Result, ensure};
 use md5::{Digest, Md5};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
-use textflow_files::{value_text, year};
+use textflow_files::{YearValue, value_text, year, year_value};
 
 fn normalize(s: &str) -> String {
     s.to_lowercase()
@@ -306,8 +306,14 @@ impl Mapping {
             ) => s,
             _ => self.profile.as_str(),
         };
+        let year_cell = get("year");
+        if year_value(year_cell) == YearValue::Unrecognized {
+            // Keep the unconfirmed original so quality hints can point to it
+            // instead of losing what the source wrote.
+            extra.insert("_year_raw".into(), year_cell.clone());
+        }
         let mut doc = json!({"doc_id":doc_id,"id":doc_id,"source_profile":profile,"title":title,
-            "year":year(get("year")),"status":"ready","raw_hash":hash});
+            "year":year(year_cell),"status":"ready","raw_hash":hash});
         doc["raw_text"] = raw.into();
         doc["extra_metadata"] = Value::Object(extra);
         for key in [
@@ -337,6 +343,32 @@ impl Mapping {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn year_mapping_accepts_2024_writings_and_keeps_unconfirmed_raw() {
+        let template = json!({"field_mappings":[
+            {"source_field":"text","target_field":"raw_text","required":true},
+            {"source_field":"py","target_field":"year"}
+        ]});
+        let plan = Mapping::compile(&["text".to_string(), "py".to_string()], &template).unwrap();
+        for (cell, expected) in [
+            (json!(2024), json!(2024)),
+            (json!(2024.0), json!(2024)),
+            (json!("2024.0"), json!(2024)),
+            (json!("20240601"), json!(2024)),
+            (json!("2024.5"), Value::Null),
+            (json!(2024.5), Value::Null),
+            (json!(""), Value::Null),
+        ] {
+            let mapped = plan.map(&[json!("body"), cell.clone()], "doc");
+            assert_eq!(mapped.doc["year"], expected, "{cell}");
+            if expected.is_null() && !cell.as_str().is_some_and(|s| s.is_empty()) {
+                assert_eq!(mapped.doc["extra_metadata"]["_year_raw"], cell);
+            } else {
+                assert!(mapped.doc["extra_metadata"].get("_year_raw").is_none());
+            }
+        }
+    }
+
     #[test]
     fn matched_aliases_per_row_and_no_duplicate_text() {
         let t = json!({"source_profile":"patent","field_mappings":[

@@ -162,12 +162,21 @@ fn normalize(documents: &mut [Document], cfg: &Metadata, tables: &mut Tables) ->
                 d.metadata[field] = new.into()
             }
         }
-        if year != "year"
-            && let Some(y) = textflow_files::year(&lookup(d, year))
-            && d.year != Some(y)
-        {
-            audit.push(json!({"doc_id":d.doc_id,"field":"year","old":d.year,"new":y}));
-            d.year = Some(y)
+        if year != "year" {
+            let raw = lookup(d, year);
+            match textflow_files::year_value(&raw) {
+                textflow_files::YearValue::Year(y) => {
+                    if d.year != Some(y) {
+                        audit.push(json!({"doc_id":d.doc_id,"field":"year","old":d.year,"new":y}));
+                        d.year = Some(y);
+                    }
+                }
+                textflow_files::YearValue::Unrecognized => audit.push(json!({
+                    "doc_id":d.doc_id,"field":"year","source":year,"old":raw,
+                    "new":d.year,"warning":"无法确认年份，已保留原值"
+                })),
+                textflow_files::YearValue::Empty => {}
+            }
         }
     }
     Ok(())
@@ -503,6 +512,42 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn normalize_uses_the_shared_year_contract_and_keeps_unconfirmed_source() {
+        let cfg = Metadata {
+            year_source_field: "pub".into(),
+            ..Metadata::default()
+        };
+        let mut docs: Vec<Document> = serde_json::from_value(json!([
+            {"doc_id":"a","metadata":{"extra_metadata":{"pub":"2024.0"}}},
+            {"doc_id":"b","metadata":{"extra_metadata":{"pub":20240601}}},
+            {"doc_id":"c","metadata":{"extra_metadata":{"pub":"2024.5"}},"year":2019},
+            {"doc_id":"d","metadata":{"extra_metadata":{"pub":"20240601"}}},
+            {"doc_id":"e","metadata":{"extra_metadata":{"pub":"2024-06-01"}}},
+            {"doc_id":"f","metadata":{"extra_metadata":{"pub":2024.0}}}
+        ]))
+        .unwrap();
+        let mut tables = Tables::default();
+        normalize(&mut docs, &cfg, &mut tables).unwrap();
+        assert_eq!(docs[0].year, Some(2024));
+        assert_eq!(docs[1].year, None);
+        assert_eq!(docs[2].year, Some(2019));
+        assert_eq!(docs[3].year, Some(2024));
+        assert_eq!(docs[4].year, Some(2024));
+        assert_eq!(docs[5].year, Some(2024));
+        let audit = &tables.extra["metadata_audit_table"];
+        let warnings: Vec<_> = audit
+            .iter()
+            .filter(|row| row.get("warning").is_some())
+            .collect();
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0]["doc_id"], "b");
+        assert_eq!(warnings[0]["old"], 20240601);
+        assert_eq!(warnings[1]["doc_id"], "c");
+        assert_eq!(warnings[1]["old"], "2024.5");
+        assert_eq!(warnings[1]["new"], 2019);
     }
 
     #[test]

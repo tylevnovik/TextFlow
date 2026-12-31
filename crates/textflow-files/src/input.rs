@@ -177,7 +177,11 @@ pub fn sparse_json(v: Value, limit: usize) -> Result<SparseTable> {
             }
             let mut out = Vec::with_capacity(n.min(limit));
             for i in 0..n.min(limit) {
-                out.push(map.iter_mut().map(|(k, v)| (k.clone(), v[i].take())).collect());
+                out.push(
+                    map.iter_mut()
+                        .map(|(k, v)| (k.clone(), v[i].take()))
+                        .collect(),
+                );
             }
             (out, n)
         }
@@ -212,12 +216,7 @@ fn validate_fields(fields: &[String]) -> Result<()> {
 /// Read JSONL records without filling absent keys with null cells.
 pub fn sparse_jsonl(path: &Path, limit: usize) -> Result<SparseTable> {
     let mut options = ReadOptions::default();
-    json_lines::sparse(
-        path,
-        &mut options,
-        limit,
-        &Checkpoint::default(),
-    )
+    json_lines::sparse(path, &mut options, limit, &Checkpoint::default())
 }
 
 pub fn value_text(value: &Value) -> String {
@@ -228,21 +227,161 @@ pub fn value_text(value: &Value) -> String {
     }
 }
 
+/// How a value in a year column is understood. Non-empty input that cannot
+/// be confirmed is reported separately from an absent value so callers can
+/// keep the original text and warn instead of silently counting it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum YearValue {
+    /// Absent, null or blank text: no year and no warning.
+    Empty,
+    /// A confirmed year in 1..=9999.
+    Year(i64),
+    /// Non-empty input that is not a supported year or calendar date.
+    Unrecognized,
+}
+
+fn year_in_range(n: i64) -> YearValue {
+    if (1..=9999).contains(&n) {
+        YearValue::Year(n)
+    } else {
+        YearValue::Unrecognized
+    }
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn valid_date(year: i64, month: i64, day: i64) -> Option<i64> {
+    ((1..=9999).contains(&year)
+        && (1..=12).contains(&month)
+        && (1..=days_in_month(year, month)).contains(&day))
+    .then_some(year)
+}
+
+fn parse_date(s: &str) -> Option<i64> {
+    // A time of day may follow the date.
+    let date = s.split(['T', ' ']).next().unwrap_or(s);
+    if let Some((year, rest)) = date.split_once('年') {
+        if !(1..=4).contains(&year.len()) || !year.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let year: i64 = year.parse().ok()?;
+        let rest = rest.strip_suffix('日').unwrap_or(rest);
+        if rest.is_empty() {
+            return valid_date(year, 1, 1);
+        }
+        let (month, day) = match rest.split_once('月') {
+            Some((month, "")) => (month, "1"),
+            Some((month, day)) => (month, day),
+            None => return None,
+        };
+        let month: i64 = month.parse().ok()?;
+        let day: i64 = day.parse().ok()?;
+        return valid_date(year, month, day);
+    }
+    let sep = match (date.contains('-'), date.contains('/')) {
+        (true, false) => '-',
+        (false, true) => '/',
+        _ => return None,
+    };
+    let numeric = |part: &str| -> Option<i64> {
+        (!part.is_empty() && part.len() <= 4 && part.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let parts: Vec<&str> = date.split(sep).collect();
+    match parts.as_slice() {
+        [year, month] if year.len() == 4 => valid_date(numeric(year)?, numeric(month)?, 1),
+        [a, b, c] => {
+            if a.len() == 4 {
+                valid_date(numeric(a)?, numeric(b)?, numeric(c)?)
+            } else if c.len() == 4 {
+                valid_date(numeric(c)?, numeric(a)?, numeric(b)?)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn parse_compact_date(s: &str) -> Option<i64> {
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: i64 = s[4..6].parse().ok()?;
+    let day: i64 = s[6..8].parse().ok()?;
+    valid_date(year, month, day)
+}
+
+/// One year contract for imports, manual edits, raw tables and normalization:
+/// - integers and integral numbers 1..=9999, including 2024.0
+/// - decimal strings with a zero fraction such as "2024.0"
+/// - calendar dates `YYYY-MM-DD`, `YYYY/MM/DD`, `MM/DD/YYYY`, `YYYY-MM`,
+///   `YYYY年M月D日` / `YYYY年M月`, optionally followed by a time of day
+/// - compact `YYYYMMDD` strings only when they name a real calendar date
+///
+/// Fractions (`2024.5`), zero, negatives, values above 9999 and malformed
+/// dates are Unrecognized; they never yield an out-of-range year.
+pub fn year_value(v: &Value) -> YearValue {
+    match v {
+        Value::Null => YearValue::Empty,
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                return year_in_range(i);
+            }
+            if let Some(u) = n.as_u64() {
+                return i64::try_from(u).map_or(YearValue::Unrecognized, year_in_range);
+            }
+            match n.as_f64() {
+                Some(f) if f.is_finite() && f.fract() == 0.0 && (1.0..=9999.0).contains(&f) => {
+                    YearValue::Year(f as i64)
+                }
+                _ => YearValue::Unrecognized,
+            }
+        }
+        Value::String(text) => {
+            let s = text.trim();
+            if s.is_empty() {
+                return YearValue::Empty;
+            }
+            if let Some((whole, fraction)) = s.split_once('.') {
+                if whole.is_empty()
+                    || fraction.is_empty()
+                    || !whole.bytes().all(|b| b.is_ascii_digit())
+                    || !fraction.bytes().all(|b| b == b'0')
+                {
+                    return YearValue::Unrecognized;
+                }
+                return whole
+                    .parse::<i64>()
+                    .map_or(YearValue::Unrecognized, year_in_range);
+            }
+            if s.bytes().all(|b| b.is_ascii_digit()) {
+                if s.len() == 8 {
+                    return parse_compact_date(s).map_or(YearValue::Unrecognized, YearValue::Year);
+                }
+                return s
+                    .parse::<i64>()
+                    .map_or(YearValue::Unrecognized, year_in_range);
+            }
+            parse_date(s).map_or(YearValue::Unrecognized, YearValue::Year)
+        }
+        _ => YearValue::Unrecognized,
+    }
+}
+
+/// Confirmed year of a value, or `None` for empty or unrecognized input.
 pub fn year(v: &Value) -> Option<i64> {
-    if let Some(n) = v.as_i64() {
-        return Some(n);
+    match year_value(v) {
+        YearValue::Year(y) => Some(y),
+        _ => None,
     }
-    let s = v.as_str()?.trim();
-    if let Ok(n) = s.parse::<i64>() {
-        return Some(n);
-    }
-    if let Some(p) = s.strip_suffix(".0") {
-        return p.parse().ok();
-    }
-    s.split(|c: char| !c.is_ascii_digit())
-        .find(|t| t.len() == 4)?
-        .parse()
-        .ok()
 }
 
 type BatchHandler<'a> = dyn FnMut(&Table) -> Result<()> + 'a;
@@ -614,8 +753,10 @@ mod tests {
         let all = sparse_json(rows.clone(), usize::MAX).unwrap();
         assert_eq!(all.fields, ["id", "text", "k1", "none", "nested", "tail"]);
         assert_eq!(all.count, 3);
-        assert_eq!(all.rows.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
-            vec![json!("a"), json!("b"), json!("c")]);
+        assert_eq!(
+            all.rows.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
+            vec![json!("a"), json!("b"), json!("c")]
+        );
         assert!(!all.rows[0].contains_key("secret"));
         assert!(!all.rows[0].contains_key("tail"));
         assert!(all.rows[1].contains_key("none") && all.rows[1]["none"].is_null());
@@ -661,8 +802,8 @@ mod tests {
             })
             .collect();
         let budget = 1024u64;
-        let error = from_json_within(Value::Array(rows.clone()), usize::MAX, Some(budget))
-            .unwrap_err();
+        let error =
+            from_json_within(Value::Array(rows.clone()), usize::MAX, Some(budget)).unwrap_err();
         assert!(error.to_string().contains("800 行 × 801 列"), "{error}");
         assert!(error.to_string().contains("超过可用内存预算"), "{error}");
         let table = from_json_within(Value::Array(rows), usize::MAX, Some(u64::MAX)).unwrap();
@@ -683,6 +824,36 @@ mod tests {
         assert_eq!(year(&json!("2021-02-12")), Some(2021));
         assert_eq!(year(&json!("12/31/2018")), Some(2018));
         assert_eq!(year(&json!("无日期")), None);
+        for (value, expected) in [
+            (json!(2024), Some(2024)),
+            (json!(2024.0), Some(2024)),
+            (json!("2024.0"), Some(2024)),
+            (json!(" 2024 "), Some(2024)),
+            (json!("20240601"), Some(2024)),
+            (json!("2024-06-01"), Some(2024)),
+            (json!("2024/06/01"), Some(2024)),
+            (json!("2024-06"), Some(2024)),
+            (json!("2024-06-01T12:30:00Z"), Some(2024)),
+            (json!("2024年6月1日"), Some(2024)),
+            (json!("2024年6月"), Some(2024)),
+            (json!("9999"), Some(9999)),
+            (json!("0001"), Some(1)),
+            (json!("2024.5"), None),
+            (json!(2024.5), None),
+            (json!("2024-02-30"), None),
+            (json!("20241301"), None),
+            (json!(0), None),
+            (json!(10000), None),
+            (json!("202406"), None),
+            (json!(""), None),
+            (Value::Null, None),
+        ] {
+            assert_eq!(year(&value), expected, "{value}");
+        }
+        assert_eq!(year_value(&json!("2024.5")), YearValue::Unrecognized);
+        assert_eq!(year_value(&json!("  ")), YearValue::Empty);
+        assert_eq!(year_value(&json!("2024-02-30")), YearValue::Unrecognized);
+        assert_eq!(year_value(&json!("20240601")), YearValue::Year(2024));
     }
 }
 #[cfg(test)]

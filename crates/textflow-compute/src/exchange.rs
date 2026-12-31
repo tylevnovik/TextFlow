@@ -111,6 +111,18 @@ pub fn load_with_budget(path: &Path, budget: Budget) -> Result<Query> {
     })
 }
 
+/// Same year contract as Files, Core and metadata normalization; non-empty
+/// unrecognized input fails with its row instead of inventing a year.
+fn parse_year(cell: Option<&Value>, row: usize) -> Result<Option<i64>> {
+    match cell.map(textflow_files::year_value) {
+        Some(textflow_files::YearValue::Year(year)) => Ok(Some(year)),
+        None | Some(textflow_files::YearValue::Empty) => Ok(None),
+        Some(textflow_files::YearValue::Unrecognized) => {
+            anyhow::bail!("第 {} 行年份无效", row + 2)
+        }
+    }
+}
+
 fn sparse_documents(records: textflow_files::SparseTable, ext: &str) -> Result<Vec<Document>> {
     let fields = &records.fields;
     let index = |names: &[&str]| {
@@ -154,12 +166,7 @@ fn sparse_documents(records: textflow_files::SparseTable, ext: &str) -> Result<V
             Some(t) if ext != "txt" && body.is_empty() => t.to_owned(),
             _ => body,
         };
-        let year = get(year)
-            .map(|s| {
-                textflow_files::year(&Value::String(s))
-                    .with_context(|| format!("第 {} 行年份无效", i + 2))
-            })
-            .transpose()?;
+        let year = parse_year(year.and_then(|j| row.get(&fields[j])), i)?;
         let doc_id = get(id).unwrap_or_else(|| format!("doc-{}", i + 1));
         let source = get(source);
         let institution = get(institution);
@@ -235,12 +242,7 @@ fn dense_documents(records: textflow_files::Table, ext: &str) -> Result<Vec<Docu
                 Some(t) if ext != "txt" && body.is_empty() => t.to_owned(),
                 _ => body,
             };
-            let year = get(year)
-                .map(|s| {
-                    textflow_files::year(&Value::String(s))
-                        .with_context(|| format!("第 {} 行年份无效", i + 2))
-                })
-                .transpose()?;
+            let year = parse_year(year.and_then(|j| row.get(j)), i)?;
             let metadata = if extra.is_empty() {
                 Value::Null
             } else {
@@ -906,7 +908,10 @@ mod request_tests {
         for path in [&json, &jsonl] {
             let q = load(path)?;
             assert_eq!(
-                q.documents.iter().map(|d| d.doc_id.as_str()).collect::<Vec<_>>(),
+                q.documents
+                    .iter()
+                    .map(|d| d.doc_id.as_str())
+                    .collect::<Vec<_>>(),
                 ["a", "b", "c"]
             );
             assert_eq!(q.documents[0].metadata, json!({"k1":"keep"}));

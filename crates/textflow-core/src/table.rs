@@ -176,12 +176,19 @@ fn contains(v: &Value, needle: &str, case_sensitive: bool) -> bool {
     }
 }
 
+pub use textflow_files::YearValue;
+
+/// Shared year contract for the overview tally, the missing-year filter and
+/// the document editor. Raw rows keep the original cell text; only recognized
+/// years in 1..=9999 count.
+pub fn year_value(value: &Value) -> YearValue {
+    textflow_files::year_value(value)
+}
+
 /// The overview tally and the document filter must agree for imported
-/// spreadsheets and legacy records containing a year as text.
+/// spreadsheets and legacy records containing a year as text, number or date.
 pub fn year(row: &Value) -> Option<i64> {
-    row["year"]
-        .as_i64()
-        .or_else(|| row["year"].as_str()?.trim().parse().ok())
+    textflow_files::year(&row["year"])
 }
 pub fn missing(row: &Value, key: &str) -> bool {
     if key == "year" {
@@ -301,6 +308,33 @@ mod tests {
             by_year(&[json!({}), json!({"year":2020}), json!({"year":"2020"})]),
             vec![("2020".into(), 2)]
         );
+    }
+    #[test]
+    fn year_contract_counts_three_2024_writings_and_keeps_originals() {
+        let rows = vec![
+            json!({"year": 2024}),
+            json!({"year": 2024.0}),
+            json!({"year": "2024.0"}),
+            json!({"year": "2024-06-01"}),
+            json!({"year": "20240601"}),
+            json!({"year": 2024.5}),
+            json!({"year": "2024.5"}),
+            json!({"year": 10000}),
+            json!({"year": "bad"}),
+            json!({"year": null}),
+            json!({}),
+        ];
+        assert_eq!(by_year(&rows), vec![("2024".into(), 5)]);
+        assert_eq!(rows[5]["year"], json!(2024.5));
+        assert_eq!(rows[6]["year"], json!("2024.5"));
+        for i in [5, 6, 7, 8, 9, 10] {
+            assert!(missing(&rows[i], "year"), "row {i}");
+        }
+        for i in 0..5 {
+            assert!(!missing(&rows[i], "year"), "row {i}");
+        }
+        assert_eq!(year_value(&json!("2024.5")), YearValue::Unrecognized);
+        assert_eq!(year_value(&json!("")), YearValue::Empty);
     }
 }
 #[test]
