@@ -120,7 +120,7 @@ cargo xtask smoke
 
 ### 验证 Vulkan 两条计算路径
 
-需要兼容的 Windows x64 设备、已核验的本地模型库和含模型的 Studio 便携目录。运行前将 `TEXTFLOW_MODEL_DIR` 指向已安装的模型库，将 `$app` 设为解压后的便携目录。日常测试默认无需显卡。单独设置 `TEXTFLOW_TEST_VULKAN=1` 后，缺少模型或无法初始化 GPU 会导致对应专项测试失败。
+需要兼容的 Windows x64 设备、已核验的本地模型库和含模型的 Studio 便携目录。运行前将 `TEXTFLOW_MODEL_DIR` 指向已安装的用户模型库，将 `$app` 设为解压后的便携目录。源码专项通过 Cargo 启动独立 worker，要求用户库的模型子目录含 `textflow-model.json` 安装记录。`$app/bundled-models` 由随包程序按只读来源校验，直接把它指定为用户库会在检测显卡之前报缺少安装记录。日常测试默认无需显卡。单独设置 `TEXTFLOW_TEST_VULKAN=1` 后，缺少模型或无法初始化 GPU 会导致对应专项测试失败。
 
 ```powershell
 $env:TEXTFLOW_TEST_MODEL_SOURCE = Join-Path $app 'bundled-models\bge-small-zh-v1.5-int8'
