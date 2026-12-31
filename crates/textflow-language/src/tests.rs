@@ -1234,3 +1234,192 @@ fn versions_and_invalid_inputs_are_rejected_before_work() -> Result<()> {
     assert_eq!(f.inferences, 0);
     Ok(())
 }
+
+#[derive(Default)]
+struct LifecycleSpy {
+    inner: Fake,
+    starts: usize,
+    finishes: usize,
+    discards: usize,
+    sessions: Vec<(Option<std::path::PathBuf>, bool)>,
+    fail_after_predicts: Option<usize>,
+    calls: usize,
+}
+
+impl Runtime for LifecycleSpy {
+    fn group_size(&self) -> usize {
+        self.inner.group_size()
+    }
+    fn start(&mut self, spec: &Model, check: &Check<'_>) -> Result<String> {
+        self.starts += 1;
+        self.inner.start(spec, check)
+    }
+    fn gpu_profile(&self) -> Option<&str> {
+        self.inner.gpu_profile()
+    }
+    fn predict(&mut self, items: &[Input], check: &Check<'_>) -> Result<Vec<Prediction>> {
+        self.calls += 1;
+        if self.fail_after_predicts == Some(self.calls) {
+            anyhow::bail!("simulated prediction failure");
+        }
+        self.inner.predict(items, check)
+    }
+    fn finish(&mut self) {
+        self.finishes += 1;
+        self.inner.finish();
+    }
+    fn discard(&mut self) {
+        self.discards += 1;
+        self.inner.finish();
+    }
+    fn configure_session(&mut self, cache_scope: Option<&Path>, full_recompute: bool) {
+        self.sessions
+            .push((cache_scope.map(Path::to_path_buf), full_recompute));
+    }
+}
+
+#[test]
+fn lifecycle_parks_on_clean_embedding_and_discards_on_switch_budget_refresh_or_error() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let cache = dir.path().join("vectors.db");
+    let docs = [doc("a", "这是水")];
+
+    // 1. 纯向量且预算充足 -> 正常 park/finish，不调用 discard。
+    let mut spy = LifecycleSpy::default();
+    let p_emb = plan();
+    analyze(
+        &p_emb,
+        &docs,
+        &mut spy,
+        Context {
+            tokenize: &|s| vec![s.into()],
+            cache: Some(&cache),
+            refresh: None,
+            check: &|| Ok(()),
+            progress: &mut |_, _| {},
+        },
+    )?;
+    assert_eq!(spy.sessions, vec![(Some(cache.clone()), false)]);
+    assert_eq!(spy.discards, 0);
+    assert!(spy.finishes >= 1);
+    assert!(!spy.inner.active);
+
+    // 2. 开启 rerank -> 在分析关键词/聚类前先 discard 释放向量模型。
+    let mut spy = LifecycleSpy::default();
+    let mut p_rerank = plan();
+    p_rerank.analysis.search = true;
+    p_rerank.query = "水".into();
+    p_rerank.rerank = true;
+    analyze(
+        &p_rerank,
+        &docs,
+        &mut spy,
+        Context {
+            tokenize: &|s| vec![s.into()],
+            cache: Some(&cache),
+            refresh: None,
+            check: &|| Ok(()),
+            progress: &mut |_, _| {},
+        },
+    )?;
+    assert!(spy.discards >= 1);
+    assert!(!spy.inner.active);
+
+    // 3. 紧缩 host 预算 -> embeddings::run 在 analyze_with_keywords 前 discard。
+    let mut spy = LifecycleSpy::default();
+    let mut p_tight = plan();
+    p_tight.analysis.search = true;
+    p_tight.query = "水".into();
+    semantic::with_host_budget(Some(64 * 1024 * 1024), || {
+        analyze(
+            &p_tight,
+            &docs,
+            &mut spy,
+            Context {
+                tokenize: &|s| vec![s.into()],
+                cache: Some(&cache),
+                refresh: None,
+                check: &|| Ok(()),
+                progress: &mut |_, _| {},
+            },
+        )
+    })?;
+    assert!(spy.discards >= 1);
+    assert!(!spy.inner.active);
+
+    // 4. 开启分类 (neural == true) -> 在进入 classify::run 前 discard 向量模型。
+    let mut spy = LifecycleSpy::default();
+    let mut p_neural = plan();
+    p_neural.sentiment = true;
+    analyze(
+        &p_neural,
+        &docs,
+        &mut spy,
+        Context {
+            tokenize: &|s| vec![s.into()],
+            cache: Some(&cache),
+            refresh: None,
+            check: &|| Ok(()),
+            progress: &mut |_, _| {},
+        },
+    )?;
+    assert!(spy.discards >= 1);
+    assert!(!spy.inner.active);
+
+    // 5. 全量复算 (refresh.is_some()) -> configure_session 传入 true 且 discard。
+    let mut spy = LifecycleSpy::default();
+    analyze(
+        &p_emb,
+        &docs,
+        &mut spy,
+        Context {
+            tokenize: &|s| vec![s.into()],
+            cache: Some(&cache),
+            refresh: Some(FreshVectors::default()),
+            check: &|| Ok(()),
+            progress: &mut |_, _| {},
+        },
+    )?;
+    assert_eq!(spy.sessions, vec![(Some(cache.clone()), true)]);
+    assert!(spy.discards >= 1);
+
+    // 6. 推理失败或取消 -> Batches::drop 触发 discard。
+    let mut spy = LifecycleSpy {
+        fail_after_predicts: Some(1),
+        ..Default::default()
+    };
+    let err = analyze(
+        &p_emb,
+        &docs,
+        &mut spy,
+        Context {
+            tokenize: &|s| vec![s.into()],
+            cache: None,
+            refresh: None,
+            check: &|| Ok(()),
+            progress: &mut |_, _| {},
+        },
+    );
+    assert!(err.is_err());
+    assert!(spy.discards >= 1);
+    assert!(!spy.inner.active);
+
+    let mut spy = LifecycleSpy::default();
+    let err = analyze(
+        &p_emb,
+        &docs,
+        &mut spy,
+        Context {
+            tokenize: &|s| vec![s.into()],
+            cache: None,
+            refresh: None,
+            check: &|| anyhow::bail!("cancelled"),
+            progress: &mut |_, _| {},
+        },
+    );
+    assert!(err.is_err());
+    assert!(spy.discards >= 1);
+    assert_eq!(spy.starts, 0);
+    Ok(())
+}

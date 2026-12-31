@@ -14,7 +14,7 @@ use batch::Batches;
 pub use cache::FreshVectors;
 pub use classify::{WindowEvidence, input_digest, score_margin, withheld_reason};
 pub use config::*;
-pub use runtime::{Local, Runtime, active_worker_pids};
+pub use runtime::{Local, Runtime, active_worker_pids, release_warm_worker};
 pub use scores::ClassScores;
 
 /// A failed consumer inside a shared inference pass. The workflow owns
@@ -138,10 +138,15 @@ pub fn analyze_with_token_order(
         check,
         progress,
     } = context;
-    check()?;
+    if let Err(err) = check() {
+        runtime.discard();
+        return Err(err);
+    }
     plan.validate()?;
     ensure!(!records.is_empty(), "请先导入语料");
     let cache_namespace = runtime.cache_namespace(plan.backend)?;
+    let full_recompute = refresh.is_some();
+    runtime.configure_session(cache, full_recompute);
     let start = Instant::now();
     let mut output = Output {
         details: json!({"backend":plan.backend,"batch_size":plan.batch_size,"documents":records.len()}),
@@ -171,6 +176,8 @@ pub fn analyze_with_token_order(
         backend: plan.backend,
         batch_size: plan.batch_size,
         check,
+        full_recompute,
+        completed: false,
     };
     let neural = plan.sentiment || plan.ner || !plan.labels.is_empty() || !plan.stance.is_empty();
     let stop = if plan.embedding.is_none() {
@@ -197,7 +204,11 @@ pub fn analyze_with_token_order(
             &mut |n, s| progress(n * stop, s),
         )
         .map_err(ConsumerFailure::at("semantic_embedding"))?;
-        session.stop();
+        if neural {
+            session.discard();
+        } else {
+            session.park();
+        }
     }
     if neural {
         classify::run(plan, records, &mut session, &mut output, &mut |n, s| {
@@ -205,6 +216,7 @@ pub fn analyze_with_token_order(
         })?;
     }
     check()?;
+    session.finish_clean();
     if let Some(cache) = &session.cache {
         cache.record(&mut output.details);
     }
