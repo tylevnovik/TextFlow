@@ -80,16 +80,50 @@ impl Worker {
                 files.remove("config.json").context("缺少模型配置")?,
             )
         };
-        let network = |files: &mut HashMap<String, Vec<u8>>| {
+        let network = |files: &mut HashMap<String, Vec<u8>>,
+                       dev: Option<specialized::gpu::Device>| {
             backend::open(
                 &store,
                 model,
                 files.remove("model.onnx").context("缺少模型权重")?,
                 options,
-                gpu,
+                dev,
             )
         };
-        let (encoder, engine) = if options.backend.grouped() && options.threads > 1 {
+        let (encoder, engine) = if gpu.is_none() && options.backend.specialized_gpu() {
+            // Overlap Vulkan instance/device creation (~90 ms) with disk read +
+            // SHA-256 verification and tokenizer initialization.
+            std::thread::scope(|scope| -> Result<_> {
+                let device_init = std::thread::Builder::new()
+                    .spawn_scoped(scope, specialized::gpu::Device::open)?;
+                let parser = (options.threads > 1)
+                    .then(|| {
+                        std::thread::Builder::new().spawn_scoped(scope, || {
+                            let mut files =
+                                store.load_verified_matching(&model.id, |f| f != "model.onnx")?;
+                            tokenizer(&mut files)
+                        })
+                    })
+                    .transpose()?;
+                let mut weight_files =
+                    store.load_verified_matching(&model.id, |f| f == "model.onnx")?;
+                let encoder = match parser {
+                    Some(handle) => handle
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("分词器初始化失败"))??,
+                    None => {
+                        let mut tok_files =
+                            store.load_verified_matching(&model.id, |f| f != "model.onnx")?;
+                        tokenizer(&mut tok_files)?
+                    }
+                };
+                let dev = device_init
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Vulkan 设备初始化线程异常退出"))??;
+                let engine = network(&mut weight_files, Some(dev))?;
+                Ok((encoder, engine))
+            })?
+        } else if options.backend.grouped() && options.threads > 1 {
             // Large multilingual tokenizers can be as expensive as verifying
             // and packing the network. Both loaders consume verified bytes.
             std::thread::scope(|scope| -> Result<_> {
@@ -100,7 +134,7 @@ impl Worker {
                 })?;
                 let engine = store
                     .load_verified_matching(&model.id, |f| f == "model.onnx")
-                    .and_then(|mut files| network(&mut files));
+                    .and_then(|mut files| network(&mut files, gpu));
                 let encoder = parser
                     .join()
                     .map_err(|_| anyhow::anyhow!("分词器初始化失败"))??;
@@ -108,7 +142,7 @@ impl Worker {
             })?
         } else {
             let mut files = store.load_verified(&model.id)?;
-            (tokenizer(&mut files)?, network(&mut files)?)
+            (tokenizer(&mut files)?, network(&mut files, gpu)?)
         };
         Ok(Self {
             model,
@@ -171,9 +205,7 @@ fn serve(input: &mut impl BufRead, output: &mut impl Write, mut worker: Worker) 
 fn run(output: &mut impl Write) -> Result<()> {
     let options = Options::parse(std::env::args().skip(1))?;
     let mut input = io::stdin().lock();
-    let gpu = options
-        .backend
-        .specialized_gpu()
+    let gpu = (options.defer_gpu_weights && options.backend.specialized_gpu())
         .then(specialized::gpu::Device::open)
         .transpose()?;
     if options.defer_gpu_weights {

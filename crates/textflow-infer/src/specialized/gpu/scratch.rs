@@ -3,11 +3,13 @@
 use super::{
     GpuEncoder,
     vk::{
-        Buffer, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-        VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+        Buffer, VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
     },
 };
 use anyhow::{Context, Result, ensure};
+
+pub(super) const META_HEADER_U32S: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Sizes {
@@ -18,7 +20,14 @@ struct Sizes {
 }
 
 impl Sizes {
-    fn new(m_pad: usize, b_pad: usize, d: usize, out_dim: usize, cls: bool, coop: bool) -> Self {
+    fn new(
+        m_pad: usize,
+        b_pad: usize,
+        d: usize,
+        out_dim: usize,
+        out_per_span: bool,
+        coop: bool,
+    ) -> Self {
         let activations = if coop {
             m_pad * d * 2 + b_pad * d
         } else {
@@ -29,8 +38,8 @@ impl Sizes {
         } else {
             0
         };
-        let meta = m_pad * 6 + b_pad * 2;
-        let out = if cls { b_pad } else { m_pad } * out_dim;
+        let meta = META_HEADER_U32S + m_pad * 6 + b_pad * 2;
+        let out = if out_per_span { b_pad } else { m_pad } * out_dim;
         Self {
             act32: (activations * 4).max(64) as u64,
             act16: half.max(64) as u64,
@@ -56,6 +65,9 @@ pub(super) struct Scratch<B = Buffer> {
     pub(super) meta: [B; 2],
     pub(super) out: B,
     pub(super) readback: [B; 2],
+    pub(super) cap_m_pad: usize,
+    pub(super) cap_b_pad: usize,
+    pub(super) recorded_copy_bytes: [u64; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,9 +126,18 @@ impl<B> Scratch<B> {
                 get(r0, Usage::Readback, need.out)?,
                 get(r1, Usage::Readback, need.out)?,
             ],
+            cap_m_pad: 0,
+            cap_b_pad: 0,
+            recorded_copy_bytes: [u64::MAX; 2],
         });
         Ok(true)
     }
+}
+
+fn merged_caps(prev_m: usize, prev_b: usize, m_pad: usize, b_pad: usize) -> (usize, usize, bool) {
+    let eff_m = prev_m.max(m_pad);
+    let eff_b = prev_b.max(b_pad);
+    (eff_m, eff_b, eff_m > prev_m || eff_b > prev_b)
 }
 
 impl GpuEncoder {
@@ -126,12 +147,17 @@ impl GpuEncoder {
         b_pad: usize,
         max_meta_bytes: u64,
     ) -> Result<()> {
+        let (prev_m, prev_b) = self
+            .scratch
+            .as_ref()
+            .map_or((0, 0), |s| (s.cap_m_pad, s.cap_b_pad));
+        let (eff_m_pad, eff_b_pad, caps_grew) = merged_caps(prev_m, prev_b, m_pad, b_pad);
         let mut need = Sizes::new(
-            m_pad,
-            b_pad,
+            eff_m_pad,
+            eff_b_pad,
             self.profile.width,
             self.model.dimensions,
-            self.profile.cls,
+            self.out_is_per_span(),
             self.ctx.coop_mat(),
         );
         need.meta = need.meta.max(max_meta_bytes);
@@ -145,9 +171,10 @@ impl GpuEncoder {
                 Usage::Activation => {
                     ctx.alloc_device_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
                 }
-                Usage::Metadata => {
-                    ctx.alloc_host_upload_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)
-                }
+                Usage::Metadata => ctx.alloc_host_meta_buffer(
+                    bytes,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT,
+                ),
                 Usage::Output => ctx.alloc_device_buffer(
                     bytes,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -157,22 +184,30 @@ impl GpuEncoder {
                 }
             },
         )?;
-        if changed {
-            let scratch = self.scratch.as_ref().context("Vulkan 工作缓冲未准备好")?;
-            for (slot, meta) in scratch.meta.iter().enumerate() {
-                ctx.update_bindings_slot(
-                    slot,
-                    [
-                        &self.w16_buf,
-                        &self.params_buf,
-                        &self.word_buf,
-                        &scratch.act32,
-                        &scratch.act16,
-                        meta,
-                        &scratch.out,
-                    ],
-                );
+        if changed || caps_grew {
+            {
+                let scratch = self.scratch.as_mut().context("Vulkan 工作缓冲未准备好")?;
+                scratch.cap_m_pad = eff_m_pad;
+                scratch.cap_b_pad = eff_b_pad;
+                if changed {
+                    scratch.recorded_copy_bytes = [u64::MAX; 2];
+                    for (slot, meta) in scratch.meta.iter().enumerate() {
+                        ctx.update_bindings_slot(
+                            slot,
+                            [
+                                &self.w16_buf,
+                                &self.params_buf,
+                                &self.word_buf,
+                                &scratch.act32,
+                                &scratch.act16,
+                                meta,
+                                &scratch.out,
+                            ],
+                        );
+                    }
+                }
             }
+            self.record_static_compute_slots()?;
         }
         Ok(())
     }
@@ -200,6 +235,19 @@ mod tests {
         let mut unaligned = coop;
         unaligned.meta = coop.act32 + 1;
         assert!(unaligned.check(unaligned.meta).is_err());
+        // Meta header (64 u32s) is always accounted for even at minimal padding.
+        assert!(coop.meta >= (META_HEADER_U32S * 4) as u64);
+    }
+
+    #[test]
+    fn monotonic_caps_do_not_shrink_m_pad_when_only_b_pad_grows() {
+        let initial = Sizes::new(2048, 128, 512, 512, true, true);
+        let (eff_m, eff_b, grew) = merged_caps(2048, 128, 512, 256);
+        let grown = Sizes::new(eff_m, eff_b, 512, 512, true, true);
+        assert_eq!((eff_m, eff_b, grew), (2048, 256, true));
+        assert!(grown.act32 > initial.act32);
+        assert!(grown.out > initial.out);
+        assert_eq!(merged_caps(eff_m, eff_b, 1024, 64), (2048, 256, false));
     }
 
     #[test]

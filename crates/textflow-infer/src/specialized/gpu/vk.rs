@@ -19,6 +19,7 @@ pub(super) const VK_SUCCESS: i32 = 0;
 pub(super) const VK_BUFFER_USAGE_TRANSFER_SRC_BIT: u32 = 0x0000_0001;
 pub(super) const VK_BUFFER_USAGE_TRANSFER_DST_BIT: u32 = 0x0000_0002;
 pub(super) const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: u32 = 0x0000_0020;
+pub(super) const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: u32 = 0x0000_0100;
 
 const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: u32 = 0x01;
 const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: u32 = 0x02;
@@ -31,8 +32,10 @@ const VK_PIPELINE_BIND_POINT_COMPUTE: u32 = 1;
 const VK_QUEUE_COMPUTE_BIT: u32 = 0x02;
 const VK_WHOLE_SIZE: u64 = u64::MAX;
 
+const VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT: u32 = 0x0000_0002;
 const VK_PIPELINE_STAGE_TRANSFER_BIT: u32 = 0x0000_1000;
 const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: u32 = 0x0000_0800;
+const VK_ACCESS_INDIRECT_COMMAND_READ_BIT: u32 = 0x0000_0001;
 const VK_ACCESS_TRANSFER_READ_BIT: u32 = 0x0000_0800;
 const VK_ACCESS_SHADER_READ_BIT: u32 = 0x0000_0020;
 const VK_ACCESS_SHADER_WRITE_BIT: u32 = 0x0000_0040;
@@ -617,6 +620,8 @@ type FnCreatePipeCache = unsafe extern "system" fn(
     *mut u64,
 ) -> i32;
 type FnDestroyPipeCache = unsafe extern "system" fn(*mut c_void, u64, *const c_void);
+type FnGetPipeCacheData =
+    unsafe extern "system" fn(*mut c_void, u64, *mut usize, *mut c_void) -> i32;
 type FnCreateDsl = unsafe extern "system" fn(
     *mut c_void,
     *const VkDescriptorSetLayoutCreateInfo,
@@ -671,6 +676,7 @@ type FnCmdBindDescSets =
     unsafe extern "system" fn(*mut c_void, u32, u64, u32, u32, *const u64, u32, *const u32);
 type FnCmdPushConst = unsafe extern "system" fn(*mut c_void, u64, u32, u32, u32, *const c_void);
 type FnCmdDispatch = unsafe extern "system" fn(*mut c_void, u32, u32, u32);
+type FnCmdDispatchIndirect = unsafe extern "system" fn(*mut c_void, u64, u64);
 type FnCmdBarrier = unsafe extern "system" fn(
     *mut c_void,
     u32,
@@ -711,6 +717,7 @@ struct DevFns {
     destroy_shader: FnDestroyShader,
     create_pipe_cache: FnCreatePipeCache,
     destroy_pipe_cache: FnDestroyPipeCache,
+    get_pipe_cache_data: FnGetPipeCacheData,
     create_dsl: FnCreateDsl,
     destroy_dsl: FnDestroyDsl,
     create_pipe_layout: FnCreatePipeLayout,
@@ -731,6 +738,7 @@ struct DevFns {
     cmd_bind_desc_sets: FnCmdBindDescSets,
     cmd_push_const: FnCmdPushConst,
     cmd_dispatch: FnCmdDispatch,
+    cmd_dispatch_indirect: FnCmdDispatchIndirect,
     cmd_barrier: FnCmdBarrier,
     cmd_copy_buf: FnCmdCopyBuf,
     create_fence: FnCreateFence,
@@ -764,6 +772,7 @@ impl DevFns {
                 destroy_shader: f(get_dpa, device, c"vkDestroyShaderModule")?,
                 create_pipe_cache: f(get_dpa, device, c"vkCreatePipelineCache")?,
                 destroy_pipe_cache: f(get_dpa, device, c"vkDestroyPipelineCache")?,
+                get_pipe_cache_data: f(get_dpa, device, c"vkGetPipelineCacheData")?,
                 create_dsl: f(get_dpa, device, c"vkCreateDescriptorSetLayout")?,
                 destroy_dsl: f(get_dpa, device, c"vkDestroyDescriptorSetLayout")?,
                 create_pipe_layout: f(get_dpa, device, c"vkCreatePipelineLayout")?,
@@ -784,6 +793,7 @@ impl DevFns {
                 cmd_bind_desc_sets: f(get_dpa, device, c"vkCmdBindDescriptorSets")?,
                 cmd_push_const: f(get_dpa, device, c"vkCmdPushConstants")?,
                 cmd_dispatch: f(get_dpa, device, c"vkCmdDispatch")?,
+                cmd_dispatch_indirect: f(get_dpa, device, c"vkCmdDispatchIndirect")?,
                 cmd_barrier: f(get_dpa, device, c"vkCmdPipelineBarrier")?,
                 cmd_copy_buf: f(get_dpa, device, c"vkCmdCopyBuffer")?,
                 create_fence: f(get_dpa, device, c"vkCreateFence")?,
@@ -849,6 +859,7 @@ pub(super) struct ContextInner {
     desc_sets: [u64; 2],
     cmd_pool: u64,
     cmd_bufs: [*mut c_void; 2],
+    cmd_copy: [*mut c_void; 2],
     fences: [u64; 2],
     pub(super) coop_mat: bool,
     pub(super) subgroup_arith: bool,
@@ -856,6 +867,9 @@ pub(super) struct ContextInner {
     pub(super) device_local_bytes: u64,
     pub(super) device_name: String,
     cache_profile: String,
+    vendor_id: u32,
+    device_id: u32,
+    pipeline_cache_uuid: [u8; 16],
 }
 
 // SAFETY: Only owned by one `GpuEncoder` on the single inference worker thread.
@@ -872,7 +886,9 @@ impl Drop for ContextInner {
             (self.fns.destroy_desc_pool)(self.device, self.desc_pool, ptr::null());
             (self.fns.destroy_pipe_layout)(self.device, self.pipe_layout, ptr::null());
             (self.fns.destroy_dsl)(self.device, self.dsl, ptr::null());
-            (self.fns.destroy_pipe_cache)(self.device, self.pipe_cache, ptr::null());
+            if self.pipe_cache != 0 {
+                (self.fns.destroy_pipe_cache)(self.device, self.pipe_cache, ptr::null());
+            }
             (self.fns.destroy_device)(self.device, ptr::null());
             (self.destroy_instance)(self.instance, ptr::null());
         }
@@ -883,6 +899,10 @@ impl Drop for ContextInner {
 pub(super) struct VkContext {
     inner: Arc<ContextInner>,
 }
+
+// SAFETY: `Device::open()` constructs `VkContext` with refcount 1 and moves it
+// once across `thread::scope::join` to the single inference worker thread.
+unsafe impl Send for VkContext {}
 
 pub(super) struct Pipeline {
     pub(super) handle: u64,
@@ -1042,6 +1062,9 @@ impl VkContext {
             device_local_bytes: u64,
             device_name: String,
             cache_profile: String,
+            vendor_id: u32,
+            device_id: u32,
+            pipeline_cache_uuid: [u8; 16],
         }
         let allow_software =
             std::env::var_os("TEXTFLOW_GPU_ALLOW_SOFTWARE").is_some_and(|v| v == "1");
@@ -1287,6 +1310,9 @@ impl VkContext {
                     device_local_bytes,
                     device_name: name,
                     cache_profile,
+                    vendor_id: props.vendor_id,
+                    device_id: props.device_id,
+                    pipeline_cache_uuid: props.pipeline_cache_uuid,
                 });
             }
         }
@@ -1302,6 +1328,9 @@ impl VkContext {
             device_local_bytes,
             device_name,
             cache_profile,
+            vendor_id,
+            device_id,
+            pipeline_cache_uuid,
             ..
         }) = best
         else {
@@ -1400,29 +1429,17 @@ impl VkContext {
         let mut queue: *mut c_void = ptr::null_mut();
         unsafe { (fns.get_device_queue)(device, qfi, 0, &mut queue) };
 
-        let mut pipe_cache = 0u64;
+        let pipe_cache = 0u64;
         let mut dsl = 0u64;
         let mut pipe_layout = 0u64;
         let mut desc_pool = 0u64;
         let mut desc_sets = [0u64; 2];
         let mut cmd_pool = 0u64;
         let mut cmd_bufs: [*mut c_void; 2] = [ptr::null_mut(); 2];
+        let mut cmd_copy: [*mut c_void; 2] = [ptr::null_mut(); 2];
         let mut fences = [0u64; 2];
 
         let mut init_handles = || -> Result<()> {
-            let pcci = VkPipelineCacheCreateInfo {
-                s_type: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
-                p_next: ptr::null(),
-                flags: 0,
-                initial_data_size: 0,
-                p_initial_data: ptr::null(),
-            };
-            ensure!(
-                unsafe { (fns.create_pipe_cache)(device, &pcci, ptr::null(), &mut pipe_cache) }
-                    == VK_SUCCESS,
-                "创建 Vulkan PipelineCache 失败"
-            );
-
             let bindings: [VkDescriptorSetLayoutBinding; NUM_BINDINGS] =
                 std::array::from_fn(|i| VkDescriptorSetLayoutBinding {
                     binding: i as u32,
@@ -1507,17 +1524,20 @@ impl VkContext {
                 "创建 Vulkan CommandPool 失败"
             );
 
+            let mut all_cmds: [*mut c_void; 4] = [ptr::null_mut(); 4];
             let cbai = VkCommandBufferAllocateInfo {
                 s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
                 p_next: ptr::null(),
                 command_pool: cmd_pool,
                 level: 0,
-                command_buffer_count: 2,
+                command_buffer_count: 4,
             };
             ensure!(
-                unsafe { (fns.alloc_cmd_bufs)(device, &cbai, cmd_bufs.as_mut_ptr()) } == VK_SUCCESS,
+                unsafe { (fns.alloc_cmd_bufs)(device, &cbai, all_cmds.as_mut_ptr()) } == VK_SUCCESS,
                 "分配 Vulkan CommandBuffer 失败"
             );
+            cmd_bufs = [all_cmds[0], all_cmds[1]];
+            cmd_copy = [all_cmds[2], all_cmds[3]];
 
             let fci = VkFenceCreateInfo {
                 s_type: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
@@ -1551,6 +1571,7 @@ impl VkContext {
             desc_sets,
             cmd_pool,
             cmd_bufs,
+            cmd_copy,
             fences,
             coop_mat,
             subgroup_arith,
@@ -1558,6 +1579,9 @@ impl VkContext {
             device_local_bytes,
             device_name,
             cache_profile,
+            vendor_id,
+            device_id,
+            pipeline_cache_uuid,
         });
         if let Err(err) = init_result {
             drop(inner);
@@ -1584,6 +1608,18 @@ impl VkContext {
 
     pub(super) fn cache_profile(&self) -> &str {
         &self.inner.cache_profile
+    }
+
+    pub(super) fn vendor_id(&self) -> u32 {
+        self.inner.vendor_id
+    }
+
+    pub(super) fn device_id(&self) -> u32 {
+        self.inner.device_id
+    }
+
+    pub(super) fn pipeline_cache_uuid(&self) -> [u8; 16] {
+        self.inner.pipeline_cache_uuid
     }
 
     pub(super) fn device_name(&self) -> &str {
@@ -1688,15 +1724,93 @@ impl VkContext {
         )
     }
 
-    pub(super) fn alloc_host_upload_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
+    /// Allocate a host-mapped `DEVICE_LOCAL` buffer when the GPU exposes a large
+    /// ReBAR heap (>= 1 GiB); returns `Ok(None)` if unavailable or allocation
+    /// fails so the caller falls back to staged async upload.
+    pub(super) fn try_alloc_rebar_buffer(&self, size: u64, usage: u32) -> Option<Buffer> {
+        let count = self.inner.mem_props.memory_type_count.min(32) as usize;
+        let has_large_rebar = self.inner.mem_props.memory_types[..count].iter().any(|mt| {
+            let req = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+                | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+            (mt.property_flags & req) == req
+                && self.inner.mem_props.memory_heaps[mt.heap_index as usize].size >= (1 << 30)
+        });
+        if !has_large_rebar {
+            return None;
+        }
+        self.alloc_buffer(
+            size,
+            usage,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+                | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+                | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+            0,
+            0,
+            true,
+        )
+        .ok()
+    }
+
+    /// Allocate a system-memory staging buffer (`avoid DEVICE_LOCAL`) so DMA
+    /// uploads get full CPU write bandwidth and never consume BAR space.
+    pub(super) fn alloc_host_staging_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
         self.alloc_buffer(
             size,
             usage,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
             0,
-            0,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
             true,
         )
+    }
+
+    /// Allocate small per-slot `Meta_u32` (used by `vkCmdDispatchIndirect` and
+    /// shader headers). Prefer a large ReBAR heap (>= 1 GiB) when present so
+    /// indirect dispatches read local GDDR6 instead of stalling over PCIe GTT.
+    pub(super) fn alloc_host_meta_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
+        if let Some(buf) = self.try_alloc_rebar_buffer(size, usage) {
+            return Ok(buf);
+        }
+        self.alloc_host_staging_buffer(size, usage)
+    }
+
+    pub(super) fn submit_upload_slot(&self, slot: usize) -> Result<Submission<'_, Self>> {
+        let cmd = self.inner.cmd_bufs[slot];
+        let fence = self.inner.fences[slot];
+        let rc = unsafe { (self.inner.fns.end_cmd_buf)(cmd) };
+        ensure!(rc == VK_SUCCESS, "vkEndCommandBuffer 失败 ({rc})");
+        let rc = unsafe { (self.inner.fns.reset_fences)(self.inner.device, 1, &fence) };
+        ensure!(rc == VK_SUCCESS, "vkResetFences 失败 ({rc})");
+        let si = VkSubmitInfo {
+            s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            p_next: ptr::null(),
+            wait_semaphore_count: 0,
+            p_wait_semaphores: ptr::null(),
+            p_wait_dst_stage_mask: ptr::null(),
+            command_buffer_count: 1,
+            p_command_buffers: &cmd,
+            signal_semaphore_count: 0,
+            p_signal_semaphores: ptr::null(),
+        };
+        let guard = Submission::armed(self);
+        let rc = unsafe { (self.inner.fns.queue_submit)(self.inner.queue, 1, &si, fence) };
+        ensure!(rc == VK_SUCCESS, "vkQueueSubmit 失败 ({rc})");
+        Ok(guard)
+    }
+
+    pub(super) fn copy_buffer_async_slot(
+        &self,
+        slot: usize,
+        src: &Buffer,
+        src_off: u64,
+        dst: &Buffer,
+        dst_off: u64,
+        size: u64,
+    ) -> Result<Submission<'_, Self>> {
+        self.begin_slot(slot)?;
+        self.copy_buffer_slot(slot, src, src_off, dst, dst_off, size);
+        self.submit_upload_slot(slot)
     }
 
     pub(super) fn alloc_host_readback_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
@@ -1743,67 +1857,161 @@ impl VkContext {
         Ok(())
     }
 
+    pub(super) fn create_pipelines_batch(
+        &self,
+        specs: &[(&[u32], Option<u32>)],
+        initial_cache: &[u8],
+    ) -> Result<(Vec<Pipeline>, Option<Vec<u8>>)> {
+        let valid_cache = initial_cache.len() >= 32
+            && u32::from_le_bytes(initial_cache[0..4].try_into().unwrap()) >= 32
+            && u32::from_le_bytes(initial_cache[4..8].try_into().unwrap()) == 1
+            && u32::from_le_bytes(initial_cache[8..12].try_into().unwrap()) == self.inner.vendor_id
+            && u32::from_le_bytes(initial_cache[12..16].try_into().unwrap())
+                == self.inner.device_id
+            && initial_cache[16..32] == self.inner.pipeline_cache_uuid;
+        let pcci = VkPipelineCacheCreateInfo {
+            s_type: VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO,
+            p_next: ptr::null(),
+            flags: 0,
+            initial_data_size: if valid_cache { initial_cache.len() } else { 0 },
+            p_initial_data: if valid_cache {
+                initial_cache.as_ptr().cast()
+            } else {
+                ptr::null()
+            },
+        };
+        let mut cache = 0u64;
+        let rc = unsafe {
+            (self.inner.fns.create_pipe_cache)(self.inner.device, &pcci, ptr::null(), &mut cache)
+        };
+        ensure!(rc == VK_SUCCESS, "创建 Vulkan PipelineCache 失败 ({rc})");
+
+        let mut modules = Vec::with_capacity(specs.len());
+        let req_subs: Vec<Option<VkRequiredSubgroupSizeCreateInfo>> = specs
+            .iter()
+            .map(|(_, req)| {
+                req.map(|s| VkRequiredSubgroupSizeCreateInfo {
+                    s_type:
+                        VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+                    p_next: ptr::null(),
+                    required_subgroup_size: s,
+                })
+            })
+            .collect();
+        for (spirv, _) in specs {
+            let smci = VkShaderModuleCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                code_size: std::mem::size_of_val(*spirv),
+                p_code: spirv.as_ptr(),
+            };
+            let mut module = 0u64;
+            let rc = unsafe {
+                (self.inner.fns.create_shader)(self.inner.device, &smci, ptr::null(), &mut module)
+            };
+            if rc != VK_SUCCESS {
+                for m in modules {
+                    unsafe { (self.inner.fns.destroy_shader)(self.inner.device, m, ptr::null()) };
+                }
+                unsafe {
+                    (self.inner.fns.destroy_pipe_cache)(self.inner.device, cache, ptr::null())
+                };
+                bail!("vkCreateShaderModule 失败 ({rc})");
+            }
+            modules.push(module);
+        }
+
+        let cpcis: Vec<VkComputePipelineCreateInfo> = modules
+            .iter()
+            .zip(&req_subs)
+            .map(|(&module, req)| VkComputePipelineCreateInfo {
+                s_type: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                p_next: ptr::null(),
+                flags: 0,
+                stage: VkPipelineShaderStageCreateInfo {
+                    s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                    p_next: req.as_ref().map_or(ptr::null(), |r| (&raw const *r).cast()),
+                    flags: 0,
+                    stage: VK_SHADER_STAGE_COMPUTE_BIT,
+                    module,
+                    p_name: c"main".as_ptr(),
+                    p_specialization_info: ptr::null(),
+                },
+                layout: self.inner.pipe_layout,
+                base_pipeline_handle: 0,
+                base_pipeline_index: -1,
+            })
+            .collect();
+        let mut handles = vec![0u64; specs.len()];
+        let rc = unsafe {
+            (self.inner.fns.create_compute_pipes)(
+                self.inner.device,
+                cache,
+                cpcis.len() as u32,
+                cpcis.as_ptr(),
+                ptr::null(),
+                handles.as_mut_ptr(),
+            )
+        };
+        for m in modules {
+            unsafe { (self.inner.fns.destroy_shader)(self.inner.device, m, ptr::null()) };
+        }
+        if rc != VK_SUCCESS {
+            for h in handles {
+                if h != 0 {
+                    unsafe { (self.inner.fns.destroy_pipe)(self.inner.device, h, ptr::null()) };
+                }
+            }
+            unsafe { (self.inner.fns.destroy_pipe_cache)(self.inner.device, cache, ptr::null()) };
+            bail!("vkCreateComputePipelines 失败 ({rc})");
+        }
+
+        let mut exported = None;
+        let mut size = 0usize;
+        let rc = unsafe {
+            (self.inner.fns.get_pipe_cache_data)(
+                self.inner.device,
+                cache,
+                &mut size,
+                ptr::null_mut(),
+            )
+        };
+        if rc == VK_SUCCESS && size >= 32 {
+            let mut data = vec![0u8; size];
+            let rc2 = unsafe {
+                (self.inner.fns.get_pipe_cache_data)(
+                    self.inner.device,
+                    cache,
+                    &mut size,
+                    data.as_mut_ptr().cast(),
+                )
+            };
+            if rc2 == VK_SUCCESS {
+                data.truncate(size);
+                if !valid_cache || data != initial_cache {
+                    exported = Some(data);
+                }
+            }
+        }
+        unsafe { (self.inner.fns.destroy_pipe_cache)(self.inner.device, cache, ptr::null()) };
+        let pipes = handles
+            .into_iter()
+            .map(|handle| Pipeline {
+                handle,
+                ctx: self.inner.clone(),
+            })
+            .collect();
+        Ok((pipes, exported))
+    }
+
     pub(super) fn create_pipeline(
         &self,
         spirv: &[u32],
         req_subgroup_size: Option<u32>,
     ) -> Result<Pipeline> {
-        let smci = VkShaderModuleCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            code_size: std::mem::size_of_val(spirv),
-            p_code: spirv.as_ptr(),
-        };
-        let mut module = 0u64;
-        let rc = unsafe {
-            (self.inner.fns.create_shader)(self.inner.device, &smci, ptr::null(), &mut module)
-        };
-        ensure!(rc == VK_SUCCESS, "vkCreateShaderModule 失败 ({rc})");
-        let req_sub = req_subgroup_size.map(|s| VkRequiredSubgroupSizeCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
-            p_next: ptr::null(),
-            required_subgroup_size: s,
-        });
-        let p_next = req_sub
-            .as_ref()
-            .map_or(ptr::null(), |r| (&raw const *r).cast());
-        let cpci = VkComputePipelineCreateInfo {
-            s_type: VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-            p_next: ptr::null(),
-            flags: 0,
-            stage: VkPipelineShaderStageCreateInfo {
-                s_type: VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-                p_next,
-                flags: 0,
-                stage: VK_SHADER_STAGE_COMPUTE_BIT,
-                module,
-                p_name: c"main".as_ptr(),
-                p_specialization_info: ptr::null(),
-            },
-            layout: self.inner.pipe_layout,
-            base_pipeline_handle: 0,
-            base_pipeline_index: -1,
-        };
-        let mut pipe = 0u64;
-        let rc = unsafe {
-            (self.inner.fns.create_compute_pipes)(
-                self.inner.device,
-                self.inner.pipe_cache,
-                1,
-                &cpci,
-                ptr::null(),
-                &mut pipe,
-            )
-        };
-        unsafe {
-            (self.inner.fns.destroy_shader)(self.inner.device, module, ptr::null());
-        }
-        ensure!(rc == VK_SUCCESS, "vkCreateComputePipelines 失败 ({rc})");
-        Ok(Pipeline {
-            handle: pipe,
-            ctx: self.inner.clone(),
-        })
+        let (mut pipes, _) = self.create_pipelines_batch(&[(spirv, req_subgroup_size)], &[])?;
+        Ok(pipes.pop().unwrap())
     }
 
     pub(super) fn update_bindings_slot(&self, slot: usize, buffers: [&Buffer; NUM_BINDINGS]) {
@@ -1837,14 +2045,14 @@ impl VkContext {
         }
     }
 
-    pub(super) fn begin_slot(&self, slot: usize) -> Result<()> {
+    pub(super) fn begin_slot_flags(&self, slot: usize, one_time: bool) -> Result<()> {
         let cmd = self.inner.cmd_bufs[slot];
         let rc = unsafe { (self.inner.fns.reset_cmd_buf)(cmd, 0) };
         ensure!(rc == VK_SUCCESS, "vkResetCommandBuffer 失败 ({rc})");
         let bi = VkCommandBufferBeginInfo {
             s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             p_next: ptr::null(),
-            flags: 1, // ONE_TIME_SUBMIT_BIT
+            flags: u32::from(one_time),
             p_inheritance_info: ptr::null(),
         };
         let rc = unsafe { (self.inner.fns.begin_cmd_buf)(cmd, &bi) };
@@ -1852,8 +2060,119 @@ impl VkContext {
         Ok(())
     }
 
+    pub(super) fn begin_slot(&self, slot: usize) -> Result<()> {
+        self.begin_slot_flags(slot, true)
+    }
+
     pub(super) fn begin(&self) -> Result<()> {
-        self.begin_slot(0)
+        self.begin_slot_flags(0, true)
+    }
+
+    pub(super) fn end_slot(&self, slot: usize) -> Result<()> {
+        let rc = unsafe { (self.inner.fns.end_cmd_buf)(self.inner.cmd_bufs[slot]) };
+        ensure!(rc == VK_SUCCESS, "vkEndCommandBuffer 失败 ({rc})");
+        Ok(())
+    }
+
+    pub(super) fn record_copy_slot(
+        &self,
+        slot: usize,
+        src: &Buffer,
+        dst: &Buffer,
+        size: u64,
+    ) -> Result<()> {
+        let cmd = self.inner.cmd_copy[slot];
+        let rc = unsafe { (self.inner.fns.reset_cmd_buf)(cmd, 0) };
+        ensure!(rc == VK_SUCCESS, "vkResetCommandBuffer 失败 ({rc})");
+        let bi = VkCommandBufferBeginInfo {
+            s_type: VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            p_next: ptr::null(),
+            flags: 0,
+            p_inheritance_info: ptr::null(),
+        };
+        let rc = unsafe { (self.inner.fns.begin_cmd_buf)(cmd, &bi) };
+        ensure!(rc == VK_SUCCESS, "vkBeginCommandBuffer 失败 ({rc})");
+        let copy = VkBufferCopy {
+            src_offset: 0,
+            dst_offset: 0,
+            size,
+        };
+        unsafe {
+            (self.inner.fns.cmd_copy_buf)(cmd, src.handle, dst.handle, 1, &copy);
+        }
+        let rc = unsafe { (self.inner.fns.end_cmd_buf)(cmd) };
+        ensure!(rc == VK_SUCCESS, "vkEndCommandBuffer 失败 ({rc})");
+        Ok(())
+    }
+
+    pub(super) fn inter_wave_barrier_slot(&self, slot: usize) {
+        let b = VkMemoryBarrier {
+            s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            p_next: ptr::null(),
+            src_access_mask: VK_ACCESS_SHADER_WRITE_BIT,
+            dst_access_mask: VK_ACCESS_SHADER_READ_BIT
+                | VK_ACCESS_SHADER_WRITE_BIT
+                | VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+        };
+        unsafe {
+            (self.inner.fns.cmd_barrier)(
+                self.inner.cmd_bufs[slot],
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                0,
+                1,
+                &b,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+            );
+        }
+    }
+
+    pub(super) fn dispatch_indirect_slot(
+        &self,
+        slot: usize,
+        pipe: &Pipeline,
+        push: &[u32],
+        indirect_buf: &Buffer,
+        indirect_byte_offset: u64,
+    ) {
+        debug_assert!(std::mem::size_of_val(push) <= PUSH_CONST_BYTES as usize);
+        let cmd = self.inner.cmd_bufs[slot];
+        unsafe {
+            (self.inner.fns.cmd_bind_pipe)(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.handle);
+            (self.inner.fns.cmd_push_const)(
+                cmd,
+                self.inner.pipe_layout,
+                VK_SHADER_STAGE_COMPUTE_BIT,
+                0,
+                std::mem::size_of_val(push) as u32,
+                push.as_ptr().cast(),
+            );
+            (self.inner.fns.cmd_dispatch_indirect)(cmd, indirect_buf.handle, indirect_byte_offset);
+        }
+    }
+
+    pub(super) fn submit_two_slot(&self, slot: usize) -> Result<()> {
+        let cmds = [self.inner.cmd_bufs[slot], self.inner.cmd_copy[slot]];
+        let fence = self.inner.fences[slot];
+        let rc = unsafe { (self.inner.fns.reset_fences)(self.inner.device, 1, &fence) };
+        ensure!(rc == VK_SUCCESS, "vkResetFences 失败 ({rc})");
+        let si = VkSubmitInfo {
+            s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            p_next: ptr::null(),
+            wait_semaphore_count: 0,
+            p_wait_semaphores: ptr::null(),
+            p_wait_dst_stage_mask: ptr::null(),
+            command_buffer_count: 2,
+            p_command_buffers: cmds.as_ptr(),
+            signal_semaphore_count: 0,
+            p_signal_semaphores: ptr::null(),
+        };
+        let rc = unsafe { (self.inner.fns.queue_submit)(self.inner.queue, 1, &si, fence) };
+        ensure!(rc == VK_SUCCESS, "vkQueueSubmit 失败 ({rc})");
+        Ok(())
     }
 
     pub(super) fn bind_descriptors_slot(&self, slot: usize) {
@@ -1978,8 +2297,12 @@ impl VkContext {
         self.copy_buffer_slot(0, src, src_off, dst, dst_off, size);
     }
 
+    pub(super) fn submit_and_wait_slot(&self, slot: usize) -> Result<()> {
+        self.submit_upload_slot(slot)?.wait(slot)
+    }
+
     pub(super) fn submit_and_wait(&self) -> Result<()> {
-        Submission::start(self, 0)?.wait()
+        self.submit_and_wait_slot(0)
     }
 }
 
@@ -1994,26 +2317,7 @@ impl Queue for VkContext {
     }
 
     fn submit_slot(&self, slot: usize) -> Result<()> {
-        let cmd = self.inner.cmd_bufs[slot];
-        let fence = self.inner.fences[slot];
-        let rc = unsafe { (self.inner.fns.end_cmd_buf)(cmd) };
-        ensure!(rc == VK_SUCCESS, "vkEndCommandBuffer 失败 ({rc})");
-        let rc = unsafe { (self.inner.fns.reset_fences)(self.inner.device, 1, &fence) };
-        ensure!(rc == VK_SUCCESS, "vkResetFences 失败 ({rc})");
-        let si = VkSubmitInfo {
-            s_type: VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            p_next: ptr::null(),
-            wait_semaphore_count: 0,
-            p_wait_semaphores: ptr::null(),
-            p_wait_dst_stage_mask: ptr::null(),
-            command_buffer_count: 1,
-            p_command_buffers: &cmd,
-            signal_semaphore_count: 0,
-            p_signal_semaphores: ptr::null(),
-        };
-        let rc = unsafe { (self.inner.fns.queue_submit)(self.inner.queue, 1, &si, fence) };
-        ensure!(rc == VK_SUCCESS, "vkQueueSubmit 失败 ({rc})");
-        Ok(())
+        self.submit_two_slot(slot)
     }
 
     fn wait_slot(&self, slot: usize) -> Result<()> {

@@ -594,6 +594,7 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     let (v_params, t_pf32_sb) = s.storage_buf(t_f32, 4, 1);
     let (v_act32, _) = s.storage_buf(t_f32, 4, 3);
     let (v_act16, _) = s.storage_buf(t_vf16_4, 8, 4);
+    let (v_meta, t_pu32_sb) = s.storage_buf(t_u32, 4, 5);
     let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, 10);
 
     // Single-barrier LDS:
@@ -628,7 +629,8 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     let lbl_entry = s.alloc();
     s.op_f(OP_LABEL, &[lbl_entry]);
 
-    let r_real_m = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_1);
+    let r_m_meta_idx = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_1);
+    let r_real_m = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, r_m_meta_idx);
     let r_n = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
     let r_k = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
     let r_off_a = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_4);
@@ -957,6 +959,7 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
 
     let (v_params, t_pf32_sb) = s.storage_buf(t_f32, 4, 1);
     let (v_act32, _) = s.storage_buf(t_f32, 4, 3);
+    let (v_meta, t_pu32_sb) = s.storage_buf(t_u32, 4, 5);
     let (v_out, _) = s.storage_buf(t_f32, 4, 6);
     let v_dst = if out_to_d2h { v_out } else { v_act32 };
     let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, 8);
@@ -993,7 +996,8 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
     let lbl_entry = s.alloc();
     s.op_f(OP_LABEL, &[lbl_entry]);
 
-    let r_m = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_0);
+    let r_m_meta_idx = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_0);
+    let r_m = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, r_m_meta_idx);
     let r_n = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_1);
     let r_k = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
     let r_off_a = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
@@ -1286,7 +1290,7 @@ pub(super) fn emit_embed_layernorm(
     let lbl_entry = s.alloc();
     s.op_f(OP_LABEL, &[lbl_entry]);
 
-    let r_t = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_0);
+    let r_t = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_0);
     let r_d = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_1);
     let r_off_pos = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
     let r_off_kind = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
@@ -1300,9 +1304,12 @@ pub(super) fn emit_embed_layernorm(
     let r_wzero = s.res(OP_CONVERT_UTOF, t_f32, &[wz_u]);
     let ws_u = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_10);
     let r_wscale = s.res(OP_BITCAST, t_f32, &[ws_u]);
-    let r_mword = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_11);
-    let r_mpos = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_12);
-    let r_mtype = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_13);
+    let r_mword_idx = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_11);
+    let r_mword = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, r_mword_idx);
+    let r_mpos_idx = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_12);
+    let r_mpos = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, r_mpos_idx);
+    let r_mtype_idx = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_13);
+    let r_mtype = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, r_mtype_idx);
 
     let wg = s.ld(t_vu3, v_wg);
     let tok = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
@@ -1538,6 +1545,7 @@ pub(super) fn emit_residual_layernorm(write_f16: bool, subgroup_reduce: bool) ->
     } else {
         (0, 0)
     };
+    let (v_meta, t_pu32_sb) = s.storage_buf(t_u32, 4, 5);
     let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, 10);
 
     let (v_lds, t_pf32_wg) = s.wg_array(t_f32, c_lds_len);
@@ -1565,7 +1573,8 @@ pub(super) fn emit_residual_layernorm(write_f16: bool, subgroup_reduce: bool) ->
     let lbl_entry = s.alloc();
     s.op_f(OP_LABEL, &[lbl_entry]);
 
-    let r_m = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_0);
+    let r_m_meta_idx = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_0);
+    let r_m = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, r_m_meta_idx);
     let r_d = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
     let r_off_y = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
     let r_off_x = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_4);
@@ -1779,8 +1788,6 @@ pub(super) fn emit_flash_attn_varlen(
     let c_8 = s.cu32(t_u32, 8);
     let c_9 = s.cu32(t_u32, 9);
     let c_10 = s.cu32(t_u32, 10);
-    let c_11 = s.cu32(t_u32, 11);
-    let c_12 = s.cu32(t_u32, 12);
     let c_32 = s.cu32(t_u32, 32);
     let c_f0 = s.cf32(t_f32, 0.0);
     let c_f1 = s.cf32(t_f32, 1.0);
@@ -1820,8 +1827,8 @@ pub(super) fn emit_flash_attn_varlen(
     let lbl_entry = s.alloc();
     s.op_f(OP_LABEL, &[lbl_entry]);
 
-    let r_real_t = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_0);
-    let r_nspans = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_1);
+    let r_real_t = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_0);
+    let r_nspans = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_2);
     let r_nheads = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
     let r_h = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
     let r_stride = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_4);
@@ -1831,9 +1838,9 @@ pub(super) fn emit_flash_attn_varlen(
     let r_off_qcls = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_7);
     let r_off_out32 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_8);
     let r_off_out16 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_9);
-    let r_mtok2span = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_10);
-    let r_mstarts = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_11);
-    let r_mlens = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_12);
+    let r_mtok2span = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_8);
+    let r_mstarts = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_9);
+    let r_mlens = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_10);
 
     let wg = s.ld(t_vu3, v_wg);
     let q_idx = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
@@ -2232,7 +2239,7 @@ pub(super) fn emit_gather_cls(write_f16: bool) -> Vec<u32> {
     let c_3 = s.cu32(t_u32, 3);
     let c_4 = s.cu32(t_u32, 4);
     let c_5 = s.cu32(t_u32, 5);
-    let c_6 = s.cu32(t_u32, 6);
+    let c_9 = s.cu32(t_u32, 9);
     let c_64 = s.cu32(t_u32, 64);
     let c_f0 = s.cf32(t_f32, 0.0);
 
@@ -2267,12 +2274,12 @@ pub(super) fn emit_gather_cls(write_f16: bool) -> Vec<u32> {
     let lbl_entry = s.alloc();
     s.op_f(OP_LABEL, &[lbl_entry]);
 
-    let r_nspans = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_0);
+    let r_nspans = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_2);
     let r_d = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
     let r_off_hid = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
     let r_off_cls = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_4);
     let r_off_c16 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_5);
-    let r_mstarts = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_6);
+    let r_mstarts = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_9);
 
     let wg = s.ld(t_vu3, v_wg);
     let span = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
@@ -2383,8 +2390,8 @@ pub(super) fn emit_pool_l2(mean_pool: bool, subgroup_reduce: bool) -> Vec<u32> {
     let c_1 = s.cu32(t_u32, 1);
     let c_2 = s.cu32(t_u32, 2);
     let c_3 = s.cu32(t_u32, 3);
-    let c_4 = s.cu32(t_u32, 4);
-    let c_5 = s.cu32(t_u32, 5);
+    let c_9 = s.cu32(t_u32, 9);
+    let c_10 = s.cu32(t_u32, 10);
     let c_64 = s.cu32(t_u32, 64);
     let c_f0 = s.cf32(t_f32, 0.0);
     let c_f1 = s.cf32(t_f32, 1.0);
@@ -2424,8 +2431,8 @@ pub(super) fn emit_pool_l2(mean_pool: bool, subgroup_reduce: bool) -> Vec<u32> {
     let r_d = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_1);
     let r_off_src = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
     let r_off_out = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
-    let r_mstarts = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_4);
-    let r_mlens = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_5);
+    let r_mstarts = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_9);
+    let r_mlens = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_10);
 
     let wg = s.ld(t_vu3, v_wg);
     let span = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
@@ -2829,10 +2836,10 @@ pub(super) fn emit_flash_attn_tiled(write_f16: bool) -> Vec<u32> {
     let r_off_proj = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_6);
     let r_off_out32 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_7);
     let r_off_out16 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_8);
-    let r_mstarts = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_9);
-    let r_mlens = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_10);
-    let r_mtspan = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_11);
-    let r_mtqoff = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_12);
+    let r_mstarts = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_9);
+    let r_mlens = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_10);
+    let r_mtspan = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_11);
+    let r_mtqoff = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_12);
 
     let wg = s.ld(t_vu3, v_wg);
     let tile_id = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
@@ -3250,10 +3257,10 @@ pub(super) fn emit_flash_attn_coop_f16(hd_tiles: usize) -> Vec<u32> {
     let r_scale = s.res(OP_BITCAST, t_f32, &[scale_u]);
     let r_off_proj = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_6);
     let r_off_out16 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_8);
-    let r_mstarts = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_9);
-    let r_mlens = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_10);
-    let r_mtspan = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_11);
-    let r_mtqoff = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_12);
+    let r_mstarts = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_9);
+    let r_mlens = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_10);
+    let r_mtspan = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_11);
+    let r_mtqoff = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, c_12);
 
     let wg = s.ld(t_vu3, v_wg);
     let tile_id = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
