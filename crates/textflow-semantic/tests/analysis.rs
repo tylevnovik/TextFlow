@@ -235,6 +235,78 @@ fn independent_neighbor_limits_keep_one_way_edges_in_the_narrower_table() {
 }
 
 #[test]
+fn shared_graph_matches_standalone_tables_at_tied_cutoffs() {
+    // Reverse lexical order. Y, B and A tie at 1, and each scores 0.6
+    // against Z and X. Z precedes Y, X follows it, and both select only Y at K=1.
+    let docs = [
+        doc("Z", &[3., 4.], &[]),
+        doc("Y", &[1., 0.], &[]),
+        doc("X", &[3., -4.], &[]),
+        doc("B", &[1., 0.], &[]),
+        doc("A", &[1., 0.], &[]),
+    ];
+    let edge = |a: &str, b: &str, ra: Option<u8>, rb: Option<u8>, score: f32| {
+        serde_json::json!({
+            "source_doc_id": a, "target_doc_id": b,
+            "source_title": a, "target_title": b,
+            "source_rank": ra, "target_rank": rb, "similarity": score,
+        })
+    };
+    let narrow: &[_] = &[
+        edge("Z", "Y", Some(1), None, 0.6),
+        edge("Y", "B", Some(1), Some(1), 1.),
+        edge("Y", "X", None, Some(1), 0.6),
+        edge("Y", "A", None, Some(1), 1.),
+    ];
+    let wide: &[_] = &[
+        edge("Y", "B", Some(1), Some(1), 1.),
+        edge("Y", "A", Some(2), Some(1), 1.),
+        edge("B", "A", Some(2), Some(2), 1.),
+    ];
+    let strict: &[_] = &[narrow[1].clone(), narrow[3].clone()];
+    let cases = [(1, 0.6, narrow), (1, 1., strict), (2, 1., wide)];
+    // HNSW searches the entire five-row fixture at either K.
+    for index in [IndexKind::Exact, IndexKind::Hnsw] {
+        for (neighbor_limit, min_similarity, expected_near) in cases {
+            for (duplicate_limit, duplicate_threshold, expected_dup) in cases {
+                let options = Options {
+                    index,
+                    neighbors: true,
+                    duplicates: true,
+                    top_k: 2,
+                    neighbor_limit,
+                    duplicate_limit,
+                    min_similarity,
+                    duplicate_threshold,
+                    ..Options::default()
+                };
+                let shared = run(&docs, &options);
+                assert_eq!(
+                    shared.details["neighbors"]["k"],
+                    neighbor_limit.max(duplicate_limit)
+                );
+                for (table, neighbors, k, expected) in [
+                    ("semantic_neighbors", true, neighbor_limit, expected_near),
+                    ("semantic_duplicates", false, duplicate_limit, expected_dup),
+                ] {
+                    let mut only = options.clone();
+                    only.neighbors = neighbors;
+                    only.duplicates = !neighbors;
+                    let single = run(&docs, &only);
+                    assert_eq!(single.details["neighbors"]["k"], k);
+                    let case = format!(
+                        "{index:?} {table}, neighbors ({neighbor_limit}, {min_similarity}), \
+                         duplicates ({duplicate_limit}, {duplicate_threshold})"
+                    );
+                    assert_eq!(shared.tables[table], single.tables[table], "{case}");
+                    assert_eq!(shared.tables[table], expected, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn hybrid_search_filters_by_cosine_before_taking_the_limit() -> Result<()> {
     let terms = words("专利");
     let docs = [
