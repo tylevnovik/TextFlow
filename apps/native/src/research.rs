@@ -415,7 +415,7 @@ impl Studio {
                 && path.is_file())
             .then_some(path)
         });
-        let mut form = Form::new("运行信息", fields);
+        let mut form = Form::new("运行信息", fields).with_role(forms::FormRole::RunDetails);
         if let Some(path) = snapshot {
             form.fields
                 .push(Item::note("参数快照", path.display().to_string()));
@@ -619,6 +619,7 @@ impl Studio {
                 ],
             )
             .detail("按基准 → 对照比较。关键词只看项目榜。两轮都做了主题建模时，自动对齐主题并核对年度篇数。")
+            .with_role(forms::FormRole::CompareRuns)
             .commit("对比", |s, mut v, w, cx| {
                 let k = field(&v, "top_k")
                     .trim()
@@ -678,7 +679,11 @@ impl Studio {
         ));
         Self::search_comparison(&mut fields, &v["search_comparison"]);
         fields.push(identities);
-        self.show(Form::new("运行对比", fields), w, cx);
+        self.show(
+            Form::new("运行对比", fields).with_role(forms::FormRole::RunComparison),
+            w,
+            cx,
+        );
         self.explain_run_comparison(&v, w, cx);
     }
 }

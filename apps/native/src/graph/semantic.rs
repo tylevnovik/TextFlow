@@ -232,6 +232,7 @@ impl Studio {
                 "语义分析",
                 vec![Item::cards("preset", "选择任务", "map", presets())],
             )
+            .with_role(forms::FormRole::SemanticTask)
             .detail("计算在本机完成。先选择任务，再确认输入和模型。")
             .commit("下一步", |s, v, w, cx| {
                 let key = field(&v, "preset");
@@ -488,7 +489,7 @@ impl Studio {
             items.push(Item::note("如何复核","运行后在结果表选中一行，按 Ctrl+E 核对原文和分窗。用「试阈值」可基于已存分数预览待确认数量，无需重新推理。"));
         }
         self.show(
-            Form::new(format!("{title} · 设置"), items)
+            Form::new(format!("{title} · 设置"), items).with_role(forms::FormRole::SemanticSettings)
                 .show_fields_when(move |fields, key| template_field_active(fields, key, &reusable))
                 .detail(if draft.native_profile() {
                     "将自动连接节点。添加后可以修改参数，再保存并运行。"

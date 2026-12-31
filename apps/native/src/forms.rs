@@ -5,6 +5,8 @@ mod guide;
 mod library;
 mod node;
 mod orb;
+mod role;
+pub(crate) use role::FormRole;
 mod search;
 mod select;
 pub(crate) mod table;
@@ -250,7 +252,7 @@ pub struct Form {
     choice_preview: Option<(usize, ChoicePreview)>,
     previous: Option<PreviousStep>,
     dismiss_label: &'static str,
-    document: bool,
+    role: FormRole,
 }
 impl Form {
     pub fn new(title: impl Into<String>, fields: Vec<Item>) -> Self {
@@ -269,18 +271,17 @@ impl Form {
             choice_preview: None,
             previous: None,
             dismiss_label: "取消",
-            document: false,
+            role: FormRole::default(),
         }
     }
     /// The source reader keeps the title and ID separately copyable. In short
     /// windows they can share one row to leave more space for the source.
     pub fn document(title: &str, name: &str, id: &str, body: Item) -> Self {
-        let mut form = Self::new(
+        Self::new(
             title,
             vec![Item::note("标题", name), Item::note("文档编号", id), body],
-        );
-        form.document = true;
-        form
+        )
+        .with_role(FormRole::SourceDocument)
     }
 
     /// Keep comparison and selection forms unobstructed. A manual coach
@@ -290,7 +291,7 @@ impl Form {
         self
     }
     pub fn is_document(&self) -> bool {
-        self.document
+        self.has_role(FormRole::SourceDocument)
     }
     /// A shared rule for rendering and validation. Hidden text inputs keep
     /// their draft so toggling a switch back on does not lose an edit.
@@ -1359,6 +1360,10 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.show(Self::details_form(title, v), w, cx)
+    }
+
+    pub(crate) fn details_form(title: impl Into<String>, v: &Value) -> Form {
         let fields = if let Some(map) = v.as_object() {
             let keys = document_fields(v);
             keys.into_iter()
@@ -1387,7 +1392,7 @@ impl Studio {
                 serde_json::to_string_pretty(v).unwrap_or_default(),
             )]
         };
-        self.show(Form::new(title, fields), w, cx)
+        Form::new(title, fields)
     }
 }
 

@@ -4,7 +4,7 @@ use super::*;
 
 fn delivered(v: &Value, count: u64) -> bool {
     count > 0
-        && v["quick_scope"].is_string()
+        && FormRole::receipt(v) == FormRole::QuickReceipt
         && rows(&v["tables"])
             .iter()
             .any(|t| t["key"] == TABLE && t["rows"] == count)
@@ -47,13 +47,13 @@ impl Studio {
 
     pub(super) fn short_export_editor(&self, e: &Editor) -> bool {
         self.short_saving()
-            && (e.form.title == "导出快速统计"
-                || e.form.title.starts_with("导出完成 · ")
+            && (e.form.has_role(FormRole::QuickExport)
+                || e.form.has_role(FormRole::QuickReceipt)
                     && self.coach.short_read.delivery.is_some())
     }
 
     pub(super) fn saving_hint(&self, e: &Editor) -> Hint {
-        if e.form.title == "导出快速统计" {
+        if e.form.has_role(FormRole::QuickExport) {
             if !e
                 .form
                 .fields
@@ -118,6 +118,11 @@ mod tests {
             "files":[{"format":"csv","path":"results/frequency_table.csv"}]});
         assert!(delivered(&v, 4));
         assert!(!delivered(&v, 5));
+        for flag in ["review_export", "chart_export"] {
+            let mut unrelated = v.clone();
+            unrelated[flag] = json!(true);
+            assert!(!delivered(&unrelated, 4));
+        }
         for (format, file, ok) in [
             ("png", "table.png", false),
             ("csv", "other.csv", false),

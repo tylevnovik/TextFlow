@@ -399,6 +399,7 @@ impl Studio {
             fields.push(Item::note("可直接调整", labels.join("\n")));
         }
         let form = Form::new("核对组合版本", fields)
+            .with_role(forms::FormRole::ComponentVersion)
             .guide_on_request(if group.is_some() {
                 "左边是原值，右边是新值。Esc 可返回。"
             } else {

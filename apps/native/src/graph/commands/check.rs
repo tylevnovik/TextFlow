@@ -396,14 +396,20 @@ impl Studio {
                 .collect::<Vec<_>>()
                 .join("\n"),
         ));
-        let title = if input.matched == 0 && !plan.table_only {
-            "流程结构有效，缺少输入语料"
+        let (title, ready) = if input.matched == 0 && !plan.table_only {
+            ("流程结构有效，缺少输入语料", false)
         } else if blocked {
-            "流程结构有效，需检查内存预留"
+            ("流程结构有效，需检查内存预留", false)
         } else {
-            "原生工作流检查通过"
+            ("原生工作流检查通过", true)
         };
-        self.show(Form::new(title, items).detail(detail), w, cx);
+        self.show(
+            Form::new(title, items)
+                .with_role(forms::FormRole::WorkflowCheck { ready })
+                .detail(detail),
+            w,
+            cx,
+        );
     }
 }
 

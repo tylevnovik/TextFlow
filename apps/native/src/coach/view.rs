@@ -113,7 +113,7 @@ impl Studio {
         if self
             .editor
             .as_ref()
-            .is_some_and(|e| e.form.title == "运行对比")
+            .is_some_and(|e| e.form.has_role(FormRole::RunComparison))
             && let Some(note) = &self.coach.comparison
         {
             details.1.clone_from(note);

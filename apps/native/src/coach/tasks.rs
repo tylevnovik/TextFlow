@@ -1944,7 +1944,7 @@ impl Task {
             DeleteEntry => s.remove_entry(w, cx),
             EntryInfo => {
                 if let Some(record) = s.selected().map(|row| row.into_owned()) {
-                    s.details("词条详情", &record, w, cx);
+                    s.entry_details(&record, w, cx);
                 }
             }
             SheetInfo => {

@@ -1,6 +1,7 @@
 //! Guided operation of the live Studio. A lesson only owns the new project
 //! it created. Search and contextual help also work outside of lessons.
 use super::*;
+use forms::FormRole;
 use graph::coach::{self as plan, Step};
 use lesson::{COURSES, Stage, latest};
 

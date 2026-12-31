@@ -193,6 +193,7 @@ impl Studio {
                 "使用「{}」的已保存配置。选择一个变量，其余参数保持一致。",
                 g.name
             ))
+            .with_role(forms::FormRole::Experiment)
             .commit("设置取值", |s, v, w, cx| {
                 let (id, key) = field(&v, "param")
                     .split_once('\n')
@@ -254,7 +255,7 @@ impl Studio {
             );
         }
         let (name, id, key) = (name.to_string(), id.to_string(), key.to_string());
-        self.show(Form::new("设置取值",items).commit("保存实验",move|s,v,w,cx|{
+        self.show(Form::new("设置取值",items).with_role(forms::FormRole::ExperimentValues).commit("保存实验",move|s,v,w,cx|{
             let wf=s.ws.workflow().context("流程已移除")?;
             let n=wf.node(&id).context("节点已移除")?;
             let def=s.ws.definition(&n.node_type).context("没有找到执行节点")?;

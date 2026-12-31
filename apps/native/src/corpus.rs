@@ -23,7 +23,11 @@ impl Import {
 }
 impl Studio {
     pub(crate) fn document_info(&mut self, doc: &Value, w: &mut Window, cx: &mut Context<Self>) {
-        self.details("文档信息", doc, w, cx)
+        self.show(
+            Self::details_form("文档信息", doc).with_role(forms::FormRole::DocumentDetails),
+            w,
+            cx,
+        )
     }
 
     pub fn jump_to_scope(&mut self, scope: Scope, w: &mut Window, cx: &mut Context<Self>) {
@@ -161,6 +165,7 @@ impl Studio {
                 fields,
             )
             .detail("保存正文或元数据后需要重新运行工作流。")
+            .with_role(forms::FormRole::DocumentEditor)
             .commit("保存文档", move |s, mut v, w, cx| {
                 let raw = field(&v, "year").trim();
                 v["year"] = if raw.is_empty() {
@@ -261,6 +266,7 @@ impl Studio {
         ];
         self.show(
             Form::new("设置工作流输入", fields)
+                .with_role(forms::FormRole::WorkflowInput)
                 .detail(detail)
                 .show_fields_when(|items, key| {
                     key != "ordered" || items.iter().any(|f| f.key == "range" && f.value == "fixed")

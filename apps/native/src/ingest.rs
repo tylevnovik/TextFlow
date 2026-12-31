@@ -109,7 +109,7 @@ impl Studio {
                 ));
             }
             self.show(
-                Form::new(title, items)
+                Form::new(title, items).with_role(forms::FormRole::PickBody)
                     .detail("也可只选一个原始列替换正文。该列为空时跳过该行，不用别名补入。其他文件的映射会保留。")
                     .commit("更新预览", move |s, v, w, cx| {
                         let selected = field(&v, "column");
@@ -259,7 +259,7 @@ impl Studio {
             );
         }
         self.show(
-            Form::new("字段映射与正文", form)
+            Form::new("字段映射与正文", form).with_role(forms::FormRole::Mapping)
                 .detail(
                     format!("当前文件「{}」。调整正文列的行序即可改变拼接顺序。改选元数据列会清除该项的预设别名。",clip(plans::name(sample),25)),
                 )
@@ -291,6 +291,11 @@ impl Studio {
         };
         self.show(Form::new(title,vec![Item::line("name","名称",field(&self.import.template,"name")).required()])
             .detail(if global{"在其他项目中复用当前字段映射与拼接方式。"}else{"将配置和去重规则记录在当前项目。"})
+            .with_role(if global {
+                forms::FormRole::SaveMapping
+            } else {
+                forms::FormRole::SaveSpec
+            })
             .commit("保存",move|s,v,w,cx|{
                 let mut template=s.import.template.clone();
                 template["name"]=v["name"].clone();
@@ -335,6 +340,7 @@ impl Studio {
                 "载入导入配置",
                 vec![Item::pick("index", "模板或规格", "0", labels)],
             )
+            .with_role(forms::FormRole::LoadMapping)
             .commit("加载并预览", move |s, v, w, cx| {
                 let index = field(&v, "index").parse::<usize>()?;
                 s.import.template = templates[index].clone();

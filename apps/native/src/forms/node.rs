@@ -89,6 +89,11 @@ impl Form {
     pub(crate) fn node_kind(&self) -> Option<&str> {
         self.node.as_ref().map(|n| n.kind.as_str())
     }
+    pub(crate) fn edits_node(&self, kind: &str) -> bool {
+        self.node
+            .as_ref()
+            .is_some_and(|node| !node.copy && node.kind == kind)
+    }
     pub fn node(mut self, kind: &str, copy: bool, end: usize, defaults: Vec<Item>) -> Self {
         self.node = Some(Panel {
             kind: kind.into(),

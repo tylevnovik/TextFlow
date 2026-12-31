@@ -71,6 +71,11 @@ impl Studio {
             fields,
         )
         .detail(detail)
+        .with_role(if id.is_empty() {
+            forms::FormRole::NewProject
+        } else {
+            forms::FormRole::ProjectFromTemplate
+        })
         .commit("创建项目", move |s, mut data, w, cx| {
             data["name"] = json!(field(&data, "name").trim());
             if id.is_empty() {
@@ -97,6 +102,7 @@ impl Studio {
                     Item::line("description", "研究目标与备注", pr.description.clone()).multi(164.),
                 ],
             )
+            .with_role(forms::FormRole::ProjectSettings)
             .commit("保存", |s, mut data, w, cx| {
                 data["id"] = json!(s.pid());
                 s.send(Op::SaveProject, data, w, cx);
@@ -156,6 +162,7 @@ impl Studio {
                         .collect(),
                 )],
             )
+            .with_role(forms::FormRole::ChooseTemplate)
             .commit("下一步", |s, v, w, cx| {
                 s.new_project(field(&v, "template"), w, cx);
                 Ok(())
@@ -176,6 +183,7 @@ impl Studio {
                 "复制项目",
                 vec![Item::line("name", "副本名称", format!("{name} 副本")).required()],
             )
+            .with_role(forms::FormRole::DuplicateProject)
             .commit("创建副本", move |s, mut v, w, cx| {
                 v["project_id"] = json!(id);
                 s.send(Op::DuplicateProject, v, w, cx);
@@ -201,6 +209,7 @@ impl Studio {
                 ],
             )
             .detail("复用导入配置、词表和工作流，保留原项目的语料与结果。")
+            .with_role(forms::FormRole::SaveTemplate)
             .commit("保存模板", move |s, mut v, w, cx| {
                 v["project_id"] = json!(id);
                 s.send(Op::SaveProjectTemplate, v, w, cx);

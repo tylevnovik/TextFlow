@@ -273,12 +273,11 @@ impl Studio {
             && comparable(&view.data)
             && self.short_data()
             && let Some(doc) = view.data.documents.get(view.doc)
-            && self.editor.as_ref().is_some_and(|e| {
-                e.form
-                    .fields
-                    .iter()
-                    .any(|f| f.label == "正文" && f.value == doc.original)
-            })
+            && doc.keyword_source.is_empty()
+            && self
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.form.displays_source(&doc.id, &doc.original))
         {
             self.coach
                 .short_read

@@ -170,12 +170,12 @@ impl Studio {
         let Some(item) = form.fields.get(index) else {
             return false;
         };
-        match form.title.as_str() {
-            "文档信息" => {
+        match form.role() {
+            FormRole::DocumentDetails => {
                 self.reference_note().is_some()
                     && item.label == crate::results::column_name("raw_text")
             }
-            "运行对比" => {
+            FormRole::RunComparison => {
                 self.reference_note().is_some() && item.label.starts_with("节点与输入变化")
             }
             _ => tutorial::active(self).is_some_and(|lesson| {
@@ -252,7 +252,7 @@ impl Studio {
             self.coach.reference.workspace = Arc::downgrade(&self.ws);
         }
         if let Some(editor) = &self.editor {
-            if editor.form.title == "文档信息" {
+            if editor.form.has_role(FormRole::DocumentDetails) {
                 let value = |key| {
                     editor
                         .form
@@ -280,7 +280,7 @@ impl Studio {
                         self.attach_reference_note(note);
                     }
                 }
-            } else if editor.form.title == "运行对比"
+            } else if editor.form.has_role(FormRole::RunComparison)
                 && self.reference_note().is_some()
                 && let Some(run) = self.project().and_then(Project::latest)
             {

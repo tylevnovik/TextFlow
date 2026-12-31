@@ -639,6 +639,9 @@ impl Studio {
         }
         self.show(
             Form::new(format!("从「{}」连接", n.label), fields)
+                .with_role(forms::FormRole::Connect {
+                    source: n.node_id.clone(),
+                })
                 .detail("直连端口排在前面。连接后按 Ctrl+K 检查整个流程和其余输入。")
                 .commit("连接", move |s, v, w, cx| {
                     let index = field(&v, "pair")
@@ -824,6 +827,7 @@ impl Studio {
                     ),
                 ],
             )
+            .with_role(forms::FormRole::WorkflowSettings)
             .commit("应用", |s, v, w, cx| {
                 let id = field(&v, "active");
                 let mut patch = json!({"id":s.pid(),"active_workflow_id":id});

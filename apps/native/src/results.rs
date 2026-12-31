@@ -1537,8 +1537,9 @@ impl Studio {
         if let Some(scope) = export::receipt(export, self.export_view_filtered()) {
             fields.insert(0, scope);
         }
-        let receipt =
-            Form::new(format!("导出完成 · {} 个文件", names.len()), fields).dismiss_label("关闭");
+        let receipt = Form::new(format!("导出完成 · {} 个文件", names.len()), fields)
+            .with_role(forms::FormRole::receipt(export))
+            .dismiss_label("关闭");
         self.show(
             receipt.commit("打开文件夹", move |_, _, _, cx| {
                 anyhow::ensure!(dir.is_dir(), "导出目录已经移动");
@@ -1569,6 +1570,26 @@ mod tests {
     }
     use super::{Studio, result_name};
     use serde_json::json;
+
+    #[test]
+    fn an_export_role_does_not_depend_on_the_name_or_the_number_of_files() {
+        use crate::forms::FormRole;
+        let run = json!({"workflow_name":"词频","run_id":"r1"});
+        let mut current = Studio::export_options(&run, &[], false, "", false, Default::default());
+        let history = Studio::export_options(&run, &[], true, "", false, Default::default());
+        let quick = Studio::quick_export_options(
+            &json!({"result_counts":{"frequency_table":5},"input_sha256":"test"}),
+            "frequency_table",
+            false,
+            Default::default(),
+        );
+        current.title.clone_from(&history.title);
+        current.confirm = "另存";
+        assert!(current.has_role(FormRole::RunExport));
+        assert!(history.has_role(FormRole::HistoryExport));
+        assert!(quick.has_role(FormRole::QuickExport));
+        assert!(!current.role().is_receipt());
+    }
 
     #[test]
     fn current_export_offers_all_formats_but_only_defaults_to_available_files_and_excel() {

@@ -441,6 +441,7 @@ impl Studio {
         let key = active.clone();
         let preview_rows = subsets.clone();
         Form::new("导出快速统计", fields)
+            .with_role(forms::FormRole::QuickExport)
             .show_fields_when(|items, k| {
                 !subsets::choosing(value(items, "scope")) || !subsets::non_tabular(k)
             })
@@ -579,6 +580,11 @@ impl Studio {
             if k=="confirm_partial"{return value(items,"html")=="true";}
             !matches!(k, "from_snapshot" | "include_audit")
                 || !matches!(value(items, "scope"), "current" | "original")
+        })
+        .with_role(if history {
+            forms::FormRole::HistoryExport
+        } else {
+            forms::FormRole::RunExport
         })
         .choice_preview("将包含和排除的表", move |items| {
             preview_rows.preview(items).unwrap_or_else(||preview.render(items))

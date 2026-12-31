@@ -330,6 +330,7 @@ impl Studio {
         let snapshot = self.ws.clone();
         self.show(
             Form::new(format!("快速统计 · {n} 篇"), fields)
+                .with_role(forms::FormRole::QuickOptions)
                 .show_fields_when(keywords::quick_visible)
                 .forecast(move |v| {
                     snapshot.quick_forecast(
@@ -533,7 +534,7 @@ impl Studio {
                 ),
             ),
         ];
-        self.show(Form::new("统计详情",fields).detail("导出默认只保存当前表的 CSV。要留存本次参数和全部明细，选「完整复核」并勾选 JSON。分享前请核对规则命中和逐篇内容。"),w,cx)
+        self.show(Form::new("统计详情",fields).with_role(forms::FormRole::QuickDetails).detail("导出默认只保存当前表的 CSV。要留存本次参数和全部明细，选「完整复核」并勾选 JSON。分享前请核对规则命中和逐篇内容。"),w,cx)
     }
     pub(super) fn quick_banner(&self, meta: &Value, p: Palette, cx: &Context<Self>) -> Div {
         row()

@@ -179,7 +179,7 @@ impl Studio {
         if let Some(e) = &self.editor {
             if let Some(kind) = self.coach.launch
                 && state.opening.is_none()
-                && e.form.title == "新建项目"
+                && e.form.has_role(FormRole::NewProject)
                 && e.form.fields.iter().any(|f| f.key == "starter")
             {
                 state.opening = Some((e.identity().clone(), kind));
@@ -193,7 +193,7 @@ impl Studio {
                     .guide_value("name", cx)
                     .is_none_or(|name| name.trim().is_empty());
             }
-            if e.form.title == "字段映射与正文" {
+            if e.form.has_role(FormRole::Mapping) {
                 state.body_is_text = e
                     .guide_value("body", cx)
                     .is_some_and(|v| v.trim() == "text");
@@ -263,10 +263,12 @@ impl Studio {
             || self.short_opening().is_some()
             || self.short_active()
                 && self.editor.as_ref().is_none_or(|e| {
-                    ((matches!(e.form.confirm, "开始统计" | "统计全部")
-                        || self.short_export_editor(e))
+                    ((matches!(
+                        e.form.role(),
+                        FormRole::QuickOptions | FormRole::TrialWithFullRun
+                    ) || self.short_export_editor(e))
                         && self.short_data())
-                        || (e.form.title == "字段映射与正文"
+                        || (e.form.has_role(FormRole::Mapping)
                             && self.import.active
                             && from_sample(&self.import))
                 })
@@ -354,10 +356,10 @@ impl Studio {
         if self.short_export_editor(e) {
             return self.saving_hint(e);
         }
-        if e.form.title == "字段映射与正文" {
+        if e.form.has_role(FormRole::Mapping) {
             return self.mapping_hint();
         }
-        if e.form.confirm == "统计全部" {
+        if e.form.has_role(FormRole::TrialWithFullRun) {
             return Hint::new(
                 Cue::Target(Subject::Action),
                 "试切只统计了前 3 条",

@@ -371,9 +371,11 @@ impl Studio {
         let mut form=Form::new(format!("试切结果 · {} / {total} 篇",meta["document_count"]),fields)
             .detail("先对照开头，再向下看每篇的处理过程。每篇最多显示 350 字，每步最多 50 个词，匹配与过滤各举 10 例。词的位置从 0 开始。");
         if Repeat::Full.available(meta) {
-            form = form.commit("统计全部", |s, _, w, cx| {
-                s.repeat_quick(Repeat::Full, w, cx)
-            });
+            form = form
+                .with_role(forms::FormRole::TrialWithFullRun)
+                .commit("统计全部", |s, _, w, cx| {
+                    s.repeat_quick(Repeat::Full, w, cx)
+                });
         }
         self.show(form, w, cx);
     }
