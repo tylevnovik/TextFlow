@@ -592,9 +592,13 @@ impl Plot {
         let mut plot = Self::default();
         if textflow_core::figure::scene::family(key).is_some() {
             let mut rows = Vec::new();
+            let spec = indices
+                .first()
+                .and_then(|&i| cell(i, "view_spec").as_str())
+                .and_then(|s| serde_json::from_str::<textflow_core::figure::scene::Spec>(s).ok());
             for &i in indices.iter().take(4096) {
                 let mut row = serde_json::Map::new();
-                for &column in textflow_core::figure::scene::FIELDS {
+                for &column in textflow_core::figure::scene::fields(key) {
                     row.insert(column.into(), cell(i, column).clone());
                 }
                 let label = cell(i, "label").as_str().unwrap_or_default();
@@ -606,7 +610,11 @@ impl Plot {
                 let info = if key == "heatmap_plot" && cell(i, "weight").is_number() {
                     let n = cell(i, "weight").as_f64().unwrap_or_default();
                     let reason = cell(i, "mark_reason").as_str().unwrap_or_default();
-                    format!("配对 {n} 行 · {reason}")
+                    if spec.as_ref().is_some_and(|s| s.mode == "standardized") {
+                        format!("组内有效 {n} 行 · {reason}")
+                    } else {
+                        format!("配对 {n} 行 · {reason}")
+                    }
                 } else if key == "heatmap_plot" && cell(i, "missing") == true {
                     "未观测".to_string()
                 } else if cell(i, "missing") == true {
@@ -614,9 +622,30 @@ impl Plot {
                 } else {
                     String::new()
                 };
-                let hint = format!("{series} {label} · {value} {info}")
-                    .trim()
-                    .to_owned();
+                let hint = if key == "network_plot" {
+                    let endpoint = |id: &str, side: &str| {
+                        let name = cell(i, side).as_str().unwrap_or_default();
+                        if name.is_empty() {
+                            id.to_owned()
+                        } else {
+                            format!("{id}（{name}）")
+                        }
+                    };
+                    let sep = if spec.as_ref().is_some_and(|s| s.directed) {
+                        "→"
+                    } else {
+                        "—"
+                    };
+                    format!(
+                        "{} {sep} {} · 边权 {value}",
+                        endpoint(label, "source_group"),
+                        endpoint(series, "target_group")
+                    )
+                } else {
+                    format!("{series} {label} · {value} {info}")
+                        .trim()
+                        .to_owned()
+                };
                 plot.terms.push((i, hint));
                 rows.push(Value::Object(row));
             }

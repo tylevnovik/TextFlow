@@ -13,6 +13,8 @@ mod bulk;
 mod field_cases;
 #[path = "composition/library.rs"]
 mod library;
+#[path = "composition/network.rs"]
+mod network;
 #[path = "composition/plugin.rs"]
 mod plugin;
 #[path = "composition/resume.rs"]

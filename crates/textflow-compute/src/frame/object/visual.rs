@@ -38,7 +38,7 @@ fn fields(ty: Family) -> (&'static [&'static str], &'static [&'static str]) {
         Family::Network => (&[], &[]),
     }
 }
-pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
+pub(super) fn check(op: &Operation, c: &Value, t: &Frame, right: Option<&Frame>) -> Result<()> {
     textflow_files::figure::Publication::from_config(c)?;
     let ty = family(op.out).context("图表输出未登记")?;
     let get = |k: &str| text(c, k);
@@ -163,7 +163,7 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
             }
         }
         Family::Network => {
-            ensure!(matches!(mode, "force" | "circle"), "请选择网络布局");
+            network::check(c, right)?;
             limit(c, "edge_limit", 1, 128)?;
             if !get("centre").is_empty() {
                 limit(c, "depth", 1, 4)?;
@@ -202,7 +202,7 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
             "请选择相同位置的合并方式"
         );
     }
-    if matches!(ty, Family::Scatter | Family::Network) {
+    if ty == Family::Scatter || ty == Family::Network && mode != "fixed" {
         limit(c, "seed", 0, u32::MAX as usize)?;
     }
     Ok(())
@@ -226,6 +226,7 @@ struct Build<'a> {
     ty: Family,
     c: &'a Value,
     spec: Spec,
+    placement: Option<network::Placement>,
     control: &'a RunControl,
     missing: Vec<usize>,
     omitted: usize,
@@ -385,9 +386,19 @@ impl Build<'_> {
                 "图表数值超出有效范围"
             );
             let y = (!(self.ty == Family::Heatmap && d.missing)).then_some(d.y);
-            f.push(json!({"label":d.label,"series":d.series,"x":d.x,"y":y,"lower":d.lo,"upper":d.hi,"weight":d.weight,
-                "observations":d.src.len(),"raw_value":d.raw,"missing":d.missing,"mark_reason":d.reason,"view_title":self.spec.title,"view_spec":spec}),
-                d.src.into_iter().map(|i|Origin(0,i)).collect())?;
+            let mut row = json!({"label":d.label,"series":d.series,"y":y,"observations":d.src.len(),"view_title":self.spec.title,"view_spec":spec});
+            if let Some(pos) = &self.placement {
+                pos.write(&mut row, &d)?;
+            } else {
+                row["x"] = json!(d.x);
+                row["lower"] = json!(d.lo);
+                row["upper"] = json!(d.hi);
+                row["weight"] = json!(d.weight);
+                row["raw_value"] = json!(d.raw);
+                row["missing"] = d.missing.into();
+                row["mark_reason"] = d.reason.into();
+            }
+            f.push(row, d.src.into_iter().map(|i| Origin(0, i)).collect())?;
         }
         self.details["spec"] = serde_json::to_value(self.spec)?;
         self.details["excluded_count"] = json!(self.missing.len() + self.omitted);
@@ -406,7 +417,13 @@ impl Build<'_> {
         Ok(f)
     }
 }
-pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) -> Result<Frame> {
+pub(super) fn run(
+    op: &Operation,
+    c: &Value,
+    t: &Frame,
+    right: Option<&Frame>,
+    control: &RunControl,
+) -> Result<Frame> {
     let get = |k: &str| text(c, k).to_owned();
     let ty = family(op.out).context("未知图表类型")?;
     let axis = |caption: &str, default: &str| {
@@ -457,13 +474,18 @@ pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) ->
         y_log: matches!(ty, Family::Trend | Family::Scatter) && c["y_log"] == true,
         labels: c["plot_labels"] == true,
         grid: c["grid_lines"] != false,
-        seed: c["seed"].as_u64().unwrap_or_default() as u32,
+        seed: if text(c, "plot_mode") == "fixed" {
+            0
+        } else {
+            c["seed"].as_u64().unwrap_or_default() as u32
+        },
         ..Default::default()
     };
     let mut b = Build {
         ty,
         c,
         spec,
+        placement: None,
         control,
         missing: vec![],
         omitted: 0,
@@ -476,7 +498,7 @@ pub(super) fn run(op: &Operation, c: &Value, t: &Frame, control: &RunControl) ->
     }
     let eligible = b.eligible(t)?;
     let dots = match ty {
-        Family::Network => b.network(&eligible)?,
+        Family::Network => b.network(&eligible, right)?,
         Family::Distribution => b.distribution(&eligible)?,
         Family::Scatter => b.scatter(&eligible)?,
         _ => b.aggregate(&eligible)?,

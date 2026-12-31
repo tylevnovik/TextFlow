@@ -32,6 +32,13 @@ pub fn family(key: &str) -> Option<Family> {
         _ => return None,
     })
 }
+pub fn fields(key: &str) -> &'static [&'static str] {
+    if family(key) == Some(Family::Network) {
+        network::FIELDS
+    } else {
+        FIELDS
+    }
+}
 pub const FIELDS: &[&str] = &[
     "label",
     "series",
@@ -181,12 +188,7 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
             ("y", "流量"),
             ("observations", "来源行数"),
         ],
-        (Family::Network, _) => &[
-            ("label", "起点"),
-            ("series", "终点"),
-            ("y", "边权"),
-            ("observations", "来源行数"),
-        ],
+        (Family::Network, _) => network::TABLE,
         (Family::Distribution, "box") => &[
             ("label", "分组"),
             ("y", "中位数"),
@@ -253,6 +255,8 @@ pub struct Spec {
     pub heat_limit: Option<f64>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub heat_signed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_scale: Option<network::Scale>,
 }
 impl Spec {
     pub fn checked(&self, key: &str) -> Result<Family> {
@@ -281,6 +285,14 @@ impl Spec {
                 ty == Family::Heatmap && (0.0..=1e100).contains(&v),
                 "热图色阶上限无效"
             );
+        }
+        if ty == Family::Network {
+            self.network_scale
+                .as_ref()
+                .context("缺失网络图的原始范围")?
+                .check()?;
+        } else {
+            ensure!(self.network_scale.is_none(), "其他图表不能使用网络图范围");
         }
         Ok(ty)
     }
@@ -480,6 +492,7 @@ fn symbol(svg: &mut String, group: usize, x: f64, y: f64, r: f64, color: &str, t
 mod axes;
 mod graph;
 mod grid;
+pub mod network;
 pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<Mark>)> {
     if matches!(key, "term_cloud" | "term_ranking") {
         return super::term_chart(key, rows);
@@ -509,7 +522,7 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
         Family::Trend | Family::Scatter => axes::points(&mut c, kind, &data)?,
         Family::Bars | Family::Distribution => axes::bars(&mut c, kind, &data)?,
         Family::Heatmap => grid::heat(&mut c, &data)?,
-        Family::Network => graph::network(&mut c, &data)?,
+        Family::Network => graph::network(&mut c, &data, rows)?,
         Family::Flow => graph::flow(&mut c, &data)?,
     }
     ensure!(!c.marks.is_empty(), "没有可显示的记录");

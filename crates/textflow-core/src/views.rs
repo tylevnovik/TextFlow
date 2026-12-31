@@ -242,6 +242,9 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
     if kind == "compose_report" {
         inputs[0]["allow_multiple"] = true.into();
     }
+    if kind == "network_chart" {
+        inputs.push(json!({"port_id":"vertices_in","port_type":"AnyTable","label":"顶点属性表（可选）","optional":true}));
+    }
     if textflow_compute::frame::binary(kind) {
         let (role, label) = object::operation(kind)
             .and_then(|d| d.second)

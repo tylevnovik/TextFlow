@@ -200,12 +200,10 @@ impl Flow<'_> {
             step.frame_ports()
         } else if kind == "table_input" {
             &[]
-        } else if frame::binary(kind) {
-            &["left_table_in", "right_table_in"]
         } else if matches!(kind, "word_cloud" | "ranking_chart") {
             &["terms_in"]
         } else {
-            &["table_in"]
+            super::frame_ports(plan, n)
         };
         let inputs = if kind == "compose_report" {
             plan.inputs(n)

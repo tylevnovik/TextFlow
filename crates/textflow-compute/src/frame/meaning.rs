@@ -54,6 +54,27 @@ impl Schema {
                 out.insert(format!("{name}_offset"), Metric::ScaleOffset);
                 out.insert(format!("{name}_divisor"), Metric::ScaleDivisor);
             }
+            "network_chart" => {
+                out = self.measures.as_ref().clone();
+                let measure = if get("vertex_size_field").is_empty() || right.columns.is_empty() {
+                    Some(Metric::NetworkDegree)
+                } else {
+                    b.get(get("vertex_size_field")).copied()
+                };
+                if let Some(m) = measure {
+                    out.insert("source_value".into(), m);
+                    out.insert("target_value".into(), m);
+                }
+            }
+            "heatmap_chart" if get("plot_mode") == "correlation" => {
+                out.insert("y".into(), Metric::Correlation);
+                out.insert("weight".into(), Metric::Paired);
+            }
+            "heatmap_chart" if get("plot_mode") == "raw" && get("combine") == "reject" => {
+                if let Some(&m) = a.get(get("measure_field")) {
+                    out.insert("y".into(), m);
+                }
+            }
             "heatmap_chart" if get("plot_mode") == "standardized" => {
                 if let Some(
                     &m @ (Metric::PopulationScore

@@ -1,55 +1,5 @@
 use super::*;
-use std::f64::consts::TAU;
-/// Deterministic, small force layout. Never change the graph used by a
-/// centrality, community or backbone calculation to improve the drawing.
-fn layout(n: usize, links: &[(usize, usize)], s: &Spec) -> Vec<(f64, f64)> {
-    let mut p = (0..n)
-        .map(|i| {
-            let angle = TAU * (i as f64 / n as f64 + (s.seed % 1000) as f64 / 1000.);
-            (600. + angle.cos() * 413., 385. + angle.sin() * 211.)
-        })
-        .collect::<Vec<_>>();
-    if s.mode == "circle" {
-        return p;
-    }
-    if n == 1 {
-        return vec![(600., 389.)];
-    }
-    for tick in 0..140 {
-        let mut force = vec![(0_f64, 0_f64); n];
-        for i in 0..n {
-            for j in 0..i {
-                let x = p[i].0 - p[j].0;
-                let y = p[i].1 - p[j].1;
-                let d = (x * x + y * y).max(0.25);
-                let k = 3600. / d;
-                force[i].0 += k * x;
-                force[i].1 += k * y;
-                force[j].0 -= k * x;
-                force[j].1 -= k * y;
-            }
-        }
-        for &(i, j) in links {
-            let x = p[i].0 - p[j].0;
-            let y = p[i].1 - p[j].1;
-            let k = (x.hypot(y) - 130.).max(0.) * 0.0009;
-            force[i].0 -= k * x;
-            force[i].1 -= k * y;
-            force[j].0 += k * x;
-            force[j].1 += k * y;
-        }
-        let temp = 21. * (1. - tick as f64 / 141.);
-        for (v, (dx, dy)) in p.iter_mut().zip(force) {
-            let dx = dx + (600. - v.0) * 0.11;
-            let dy = dy + (390. - v.1) * 0.21;
-            let k = (temp / dx.hypot(dy).max(0.001)).min(0.85);
-            v.0 = (v.0 + dx * k).clamp(94., 1106.);
-            v.1 = (v.1 + dy * k).clamp(170., 590.);
-        }
-    }
-    p
-}
-pub(super) fn network(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
+pub(super) fn network(c: &mut Canvas<'_>, data: &[Datum], rows: &[Value]) -> Result<()> {
     let names = data
         .iter()
         .flat_map(|d| [&d.label, &d.series])
@@ -61,20 +11,62 @@ pub(super) fn network(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
         names.len() <= 36 && data.len() <= 128,
         "请先将显示范围限制到 36 点、128 边以内"
     );
-    let mut edges = vec![];
-    let mut degree = vec![0usize; names.len()];
-    let mut peak = 0f64;
+    let scale = c.spec.network_scale.as_ref().context("图中没有顶点范围")?;
+    let peak = scale.edge_peak;
+    let mut edges = Vec::new();
+    let mut vertices = BTreeMap::new();
+    let mut classes = BTreeMap::new();
+    let mut seen = BTreeSet::new();
     for d in data {
-        let i = names.binary_search(&d.label).unwrap_or_default();
-        let j = names.binary_search(&d.series).unwrap_or_default();
-        ensure!(d.y()? > 0., "网络边权应为正数");
-        peak = peak.max(d.y()?);
+        let i = names.binary_search(&d.label).unwrap();
+        let j = names.binary_search(&d.series).unwrap();
+        ensure!(
+            d.y()? > 0. && d.y()? <= peak && seen.insert((i, j)),
+            "图中有重复边或边权超出原图"
+        );
         edges.push((i, j));
-        degree[i] += 1;
-        degree[j] += 1;
+        for (id, side) in [(i, "source"), (j, "target")] {
+            let v = network::Vertex::read(&rows[d.row], side, scale)?;
+            if v.class > 0 {
+                ensure!(
+                    classes
+                        .insert(v.class, v.group.clone())
+                        .is_none_or(|s| s == v.group),
+                    "同一分类编号出现多种组名"
+                );
+            }
+            ensure!(
+                vertices
+                    .insert(id, v.clone())
+                    .is_none_or(|previous| previous == v),
+                "同一顶点「{}」的位置或属性不一致",
+                names[id]
+            );
+        }
     }
-    let pos = layout(names.len(), &edges, c.spec);
-    let radius = |i: usize| 8. + (degree[i] as f64).sqrt() * 2.;
+    ensure!(
+        classes.values().collect::<BTreeSet<_>>().len() == classes.len(),
+        "同一组名被指定到不同类别"
+    );
+    if c.spec.publication.show_legend && !classes.is_empty() {
+        let span = 1080. / classes.len() as f64;
+        for (i, (&key, name)) in classes.iter().enumerate() {
+            let x = 60. + i as f64 * span;
+            let color = c.color(key - 1);
+            symbol(&mut c.svg, 0, x, 151., 8., color, &escape(name));
+            c.text(
+                x + 16.,
+                157.,
+                16,
+                "start",
+                &format!("{key} · {name}"),
+                ((span - 32.) / 16.).floor().clamp(6., 20.) as usize,
+            );
+        }
+    }
+    let nodes = vertices.into_values().collect::<Vec<_>>();
+    let pos = nodes.iter().map(network::Vertex::at).collect::<Vec<_>>();
+    let radius = |i: usize| nodes[i].radius(scale);
     for (d, &(i, j)) in data.iter().zip(&edges) {
         let (x, y) = pos[i];
         let (u, v) = pos[j];
@@ -98,7 +90,7 @@ pub(super) fn network(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
         } else {
             let dist = (u - x).hypot(v - y).max(0.01);
             let (a, b) = ((u - x) / dist, (v - y) / dist);
-            let shift = if c.spec.directed && edges.contains(&(j, i)) {
+            let shift = if c.spec.directed && rows[d.row]["reciprocal"] == true {
                 11.
             } else {
                 0.
@@ -131,51 +123,114 @@ pub(super) fn network(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
         c.svg.push_str("</g>");
     }
     let mut order = (0..names.len()).collect::<Vec<_>>();
-    order.sort_by_key(|&i| std::cmp::Reverse(degree[i]));
+    order.sort_by(|&i, &j| {
+        nodes[j]
+            .size
+            .total_cmp(&nodes[i].size)
+            .then(nodes[j].degree.cmp(&nodes[i].degree))
+    });
     let mut labels: Vec<(f64, f64, f64)> = vec![];
     for &i in &order {
         let (x, y) = pos[i];
-        let color = c.color(1);
-        symbol(&mut c.svg, 0, x, y, radius(i), color, &escape(&names[i]));
-        let w = names[i].chars().count().min(12) as f64 * 17. + 14.;
-        for s in [1., -1.] {
-            let x = x.clamp(45. + w / 2., 1155. - w / 2.);
-            let ty = y + s * (radius(i) + 17.);
-            if !(146.0..=647.0).contains(&ty)
+        let v = &nodes[i];
+        let color = c.color(v.class.checked_sub(1).unwrap_or(1));
+        let unit = if scale.size_field.is_empty() {
+            "制图时度数"
+        } else {
+            &scale.size_field
+        };
+        let name = if v.class == 0 {
+            names[i].clone()
+        } else {
+            format!("{} · {}", names[i], v.group)
+        };
+        let title = escape(&format!("{name} · {unit} {}", num(v.size)));
+        symbol(&mut c.svg, 0, x, y, radius(i), color, &title);
+        if v.class > 0 {
+            let _ = write!(
+                c.svg,
+                r#"<text x="{x}" y="{}" fill="white" text-anchor="middle" font-size="13">{}</text>"#,
+                y + 4.5,
+                v.class
+            );
+        }
+        let text_size = f64::from(c.spec.publication.size(16));
+        let cap = c.spec.publication.cap(13);
+        let w = names[i]
+            .chars()
+            .take(cap + 1)
+            .map(|v| if v.is_ascii() { 0.7 } else { 1. })
+            .sum::<f64>()
+            * text_size
+            + 16.;
+        let h = text_size + 6.;
+        let distance = radius(i) + h / 2. + 4.;
+        let side = radius(i) + w / 2. + 5.;
+        for (tx, ty) in [
+            (x, y + distance),
+            (x, y - distance),
+            (x + side, y),
+            (x - side, y),
+        ] {
+            let x = tx.clamp(43. + w / 2., 1157. - w / 2.);
+            if ty + h / 2. > 625.
+                || ty - h / 2.
+                    < if classes.is_empty() || !c.spec.publication.show_legend {
+                        132.
+                    } else {
+                        165.
+                    }
                 || labels
                     .iter()
-                    .any(|(a, b, t)| (x - a).abs() < (w + t) / 2. && (ty - b).abs() < 23.)
+                    .any(|(a, b, t)| (x - a).abs() < (w + t) / 2. + 3. && (ty - b).abs() < h + 3.)
+                || pos.iter().enumerate().any(|(j, &(a, b))| {
+                    (x - a).abs() < w / 2. + radius(j) + 1.
+                        && (ty - b).abs() < h / 2. + radius(j) + 1.
+                })
+                || c.marks.iter().any(|m| {
+                    (x - f64::from(m.x + m.w / 2.)).abs() < w / 2. + 7.
+                        && (ty - f64::from(m.y + m.h / 2.)).abs() < h / 2. + 7.
+                })
             {
                 continue;
             }
             let _ = write!(
                 c.svg,
-                r#"<rect x="{}" y="{}" width="{w}" height="23" rx="5" fill="white" fill-opacity=".88"/>"#,
+                r#"<rect x="{}" y="{}" width="{w}" height="{h}" rx="5" fill="white" fill-opacity=".88"/>"#,
                 x - w / 2.,
-                ty - 12.
+                ty - h / 2.
             );
-            c.text(x, ty + 5., 16, "middle", &names[i], 12);
+            c.text(x, ty + text_size * 0.32, 16, "middle", &names[i], 13);
             labels.push((x, ty, w));
             break;
         }
     }
+    let unit = if scale.size_field.is_empty() {
+        "制图时度数"
+    } else {
+        &scale.size_field
+    };
+    let method = match c.spec.mode.as_str() {
+        "fixed" => "指定坐标",
+        "force" => "力导向",
+        _ => "环形",
+    };
     c.text(
         47.,
         651.,
         16,
         "start",
         &format!(
-            "{}点 · {}边 · {} · 点大小按当前度数 · 已标注 {} 点",
+            "{} 点 · {} 边 · {} · {method} · 已标注 {} 点 · 大小按 {unit}",
             names.len(),
             data.len(),
             if c.spec.directed { "有向" } else { "无向" },
             labels.len()
         ),
-        70,
+        65,
     );
     Ok(())
 }
-
 pub(super) fn flow(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
     let left = values(data, |d| &d.label);
     let right = values(data, |d| &d.series);

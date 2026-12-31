@@ -232,6 +232,7 @@ impl Studio {
             "losses" => "未进入结果的文档",
             "selected" => "本表选集",
             "upstream" => "直接上游选集",
+            "vertex_rows" => "两端的顶点属性",
             "scale_scope" => "组内有效记录与原文",
             _ => "记录来源与原文",
         };
@@ -303,7 +304,14 @@ impl Studio {
             if mode != "selected" {
                 actions.push(("selected".into(), "预览本表选集".into()));
             }
-            if mode != "upstream" && v["has_origins"] == true && v["single_input"] == true {
+            if v["has_vertices"] == true {
+                if mode != "vertex_rows" {
+                    actions.push(("vertex_rows".into(), "查看两端的顶点属性".into()));
+                }
+                if mode != "upstream" {
+                    actions.push(("upstream".into(), "只查看原网络的边".into()));
+                }
+            } else if mode != "upstream" && v["has_origins"] == true && v["single_input"] == true {
                 actions.push(("upstream".into(), "预览对应的上游行".into()));
             }
             if self.page == Page::Results && self.analysis.key == key {

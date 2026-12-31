@@ -135,7 +135,7 @@ pub const OPS: &[Operation] = &[
         role: "Figure",
         input: ("RelationGraph", "网络"),
         second: None,
-        columns: textflow_files::figure::scene::FIELDS,
+        columns: textflow_files::figure::scene::network::FIELDS,
     },
     Operation {
         kind: "flow_chart",
@@ -426,7 +426,7 @@ impl Operation {
             ),
             "class_scores" | "class_decision" | "apply_review" | "class_evaluation"
             | "class_curve" => classification::check(self, c, left, right)?,
-            _ if self.role == "Figure" => visual::check(self, c, left)?,
+            _ if self.role == "Figure" => visual::check(self, c, left, right)?,
             _ => matrix::check(self.kind, c, left)?,
         }
         Ok(())
@@ -446,7 +446,7 @@ impl Operation {
             }
             "class_scores" | "class_decision" | "apply_review" | "class_evaluation"
             | "class_curve" => classification::run(self, c, left, right, control)?,
-            _ if self.role == "Figure" => visual::run(self, c, left, control)?,
+            _ if self.role == "Figure" => visual::run(self, c, left, right, control)?,
             _ => matrix::run(self, c, left, right, control)?,
         };
         result.audit["object_type"] = json!(self.role);

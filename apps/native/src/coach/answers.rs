@@ -1234,10 +1234,27 @@ fn figure(s: &Studio) -> Option<Answer> {
         }
         "trend_plot" => "沿横轴读同一系列。空档、补零和实测零的含义不同，先看缺失标记。",
         "scatter_plot" => "一点代表一条记录。投影中的距离只能帮助找线索，先核对原记录和分组。",
-        "heatmap_plot" => "每一格汇总行和列交叉处的值。斜纹表示没有观测。",
+        "heatmap_plot"
+            if s.cell(0, "view_spec")
+                .as_str()
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                .is_some_and(|v| v["mode"] == "standardized") =>
+        {
+            "每一格是换算后的数值。n 是组内有效行数。先查所选格的原值，再选「组内有效记录」核对计算范围。"
+        }
+        "heatmap_plot" => {
+            "每格表示行与列交叉处的值。斜纹可能表示缺值或无法计算，点选有记录的格子查看原因。"
+        }
         "value_plot" => "比较同一单位下的柱高。堆叠时每段代表各自的量，整柱是合计。",
         "distribution_plot" => "直方图比较各区间的条数。箱内的线是中位数，箱体跨越中间一半数据。",
-        "network_plot" => "连线表示表里的关系。位置由布局决定，靠近不一定有连边。",
+        "network_plot"
+            if s.cell(0, "source_group")
+                .as_str()
+                .is_some_and(|g| !g.is_empty()) =>
+        {
+            "连线表示表中的关系。数字和颜色区分组别。点边上的圆点核对来源，再选「查看两端的顶点属性」核对组别。"
+        }
+        "network_plot" => "连线表示表里的关系。位置由布局或指定坐标决定，靠近不一定有连边。",
         "flow_plot" => "沿起点读到终点。带宽表示连接量，未经时间核实不能解读为演变。",
         "term_cloud" => "大字表示设定的权重较高。位置只为方便排版。",
         "term_ranking" => "条长取决于所选权重。词频数出现次数，文档频率数覆盖篇数。",

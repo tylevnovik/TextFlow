@@ -44,6 +44,19 @@ pub(super) fn validate(plan: &Plan) -> Result<()> {
     Ok(())
 }
 
+fn frame_ports(plan: &Plan, node: &Node) -> &'static [&'static str] {
+    let kind = node.node_type.as_str();
+    if textflow_compute::frame::binary(kind) {
+        &["left_table_in", "right_table_in"]
+    } else if kind == "network_chart"
+        && (node.config["plot_mode"] == "fixed" || plan.inputs(node).any(|v| v.2 == "vertices_in"))
+    {
+        &["table_in", "vertices_in"]
+    } else {
+        &["table_in"]
+    }
+}
+
 fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
     let c = &node.config;
     let kind = node.node_type.as_str();
@@ -78,11 +91,7 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
         return panels::validate(plan, node);
     }
     if textflow_compute::frame::output(kind).is_some() {
-        let ports: &[&str] = if textflow_compute::frame::binary(kind) {
-            &["left_table_in", "right_table_in"]
-        } else {
-            &["table_in"]
-        };
+        let ports = frame_ports(plan, node);
         for port in ports {
             let mut bound = plan.inputs(node).filter(|(_, _, p)| p == port);
             ensure!(

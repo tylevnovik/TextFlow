@@ -224,7 +224,7 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
             ],
         ),
         Family::Network => (
-            "查看一份已明确方向的网络或邻域。只限制画出的范围，不重新计算社区或排名。边上的圆点可定位来源。",
+            "查看网络或指定顶点的邻域。可将「网络分组」等接入顶点属性表，按编号设置组别、大小或位置。点边上的圆点定位来源。",
             vec![
                 param(
                     "centre",
@@ -254,7 +254,47 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
                 choice(
                     "plot_mode",
                     "位置布局",
-                    &[("force", "力导向布局"), ("circle", "环形布局")],
+                    &[
+                        ("force", "力导向布局"),
+                        ("circle", "环形布局"),
+                        ("fixed", "指定坐标 · 需接入顶点属性表"),
+                    ],
+                ),
+                param(
+                    "vertex_id_field",
+                    "顶点编号列",
+                    json!("object_id"),
+                    "接入顶点属性表后生效。每个顶点要有一个唯一编号，和边表端点完全对应。",
+                ),
+                param(
+                    "vertex_group_field",
+                    "组别列",
+                    json!("group_id"),
+                    "接入顶点属性表后生效。相同组使用同一数字和颜色，最多显示 8 组。留空不区分组。",
+                ),
+                param(
+                    "vertex_size_field",
+                    "大小依据列",
+                    json!(""),
+                    "接入顶点属性表后可指定非负数值。留空按制图时入选边的度数。",
+                ),
+                choice(
+                    "vertex_match",
+                    "顶点表与网络的范围",
+                    &[
+                        ("exact", "所有编号一一对应"),
+                        ("allow_extra", "忽略属性表中网络没有的顶点"),
+                    ],
+                ),
+                col("vertex_x_field", "顶点横坐标列", "x"),
+                col("vertex_y_field", "顶点纵坐标列", "y"),
+                choice(
+                    "vertex_extent",
+                    "指定坐标的范围",
+                    &[
+                        ("fit", "按全网坐标等比例缩放到图内"),
+                        ("unit", "按 0 到 1 直接定位 · 原点在左下"),
+                    ],
                 ),
                 seed(),
             ],

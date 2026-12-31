@@ -35,6 +35,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
     }
     match (kind, key) {
         ("matrix_stability", "stability_runs") => Basic,
+        ("network_chart", "vertex_size_field" | "vertex_match") => Advanced,
         (
             _,
             "seed"
@@ -306,6 +307,10 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         ("scatter_chart", "keep_label") if get("label_field").trim().is_empty() => {
             NeedsInput("label_field", "先设置对象标签列，才能按标签保留指定点。")
         }
+        ("network_chart", "vertex_x_field" | "vertex_y_field" | "vertex_extent") => {
+            equals("plot_mode", "fixed")
+        }
+        ("network_chart", "seed") => require(get("plot_mode") != "fixed", "plot_mode", "force"),
         ("network_chart", "depth" | "outgoing_only") if get("centre").trim().is_empty() => {
             NeedsInput(
                 "centre",

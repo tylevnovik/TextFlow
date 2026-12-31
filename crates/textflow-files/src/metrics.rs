@@ -29,6 +29,8 @@ macro_rules! catalog {
     };
 }
 catalog! {
+    NetworkDegree("制图时度数","端点数","在制图时入选的边中，统计这个顶点作为起点或终点出现的次数。自环计两次。后续只筛选展示行时不重算。"),
+    NetworkCoordinate("图内坐标","比例","制图时确定的位置。横坐标由左到右、纵坐标由下到上，范围均为 0 到 1。仅表示图上的位置，不能当作关系强度。"),
     PopulationScore("总体标准分","总体标准差","减去本组平均值，再除以总体标准差。平方离差和除以组内有效行数 n。没有有效观测或组内为常量时为空。"),
     SampleScore("样本标准分","样本标准差","减去本组平均值，再除以样本标准差。平方离差和除以 n−1。有效记录不足两行或组内为常量时为空。"),
     ScaledRange("极差归一值","比例","减去本组最小值，再除以最大值与最小值之差。极差为零时为空。此数值不表示占比。"),
@@ -124,6 +126,8 @@ pub fn builtin(key: &str, column: &str) -> Option<Metric> {
         .map_or(key, |(base, _)| base);
     use Metric::*;
     Some(match (table, column) {
+        ("network_plot", "source_degree" | "target_degree") => NetworkDegree,
+        ("network_plot", "source_x" | "source_y" | "target_x" | "target_y") => NetworkCoordinate,
         ("correlation_table", "coefficient") => Correlation,
         ("correlation_table", "paired_n") => Paired,
         ("correlation_table", "excluded_n") => PairExcluded,

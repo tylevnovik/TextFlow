@@ -76,7 +76,6 @@ impl Plan {
             };
             b.configuration = textflow_compute::fingerprint(&(kind, &n.config)).unwrap_or_default();
             b.explain(n, opt);
-            b.resolve(n, opt);
             if kind == "keyword_extraction" {
                 b.notices.push("逐篇关键词按文档分别排名，项目关键词在整批语料中排名。全部关键词同时包含两种范围，不可直接相加。分范围端口未连接时保存预览，接入下游或单独运行该端口可保存完整表。".into());
             }
@@ -173,6 +172,10 @@ impl Plan {
                 } else {
                     b.notices.push("已关闭写出，不生成文件。".into());
                 }
+            }
+            b.resolve(n, opt);
+            if kind == "network_chart" && b.inputs.iter().any(|i| i.port == "vertices_in") {
+                b.notices.push("顶点属性按编号对齐，先核对整份网络再限制显示范围。边的来源与顶点的组别、大小和坐标分别回查。".into());
             }
             b.outputs = n
                 .outputs

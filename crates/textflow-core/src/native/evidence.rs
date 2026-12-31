@@ -110,6 +110,26 @@ impl Walk<'_> {
         self.proof.rows.push(row);
         Ok(())
     }
+    fn reference(&self, run: &Value, key: &str) -> Result<Frame> {
+        let op = run["execution_plan"]["operations"]
+            .as_object()
+            .and_then(|all| {
+                all.values()
+                    .map(|v| &v["details"])
+                    .find(|d| d["result_key"] == key && d["storage"] == "reference")
+            })
+            .with_context(|| format!("当次运行未保存「{key}」的来源，不能用当前结果补齐"))?;
+        let f = table_source::read(
+            self.db,
+            self.workspace,
+            self.pid,
+            field(op, "id"),
+            self.control,
+        )?;
+        ensure!(op["sha256"] == f.audit["sha256"], "来源摘要改变");
+
+        Ok(f)
+    }
     fn walk(&mut self) -> Result<()> {
         while let Some((rid, key, ids)) = self.pending.pop_front() {
             self.control.check()?;
@@ -120,6 +140,9 @@ impl Walk<'_> {
                 let mut step = json!({"run_id":rid,"key":key,"node_id":n,"artifact_id":a["artifact_id"],
                     "total":a["row_count"],"exclusions":op["exclusions"]});
                 let mut ids = ids;
+                if result_base(&key) == "network_plot" && op["vertex_rows"].is_array() {
+                    self.proof.notes.insert("仅沿网络的边回查贡献。需要核对组别、顶点大小或坐标时，请在网络图中查看两端的顶点属性。".into());
+                }
                 if result_base(&key) == "standardized_rows" && op["denominator_scope"] == "group" {
                     let name = field(op, "new_field");
                     step["scale_field"] = name.into();
@@ -213,25 +236,8 @@ impl Walk<'_> {
             } else {
                 // A checked reference deliberately has no duplicate payload in
                 // history. Use the original host grant and repeat its hash check.
-                let op = run["execution_plan"]["operations"]
-                    .as_object()
-                    .and_then(|all| {
-                        all.values()
-                            .map(|v| &v["details"])
-                            .find(|d| d["result_key"] == key && d["storage"] == "reference")
-                    })
-                    .with_context(|| {
-                        format!("当次运行未保存「{key}」的来源，不能用当前结果补齐")
-                    })?;
-                let f = table_source::read(
-                    self.db,
-                    self.workspace,
-                    self.pid,
-                    field(op, "id"),
-                    self.control,
-                )?;
-                ensure!(op["sha256"] == f.audit["sha256"], "来源摘要改变");
-                self.proof.steps.push(json!({"run_id":rid,"key":key,"rows":ids,"total":f.rows.len(),"sha256":op["sha256"]}));
+                let f = self.reference(run, &key)?;
+                self.proof.steps.push(json!({"run_id":rid,"key":key,"rows":ids,"total":f.rows.len(),"sha256":f.audit["sha256"]}));
                 self.leaf(run, &key, &ids, &f.rows)?;
             }
         }
@@ -267,7 +273,7 @@ pub(super) fn trace(
     ensure!(
         matches!(
             mode,
-            "evidence" | "selected" | "losses" | "upstream" | "scale_scope"
+            "evidence" | "selected" | "losses" | "upstream" | "scale_scope" | "vertex_rows"
         ) || (!save && mode == "related"),
         "回查方式无效"
     );
@@ -324,13 +330,33 @@ pub(super) fn trace(
         },
     };
     task.step(0.15, "读取当次输入，定位贡献记录")?;
-    let raw_selection = matches!(mode, "selected" | "upstream");
+    let op = &run["execution_plan"]["operations"][format!("@{}", field(a, "node_id"))]["details"];
+    let vertices = result_base(key) == "network_plot" && op["vertex_rows"].is_array();
+    let raw_selection = matches!(mode, "selected" | "upstream" | "vertex_rows");
     let mut trusted = true;
     if raw_selection {
-        let (base, subset) = if mode == "upstream" {
+        let (base, subset) = if mode == "vertex_rows" {
+            ensure!(vertices, "此图没有单独接入顶点属性表");
+            let input = op["input_tables"][1]
+                .as_str()
+                .context("缺少顶点属性表的来源")?;
+            let mut selected = Ids::new();
+            for i in ids {
+                let pair = serde_json::from_value::<[usize; 2]>(op["vertex_rows"][i].clone())
+                    .context("顶点来源编号无效")?;
+                selected.extend(pair);
+            }
+            walk.proof
+                .notes
+                .insert("只显示选中边的两端对应的原属性行。同一顶点只列一次。".into());
+            (input.to_owned(), selected)
+        } else if mode == "upstream" {
             ensure!(a["has_origins"] == true, "这张表没有保存直接上游行号");
             let (keys, map) = links(&db, run, a)?;
-            ensure!(keys.len() == 1, "有多个输入，请到需要的上游表固定选集");
+            ensure!(
+                keys.len() == 1 || vertices && keys.len() == 2,
+                "有多个输入，请到需要的上游表固定选集"
+            );
             let mut subset = Ids::new();
             for i in ids {
                 for &Origin(slot, j) in map.get(i).context("行号超出来源范围")? {
@@ -343,7 +369,11 @@ pub(super) fn trace(
             (start, ids)
         };
         trusted = forward::native_source(run, &base);
-        let mut original = data(&db, run, &base)?;
+        let mut original = if header(run, &base).is_some() {
+            data(&db, run, &base)?
+        } else {
+            walk.reference(run, &base)?.rows
+        };
         walk.proof
             .steps
             .push(json!({"run_id":rid,"key":base,"rows":subset,"total":original.len()}));
@@ -414,7 +444,7 @@ pub(super) fn trace(
         }
         return Ok(
             json!({"project_id":pid,"query":proof.query,"steps":steps,"notes":proof.notes,
-            "has_origins":a["has_origins"],"single_input":rows(&run["execution_plan"]["operations"][format!("@{}",field(a,"node_id"))]["details"]["input_tables"]).len()==1,"rows":&proof.rows[offset..n.min(offset+limit)],"row_count":n,
+            "has_origins":a["has_origins"],"single_input":rows(&op["input_tables"]).len()==1,"has_vertices":vertices,"rows":&proof.rows[offset..n.min(offset+limit)],"row_count":n,
             "offset":offset,"documents":names.len(),"occurrences":occurrences,"sha256":sha,"snapshot_bytes":snapshot.len()}),
         );
     }
@@ -425,7 +455,9 @@ pub(super) fn trace(
     );
     let frame = Frame::from_rows(proof.rows)?;
     let id = store::id("table-src");
-    let title = if matches!(mode, "selected" | "upstream") {
+    let title = if mode == "vertex_rows" {
+        "顶点属性"
+    } else if raw_selection {
         "选集"
     } else if mode == "scale_scope" {
         "组内有效记录的证据"
@@ -435,7 +467,7 @@ pub(super) fn trace(
     let mut info = json!({"id":id,"filename":format!("{title} · {key} · {} 行",n),"format":"evidence","storage":"snapshot",
         "columns":frame.columns,"row_count":n,"sha256":sha,"source_bytes":bytes.len(),"snapshot_bytes":snapshot.len(),
         "created_at":store::now()?,"origin_run":rid,"origin_key":key,"origin_artifact":a["artifact_id"],"mode":mode});
-    if matches!(mode, "selected" | "upstream")
+    if raw_selection
         && let Some(base) = proof.steps.first().and_then(|s| s["key"].as_str())
         && let Some(original) = header(run, base)
     {

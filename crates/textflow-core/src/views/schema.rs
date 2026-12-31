@@ -27,6 +27,7 @@ pub fn input_schema(
     let port = match (n.node_type.as_str(), slot) {
         ("result_gate", 0) => "metric_table_in",
         ("result_gate", _) | ("manual_review_gate", _) => "payload_in",
+        ("network_chart", 1) => "vertices_in",
         (k, 0) if frame::binary(k) => "left_table_in",
         (k, 1) if frame::binary(k) => "right_table_in",
         _ => "table_in",
@@ -187,7 +188,8 @@ pub(crate) fn inherited_ports(
 ) -> Option<(&'static str, Option<&'static str>)> {
     Some(match kind {
         "word_cloud" | "ranking_chart" => ("terms_in", None),
-        "map_terms" => ("table_in", None),
+        "map_terms" | "heatmap_chart" => ("table_in", None),
+        "network_chart" => ("table_in", Some("vertices_in")),
         "result_gate" | "conditional_router" | "manual_review_gate"
             if port.ends_with("summary") =>
         {

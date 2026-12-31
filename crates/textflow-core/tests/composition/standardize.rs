@@ -35,6 +35,12 @@ fn ntrs_standardize_before_display_and_trace_denominators() -> Result<()> {
         .find(|a| a["result_key"] == "standardized_rows")
         .unwrap()["artifact_id"]
         .clone();
+    let coded = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "heatmap_plot")
+        .unwrap();
+    assert_eq!(coded["metric_codes"]["y"], "population_score");
+    assert_eq!(coded["metric_codes"]["weight"], "scale_count");
     let promoted = Workflow::default().branch_from_artifact(
         &c.ws,
         id.as_str().unwrap(),

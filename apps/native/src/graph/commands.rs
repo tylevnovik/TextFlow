@@ -356,6 +356,8 @@ impl Studio {
                                 | "upper_field"
                                 | "pair_status_field"
                                 | "pair_method_field"
+                                | "vertex_group_field"
+                                | "vertex_size_field"
                         ) || n.node_type == "scatter_chart" && item.key == "label_field")
                     {
                         choices.insert(0, (String::new(), "不使用此列".into()));

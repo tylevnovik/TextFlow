@@ -384,6 +384,11 @@ pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
         ("term_matrix", "id_field" | "term_field" | "count_field" | "order_field")
         | ("vector_matrix", "id_field" | "vector_field" | "order_field")
         | ("map_members", "id_field" | "group_field") => Some(0),
+        (
+            "network_chart",
+            "vertex_id_field" | "vertex_group_field" | "vertex_size_field" | "vertex_x_field"
+            | "vertex_y_field",
+        ) => Some(1),
         ("edge_graph", "from_field" | "to_field" | "weight_field") => Some(0),
         ("map_terms", "term_field" | "weight_field" | "term_group_field")
         | ("aggregate_rows" | "pivot_rows", "pivot_field" | "value_field") => Some(0),

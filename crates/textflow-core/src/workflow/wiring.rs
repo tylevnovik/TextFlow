@@ -43,6 +43,7 @@ impl Node {
             return false;
         }
         match (self.node_type.as_str(), port.port_id.as_str()) {
+            ("network_chart", "vertices_in") => self.config["plot_mode"] == "fixed",
             ("technology_indicators", "graph_metric_table_in")
             | ("result_gate", "payload_in")
             | ("merge_corpora", _) => false,

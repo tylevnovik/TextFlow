@@ -101,9 +101,14 @@ impl Columns {
         } else if frame::output(kind).is_some() || kind == "join_results" {
             let binary = frame::binary(kind);
             let first = if binary { "left_table_in" } else { "table_in" };
-            let second = "right_table_in";
+            let second = if kind == "network_chart" {
+                "vertices_in"
+            } else {
+                "right_table_in"
+            };
             if let Some(left) = input(first)
-                && (!binary || input(second).is_some())
+                && (!(binary || kind == "network_chart" && port(second).is_some())
+                    || input(second).is_some())
             {
                 let right = input(second);
                 if let Some(op) = frame::object::operation(kind) {

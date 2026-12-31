@@ -110,9 +110,15 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         &edges,
         "graph_edge_table",
     )?;
-    add(
+    let partition = add(
+        "graph_partition",
+        json!({"community_method":"greedy_modularity"}),
+        &graph,
+        "relation_edges",
+    )?;
+    let net = add(
         "network_chart",
-        json!({"view_title":"共现网络与边权","plot_labels":true}),
+        json!({"view_title":"共现网络与分组","plot_labels":true}),
         &graph,
         "relation_edges",
     )?;
@@ -172,6 +178,13 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         "view_title":"各词在有记录年份内的标准分","y_caption":"词项","x_caption":"展示年份"}),
         &window,
         "filtered_rows",
+    )?;
+    g.connect(
+        &partition,
+        "relation_groups",
+        &net,
+        "vertices_in",
+        &ws.port_compatibility,
     )?;
     let layout = g.add(
         ws.definition("compose_report")
@@ -632,6 +645,26 @@ impl Host {
                     self.update(cx, |_, w, _| w.scale_factor())?,
                 )?;
                 self.visible_target("figure-hit-0", 0, cx)?;
+                if key == "network_plot" {
+                    self.click("figure-hit-0", 0, cx)?;
+                    self.ready(cx).await?;
+                    self.click("trace-record", 0, cx)?;
+                    self.ready(cx).await?;
+                    self.enter("action", "vertex_rows", cx)?;
+                    self.submit(cx).await?;
+                    self.frame(&format!("{prefix}-network-attributes"), cx)
+                        .await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| {
+                            e.form.title == "两端的顶点属性"
+                                && e.form.fields.iter().any(|i| i.value.contains("共 2 条"))
+                                && e.form.fields.iter().any(|i| i.value.contains("group_id"))
+                        }))?,
+                        "wrong endpoint attributes"
+                    );
+                    self.key("escape", cx)?;
+                    self.ready(cx).await?;
+                }
                 if key == "heatmap_plot__3" {
                     let index = self
                         .update(cx, |s, _, _| {

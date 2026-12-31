@@ -215,3 +215,65 @@ fn scale_heatmap_freezes_domain_keeps_counts_and_rejects_ambiguous_cells() -> Re
     assert!(sample("heatmap_chart", cfg, wrong).is_err());
     Ok(())
 }
+
+#[test]
+fn network_attribute_keys_scales_and_frame_validation() -> Result<()> {
+    let left = Frame::from_rows(vec![
+        json!({"source":"003","target":"001","weight":4,"directed":true,"observations":1}),
+        json!({"source":"001","target":"003","weight":3,"directed":true,"observations":1}),
+        json!({"source":"002","target":"001","weight":1,"directed":true,"observations":1}),
+    ])?;
+    let mut cfg = json!({"palette":"ink","plot_mode":"fixed","edge_min":0,"edge_limit":20,
+        "vertex_id_field":"k","vertex_size_field":"v","vertex_group_field":"g","vertex_x_field":"a",
+        "vertex_y_field":"b","vertex_extent":"fit","vertex_match":"exact"});
+    let data = json!([{"k":"002","g":"A","v":1,"a":0,"b":-1},{"k":"003","g":"A","v":5,"a":3,"b":1},
+        {"k":"001","g":"<汉>&","v":3,"a":-1,"b":1}]);
+    let run = |c: &Value, rows: &Value| -> Result<Frame> {
+        let input = Frame::from_rows(rows.as_array().unwrap().clone())?;
+        transform(
+            "network_chart",
+            c,
+            &left,
+            Some(&input),
+            &RunControl::default(),
+        )
+    };
+    let output = run(&cfg, &data)?;
+    assert_eq!(output.audit["vertex_rows"], json!([[1, 2], [2, 1], [0, 2]]));
+    assert_eq!(output.origins[1], vec![Origin(0, 1)]);
+    let s = &output.rows;
+    assert_eq!(s[0]["source_group"], "A");
+    assert_eq!(s[0]["source_value"], 5.);
+    assert_eq!(s[0]["reciprocal"], true);
+    assert_eq!(s[2]["reciprocal"], false);
+    let full = textflow_files::figure::scene::preview("network_plot", s)?;
+    let one = textflow_files::figure::scene::preview("network_plot", &s[1..2])?;
+    assert_eq!(one.marks[0].x, full.marks[1].x);
+    assert_eq!(one.marks[0].y, full.marks[1].y);
+    let mut broken = s.clone();
+    broken[0]["source_x"] = 0.5.into();
+    assert!(textflow_files::figure::scene::preview("network_plot", &broken).is_err());
+    for (k, v) in [
+        ("k", json!("3")),
+        ("v", json!(-0.1)),
+        ("g", json!("")),
+        ("a", json!("nan")),
+    ] {
+        let mut bad = data.clone();
+        bad[1][k] = v;
+        assert!(run(&cfg, &bad).is_err());
+    }
+    let mut extra = data.clone();
+    extra.as_array_mut().unwrap().push(json!({"k":"000"}));
+    assert!(run(&cfg, &extra).is_err());
+    cfg["vertex_match"] = "allow_extra".into();
+    assert_eq!(run(&cfg, &extra)?.audit["unused_vertices"], 1);
+    cfg["vertex_extent"] = "unit".into();
+    assert!(run(&cfg, &data).is_err());
+    cfg["plot_mode"] = "force".into();
+    cfg["seed"] = 38.into();
+    let plain = transform("network_chart", &cfg, &left, None, &Default::default())?;
+    assert_eq!(plain.rows[0]["source_value"], 2.);
+    assert_eq!(plain.rows[0]["source_group"], "");
+    Ok(())
+}

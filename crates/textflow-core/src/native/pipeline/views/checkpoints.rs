@@ -15,7 +15,7 @@ use std::{
 const ITEM: usize = 8 << 20;
 const TOTAL: usize = 96 << 20;
 const MAX_ITEMS: usize = 1024;
-const FORMAT: &str = "textflow-frame-4";
+const FORMAT: &str = "textflow-frame-5";
 
 pub(in crate::native::pipeline) struct Checkpoints {
     db: Option<Connection>,

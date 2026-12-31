@@ -235,7 +235,12 @@ impl NodeBinding {
                 condition: String::new(),
                 active: true,
             };
-            let state = if kind == "focus_terms"
+            let state = if kind == "network_chart"
+                && key.starts_with("vertex_")
+                && !self.inputs.iter().any(|i| i.port == "vertices_in")
+            {
+                ParameterState::NeedsInput("vertices_in", "接入顶点属性表后生效。")
+            } else if kind == "focus_terms"
                 && key == "project_keywords_only"
                 && o.focus.as_ref().is_some_and(|f| {
                     matches!(
@@ -243,7 +248,8 @@ impl NodeBinding {
                         textflow_compute::Candidates::DocumentKeywords
                             | textflow_compute::Candidates::ProjectKeywords
                     )
-                }) {
+                })
+            {
                 ParameterState::NeedsInput(
                     "term_table_in",
                     "仅连接混合关键词表时使用。分范围端口已决定候选词的来源。",
