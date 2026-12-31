@@ -394,7 +394,11 @@ impl Session {
                 if e.is::<textflow_compute::Stopped>() && !e.is::<crate::outcome::Committed>() =>
             {
                 let workspace = if action == Action::RunExperimentMatrix {
-                    Some(self.workspace(None)?)
+                    let refresh = self.workspace(None);
+                    Some(match e.downcast_ref::<crate::outcome::SavedVariants>() {
+                        Some(previous) => refresh.context(*previous)?,
+                        None => refresh?,
+                    })
                 } else {
                     None
                 };

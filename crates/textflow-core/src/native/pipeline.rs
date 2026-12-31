@@ -563,6 +563,7 @@ pub fn execute(
         // Only replay unpublished, disposable stages, and only when we
         // can remove at least one additional, exactly identified consumer.
         if let Err(error) = &result
+            && !error.is::<crate::outcome::Committed>()
             && let Some(fault) = error.downcast_ref::<recovery::Isolated>()
         {
             if let Err(stop) = control.check_memory_now() {
@@ -581,7 +582,9 @@ pub fn execute(
         }
         break result;
     };
-    if let (Err(error), Ok(record)) = (&result, journal) {
+    if let (Err(error), Ok(record)) = (&result, journal)
+        && !error.is::<crate::outcome::Committed>()
+    {
         // Keep the actual failure if writing an auxiliary receipt fails.
         let _ = record.reject(error, control.is_stopping());
     }

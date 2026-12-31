@@ -142,6 +142,15 @@ pub fn save(cfg: &Config, m: &mut Value, p: &Value) -> Result<Value> {
     Ok(json!({"experiment":spec}))
 }
 
+fn unfinished(error: anyhow::Error, label: &str, saved: usize) -> anyhow::Error {
+    let error = error.context(format!("实验「{label}」未完成"));
+    if saved == 0 {
+        error
+    } else {
+        error.context(crate::outcome::SavedVariants(saved))
+    }
+}
+
 pub fn execute(
     cfg: &Config,
     dir: &Path,
@@ -183,7 +192,7 @@ pub fn execute(
             event.message = format!("[{}/{n}] {label} · {}", i + 1, event.message);
             emit(event)
         })
-        .with_context(|| format!("实验「{label}」未完成，已保存此前 {i} 组结果"))?;
+        .map_err(|error| unfinished(error, label, runs.len()))?;
         runs.push(run)
     }
     Ok(json!({"experiment":spec,"runs":runs}))
@@ -192,6 +201,26 @@ pub fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variant_outcomes_preserve_prior_writes_without_reclassifying_a_stop() {
+        use crate::outcome::{Committed, Failure, SavedVariants};
+        let first = unfinished(anyhow::anyhow!("bad input"), "a", 0);
+        assert!(!Failure::from(first).was_committed());
+        let later = unfinished(anyhow::anyhow!("missing file"), "c", 2);
+        assert_eq!(later.downcast_ref::<SavedVariants>().unwrap().0, 2);
+        assert!(Failure::from(later.context("outer")).was_committed());
+        let stopped = unfinished(anyhow::Error::new(textflow_compute::Stopped), "b", 1);
+        assert!(stopped.is::<textflow_compute::Stopped>() && !stopped.is::<Committed>());
+        assert!(stopped.is::<SavedVariants>());
+        let late = unfinished(
+            anyhow::anyhow!("refresh").context(Committed("saved")),
+            "a",
+            0,
+        );
+        assert!(late.is::<Committed>());
+        assert!(Failure::from(late).was_committed());
+    }
 
     #[test]
     fn wasm_matrix_checks_inherited_params_without_module_or_builtin_catalog() -> Result<()> {

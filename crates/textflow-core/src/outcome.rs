@@ -13,6 +13,17 @@ impl fmt::Display for Committed {
     }
 }
 
+/// A matrix commits each successful variant separately. The *current*
+/// variant may still be stopped cleanly, unlike a failed post-commit hook.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SavedVariants(pub usize);
+
+impl fmt::Display for SavedVariants {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "已保存此前 {} 组实验结果", self.0)
+    }
+}
+
 /// Final failure delivered by the project worker. A disconnected worker
 /// has no final response and the caller must verify the outcome separately.
 #[derive(Debug)]
@@ -24,7 +35,7 @@ pub struct Failure {
 impl From<anyhow::Error> for Failure {
     fn from(error: anyhow::Error) -> Self {
         Self {
-            committed: error.is::<Committed>(),
+            committed: error.is::<Committed>() || error.is::<SavedVariants>(),
             message: format!("{error:#}"),
         }
     }
