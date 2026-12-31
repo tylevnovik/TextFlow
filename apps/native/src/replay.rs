@@ -692,6 +692,8 @@ impl Host {
             ("term_year_table", "trend"),
             ("cooccurrence_table", "network"),
             ("clustering_result", "scatter"),
+            ("document_group_summary", "document-groups"),
+            ("institution_group_summary", "institution-groups"),
             ("topic_summary_table", "topics"),
             ("audit_table", "audit"),
         ] {

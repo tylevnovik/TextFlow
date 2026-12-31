@@ -270,6 +270,7 @@ impl Host {
                     && m["engine"] == "textflow-compute"
                     && m["keyword_label"] == "PositionRank"
                     && m["options"]["similarity_method"] == "dice"
+                    && m["result_counts"]["topic_summary_table"] == 0
                     && m["results"]["similarity_table"][0]["similarity_method"] == "dice"
                     && m["enabled_rules"].as_u64().unwrap_or(0) > 0
             ) && s.page == Page::Results
@@ -292,13 +293,14 @@ impl Host {
         for (key, label) in [
             ("keyword_result", "quick-keywords"),
             ("clustering_result", "rapid-clusters"),
-            ("topic_summary_table", "rapid-topics"),
+            ("document_group_summary", "rapid-document-groups"),
+            ("institution_group_summary", "rapid-institution-groups"),
             ("similarity_table", "similarity"),
         ] {
             self.update(cx, |s, w, cx| s.choose_result(key.into(), w, cx))?;
             self.frame(label, cx).await?;
             ensure!(
-                self.update(cx, |s, _, _| !s.data().is_empty())?,
+                self.update(cx, |s, _, _| s.analysis.key == key && !s.data().is_empty())?,
                 "missing rapid output {key}"
             );
             if key == "keyword_result" {
@@ -735,7 +737,10 @@ impl Host {
         })?;
         Ok(())
     }
-    async fn stop_current(&self, cx: &mut AsyncApp) -> Result<()> {
+    // F5 starts a background inspection before dispatching the workflow.
+    // Wait for the actual worker so both the stop and restart checks exercise
+    // the running state, without waiting for the job to finish.
+    async fn await_active_run(&self, cx: &mut AsyncApp) -> Result<()> {
         let mut armed = false;
         for _ in 0..250 {
             cx.background_executor()
@@ -756,6 +761,10 @@ impl Host {
             }
         }
         ensure!(armed, "native run never offered cancellation");
+        Ok(())
+    }
+    async fn stop_current(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.await_active_run(cx).await?;
         self.click("stop-run", 0, cx)?;
         self.ready(cx).await?;
         Ok(())
@@ -1090,6 +1099,7 @@ impl Host {
             "workflow focus was not restored after stop"
         );
         self.key("f5", cx)?;
+        self.await_active_run(cx).await?;
         ensure!(
             self.update(cx, |s, _, _| s.busy == Some(Op::RunWorkflow))?,
             "F5 was lost after stopping"
