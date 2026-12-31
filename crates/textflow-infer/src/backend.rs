@@ -5,21 +5,18 @@ use std::sync::Arc;
 use anyhow::{Result, ensure};
 use textflow_models::{Model, ModelStore};
 
-use crate::{Options, encode::Padded, schedule::GraphPools, specialized};
+use crate::{Options, encode::Padded, specialized};
 use textflow_neural::Backend;
 
 /// A dispatch pool may tokenize or pack weights even for a GPU network.
-/// Only graph execution needs a second level of RTen worker pools.
+/// RTen uses one model-local pool for tokenization, batches and matrix kernels.
 pub(crate) struct Engine {
     pub(crate) network: Network,
     pub(crate) dispatch: Option<rayon::ThreadPool>,
 }
 
 pub(crate) enum Network {
-    Graph {
-        graph: Box<CpuGraph>,
-        pools: GraphPools,
-    },
+    Graph(Box<CpuGraph>),
     Specialized(Box<specialized::Encoder>),
     Vulkan(Box<specialized::gpu::GpuEncoder>),
     #[cfg(all(windows, target_arch = "x86_64"))]
@@ -29,8 +26,8 @@ pub(crate) enum Network {
 impl Engine {
     pub(crate) fn name(&self) -> &str {
         match &self.network {
-            Network::Graph { graph, .. } if graph.parallel => textflow_neural::RTEN_PARALLEL_ENGINE,
-            Network::Graph { .. } => textflow_neural::RTEN_ENGINE,
+            Network::Graph(graph) if graph.parallel => textflow_neural::RTEN_PARALLEL_ENGINE,
+            Network::Graph(_) => textflow_neural::RTEN_ENGINE,
             Network::Specialized(worker) => worker.name(),
             Network::Vulkan(worker) => worker.name(),
             #[cfg(all(windows, target_arch = "x86_64"))]
@@ -39,11 +36,10 @@ impl Engine {
     }
 }
 
-// These are CPU lanes, including tokenizer workers for accelerated backends.
+// Extra dispatch lanes outside of RTen. One lane runs on the calling thread.
 fn lanes(threads: usize, backend: Backend) -> usize {
     match backend {
-        Backend::Rten => 1,
-        Backend::RtenParallel => threads.min(textflow_neural::MAX_GROUP_BATCHES),
+        Backend::Rten | Backend::RtenParallel => 1,
         Backend::Specialized | Backend::SpecializedQ8 | Backend::SpecializedGpu => threads,
         Backend::Ort | Backend::Directml => threads.min(4),
     }
@@ -68,10 +64,9 @@ pub(crate) fn open(
         None
     };
     let network = match options.backend {
-        Backend::Rten | Backend::RtenParallel => Network::Graph {
-            graph: Box::new(CpuGraph::new(model, weights, options.backend.grouped())?),
-            pools: GraphPools::new(options.threads, lanes),
-        },
+        Backend::Rten | Backend::RtenParallel => {
+            Network::Graph(Box::new(CpuGraph::new(model, weights, options)?))
+        }
         Backend::Specialized | Backend::SpecializedQ8 => Network::Specialized(Box::new(
             specialized::Encoder::new(model, weights, options.backend, dispatch.as_ref())?,
         )),
@@ -103,11 +98,34 @@ pub(crate) fn input_names(model: &Model, actual: &[&str]) -> Result<()> {
 pub(crate) struct CpuGraph {
     model: &'static Model,
     graph: rten::Model,
-    parallel: bool,
+    pub(crate) parallel: bool,
+    pool_override: Option<Arc<rten::ThreadPool>>,
+}
+
+fn pool_width(pool: &rten::ThreadPool) -> Option<usize> {
+    // RTen runs the closure on the caller if pool creation failed. Do not
+    // let nested iterators silently fall back to the global Rayon pool.
+    let caller = std::thread::current().id();
+    pool.run(|| (std::thread::current().id() != caller).then(rayon::current_num_threads))
+}
+
+fn graph_pool(threads: usize, prepacked: bool) -> Result<Option<Arc<rten::ThreadPool>>> {
+    // RTen already created a process pool for weight prepacking. The host
+    // requests the same width, but a standalone caller or CPU cap can differ.
+    if prepacked && pool_width(rten::thread_pool()) == Some(threads) {
+        return Ok(None);
+    }
+    let pool = rten::ThreadPool::with_num_threads(threads);
+    ensure!(
+        pool_width(&pool) == Some(threads),
+        "无法创建指定线程数的 RTen 线程池，请减少线程数后重试"
+    );
+    Ok(Some(Arc::new(pool)))
 }
 
 impl CpuGraph {
-    fn new(model: &'static Model, weights: Vec<u8>, parallel: bool) -> Result<Self> {
+    fn new(model: &'static Model, weights: Vec<u8>, options: &Options) -> Result<Self> {
+        let parallel = options.backend.grouped();
         let graph = rten::ModelOptions::with_all_ops()
             .prepack_weights(parallel)
             .load(weights)?;
@@ -125,15 +143,22 @@ impl CpuGraph {
             model,
             graph,
             parallel,
+            pool_override: graph_pool(options.threads, parallel)?,
         })
     }
-    pub fn forward(&self, batch: &Padded, pool: &Arc<rten::ThreadPool>) -> Result<Vec<f32>> {
+    pub(crate) fn run<R: Send>(&self, f: impl FnOnce() -> R + Send) -> R {
+        self.pool_override
+            .as_deref()
+            .unwrap_or_else(|| rten::thread_pool())
+            .run(f)
+    }
+    pub fn forward(&self, batch: &Padded) -> Result<Vec<f32>> {
         let mut inputs = Vec::with_capacity(self.model.inputs.len());
         for name in &self.model.inputs {
             let input = rten::ValueView::from_shape(batch.shape, batch.column(name)?)?;
             inputs.push((self.graph.node_id(name)?, input.into()));
         }
-        let opts = rten::RunOptions::default().with_thread_pool(Some(pool.clone()));
+        let opts = rten::RunOptions::default().with_thread_pool(self.pool_override.clone());
         let [out] = self.graph.run_n(
             inputs,
             [self.graph.node_id(&self.model.output)?],
@@ -157,15 +182,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tokenizer_lanes_follow_the_selected_backend_and_thread_limit() {
+    fn nested_graph_work_stays_inside_the_requested_pool() -> Result<()> {
+        use rayon::prelude::*;
+        let global = pool_width(rten::thread_pool()).unwrap();
+        assert!(graph_pool(global, true)?.is_none());
+        assert!(graph_pool(1, false)?.is_some());
+        for n in [1, 3, 6] {
+            let selected = graph_pool(n, true)?;
+            assert_eq!(selected.is_some(), n != global);
+            let pool = selected.as_deref().unwrap_or_else(|| rten::thread_pool());
+            let widths = pool.run(|| {
+                (0..8)
+                    .into_par_iter()
+                    .map(|i| pool.run(|| (i, rayon::current_num_threads())))
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(widths, (0..8).map(|i| (i, n)).collect::<Vec<_>>());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn extra_lanes_follow_the_selected_backend_and_thread_limit() {
         for backend in Backend::ALL {
             assert_eq!(lanes(1, backend), 1);
         }
         assert_eq!(lanes(16, Backend::Rten), 1);
-        assert_eq!(
-            lanes(16, Backend::RtenParallel),
-            textflow_neural::MAX_GROUP_BATCHES
-        );
+        assert_eq!(lanes(16, Backend::RtenParallel), 1);
         for backend in [
             Backend::Specialized,
             Backend::SpecializedQ8,

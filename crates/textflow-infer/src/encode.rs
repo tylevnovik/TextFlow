@@ -596,19 +596,14 @@ impl Encoder {
         Ok(Encoded::from_encoding(value, truncated, self.need_offsets))
     }
 
-    pub fn tokenize(
-        &self,
-        items: &[Input],
-        dispatch: Option<&rayon::ThreadPool>,
-    ) -> Result<Vec<Encoded>> {
+    pub fn tokenize(&self, items: &[Input], parallel: bool) -> Result<Vec<Encoded>> {
         let encode = |(i, item): (usize, &Input)| {
             self.encode(item)
                 .with_context(|| format!("第 {} 条输入无效", i + 1))
         };
-        if let Some(pool) = dispatch
-            && items.len() >= 4
-        {
-            let rows: Vec<_> = pool.install(|| items.par_iter().enumerate().map(encode).collect());
+        if parallel {
+            debug_assert!(rayon::current_thread_index().is_some());
+            let rows: Vec<_> = items.par_iter().enumerate().map(encode).collect();
             rows.into_iter().collect()
         } else {
             items.iter().enumerate().map(encode).collect()

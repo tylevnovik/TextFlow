@@ -7,49 +7,9 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
-use std::{
-    ops::Range,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
-};
+use std::ops::Range;
 use textflow_models::Model;
 use textflow_neural::{Backend, BatchGroup, Input, Prediction};
-
-type Pool = Arc<rten::ThreadPool>;
-
-pub(crate) struct GraphPools {
-    threads: usize,
-    lanes: usize,
-    pools: Vec<Pool>,
-}
-
-impl GraphPools {
-    pub(crate) fn new(threads: usize, lanes: usize) -> Self {
-        Self {
-            threads,
-            lanes,
-            pools: Vec::new(),
-        }
-    }
-
-    fn prepare(&mut self, jobs: usize) {
-        let count = if jobs > self.lanes / 2 {
-            self.lanes
-        } else {
-            self.lanes.min(jobs)
-        };
-        if self.pools.len() != count {
-            self.pools.clear();
-            for i in 0..count {
-                let threads = self.threads / count + usize::from(i < self.threads % count);
-                self.pools
-                    .push(Arc::new(rten::ThreadPool::with_num_threads(threads)));
-            }
-        }
-    }
-}
 
 #[derive(Debug)]
 struct Job {
@@ -139,49 +99,25 @@ impl Frame<'_> {
             .collect()
     }
 
+    // Dispatch the independent logical batches through one model-local pool.
+    // Nested RTen kernels can steal the idle lanes of a shorter batch. The
+    // graph inputs stay separate, including their quantization ranges.
     fn parallel_graph(
         &self,
         graph: &crate::backend::CpuGraph,
-        pools: &GraphPools,
-        dispatch: Option<&rayon::ThreadPool>,
         jobs: &mut [Job],
         output: &mut [Prediction],
     ) -> Result<()> {
+        let run = |job: &Job| self.graph(job, |batch| graph.forward(batch));
         jobs.sort_by_key(|job| std::cmp::Reverse((job.tokens, job.cells)));
-        let pools_slice = &pools.pools[..pools.pools.len().min(jobs.len())];
-        if pools_slice.len() <= 1 {
-            let pool = &pools_slice[0];
-            for job in jobs.iter() {
-                let preds = self.graph(job, |batch| graph.forward(batch, pool))?;
-                for (dst, row) in output[job.range.clone()].iter_mut().zip(preds) {
-                    *dst = row;
-                }
+        if graph.parallel && jobs.len() > 1 {
+            let parts = graph.run(|| jobs.par_iter().map(run).collect::<Result<Vec<_>>>())?;
+            for (job, mut rows) in jobs.iter().zip(parts) {
+                output[job.range.clone()].swap_with_slice(&mut rows);
             }
-            return Ok(());
-        }
-        let next = AtomicUsize::new(0);
-        let lane = |pool: &Pool| -> Result<Vec<(usize, Vec<Prediction>)>> {
-            pool.run(|| {
-                let mut results = Vec::new();
-                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    results.push((
-                        job.range.start,
-                        self.graph(job, |batch| graph.forward(batch, pool))?,
-                    ));
-                }
-                Ok(results)
-            })
-        };
-        let parts: Vec<Vec<(usize, Vec<Prediction>)>> = if let Some(dispatch) = dispatch {
-            dispatch.install(|| pools_slice.par_iter().map(lane).collect::<Result<Vec<_>>>())?
         } else {
-            vec![lane(&pools_slice[0])?]
-        };
-        for group in parts {
-            for (start, rows) in group {
-                for (dst, row) in output[start..].iter_mut().zip(rows) {
-                    *dst = row;
-                }
+            for job in jobs {
+                output[job.range.clone()].swap_with_slice(&mut run(job)?);
             }
         }
         Ok(())
@@ -203,7 +139,13 @@ pub fn predict(
         batches.push(start..items.len());
     }
     let dispatch = engine.dispatch.as_ref();
-    let rows = encoder.tokenize(&items, dispatch)?;
+    let rows = match (&engine.network, dispatch) {
+        (Network::Graph(g), _) if g.parallel && items.len() >= 4 => {
+            g.run(|| encoder.tokenize(&items, true))
+        }
+        (_, Some(pool)) if items.len() >= 4 => pool.install(|| encoder.tokenize(&items, true)),
+        _ => encoder.tokenize(&items, false),
+    }?;
     let mut output = rows.iter().map(decode::metadata).collect::<Vec<_>>();
     let frame = Frame {
         encoder,
@@ -216,13 +158,12 @@ pub fn predict(
         Network::Specialized(cpu) => {
             cpu.predict(&frame.items, &frame.rows, dispatch, &mut output)?
         }
-        Network::Graph { graph, pools } => {
+        Network::Graph(graph) => {
             let mut tasks = jobs(&frame.rows, &batches);
             let mut pending = tasks.as_mut_slice();
             while !pending.is_empty() {
                 let (now, rest) = pending.split_at_mut(wave(pending));
-                pools.prepare(now.len());
-                frame.parallel_graph(graph, pools, dispatch, now, &mut output)?;
+                frame.parallel_graph(graph, now, &mut output)?;
                 pending = rest;
             }
         }

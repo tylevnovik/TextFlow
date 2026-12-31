@@ -36,10 +36,10 @@ impl Backend {
         }
     }
 
-    /// RTen reallocates threads when at most half the lanes are active.
-    /// For example, with six threads and batches of 32 rows, send three
-    /// batches with two threads each. Always check the actual group row
-    /// count separately since a partial final batch may still fit.
+    /// Keep the RTen host framing policy stable across worker versions.
+    /// For example, six threads and 32-row batches still send three at once.
+    /// A group bounds transport, not a thread reservation for each batch.
+    /// Check actual rows separately since a partial final batch may fit.
     pub fn group_limit(self, lanes: usize, first_batch: usize) -> usize {
         let lanes = self.group_capacity(lanes);
         let fit = MAX_GROUP_ROWS / first_batch.max(1);
