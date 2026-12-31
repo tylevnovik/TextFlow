@@ -596,6 +596,7 @@ impl View {
         Ok(Chart {
             key: self.key.clone(),
             html_svg: None,
+            axis_data: None,
             width_mm: 0,
             svg: format!(
                 r##"<svg width="1200" height="740" viewBox="0 0 1200 740" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{}">

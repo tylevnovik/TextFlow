@@ -52,6 +52,9 @@ pub(crate) struct Chart {
     // Only needed for simultaneous PNG and HTML. A separate PNG may show
     // individual document labels beyond the HTML table preview.
     html_svg: Option<String>,
+    // Only axis charts inside HTML reports. This retains typed marks, not
+    // the complete source table or its repeated serialized configuration.
+    pub(crate) axis_data: Option<std::sync::Arc<figure::scene::PanelData>>,
 }
 
 impl Chart {
@@ -261,7 +264,14 @@ pub(crate) fn configured_with_sources(
                 formats.images(),
             )?);
         } else {
-            render_sheet(s, base, &mut out, cache, options.charts)?;
+            render_sheet(
+                s,
+                base,
+                &mut out,
+                cache,
+                options.charts,
+                formats.html && options.include_charts,
+            )?;
         }
         for _ in &out[start..] {
             record(s.key);
@@ -300,6 +310,7 @@ fn render_sheet(
     out: &mut Vec<Chart>,
     cache: Option<&crate::ExportCache>,
     options: ChartOptions,
+    report: bool,
 ) -> Result<()> {
     let top_n = options.top_n;
     if figure::scene::family(base).is_some() {
@@ -307,7 +318,11 @@ fn render_sheet(
         let rows = (0..s.count)
             .map(|i| s.row(i).map(|v| v.into_owned()))
             .collect::<Result<Vec<_>>>()?;
-        out.push(figure::scene::draw(base, &rows)?.0);
+        out.push(figure::scene::for_report(
+            base,
+            &rows,
+            report.then(|| s.digest()).transpose()?,
+        )?);
         return Ok(());
     }
     if matches!(base, "term_cloud" | "term_ranking") {
@@ -357,6 +372,7 @@ fn render_sheet(
             out.push(Chart {
                 width_mm: 0,
                 html_svg: None,
+                axis_data: None,
                 key: id.into(),
                 svg: ranking(name, caption, &ranks, PALETTE[2], top_n),
             });
@@ -412,6 +428,7 @@ fn render_sheet(
                 out.push(Chart {
                     width_mm: 0,
                     html_svg: None,
+                    axis_data: None,
                     key: "clusters".into(),
                     svg,
                 });
@@ -444,6 +461,7 @@ fn render_sheet(
         out.push(Chart {
             width_mm: 0,
             html_svg: None,
+            axis_data: None,
             key: key.into(),
             svg: ranking(title, unit, &records, PALETTE[color], top_n),
         });

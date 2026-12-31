@@ -157,6 +157,28 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                     json!(""),
                     "说明研究问题、数据范围和比较限制。不要包含不便公开的信息。",
                 ),
+                choice(
+                    "panel_axes",
+                    "共用坐标轴",
+                    &[
+                        ("independent", "各图独立"),
+                        ("x", "横轴"),
+                        ("y", "纵轴"),
+                        ("both", "横轴和纵轴"),
+                    ],
+                ),
+                param(
+                    "common_legend",
+                    "共用图例",
+                    json!(false),
+                    "同类图表的系列列和配色须一致。所有图合计最多 8 个系列。",
+                ),
+                param(
+                    "comparison_basis",
+                    "比较依据",
+                    json!(""),
+                    "不同输入表共用坐标或图例时必填。说明字段、单位、坐标系或类别为何可比。分别拟合的投影和组号通常不可直接对照。最多 400 字。",
+                ),
                 param(
                     "panel_layout",
                     "面板顺序和图注",

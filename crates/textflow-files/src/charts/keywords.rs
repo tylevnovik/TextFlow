@@ -233,6 +233,7 @@ pub(super) fn weighted_cloud(
     Ok(Some(Chart {
         width_mm: style.figure_width_mm,
         html_svg: None,
+        axis_data: None,
         key: key.into(),
         svg: style.frame(title, &format!("{} {caption}", placed.len()), &body),
     }))
@@ -272,6 +273,7 @@ pub(super) fn projects(
         out.push(Chart {
             width_mm: 0,
             html_svg: None,
+            axis_data: None,
             key: "project_keywords".into(),
             svg: super::bars("项目关键词", "按综合得分降序", &ranks, PALETTE[1], true),
         });
@@ -281,6 +283,7 @@ pub(super) fn projects(
         out.push(Chart {
             width_mm: 0,
             html_svg: None,
+            axis_data: None,
             key: "project_keywords".into(),
             svg: ranking(
                 "关键词覆盖",

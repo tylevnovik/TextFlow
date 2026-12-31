@@ -306,6 +306,7 @@ pub(super) fn render(
         key: key.to_owned(),
         svg,
         html_svg,
+        axis_data: None,
     }))
 }
 

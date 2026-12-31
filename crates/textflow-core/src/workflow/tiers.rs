@@ -122,6 +122,7 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             | "bar_order" | "x_range" | "y_range" | "x_log" | "y_log" | "moving" | "keep_label"
             | "outgoing_only" | "lower_field" | "upper_field",
         ) if kind.ends_with("_chart") => Advanced,
+        ("compose_report", "panel_axes" | "common_legend" | "comparison_basis") => Advanced,
         ("map_terms", "minimum" | "term_group_field")
         | ("sort_rows", "keep_ties")
         | ("convert_column" | "derive_column", "invalid") => Advanced,
@@ -219,6 +220,11 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
         "textrank" | "positionrank" | "topicrank" | "multipartiterank"
     );
     match (kind, key) {
+        ("compose_report", "comparison_basis") => require(
+            matches!(get("panel_axes"), "x" | "y" | "both") || get("common_legend") == "true",
+            "panel_axes",
+            "y",
+        ),
         ("matrix_neighbors", "query_object") => equals("neighbor_mode", "single"),
         ("group_institutions", "year_field") => equals("time_scope", "year"),
         ("group_institutions", "delimiters" | "aliases") => {

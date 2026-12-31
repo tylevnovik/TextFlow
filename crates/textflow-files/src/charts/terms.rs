@@ -224,6 +224,7 @@ pub(super) fn mapped_scene(
         width_mm: style.figure_width_mm,
         key: base.into(),
         html_svg: None,
+        axis_data: None,
         svg: style.frame(
             &title,
             if style.rank_ascending {

@@ -2,7 +2,9 @@
 //! retain an explicit one-to-many path to every contributing figure record.
 //! It is safe to run this node without an export sink.
 use super::*;
+mod comparison;
 use crate::views::PanelSlot;
+use comparison::Settings;
 use std::{
     collections::{BTreeSet, HashSet},
     sync::Arc,
@@ -38,6 +40,7 @@ pub(super) fn validate(plan: &Plan, node: &Node) -> Result<()> {
         count += 1;
     }
     ensure!(count == slots.len(), "图表数量与面板数量不一致");
+    Settings::read(c)?.calibration(plan, node)?;
     Ok(())
 }
 
@@ -122,6 +125,15 @@ pub(super) fn compose(
         ReportPanel::COLUMNS.iter().map(|s| s.to_string()).collect(),
         vec![],
     )?;
+    let options = Settings::read(config)?;
+    let mut aligned = options.calibration(plan, n)?;
+    if aligned.enabled() {
+        for ((_, key, _), arg) in plan.inputs(n).zip(args) {
+            control.check()?;
+            aligned.include(key, &arg.rows)?;
+        }
+    }
+    let scale_summary = aligned.summary()?;
     let cols: u8 = field(config, "layout_columns").parse()?;
     let mut origins = BTreeSet::new();
     for (i, slot) in slots.into_iter().enumerate() {
@@ -151,12 +163,16 @@ pub(super) fn compose(
             source_sha256: textflow_compute::fingerprint(&input.rows)?,
             method: method(plan, source),
             scope: summary,
+            panel_axes: options.axes,
+            common_legend: options.legend,
+            comparison_basis: options.basis.clone(),
+            scale_summary: scale_summary.clone(),
         };
         out.push(
             serde_json::to_value(panel)?,
             (0..input.rows.len()).map(|k| Origin(j as u8, k)).collect(),
         )?;
     }
-    out.audit = json!({"panels":out.rows.len(),"layout_columns":cols,"source_scopes":origins,"multiple_scopes":origins.len()>1});
+    out.audit = json!({"panels":out.rows.len(),"layout_columns":cols,"scale_summary":scale_summary,"comparison_basis":options.basis,"source_scopes":origins,"multiple_scopes":origins.len()>1});
     Ok(out)
 }

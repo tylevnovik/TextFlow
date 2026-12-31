@@ -109,6 +109,7 @@ pub(super) fn heatmap(sheet: &Sheet<'_>) -> Result<Option<Chart>> {
     Ok(Some(Chart {
         width_mm: 0,
         html_svg: None,
+        axis_data: None,
         key: "institution_topic_heatmap".into(),
         svg: frame("机构与主题", &caption, &body),
     }))

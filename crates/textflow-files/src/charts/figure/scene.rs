@@ -531,7 +531,9 @@ fn symbol(svg: &mut String, group: usize, x: f64, y: f64, r: f64, color: &str, t
     svg.push_str("</g>");
 }
 
+mod alignment;
 mod axes;
+pub use alignment::{Alignment, Link};
 mod coordinates;
 pub use coordinates::{Coordinates, calibrate, validate_ranges};
 mod graph;
@@ -541,6 +543,53 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
     if matches!(key, "term_cloud" | "term_ranking") {
         return super::term_chart(key, rows);
     }
+    let (spec, kind, data) = decode(key, rows)?;
+    render(&spec, kind, &data, rows)
+}
+
+pub(crate) struct PanelData {
+    spec: Spec,
+    kind: Family,
+    data: Vec<Datum>,
+    digest: [u8; 32],
+}
+impl PanelData {
+    pub(crate) fn check(&self, count: usize, expected: &str) -> Result<()> {
+        ensure!(
+            self.data.len() == count,
+            "共用刻度只适用于完整图表。请检查选集"
+        );
+        let mut hex = String::with_capacity(64);
+        for b in self.digest {
+            write!(hex, "{b:02x}")?;
+        }
+        ensure!(hex == expected, "面板与归档内容不一致，无法共用坐标或图例");
+        Ok(())
+    }
+}
+
+pub(in crate::charts) fn for_report(
+    key: &str,
+    rows: &[Value],
+    digest: Option<[u8; 32]>,
+) -> Result<Chart> {
+    let (spec, kind, data) = decode(key, rows)?;
+    let (mut chart, _) = render(&spec, kind, &data, rows)?;
+    if let Some(digest) = digest
+        && spec.coordinates.is_some()
+        && key != "curve_plot"
+    {
+        chart.axis_data = Some(std::sync::Arc::new(PanelData {
+            spec,
+            kind,
+            data,
+            digest,
+        }));
+    }
+    Ok(chart)
+}
+
+fn decode(key: &str, rows: &[Value]) -> Result<(Spec, Family, Vec<Datum>)> {
     ensure!(
         !rows.is_empty() && rows.len() <= 4096,
         "图表需要 1 至 4096 条标记"
@@ -552,22 +601,27 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
     );
     let spec: Spec = serde_json::from_str(raw)?;
     let kind = spec.checked(key)?;
-    let mut c = Canvas {
-        svg: String::new(),
-        marks: vec![],
-        spec: &spec,
-    };
     let data = rows
         .iter()
         .enumerate()
         .map(|(i, v)| Datum::read(i, v))
         .collect::<Result<Vec<_>>>()?;
+    Ok((spec, kind, data))
+}
+
+fn render(spec: &Spec, kind: Family, data: &[Datum], rows: &[Value]) -> Result<(Chart, Vec<Mark>)> {
+    let key = &spec.key;
+    let mut c = Canvas {
+        svg: String::new(),
+        marks: vec![],
+        spec,
+    };
     match kind {
-        Family::Trend | Family::Scatter => axes::points(&mut c, kind, &data)?,
-        Family::Bars | Family::Distribution => axes::bars(&mut c, kind, &data)?,
-        Family::Heatmap => grid::heat(&mut c, &data)?,
-        Family::Network => graph::network(&mut c, &data, rows)?,
-        Family::Flow => graph::flow(&mut c, &data)?,
+        Family::Trend | Family::Scatter => axes::points(&mut c, kind, data)?,
+        Family::Bars | Family::Distribution => axes::bars(&mut c, kind, data)?,
+        Family::Heatmap => grid::heat(&mut c, data)?,
+        Family::Network => graph::network(&mut c, data, rows)?,
+        Family::Flow => graph::flow(&mut c, data)?,
     }
     ensure!(!c.marks.is_empty(), "没有可显示的记录");
     c.text(
@@ -589,7 +643,7 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
         }
     );
     if let Some(domain) = spec.coordinates
-        && rows.len() < domain.marks
+        && data.len() < domain.marks
     {
         let _ = write!(subtitle, " · 原图 {} 项", domain.marks);
         if key == "curve_plot" {
@@ -609,8 +663,9 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
         }
     }
     let chart = Chart {
-        key: key.into(),
+        key: key.clone(),
         html_svg: None,
+        axis_data: None,
         width_mm: spec.publication.figure_width_mm,
         svg: spec.publication.frame(&title, &subtitle, &c.svg),
     };

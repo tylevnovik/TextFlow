@@ -9,7 +9,7 @@ pub(super) struct Scale {
     pub(super) lo: f64,
     pub(super) hi: f64,
     pub(super) log: bool,
-    fixed: bool,
+    pub(super) fixed: bool,
 }
 impl Scale {
     fn rounded(mut self) -> Self {

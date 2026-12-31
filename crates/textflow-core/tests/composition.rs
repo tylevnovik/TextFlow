@@ -15,6 +15,8 @@ mod field_cases;
 mod library;
 #[path = "composition/network.rs"]
 mod network;
+#[path = "composition/panels.rs"]
+mod panels;
 #[path = "composition/plugin.rs"]
 mod plugin;
 #[path = "composition/presentation.rs"]

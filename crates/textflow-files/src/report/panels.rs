@@ -2,6 +2,7 @@
 //! can place a chart the exporter already selected, never fetch a table, load
 //! HTML or reference a path. Keep the archived chart geometry unchanged.
 use super::{Sheet, charts::Chart, escape};
+use crate::figure::scene::{Alignment, Link};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io::Write};
@@ -19,6 +20,14 @@ pub struct ReportPanel {
     pub source_sha256: String,
     pub method: String,
     pub scope: String,
+    #[serde(default)]
+    pub panel_axes: Link,
+    #[serde(default)]
+    pub common_legend: bool,
+    #[serde(default)]
+    pub comparison_basis: String,
+    #[serde(default)]
+    pub scale_summary: String,
 }
 impl ReportPanel {
     pub const MAX: usize = 8;
@@ -34,12 +43,28 @@ impl ReportPanel {
         "source_sha256",
         "method",
         "scope",
+        "panel_axes",
+        "common_legend",
+        "comparison_basis",
+        "scale_summary",
     ];
     pub fn is_sheet(key: &str) -> bool {
         key.split_once("__").map_or(key, |(base, _)| base) == "report_panels"
     }
 }
 
+fn source_data<'a>(
+    p: &ReportPanel,
+    chart: &'a Chart,
+) -> Result<&'a crate::figure::scene::PanelData> {
+    let data = chart
+        .axis_data
+        .as_deref()
+        .context("未保留共用坐标或图例所需的图元")?;
+    data.check(p.source_rows, &p.source_sha256)
+        .with_context(|| format!("图表「{}」", p.panel_title))?;
+    Ok(data)
+}
 pub(super) fn write(
     file: &mut impl Write,
     sheets: &[Sheet<'_>],
@@ -63,24 +88,68 @@ pub(super) fn write(
     {
         ensure!(table.count <= ReportPanel::MAX, "组合报告超过面板上限");
         let mut seen = HashSet::new();
-        for i in 0..table.count {
-            let p: ReportPanel = serde_json::from_value(table.row(i)?.into_owned())
-                .context("组合报告缺少面板说明")?;
+        let panels = (0..table.count)
+            .map(|i| -> Result<ReportPanel> {
+                serde_json::from_value(table.row(i)?.into_owned()).context("组合报告缺少面板说明")
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let first = &panels[0];
+        let mut alignment = Alignment::new(first.panel_axes, first.common_legend);
+        let present = panels.iter().all(|p| sources.contains(&p.source_key));
+        for (i, p) in panels.iter().enumerate() {
             ensure!(
                 p.panel == i + 1
-                    && seen.insert(p.source_key.clone())
-                    && (1..=3).contains(&p.layout_columns),
-                "请核对组合报告的面板顺序、来源和列数"
+                    && seen.insert(&p.source_key)
+                    && (1..=3).contains(&p.layout_columns)
+                    && p.layout_columns == first.layout_columns
+                    && p.panel_axes == first.panel_axes
+                    && p.common_legend == first.common_legend
+                    && p.scale_summary == first.scale_summary
+                    && p.comparison_basis == first.comparison_basis,
+                "请核对组合报告的面板顺序、来源和共用设置"
             );
-            if i == 0 {
+            if present && alignment.enabled() {
+                let idx = sources
+                    .iter()
+                    .position(|s| s == &p.source_key)
+                    .context("缺少面板来源")?;
+                alignment.add_panel(source_data(p, &charts[idx])?)?;
+            }
+        }
+        write!(
+            file,
+            r#"<h2>{}</h2><p class="section-note">{}</p>"#,
+            escape(&first.section),
+            escape(&first.section_note)
+        )?;
+        if alignment.enabled() {
+            if present {
+                let desc = alignment.summary()?;
+                ensure!(
+                    desc == first.scale_summary,
+                    "面板的共用刻度与当次记录不一致"
+                );
                 write!(
                     file,
-                    r#"<h2>{}</h2><p class="section-note">{}</p><div class="plots panels cols-{}">"#,
-                    escape(&p.section),
-                    escape(&p.section_note),
-                    p.layout_columns
+                    r#"<p class="shared-scale">{}</p><p class="section-note">{}</p>{}"#,
+                    escape(&desc),
+                    escape(&first.comparison_basis),
+                    alignment.legend_html()?
                 )?;
+            } else {
+                write!(
+                    file,
+                    r#"<p class="panel-missing">当前范围未包含本节的全部图表。未绘制共用坐标或图例。</p>"#
+                )?;
+                continue;
             }
+        }
+        write!(
+            file,
+            r#"<div class="plots panels cols-{}">"#,
+            first.layout_columns
+        )?;
+        for p in &panels {
             write!(
                 file,
                 r#"<figure><figcaption><span class="panel-number">图 {:02}</span><strong>{}</strong></figcaption>"#,
@@ -89,7 +158,12 @@ pub(super) fn write(
             )?;
             if let Some(idx) = sources.iter().position(|s| s == &p.source_key) {
                 placed.insert(idx);
-                write!(file, "{}", charts[idx].embedded())?;
+                if alignment.enabled() {
+                    let (chart, _) = alignment.draw(source_data(p, &charts[idx])?)?;
+                    write!(file, "{}", chart.embedded())?;
+                } else {
+                    write!(file, "{}", charts[idx].embedded())?;
+                }
             } else {
                 let reason = if p.source_rows == 0 {
                     "来源图表没有可展示的行。"
