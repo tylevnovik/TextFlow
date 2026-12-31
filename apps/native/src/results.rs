@@ -1025,7 +1025,7 @@ impl Studio {
     /// Selection cancels the previous task. This is a background read, never
     /// a busy/modal action. An error leaves the explicit loading path intact.
     pub fn prefetch_result(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.engine.is_none()
+        if self.live_engine().is_none()
             || self.page != Page::Results
             || self.busy.is_some()
             || self.analysis.full.is_some()
@@ -1057,7 +1057,7 @@ impl Studio {
                 .timer(std::time::Duration::from_millis(45))
                 .await;
             let rx = this
-                .update(cx, |s, _| s.engine.as_ref()?.submit(op, payload).ok())
+                .update(cx, |s, _| s.live_engine()?.submit(op, payload).ok())
                 .ok()
                 .flatten();
             let mut loaded = None;

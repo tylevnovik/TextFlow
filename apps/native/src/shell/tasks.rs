@@ -36,6 +36,52 @@ impl Outcome {
     }
 }
 
+/// Loss of an accepted command leaves its result unknown. In this state
+/// only an explicit reload can establish which project the new worker owns.
+#[derive(Default)]
+pub(super) enum Worker {
+    #[default]
+    Initial,
+    Connected(Engine),
+    ReloadRequired,
+}
+
+impl Worker {
+    fn needs_reload(&self) -> bool {
+        match self {
+            Self::Initial => false,
+            Self::Connected(engine) => engine.is_closed(),
+            Self::ReloadRequired => true,
+        }
+    }
+
+    fn submit(
+        &mut self,
+        op: Op,
+        data: Value,
+        control: engine::RunControl,
+    ) -> anyhow::Result<Receiver<Event>> {
+        if self.needs_reload() {
+            *self = Self::ReloadRequired;
+            anyhow::ensure!(op == Op::LoadWorkspace, "{RELOAD}");
+        }
+        if !matches!(self, Self::Connected(_)) {
+            *self = Self::Connected(Engine::spawn(Config::detect()?)?);
+        }
+        let Self::Connected(engine) = self else {
+            unreachable!()
+        };
+        let result = engine.submit_watched(op, data, control);
+        if result.is_err() && engine.is_closed() {
+            *self = Self::ReloadRequired;
+            anyhow::bail!("后台已关闭。{RELOAD}");
+        }
+        result
+    }
+}
+
+const RELOAD: &str = "请在设置中点「刷新项目」核对结果，勿重复提交。";
+
 struct Command {
     op: Op,
     data: Value,
@@ -47,24 +93,16 @@ impl Command {
         mut data: Value,
         busy: Option<Op>,
         dirty: bool,
+        recovering: bool,
         project: &str,
     ) -> Result<Self, &'static str> {
         if busy.is_some() {
             return Err("请等待当前任务完成");
         }
-        if dirty
-            && matches!(
-                op,
-                Op::OpenProject
-                    | Op::DuplicateProject
-                    | Op::CreateProject
-                    | Op::CreateProjectFromTemplate
-                    | Op::DeleteProject
-                    | Op::ImportProjectPackage
-                    | Op::LoadWorkspace
-                    | Op::RunExperimentMatrix
-            )
-        {
+        if recovering && op != Op::LoadWorkspace {
+            return Err(RELOAD);
+        }
+        if dirty && op.requires_saved_workflow() && !recovering {
             return Err("请先保存或撤销工作流修改");
         }
         if !matches!(op, Op::LoadWorkspace | Op::SaveProject)
@@ -93,6 +131,28 @@ enum Completion {
 }
 
 impl Completion {
+    /// A failed save may leave a dirty graph. Installation already preserves
+    /// that graph on a same-project refresh. Never rebind it to another project.
+    fn check_refresh(self, op: Op, dirty: bool, current: &str) -> Self {
+        if dirty
+            && op == Op::LoadWorkspace
+            && let Self::Reply(reply) = &self
+            && reply
+                .workspace
+                .as_ref()
+                .and_then(|ws| ws.current_project.as_ref())
+                .is_none_or(|p| p.id != current)
+        {
+            return Self::Failure(
+                anyhow::anyhow!(
+                    "当前工作区已切换项目，已保留画布草稿。请先恢复原项目，或确认放弃修改后刷新。"
+                )
+                .into(),
+            );
+        }
+        self
+    }
+
     fn outcome(&self, op: Op) -> Outcome {
         match self {
             Self::Reply(reply) if op.stoppable() && reply.value["stopped"] == true => {
@@ -127,12 +187,30 @@ impl Completion {
 }
 
 impl Studio {
+    pub(crate) fn live_engine(&self) -> Option<&Engine> {
+        match &self.worker {
+            Worker::Connected(engine) if !engine.is_closed() => Some(engine),
+            _ => None,
+        }
+    }
+
     pub fn send(&mut self, op: Op, data: Value, w: &mut Window, cx: &mut Context<Self>) {
         self.rejected = None;
-        let command = match Command::prepare(op, data, self.busy, self.graph.dirty, self.pid()) {
+        let command = match Command::prepare(
+            op,
+            data,
+            self.busy,
+            self.graph.dirty,
+            self.worker.needs_reload(),
+            self.pid(),
+        ) {
             Ok(command) => command,
             Err(message) => {
                 // A refusal cannot release another command's control or editor.
+                if self.busy.is_none() && op == Op::SaveProject {
+                    self.run_after_save = None;
+                    self.graph.saving = false;
+                }
                 self.rejected = Some(message.into());
                 self.notice.attention(message);
                 cx.notify();
@@ -200,20 +278,7 @@ impl Studio {
             self.coach_compare_request(&mut data);
         }
         self.workshop_request(op, &data);
-        // Only a new command can replace a worker. Never replay a previously
-        // accepted write, and keep a full but live queue intact.
-        if self.engine.as_ref().is_some_and(Engine::is_closed) {
-            self.engine = None;
-        }
-        let engine = match &self.engine {
-            Some(engine) => engine,
-            None => self.engine.insert(Engine::spawn(Config::detect()?)?),
-        };
-        let result = engine.submit_watched(op, data, control);
-        if result.is_err() && engine.is_closed() {
-            self.engine = None;
-        }
-        result
+        self.worker.submit(op, data, control)
     }
 
     fn progress(&mut self, p: Progress) {
@@ -233,7 +298,13 @@ impl Studio {
 
     fn finish_command(&mut self, op: Op, end: Completion, w: &mut Window, cx: &mut Context<Self>) {
         let monitor_focus = self.monitor.panel.as_ref().and_then(|_| w.focused(cx));
+        let end = end.check_refresh(op, self.graph.dirty, self.pid());
         let outcome = end.outcome(op);
+        if matches!(outcome, Outcome::Disconnected | Outcome::FailedAfterCommit)
+            || (op == Op::LoadWorkspace && outcome == Outcome::Failed)
+        {
+            self.worker = Worker::ReloadRequired;
+        }
         // Release every handle before applying a reply. The reply may itself
         // open a new editor or start another task (save -> run, edit -> load).
         self.monitor.finish();
@@ -274,7 +345,10 @@ impl Studio {
                 if op == Op::VerifyModel {
                     self.models.failed_check();
                 }
-                let message = err.into_message();
+                let mut message = err.into_message();
+                if outcome == Outcome::FailedAfterCommit {
+                    message.push_str(RELOAD);
+                }
                 if let Some(mut edit) = pending {
                     edit.error = Some(message.clone());
                     edit.focus(w, cx);
@@ -285,12 +359,8 @@ impl Studio {
                 self.error = Some(message);
             }
             Completion::Disconnected => {
-                self.engine = None;
                 self.restore_command_focus(w, cx);
-                self.error = Some(
-                    "后台连接意外关闭，任务结果尚未确认。请重新加载工作区并核对结果，勿重复提交。"
-                        .into(),
-                );
+                self.error = Some(format!("后台连接意外关闭，任务结果尚未确认。{RELOAD}"));
             }
         }
         // Defer a newly opened or restored editor's focus until the monitor

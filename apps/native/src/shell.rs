@@ -117,7 +117,7 @@ pub struct Studio {
     pub progress: Option<Progress>,
     pub busy: Option<Op>,
     pub control: engine::RunControl,
-    pub(super) engine: Option<Engine>,
+    worker: tasks::Worker,
     pub error: Option<String>,
     pub focus: FocusHandle,
     pub(crate) modal_tooltip: AnyTooltip,
@@ -179,7 +179,7 @@ impl Studio {
             progress: None,
             busy: None,
             control: Default::default(),
-            engine: None,
+            worker: Default::default(),
             error: None,
             focus,
             modal_tooltip: AnyTooltip {
@@ -459,7 +459,7 @@ impl Studio {
         if dest != Page::Results && self.analysis.quick.is_some() {
             self.quick_session.indices = Vec::new();
             self.analysis.sync(&self.ws, Op::LoadWorkspace);
-            if let Some(engine) = &self.engine {
+            if let Some(engine) = self.live_engine() {
                 let _ = engine.submit(Op::ClearQuick, json!({}));
             }
         }

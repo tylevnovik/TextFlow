@@ -7,7 +7,7 @@
 - `main.rs` 创建 GPUI 窗口和 `Studio`。`shell.rs` 负责页面切换、键盘命令、焦点和安装工作区快照。项目读写、计划编译与执行归 `textflow-core`，临时界面状态留在 Studio。
 - F5 和运行按钮都走 `Studio::run`。`graph/commands/check.rs` 通过 `graph/inspection.rs` 异步检查当前草稿。修改过的流程先经 `save_graph` 保存，核对项目和流程编号后才可执行本次批准的运行。
 - `shell/tasks.rs` 的 `send` 管理前台准入、补齐请求和提交。每次只接受一个前台任务。`finish_command` 先收回进度、控制句柄和待处理表单，再让 `shell/replies.rs` 的 `apply_reply` 处理成功回执并发起后续操作。页面通过 `busy`、`progress` 和安装后的快照读取状态。
-- `forms.rs` 的 `commit_form` 在同步拒绝时保留编辑内容。后台确认提交前失败才恢复待处理表单。以 `Failure::was_committed` 判断提交状态。断连后丢弃失效引擎，核对工作区后再操作。停止、断连和提交后失败都不得自动重提。
+- `forms.rs` 的 `commit_form` 在同步拒绝时保留编辑内容。后台确认提交前失败才恢复待处理表单。以 `Failure::was_committed` 判断提交状态。断连或提交后失败时，由用户在设置中点“刷新项目”。仅同一项目可在刷新时保留未保存的草稿。停止、断连和提交后失败都不得自动重提。
 - `results.rs` 的结果预取与 `grid.rs` 的表格重建各自持有可取消任务。切页和换表时丢弃过期结果，不占用前台提交或接管其焦点。
 
 ## 控件与教学
