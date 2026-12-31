@@ -2,8 +2,111 @@
 //! file's display name is not part of its language unless chosen as a field.
 use super::{BatchHandler, Checkpoint, ReadOptions, Table};
 use anyhow::{Context, Result, ensure};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, map::Entry};
+use std::fmt;
+
+/// Decode raw JSON without silently replacing duplicate object members.
+/// Accepts the same JSON scalar types and preserves the source member order.
+pub struct UniqueKeyJson(pub Value);
+
+impl<'de> Deserialize<'de> for UniqueKeyJson {
+    fn deserialize<D: de::Deserializer<'de>>(decoder: D) -> Result<Self, D::Error> {
+        JsonPath::Root.deserialize(decoder).map(Self)
+    }
+}
+
+// Borrow the current path from the visitor stack. Format it only on error.
+enum JsonPath<'a> {
+    Root,
+    Member(&'a JsonPath<'a>, &'a str),
+    Index(&'a JsonPath<'a>, usize),
+}
+
+impl fmt::Display for JsonPath<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root => out.write_str("$"),
+            Self::Member(parent, key) => {
+                let key = serde_json::to_string(key).map_err(|_| fmt::Error)?;
+                write!(out, "{parent}[{key}]")
+            }
+            Self::Index(parent, index) => write!(out, "{parent}[{index}]"),
+        }
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for JsonPath<'_> {
+    type Value = Value;
+
+    fn deserialize<D: de::Deserializer<'de>>(self, decoder: D) -> Result<Value, D::Error> {
+        decoder.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for JsonPath<'_> {
+    type Value = Value;
+
+    fn expecting(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.write_str("a JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Value, E> {
+        Ok(value.into())
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut values = Vec::new();
+        while let Some(value) = seq.next_element_seed(JsonPath::Index(&self, values.len()))? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<Value, A::Error> {
+        let mut values = Map::new();
+        while let Some(key) = object.next_key::<String>()? {
+            match values.entry(key) {
+                Entry::Vacant(entry) => {
+                    let value = object.next_value_seed(JsonPath::Member(&self, entry.key()))?;
+                    entry.insert(value);
+                }
+                Entry::Occupied(entry) => {
+                    let key = serde_json::to_string(entry.key()).map_err(de::Error::custom)?;
+                    return Err(de::Error::custom(format_args!(
+                        "重复字段 {key}（对象路径 {self}）"
+                    )));
+                }
+            }
+        }
+        Ok(Value::Object(values))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -191,4 +294,93 @@ pub(super) fn select(root: &mut Value, path: Option<&str>) -> Result<Value> {
         "「{path}」不是对象或记录数组，请更换路径"
     );
     Ok(target.take())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::input::{FileReader, read, visit};
+    use std::fs;
+
+    #[test]
+    fn rejects_duplicate_json_fields_even_beyond_the_preview_or_selected_path() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("records.json");
+        fs::write(&file, r#"{"text":"first","t\u0065xt":"last"}"#)?;
+        let error = format!("{:#}", read(&file, 1).unwrap_err());
+        assert!(
+            error.contains(r#"重复字段 "text"（对象路径 $）"#),
+            "{error}"
+        );
+        assert!(error.contains("line 1 column "), "{error}");
+
+        fs::write(
+            &file,
+            "{\n\"selected\":[{\"text\":\"first\"}],\n\"more\":[{}, {\"a.b\":{\"year\":2021,\"year\":2023}}]\n}",
+        )?;
+        let mut reader = FileReader::new(ReadOptions {
+            json_path: Some("selected".into()),
+            ..Default::default()
+        });
+        let error = format!("{:#}", reader.read(&file, 1).unwrap_err());
+        assert!(
+            error.contains(r#"重复字段 "year"（对象路径 $["more"][1]["a.b"]）"#),
+            "{error}"
+        );
+        assert!(error.contains("line 3 column "), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_jsonl_field_on_the_last_physical_line_prevents_all_batches() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("records.jsonl");
+        fs::write(
+            &file,
+            format!(
+                "\u{feff}\r\n{}\r\n{}",
+                "{\"text\":\"hello\"}\r\n".repeat(520),
+                r#"{"text":"last","meta":{"year":2021,"year":2023}}"#,
+            ),
+        )?;
+        let preview = format!("{:#}", read(&file, 3).unwrap_err());
+        let mut batches = 0;
+        let import = visit(&file, |_| {
+            batches += 1;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(batches, 0);
+        assert_eq!(preview, format!("{import:#}"));
+        assert!(preview.contains("JSONL 第 523 行"), "{preview}");
+        assert!(
+            preview.contains(r#"重复字段 "year"（对象路径 $["meta"]）"#),
+            "{preview}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn valid_nested_json_retains_types_and_first_seen_column_order() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let file = dir.path().join("records.json");
+        fs::write(
+            &file,
+            r#"{"a.b":[{"z":{"z":true,"n":18446744073709551615},"a":-3,"b":null},
+                       {"z":{"z":"other","n":1.25},"a":5,"late":[null,false]}]}"#,
+        )?;
+        let mut reader = FileReader::new(ReadOptions {
+            json_path: Some("/a.b".into()),
+            ..Default::default()
+        });
+        let table = reader.read(&file, 2)?;
+        assert_eq!(table.fields, ["z", "a", "b", "late"]);
+        assert_eq!(table.rows[0][0], serde_json::json!({"z":true,"n":u64::MAX}));
+        assert_eq!(table.rows[0][1], -3);
+        assert!(table.rows[0][2].is_null());
+        assert_eq!(table.rows[1][0], serde_json::json!({"z":"other","n":1.25}));
+        assert_eq!(table.rows[1][3], serde_json::json!([null, false]));
+        assert_eq!(reader.record_paths, [("/a.b".into(), 2)]);
+        Ok(())
+    }
 }

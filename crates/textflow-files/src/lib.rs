@@ -8,8 +8,8 @@ mod memory;
 pub use memory::xlsx_expanded_bytes;
 mod input;
 pub use input::{
-    Delimiter, FileReader, ReadOptions, Table, TextEncoding, TextUnit, from_json, read, value_text,
-    visit, year,
+    Delimiter, FileReader, ReadOptions, Table, TextEncoding, TextUnit, UniqueKeyJson, from_json,
+    read, value_text, visit, year,
 };
 pub mod metrics;
 mod output;

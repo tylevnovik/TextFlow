@@ -87,7 +87,9 @@ pub fn load_with_budget(path: &Path, budget: Budget) -> Result<Query> {
         } else {
             None
         };
-        let parsed: Value = guard.decode(data)?;
+        let textflow_files::UniqueKeyJson(parsed) = guard
+            .decode(data)
+            .with_context(|| format!("读取 {} 失败", path.display()))?;
         if let Some(error) = typed_error
             && ["documents", "options", "stage"]
                 .iter()
@@ -849,6 +851,42 @@ mod request_tests {
             fs::write(&path, data)?;
             assert!(load(&path).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn raw_json_input_reports_duplicates_in_both_budget_decoder_paths() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let path = temp.path().join("data.json");
+        for (data, detail) in [
+            (
+                r#"{"text":"first","text":"last"}"#,
+                r#"重复字段 "text"（对象路径 $）"#,
+            ),
+            (
+                r#"[{"text":"one"},{"text":"two","year":2021,"year":2023}]"#,
+                r#"重复字段 "year"（对象路径 $[1]）"#,
+            ),
+        ] {
+            fs::write(&path, data)?;
+            for usable_bytes in [None, Some(6 * data.len() as u64)] {
+                let budget = Budget {
+                    usable_bytes,
+                    ..Default::default()
+                };
+                let error = load_with_budget(&path, budget).unwrap_err();
+                assert!(format!("{error:#}").contains(detail), "{error:#}");
+            }
+        }
+        fs::write(
+            &path,
+            r#"{"documents":[{"doc_id":"1","raw_text":"one"}],"unexpected":true}"#,
+        )?;
+        let error = load(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown field `unexpected`"),
+            "{error:#}"
+        );
         Ok(())
     }
 }
