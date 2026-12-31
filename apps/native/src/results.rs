@@ -4,6 +4,7 @@ mod classification;
 pub(crate) use classification::classification_pending;
 mod columns;
 mod compare;
+pub(crate) use compare::CompareSide;
 mod concordance;
 mod export;
 mod method;
