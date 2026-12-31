@@ -15,6 +15,8 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
+pub(super) mod archive;
+
 const PENDING: &str = "native_pending_v1";
 const METADATA: [&str; 3] = ["import_template", "corpus_views", "ingestion_specs"];
 

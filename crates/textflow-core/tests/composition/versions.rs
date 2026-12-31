@@ -170,6 +170,35 @@ fn two_paths_use_different_frequency_populations_and_reject_a_mismatched_final_s
         .execute(TraceEvidence, &queries[0], |_| {})
         .err()
         .unwrap();
+    assert!(err.to_string().contains("归档表内容校验失败"), "{err:#}");
+    // Emulate a pre-digest archive in this test's isolated project. Old
+    // requests must still detect a changed stream by replaying the tokens.
+    let manifest = c.ws.active_summary().unwrap().path.join("project.json");
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&manifest)?)?;
+    let run = legacy["run_history"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    let entry = run["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|a| a["artifact_id"] == queries[0]["artifact_id"])
+        .unwrap();
+    assert!(
+        entry
+            .as_object_mut()
+            .unwrap()
+            .remove("table_binding_sha256")
+            .is_some()
+    );
+    std::fs::write(&manifest, serde_json::to_vec(&legacy)?)?;
+    let err = c
+        .session
+        .execute(TraceEvidence, &queries[0], |_| {})
+        .err()
+        .unwrap();
     assert!(err.to_string().contains("复算词序与归档不同"), "{err:#}");
     exec_other(&mut c, &queries[1])?;
     Ok(())
