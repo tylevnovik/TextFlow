@@ -7,6 +7,7 @@ mod panels;
 mod plots;
 mod publication;
 pub use panels::PanelSlot;
+pub use plots::reconcile_chart_edit;
 mod promote;
 pub(crate) mod reviews;
 

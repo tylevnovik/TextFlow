@@ -1,6 +1,42 @@
 use super::{choice, param};
 use serde_json::{Value, json};
+use textflow_compute::frame::object::BarBounds;
 use textflow_files::figure::scene::{Family, family};
+
+/// Only an explicit change in an ordinary editor can retire an existing
+/// interval. Imports, replays and explicit conflicting requests must still
+/// be checked against the original configuration by the executor.
+pub fn reconcile_chart_edit(kind: &str, before: &Value, submitted: &Value, next: &mut Value) {
+    if kind != "value_chart" {
+        return;
+    }
+    let policy = |c: &Value| {
+        BarBounds::policy(
+            c["plot_mode"].as_str().unwrap_or_default(),
+            c["share"] == true,
+            c["combine"].as_str().unwrap_or_default(),
+        )
+    };
+    const BOUNDS: [&str; 2] = ["lower_field", "upper_field"];
+    if policy(before) != BarBounds::Enabled
+        || policy(next) == BarBounds::Enabled
+        || !["plot_mode", "share", "combine"]
+            .iter()
+            .any(|&key| submitted.get(key).is_some() && next[key] != before[key])
+        || BOUNDS.iter().any(|&key| {
+            submitted.get(key).is_some()
+                || before[key].as_str().is_none_or(|s| s.trim().is_empty())
+                || before[key] != next[key]
+        })
+        || before["lower_field"] == before["upper_field"]
+    {
+        return;
+    }
+    for key in BOUNDS {
+        next[key] = "".into();
+    }
+}
+
 pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
     let ty = family(key).expect("registered visualization");
     let col = |k: &str, label: &str, value: &str| {

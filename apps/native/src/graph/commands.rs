@@ -214,6 +214,7 @@ fn update_config(def: &CatalogEntry, original: &Value, data: &Value) -> anyhow::
     }
     tables::save_additional(def, original, data, &mut next)?;
     project_fields::save_scope(def, original, data, &mut next)?;
+    textflow_core::views::reconcile_chart_edit(&def.kind, original, data, &mut next);
     if def.kind == "sample_corpus" {
         if data["_sample_by"] == "ratio" {
             ensure!(
@@ -1003,6 +1004,105 @@ fn connection_label(g: &Workflow, e: &workflow::Edge) -> String {
 mod tests {
     use super::{CatalogEntry, update_config};
     use serde_json::json;
+    #[test]
+    fn bar_edit_retires_only_newly_inactive_bounds_and_runs_again() -> anyhow::Result<()> {
+        use textflow_core::engine::{Action::*, Config, Session};
+        let root = tempfile::tempdir()?;
+        let mut session = Session::new(Config {
+            resources: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources"),
+            workspace: root.path().join("workspace"),
+        });
+        session.execute(LoadWorkspace, &json!({}), |_| {})?;
+        let ws = session
+            .execute(
+                CreateProject,
+                &json!({"name":"条柱图参数","empty":true}),
+                |_| {},
+            )?
+            .workspace
+            .unwrap();
+        let project = ws.current_project.as_ref().unwrap();
+        let mut graph = ws.workflow().unwrap().clone();
+        let source = graph.add(ws.definition("table_input").unwrap(), Default::default());
+        graph.node_mut(&source).unwrap().config["table_text"] =
+            "term,tf,lo,hi\na,2,1,3\nb,5,3,6".into();
+        let def = ws.definition("value_chart").unwrap();
+        let id = graph.add(def, Default::default());
+        graph.connect(
+            &source,
+            "source_rows",
+            &id,
+            "table_in",
+            &ws.port_compatibility,
+        )?;
+        let original = update_config(
+            def,
+            &graph.node(&id).unwrap().config,
+            &json!({"lower_field":"lo","upper_field":"hi"}),
+        )?;
+        graph.node_mut(&id).unwrap().config = original.clone();
+        assert!(ws.inspect_workflow(&graph).is_ok());
+
+        for data in [
+            json!({"share":true}),
+            json!({"combine":"sum"}),
+            json!({"plot_mode":"stacked"}),
+        ] {
+            let next = update_config(def, &original, &data)?;
+            assert_eq!(next["lower_field"], "");
+            assert_eq!(next["upper_field"], "");
+            graph.node_mut(&id).unwrap().config = next;
+            let check = ws.inspect_workflow(&graph).unwrap();
+            let bounds = check.bindings.nodes[&id]
+                .parameters
+                .iter()
+                .filter(|p| matches!(p.key.as_str(), "lower_field" | "upper_field"))
+                .collect::<Vec<_>>();
+            assert_eq!(bounds.len(), 2);
+            assert!(bounds.iter().all(|p| !p.active));
+        }
+        assert_eq!(original["lower_field"], "lo");
+        assert_eq!(original["upper_field"], "hi");
+        assert_eq!(
+            update_config(def, &original, &json!({"view_title":"保留误差"}))?["lower_field"],
+            "lo"
+        );
+        assert!(update_config(def, &original, &json!({"plot_mode":"unknown"})).is_err());
+        let explicit = update_config(
+            def,
+            &original,
+            &json!({"plot_mode":"stacked","lower_field":"lo","upper_field":"hi"}),
+        )?;
+        let old = update_config(def, &explicit, &json!({"view_title":"旧档冲突"}))?;
+        assert_eq!(old["lower_field"], "lo");
+        assert_eq!(old["upper_field"], "hi");
+        let mut bad = graph.clone();
+        bad.node_mut(&id).unwrap().config = old;
+        assert!(ws.inspect_workflow(&bad).is_err());
+        let mut sparse = original.clone();
+        sparse.as_object_mut().unwrap().remove("upper_field");
+        let invalid = update_config(def, &sparse, &json!({"plot_mode":"stacked"}))?;
+        assert_eq!(invalid["lower_field"], "lo");
+        assert!(invalid.get("upper_field").is_none());
+
+        // Only the edited graph has no error-bar inputs. Keep the previous
+        // columns out of the source to detect any stale reads at execution.
+        graph.node_mut(&source).unwrap().config["table_text"] = "term,tf\na,2\nb,5".into();
+        session.execute(SaveProject, &project.workflow_patch(&graph), |_| {})?;
+        let saved = session
+            .execute(
+                RunWorkflow,
+                &json!({"project_id":project.id,"execution_mode":"rust"}),
+                |_| {},
+            )?
+            .workspace
+            .unwrap();
+        let result = saved.current_project.as_ref().unwrap();
+        assert_eq!(result.latest().unwrap()["status"], "completed");
+        assert_eq!(result.result_counts["value_plot"], 2);
+        Ok(())
+    }
+
     #[test]
     fn sparse_tokenizer_shows_legacy_and_persists_explicit_new_default() {
         let definition = CatalogEntry {

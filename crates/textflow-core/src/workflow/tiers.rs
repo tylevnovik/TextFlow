@@ -357,12 +357,12 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             )
         }
         ("value_chart", "lower_field" | "upper_field") => {
-            if get("plot_mode") != "grouped" {
-                Requires("plot_mode", "grouped")
-            } else if get("share") == "true" {
-                Requires("share", "false")
-            } else {
-                equals("combine", "reject")
+            use textflow_compute::frame::object::BarBounds;
+            match BarBounds::policy(get("plot_mode"), get("share") == "true", get("combine")) {
+                BarBounds::Enabled => Shown,
+                BarBounds::RequiresGrouped => Requires("plot_mode", "grouped"),
+                BarBounds::RequiresAbsolute => Requires("share", "false"),
+                BarBounds::RequiresSingleValue => Requires("combine", "reject"),
             }
         }
         ("corpus_input", "selected_doc_ids" | "preserve_selection_order") => {

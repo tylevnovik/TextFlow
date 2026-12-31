@@ -93,6 +93,10 @@
 - [编辑器列建议](../crates/textflow-core/src/views/schema.rs) 和[执行预检](../crates/textflow-core/src/native/pipeline/check/columns.rs) 均调用 `Step::header`。建议模式允许尚未配置完成的保列节点展示已知字段。预检模式仍检查字段名称和参数。透视后的列名由真实取值决定，因此预检不把已知分组列当成完整结果。均值和中位数填补在预检时只要求输入列存在，执行时再检查有效观测。真实空表不能凭空产生填充值。
 - [执行](../crates/textflow-core/src/native/pipeline/views/evaluation.rs) 按输入槽读取上游，调用 `frame::transform`，保存实际列、输入表、逐行来源和审计数据。[实例绑定](../crates/textflow-core/src/native/pipeline/plan/schedule.rs) 负责结果键。[检查点](../crates/textflow-core/src/native/pipeline/views/checkpoints.rs) 只复用符合条件的已核验结果。
 
+### 条柱图误差范围
+
+“分组条柱图”只有在“分组并排”、不换算占比、同一位置不合并时才接受原始观测的上下界。编辑一对已有的上下界后，若切换到堆积、换算占比或汇总并应用修改，工作台会清空刚失效的两项映射。撤销可恢复上一次编辑。仅更改图名不清空映射。打开历史图不改写配置，直接请求传入冲突的上下界、只传入一个端点或引用不存在的列时仍报错。执行检查、字段显示与编辑使用同一个 [BarBounds 策略](../crates/textflow-compute/src/frame/object/visual.rs)。
+
 ### 新增一个表变换
 
 1. 先约定持久化的 `kind`、`out`、端口、参数名、旧图缺字段时的行为以及空表和错误示例。在 `steps!` 追加一行，保持旧标识和已有顺序。选定列策略，在 `Step::apply` 与 `Schema::step_measures` 完成穷尽匹配。算法检查资源限制和取消，记录直接输入的行来源。
