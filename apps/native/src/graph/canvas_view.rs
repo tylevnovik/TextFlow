@@ -28,6 +28,15 @@ struct Tile {
     selected: bool,
     dim: bool,
 }
+impl Tile {
+    fn on_stage(self, width: f32, height: f32, z: f32) -> bool {
+        self.x + WIDTH * z >= -10. * z
+            && self.y + self.height * z >= -2.
+            && self.x <= width + 10. * z
+            && self.y <= height + 2.
+    }
+}
+
 fn coord(x: f32, y: f32) -> Point<Pixels> {
     point(px(x), px(y))
 }
@@ -35,9 +44,17 @@ fn rect(origin: Point<Pixels>, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels>
     Bounds::new(origin + coord(x, y), size(px(w), px(h)))
 }
 
+fn thumbnail_overlap(a: Point<Pixels>, b: Point<Pixels>, tolerance: f32) -> bool {
+    let dx = (a.x - b.x).as_f32();
+    let dy = (a.y - b.y).as_f32();
+    dx * dx + dy * dy < tolerance * tolerance
+}
+
 struct WireBatch {
-    line: PathBuilder,
+    line: Option<PathBuilder>,
     arrows: Option<PathBuilder>,
+    last_clipped: Option<[(f32, f32); 4]>,
+    width: Pixels,
     color: u32,
     alpha: u8,
 }
@@ -45,11 +62,43 @@ struct WireBatch {
 impl WireBatch {
     fn new(width: Pixels, color: u32, alpha: u8) -> Self {
         Self {
-            line: PathBuilder::stroke(width),
+            line: None,
             arrows: None,
+            last_clipped: None,
+            width,
             color,
             alpha,
         }
+    }
+
+    fn stroke(
+        &mut self,
+        curve: [(f32, f32); 4],
+        origin: Point<Pixels>,
+        clipped_end: bool,
+        tolerance_squared: f32,
+    ) {
+        // Far ends of a fan can all leave the screen along the same stroke.
+        // With a shared anchor and nearby control points, the Bézier stays
+        // within the same subpixel distance over its entire visible span.
+        if clipped_end
+            && self.last_clipped.is_some_and(|last| {
+                (curve[0] == last[0] || curve[3] == last[3])
+                    && curve.into_iter().zip(last).all(|((x, y), (lx, ly))| {
+                        let (dx, dy) = (x - lx, y - ly);
+                        dx * dx + dy * dy <= tolerance_squared
+                    })
+            })
+        {
+            return;
+        }
+        self.last_clipped = clipped_end.then_some(curve);
+        let [start, first, second, end] = curve.map(|(x, y)| origin + coord(x, y));
+        let path = self
+            .line
+            .get_or_insert_with(|| PathBuilder::stroke(self.width));
+        path.move_to(start);
+        path.cubic_bezier_to(end, first, second);
     }
 
     fn arrow(&mut self, middle: Point<Pixels>, dx: f32, dy: f32) {
@@ -455,7 +504,14 @@ impl Studio {
                         bounds.set(b);
                         let dim = if p.dark { 73 } else { 52 };
                         let tw = (WIDTH * mini.z - 0.75).max(1.5);
+                        // The navigator represents the whole graph in a few
+                        // pixels. Coalesce marks that would overpaint the same
+                        // subpixel area, keeping the selection and lens separate.
+                        let scale = w.scale_factor();
+                        let tolerance = 0.75 / scale;
+                        let straight_tolerance = 0.35 / scale;
                         let mut paths = PathBuilder::stroke(px(0.85));
+                        let mut last_wire = None;
                         for (src, dst, from, to) in wires {
                             let (a, b1) = (tiles[src], tiles[dst]);
                             if a.dim || b1.dim {
@@ -463,15 +519,32 @@ impl Studio {
                             }
                             let start = b.origin + coord(a.x + tw, a.y + from * mini.z);
                             let end = b.origin + coord(b1.x, b1.y + to * mini.z);
-                            let mid = (start.x + end.x) * 0.5;
+                            if last_wire.is_some_and(|(old_start, old_end)| {
+                                (old_start == start && thumbnail_overlap(old_end, end, tolerance))
+                                    || (old_end == end
+                                        && thumbnail_overlap(old_start, start, tolerance))
+                            }) {
+                                continue;
+                            }
+                            last_wire = Some((start, end));
                             paths.move_to(start);
-                            paths.cubic_bezier_to(end, point(mid, start.y), point(mid, end.y));
+                            // For the symmetric socket curve, the distance from
+                            // the chord is bounded by 0.145 times its smaller span.
+                            let dx = (end.x - start.x).as_f32().abs();
+                            let dy = (end.y - start.y).as_f32().abs();
+                            if 0.145 * dx.min(dy) <= straight_tolerance {
+                                paths.line_to(end);
+                            } else {
+                                let mid = (start.x + end.x) * 0.5;
+                                paths.cubic_bezier_to(end, point(mid, start.y), point(mid, end.y));
+                            }
                         }
                         if let Ok(lines) = paths.build() {
                             w.paint_path(lines, tint(muted(p), dim));
                         }
                         let thumb = rect(b.origin, MAP_W / 2. - 16., 4., 30., 3.);
                         w.paint_quad(fill(thumb, tint(muted(p), 128)).corner_radii(px(1.5)));
+                        let mut last_tile: Option<(Bounds<Pixels>, u32, u8)> = None;
                         for t in tiles {
                             let th = (t.height * mini.z).max(1.8);
                             let alpha = if t.selected {
@@ -482,6 +555,17 @@ impl Studio {
                                 184
                             };
                             let r = rect(b.origin, t.x, t.y, tw, th);
+                            if !t.selected
+                                && last_tile.is_some_and(|(old, color, opacity)| {
+                                    color == t.color
+                                        && opacity == alpha
+                                        && old.size == r.size
+                                        && thumbnail_overlap(old.origin, r.origin, tolerance)
+                                })
+                            {
+                                continue;
+                            }
+                            last_tile = (!t.selected).then_some((r, t.color, alpha));
                             if t.selected {
                                 w.paint_quad(quad(
                                     r.dilate(px(1.8)),
@@ -529,7 +613,8 @@ impl Studio {
         let z = camera.z;
         let surface = g.bounds.clone();
         let nav = g.navigator();
-        let tile = |n: &Node, c: Camera| {
+        let selected = g.groups.representative(&g.selected);
+        let tile = |n: &Node, c: Camera, color| {
             let (x, y) = c.project(Position {
                 x: g.axis.map(n.position.x),
                 y: g.visual_y(n),
@@ -542,19 +627,23 @@ impl Studio {
                 } else {
                     node_height(n)
                 },
-                color: self.class(n, p).1,
-                selected: g
-                    .groups
-                    .selected(&n.node_id, g.groups.representative(&g.selected)),
+                color,
+                selected: g.groups.selected(&n.node_id, selected),
                 dim: g.wire.is_none() && trace.is_some_and(|path| !path.includes(&n.node_id)),
             }
         };
+        let mut colors = HashMap::new();
         let positions = g
             .draft
             .nodes
             .iter()
             .filter(|n| g.groups.visible(&n.node_id))
-            .map(|n| (n.node_id.as_str(), (tile(n, camera), n)))
+            .map(|n| {
+                let color = *colors
+                    .entry(n.node_type.as_str())
+                    .or_insert_with(|| self.class(n, p).1);
+                (n.node_id.as_str(), (tile(n, camera, color), n))
+            })
             .collect::<HashMap<_, _>>();
         let mut arcs = vec![];
         let mut boundaries = HashMap::<&str, [Fan; 2]>::new();
@@ -586,12 +675,20 @@ impl Studio {
                 missing += 1;
                 continue;
             };
-            *links
-                .entry((&e.from_node, true, &e.from_port))
-                .or_insert(0usize) += 1;
-            *links
-                .entry((&e.to_node, false, &e.to_port))
-                .or_insert(0usize) += 1;
+            // Only visible socket rows read these counts. The curve itself can
+            // cross the canvas even when one or both endpoint cards are hidden.
+            if z >= 0.115 {
+                if a.on_stage(g.width, g.height, z) {
+                    *links
+                        .entry((&e.from_node, true, &e.from_port))
+                        .or_insert(0usize) += 1;
+                }
+                if b.on_stage(g.width, g.height, z) {
+                    *links
+                        .entry((&e.to_node, false, &e.to_port))
+                        .or_insert(0usize) += 1;
+                }
+            }
             let mut lane = 0.;
             let from = if let Some(boundary) = boundaries.get_mut(start) {
                 let port = boundary[1].anchor();
@@ -744,6 +841,8 @@ impl Studio {
                     let mut downstream = WireBatch::new(heavy, brand(p), 226);
                     let mut upstream = WireBatch::new(heavy, teal(p), 226);
                     let mut broken_links = WireBatch::new(heavy, p.minus, 226);
+                    let tolerance_squared = (0.35 / w.scale_factor()).powi(2);
+                    let visible_y = -10.0..height + 10.;
                     for (a, target, start, finish, direction, broken, lane) in arcs {
                         let from = a.x + WIDTH * z;
                         let to = target.x;
@@ -758,7 +857,7 @@ impl Studio {
                                 0.
                             };
                         let arm = ports::arm(to - from, z).max(shift.abs() * 1.5);
-                        let Some([a0, a1, a2, a3]) =
+                        let Some(curve) =
                             clip::visible((from, y), (to, end), arm, shift, (width, height))
                         else {
                             continue;
@@ -775,16 +874,17 @@ impl Studio {
                         } else {
                             &mut downstream
                         };
-                        let vertex = |(x, y)| b.origin + coord(x, y);
-                        batch.line.move_to(vertex(a0));
-                        batch
-                            .line
-                            .cubic_bezier_to(vertex(a3), vertex(a1), vertex(a2));
+                        batch.stroke(
+                            curve,
+                            b.origin,
+                            !visible_y.contains(&y) || !visible_y.contains(&end),
+                            tolerance_squared,
+                        );
                         let mid_x = (from + to) * 0.5 + shift * 0.75;
                         if on
                             && z >= labels::INDEX_ZOOM
                             && (-10.0..width + 10.).contains(&mid_x)
-                            && (-10.0..height + 10.).contains(&((y + end) * 0.5))
+                            && visible_y.contains(&((y + end) * 0.5))
                         {
                             // Shifting both controls equally translates the midpoint
                             // by 3/4 of that shift without changing its tangent.
@@ -804,7 +904,9 @@ impl Studio {
                         .into_iter()
                         .zip(&mut arrows)
                     {
-                        if let Ok(path) = batch.line.build() {
+                        if let Some(line) = batch.line
+                            && let Ok(path) = line.build()
+                        {
                             w.paint_path(path, tint(batch.color, batch.alpha));
                         }
                         *marks = batch.arrows.map(|path| (path, batch.color));
@@ -843,11 +945,7 @@ impl Studio {
             let Some((t, _)) = positions.get(n.node_id.as_str()).copied() else {
                 continue;
             };
-            if t.x + WIDTH * z < -10. * z
-                || t.y + t.height * z < -2.
-                || t.x > g.width + 10. * z
-                || t.y > g.height + 2.
-            {
+            if !t.on_stage(g.width, g.height, z) {
                 continue;
             }
             scene = scene.child(
@@ -1025,8 +1123,10 @@ impl Studio {
                     g.draft
                         .nodes
                         .iter()
-                        .filter(|n| g.groups.visible(&n.node_id))
-                        .map(|n| tile(n, nav.map))
+                        .filter_map(|n| {
+                            let (projected, _) = positions.get(n.node_id.as_str())?;
+                            Some(tile(n, nav.map, projected.color))
+                        })
                         .collect(),
                     p,
                     cx,
@@ -1034,5 +1134,28 @@ impl Studio {
             );
         }
         col().flex_1().h_full().child(stage)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WireBatch, coord, px};
+
+    #[test]
+    fn clipped_fan_coalescing_keeps_the_last_drawn_curve_as_reference() {
+        let origin = coord(0., 0.);
+        let tolerance_squared = 0.04;
+        let mut batch = WireBatch::new(px(1.2), 0, 226);
+        let first = [(10., 10.), (12., 10.), (12., 30.), (13., 40.)];
+        let near = [(10., 10.), (12.1, 10.), (12.1, 30.), (13.1, 40.)];
+        let distinct = [(10., 10.), (12.25, 10.), (12.25, 30.), (13.25, 40.)];
+
+        batch.stroke(first, origin, true, tolerance_squared);
+        batch.stroke(near, origin, true, tolerance_squared);
+        assert_eq!(batch.last_clipped, Some(first));
+        batch.stroke(distinct, origin, true, tolerance_squared);
+        assert_eq!(batch.last_clipped, Some(distinct));
+        batch.stroke(near, origin, false, tolerance_squared);
+        assert_eq!(batch.last_clipped, None);
     }
 }
