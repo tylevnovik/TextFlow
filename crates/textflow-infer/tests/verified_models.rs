@@ -285,6 +285,36 @@ fn model_identifiers_never_resolve_as_external_paths() {
     }
 }
 
+#[cfg(all(windows, target_env = "msvc", debug_assertions))]
+#[test]
+#[ignore = "requires the verified BGE-M3 model"]
+fn largest_debug_graph_reaches_ready_even_with_closed_input() {
+    let model = textflow_models::model("bge-m3").unwrap();
+    for backend in [
+        textflow_neural::Backend::Rten,
+        textflow_neural::Backend::RtenParallel,
+    ] {
+        let output = cli(&model.id, backend.name())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{} startup failed ({}) {} {}",
+            backend.name(),
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: Reply = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(
+            matches!(reply, Reply::Ready { protocol: PROTOCOL, engine, fingerprint }
+            if backend.accepts_model(&engine, &model.id, &model.precision)
+                && fingerprint == model.fingerprint())
+        );
+    }
+}
+
 #[test]
 #[ignore = "needs local chinese-ner model"]
 fn malformed_or_oversized_frames_cannot_trigger_partial_inference() {
