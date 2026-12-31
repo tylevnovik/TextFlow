@@ -13,15 +13,18 @@ mod bulk;
 mod field_cases;
 #[path = "composition/library.rs"]
 mod library;
+#[path = "composition/plugin.rs"]
+mod plugin;
 #[path = "composition/resume.rs"]
 mod resume;
 
 struct Case {
-    _temp: tempfile::TempDir,
     session: Session,
     ws: Box<Workspace>,
     g: Workflow,
     pid: String,
+    // Keep the directory alive until all open project handles are released.
+    _temp: tempfile::TempDir,
 }
 impl Case {
     fn new() -> Result<Self> {

@@ -1,17 +1,14 @@
-//! Reproduce audit tasks C, D and F using optional local fixtures. Only
+//! Reproduce audit tasks C, D, F, G and H using optional local fixtures. Only
 //! source row numbers, digests and aggregate measurements belong in Git.
 use super::*;
 use anyhow::ensure;
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf};
 
-fn fixture(name: &str, sha: &str) -> Result<Option<String>> {
-    let Some(dir) = env::var_os("TEXTFLOW_FIELD_MATERIAL") else {
-        eprintln!(
-            "Optional field validation needs TEXTFLOW_FIELD_MATERIAL. See docs/node-audit/acceptance.md."
-        );
-        return Ok(None);
-    };
+fn fixture(name: &str, sha: &str) -> Result<String> {
+    let dir = env::var_os("TEXTFLOW_FIELD_MATERIAL").context(
+        "Field validation needs TEXTFLOW_FIELD_MATERIAL. See docs/node-audit/acceptance.md.",
+    )?;
     ensure!(
         !textflow_models::has_override(),
         "run in a private model library"
@@ -23,7 +20,7 @@ fn fixture(name: &str, sha: &str) -> Result<Option<String>> {
         write!(checksum, "{byte:02x}")?;
     }
     ensure!(checksum == sha, "{name} differs from the recorded edition");
-    Ok(Some(text))
+    Ok(text)
 }
 
 fn install(c: &mut Case, id: &str) -> Result<()> {
@@ -98,20 +95,11 @@ fn finished(c: &Case) -> Result<()> {
 const BGE: &str = "bge-small-zh-v1.5-int8";
 const E5: &str = "multilingual-e5-small";
 
-#[test]
-#[ignore = "requires the two embedding models, Chinese sentiment model and documented hotel corpus"]
-fn checked_reviews_use_two_spaces_two_methods_and_independent_answers() -> Result<()> {
-    let Some(text) = fixture(
+fn hotel(c: &mut Case) -> Result<std::collections::HashMap<String, &'static str>> {
+    let text = fixture(
         "Hotel.csv",
         "1d414b9c65caf3a836abdb4efded621968502ad3338e1a9d885ae131c86083f0",
-    )?
-    else {
-        return Ok(());
-    };
-    let mut c = Case::new()?;
-    for id in [BGE, E5, "chinese-sentiment-bert"] {
-        install(&mut c, id)?;
-    }
+    )?;
     let chosen = [
         1, 3, 6, 7, 10, 13, 14, 15, 18, 20, 21, 23, 5324, 5328, 5329, 5331, 5334, 5341, 5345, 5349,
         5352, 5357, 5359, 5362,
@@ -132,8 +120,30 @@ fn checked_reviews_use_two_spaces_two_methods_and_independent_answers() -> Resul
             "0" => "负向",
             _ => anyhow::bail!("unexpected reference label"),
         };
-        input(&mut c, &title, &row[1])?;
+        input(c, &title, &row[1])?;
         labels.insert(title, answer);
+    }
+    Ok(labels)
+}
+
+#[test]
+#[ignore = "needs the documented hotel corpus and TEXTFLOW_TEST_WASM"]
+fn review_plugin_imports_the_original_377_terms_without_a_corpus() -> Result<()> {
+    let mut c = Case::new()?;
+    hotel(&mut c)?;
+    let words = words(&mut c)?;
+    let freq = c.node("frequency_statistics", json!({}));
+    c.edge(&words, "filtered_token_corpus", &freq, "token_corpus_in")?;
+    super::plugin::verify_export(c, &freq, 377)
+}
+
+#[test]
+#[ignore = "requires the two embedding models, Chinese sentiment model and documented hotel corpus"]
+fn checked_reviews_use_two_spaces_two_methods_and_independent_answers() -> Result<()> {
+    let mut c = Case::new()?;
+    let labels = hotel(&mut c)?;
+    for id in [BGE, E5, "chinese-sentiment-bert"] {
+        install(&mut c, id)?;
     }
     let words = words(&mut c)?;
     let mut truth = "doc_id,truth\n".to_string();
@@ -313,13 +323,10 @@ fn checked_reviews_use_two_spaces_two_methods_and_independent_answers() -> Resul
 #[test]
 #[ignore = "requires MiniLM XNLI and the documented public survey excerpts"]
 fn checked_survey_separates_predictions_abstentions_and_review() -> Result<()> {
-    let Some(text) = fixture(
+    let text = fixture(
         "go-h1.html",
         "5b0889fd49ecbb5069af796c70d151822639fa010aa80b1ce87ef59c435dcc6d",
-    )?
-    else {
-        return Ok(());
-    };
+    )?;
     let mut c = Case::new()?;
     install(&mut c, "minilm-xnli")?;
     for (index, block) in text.split("<blockquote>").skip(4).take(9).enumerate() {

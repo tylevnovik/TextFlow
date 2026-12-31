@@ -12,6 +12,8 @@ $env:TEXTFLOW_FIELD_MODELS = (Resolve-Path 'models').Path
 $env:TEXTFLOW_MODEL_DIR = $null
 $env:TEXTFLOW_NATIVE_RESOURCES = (Resolve-Path 'resources').Path
 cargo build --locked -p textflow-infer
+cargo xtask test-workflows
+$env:TEXTFLOW_TEST_WASM = (Resolve-Path 'target/plugin-sdk/wasm32-unknown-unknown/release/term_share.wasm').Path
 $env:TEXTFLOW_INFER_BIN = (Resolve-Path 'target/debug/textflow-infer.exe').Path
 cargo test --locked -p textflow-core --test composition field_cases:: -- --ignored --nocapture --test-threads=1
 ```
@@ -52,3 +54,16 @@ MiniLM XNLI 对性能与部署、学习资源、语言生态三个候选类别�
 ### 从历史表继续（G、H、I）
 
 `cargo test --locked -p textflow-core --test composition resume::`。以 NASA 论文原始频次表为输入，更新一个词云或共同上游的两个图，核对 110 篇、112 次，核对未执行文件输出与原画布摘要。把两张表换位并改掉右表的值后，两次历史运行分别得到各自的连接结果。另在临时项目中改动归档所属节点、切换输入、插入人工复核、制造一条下游缺列。验收包括拒绝过期预览和错误来源、保留有效分支与上次成果。
+
+### 外部结果、词云、排行与插件（G、H）
+
+普通 `cargo xtask test-workflows` 在隔离项目中从随附 NASA 论文与专利项目的真实词频端口写出 CSV，另检查上文的批量追溯。外部材料命令用 24 篇评论复做同一操作。两组数据的处理配置、词条和分母分开核验。
+
+1. 用空项目把 CSV 作为文件快照接入。检查预报的行数，删除临时测试源 CSV，关闭来源项目。目标项目不导入正文。
+2. 直接映射 tf 为云中权重、df 为排行数值。另一条支路先将 tf 转成整数，再经手动检查并按摘要安装的 Rust 插件“词频占比”分析。设置最低次数为 1 并保留次数，用返回的次数和百分比分别生成云与排行。分母为传入插件的所有行的 tf 之和。
+3. 逐行核对词、词次和百分比。四张图分别输出 SVG，另接一份四图 HTML。前三个不同口径的排行按数值降序、同值按词序独立复算前 15 项。两份云的表与 SVG 字节均相同。关闭、重开和再次运行后重新核对。直接映射可回到输入文件中的记录，插件分支只追到插件输出，不将输出行号充当输入行号或虚构文档。
+
+|来源|词项行数|传入的词次合计|最高次数|最高覆盖篇数|最高占比|
+|---|---:|---:|---:|---:|---:|
+|混合项目，沿用自带配置|526|1,887|115|110|6.09%|
+|评论，沿用本节 C 的配置|377|563|22|18|3.91%|

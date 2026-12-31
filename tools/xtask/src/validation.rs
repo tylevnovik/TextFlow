@@ -150,6 +150,7 @@ fn workflow_command(release: bool) -> Command {
         "native_samples",
         "migration",
         "wasm_plugins",
+        "composition",
         "semantic_workflow",
         "keyword_workflow",
     ] {
@@ -158,7 +159,9 @@ fn workflow_command(release: bool) -> Command {
     if release {
         cmd.arg("--release");
     }
-    cmd.args(["--", "--ignored", "--nocapture"]);
+    // Real external field data are opt-in and never bundled. Exercise the
+    // sealed samples and SDK plugin on every workflow validation.
+    cmd.args(["--", "--ignored", "--nocapture", "--skip", "field_cases::"]);
     cmd
 }
 
@@ -417,8 +420,11 @@ mod tests {
     fn workflow_suite_clears_user_settings_and_runs_ignored_tests() {
         let cmd = workflow_command(true);
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
-        assert!(args.ends_with(&["--release", "--", "--ignored", "--nocapture"]));
-        assert_eq!(args.iter().filter(|&&arg| arg == "--test").count(), 6);
+        assert!(args.ends_with(&["--release", "--", "--ignored", "--nocapture", "--skip", "field_cases::"]));
+        assert_eq!(
+            args.windows(2).filter_map(|w| (w[0] == "--test").then_some(w[1])).collect::<Vec<_>>(),
+            ["standalone", "native_samples", "migration", "wasm_plugins", "composition", "semantic_workflow", "keyword_workflow"]
+        );
         for name in [
             "TEXTFLOW_WORKSPACE_ROOT",
             "TEXTFLOW_MODEL_DIR",

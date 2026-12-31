@@ -158,7 +158,11 @@ impl Walk<'_> {
                 .collect();
             if keys.is_empty() {
                 entry["record"] = serde_json::to_string(row)?.into();
-                if !matches!(base, "source_rows") {
+                if base == "wasm_table" {
+                    self.proof.notes.insert(format!(
+                        "「{key}」是插件输出。插件可筛选、重排或汇总输入，未提供可核对的贡献行，追溯到此为止。"
+                    ));
+                } else if base != "source_rows" {
                     self.proof.notes.insert(format!(
                         "「{key}」仅能确定到来源记录，没有可验证的逐篇贡献。"
                     ));

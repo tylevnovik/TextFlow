@@ -267,14 +267,17 @@ pub(crate) fn configured_with_sources(
             record(s.key);
         }
         if let Some(index) = index {
-            let caption = if figure::scene::family(base).is_some() {
-                format!("第 {index} 份")
-            } else {
-                escape(&clip(s.label, 42))
-            };
+            // Explicit figure nodes own the full canvas, including the footer.
+            // Keep duplicate keys in file names, never in their rendered pixels.
+            let explicit = matches!(base, "term_cloud" | "term_ranking")
+                || figure::scene::family(base).is_some();
+            let caption = escape(&clip(s.label, 42));
             for chart in &mut out[start..] {
                 chart.key.push_str("__");
                 chart.key.push_str(index);
+                if explicit {
+                    continue;
+                }
                 for svg in std::iter::once(&mut chart.svg).chain(chart.html_svg.iter_mut()) {
                     // Never rewrite a user's title or a term named like the product.
                     let footer =
