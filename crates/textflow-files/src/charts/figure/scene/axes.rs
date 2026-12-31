@@ -1,104 +1,40 @@
+use super::coordinates::{Coordinates, Scale};
 use super::*;
-#[derive(Clone, Copy)]
-struct Scale {
-    lo: f64,
-    hi: f64,
-    log: bool,
+fn tick(c: &mut Canvas<'_>, x: f64, y: f64, label: &str, anchor: &str) {
+    // Numeric tick strings are generated locally and never ellipsized.
+    let size = c
+        .spec
+        .publication
+        .size(18)
+        .min(150 / label.len().max(1) as u32);
+    let _ = write!(
+        c.svg,
+        r#"<text x="{x:.2}" y="{y:.2}" font-size="{size}" text-anchor="{anchor}">{label}</text>"#
+    );
 }
-impl Scale {
-    fn rounded(mut self) -> Self {
-        if self.log {
-            return self;
-        }
-        let span = self.hi - self.lo;
-        let base = 10f64.powf((span / 5.).log10().floor());
-        for mult in [1., 1.2, 1.5, 2., 2.5, 3., 4., 5., 6., 8., 10., 12.] {
-            let step = base * mult;
-            let first = (self.lo / step).floor() * step;
-            let last = first + step * 5.;
-            if first.is_finite() && last.is_finite() && first <= self.lo && last >= self.hi {
-                self.lo = first;
-                self.hi = last;
-                break;
-            }
-        }
-        self
-    }
-    fn new(values: impl IntoIterator<Item = f64>, log: bool, zero: bool, pad: f64) -> Result<Self> {
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for n in values {
-            ensure!(!log || n > 0., "使用对数刻度时所有值必须为正");
-            let v = if log { n.log10() } else { n };
-            lo = lo.min(v);
-            hi = hi.max(v);
-        }
-        ensure!(lo.is_finite() && hi.is_finite(), "当前范围没有有效数值");
-        if !log && zero {
-            lo = lo.min(0.);
-            hi = hi.max(0.)
-        }
-        if hi <= lo {
-            let delta = if lo == 0. || log {
-                1.
-            } else {
-                lo.abs().min(10.).max(lo.abs() * 0.05)
-            };
-            lo -= delta;
-            hi += delta;
-        }
-        let delta = (hi - lo) * pad;
-        if !zero || lo < 0. {
-            lo -= delta;
-        }
-        if !zero || hi > 0. {
-            hi += delta;
-        }
-        Ok(Self { lo, hi, log })
-    }
-    fn unit(&self, v: f64) -> f64 {
-        let n = if self.log { v.log10() } else { v };
-        (n - self.lo) / (self.hi - self.lo)
-    }
-    fn x(&self, n: f64) -> f64 {
-        LEFT + W * self.unit(n)
-    }
-    fn y(&self, n: f64) -> f64 {
-        BOTTOM - H * self.unit(n)
-    }
-    fn tick(&self, t: f64) -> f64 {
-        let n = self.lo + (self.hi - self.lo) * t;
-        if self.log {
-            10f64.powf(n)
-        } else if n.abs() < 1.0e-12 * (self.hi - self.lo) {
-            0.
-        } else {
-            n
-        }
-    }
-}
-fn axes(c: &mut Canvas<'_>, x: Option<Scale>, y: Scale, years: bool) {
+fn axes(c: &mut Canvas<'_>, x: Option<Scale>, y: Scale, years: bool) -> Result<()> {
+    let x_labels = x.map(|v| v.labels(years)).transpose()?;
+    let y_labels = y.labels(false)?;
     let mut labels = BTreeSet::new();
-    for i in 0..=5 {
+    for (i, y_tick) in y_labels.iter().enumerate() {
         let t = i as f64 / 5.;
         let y_pos = BOTTOM - H * t;
-        let n = y.tick(t);
-        c.text(LEFT - 17., y_pos + 6., 18, "end", &num(n), 11);
+        tick(c, LEFT - 17., y_pos + 6., y_tick, "end");
         if c.spec.grid {
             let _ = write!(
                 c.svg,
                 r##"<path d="M{LEFT} {y_pos:.1}H{RIGHT}" stroke="#dce4ed" stroke-width="1.4"/>"##
             );
         }
-        if let Some(x) = x {
+        if let (Some(x), Some(x_labels)) = (x, &x_labels) {
             let mut v = x.tick(t);
             if years {
                 v = v.round()
             }
-            let label = num(v);
-            if labels.insert(label.clone()) {
+            let label = &x_labels[i];
+            if labels.insert(label) {
                 let xpos = x.x(v);
-                c.text(xpos, BOTTOM + 32., 18, "middle", &label, 12);
+                tick(c, xpos, BOTTOM + 32., label, "middle");
                 if c.spec.grid {
                     let _ = write!(
                         c.svg,
@@ -135,91 +71,68 @@ fn axes(c: &mut Canvas<'_>, x: Option<Scale>, y: Scale, years: bool) {
         r#"<text transform="translate(26 390) rotate(-90)" font-size="{size}" text-anchor="middle">{}</text>"#,
         short(&y_label, c.spec.publication.cap(18))
     );
+    Ok(())
 }
-fn series(data: &[Datum]) -> Result<Vec<String>> {
+fn series(data: &[Datum]) -> Result<(Vec<String>, Vec<usize>)> {
     let names = values(data, |d| &d.series);
     ensure!(names.len() <= 8, "请先筛选至 8 个系列以内");
-    Ok(names)
+    let mut slots = (0..names.len()).collect::<Vec<_>>();
+    for d in data {
+        if let Some(n) = d.slot {
+            slots[names.binary_search(&d.series).unwrap()] = n;
+        }
+    }
+    Ok((names, slots))
 }
 pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result<()> {
     let scatter = kind == Family::Scatter;
-    let groups = series(data)?;
+    let (groups, slots) = series(data)?;
     let curve = c.spec.key == "curve_plot";
-    let unit = Scale {
-        lo: 0.,
-        hi: 1.,
-        log: false,
-    };
-    let x = if curve {
-        unit
-    } else {
-        Scale::new(
-            data.iter().map(Datum::x).collect::<Result<Vec<_>>>()?,
-            c.spec.x_log,
-            false,
-            if scatter { 0.05 } else { 0. },
-        )?
-    };
-    let mut ys = vec![];
-    for d in data {
-        if let Some(n) = d.y {
-            ys.push(n)
-        }
-        if let Some(n) = d.lo {
-            ys.push(n)
-        }
-    }
+    let range = Coordinates::resolve(c.spec, kind, data)?;
+    let x = range.x.context("缺少横轴范围")?;
+    let y = range.y;
     let stacked = !scatter && c.spec.mode == "stacked";
-    let y = if curve {
-        unit
-    } else {
-        Scale::new(ys, c.spec.y_log, stacked, 0.075)?.rounded()
-    };
-    c.legend(&groups);
+    c.legend(&groups, &slots);
     axes(
         c,
         Some(x),
         y,
         !curve && !scatter && c.spec.mode != "ordered",
-    );
+    )?;
     if curve && c.spec.mode == "roc" {
         let _ = write!(
             c.svg,
             r##"<path d="M{LEFT} {BOTTOM}L{RIGHT} {TOP}" stroke="#627790" stroke-width="2" stroke-dasharray="9 8"/>"##
         );
     }
-    let maximum = data
-        .iter()
-        .filter_map(|p| p.weight)
-        .fold(0., f64::max)
-        .max(f64::MIN_POSITIVE);
+    let maximum = range.size_max.max(f64::MIN_POSITIVE);
     let mut placed = Vec::<(f64, f64, f64)>::new();
-    for (group, tag) in groups.iter().enumerate() {
+    for (&group, tag) in slots.iter().zip(&groups) {
         let color = c.color(group);
         let dash = c.spec.publication.dash(group);
         let mut points = data.iter().filter(|p| p.series == *tag).collect::<Vec<_>>();
         if !scatter {
-            if curve {
-                // Reconstruct the tie order after a user sorts the result grid.
-                points.sort_by(|a, b| {
-                    b.raw
-                        .unwrap_or(f64::INFINITY)
-                        .total_cmp(&a.raw.unwrap_or(f64::INFINITY))
-                });
-                if c.spec.mode == "pr"
-                    && let Some(first) = points.first()
-                {
-                    let (x1, y1) = (x.x(first.x()?), y.y(first.y()?));
-                    let _ = write!(
-                        c.svg,
-                        r#"<path d="M{LEFT} {y1}H{x1}" stroke="{color}" stroke-width="3.5"{dash}/>"#
-                    );
-                }
-            } else {
-                points.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal));
+            points.sort_by(|a, b| a.compare(b, curve));
+            if curve
+                && c.spec.mode == "pr"
+                && let Some(first) = points.first()
+                && first.order.unwrap_or_default() == 0
+            {
+                let (x1, y1) = (x.x(first.x()?), y.y(first.y()?));
+                let _ = write!(
+                    c.svg,
+                    r#"<path d="M{LEFT} {y1}H{x1}" stroke="{color}" stroke-width="3.5"{dash}/>"#
+                );
             }
             for pair in points.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
+                // Filtering points can remove segments but must not invent
+                // a new line that cuts across the removed observations.
+                if let (Some(left), Some(right)) = (a.order, b.order)
+                    && right != left + 1
+                {
+                    continue;
+                }
                 if c.spec.mode != "ordered" && c.spec.gap == "break" && b.x()? - a.x()? > 1. {
                     continue;
                 }
@@ -296,46 +209,37 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
 pub(super) fn bars(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result<()> {
     let boxes = kind == Family::Distribution && c.spec.mode == "box";
     let histogram = kind == Family::Distribution && !boxes;
-    let groups = series(data)?;
+    let (groups, slots) = series(data)?;
+    let range = Coordinates::resolve(c.spec, kind, data)?;
     let stacked = c.spec.mode == "stacked";
     let mut labels = BTreeMap::<usize, String>::new();
-    let mut bounds = vec![];
     for (i, d) in data.iter().enumerate() {
-        let j = if boxes { i } else { d.x()? as usize };
+        let j = if boxes {
+            d.slot.unwrap_or(i)
+        } else {
+            d.x()? as usize
+        };
         let text = if histogram {
             num((d.lo.context("缺少分箱下界")? + d.hi.context("缺少分箱上界")?) * 0.5)
         } else {
             d.label.clone()
         };
         labels.entry(j).or_insert(text);
-        bounds.push(d.y()?);
-        if !histogram {
-            bounds.extend([d.lo, d.hi].into_iter().flatten());
-        }
-        if boxes {
-            bounds.extend([d.x, d.raw].into_iter().flatten());
-        }
     }
-    ensure!(labels.len() <= 48, "当前标记过多，请减少类别或分箱数");
-    let y = Scale::new(bounds, false, !boxes, 0.11)?.rounded();
+    let y = range.y;
     if !boxes {
-        c.legend(&groups);
+        c.legend(&groups, &slots);
     }
-    axes(c, None, y, false);
-    let width = W / labels.len() as f64;
+    axes(c, None, y, false)?;
+    let width = W / range.categories as f64;
     let slot = if stacked || boxes {
         width
     } else {
-        width / groups.len() as f64
+        width / range.series as f64
     };
     let bar = (slot * if histogram { 0.94 } else { 0.72 }).min(100.);
-    let label_step = labels.len().div_ceil(if histogram { 9 } else { 15 });
-    let positions = labels
-        .keys()
-        .enumerate()
-        .map(|(i, k)| (*k, i))
-        .collect::<BTreeMap<_, _>>();
-    for (i, (_, label)) in labels.iter().enumerate() {
+    let label_step = range.categories.div_ceil(if histogram { 9 } else { 15 });
+    for (&i, label) in &labels {
         if i % label_step == 0 {
             let cap = ((width * label_step as f64 - 6.) / 16.)
                 .floor()
@@ -351,11 +255,15 @@ pub(super) fn bars(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result<(
         }
     }
     for (i, d) in data.iter().enumerate() {
-        let j = if boxes { i } else { d.x()? as usize };
-        let group = groups.binary_search(&d.series).unwrap_or(0);
-        let color = c.color(if boxes { i } else { group });
+        let j = if boxes {
+            d.slot.unwrap_or(i)
+        } else {
+            d.x()? as usize
+        };
+        let group = slots[groups.binary_search(&d.series).unwrap_or(0)];
+        let color = c.color(if boxes { j } else { group });
         let centre = LEFT
-            + positions[&j] as f64 * width
+            + j as f64 * width
             + slot
                 * (if stacked || boxes {
                     0.5

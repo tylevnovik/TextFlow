@@ -118,3 +118,58 @@ fn cloud_style_reuses_boxes_across_reopen_and_matches_forced_output() -> Result<
     assert_eq!(change["decision"], "computed");
     Ok(())
 }
+
+#[test]
+fn ntrs_range_change_is_a_repaint_and_matches_a_fresh_calculation() -> Result<()> {
+    let mut c = Case::new()?;
+    c.pid = "project-open-papers-01".into();
+    c.open()?;
+    let draft = c.ws.workflow().unwrap();
+    let year = draft
+        .nodes
+        .iter()
+        .find(|n| n.node_type == "term_year_analysis")
+        .unwrap();
+    let id = year.node_id.clone();
+    c.g = draft.for_targets(&[Target::new(year, "term_year_table")])?;
+    let trend = c.node(
+        "trend_chart",
+        json!({"series_field":"term","series_focus":"laser","view_title":"laser 的年度出现次数"}),
+    );
+    let out = c.node("save_svg", json!({}));
+    c.edge(&id, "term_year_table", &trend, "table_in")?;
+    c.edge(&trend, "trend_plot", &out, "render_in")?;
+    c.run()?;
+    let before = svg(&c)?;
+    let prior = c.stored("trend_plot")?;
+    assert_eq!(prior.len(), 25);
+    c.open()?;
+    let settings = &mut c.g.node_mut(&trend).unwrap().config;
+    settings["x_range"] = json!("1960..2010");
+    settings["y_range"] = json!("0..20");
+    c.run()?;
+    assert_eq!(c.record(&trend)["step_reuse"]["decision"], "restyled");
+    let changed = svg(&c)?;
+    assert_ne!(before, changed);
+    let html = std::str::from_utf8(&changed)?;
+    assert!(html.contains(">1960</text>") && html.contains(">2010</text>"));
+    let mut repaint = c.stored("trend_plot")?;
+    for (a, b) in repaint.iter_mut().zip(&prior) {
+        assert_ne!(a["view_spec"], b["view_spec"]);
+        a["view_spec"] = b["view_spec"].clone();
+        assert_eq!(a, b);
+    }
+    let chart = c.stored("trend_plot")?;
+    c.ws = c
+        .session
+        .execute(
+            RunWorkflow,
+            &json!({"project_id":c.pid,"execution_mode":"rust","run_mode":"full"}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap();
+    assert_eq!(changed, svg(&c)?);
+    assert_eq!(chart, c.stored("trend_plot")?);
+    Ok(())
+}

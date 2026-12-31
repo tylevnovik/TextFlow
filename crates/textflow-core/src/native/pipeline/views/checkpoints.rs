@@ -15,7 +15,7 @@ use std::{
 const ITEM: usize = 8 << 20;
 const TOTAL: usize = 96 << 20;
 const MAX_ITEMS: usize = 1024;
-const FORMAT: &str = "textflow-frame-6";
+const FORMAT: &str = "textflow-frame-7";
 #[derive(Debug, Clone)]
 pub(super) struct Identity {
     pub key: String,

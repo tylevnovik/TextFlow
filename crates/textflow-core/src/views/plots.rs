@@ -373,5 +373,21 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
             "不会改变坐标与统计值。",
         ));
     }
+    if key != "curve_plot"
+        && matches!(
+            ty,
+            Family::Scatter | Family::Trend | Family::Bars | Family::Distribution
+        )
+    {
+        if matches!(ty, Family::Scatter | Family::Trend) {
+            p.push(param(
+                "x_range",
+                "横轴范围",
+                json!(""),
+                "留空按整张图定轴。可填写下限..上限，例如 1970..2005。年份填整数，对数轴也填原值。",
+            ));
+        }
+        p.push(param("y_range","纵轴范围",json!(""),"留空按整张图定轴。例 -10..20。需包住所有图元和误差范围。条柱、直方和堆积需含零，对数轴须大于零。"));
+    }
     (desc, p)
 }

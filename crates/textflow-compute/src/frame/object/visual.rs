@@ -41,6 +41,7 @@ fn fields(ty: Family) -> (&'static [&'static str], &'static [&'static str]) {
 pub(super) fn check(op: &Operation, c: &Value, t: &Frame, right: Option<&Frame>) -> Result<()> {
     textflow_files::figure::Publication::from_config(c)?;
     let ty = family(op.out).context("图表输出未登记")?;
+    textflow_files::figure::scene::validate_ranges(op.out, c)?;
     let get = |k: &str| text(c, k);
     if op.kind == "curve_chart" {
         for field in [
@@ -368,7 +369,6 @@ impl Build<'_> {
             ));
         }
         self.spec.checked(op.out)?;
-        let spec = serde_json::to_string(&self.spec)?;
         let mut f = Frame::new(op.labels(), vec![])?;
         for d in dots {
             ensure!(
@@ -384,7 +384,7 @@ impl Build<'_> {
                 "图表数值超出有效范围"
             );
             let y = (!(self.ty == Family::Heatmap && d.missing)).then_some(d.y);
-            let mut row = json!({"label":d.label,"series":d.series,"y":y,"observations":d.src.len(),"view_title":self.spec.title,"view_spec":spec});
+            let mut row = json!({"label":d.label,"series":d.series,"y":y,"observations":d.src.len(),"view_title":self.spec.title});
             if let Some(pos) = &self.placement {
                 pos.write(&mut row, &d)?;
             } else {
@@ -395,9 +395,18 @@ impl Build<'_> {
                 row["raw_value"] = json!(d.raw);
                 row["missing"] = d.missing.into();
                 row["mark_reason"] = d.reason.into();
+                row["series_slot"] = Value::Null;
+                row["point_order"] = Value::Null;
             }
             f.push(row, d.src.into_iter().map(|i| Origin(0, i)).collect())?;
         }
+        textflow_files::figure::scene::calibrate(&mut self.spec, &mut f.rows, self.c)?;
+        let encoded = serde_json::to_string(&self.spec)?;
+        ensure!(encoded.len() <= 8192, "图表规格过长，请缩短文字说明");
+        for v in &mut f.rows {
+            v["view_spec"] = Value::String(encoded.clone());
+        }
+        f.check()?;
         self.details["spec"] = serde_json::to_value(self.spec)?;
         self.details["excluded_count"] = json!(self.missing.len() + self.omitted);
         self.details["exclusions"] =
@@ -529,6 +538,7 @@ pub fn repaint(kind: &str, c: &Value, frame: &mut Frame, control: &RunControl) -
     let mut spec: Spec =
         serde_json::from_value(frame.audit["spec"].clone()).context("图表检查点没有完整规格")?;
     presentation(&mut spec, op, c)?;
+    textflow_files::figure::scene::calibrate(&mut spec, &mut frame.rows, c)?;
     spec.checked(op.out)?;
     let display = serde_json::to_value(&spec)?;
     if frame.audit["spec"] == display {

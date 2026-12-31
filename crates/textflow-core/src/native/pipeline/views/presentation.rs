@@ -22,6 +22,8 @@ fn presentation_key(kind: &str, key: &str) -> bool {
     matches!(
         key,
         "plot_labels"
+            | "x_range"
+            | "y_range"
             | "x_caption"
             | "y_caption"
             | "grid_lines"

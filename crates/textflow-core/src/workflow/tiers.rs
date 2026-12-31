@@ -119,8 +119,8 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
         (
             _,
             "heat_limit" | "heat_domain" | "x_caption" | "y_caption" | "plot_labels" | "grid_lines"
-            | "bar_order" | "x_log" | "y_log" | "moving" | "keep_label" | "outgoing_only"
-            | "lower_field" | "upper_field",
+            | "bar_order" | "x_range" | "y_range" | "x_log" | "y_log" | "moving" | "keep_label"
+            | "outgoing_only" | "lower_field" | "upper_field",
         ) if kind.ends_with("_chart") => Advanced,
         ("map_terms", "minimum" | "term_group_field")
         | ("sort_rows", "keep_ties")

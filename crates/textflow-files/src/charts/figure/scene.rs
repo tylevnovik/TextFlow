@@ -51,6 +51,8 @@ pub const FIELDS: &[&str] = &[
     "raw_value",
     "missing",
     "mark_reason",
+    "series_slot",
+    "point_order",
     "view_title",
     "view_spec",
 ];
@@ -257,6 +259,8 @@ pub struct Spec {
     pub heat_signed: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub network_scale: Option<network::Scale>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coordinates: Option<Coordinates>,
 }
 impl Spec {
     pub fn checked(&self, key: &str) -> Result<Family> {
@@ -294,6 +298,9 @@ impl Spec {
         } else {
             ensure!(self.network_scale.is_none(), "其他图表不能使用网络图范围");
         }
+        if let Some(domain) = self.coordinates {
+            domain.check(self, ty)?;
+        }
         Ok(ty)
     }
 }
@@ -302,6 +309,8 @@ struct Datum {
     row: usize,
     label: String,
     series: String,
+    slot: Option<usize>,
+    order: Option<usize>,
     x: Option<f64>,
     y: Option<f64>,
     lo: Option<f64>,
@@ -313,6 +322,18 @@ struct Datum {
     reason: String,
 }
 impl Datum {
+    fn compare(&self, other: &Self, curve: bool) -> std::cmp::Ordering {
+        if curve {
+            other
+                .raw
+                .unwrap_or(f64::INFINITY)
+                .total_cmp(&self.raw.unwrap_or(f64::INFINITY))
+        } else {
+            self.x
+                .partial_cmp(&other.x)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }
+    }
     fn read(row: usize, v: &Value) -> Result<Self> {
         let numeric = |key: &str| -> Result<Option<f64>> {
             if v[key].is_null() {
@@ -329,6 +350,26 @@ impl Datum {
             row,
             label: name("label"),
             series: name("series"),
+            order: if v["point_order"].is_null() {
+                None
+            } else {
+                Some(
+                    v["point_order"]
+                        .as_u64()
+                        .filter(|&x| x < 4096)
+                        .context("点的系列内次序无效")? as usize,
+                )
+            },
+            slot: if v["series_slot"].is_null() {
+                None
+            } else {
+                Some(
+                    v["series_slot"]
+                        .as_u64()
+                        .filter(|&x| x < 8)
+                        .context("系列编号须为 0 到 7")? as usize,
+                )
+            },
             x: numeric("x")?,
             y: numeric("y")?,
             weight: numeric("weight")?,
@@ -426,7 +467,7 @@ impl Canvas<'_> {
             short(txt, cap)
         );
     }
-    fn legend(&mut self, groups: &[String]) {
+    fn legend(&mut self, groups: &[String], slots: &[usize]) {
         if !self.spec.publication.show_legend
             || groups.is_empty()
             || (groups.len() == 1 && groups[0].is_empty())
@@ -436,8 +477,9 @@ impl Canvas<'_> {
         let dx = (1070. / groups.len() as f64).min(252.);
         for (i, g) in groups.iter().enumerate() {
             let x = 56. + i as f64 * dx;
-            let color = self.color(i);
-            symbol(&mut self.svg, i, x + 8., 153., 8., color, &escape(g));
+            let slot = slots[i];
+            let color = self.color(slot);
+            symbol(&mut self.svg, slot, x + 8., 153., 8., color, &escape(g));
             self.text(
                 x + 25.,
                 160.,
@@ -490,6 +532,8 @@ fn symbol(svg: &mut String, group: usize, x: f64, y: f64, r: f64, color: &str, t
 }
 
 mod axes;
+mod coordinates;
+pub use coordinates::{Coordinates, calibrate, validate_ranges};
 mod graph;
 mod grid;
 pub mod network;
@@ -544,6 +588,14 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
             ""
         }
     );
+    if let Some(domain) = spec.coordinates
+        && rows.len() < domain.marks
+    {
+        let _ = write!(subtitle, " · 原图 {} 项", domain.marks);
+        if key == "curve_plot" {
+            subtitle.push_str(" · 评价值按原图计算");
+        }
+    }
     if kind == Family::Heatmap && matches!(spec.mode.as_str(), "correlation" | "standardized") {
         // Compute the range again for the active view. After filtering it
         // may be narrower than the range in the archived table.
