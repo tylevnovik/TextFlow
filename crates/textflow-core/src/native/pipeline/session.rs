@@ -17,6 +17,7 @@ use textflow_files::ExportCache;
 pub(crate) struct Session {
     pub(crate) control: textflow_compute::RunControl,
     pub(crate) workspace: std::path::PathBuf,
+    pub(crate) published: Option<crate::repository::PublishedManifest>,
     active: Option<Active>,
     exports: ExportCache,
     archive: super::history::ArchiveCache,
@@ -156,6 +157,7 @@ impl Session {
         edit: impl FnOnce(Transaction<'_>) -> Result<T>,
         before_commit: impl FnOnce() -> Result<()>,
     ) -> Result<T> {
+        self.published = None;
         let path = store::child(root, "project.db")?;
         let file = Handle::from_path(&path)?;
         if self.active.as_ref().is_none_or(|slot| slot.file != file) {
@@ -194,7 +196,10 @@ impl Session {
         if reply.is_err() || (active.rules.entry.is_none() && active.saved.is_none()) {
             self.active = None;
         }
-        reply
+        reply.map(|(value, manifest)| {
+            self.published = Some(manifest);
+            value
+        })
     }
 }
 #[cfg(test)]

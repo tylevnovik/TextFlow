@@ -323,11 +323,23 @@ impl Session {
         payload: &Value,
         mut emit: impl FnMut(Progress),
     ) -> Result<Value> {
-        let mut response = self.dispatch(action, payload, &mut emit)?;
+        self.invoke(action, payload, &mut emit)
+            .map(|(value, _)| value)
+    }
+
+    fn invoke(
+        &mut self,
+        action: Action,
+        payload: &Value,
+        emit: &mut dyn FnMut(Progress),
+    ) -> Result<(Value, Option<crate::repository::PublishedManifest>)> {
+        let reply = self.dispatch(action, payload, emit);
+        let published = self.workflows.published.take();
+        let mut response = reply?;
         if matches!(action, Action::GetNodeCatalog | Action::LoadWorkspace) {
             crate::native::plugins::extend_catalog(&self.config.workspace, &mut response)?;
         }
-        Ok(response)
+        Ok((response, published))
     }
 
     // Dynamic dispatch only at progress notifications. Keep a single compiled
@@ -478,7 +490,11 @@ impl Session {
         index["corpus"] = json!([]);
         Ok((index, builtin))
     }
-    fn project_index(&mut self, (index, builtin): (Value, bool)) -> Result<Box<Workspace>> {
+    fn project_index(
+        &mut self,
+        (index, builtin): (Value, bool),
+        published: Option<crate::repository::PublishedManifest>,
+    ) -> Result<Box<Workspace>> {
         let source = ProjectSource::resolve(&self.config.workspace, &index);
         let mut ws = Box::new(serde_json::from_value::<Workspace>(index)?);
         if builtin {
@@ -488,7 +504,7 @@ impl Session {
         crate::native::models::attach(&self.config.workspace, &mut ws);
         let attach = || -> Result<_> {
             if let Some(source) = source? {
-                let (project, corpus) = source.project()?;
+                let (project, corpus) = source.project_with(published)?;
                 let project = serde_json::from_value(project)?;
                 Ok(Some((source, project, corpus)))
             } else {
@@ -510,9 +526,12 @@ impl Session {
         }
         Ok(ws)
     }
-    fn workspace(&mut self) -> Result<Box<Workspace>> {
+    fn workspace(
+        &mut self,
+        published: Option<crate::repository::PublishedManifest>,
+    ) -> Result<Box<Workspace>> {
         self.load_index(true)
-            .and_then(|index| self.project_index(index))
+            .and_then(|index| self.project_index(index, published))
             .context("无法打开本地工作区")
     }
     pub fn execute_watched(
@@ -528,7 +547,7 @@ impl Session {
         match result {
             Err(e) if e.is::<textflow_compute::Stopped>() => {
                 let workspace = if action == Action::RunExperimentMatrix {
-                    Some(self.workspace()?)
+                    Some(self.workspace(None)?)
                 } else {
                     None
                 };
@@ -593,7 +612,7 @@ impl Session {
             return Ok(Reply {
                 panel: None,
                 value: Value::Null,
-                workspace: Some(self.workspace()?),
+                workspace: Some(self.workspace(None)?),
                 concordance: None,
                 packed: None,
             });
@@ -652,7 +671,7 @@ impl Session {
                 });
             }
         }
-        let mut value = self.call(action, payload, &mut *emit)?;
+        let (mut value, published) = self.invoke(action, payload, &mut *emit)?;
         if action == Action::LoadTable && payload["with_audit"] == true {
             let id = crate::model::field(payload, "project_id");
             let route = usize::try_from(payload["audit_route"].as_u64().unwrap_or(1))?.max(1);
@@ -693,7 +712,7 @@ impl Session {
                 self.manifest_cache.clear();
             }
             Some(
-                self.workspace()
+                self.workspace(published)
                     .context("操作已提交，刷新失败。请重新加载工作区，勿重复提交")?,
             )
         } else {

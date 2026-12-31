@@ -18,6 +18,24 @@ pub struct ProjectSource {
     id: String,
 }
 
+/// One command owns this value until it refreshes the workspace. Always
+/// compare the bytes on disk. File names, timestamps and lengths can repeat.
+pub(crate) struct PublishedManifest {
+    pub sha256: [u8; 32],
+    pub manifest: Value,
+}
+
+impl PublishedManifest {
+    fn read(self, path: &Path) -> Result<Value> {
+        use sha2::{Digest, Sha256};
+        let bytes = fs::read(path)?;
+        if <[u8; 32]>::from(Sha256::digest(&bytes)) == self.sha256 {
+            return Ok(self.manifest);
+        }
+        serde_json::from_slice(&bytes).with_context(|| format!("无法读取 {}", path.display()))
+    }
+}
+
 pub(crate) fn file(location: &Path) -> Result<Value> {
     serde_json::from_slice(&fs::read(location)?)
         .with_context(|| format!("无法读取 {}", location.display()))
@@ -99,9 +117,19 @@ impl ProjectSource {
     }
 
     pub fn project(&self) -> Result<(Value, Vec<Value>)> {
+        self.project_with(None)
+    }
+
+    pub(crate) fn project_with(
+        &self,
+        published: Option<PublishedManifest>,
+    ) -> Result<(Value, Vec<Value>)> {
         let path = self.root.join("project.json");
         let stamp = path.metadata()?.modified()?;
-        let mut manifest = file(&path)?;
+        let mut manifest = match published {
+            Some(recent) => recent.read(&path)?,
+            None => file(&path)?,
+        };
         ensure!(
             field(&manifest, "schema_version") == "2.0.0"
                 && manifest["id"] == self.id
@@ -503,6 +531,30 @@ mod tests {
         assert_eq!(payload(&z.finish().unwrap()).unwrap()[0]["term"], "甲");
         assert!(payload(&[0, 1]).is_err());
     }
+    #[test]
+    fn published_manifest_is_used_only_while_its_exact_bytes_are_current() -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("project.json");
+        let original = r#"{"note":"first"}"#;
+        fs::write(&path, original)?;
+        let committed = || PublishedManifest {
+            sha256: Sha256::digest(original.as_bytes()).into(),
+            manifest: serde_json::from_str(original).unwrap(),
+        };
+        let held = committed();
+        let note_address = held.manifest["note"].as_str().unwrap().as_ptr();
+        let read = held.read(&path)?;
+        assert_eq!(read["note"].as_str().unwrap().as_ptr(), note_address);
+        fs::write(&path, r#"{"note":"other"}"#)?;
+        assert_eq!(committed().read(&path)?["note"], "other");
+        fs::write(&path, b"broken JSON")?;
+        assert!(committed().read(&path).is_err());
+        fs::remove_file(&path)?;
+        assert!(committed().read(&path).is_err());
+        Ok(())
+    }
+
     #[test]
     fn only_count_previewable_tables() {
         let conn = Connection::open_in_memory().unwrap();
