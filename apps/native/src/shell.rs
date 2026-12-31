@@ -610,6 +610,11 @@ impl Studio {
             Op::ListImportTemplates => self.import_template_form(v, w, cx),
             Op::ListRunAttempts => self.attempts_detail(&v, w, cx),
             Op::ProfileArtifact => self.profile_detail(v, w, cx),
+            Op::PreviewPanel => {
+                if let Some(image) = reply.panel {
+                    self.show_panel(v, *image, w, cx)
+                }
+            }
             Op::TraceEvidence => self.trace_detail(v, w, cx),
             Op::PinEvidence => {
                 self.notice.done(format!(

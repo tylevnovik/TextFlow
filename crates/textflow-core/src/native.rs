@@ -10,6 +10,7 @@ pub mod concordance;
 mod corpus;
 mod dictionary;
 mod evidence;
+pub(crate) use evidence::panels::preview as preview_panel;
 mod experiments;
 mod mapping;
 pub(crate) mod models;
@@ -133,6 +134,7 @@ pub(crate) fn dispatch(
             | ExportDictionarySheet
             | ImportProjectFiles
             | ListRunAttempts
+            | PreviewPanel
             | ProfileArtifact
             | TraceEvidence
             | PinEvidence
@@ -181,6 +183,7 @@ pub(crate) fn dispatch(
             match action {
                 SaveProject => projects::save(dir, p, session),
                 ListRunAttempts => pipeline::attempts::list(&cfg.workspace, dir, key),
+                PreviewPanel => preview_panel(src, p, &session.control, emit).map(|r| r.0),
                 ProfileArtifact => {
                     evidence::profile::run(src, p, Task::start(&session.control, emit))
                 }

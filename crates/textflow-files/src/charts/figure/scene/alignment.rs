@@ -174,9 +174,10 @@ impl Alignment {
         }
         Ok(words.join("　"))
     }
-    pub(crate) fn legend_html(&self) -> Result<String> {
+    // Both page formats use the very same symbols and series order.
+    pub(crate) fn symbols(&self) -> Result<Vec<(String, &str)>> {
         if !self.legend {
-            return Ok(String::new());
+            return Ok(Vec::new());
         }
         let (s, _) = self.reference()?;
         let c = Canvas {
@@ -184,29 +185,41 @@ impl Alignment {
             marks: vec![],
             spec: s,
         };
-        let mut html = String::from(r#"<ul class="series-key" aria-label="共用图例">"#);
+        let mut symbols = Vec::new();
         for (i, g) in self.labels.iter().enumerate() {
             let color = c.color(i);
             let title = escape(g);
-            html.push_str(
-                r#"<li><svg width="46" height="24" viewBox="0 0 46 24" aria-hidden="true">"#,
-            );
+            let mut icon = String::new();
             if s.key == "trend_plot" {
                 let dash = s.publication.dash(i);
                 let _ = write!(
-                    html,
+                    icon,
                     r#"<path d="M0 12H46" stroke="{color}" stroke-width="3"{dash}/>"#
                 );
             }
             if matches!(s.key.as_str(), "value_plot" | "distribution_plot") {
                 let _ = write!(
-                    html,
+                    icon,
                     r#"<rect x="11" y="6" width="24" height="12" fill="{color}" rx="2"/>"#
                 );
             } else {
-                symbol(&mut html, i, 23., 12., 7., color, &title);
+                symbol(&mut icon, i, 23., 12., 7., color, &title);
             }
-            let _ = write!(html, "</svg><span>{title}</span></li>");
+            symbols.push((icon, g.as_str()));
+        }
+        Ok(symbols)
+    }
+    pub(crate) fn legend_html(&self) -> Result<String> {
+        if !self.legend {
+            return Ok(String::new());
+        }
+        let mut html = String::from(r#"<ul class="series-key" aria-label="共用图例">"#);
+        for (icon, label) in self.symbols()? {
+            let title = escape(label);
+            let _ = write!(
+                html,
+                r#"<li><svg width="46" height="24" viewBox="0 0 46 24" aria-hidden="true">{icon}</svg><span>{title}</span></li>"#
+            );
         }
         html.push_str("</ul>");
         Ok(html)

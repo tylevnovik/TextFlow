@@ -11,6 +11,16 @@ use std::{
 };
 use textflow_files::ReportPanel;
 
+fn page_width(c: &Value) -> Result<u16> {
+    let Some(v) = c.get("page_width_mm") else {
+        return Ok(ReportPanel::default_width());
+    };
+    v.as_u64()
+        .filter(|n| (60..=210).contains(n))
+        .map(|n| n as u16)
+        .context("整图宽度须为 60 至 210 毫米的整数")
+}
+
 pub(super) fn validate(plan: &Plan, node: &Node) -> Result<()> {
     let slots = PanelSlot::resolve(&plan.graph, node)?;
     let c = &node.config;
@@ -27,6 +37,7 @@ pub(super) fn validate(plan: &Plan, node: &Node) -> Result<()> {
         matches!(field(c, "layout_columns"), "1" | "2" | "3"),
         "每行可排一至三张图"
     );
+    page_width(c)?;
     let mut count = 0;
     for (s, _, port) in plan.inputs(node) {
         ensure!(
@@ -151,6 +162,7 @@ pub(super) fn compose(
             section: label.into(),
             section_note: field(config, "section_note").into(),
             layout_columns: cols,
+            page_width_mm: page_width(config)?,
             panel: i + 1,
             panel_title: if name.is_empty() {
                 source.label.clone()

@@ -230,6 +230,114 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
     Ok(())
 }
 impl Host {
+    async fn preview_group(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
+        let initial = self.update(cx, |s, w, cx| {
+            s.choose_result("report_panels".into(), w, cx);
+            s.export.clone()
+        })?;
+        self.ready(cx).await?;
+        self.frame(&format!("{prefix}-panel-table"), cx).await?;
+        self.click("preview-panel", 0, cx)?;
+        self.ready(cx).await?;
+        self.frame(&format!("{prefix}-panel-preview"), cx).await?;
+        let area = self.visible_target("form-illustration", 0, cx)?;
+        check_ink(
+            &self.output.join(format!("{prefix}-panel-preview.png")),
+            area,
+            self.update(cx, |_, w, _| w.scale_factor())?,
+        )?;
+        self.click("image-scale", 0, cx)?;
+        self.ready(cx).await?;
+        self.frame(&format!("{prefix}-panel-zoom"), cx).await?;
+        let before = area.center();
+        let after = before + point(area.size.width * 0.27, px(15.));
+        cx.update(|cx| {
+            self.h.update(cx, |_, w, cx| {
+                use capture::Pointer;
+                for (event, p) in [
+                    (Pointer::Move, before),
+                    (Pointer::Down, before),
+                    (Pointer::Drag, after),
+                    (Pointer::Up, after),
+                ] {
+                    event.dispatch(p, w, cx);
+                    w.draw(cx).clear(cx);
+                }
+            })
+        })?;
+        self.frame(&format!("{prefix}-panel-pan"), cx).await?;
+        // Compare only the plotted region. The floating coach, pointer
+        // and zoom button can change even if a picture never moved.
+        let scale = self.update(cx, |_, w, _| w.scale_factor())?;
+        let coord = |n: Pixels| (n.as_f32() * scale).round() as u32;
+        let one = |name: &str| {
+            ::image::open(self.output.join(format!("{prefix}-panel-{name}.png"))).map(|v| {
+                v.crop_imm(
+                    coord(area.left() + area.size.width * 0.10),
+                    coord(area.top() + area.size.height * 0.10),
+                    coord(area.size.width * 0.80),
+                    coord(area.size.height * 0.80),
+                )
+                .to_rgb8()
+            })
+        };
+        let zoom = one("zoom")?;
+        for name in ["preview", "pan"] {
+            let image = one(name)?;
+            let changed = image
+                .pixels()
+                .zip(zoom.pixels())
+                .filter(|(a, b)| a.0.iter().zip(b.0).any(|(x, y)| x.abs_diff(y) > 30))
+                .count();
+            ensure!(
+                changed > 300,
+                "panel {name} vs zoom had only {changed} changed pixels"
+            );
+        }
+        self.click("image-scale", 0, cx)?;
+        self.ready(cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.export == initial
+                && s.analysis.key == "report_panels"
+                && s.editor.is_none())?,
+            "dismissed panel changed the selected result or receipt"
+        );
+        self.click("preview-panel", 0, cx)?;
+        self.ready(cx).await?;
+        self.submit(cx).await?;
+        let receipt = self
+            .update(cx, |s, _, _| s.export.clone())?
+            .context("no composition export receipt")?;
+        let files = rows(&receipt["files"]);
+        ensure!(
+            files.len() == 2 && files.iter().all(|f| f["chart_table"] == "report_panels"),
+            "expected exactly a combined PNG and SVG"
+        );
+        for file in files {
+            let path = field(file, "path");
+            if file["format"] == "svg" {
+                let html = std::fs::read_to_string(path)?;
+                ensure!(
+                    html.matches("<svg ").count() == 3
+                        && html.contains("同一篇中的多次出现分别计算。")
+                        && html.contains("一个词在每篇论文中最多计一次。"),
+                    "composition SVG contents"
+                );
+            } else {
+                let (w, h) = ::image::image_dimensions(path)?;
+                ensure!(
+                    file["format"] == "png" && w == 2142 && h > 630,
+                    "incorrect print size: {w} × {h}"
+                );
+            }
+        }
+        self.frame(&format!("{prefix}-panel-saved"), cx).await?;
+        self.key("escape", cx)?;
+        self.ready(cx).await
+    }
+
     async fn check_marked_export(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
         let (count, expected) =
             self.update(cx, |s, _, _| (s.record_count(), s.analysis.marked_rows()))?;
@@ -654,6 +762,7 @@ impl Host {
             capture::resize(self.h, size, cx).await?;
             self.ready(cx).await?;
             self.document_route(prefix, cx).await?;
+            self.preview_group(prefix, cx).await?;
             for key in [
                 "trend_plot",
                 "scatter_plot",

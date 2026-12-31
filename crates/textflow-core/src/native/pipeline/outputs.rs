@@ -21,7 +21,7 @@ use std::{
     time::Instant,
 };
 use textflow_compute::RunControl;
-use textflow_files::{Formats, Report};
+use textflow_files::{Formats, PanelComposition, Report};
 use textflow_kernels::runtime;
 
 pub struct Export {
@@ -132,6 +132,17 @@ pub(super) fn can_overlap(
     workers: usize,
     available: Option<u64>,
 ) -> bool {
+    // A page can have up to eight rows. Schedule it after archiving,
+    // then check its exact raster dimensions against the live budget.
+    if plan.ordered().any(|n| {
+        n.node_type == "save_png"
+            && enabled(n)
+            && plan
+                .inputs(n)
+                .any(|(s, _, _)| s.node_type == "compose_report")
+    }) {
+        return false;
+    }
     let Some(free) = available else {
         return token_count < 2_000_000;
     };
@@ -261,10 +272,46 @@ pub(super) fn write<'a>(
         let rename = !prefix.is_empty() && prefix != default;
         let mut files = vec![];
         let mut tickets = vec![];
-        let (paths, reused) =
-            view.write_configured(&target, formats, dpi, settings, Some(cache), &|| {
-                Ok(delivery.control.memory_budget()?.usable_bytes)
-            })?;
+        let available = || Ok(delivery.control.memory_budget()?.usable_bytes);
+        let check = || delivery.control.check();
+        let (mut paths, mut reused) =
+            view.write_configured(&target, formats, dpi, settings, Some(cache), &available)?;
+        if formats.images() {
+            // Resolve a page's inputs from its actual edges. Only a separate
+            // direct edge to the sink should also emit the standalone file.
+            for (layout, port, _) in plan
+                .inputs(node)
+                .filter(|(n, _, _)| n.node_type == "compose_report" && !n.bypassed())
+            {
+                let key = plan.result_key(layout, port);
+                let allowed = plan.output_keys(layout);
+                let table = view
+                    .sheets
+                    .iter()
+                    .find(|t| t.key == key)
+                    .context("未取得组合报告的面板清单")?;
+                let mut page = PanelComposition::new(table)?;
+                ensure!(
+                    allowed.len() == table.count,
+                    "组合图与实际连线的图表数量不同"
+                );
+                while let Some(k) = page.next_source() {
+                    check()?;
+                    ensure!(allowed.contains(k), "组合报告包含未接入的图表");
+                    let source = report
+                        .sheets
+                        .iter()
+                        .find(|t| t.key == k)
+                        .context("未取得组合图需要的完整来源表")?;
+                    page.add(source)?;
+                }
+                let (group, hits) =
+                    page.finish()?
+                        .save(&target, formats, dpi, Some(cache), &available, &check)?;
+                paths.extend(group);
+                reused += hits;
+            }
+        }
         let table_keys = view
             .sheets
             .iter()
@@ -462,6 +509,17 @@ pub(in crate::native) fn export(
         latest
     };
     let formats = crate::export::parse_formats(p, false)?;
+    let preview = p.get("panel_preview");
+    if let Some(receipt) = preview {
+        ensure!(
+            scope == "current"
+                && textflow_compute::result_base(current) == "report_panels"
+                && receipt["result_key"] == current
+                && receipt["run_id"] == run_id
+                && crate::export::images_only(&formats),
+            "预览与要保存的组合图不匹配，请重新打开"
+        );
+    }
     if run["status"] == "partial" && formats.contains(&"html") && scope != "original" {
         ensure!(
             !run_id.is_empty() && field(p, "confirm_partial_run") == run_id,
@@ -497,7 +555,11 @@ pub(in crate::native) fn export(
                 run,
                 stage,
                 fmt,
-                (&selection, subset.as_ref().map(|s| s.rows.as_slice())),
+                archive::Selection {
+                    tables: &selection,
+                    indices: subset.as_ref().map(|s| s.rows.as_slice()),
+                    preview,
+                },
                 field(&manifest, "name"),
                 &mut task,
             )? {

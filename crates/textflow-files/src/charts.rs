@@ -51,13 +51,30 @@ pub(crate) struct Chart {
     pub width_mm: u16,
     // Only needed for simultaneous PNG and HTML. A separate PNG may show
     // individual document labels beyond the HTML table preview.
-    html_svg: Option<String>,
+    pub(crate) html_svg: Option<String>,
+    /// Logical view box for a multi-panel sheet. Ordinary charts are 1200 × 740.
+    pub(crate) page: Option<(u32, u32)>,
     // Only axis charts inside HTML reports. This retains typed marks, not
     // the complete source table or its repeated serialized configuration.
     pub(crate) axis_data: Option<std::sync::Arc<figure::scene::PanelData>>,
 }
 
 impl Chart {
+    fn pixels(&self, dpi: u32, width_mm: u16) -> (u32, u32) {
+        let fixed = dimensions(dpi, width_mm);
+        let Some((w, h)) = self.page else {
+            return fixed;
+        };
+        let height = (u64::from(fixed.0) * u64::from(h) + u64::from(w / 2)) / u64::from(w);
+        (fixed.0, u32::try_from(height).unwrap_or(u32::MAX))
+    }
+    pub(crate) fn workspace_preview(&self, dpi: u32) -> u64 {
+        raster_memory(self.pixels(dpi, 0))
+    }
+    pub(crate) fn workspace(&self, dpi: u32) -> u64 {
+        raster_memory(self.pixels(dpi, self.width_mm))
+    }
+
     pub(crate) fn embedded(&self) -> &str {
         self.html_svg.as_deref().unwrap_or(&self.svg)
     }
@@ -373,6 +390,7 @@ fn render_sheet(
                 width_mm: 0,
                 html_svg: None,
                 axis_data: None,
+                page: None,
                 key: id.into(),
                 svg: ranking(name, caption, &ranks, PALETTE[2], top_n),
             });
@@ -429,6 +447,7 @@ fn render_sheet(
                     width_mm: 0,
                     html_svg: None,
                     axis_data: None,
+                    page: None,
                     key: "clusters".into(),
                     svg,
                 });
@@ -462,6 +481,7 @@ fn render_sheet(
             width_mm: 0,
             html_svg: None,
             axis_data: None,
+            page: None,
             key: key.into(),
             svg: ranking(title, unit, &records, PALETTE[color], top_n),
         });
@@ -508,7 +528,9 @@ pub fn png_workspace(dpi: u32) -> u64 {
 }
 
 pub fn png_workspace_for(dpi: u32, width_mm: u16) -> u64 {
-    let (width, height) = dimensions(dpi, width_mm);
+    raster_memory(dimensions(dpi, width_mm))
+}
+fn raster_memory((width, height): (u32, u32)) -> u64 {
     u64::from(width)
         .saturating_mul(u64::from(height))
         .saturating_mul(8)
@@ -516,9 +538,11 @@ pub fn png_workspace_for(dpi: u32, width_mm: u16) -> u64 {
 }
 
 pub(crate) fn png(chart: &Chart, path: &Path, dpi: u32) -> Result<()> {
-    render_png(chart, File::create_new(path)?, dpi)
+    let pixels = rasterize(chart, dpi, chart.width_mm)?;
+    encode_png(&pixels, File::create_new(path)?, dpi)
 }
 
+#[cfg(test)]
 fn render_png(chart: &Chart, out: impl std::io::Write, dpi: u32) -> Result<()> {
     raster(chart, out, dpi, chart.width_mm)
 }
@@ -528,16 +552,23 @@ fn preview_png(chart: &Chart, out: impl std::io::Write) -> Result<()> {
     raster(chart, out, 192, 0)
 }
 
-fn rasterize(chart: &Chart, dpi: u32, width_mm: u16) -> Result<tiny_skia::Pixmap> {
+pub(crate) fn rasterize(chart: &Chart, dpi: u32, width_mm: u16) -> Result<tiny_skia::Pixmap> {
     anyhow::ensure!(
         (72..=1200).contains(&dpi) && (width_mm == 0 || (60..=210).contains(&width_mm)),
         "请检查图表尺寸或 DPI"
     );
+    let (width, height) = chart.pixels(dpi, width_mm);
+    anyhow::ensure!(
+        width > 0
+            && height > 0
+            && width.max(height) <= 32768
+            && u64::from(width) * u64::from(height) <= 100_000_000,
+        "整图尺寸 {width} × {height} 像素过大。请降低 DPI、增加每行图数或改用 SVG"
+    );
     let tree = usvg::Tree::from_str(&chart.svg, &svg_options())?;
-    let (width, height) = dimensions(dpi, width_mm);
     // usvg resolves millimetres to CSS pixels. Scale the resolved viewport
     // once, independent of the global installation's logical DPI.
-    let transform = if chart.width_mm == 0 {
+    let transform = if chart.width_mm == 0 && chart.page.is_none() {
         let scale = dpi as f32 * 1.5 / 320.;
         tiny_skia::Transform::from_scale(scale, scale)
     } else {
@@ -554,6 +585,9 @@ fn rasterize(chart: &Chart, dpi: u32, width_mm: u16) -> Result<tiny_skia::Pixmap
 
 fn raster(chart: &Chart, out: impl std::io::Write, dpi: u32, width_mm: u16) -> Result<()> {
     let pixels = rasterize(chart, dpi, width_mm)?;
+    encode_png(&pixels, out, dpi)
+}
+fn encode_png(pixels: &tiny_skia::Pixmap, out: impl std::io::Write, dpi: u32) -> Result<()> {
     let (width, height) = (pixels.width(), pixels.height());
     let pp_meter = (dpi as f64 / 0.0254).round() as u32;
     let mut out = BufWriter::new(out);

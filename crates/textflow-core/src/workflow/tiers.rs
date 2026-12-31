@@ -122,7 +122,10 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             | "bar_order" | "x_range" | "y_range" | "x_log" | "y_log" | "moving" | "keep_label"
             | "outgoing_only" | "lower_field" | "upper_field",
         ) if kind.ends_with("_chart") => Advanced,
-        ("compose_report", "panel_axes" | "common_legend" | "comparison_basis") => Advanced,
+        (
+            "compose_report",
+            "page_width_mm" | "panel_axes" | "common_legend" | "comparison_basis",
+        ) => Advanced,
         ("map_terms", "minimum" | "term_group_field")
         | ("sort_rows", "keep_ties")
         | ("convert_column" | "derive_column", "invalid") => Advanced,

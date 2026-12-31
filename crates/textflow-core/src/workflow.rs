@@ -265,7 +265,8 @@ impl Compatibility {
             return source == target
                 || target == "AnyAnalysisResult"
                 || target == "AnyTable"
-                || (matches!(source, "TermFigure" | "Figure") && target == "AnyRenderable");
+                || (matches!(source, "TermFigure" | "Figure" | "ReportLayout")
+                    && target == "AnyRenderable");
         }
         if target == "SemanticInput" {
             return matches!(source, "TokenCorpus" | "FilteredTokenCorpus");

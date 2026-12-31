@@ -33,6 +33,7 @@ pub enum Action {
     StoreTableSource,
     ListRunAttempts,
     TraceEvidence,
+    PreviewPanel,
     ProfileArtifact,
     PinEvidence,
     RunWorkflow,
@@ -102,6 +103,7 @@ impl Action {
                 | Self::StoreTableSource
                 | Self::TraceEvidence
                 | Self::ProfileArtifact
+                | Self::PreviewPanel
                 | Self::PinEvidence
                 | Self::InstallModel
                 | Self::VerifyModel
@@ -142,6 +144,7 @@ impl Action {
                     | Self::ListRunAttempts
                     | Self::TraceEvidence
                     | Self::ProfileArtifact
+                    | Self::PreviewPanel
                     | Self::InspectSources
                     | Self::InspectTableSource
                     | Self::LoadTable
@@ -160,8 +163,29 @@ impl Action {
     }
 }
 
+/// Premultiplied pixels prepared on the project worker, ready for the
+/// desktop renderer without a second decode on the event loop.
+pub struct PagePreview {
+    pub width: u32,
+    pub height: u32,
+    pub bgra: Vec<u8>,
+}
+impl From<crate::figure::Screen> for PagePreview {
+    fn from(mut image: crate::figure::Screen) -> Self {
+        for pixel in image.rgba.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        Self {
+            width: image.width,
+            height: image.height,
+            bgra: image.rgba,
+        }
+    }
+}
+
 pub struct Reply {
     pub value: Value,
+    pub panel: Option<Box<PagePreview>>,
     pub workspace: Option<Box<Workspace>>,
     /// Transfer a read-only concordance to the native view without building
     /// another JSON representation of all matching tokens and documents.
@@ -524,6 +548,7 @@ impl Session {
                     _ => format!("{e:#}"),
                 };
                 Ok(Reply {
+                    panel: None,
                     value: json!({"stopped":true,"message":message}),
                     workspace,
                     concordance: None,
@@ -548,8 +573,25 @@ impl Session {
         payload: &Value,
         emit: &mut dyn FnMut(Progress),
     ) -> Result<Reply> {
+        if action == Action::PreviewPanel {
+            let source = self
+                .source
+                .as_ref()
+                .filter(|s| s.matches(crate::model::field(payload, "project_id")))
+                .context("当前项目已切换，请重新选择组合图")?;
+            let (value, panel) =
+                crate::native::preview_panel(source, payload, &self.workflows.control, emit)?;
+            return Ok(Reply {
+                value,
+                panel: Some(Box::new(panel.into())),
+                workspace: None,
+                concordance: None,
+                packed: None,
+            });
+        }
         if action == Action::LoadWorkspace {
             return Ok(Reply {
+                panel: None,
                 value: Value::Null,
                 workspace: Some(self.workspace()?),
                 concordance: None,
@@ -561,6 +603,7 @@ impl Session {
             let (handle, value, packed) = crate::native::SavedCounts::load(source, payload)?;
             self.counts = Some(handle);
             return Ok(Reply {
+                panel: None,
                 value,
                 packed: Some(packed),
                 workspace: None,
@@ -574,6 +617,7 @@ impl Session {
                 std::sync::Arc::downgrade(&data),
             ));
             return Ok(Reply {
+                panel: None,
                 value: Value::Null,
                 workspace: None,
                 packed: None,
@@ -600,6 +644,7 @@ impl Session {
             };
             if let Some(table) = data {
                 return Ok(Reply {
+                    panel: None,
                     value: json!({"key":key,"row_count":table.len()}),
                     workspace: None,
                     concordance: None,
@@ -655,6 +700,7 @@ impl Session {
             None
         };
         Ok(Reply {
+            panel: None,
             value,
             workspace,
             concordance: None,

@@ -666,6 +666,7 @@ fn render(spec: &Spec, kind: Family, data: &[Datum], rows: &[Value]) -> Result<(
         key: key.clone(),
         html_svg: None,
         axis_data: None,
+        page: None,
         width_mm: spec.publication.figure_width_mm,
         svg: spec.publication.frame(&title, &subtitle, &c.svg),
     };

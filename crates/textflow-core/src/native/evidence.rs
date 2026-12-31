@@ -26,6 +26,7 @@ use textflow_compute::{
 };
 
 mod forward;
+pub(super) mod panels;
 pub(super) mod profile;
 mod related;
 mod versions;

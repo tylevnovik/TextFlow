@@ -40,6 +40,18 @@ fn independent_and_linked_ntrs_panels_keep_inputs_and_recover_scales_on_reissue(
         c.edge(&t, "trend_plot", &compose, "figures_in")?;
     }
     c.edge(&compose, "report_panels", &out, "report_in")?;
+    let svg = c.node("save_svg", json!({}));
+    let png = c.node("save_png", json!({"chart_dpi":160}));
+    c.edge(&compose, "report_panels", &svg, "render_in")?;
+    c.edge(&compose, "report_panels", &png, "render_in")?;
+    let child =
+        c.g.nodes
+            .iter()
+            .find(|n| n.node_type == "trend_chart")
+            .unwrap()
+            .node_id
+            .clone();
+    c.edge(&child, "trend_plot", &svg, "render_in")?;
     c.run()?;
     assert_eq!(c.last()["status"], "completed", "{}", c.last()["errors"]);
     let before = [c.stored("trend_plot")?, c.stored("trend_plot__2")?];
@@ -91,12 +103,73 @@ fn independent_and_linked_ntrs_panels_keep_inputs_and_recover_scales_on_reissue(
         start.split("<div class=\"plots").next().unwrap().to_owned()
     };
     let first = check(&browser(&c)?);
+    let root = &c.ws.active_summary().unwrap().path;
+    let files = rows(&c.ws.current_project.as_ref().unwrap().results["report_files"])
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        files.iter().filter(|s| s.ends_with(".svg")).count(),
+        2,
+        "{files:?}"
+    );
+    assert_eq!(files.iter().filter(|s| s.ends_with(".png")).count(), 1);
+    let path = |ext: &str| {
+        root.join(
+            files
+                .iter()
+                .find(|s| s.ends_with(ext))
+                .expect("missing image"),
+        )
+    };
+    let composed = std::fs::read_to_string(path("report_panels.svg"))?;
+    assert!(
+        composed.contains("170mm")
+            && composed.contains("两词的年度次数")
+            && composed.contains("共用横轴")
+    );
+    assert_eq!(composed.matches("<svg ").count(), 3);
+    let image = std::fs::read(path("report_panels.png"))?;
+    assert_eq!(u32::from_be_bytes(image[16..20].try_into()?), 1071);
+    assert!(u32::from_be_bytes(image[20..24].try_into()?) > 340);
     let run = c.last()["run_id"].clone();
     c.open()?;
     let request = json!({"project_id":c.pid,"scope":"rebuild","formats":["html"],"run_id":run});
     let r = c.session.execute(ExportProject, &request, |_| {})?.value;
     let rebuilt = std::fs::read_to_string(field(&r["files"][0], "path"))?;
     assert_eq!(first, check(&rebuilt));
+    let artifact = rows(&c.last()["artifacts"])
+        .iter()
+        .find(|a| a["result_key"] == "report_panels")
+        .unwrap();
+    let preview = json!({"project_id":c.pid,"run_id":run,"result_key":"report_panels","artifact_id":artifact["artifact_id"]});
+    let reply = c.session.execute(PreviewPanel, &preview, |_| {})?;
+    let screen = reply.panel.context("missing page preview")?;
+    assert!(screen.width > 1000 && screen.height > 350);
+    assert_eq!(
+        screen.bgra.len(),
+        (screen.width * screen.height * 4) as usize
+    );
+    assert_eq!(reply.value["count"], 2);
+    let mut save = json!({"project_id":c.pid,"run_id":run,"current_table":"report_panels","scope":"current","formats":["png","svg"],"panel_preview":reply.value});
+    let saved = c.session.execute(ExportProject, &save, |_| {})?.value;
+    assert_eq!(rows(&saved["files"]).len(), 2);
+    for f in rows(&saved["files"]) {
+        assert_eq!(f["chart_table"], "report_panels");
+        if f["format"] == "svg" {
+            assert_eq!(composed, std::fs::read_to_string(field(f, "path"))?);
+        }
+    }
+    save["panel_preview"]["digest"] = "stale".into();
+    assert!(c.session.execute(ExportProject, &save, |_| {}).is_err());
+    let current = json!({"project_id":c.pid,"run_id":run,"scope":"current","current_table":"report_panels","formats":["html","svg"]});
+    let saved = c.session.execute(ExportProject, &current, |_| {})?.value;
+    assert_eq!(rows(&saved["files"]).len(), 2);
+    let html = rows(&saved["files"])
+        .iter()
+        .find(|f| f["format"] == "html")
+        .context("missing panel report")?;
+    assert_eq!(first, check(&std::fs::read_to_string(field(html, "path"))?));
     Ok(())
 }
 

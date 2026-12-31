@@ -38,6 +38,10 @@ pub struct ArchiveWriter<'a> {
     book: Option<StreamBook>,
     charts: Vec<charts::Chart>,
     chart_sources: Vec<String>,
+    // Sources needed only for an embedded HTML panel must not turn into
+    // extra images or tables in a single-result download.
+    inline: Vec<(String, charts::Chart)>,
+    pages: Vec<charts::Chart>,
     preview: Vec<Preview>,
     files: Vec<PathBuf>,
     seen: HashSet<String>,
@@ -66,6 +70,8 @@ impl<'a> Report<'a> {
             book: formats.xlsx.then(StreamBook::new),
             charts: vec![],
             chart_sources: vec![],
+            inline: vec![],
+            pages: vec![],
             preview: vec![],
             files: vec![],
             seen: HashSet::new(),
@@ -171,6 +177,25 @@ impl ArchiveWriter<'_> {
 
         Ok(())
     }
+    /// Supply an already verified composition after the selected tables.
+    pub fn add_page(&mut self, page: PanelComposition) -> Result<()> {
+        if self.formats.html {
+            for (key, chart) in page.children() {
+                if !self.seen.contains(key) && !self.inline.iter().any(|(k, _)| k == key) {
+                    self.inline.push((key.into(), chart.clone()));
+                }
+            }
+        }
+        if self.formats.images() {
+            let chart = page.finish()?.into_chart();
+            ensure!(
+                self.seen.contains(&chart.key) && !self.pages.iter().any(|c| c.key == chart.key),
+                "组合图与所选的结果表不一致"
+            );
+            self.pages.push(chart);
+        }
+        Ok(())
+    }
     pub fn finish(self) -> Result<Vec<PathBuf>> {
         self.finish_checked(&|| Ok(()))
     }
@@ -196,8 +221,10 @@ impl ArchiveWriter<'_> {
     ) -> Result<Vec<OutputFile>> {
         let Self {
             book,
-            charts,
-            chart_sources,
+            mut charts,
+            mut chart_sources,
+            inline,
+            pages,
             preview,
             mut files,
             seen,
@@ -240,6 +267,11 @@ impl ArchiveWriter<'_> {
                 notes: self.notes,
                 sheets: views,
             };
+            let selected = charts.len();
+            for (key, child) in inline {
+                charts.push(child);
+                chart_sources.push(key);
+            }
             report.html(
                 &path,
                 Some((&charts, &chart_sources)),
@@ -247,7 +279,13 @@ impl ArchiveWriter<'_> {
                 ExportOptions::default().preview_rows,
                 None,
             )?;
+            charts.truncate(selected);
+            chart_sources.truncate(selected);
             files.push(path)
+        }
+        for chart in pages {
+            chart_sources.push(chart.key.clone());
+            charts.push(chart);
         }
         check()?;
         let mut files = files

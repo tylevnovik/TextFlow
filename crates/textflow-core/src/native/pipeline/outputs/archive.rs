@@ -139,12 +139,21 @@ fn decode_checked(
     })
 }
 
+pub(super) struct Selection<'a> {
+    pub tables: &'a [&'a crate::export::Table],
+    pub indices: Option<&'a [usize]>,
+    pub preview: Option<&'a Value>,
+}
 pub(super) fn write(
     src: &ProjectSource,
     run: &Value,
     stage: &Path,
     formats: Formats,
-    (selection, indices): (&[&crate::export::Table], Option<&[usize]>),
+    Selection {
+        tables: selection,
+        indices,
+        preview,
+    }: Selection<'_>,
     project: &str,
     task: &mut Task<'_>,
 ) -> Result<Vec<textflow_files::OutputFile>> {
@@ -270,6 +279,23 @@ pub(super) fn write(
     let mut output = report.archive(stage, formats, 320)?;
     add_tables(&mut output, tables, control, indices)?;
     task.step(0.86, "整理历史结果与输出文件")?;
+    if formats.images() || formats.html {
+        for table in selection
+            .iter()
+            .filter(|t| textflow_compute::result_base(&t.key) == "report_panels")
+        {
+            ensure!(
+                indices.is_none(),
+                "请导出完整的组合图，或只选 CSV、Excel 保存面板清单里的部分行"
+            );
+            let (page, receipt) =
+                crate::native::evidence::panels::archived_page(&tx, run, &table.key, control)?;
+            if let Some(expected) = preview {
+                ensure!(expected == &receipt, "组合图已与预览不同，请重新核对后保存");
+            }
+            output.add_page(page)?;
+        }
+    }
     runtime::install(|| {
         output.finish_files(&|| control.check(), &|| {
             Ok(control.memory_budget()?.usable_bytes)

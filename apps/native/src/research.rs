@@ -1,6 +1,7 @@
 use super::*;
 mod evidence;
 mod inspector;
+mod panels;
 mod profile;
 #[derive(Default)]
 pub struct History {
@@ -265,6 +266,7 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.read_artifact(true, w, cx))),
                 )
             })
+            .when(self.has_panel(), |d| d.child(self.panel_button(p, cx)))
             .when(self.can_profile(), |d| d.child(self.profile_button(p, cx)))
             .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
             .when(tab == 0, |d| d.child(attempts()))

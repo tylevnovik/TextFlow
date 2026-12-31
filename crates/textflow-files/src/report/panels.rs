@@ -1,9 +1,11 @@
 //! A composition stores references to figure tables in the same run. A row
 //! can place a chart the exporter already selected, never fetch a table, load
 //! HTML or reference a path. Keep the archived chart geometry unchanged.
+mod publication;
 use super::{Sheet, charts::Chart, escape};
 use crate::figure::scene::{Alignment, Link};
 use anyhow::{Context, Result, ensure};
+pub use publication::{PanelComposition, PanelFigure};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, io::Write};
 
@@ -12,6 +14,8 @@ pub struct ReportPanel {
     pub section: String,
     pub section_note: String,
     pub layout_columns: u8,
+    #[serde(default = "ReportPanel::default_width")]
+    pub page_width_mm: u16,
     pub panel: usize,
     pub panel_title: String,
     pub caption: String,
@@ -31,10 +35,14 @@ pub struct ReportPanel {
 }
 impl ReportPanel {
     pub const MAX: usize = 8;
+    pub const fn default_width() -> u16 {
+        170
+    }
     pub const COLUMNS: &[&str] = &[
         "section",
         "section_note",
         "layout_columns",
+        "page_width_mm",
         "panel",
         "panel_title",
         "caption",
@@ -51,6 +59,33 @@ impl ReportPanel {
     pub fn is_sheet(key: &str) -> bool {
         key.split_once("__").map_or(key, |(base, _)| base) == "report_panels"
     }
+}
+
+fn validate(panels: &[ReportPanel]) -> Result<()> {
+    ensure!(
+        (1..=ReportPanel::MAX).contains(&panels.len()),
+        "请连接 1 至 8 张图"
+    );
+    let mut seen = HashSet::new();
+    let first = &panels[0];
+    for (i, p) in panels.iter().enumerate() {
+        ensure!(
+            p.panel == i + 1
+                && seen.insert(&p.source_key)
+                && (1..=3).contains(&p.layout_columns)
+                && p.layout_columns == first.layout_columns
+                && (60..=210).contains(&p.page_width_mm)
+                && p.page_width_mm == first.page_width_mm
+                && p.section == first.section
+                && p.section_note == first.section_note
+                && p.panel_axes == first.panel_axes
+                && p.common_legend == first.common_legend
+                && p.scale_summary == first.scale_summary
+                && p.comparison_basis == first.comparison_basis,
+            "请核对组合报告的面板顺序、来源和共用设置"
+        );
+    }
+    Ok(())
 }
 
 fn source_data<'a>(
@@ -87,27 +122,16 @@ pub(super) fn write(
         .filter(|s| ReportPanel::is_sheet(s.key) && s.count > 0)
     {
         ensure!(table.count <= ReportPanel::MAX, "组合报告超过面板上限");
-        let mut seen = HashSet::new();
         let panels = (0..table.count)
             .map(|i| -> Result<ReportPanel> {
                 serde_json::from_value(table.row(i)?.into_owned()).context("组合报告缺少面板说明")
             })
             .collect::<Result<Vec<_>>>()?;
+        validate(&panels)?;
         let first = &panels[0];
         let mut alignment = Alignment::new(first.panel_axes, first.common_legend);
         let present = panels.iter().all(|p| sources.contains(&p.source_key));
-        for (i, p) in panels.iter().enumerate() {
-            ensure!(
-                p.panel == i + 1
-                    && seen.insert(&p.source_key)
-                    && (1..=3).contains(&p.layout_columns)
-                    && p.layout_columns == first.layout_columns
-                    && p.panel_axes == first.panel_axes
-                    && p.common_legend == first.common_legend
-                    && p.scale_summary == first.scale_summary
-                    && p.comparison_basis == first.comparison_basis,
-                "请核对组合报告的面板顺序、来源和共用设置"
-            );
+        for p in &panels {
             if present && alignment.enabled() {
                 let idx = sources
                     .iter()

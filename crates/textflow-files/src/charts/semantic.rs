@@ -307,6 +307,7 @@ pub(super) fn render(
         svg,
         html_svg,
         axis_data: None,
+        page: None,
     }))
 }
 

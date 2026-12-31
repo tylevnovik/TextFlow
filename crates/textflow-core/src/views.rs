@@ -140,7 +140,7 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
             ],
         ),
         "compose_report" => (
-            "将 1 至 8 张图排进同一节，双击核对顺序和图注。把结果接到「保存 HTML 报告」生成离线网页。",
+            "将 1 至 8 张图排进同一节，核对顺序和图注。运行后可预览整图，也可接到 PNG、SVG 或 HTML 节点。",
             Some(("figures_in", "FigureInput", "图表")),
             "report_panels",
             "ReportLayout",
@@ -150,6 +150,12 @@ fn definition(kind: &str, title: &str, order: usize) -> Value {
                     "layout_columns",
                     "每行图数",
                     &[("2", "双列"), ("1", "单列"), ("3", "三列")],
+                ),
+                param(
+                    "page_width_mm",
+                    "整图宽度（毫米）",
+                    json!(textflow_files::ReportPanel::default_width()),
+                    "60 至 210 毫米。导出 PNG 和 SVG 时按整图宽度等比缩放。HTML 随窗口宽度排版。",
                 ),
                 param(
                     "section_note",

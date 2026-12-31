@@ -66,7 +66,10 @@ fn validate_node(plan: &Plan, node: &Node) -> Result<()> {
             ensure!(!s.bypassed(), "「{}」的上游已停用", node.label);
             ensure!(
                 !matches!(kind, "save_png" | "save_svg")
-                    || matches!(s.node_type.as_str(), "word_cloud" | "ranking_chart")
+                    || matches!(
+                        s.node_type.as_str(),
+                        "word_cloud" | "ranking_chart" | "compose_report"
+                    )
                     || textflow_compute::frame::object::operation(&s.node_type)
                         .is_some_and(|o| o.role == "Figure"),
                 "请先连接可绘图的视图节点，再导出图片"

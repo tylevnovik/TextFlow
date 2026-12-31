@@ -90,6 +90,7 @@ pub struct Item {
     choice_hint: Option<fn(&str) -> &'static str>,
     paired_rows: Option<Rc<[[String; 2]]>>,
     comparison: Option<Rc<comparison::Columns>>,
+    picture: Option<(std::sync::Arc<RenderImage>, f32)>,
     expandable: bool,
     pub required: bool,
 }
@@ -111,8 +112,19 @@ impl Item {
             choice_hint: None,
             paired_rows: None,
             comparison: None,
+            picture: None,
             expandable: false,
             required: false,
+        }
+    }
+    pub(crate) fn illustration(
+        label: &str,
+        image: std::sync::Arc<RenderImage>,
+        ratio: f32,
+    ) -> Self {
+        Self {
+            picture: Some((image, ratio)),
+            ..Self::note(label, "")
         }
     }
     pub fn keyed(mut self, key: &str) -> Self {
@@ -454,6 +466,7 @@ pub struct Editor {
     // A switch, added rule or validation message must not move the dialog
     // under the pointer. The body scrolls inside this fixed frame.
     node_height: Option<f32>,
+    image_zoom: f32,
 }
 
 impl Editor {
@@ -536,6 +549,7 @@ impl Editor {
             guide: Default::default(),
             coach: None,
             node_height: None,
+            image_zoom: 1.,
         };
         if editor.form.node.is_some() {
             editor.node_height = Some(editor.preferred_height());
@@ -885,6 +899,33 @@ impl Editor {
                                 ),
                         )
                     }
+                    _ if item.picture.is_some() => {
+                        let (image, ratio) = item.picture.as_ref().unwrap();
+                        let scene = gpui_liquid_glass::ImageView::new(
+                            "form-illustration",
+                            item.label.clone(),
+                            image.clone(),
+                        )
+                        .radius(0.)
+                        .zoom(
+                            self.image_zoom,
+                            cx.listener(|s, level: &f32, _, cx| {
+                                if let Some(e) = s.editor.as_mut() {
+                                    e.image_zoom = *level;
+                                    cx.notify();
+                                }
+                            }),
+                        );
+                        content.child(
+                            studio.orb_resting_control(
+                                div()
+                                    .w_full()
+                                    .aspect_ratio(*ratio)
+                                    .relative()
+                                    .child(div().absolute().inset_0().child(scene)),
+                            ),
+                        )
+                    }
                     _ => {
                         let raw = item.value.clone();
                         content
@@ -984,8 +1025,18 @@ impl Editor {
         let library = self.form.library.as_deref();
         let viewport = w.viewport_size();
         let library_size = library.map(|l| l.dimensions(viewport.width.as_f32()));
+        let illustration = self
+            .form
+            .fields
+            .iter()
+            .find_map(|f| f.picture.as_ref().map(|(_, r)| *r));
         let (width, max_h) = if let Some((width, _, _)) = library_size {
             (width, (viewport.height.as_f32() - 36.).clamp(236., 744.))
+        } else if illustration.is_some() {
+            (
+                (viewport.width.as_f32() - 48.).min(1120.),
+                (viewport.height.as_f32() - 44.).clamp(236., 990.),
+            )
         } else {
             (
                 (if node.is_some() { 688f32 } else { 610f32 }).min(viewport.width.as_f32() - 56.),
@@ -996,6 +1047,7 @@ impl Editor {
         let edit = matches!(&self.form.intent, Intent::Edit(_));
         let height = library_size
             .map(|(_, h, _)| h)
+            .or_else(|| illustration.map(|r| (width - 48.) / r + 196.))
             .or(self.node_height)
             .unwrap_or_else(|| {
                 self.preferred_height() + if self.error.is_some() { 48. } else { 0. }
@@ -1035,6 +1087,30 @@ impl Editor {
                                     .truncate(),
                             ),
                         )
+                        .when(illustration.is_some(), |d| {
+                            let expanded = self.image_zoom > 1.;
+                            d.child(
+                                self.mark_probe(
+                                    studio,
+                                    col().flex_shrink_0().child(
+                                        ActionButton::new(
+                                            "image-scale",
+                                            if expanded { "还原" } else { "放大" },
+                                            cx.listener(|s, _, _, cx| {
+                                                if let Some(e) = s.editor.as_mut() {
+                                                    e.image_zoom =
+                                                        if e.image_zoom > 1. { 1. } else { 2. };
+                                                    cx.notify();
+                                                }
+                                            }),
+                                        )
+                                        .small()
+                                        .style(ButtonStyle::Gray),
+                                    ),
+                                    "image-scale",
+                                ),
+                            )
+                        })
                         .when(self.form.searchable(), |d| {
                             d.child(probe(
                                 col()

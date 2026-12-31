@@ -22,7 +22,8 @@ mod report;
 use anyhow::{Context, Result, ensure};
 pub use report::{
     ArchiveTable, ArchiveWriter, ChartOptions, CsvOptions, ExportOptions, ExportTicket, Formats,
-    Freeze, OutputFile, Report, ReportPanel, StoredTable, WorkbookOptions,
+    Freeze, OutputFile, PanelComposition, PanelFigure, Report, ReportPanel, StoredTable,
+    WorkbookOptions,
 };
 use std::{fs, path::Path};
 

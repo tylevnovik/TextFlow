@@ -311,6 +311,7 @@ pub fn column_name(s: &str) -> &str {
         "panel_axes" => "共用坐标轴",
         "common_legend" => "共用图例",
         "comparison_basis" => "比较依据",
+        "page_width_mm" => "整图宽度（毫米）",
         "scale_summary" => "刻度和图例",
         "series_slot" => "系列编号",
         "point_order" => "系列内次序",
@@ -1152,6 +1153,7 @@ impl Studio {
                     .on_click(cx.listener(|s, _, w, cx| s.reuse_result(w, cx))),
                 ))
             })
+            .when(self.has_panel(), |d| d.child(self.panel_button(p, cx)))
             .when(self.can_profile(), |d| d.child(self.profile_button(p, cx)))
             .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
             .when(self.evidence_target().is_some(), |d| {

@@ -171,6 +171,8 @@ pub fn quick_tables(counts: &Value, project_keywords: u64, scope: QuickScope<'_>
 pub fn chart_limit(key: &str) -> usize {
     match result_base(key) {
         "keyword_result" => 2,
+        "term_cloud" | "term_ranking" | "report_panels" => 1,
+        base if textflow_files::figure::scene::family(base).is_some() => 1,
         "institution_topic_cooccurrence"
         | "keyword_cluster_result"
         | "technology_classification_table"
