@@ -287,6 +287,8 @@ struct Published {
 
 pub struct Inventory {
     pub tables: Vec<Table>,
+    /// Presence only. The worker validates the binding and the copied bytes.
+    pub has_output_checksums: bool,
     published: BTreeMap<String, Published>,
 }
 
@@ -330,7 +332,11 @@ impl Inventory {
                 _ => {}
             }
         }
-        Self { tables, published }
+        Self {
+            tables,
+            published,
+            has_output_checksums: run.get("output_binding_sha256").is_some(),
+        }
     }
 
     pub fn published_files(&self, ext: &str) -> usize {

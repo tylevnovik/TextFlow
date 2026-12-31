@@ -62,6 +62,7 @@ pub(in crate::native::pipeline) fn reissue(
                 header
             });
         let header = custom.as_ref().unwrap_or(&meta);
+        sink.checksums.clear();
         for (name, ticket) in sink.files.iter_mut().zip(&sink.tickets) {
             target.control.check()?;
             // These paths were created in this process, never loaded from
@@ -78,6 +79,9 @@ pub(in crate::native::pipeline) fn reissue(
             if !ticket.restore(target.cache, &dest, header)? {
                 return Ok(false);
             }
+            // In particular, a restored HTML header belongs to this run.
+            sink.checksums
+                .push(transfer(&dest, io::sink(), target.control, None)?);
             *name = format!("runs/{}/{relative}", target.run);
         }
         sink.reused = sink.files.len();
