@@ -5,6 +5,7 @@ mod cache;
 pub use binding::{BindingReport, NodeBinding};
 mod check;
 mod execution;
+mod finalize;
 pub use check::{Inspection, Issue, inspect_workflow};
 mod history;
 mod input;
@@ -525,38 +526,17 @@ pub fn execute(
         run["execution_plan"] = trace;
         run["execution_plan"]["input_total"] = scope.total.into();
         run["execution_plan"]["request_path"] = format!("runs/{run_id}/request.json.gz").into();
-        if let Some(meta) = variant.as_object() {
-            for k in [
-                "experiment_id",
-                "experiment_name",
-                "variant_label",
-                "variant_index",
-                "variant_overrides",
-            ] {
-                if let Some(v) = meta.get(k) {
-                    run[k] = v.clone();
-                }
-            }
+        let reply = finalize::RunRecord {
+            plan: &plan,
+            dir,
+            tables,
+            exports,
+            problems,
+            variant,
+            clock,
+            saving: persist,
         }
-        control.check_memory_now()?;
-        plan.omitted_records(&mut run);
-        problems.annotate(&mut run);
-        memo::record_reuse(&mut run, rows(&m["run_history"]));
-        plan.describe_scope(&mut run);
-        let status = run["status"].clone();
-        history::persist(db, m, &mut run, &plan, tables, exports)?;
-        run["ended_at"] = store::now()?.into();
-        run["execution_plan"]["io"]["persist_ms"] =
-            history::ms(persist.elapsed().as_secs_f64() * 1000.).into();
-        run["execution_plan"]["elapsed_ms"] =
-            history::ms(clock.elapsed().as_secs_f64() * 1000.).into();
-        history::save_logs(dir, &run)?;
-        m["run_history"]
-            .as_array_mut()
-            .context("找不到运行记录")?
-            .push(run);
-        m["incremental_state"] = json!({});
-        let processed = report.document_count;
+        .stage(db, m, run, || control.check_memory_now())?;
         if source.is_none() {
             rule_cache.analysis = memo::Analysis::retain(
                 &plan,
@@ -565,10 +545,7 @@ pub fn execute(
             );
         }
         *saved = memo::Saved::remember(tag, &run_id, source, product);
-        Ok(json!({
-            "run_id":run_id, "project_id":key,
-            "processed_document_count":processed, "status":status,"targeted":plan.target.is_some()
-        }))
+        Ok(reply)
     };
     let mut failed = recovery::Failures::new();
     let result = loop {

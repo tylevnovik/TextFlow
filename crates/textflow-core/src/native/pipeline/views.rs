@@ -416,6 +416,7 @@ pub(super) fn run(
     evaluated.attach(&mut tables)?;
     super::notify(emit, 0.72, "生成表格与图形", plan);
     let exports = outputs::write(target, &files, false, &evaluated.problems)?;
+    let saving = Instant::now();
     let mut records = vec![];
     let bindings = plan.bindings();
     for n in plan.ordered() {
@@ -452,38 +453,23 @@ pub(super) fn run(
         "logs":[{"timestamp":started,"level":"info","step":"数据表","message":format!("从 {input} 行生成 {count} 个文件，未运行文本分析")}],
         "node_runs":records,"execution_plan":{"version":2,"mode":"table","workflow_hash":digest,"input_rows":input,"project_name":target.title,
         "batches":plan.batches_json(),"total_compute_ms":0.0,"report_notes":files.notes,"io":{}}});
-    for name in [
-        "experiment_id",
-        "experiment_name",
-        "variant_label",
-        "variant_index",
-        "variant_overrides",
-    ] {
-        if let Some(value) = variant.get(name) {
-            run[name] = value.clone();
-        }
-    }
     for v in views {
         run["execution_plan"]["operations"][format!("@{}", v.node)] = json!(v.operation());
     }
-    plan.omitted_records(&mut run);
-    evaluated.problems.annotate(&mut run);
-    super::memo::record_reuse(&mut run, crate::model::rows(&m["run_history"]));
-    plan.describe_scope(&mut run);
-    let status = run["status"].clone();
-    target.control.check()?;
-    target.control.publish()?;
-    history::persist(db, m, &mut run, plan, &tables, &exports)?;
-    run["execution_plan"]["elapsed_ms"] = json!(history::ms(clock.elapsed().as_secs_f64() * 1000.));
-    history::save_logs(target.dir, &run)?;
-    m["run_history"]
-        .as_array_mut()
-        .context("找不到运行记录")?
-        .push(run);
-    m["incremental_state"] = json!({});
-    Ok(
-        json!({"run_id":run_id,"project_id":key,"processed_document_count":0,"status":status,"targeted":plan.target.is_some()}),
-    )
+    super::finalize::RunRecord {
+        plan,
+        dir: target.dir,
+        tables: &tables,
+        exports: &exports,
+        problems: &evaluated.problems,
+        variant,
+        clock,
+        saving,
+    }
+    .stage(db, m, run, || {
+        target.control.check()?;
+        target.control.publish()
+    })
 }
 
 #[cfg(test)]

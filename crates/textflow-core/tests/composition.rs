@@ -27,6 +27,8 @@ mod plugin;
 mod presentation;
 #[path = "composition/profile.rs"]
 mod profile;
+#[path = "composition/publication.rs"]
+mod publication;
 #[path = "composition/resume.rs"]
 mod resume;
 #[path = "composition/standardize.rs"]
