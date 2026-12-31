@@ -4,7 +4,7 @@
 //! The caller owns this bounded, session-local cache. No query can enable it.
 use crate::{
     AnalysisTuning, Options, RunControl, features, fingerprint, incremental, passes,
-    projection::{Computed, Execution, Rows},
+    projection::{Computed, Execution, Rows, plan::PassNeeds},
 };
 use anyhow::Result;
 use std::{
@@ -339,7 +339,8 @@ struct Slice {
     operators: Vec<&'static str>,
 }
 impl Slice {
-    fn for_options(o: &Options, stream: &str) -> Result<Vec<Self>> {
+    fn for_options(needs: PassNeeds<'_>, stream: &str) -> Result<Vec<Self>> {
+        let o = needs.options;
         let mut base = serde_json::to_value(o)?;
         let all = base.as_object_mut().unwrap();
         for key in [
@@ -386,7 +387,14 @@ impl Slice {
                     }
                 }
             }
-            let key = fingerprint(&(stream, &operators, &spec))?;
+            // A legacy mask zeroes TF-IDF keyword weights before ranking.
+            // Workflow axes and other keyword methods do not consume it.
+            let mask = if g == Keywords.connected(o) {
+                needs.keyword_mask()
+            } else {
+                None
+            };
+            let key = fingerprint(&(stream, &operators, &spec, mask))?;
             slices.push(Self {
                 group: g,
                 clusters: Vectors.connected(o) == g,
@@ -463,47 +471,101 @@ impl Slice {
         }
     }
 }
+struct Hit {
+    slice: Slice,
+    source: Arc<str>,
+    packed: Arc<Packed>,
+}
+
+/// Lookup is read-only with respect to the result. Keep the packed handles
+/// alive until this pass runs, not a decoded copy of every branch up front.
+pub(super) struct Pending<'a> {
+    original: PassNeeds<'a>,
+    reduced: Option<Box<Options>>,
+    hits: Vec<Hit>,
+    missed: Vec<Slice>,
+}
+impl Pending<'_> {
+    pub(super) fn needs(&self) -> Option<PassNeeds<'_>> {
+        if self.hits.is_empty() {
+            Some(self.original)
+        } else {
+            self.reduced.as_deref().map(|o| self.original.remaining(o))
+        }
+    }
+}
+
 impl Execution<'_> {
-    pub fn calculate(
+    pub(super) fn lookup<'a>(
+        &self,
+        options: &'a Options,
+        docs: &[crate::prepare::Prepared],
+    ) -> Result<Pending<'a>> {
+        self.control.check()?;
+        let mut plan = Pending {
+            original: PassNeeds::measured(options, docs),
+            reduced: None,
+            hits: Vec::new(),
+            missed: Vec::new(),
+        };
+        let Some((session, stream)) = self.control.branches.as_ref().zip(self.stream.as_deref())
+        else {
+            return Ok(plan);
+        };
+        for slice in Slice::for_options(plan.original, stream)? {
+            if let Some((source, packed)) = session.load(&slice.key) {
+                plan.hits.push(Hit {
+                    slice,
+                    source,
+                    packed,
+                });
+            } else {
+                plan.missed.push(slice);
+            }
+        }
+        if !plan.hits.is_empty() && !plan.missed.is_empty() {
+            let mut remaining = Box::new(options.clone());
+            for hit in &plan.hits {
+                hit.slice.group.skip(&mut remaining, options);
+            }
+            plan.reduced = Some(remaining);
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn calculate(
         &self,
         input: Rows<'_>,
-        options: &Options,
+        plan: Pending<'_>,
         matrix: Option<&features::Shared<'_>>,
         progress: &mut dyn FnMut(f32, &'static str),
     ) -> Result<Computed> {
-        let Some((session, stream)) = self.control.branches.as_ref().zip(self.stream.as_deref())
-        else {
-            return self.fresh(input, options, matrix, progress);
-        };
-        let slices = Slice::for_options(options, stream)?;
-        if slices.is_empty() {
-            return self.fresh(input, options, matrix, progress);
-        }
-        let mut remaining = options.clone();
-        let mut hits = vec![];
-        let mut missed = vec![];
-        for slice in slices {
-            if let Some((source, packed)) = session.load(&slice.key) {
-                self.control.check_memory_now()?;
-                if let Some(cached) = packed.restore() {
-                    slice.group.skip(&mut remaining, options);
-                    hits.push((slice, source, cached));
-                    continue;
-                }
-            }
-            missed.push(slice);
-        }
         self.control.check()?;
-        let mut result = if missed.is_empty() {
+        let mut restored = Vec::with_capacity(plan.hits.len());
+        for hit in &plan.hits {
+            self.control.check_memory_now()?;
+            let Some(cached) = hit.packed.restore() else {
+                // An unreadable value invalidates the projected plan. Fall
+                // back to the original isolated pass, including its own mask.
+                drop(restored);
+                return self.fresh(input, plan.original, None, progress);
+            };
+            restored.push(cached);
+        }
+        let mut result = if let Some(needs) = plan.needs() {
+            self.fresh(input, needs, matrix, progress)?
+        } else {
             progress(0.86, "已核对共享输入，复用独立分支");
             Computed::default()
-        } else {
-            let mut result = self.fresh(input, &remaining, matrix, progress)?;
+        };
+        if !plan.missed.is_empty()
+            && let Some(session) = &self.control.branches
+        {
             self.control.check_memory_now()?;
-            for slice in missed {
+            for slice in plan.missed {
                 // Move, measure, copy only if eligible, then put the result
                 // back unchanged. Peak copy is at most one bounded slice.
-                let mut part = slice.split(&mut result, options);
+                let mut part = slice.split(&mut result, plan.original.options);
                 if let Some((packed, size)) = Packed::capture(&mut part) {
                     session.save(slice.key, packed, size);
                 }
@@ -514,11 +576,10 @@ impl Execution<'_> {
                 }
                 self.control.check()?;
             }
-            result
-        };
-        for (slice, source, cached) in hits {
+        }
+        for (hit, cached) in plan.hits.into_iter().zip(restored) {
             self.control.check_memory_now()?;
-            slice.restore(&mut result, &source, cached);
+            hit.slice.restore(&mut result, &hit.source, cached);
         }
         Ok(result)
     }
