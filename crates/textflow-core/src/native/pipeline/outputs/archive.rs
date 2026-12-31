@@ -15,6 +15,7 @@ struct Stored {
     key: String,
     label: String,
     rows: Rows,
+    columns: Vec<String>,
     measures: Option<std::sync::Arc<textflow_files::metrics::Measures>>,
 }
 enum TableSource {
@@ -35,8 +36,12 @@ impl Stored {
             .iter()
             .find(|a| a["result_key"] == self.key && a["kind"] == "table")
         {
+            let schema = textflow_compute::frame::Schema::archive(artifact);
+            self.columns = schema.columns;
+            // Old runs lack metric codes and still use the actual row fields
+            // to recover known measures, including fields absent from metadata.
             if artifact["metric_codes"].is_object() {
-                self.measures = Some(textflow_files::metrics::archived(artifact).into());
+                self.measures = Some(schema.measures);
             }
             let label = field(artifact, "sheet_label");
             if !label.is_empty() {
@@ -62,7 +67,7 @@ impl Stored {
 }
 impl ArchiveTable for Stored {
     fn sheet(&self) -> Result<Sheet<'_>> {
-        let mut sheet = self.contents()?;
+        let mut sheet = self.contents()?.with_declared_columns(&self.columns);
         if let Some(m) = &self.measures {
             sheet.measures = m.clone();
         }
@@ -135,6 +140,7 @@ fn decode_checked(
         key: key.to_string(),
         label: label.to_string(),
         measures: None,
+        columns: vec![],
         rows,
     })
 }
@@ -497,6 +503,7 @@ mod tests {
             key: packed.key.clone(),
             label: packed.label.clone(),
             measures: None,
+            columns: vec![],
             rows: Rows::Dynamic(data),
         };
         assert_eq!(packed.sheet()?.digest()?, plain.sheet()?.digest()?);
@@ -547,6 +554,94 @@ mod tests {
         assert!(matches!(stored.rows, Rows::Dynamic(_)));
         assert_eq!(stored.sheet()?.fields, ["word", "extra"]);
         assert_eq!(*stored.sheet()?.row(MIN_ROWS - 1)?, v[MIN_ROWS - 1]);
+        let run = json!({"artifacts":[{
+            "kind":"table","result_key":"custom_table","columns":["absent","word"]
+        }]});
+        let stored = stored.with_run_label(&run, TableSource::Snapshot);
+        let first = stored.sheet()?.select_rows(&[0])?;
+        assert_eq!(first.fields, ["absent", "word", "extra"]);
+        assert_eq!(*first.row(0)?, v[0]);
+        Ok(())
+    }
+
+    #[test]
+    fn archived_headers_survive_reordered_rows_blank_columns_and_selections() -> Result<()> {
+        // The serialized order can differ from the producer's declared columns.
+        // Keep a second instance with unrelated headers in the same run.
+        let key = "sorted_rows__2";
+        let run = json!({"artifacts":[
+            {"kind":"table","result_key":"sorted_rows","columns":["other"]},
+            {"kind":"table","result_key":key,"columns":["x","absent","y"],
+             "metric_codes":{"x":"tf"},"sheet_label":"原表列序"}
+        ]});
+        for n in [3, MIN_ROWS] {
+            let data = (0..n)
+                .map(|i| json!({"y":i+10,"x":i,"extra":"备注"}))
+                .collect::<Vec<_>>();
+            let bytes = compressed(&data)?;
+            let plain = decode(key, n as i64, bytes.clone())?;
+            let digest = plain.sheet()?.digest()?;
+            assert_eq!(plain.sheet()?.fields, ["y", "x", "extra"]);
+            for source in [TableSource::Snapshot, TableSource::CurrentWorkbook] {
+                let saved = decode(key, n as i64, bytes.clone())?.with_run_label(&run, source);
+                assert_eq!(matches!(saved.rows, Rows::Packed(_)), n == MIN_ROWS);
+                let sheet = saved.sheet()?;
+                assert_eq!(sheet.digest()?, digest);
+                assert_eq!(sheet.row(0)?.as_ref(), &data[0]);
+                assert_eq!(sheet.label, "原表列序");
+                assert_eq!(sheet.fields, ["x", "absent", "y", "extra"]);
+                assert_eq!(
+                    sheet.measures.get("x"),
+                    Some(&textflow_files::metrics::Metric::Tf)
+                );
+                for order in [None, Some([n - 1, 0])] {
+                    let tmp = tempfile::tempdir()?;
+                    let report = textflow_files::Report {
+                        title: "重导",
+                        notes: vec![],
+                        summary: vec![],
+                        sheets: vec![],
+                    };
+                    let mut archive = report.archive(
+                        tmp.path(),
+                        Formats {
+                            csv: true,
+                            xlsx: true,
+                            html: true,
+                            ..Default::default()
+                        },
+                        96,
+                    )?;
+                    let view = match order {
+                        Some(ids) => sheet.clone().select_rows(&ids)?,
+                        None => sheet.clone(),
+                    };
+                    archive.add(view)?;
+                    archive.finish()?;
+                    let expected = order.map_or(0, |ids| ids[0]);
+                    for file in ["sorted_rows__2.csv", "tables.xlsx"] {
+                        let table = textflow_files::read(&tmp.path().join(file), 2)?;
+                        assert_eq!(table.fields, sheet.fields);
+                        assert_eq!(table.count, if order.is_some() { 2 } else { n });
+                        let values = table.rows[0]
+                            .iter()
+                            .map(textflow_files::value_text)
+                            .collect::<Vec<_>>();
+                        assert_eq!(
+                            values,
+                            [
+                                expected.to_string(),
+                                String::new(),
+                                (expected + 10).to_string(),
+                                "备注".into()
+                            ]
+                        );
+                    }
+                    let html = fs::read_to_string(tmp.path().join("report.html"))?;
+                    assert!(html.contains("<th>x</th><th>absent</th><th>y</th><th>extra</th>"));
+                }
+            }
+        }
         Ok(())
     }
 }

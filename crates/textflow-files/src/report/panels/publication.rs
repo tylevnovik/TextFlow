@@ -1,12 +1,12 @@
 //! Build an image from the same archived layout as the HTML section. The
 //! caller supplies each source separately so an archive reader never needs
 //! to materialize all the input tables or allow arbitrary source paths.
-use super::{Alignment, Chart, ReportPanel, Sheet, escape, source_data, validate};
+use super::{Alignment, Chart, ReportPanel, Sheet, SourcedChart, escape, source_data, validate};
 use crate::{
     ExportCache, ExportOptions, Formats, OutputFile, Report,
     charts::{
         self,
-        figure::{Screen, scene::family},
+        figure::{Screen, scene::is_mapped},
     },
     report::Available,
 };
@@ -16,20 +16,15 @@ use std::{fmt::Write, path::Path, slice};
 pub struct PanelComposition {
     key: String,
     panels: Vec<ReportPanel>,
-    charts: Vec<Option<Chart>>,
+    charts: Vec<Option<SourcedChart>>,
     alignment: Alignment,
 }
-pub struct PanelFigure(Chart);
+pub struct PanelFigure(SourcedChart);
 
-fn base(key: &str) -> &str {
-    key.rsplit_once("__")
-        .filter(|(_, n)| !n.starts_with(['0', '+']) && n.parse::<usize>().is_ok_and(|i| i > 1))
-        .map_or(key, |(tag, _)| tag)
-}
 impl PanelComposition {
     pub fn new(layout: &Sheet<'_>) -> Result<Self> {
         ensure!(
-            base(layout.key) == "report_panels" && (1..=ReportPanel::MAX).contains(&layout.count),
+            ReportPanel::is_sheet(layout.key) && (1..=ReportPanel::MAX).contains(&layout.count),
             "请选择一份含 1 至 8 张图的组合报告"
         );
         let panels = (0..layout.count)
@@ -41,11 +36,8 @@ impl PanelComposition {
         let first = &panels[0];
         let alignment = Alignment::new(first.panel_axes, first.common_legend);
         for p in &panels {
-            let kind = base(&p.source_key);
-            ensure!(
-                matches!(kind, "term_cloud" | "term_ranking") || family(kind).is_some(),
-                "组合报告仅接受独立图表"
-            );
+            let (kind, _) = crate::split_result_key(&p.source_key, is_mapped);
+            ensure!(is_mapped(kind), "组合报告仅接受独立图表");
             ensure!(
                 p.source_rows <= 4096
                     && p.section.chars().count() <= 160
@@ -65,11 +57,8 @@ impl PanelComposition {
         })
     }
 
-    pub(crate) fn children(&self) -> impl Iterator<Item = (&str, &Chart)> {
-        self.panels
-            .iter()
-            .zip(&self.charts)
-            .filter_map(|(p, c)| Some((p.source_key.as_str(), c.as_ref()?)))
+    pub(crate) fn into_children(self) -> impl Iterator<Item = SourcedChart> {
+        self.charts.into_iter().flatten()
     }
     pub fn next_source(&self) -> Option<&str> {
         self.panels
@@ -104,7 +93,7 @@ impl PanelComposition {
             self.charts.push(None);
             return Ok(());
         }
-        let mut charts = charts::configured_with_sources(
+        let mut charts = charts::render_charts(
             slice::from_ref(sheet),
             None,
             ExportOptions::default(),
@@ -112,18 +101,23 @@ impl PanelComposition {
                 html: true,
                 ..Default::default()
             },
-            |_| {},
         )?;
         ensure!(charts.len() == 1, "第 {} 张图未生成唯一图像", p.panel);
         let chart = charts.remove(0);
         if self.alignment.enabled() {
-            self.alignment.add_panel(source_data(p, &chart)?)?;
+            self.alignment.add_panel(source_data(p, &chart.chart)?)?;
         }
         self.charts.push(Some(chart));
         Ok(())
     }
 
     pub fn finish(self) -> Result<PanelFigure> {
+        self.render()
+    }
+
+    // The archive can render a page, then move its individual SVGs into
+    // the HTML report without retaining a second copy of every child.
+    pub(crate) fn render(&self) -> Result<PanelFigure> {
         ensure!(self.next_source().is_none(), "未取得组合报告所需的全部图表");
         let first = &self.panels[0];
         let scale = self.alignment.summary()?;
@@ -216,7 +210,7 @@ impl PanelComposition {
             let mut bottom = top + H + 8;
             for (col, p) in group.iter().enumerate() {
                 let x = PAD + (W + GAP) * col as u32;
-                if let Some(chart) = self.charts[p.panel - 1].as_ref() {
+                if let Some(SourcedChart { chart, .. }) = self.charts[p.panel - 1].as_ref() {
                     let aligned;
                     let child = if self.alignment.enabled() {
                         aligned = self.alignment.draw(source_data(p, chart)?)?.0;
@@ -257,13 +251,16 @@ impl PanelComposition {
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="{mm}mm" height="{mm_h:.6}mm" viewBox="0 0 {width} {height}" role="img" aria-label="{}"><rect width="{width}" height="{height}" fill="#fff"/><g font-family="Microsoft YaHei UI,Microsoft YaHei,PingFang SC,Noto Sans CJK SC,SimHei,Arial,sans-serif">{page}</g></svg>"##,
             escape(headline)
         );
-        Ok(PanelFigure(Chart {
-            key: self.key,
-            svg,
-            width_mm: mm,
-            html_svg: None,
-            axis_data: None,
-            page: Some((width, height)),
+        Ok(PanelFigure(SourcedChart {
+            source_key: self.key.clone(),
+            chart: Chart {
+                key: self.key.clone(),
+                svg,
+                width_mm: mm,
+                html_svg: None,
+                axis_data: None,
+                page: Some((width, height)),
+            },
         }))
     }
 }
@@ -355,19 +352,19 @@ fn paragraph(
 }
 
 impl PanelFigure {
-    pub(crate) fn into_chart(self) -> Chart {
+    pub(crate) fn into_chart(self) -> SourcedChart {
         self.0
     }
     pub fn svg(&self) -> &str {
-        &self.0.svg
+        &self.0.chart.svg
     }
     pub fn screen(&self) -> Result<Screen> {
         // Keep very tall pages within a 12 MP worker allocation.
         let mut density = 256;
-        while density > 72 && self.0.workspace_preview(density) > 97 << 20 {
+        while density > 72 && self.0.chart.workspace_preview(density) > 97 << 20 {
             density = (density * 3 / 4).max(72);
         }
-        let pixmap = charts::rasterize(&self.0, density, 0)?;
+        let pixmap = charts::rasterize(&self.0.chart, density, 0)?;
         Ok(Screen {
             width: pixmap.width(),
             height: pixmap.height(),
@@ -389,15 +386,13 @@ impl PanelFigure {
             "组合图可保存为 PNG 或 SVG"
         );
         let charts = slice::from_ref(&self.0);
-        let sources = slice::from_ref(&self.0.key);
         let (mut paths, mut hits) = if formats.svg {
-            Report::svg_files(dir, charts, sources, cache, check)?
+            Report::svg_files(dir, charts, cache, check)?
         } else {
             (vec![], 0)
         };
         if formats.png {
-            let (mut png, n) = Report::png_files(dir, charts, dpi, cache, None, available, check)?;
-            Report::bind_chart_sources(&mut png, sources.to_vec())?;
+            let (png, n) = Report::png_files(dir, charts, dpi, cache, None, available, check)?;
             paths.extend(png);
             hits += n;
         }
@@ -456,7 +451,7 @@ mod tests {
         let pixels = sheet.screen()?;
         assert!(pixels.width > pixels.height && pixels.height > 800);
         let narrow = build(&setup(1, 8)?)?;
-        assert!(narrow.0.workspace(320) > sheet.0.workspace(320) * 4);
+        assert!(narrow.0.chart.workspace(320) > sheet.0.chart.workspace(320) * 4);
         let dir = tempfile::tempdir()?;
         let formats = Formats {
             png: true,
@@ -473,11 +468,60 @@ mod tests {
             formats,
             144,
             None,
-            &|| Ok(Some(sheet.0.workspace(144))),
+            &|| Ok(Some(sheet.0.chart.workspace(144))),
             &|| Ok(()),
         )?;
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].chart_table.as_deref(), Some("report_panels__4"));
+        Ok(())
+    }
+
+    #[test]
+    fn archive_embeds_unselected_children_but_only_publishes_requested_images() -> Result<()> {
+        let panel_rows = setup(2, 2)?;
+        let layout = Sheet::json("report_panels__4", "图组", &panel_rows)?;
+        let data = sample();
+        let first = Sheet::json("term_ranking", "图一", &data)?;
+        let second = Sheet::json("term_ranking__2", "图二", &data)?;
+        let mut page = PanelComposition::new(&layout)?;
+        page.add(&first)?;
+        page.add(&second)?;
+        let report = Report {
+            title: "归档图组",
+            summary: vec![],
+            notes: vec![],
+            sheets: vec![],
+        };
+        let dir = tempfile::tempdir()?;
+        let formats = Formats {
+            svg: true,
+            png: true,
+            html: true,
+            ..Default::default()
+        };
+        let mut archive = report.archive(dir.path(), formats, 96)?;
+        archive.add(second)?;
+        archive.add(layout)?;
+        archive.add_page(page)?;
+        let files = archive.finish_files(&|| Ok(()), &|| Ok(None))?;
+        assert_eq!(files.len(), 5);
+        for key in ["report_panels__4", "term_ranking__2"] {
+            for ext in ["png", "svg"] {
+                let path = dir.path().join(format!("{key}.{ext}"));
+                assert!(
+                    path.is_file()
+                        && files
+                            .iter()
+                            .any(|file| file.path == path
+                                && file.chart_table.as_deref() == Some(key))
+                );
+                assert!(!dir.path().join(format!("term_ranking.{ext}")).exists());
+            }
+        }
+        let html = std::fs::read_to_string(dir.path().join("report.html"))?;
+        assert_eq!(html.matches("<svg ").count(), 2);
+        assert_eq!(html.matches("查看图表数据").count(), 1);
+        assert!(!html.contains(r#"<p class="panel-missing">"#));
         Ok(())
     }
     #[test]

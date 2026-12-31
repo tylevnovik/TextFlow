@@ -4,6 +4,8 @@ mod terms;
 use terms::mapped_scene;
 mod matrix;
 mod semantic;
+#[cfg(test)]
+mod sources;
 use crate::{ChartOptions, ExportOptions, Formats, Sheet, value_text};
 use anyhow::{Context, Result};
 use resvg::{tiny_skia, usvg};
@@ -57,6 +59,13 @@ pub(crate) struct Chart {
     // Only axis charts inside HTML reports. This retains typed marks, not
     // the complete source table or its repeated serialized configuration.
     pub(crate) axis_data: Option<std::sync::Arc<figure::scene::PanelData>>,
+}
+
+/// The rendering cache can share pixels across instances. Only the export
+/// knows the full result key, which can differ from the image's filename.
+pub(crate) struct SourcedChart {
+    pub source_key: String,
+    pub chart: Chart,
 }
 
 impl Chart {
@@ -239,7 +248,7 @@ pub(crate) fn configured(
     cache: Option<&crate::ExportCache>,
     options: ChartOptions,
 ) -> Result<Vec<Chart>> {
-    configured_with_sources(
+    Ok(render_charts(
         sheets,
         cache,
         ExportOptions {
@@ -250,30 +259,28 @@ pub(crate) fn configured(
             png: true,
             ..Default::default()
         },
-        |_| {},
-    )
+    )?
+    .into_iter()
+    .map(|item| item.chart)
+    .collect())
 }
 
 /// Record the source key for each chart that actually rendered. Some
 /// tables yield no chart and a keyword table can produce two images.
-pub(crate) fn configured_with_sources(
+pub(crate) fn render_charts(
     sheets: &[Sheet<'_>],
     cache: Option<&crate::ExportCache>,
     options: ExportOptions,
     formats: Formats,
-    mut record: impl FnMut(&str),
-) -> Result<Vec<Chart>> {
+) -> Result<Vec<SourcedChart>> {
     let mut out = Vec::new();
+    let mut rendered = Vec::new();
     for s in sheets.iter().filter(|s| s.count > 0) {
-        let (base, index) = s
-            .key
-            .rsplit_once("__")
-            .filter(|(_, n)| !n.starts_with(['0', '+']) && n.parse::<usize>().is_ok_and(|i| i > 1))
-            .map_or((s.key, None), |(base, n)| (base, Some(n)));
-        let start = out.len();
+        let (base, index) =
+            crate::instance::candidate(s.key).map_or((s.key, None), |(base, n)| (base, Some(n)));
         if base.starts_with("semantic_") || base.starts_with("research_") {
             let preview = (formats.html && options.include_charts).then_some(options.preview_rows);
-            out.extend(semantic::render(
+            rendered.extend(semantic::render(
                 s,
                 base,
                 options.charts.top_n,
@@ -284,22 +291,18 @@ pub(crate) fn configured_with_sources(
             render_sheet(
                 s,
                 base,
-                &mut out,
+                &mut rendered,
                 cache,
                 options.charts,
                 formats.html && options.include_charts,
             )?;
         }
-        for _ in &out[start..] {
-            record(s.key);
-        }
         if let Some(index) = index {
             // Explicit figure nodes own the full canvas, including the footer.
             // Keep duplicate keys in file names, never in their rendered pixels.
-            let explicit = matches!(base, "term_cloud" | "term_ranking")
-                || figure::scene::family(base).is_some();
+            let explicit = figure::scene::is_mapped(base);
             let caption = escape(&clip(s.label, 42));
-            for chart in &mut out[start..] {
+            for chart in &mut rendered {
                 chart.key.push_str("__");
                 chart.key.push_str(index);
                 if explicit {
@@ -315,6 +318,10 @@ pub(crate) fn configured_with_sources(
                 }
             }
         }
+        out.extend(rendered.drain(..).map(|chart| SourcedChart {
+            source_key: s.key.to_owned(),
+            chart,
+        }));
     }
     Ok(out)
 }

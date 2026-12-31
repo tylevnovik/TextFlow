@@ -51,12 +51,7 @@ fn layout(
 }
 
 pub(super) fn eligible(table: &Sheet<'_>, count: usize) -> bool {
-    count >= MIN_ROWS
-        && (1..=26).contains(&table.fields.len())
-        && table
-            .scan
-            .as_ref()
-            .is_some_and(|(schema, _)| schema == &table.fields)
+    count >= MIN_ROWS && (1..=26).contains(&table.fields.len()) && table.scanner().is_some()
 }
 
 fn member(index: usize) -> &'static str {

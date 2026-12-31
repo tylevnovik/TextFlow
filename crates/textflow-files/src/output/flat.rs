@@ -34,7 +34,15 @@ impl Cell<'_> {
 }
 
 type Emit<'b> = dyn FnMut(&[Cell<'_>]) -> Result<()> + 'b;
-pub(super) type Scan<'a> = dyn Fn(Range<usize>, &mut Emit<'_>) -> Result<()> + Send + Sync + 'a;
+type Direct<'a> = dyn Fn(Range<usize>, &mut Emit<'_>) -> Result<()> + Send + Sync + 'a;
+type Indexed<'a> =
+    dyn Fn(Range<usize>, Option<&[Option<usize>]>, &mut Emit<'_>) -> Result<()> + Send + Sync + 'a;
+
+#[derive(Clone)]
+pub(super) enum Scan<'a> {
+    Fixed(Vec<String>, Arc<Direct<'a>>),
+    Indexed(Vec<String>, Arc<Indexed<'a>>),
+}
 
 impl<'a> Sheet<'a> {
     /// Borrow a rectangular, immutable set of cells in the given column order.
@@ -76,21 +84,31 @@ impl<'a> Sheet<'a> {
             buf.flush()?;
             Ok(())
         });
-        let scan = Arc::new(move |range: Range<usize>, emit: &mut Emit<'_>| {
-            let mut cells = Vec::with_capacity(n);
-            for i in range {
-                cells.clear();
-                cells.extend((0..n).map(|j| Cell::Json(Cow::Borrowed(cell(i, j)))));
-                emit(&cells)?;
-            }
-            Ok(())
-        });
+        let scan = Arc::new(
+            move |range: Range<usize>,
+                  projection: Option<&[Option<usize>]>,
+                  emit: &mut Emit<'_>| {
+                let mut cells = Vec::with_capacity(projection.map_or(n, <[_]>::len));
+                for i in range {
+                    cells.clear();
+                    if let Some(columns) = projection {
+                        cells.extend(columns.iter().map(|j| {
+                            Cell::Json(Cow::Borrowed(j.map_or(&Value::Null, |j| cell(i, j))))
+                        }));
+                    } else {
+                        cells.extend((0..n).map(|j| Cell::Json(Cow::Borrowed(cell(i, j)))));
+                    }
+                    emit(&cells)?;
+                }
+                Ok(())
+            },
+        );
         Ok(Self {
             key,
             label,
             count,
             chart_rows: 0..count,
-            scan: Some((fields.clone(), scan)),
+            scan: Some(Scan::Indexed(fields.clone(), scan)),
             measures: crate::metrics::known(key, &fields).into(),
             fields,
             check: None,
@@ -129,7 +147,7 @@ impl<'a> Sheet<'a> {
         {
             return Ok(table);
         }
-        table.scan = Some((
+        table.scan = Some(Scan::Fixed(
             table.fields.clone(),
             Arc::new(move |range, emit| {
                 for row in &records[range] {
@@ -141,25 +159,42 @@ impl<'a> Sheet<'a> {
         Ok(table)
     }
 
+    pub(super) fn scanner(&self) -> Option<&Scan<'a>> {
+        self.scan.as_ref().filter(|s| match s {
+            Scan::Fixed(schema, _) => schema == &self.fields,
+            Scan::Indexed(..) => true,
+        })
+    }
+
     pub(super) fn visit(
         &self,
         range: Range<usize>,
         mut emit: impl FnMut(&[Cell<'_>]) -> Result<()>,
     ) -> Result<()> {
-        if let Some((schema, scan)) = &self.scan
-            && schema == &self.fields
-        {
+        if let Some(scanner) = self.scanner() {
+            // Bind column positions once per scan, not once per row. A
+            // declared column with no backing data emits a borrowed null.
+            let projection = match scanner {
+                Scan::Indexed(schema, _) if schema != &self.fields => Some(
+                    self.fields
+                        .iter()
+                        .map(|field| schema.iter().position(|s| s == field))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            };
+            let mut scan = |range| match scanner {
+                Scan::Fixed(_, read) => read(range, &mut emit),
+                Scan::Indexed(_, read) => read(range, projection.as_deref(), &mut emit),
+            };
             if let Some(check) = self.check {
                 for offset in (range.start..range.end).step_by(CHECK_INTERVAL) {
                     check()?;
-                    scan(
-                        offset..range.end.min(offset.saturating_add(CHECK_INTERVAL)),
-                        &mut emit,
-                    )?;
+                    scan(offset..range.end.min(offset.saturating_add(CHECK_INTERVAL)))?;
                 }
                 return Ok(());
             }
-            return scan(range, &mut emit);
+            return scan(range);
         }
         for i in range {
             let row = self.row(i)?;
@@ -299,6 +334,17 @@ mod tests {
         let mut rotated = direct.clone();
         rotated.fields.rotate_left(1);
         assert_ne!(a, export("rotated", &rotated)?);
+        let declared = ["weight".to_owned(), "missing".into(), "term".into()];
+        let ordered = indexed.with_declared_columns(&declared);
+        assert_eq!(ordered.fields, ["weight", "missing", "term", "id"]);
+        assert!(ordered.scanner().is_some());
+        let reference = reference.with_declared_columns(&declared);
+        assert_eq!(ordered.digest()?, reference.digest()?);
+        assert_eq!(
+            export("projected", &ordered)?,
+            export("projected-json", &reference)?
+        );
+        assert!(ordered.select_rows(&[1])?.scanner().is_none());
         Ok(())
     }
 }

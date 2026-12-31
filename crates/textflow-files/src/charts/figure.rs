@@ -522,11 +522,6 @@ impl View {
         let mut body = String::new();
         let description = match &self.plot {
             Plot::Mapped { indices, rows } => {
-                let key = self
-                    .key
-                    .rsplit_once("__")
-                    .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
-                    .map_or(self.key.as_str(), |(base, _)| base);
                 ensure!(
                     indices.len() == rows.len()
                         && rows.len() == self.visible
@@ -538,7 +533,7 @@ impl View {
                             == rows.len(),
                     "图表范围或记录顺序已失效"
                 );
-                let (chart, marks) = scene::draw(key, rows)?;
+                let (chart, marks) = scene::draw(&self.key, rows)?;
                 return self.marked(chart, &marks, indices);
             }
             Plot::Network(n) => network(&mut body, n)?,

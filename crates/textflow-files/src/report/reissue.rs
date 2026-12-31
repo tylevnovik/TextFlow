@@ -9,6 +9,13 @@ pub struct OutputFile {
     pub chart_table: Option<String>,
 }
 impl OutputFile {
+    pub(super) fn image(path: PathBuf, key: Option<Key>, source_key: &str) -> Self {
+        Self {
+            chart_table: Some(source_key.to_owned()),
+            ..Self::binary(path, key)
+        }
+    }
+
     pub(super) fn binary(path: PathBuf, key: Option<Key>) -> Self {
         Self {
             path,
