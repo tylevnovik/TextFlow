@@ -8,7 +8,10 @@ pub(crate) use rankers::align_keywords;
 pub(crate) mod spherical;
 pub(crate) mod topics;
 pub(crate) mod yake;
-use crate::projection::at;
+use crate::projection::{
+    at,
+    plan::{MatrixUse, PassNeeds, shared_readers},
+};
 use crate::{
     Clusters, FeatureTerm, KeywordMethod, Options, Similarity, SimilarityMethod, Tables,
     prepare::Prepared, tuning::FeatureRanking,
@@ -54,28 +57,6 @@ impl Options {
             .as_ref()
             .map_or(self.feature_term_count, |b| b.similarity_feature_count)
     }
-    pub(crate) fn resolved_keywords(&self, docs: &[Prepared]) -> Option<KeywordMethod> {
-        if !self.keywords && !self.institution_keywords {
-            return None;
-        }
-        Some(match self.keyword_method {
-            KeywordMethod::Auto => {
-                let small = docs.len() < 2000
-                    && docs.iter().map(|d| d.tokens.len()).sum::<usize>() < 150_000;
-                if small
-                    || !docs
-                        .iter()
-                        .any(|d| d.tokens.iter().any(|s| !s.trim().is_empty()))
-                {
-                    KeywordMethod::Yake
-                } else {
-                    KeywordMethod::Tfidf
-                }
-            }
-            method => method,
-        })
-    }
-
     pub(crate) fn uses_clustering(&self) -> bool {
         self.document_clusters || self.institution_topics || self.keyword_clusters
     }
@@ -402,46 +383,43 @@ struct Ranking {
 pub(super) struct Shared<'a> {
     matrix: Matrix<'a>,
     rank: Option<Ranking>,
+    pub(super) readers: usize,
 }
 impl<'a> Shared<'a> {
-    pub(super) fn compile(
+    pub(super) fn compile<'p>(
         docs: &'a [Prepared],
-        root: &Options,
+        pending: impl Iterator<Item = PassNeeds<'p>> + Clone,
         control: &crate::RunControl,
     ) -> Result<Option<Self>> {
-        let readers = std::iter::once(root)
-            .chain(root.analysis_passes.iter().map(|p| &p.options))
-            .filter(|o| o.needs_matrix(o.resolved_keywords(docs)))
-            .collect::<Vec<_>>();
-        if readers.len() < 2
-            || readers
-                .iter()
-                .any(|o| o.branches.is_none() && o.feature_term_count.is_some())
-        {
-            // The original CLI supports destructive feature masks. Keep that
-            // isolated so a cap can never alter a sibling's vocabulary.
+        let Some(readers) = shared_readers(pending.clone()) else {
             return Ok(None);
-        }
+        };
+        control.check()?;
         let mut matrix = Matrix::from_docs(docs, control);
         control.check()?;
-        let rank = readers
-            .iter()
-            .any(|o| matrix.needs_ranking(o))
+        let rank = pending
+            .filter(|p| p.matrix == MatrixUse::ReadOnly)
+            .any(|p| matrix.needs_ranking(p.options))
             .then(|| matrix.ranking(true, FeatureRanking::Tfidf));
-        Ok(Some(Self { matrix, rank }))
+        Ok(Some(Self {
+            matrix,
+            rank,
+            readers,
+        }))
     }
 }
 
 pub(crate) fn project(
     context: (&[Prepared], Option<&Shared<'_>>, &crate::RunControl),
-    options: &Options,
+    needs: PassNeeds<'_>,
     tables: &mut Tables,
     clusters: &mut Clusters,
     operations: &mut std::collections::BTreeMap<String, crate::StageRun>,
     progress: &mut impl FnMut(f32, &'static str),
 ) -> Result<()> {
     let (docs, shared, control) = context;
-    let keywords = options.resolved_keywords(docs);
+    let options = needs.options;
+    let keywords = needs.keywords;
     if let Some(method) = keywords.filter(|&m| m != KeywordMethod::Tfidf) {
         progress(0.57, "按文档提取关键词与术语");
         let run = if method == KeywordMethod::Yake {
@@ -450,7 +428,7 @@ pub(crate) fn project(
             rankers::extract(docs, options, tables, control).map_err(at("keyword_extraction"))?
         };
         operations.insert("keyword_extraction".into(), run);
-        if !options.needs_matrix(keywords) {
+        if needs.matrix == MatrixUse::None {
             return Ok(());
         }
     }

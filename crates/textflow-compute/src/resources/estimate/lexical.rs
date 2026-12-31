@@ -4,19 +4,7 @@ use crate::{
     KeywordCluster, KeywordMethod, Options, Similarity,
 };
 
-fn method(c: Corpus, o: &Options) -> Option<KeywordMethod> {
-    if !o.keywords && !o.institution_keywords {
-        return None;
-    }
-    // Match Options::resolved_keywords without preparing the documents.
-    Some(match o.keyword_method {
-        KeywordMethod::Auto if c.tokens == 0 || (c.docs < 2000 && c.tokens < 150_000) => {
-            KeywordMethod::Yake
-        }
-        KeywordMethod::Auto => KeywordMethod::Tfidf,
-        m => m,
-    })
-}
+use crate::projection::plan::{MatrixUse, PassNeeds, can_pair, shared_readers};
 
 fn term_tables(c: Corpus, nc: bool) -> u64 {
     // Retained phrases, their scores and optional context weights. This is
@@ -52,9 +40,10 @@ fn term_tables(c: Corpus, nc: bool) -> u64 {
     ranked.max(singles + (singles / 2).max(doubles + doubles / 2))
 }
 
-fn keywords(c: Corpus, o: &Options, threads: u64) -> Work {
+fn keywords(c: Corpus, pass: PassNeeds<'_>, threads: u64) -> Work {
     use KeywordMethod::*;
-    let Some(method) = method(c, o) else {
+    let o = pass.options;
+    let Some(method) = pass.keywords else {
         return Work::default();
     };
     let workers = if c.docs >= 4 { threads.min(c.docs) } else { 1 };
@@ -164,8 +153,9 @@ fn similarity(c: Corpus, o: &Options, threads: u64) -> (u64, u64) {
     (rows::<Similarity>(limit), scratch)
 }
 
-fn vectors(c: Corpus, o: &Options, threads: u64, shared: bool, concurrent: bool) -> Work {
-    if !o.needs_matrix(method(c, o)) {
+fn vectors(c: Corpus, pass: PassNeeds<'_>, threads: u64, shared: bool, concurrent: bool) -> Work {
+    let o = pass.options;
+    if pass.matrix == MatrixUse::None {
         return Work::default();
     }
     let (mut kept, mut scratch) = similarity(c, o, threads);
@@ -191,11 +181,7 @@ fn vectors(c: Corpus, o: &Options, threads: u64, shared: bool, concurrent: bool)
             scratch.max(space)
         };
     };
-    if o.document_clusters
-        || (o.institution_topics
-            && !o.institution_keyword_members
-            && o.institution_topic_k.is_none())
-    {
+    if pass.group_documents {
         axis(c.docs, c.vocab, o.cluster_k);
         if o.document_clusters {
             kept = sum([kept, rows::<DocumentCluster>(c.docs)]);
@@ -251,30 +237,30 @@ pub(super) fn analyze(
     threads: u64,
     overlap: bool,
 ) -> Work {
-    let passes = std::iter::once(o).chain(o.analysis_passes.iter().map(|p| &p.options));
-    let mut readers = passes.clone().filter(|p| p.needs_matrix(method(c, p)));
-    let shared = readers.clone().take(2).count() == 2
-        && readers.all(|p| p.branches.is_some() || p.feature_term_count.is_none());
+    let passes = std::iter::once(o)
+        .chain(o.analysis_passes.iter().map(|p| &p.options))
+        .map(|p| PassNeeds::estimate(p, c.docs, c.tokens));
+    let shared = shared_readers(passes.clone()).is_some();
     let mut all = Work::default();
     let fork = overlap && threads > 1 && c.tokens >= super::super::BRANCH_MIN as u64;
     let concurrent = overlap && threads > 1 && c.nonzero >= super::super::BRANCH_MIN as u64;
     for (index, pass) in passes.enumerate() {
-        let parallel_keywords = concurrent && method(c, pass) == Some(KeywordMethod::Tfidf);
+        let parallel_keywords = concurrent && pass.keywords == Some(KeywordMethod::Tfidf);
         let mut work = keywords(c, pass, threads)
             .combine(
                 vectors(c, pass, threads, shared, concurrent),
                 parallel_keywords,
             )
             .combine(
-                counts::analyze(c, pass, threads, overlap),
-                fork && pass.uses_vectors(),
+                counts::analyze(c, pass.options, threads, overlap),
+                fork && pass.options.uses_vectors(),
             );
-        if let Some(plan) = pass.semantic.as_deref() {
+        if let Some(plan) = pass.options.semantic.as_deref() {
             work = work.combine(neural::analyze(input, c, plan, threads), false);
         }
         // At most the first two projections overlap. Neural passes and
         // later projections are sequential regardless of the CPU pool size.
-        let parallel = index == 1 && fork && o.semantic.is_none() && pass.semantic.is_none();
+        let parallel = index == 1 && fork && can_pair(o, pass.options);
         all = all.combine(work, parallel);
     }
     if shared {

@@ -30,11 +30,18 @@ fn run(q: Query, cache: &BranchCache, id: &str, read: bool) -> Result<Report> {
     assert_eq!(json!(r.clusters), json!(cold.clusters));
     assert_eq!(r.input_sha256, cold.input_sha256);
     assert_eq!(r.preparation, cold.preparation);
+    // A cache hit can eliminate the physical matrix build altogether.
     assert_eq!(
-        r.operations.keys().collect::<Vec<_>>(),
-        cold.operations.keys().collect::<Vec<_>>()
+        r.operations
+            .keys()
+            .filter(|k| *k != "shared_tfidf")
+            .collect::<Vec<_>>(),
+        cold.operations
+            .keys()
+            .filter(|k| *k != "shared_tfidf")
+            .collect::<Vec<_>>()
     );
-    for (k, v) in &cold.operations {
+    for (k, v) in cold.operations.iter().filter(|(k, _)| *k != "shared_tfidf") {
         let actual = &r.operations[k];
         assert_eq!(
             (actual.method, actual.input_count, actual.output_count),
@@ -42,6 +49,89 @@ fn run(q: Query, cache: &BranchCache, id: &str, read: bool) -> Result<Report> {
         );
     }
     Ok(r)
+}
+
+#[test]
+fn keyword_cache_respects_the_legacy_mask_but_ignores_workflow_axes() -> Result<()> {
+    use crate::tuning::FeatureRanking;
+    let cache = BranchCache::default();
+    let masked = |limit, ranking| {
+        let mut query = query();
+        query.options.feature_term_count = Some(limit);
+        query.options.tuning.feature_ranking = ranking;
+        query
+    };
+    let first = run(masked(1, FeatureRanking::Tfidf), &cache, "one", false)?;
+    let three = run(masked(3, FeatureRanking::Tfidf), &cache, "three", true)?;
+    assert_ne!(
+        first.tables.keyword_result.len(),
+        three.tables.keyword_result.len()
+    );
+    assert_eq!(three.checkpoints["frequency_statistics"], "one");
+    assert!(!three.checkpoints.contains_key("keyword_extraction"));
+    let ranked = run(masked(3, FeatureRanking::Coverage), &cache, "rank", true)?;
+    assert!(
+        !ranked
+            .checkpoints
+            .contains_key("institution_keyword_analysis")
+    );
+    let mut axes = masked(3, FeatureRanking::Coverage);
+    axes.options.branches = Some(crate::VectorBranches {
+        keyword_cluster_k: 2,
+        similarity_feature_count: Some(2),
+        institution_topic_from_tokens: false,
+    });
+    let flow = run(serde_json::from_value(json!(axes))?, &cache, "axes", true)?;
+    assert!(!flow.checkpoints.contains_key("keyword_extraction"));
+    axes.options.feature_term_count = Some(1);
+    axes.options.tuning.feature_ranking = FeatureRanking::Mean;
+    let changed = run(axes, &cache, "change-axes", true)?;
+    assert_eq!(changed.checkpoints["keyword_extraction"], "axes");
+    Ok(())
+}
+
+#[test]
+fn only_pending_vector_passes_build_a_shared_matrix() -> Result<()> {
+    let cache = BranchCache::default();
+    let repeated = |limits: [usize; 3]| {
+        let mut q = query();
+        q.options = serde_json::from_value(json!({
+            "similarity":true,"min_similarity":0.0,"similarity_top_k":limits[0],
+            "frequency":false,"term_document":false,"term_year":false,"cooccurrence":false,
+            "min_token_length":1
+        }))
+        .unwrap();
+        let first = q.options.clone();
+        for (i, &limit) in limits.iter().enumerate().skip(1) {
+            let mut other = first.clone();
+            other.similarity_top_k = limit;
+            q.options.analysis_passes.push(crate::AnalysisPass {
+                options: other,
+                bindings: vec![crate::AnalysisBinding {
+                    node_id: format!("sim-{i}"),
+                    operator: "similarity_analysis".into(),
+                    ordinal: i + 1,
+                    label: format!("Top {limit}"),
+                }],
+            });
+        }
+        q
+    };
+    let cold = run(repeated([1, 2, 3]), &cache, "all", false)?;
+    assert_eq!(cold.operations["shared_tfidf"].details["readers"], 3);
+    let warm = run(repeated([1, 2, 3]), &cache, "warm", true)?;
+    assert_eq!(warm.checkpoints.len(), 3);
+    assert!(!warm.operations.contains_key("shared_tfidf"));
+    assert!(!warm.batches.contains(&"shared_tfidf"));
+    assert!(!warm.parallel_branches);
+    let partial = run(repeated([1, 4, 3]), &cache, "single", true)?;
+    assert!(!partial.operations.contains_key("shared_tfidf"));
+    assert_eq!(partial.checkpoints["@sim-2"], "all");
+    assert!(!partial.checkpoints.contains_key("@sim-1"));
+    let two = run(repeated([1, 5, 6]), &cache, "two", true)?;
+    assert_eq!(two.operations["shared_tfidf"].details["readers"], 2);
+    assert_eq!(two.checkpoints["similarity_analysis"], "all");
+    Ok(())
 }
 
 #[test]

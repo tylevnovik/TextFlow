@@ -2,9 +2,10 @@
 //! at most one instance of an operator, plus any shared ancestors needed to
 //! produce that instance. Only its explicitly bound outputs may be published.
 mod instances;
+mod schedule;
 use super::*;
 pub use instances::Instance;
-use projection::{Computed, Execution, Rows};
+use projection::Computed;
 use serde::{Deserialize, Serialize};
 
 use anyhow::Context;
@@ -172,135 +173,6 @@ pub(super) fn validate(o: &Options) -> Result<()> {
         }
     }
     Ok(())
-}
-
-impl Execution<'_> {
-    fn project_at(
-        &self,
-        index: usize,
-        input: Rows<'_>,
-        options: &Options,
-        matrix: Option<&features::Shared<'_>>,
-        progress: &mut dyn FnMut(f32, &'static str),
-    ) -> Result<Computed> {
-        self.calculate(input, options, matrix, progress)
-            .map_err(|mut e| {
-                if let Some(scope) = e.downcast_mut::<crate::AnalysisFailure>() {
-                    scope.pass = index;
-                }
-                e
-            })
-    }
-
-    pub fn analyze(
-        &self,
-        docs: &mut [prepare::Prepared],
-        options: &Options,
-        progress: &mut dyn FnMut(f32, &'static str),
-    ) -> Result<Computed> {
-        if options.analysis_passes.is_empty() {
-            return self.calculate(Rows::Unique(docs), options, None, progress);
-        }
-        let (first, rest) = options.analysis_passes.split_first().unwrap();
-        progress(0.51, "准备各分析共用的稀疏向量");
-        let built = Instant::now();
-        let shared = features::Shared::compile(docs, options, self.control)?;
-        let millis = built.elapsed().as_secs_f64() * 1000.;
-        let matrix = shared.as_ref();
-        let docs = &*docs;
-        let mut primary;
-        // A caller already inside Rayon must stay available to its pool.
-        // Blocking that worker to pump progress from the same pool can
-        // deadlock several concurrent requests. Kernels still parallelize.
-        let parallel = self.parallelism > 1
-            && rayon::current_thread_index().is_none()
-            && self.control.parallel_branches(self.token_count, 1_000_000)
-            && options.semantic.is_none()
-            && first.options.semantic.is_none();
-        // Only the coordinator may invoke progress (it can borrow a DB
-        // connection). Each projection reports 0.50..0.92 in its own space.
-        let weight = 0.38 / (2 + rest.len()) as f32;
-        let fraction = |step: f32| ((step - 0.50) / 0.42).clamp(0., 1.);
-        let mut relay = |work: f32, msg| progress((0.54 + weight * work).min(0.92), msg);
-        if parallel {
-            // Bound speculation to two projections. Nested kernels use the
-            // same Rayon pool, and only small progress messages leave it.
-            relay(0., "并行计算独立分析分支");
-            let (a, b) = std::thread::scope(|scope| -> Result<_> {
-                let (send, recv) = std::sync::mpsc::channel();
-                let job = std::thread::Builder::new()
-                    .name("textflow-projections".to_owned())
-                    .spawn_scoped(
-                        scope,
-                        runtime::bind_pool(move || {
-                            runtime::install(|| {
-                                let run = |index: usize, plan: &Options| {
-                                    self.project_at(
-                                        index + 1,
-                                        Rows::Shared(docs),
-                                        plan,
-                                        matrix,
-                                        &mut |step, msg| {
-                                            let _ = send.send((index, step, msg));
-                                        },
-                                    )
-                                };
-                                rayon::join(|| run(0, options), || run(1, &first.options))
-                            })
-                        }),
-                    )?;
-                let mut work = [0.; 2];
-                for (index, step, msg) in recv {
-                    work[index] = fraction(step);
-                    relay(work[0] + work[1], msg);
-                }
-                job.join()
-                    .map_err(|_| anyhow::anyhow!("分析分支工作线程异常退出"))
-            })?;
-            self.control.check()?;
-            primary = a?;
-            primary.parallel_branches = true;
-            primary.batches.push("parallel_analysis");
-            publish(&mut primary, first, b?, docs.len(), 2)?;
-            relay(2., "并行分析分支已完成");
-        } else {
-            relay(0., "分析共用语料上的各条分支");
-            primary = self.calculate(Rows::Shared(docs), options, matrix, &mut |step, msg| {
-                relay(fraction(step), msg)
-            })?;
-            relay(1., "处理第二条分析分支");
-            let other = self.project_at(
-                2,
-                Rows::Shared(docs),
-                &first.options,
-                matrix,
-                &mut |step, msg| relay(1. + fraction(step), msg),
-            )?;
-            publish(&mut primary, first, other, docs.len(), 2)?;
-        }
-        for (i, pass) in rest.iter().enumerate() {
-            self.control.check()?;
-            let before = (2 + i) as f32;
-            relay(before, "处理其余分析分支");
-            let other = self.project_at(
-                i + 3,
-                Rows::Shared(docs),
-                &pass.options,
-                matrix,
-                &mut |step, msg| relay(before + fraction(step), msg),
-            )?;
-            publish(&mut primary, pass, other, docs.len(), i + 3)?;
-        }
-        if matrix.is_some() {
-            primary.batches.push("shared_tfidf");
-            primary.operations.insert("shared_tfidf".into(), StageRun{
-                method:"共享稀疏 TF-IDF",duration_ms:millis,input_count:docs.len(),output_count:docs.len(),samples:vec![],
-                details:serde_json::json!({"readers":std::iter::once(options).chain(options.analysis_passes.iter().map(|p|&p.options)).filter(|o|o.needs_matrix(o.resolved_keywords(docs))).count()})
-            });
-        }
-        primary.batches.push("shared_token_stream");
-        Ok(primary)
-    }
 }
 
 /// Preserve each independent inference's timing and model audit on an

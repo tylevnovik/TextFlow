@@ -2,6 +2,8 @@
 //! can still consume owned tokens. Additional projections borrow the same
 //! corpus and get their own typed tables, vector axes and timing information.
 use super::*;
+pub(crate) mod plan;
+use plan::{MatrixUse, PassNeeds};
 
 /// A precise operator address within a Compute request. Indices count
 /// from one within the current route. The app resolves them to node IDs.
@@ -66,10 +68,11 @@ impl Execution<'_> {
     pub(super) fn fresh(
         &self,
         mut input: Rows<'_>,
-        options: &Options,
+        needs: PassNeeds<'_>,
         matrix: Option<&features::Shared<'_>>,
         report: &mut dyn FnMut(f32, &'static str),
     ) -> Result<Computed> {
+        let options = needs.options;
         let Execution {
             stream: _,
             sources,
@@ -125,8 +128,8 @@ impl Execution<'_> {
             && control.parallel_branches(token_count, 2_000_000);
         let mut statistics = None;
         if options.uses_vectors() {
-            let keywords = options.resolved_keywords(docs);
-            let uses_tfidf = options.needs_matrix(keywords);
+            let keywords = needs.keywords;
+            let uses_tfidf = needs.matrix != MatrixUse::None;
             if parallel_branches {
                 progress(
                     0.56,
@@ -143,7 +146,7 @@ impl Execution<'_> {
                             let start = Instant::now();
                             let result = features::project(
                                 (docs, matrix, control),
-                                options,
+                                needs,
                                 &mut tables,
                                 &mut clusters,
                                 &mut operations,
@@ -175,7 +178,7 @@ impl Execution<'_> {
                 let start = Instant::now();
                 features::project(
                     (docs, matrix, control),
-                    options,
+                    needs,
                     &mut tables,
                     &mut clusters,
                     &mut operations,
