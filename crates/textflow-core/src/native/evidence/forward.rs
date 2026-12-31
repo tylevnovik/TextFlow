@@ -259,13 +259,30 @@ impl Search<'_> {
                     }
                     if base == "document_changes" {
                         let mut reason = field(&row, "scope_reason").to_owned();
-                        if let Some(winner) = row["retained_doc_id"].as_str() {
+                        if let (Some(first), Some(later)) = (
+                            row["retained_input_order"].as_u64(),
+                            row["removed_input_order"].as_u64(),
+                        ) {
+                            reason.push_str(&format!(
+                                " · 保留第 {first} 路「{}」，排除第 {later} 路「{}」",
+                                field(&row, "retained_input"),
+                                field(&row, "removed_input")
+                            ));
+                        } else if let Some(winner) = row["retained_doc_id"].as_str() {
                             reason.push_str(&format!(" · 保留 {winner}"));
                         }
                         if let Some(rule) = row["criterion"].as_u64() {
                             reason.push_str(&format!(" · 第 {rule} 条 · {}", field(&row, "field")));
                         }
-                        hits.detail = Some(reason);
+                        // A single document can have more than one rejected copy.
+                        if let Some(old) = &mut hits.detail {
+                            if old.len() < 2048 {
+                                old.push('\n');
+                                old.push_str(&reason);
+                            }
+                        } else {
+                            hits.detail = Some(reason);
+                        }
                     }
                     if is_stream {
                         ensure!(!words.present, "保留词表含重复文档编号");

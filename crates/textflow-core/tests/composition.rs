@@ -15,6 +15,8 @@ mod dictionaries;
 mod field_cases;
 #[path = "composition/library.rs"]
 mod library;
+#[path = "composition/merges.rs"]
+mod merges;
 #[path = "composition/network.rs"]
 mod network;
 #[path = "composition/panels.rs"]

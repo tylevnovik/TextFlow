@@ -133,11 +133,28 @@ impl Plan {
             }
         }
         let reason = failed.values().next().unwrap();
+        // A shared report or file sink can be the *only* child of a
+        // healthy branch. An unavailable sibling prevents the joint
+        // delivery, but its other explicitly requested inputs still matter.
+        // Do not turn arbitrary ancestors of a failed calculation (or a
+        // gate) into new outputs. Scoped runs retain their original targets.
+        let mut deliverables = HashSet::new();
+        if self.target.is_none() {
+            for n in self.ordered().filter(|n| {
+                blocked.contains(&n.node_id)
+                    && !failed.contains_key(&n.node_id)
+                    && (n.node_type == "compose_report"
+                        || plan::SINKS.contains(&n.node_type.as_str()) && outputs::enabled(n))
+            }) {
+                deliverables.extend(parents[&n.node_id].iter().map(String::as_str));
+            }
+        }
         let mut upstream = self
             .ordered()
             .filter(|n| {
                 !blocked.contains(&n.node_id)
-                    && !children.contains_key(&n.node_id)
+                    && (!children.contains_key(&n.node_id)
+                        || deliverables.contains(n.node_id.as_str()))
                     && (n.can_target()
                         || (plan::SINKS.contains(&n.node_type.as_str()) && outputs::enabled(n)))
             })

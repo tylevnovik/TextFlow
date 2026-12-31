@@ -27,6 +27,59 @@ pub struct Wire {
 pub struct Merge {
     strategy: String,
 }
+impl Merge {
+    /// Use the original input boundaries, including empty streams. Borrow
+    /// document IDs while deciding, then compact after all checks succeed.
+    fn resolve(
+        &self,
+        docs: &mut Vec<Document>,
+        sources: &[Wire],
+        ends: &[usize],
+        audit: &mut super::Log,
+        control: &crate::RunControl,
+    ) -> Result<()> {
+        let names = sources
+            .iter()
+            .map(|w| Arc::<str>::from(w.node.as_str()))
+            .collect::<Vec<_>>();
+        let mut seen = HashMap::with_capacity(docs.len());
+        let mut keep = Vec::with_capacity(docs.len());
+        let mut start = 0;
+        for (slot, &end) in ends.iter().enumerate() {
+            for doc in &docs[start..end] {
+                if keep.len().is_multiple_of(1024) {
+                    control.check()?;
+                }
+                use std::collections::hash_map::Entry;
+                match seen.entry(doc.doc_id.as_str()) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(slot);
+                        keep.push(true);
+                    }
+                    Entry::Occupied(entry) => {
+                        let first = *entry.get();
+                        ensure!(
+                            self.strategy == "dedupe",
+                            "文档「{}」在第 {} 路和第 {} 路重复。请检查上游范围，或选择「去重追加」按接线顺序保留第一份。",
+                            doc.doc_id,
+                            first + 1,
+                            slot + 1
+                        );
+                        audit.merged(doc, &names, first, slot);
+                        keep.push(false);
+                    }
+                }
+            }
+            start = end;
+        }
+        if seen.len() != docs.len() {
+            drop(seen);
+            let mut flags = keep.into_iter();
+            docs.retain(|_| flags.next().unwrap());
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "step", content = "config", rename_all = "snake_case")]
 pub enum Operation {
@@ -193,26 +246,29 @@ impl Instruction {
                     "未知语料合并策略"
                 );
                 let mut out = Arc::unwrap_or_clone(input);
+                let mut ends = vec![n];
                 for base in &self.inputs[1..] {
+                    control.check()?;
                     out.extend(Arc::unwrap_or_clone(streams.read(base)?));
+                    ends.push(out.len());
                 }
                 let total = out.len();
-                let mut seen = HashSet::new();
                 let mut audit = super::Log::new(preview);
-                out.retain(|d| {
-                    let keep = seen.insert(d.doc_id.clone());
-                    if !keep {
-                        audit.push(d, "多个输入包含同一篇，保留先到达的副本");
-                    }
-                    keep
-                });
+                cfg.resolve(&mut out, &self.inputs, &ends, &mut audit, control)?;
                 audit.finish(t, "merge_corpora");
-                ensure!(
-                    cfg.strategy == "dedupe" || out.len() == total,
-                    "合并后有重复文档编号，请选择去重追加或先区分来源"
-                );
                 let mut run = StageRun::elapsed(clock, "按连线顺序合并语料", total, out.len());
-                run.details = json!({"strategy":cfg.strategy,"inputs":self.inputs.len(),"removed":total-out.len()});
+                let order = self
+                    .inputs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, wire)| {
+                        json!({
+                            "node":wire.node,"unmatched":wire.unmatched,"order":index+1,
+                            "rows":ends[index]-if index==0{0}else{ends[index-1]}
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                run.details = json!({"strategy":cfg.strategy,"inputs":self.inputs.len(),"input_order":order,"removed":total-out.len()});
                 if preview {
                     run.samples = sample(&out);
                 }

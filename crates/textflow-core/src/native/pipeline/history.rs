@@ -64,18 +64,25 @@ impl Table {
         let owner = owner
             .filter(|n| n.node_type == changes.operation)
             .ok_or_else(|| anyhow::anyhow!("无法核对文档去留记录对应的处理步骤"))?;
+        let mut columns = vec![
+            "doc_id",
+            "scope_reason",
+            "retained_doc_id",
+            "criterion",
+            "field",
+        ];
+        if changes.operation == "merge_corpora" {
+            columns.extend([
+                "retained_input",
+                "retained_input_order",
+                "removed_input",
+                "removed_input_order",
+            ]);
+        }
         Ok(Self {
             key: textflow_compute::result_key("document_changes", index + 1),
             count: changes.rows.len(),
-            columns: [
-                "doc_id",
-                "scope_reason",
-                "retained_doc_id",
-                "criterion",
-                "field",
-            ]
-            .map(str::to_string)
-            .into(),
+            columns: columns.into_iter().map(str::to_owned).collect(),
             data: Arc::new(gzip(|w| Ok(serde_json::to_writer(w, &changes.rows)?))?),
             preview: serde_json::to_value(&changes.rows[..changes.rows.len().min(50)])?,
             measures: Default::default(),

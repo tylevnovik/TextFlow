@@ -18,7 +18,7 @@ sample_corpus,sample_mode,抽样方式,enum,基础,"""random""","""random""",显
 sample_corpus,sample_size,样本数量,number,基础,200,200,显示,[],未填写比例时生效。填 0 或超过总篇数时保留全部。
 sample_corpus,sample_ratio,抽样比例,number,基础,null,null,例如先选 _sample_by = ratio,[],可留空。填写后优先按比例抽样，范围 0 到 1，例如 0.25 表示四分之一。
 sample_corpus,seed,随机种子,number,专家,42,42,显示,[],仅用于随机抽样。相同种子和相同输入可复现抽样，填 0 沿用默认值 42。
-merge_corpora,strategy,合并策略,enum,基础,"""append""","""append""",显示,"[{""value"":""append"",""label"":""追加""},{""value"":""dedupe"",""label"":""去重追加""}]",
+merge_corpora,strategy,合并策略,enum,基础,"""append""","""append""",显示,"[{""value"":""append"",""label"":""追加""},{""value"":""dedupe"",""label"":""去重追加 · 按接线顺序保留第一份""}]",按接线顺序合并。「追加」遇到重复文档编号会停止。「去重追加」保留最先接入的一份及其元数据，并记录各副本来自哪一路。不同编号的相同内容可在下游按正文去重。
 split_corpus,split_strategy,切分方式,enum,基础,"""ratio""","""ratio""",显示,"[{""value"":""ratio"",""label"":""随机按比例""},{""value"":""ordered"",""label"":""按原序分段""},{""value"":""chronological"",""label"":""按年份从早到晚""}]",按原序或年份切分时依次填满各组。年份相同保持原序，年份缺失排在最后。
 split_corpus,splits_text,切分定义,string,基础,"""train:0.7\ntest:0.3""","""train:0.7\ntest:0.3""",显示,[],
 split_corpus,seed,随机种子,number,专家,42,42,显示,[],仅用于随机切分。填 0 沿用默认值 42。

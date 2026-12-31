@@ -4058,7 +4058,7 @@
           "label": "合并策略",
           "kind": "enum",
           "default_value": "append",
-          "description": "",
+          "description": "按接线顺序合并。「追加」遇到重复文档编号会停止。「去重追加」保留最先接入的一份及其元数据，并记录各副本来自哪一路。不同编号的相同内容可在下游按正文去重。",
           "options": [
             {
               "value": "append",
@@ -4066,7 +4066,7 @@
             },
             {
               "value": "dedupe",
-              "label": "去重追加"
+              "label": "去重追加 · 按接线顺序保留第一份"
             }
           ]
         }

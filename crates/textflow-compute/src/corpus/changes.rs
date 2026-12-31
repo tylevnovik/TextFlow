@@ -16,6 +16,18 @@ pub struct Change {
     pub retained_doc_id: Option<String>,
     pub criterion: Option<usize>,
     pub field: Option<Arc<str>>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub(super) merge: Option<Box<MergeInputs>>,
+}
+
+/// The same document ID can arrive with different metadata through two
+/// arms. Keep both wire positions and node IDs on the rejected copy only.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(super) struct MergeInputs {
+    retained_input: Arc<str>,
+    retained_input_order: usize,
+    removed_input: Arc<str>,
+    removed_input_order: usize,
 }
 impl Change {
     pub(super) fn new(doc: &Document, decision: &'static str) -> Self {
@@ -25,6 +37,7 @@ impl Change {
             retained_doc_id: None,
             criterion: None,
             field: None,
+            merge: None,
         }
     }
 }
@@ -48,6 +61,19 @@ impl Log {
             let mut item = Change::new(d, reason);
             item.field = Some(field.clone());
             item.criterion = Some(rule + 1);
+            rows.push(item);
+        }
+    }
+    pub fn merged(&mut self, d: &Document, names: &[Arc<str>], first: usize, later: usize) {
+        if let Some(rows) = &mut self.0 {
+            let mut item = Change::new(d, "输入含相同文档编号，按接线顺序保留第一份");
+            item.retained_doc_id = Some(d.doc_id.clone());
+            item.merge = Some(Box::new(MergeInputs {
+                retained_input: names[first].clone(),
+                retained_input_order: first + 1,
+                removed_input: names[later].clone(),
+                removed_input_order: later + 1,
+            }));
             rows.push(item);
         }
     }

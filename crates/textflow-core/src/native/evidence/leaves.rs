@@ -189,8 +189,19 @@ impl Walk<'_> {
                     e["side"] = name.into()
                 }
                 if base == "document_changes" {
-                    for k in ["scope_reason", "retained_doc_id", "field", "criterion"] {
-                        e[k] = row[k].clone();
+                    for k in [
+                        "scope_reason",
+                        "retained_doc_id",
+                        "field",
+                        "criterion",
+                        "retained_input",
+                        "retained_input_order",
+                        "removed_input",
+                        "removed_input_order",
+                    ] {
+                        if let Some(value) = row.get(k) {
+                            e[k] = value.clone();
+                        }
                     }
                 }
                 if base == "filtered_documents" {
