@@ -86,7 +86,8 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
                     "缺失年份",
                     &[
                         ("break", "保留缺口"),
-                        ("zero", "明确补零"),
+                        ("observed_zero", "在有观测的年份内补零，整年无记录则断开"),
+                        ("zero", "所有缺年都补零"),
                         ("connect", "跨缺口连接"),
                     ],
                 ),

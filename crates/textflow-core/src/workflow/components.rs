@@ -115,6 +115,21 @@ pub const RECIPES: &[Recipe] = &[
         ],
     },
     Recipe {
+        key: "topic_timeline",
+        title: "主题年度构成",
+        links: &[],
+        steps: &[
+            ("corpus_input", 0, "", ""),
+            ("tokenize", 0, "corpus", "corpus_in"),
+            ("topic_modeling", 1, "token_corpus", "token_corpus_in"),
+            ("aggregate_rows", 2, "document_topic_table", "table_in"),
+            ("derive_column", 3, "grouped_rows", "table_in"),
+            ("standardize_values", 4, "derived_rows", "table_in"),
+            ("trend_chart", 5, "standardized_rows", "table_in"),
+            ("trend_chart", 4, "derived_rows", "table_in"),
+        ],
+    },
+    Recipe {
         key: "table",
         links: &[],
         title: "外部表格作图",
@@ -570,11 +585,39 @@ impl Workflow {
         }
         Ok((g, copy))
     }
+    /// A timeline describes one fitted model. Combining unrelated topic IDs
+    /// or silently fitting again would make cross-year comparisons misleading.
+    pub fn timeline_source(&self, selected: &str) -> Result<Option<&Node>> {
+        let mut sources = self
+            .nodes
+            .iter()
+            .filter(|n| !n.bypassed() && n.node_type == "topic_modeling");
+        if let Some(node) = sources.clone().find(|n| n.node_id == selected) {
+            return Ok(Some(node));
+        }
+        let source = sources.next();
+        ensure!(
+            sources.next().is_none(),
+            "有多个主题模型。请先在画布上选中要沿用的主题模型，再按 Ctrl+G 插入「主题年度构成」"
+        );
+        Ok(source)
+    }
+
     pub fn insert_recipe(
         &self,
         ws: &Workspace,
         recipe: &Recipe,
         at: Position,
+    ) -> Result<(Self, Component)> {
+        self.insert_recipe_from(ws, recipe, at, "")
+    }
+
+    pub fn insert_recipe_from(
+        &self,
+        ws: &Workspace,
+        recipe: &Recipe,
+        at: Position,
+        selected: &str,
     ) -> Result<(Self, Component)> {
         let mut g = self.clone();
         let mut order = vec![];
@@ -594,7 +637,14 @@ impl Workflow {
         // A recipe with independent roots must keep its own text path.
         // Reuse only the explicit project roots, with their current settings.
         let multiple_roots = recipe.steps.iter().skip(1).any(|s| s.2.is_empty());
-        let skip = if multiple_roots {
+        let topic = if recipe.key == "topic_timeline" {
+            self.timeline_source(selected)?
+        } else {
+            None
+        };
+        let skip = if topic.is_some() {
+            3
+        } else if multiple_roots {
             0
         } else if has_tokens {
             2
@@ -655,6 +705,60 @@ impl Workflow {
                     cfg["view_title"] = "词频指标的秩相关".into();
                 }
             }
+            if recipe.key == "topic_timeline" {
+                let node = g.node_mut(&id).unwrap();
+                let cfg = &mut node.config;
+                match kind {
+                    "aggregate_rows" => {
+                        cfg["group_by"] = "year,topic_id,topic_label".into();
+                        cfg["value_field"] = "doc_id".into();
+                        cfg["aggregation"] = "distinct".into();
+                        cfg["new_field"] = "documents".into();
+                        node.label = "各年各主题去重篇数".into();
+                    }
+                    "derive_column" => {
+                        node.label = "合并主题编号和名称".into();
+                        cfg["field"] = "topic_id".into();
+                        cfg["other_field"] = "topic_label".into();
+                        cfg["calculation"] = "concat".into();
+                        cfg["concat_separator"] = " · ".into();
+                        cfg["new_field"] = "topic".into();
+                    }
+                    "standardize_values" => {
+                        cfg["group_by"] = "year".into();
+                        cfg["value_field"] = "documents".into();
+                        cfg["scale_method"] = "share".into();
+                        cfg["new_field"] = "share".into();
+                        node.label = "占当年入组篇数的比例".into();
+                    }
+                    "trend_chart" => {
+                        let share = out == "standardized_rows";
+                        cfg["series_field"] = "topic".into();
+                        cfg["year_field"] = "year".into();
+                        cfg["measure_field"] = if share { "share" } else { "documents" }.into();
+                        cfg["gap_policy"] = "observed_zero".into();
+                        cfg["plot_mode"] = "stacked".into();
+                        cfg["x_caption"] = "年份".into();
+                        cfg["y_caption"] = if share {
+                            "占当年入组文档的比例"
+                        } else {
+                            "入组文档（篇）"
+                        }
+                        .into();
+                        if share {
+                            cfg["y_range"] = "0..1".into();
+                        }
+                        node.label = if share {
+                            "各主题当年占比"
+                        } else {
+                            "各主题年度篇数"
+                        }
+                        .into();
+                        cfg["view_title"] = node.label.clone().into();
+                    }
+                    _ => {}
+                }
+            }
             if recipe.key == "groups" && kind == "term_matrix" {
                 g.node_mut(&id).unwrap().config["order_field"] = "document_order".into();
             }
@@ -680,7 +784,16 @@ impl Workflow {
         for &(from, out, to, input) in recipe.links {
             g.connect(&order[from], out, &order[to], input, &ws.port_compatibility)?;
         }
-        if skip > 0 {
+        if let Some(node) = topic {
+            let (_, _, out, input) = recipe.steps[skip];
+            g.connect(
+                &node.node_id,
+                out,
+                &created[0],
+                input,
+                &ws.port_compatibility,
+            )?;
+        } else if skip > 0 {
             let addition: Vec<_> = g
                 .wiring(ws)
                 .automatic

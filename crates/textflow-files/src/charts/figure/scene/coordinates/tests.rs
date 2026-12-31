@@ -169,3 +169,26 @@ fn nearby_and_large_values_get_distinct_tick_labels_or_an_actionable_error() -> 
     assert!(Scale::fixed(1e15, 1e15 + 1., false).labels(false).is_err());
     Ok(())
 }
+
+#[test]
+fn observed_year_policy_marks_imputation_and_breaks_lines_and_fills() -> Result<()> {
+    for mode in ["stacked", "line"] {
+        let mut s = spec("trend_plot", mode);
+        s.gap = "observed_zero".into();
+        let mut rows = vec![
+            json!({"x":1999,"y":3,"series":"s","lower":0,"weight":3}),
+            json!({"x":2000,"y":0,"series":"s","lower":0,"weight":0,"missing":true,"mark_reason":"missing <&>"}),
+            json!({"x":2002,"y":0,"series":"s","lower":0,"weight":0}),
+        ];
+        calibrate(&mut s, &mut rows, &Value::Null)?;
+        pack(&s, &mut rows)?;
+        let chart = draw("trend_plot", &rows)?.0;
+        assert_eq!(chart.svg.matches(r#"stroke-width="3.5""#).count(), 1);
+        assert_eq!(
+            chart.svg.matches(r#"opacity=".68""#).count(),
+            usize::from(mode == "stacked")
+        );
+        assert_eq!(chart.svg.matches("补零 · missing &lt;&amp;&gt;").count(), 1);
+    }
+    Ok(())
+}

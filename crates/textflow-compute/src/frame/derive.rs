@@ -77,7 +77,7 @@ fn cast(v: &Value, ty: &str) -> Result<Value> {
     }
 }
 
-fn operation(a: &Value, b: &Value, op: &str) -> Result<Value> {
+fn operation(a: &Value, b: &Value, op: &str, separator: &str) -> Result<Value> {
     if missing(a) {
         return Ok(Value::Null);
     }
@@ -86,16 +86,12 @@ fn operation(a: &Value, b: &Value, op: &str) -> Result<Value> {
         "trim" => return Ok(scalar(a)?.trim().into()),
         "lowercase" => return Ok(scalar(a)?.to_lowercase().into()),
         "concat" => {
-            return Ok(format!(
-                "{}{}",
-                scalar(a)?,
-                if missing(b) {
-                    String::new()
-                } else {
-                    scalar(b)?
-                }
-            )
-            .into());
+            let mut value = scalar(a)?;
+            if !missing(b) {
+                value.push_str(separator);
+                value.push_str(&scalar(b)?);
+            }
+            return Ok(value.into());
         }
         "ln" => {
             let x = number(a).context("对数输入需要数值")?;
@@ -131,6 +127,13 @@ pub(super) fn calculate(
     let mut name = text(cfg, "new_field");
     let mut columns = input.columns.clone();
     let op = text(cfg, "calculation");
+    let separator = cfg["concat_separator"].as_str().unwrap_or_default();
+    if kind == "derive_column" && op == "concat" {
+        ensure!(
+            separator.chars().count() <= 32 && !separator.chars().any(char::is_control),
+            "拼接分隔符最多 32 个字符，不能包含控制符"
+        );
+    }
     let ty = text(cfg, "data_type");
     let missing_mode = text(cfg, "missing_mode");
     input.require(field)?;
@@ -231,7 +234,7 @@ pub(super) fn calculate(
                 };
                 undefined +=
                     usize::from(matches!(op, "divide" | "percentage") && number(b) == Some(0.));
-                operation(a, b, op)
+                operation(a, b, op, separator)
             }
         };
         let value = match result {

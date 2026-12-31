@@ -133,7 +133,10 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
                 {
                     continue;
                 }
-                if c.spec.mode != "ordered" && c.spec.gap == "break" && b.x()? - a.x()? > 1. {
+                if c.spec.mode != "ordered"
+                    && matches!(c.spec.gap.as_str(), "break" | "observed_zero")
+                    && b.x()? - a.x()? > 1.
+                {
                     continue;
                 }
                 let (Some(ya), Some(yb)) = (a.y, b.y) else {
@@ -178,7 +181,16 @@ pub(super) fn points(c: &mut Canvas<'_>, kind: Family, data: &[Datum]) -> Result
                 num(d.x()?),
                 num(if stacked { d.weight.unwrap_or(v) } else { v })
             ));
-            symbol(&mut c.svg, group, px, py, radius, color, &title);
+            if d.missing && kind == Family::Trend && !curve {
+                let reason = escape(&d.reason);
+                let r = if stacked { radius * 0.74 } else { radius };
+                let _ = write!(
+                    c.svg,
+                    r#"<circle cx="{px:.2}" cy="{py:.2}" r="{r:.2}" fill="white" stroke="{color}" stroke-width="2.5"><title>{title} · 补零 · {reason}</title></circle>"#
+                );
+            } else {
+                symbol(&mut c.svg, group, px, py, radius, color, &title);
+            }
             let t = radius.max(10.);
             c.hit(d.row, px - t, py - t, 2. * t, 2. * t);
             if c.spec.labels && placed.len() < 30 {

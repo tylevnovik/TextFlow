@@ -870,6 +870,12 @@ impl Studio {
     fn graph_control(&self, control: Stateful<Div>, p: Palette) -> Stateful<Div> {
         let control = control.relative().guided(self, p);
         #[cfg(feature = "capture")]
+        let control = Self::capture_graph_bounds(control);
+        control
+    }
+
+    #[cfg(feature = "capture")]
+    fn capture_graph_bounds(control: Stateful<Div>) -> Stateful<Div> {
         if let Some(ElementId::Name(id)) = Element::id(&control) {
             return control.child(
                 canvas(

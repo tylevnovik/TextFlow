@@ -403,7 +403,7 @@ trend_chart,measure_field,数值列,string,基础,"""tf_in_year""","""tf_in_year
 trend_chart,series_field,系列列,string,基础,"""""","""""",显示,[],可选。最多 8 个系列。留空表示同一系列。
 trend_chart,series_focus,只看指定系列,string,基础,"""""","""""",依赖 series_field · 先填写用于区分各条线的列名，再指定其中的一个值。,[],例如填入一个词。留空查看所有系列。
 trend_chart,plot_mode,趋势类型,enum,基础,"""line""","""line""",显示,"[{""value"":""line"",""label"":""年度折线""},{""value"":""stacked"",""label"":""年度堆积面积""},{""value"":""ordered"",""label"":""连续数轴折线""}]",
-trend_chart,gap_policy,缺失年份,enum,基础,"""break""","""break""",显示,"[{""value"":""break"",""label"":""保留缺口""},{""value"":""zero"",""label"":""明确补零""},{""value"":""connect"",""label"":""跨缺口连接""}]",
+trend_chart,gap_policy,缺失年份,enum,基础,"""break""","""break""",显示,"[{""value"":""break"",""label"":""保留缺口""},{""value"":""observed_zero"",""label"":""在有观测的年份内补零，整年无记录则断开""},{""value"":""zero"",""label"":""所有缺年都补零""},{""value"":""connect"",""label"":""跨缺口连接""}]",
 trend_chart,combine,同一位置有多条记录,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""指出重复项，等待选择""},{""value"":""sum"",""label"":""求和""},{""value"":""mean"",""label"":""取算术均值""},{""value"":""max"",""label"":""取最大值""}]",
 trend_chart,moving,近几年均值,number,高级,1,1,显示,[],1 至 30。仅使用连续年份，开头按已有年数。补零后再计算，断档后重新计数。
 trend_chart,y_log,纵轴使用对数刻度,boolean,高级,false,false,显示,[],所有值都须为正。使用以 10 为底的对数。
@@ -631,6 +631,7 @@ derive_column,field,左列,string,基础,"""""","""""",显示,[],从当前输入
 derive_column,calculation,计算方法,enum,基础,"""add""","""add""",显示,"[{""value"":""add"",""label"":""加""},{""value"":""subtract"",""label"":""减""},{""value"":""multiply"",""label"":""乘""},{""value"":""divide"",""label"":""除""},{""value"":""percentage"",""label"":""占比 × 100""},{""value"":""ln"",""label"":""自然对数""},{""value"":""length"",""label"":""字符数""},{""value"":""trim"",""label"":""去首尾空白""},{""value"":""lowercase"",""label"":""转小写""},{""value"":""concat"",""label"":""拼接文本""}]",
 derive_column,other_field,右列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
 derive_column,constant,右侧常数,string,基础,"""""","""""",显示,[],不填右列时可以填常数。单列计算无需填写。
+derive_column,concat_separator,拼接分隔符,string,基础,"""""","""""",例如先选 calculation = concat,[],放在两列之间，最多 32 个字符。右侧缺值时只保留左侧，左侧缺值时结果留空。
 derive_column,new_field,结果列名,string,基础,"""计算值""","""计算值""",显示,[],避免与现有列重名。
 derive_column,invalid,遇到无效值,enum,高级,"""error""","""error""",显示,"[{""value"":""error"",""label"":""停止此分支并指出行号""},{""value"":""null"",""label"":""记为空并计数""}]",
 standardize_values,value_field,要换算的列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。

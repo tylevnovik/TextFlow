@@ -136,6 +136,7 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
             ("raw_value", "当年原值"),
             ("observations", "来源行数"),
             ("missing", "补零"),
+            ("mark_reason", "补零依据"),
         ],
         (Family::Trend, "roc") => &[
             ("raw_value", "阈值"),
@@ -162,6 +163,7 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
             ("raw_value", "当年原值"),
             ("observations", "来源行数"),
             ("missing", "补零"),
+            ("mark_reason", "补零依据"),
         ],
         (Family::Heatmap, "correlation") => &[
             ("series", "行变量"),

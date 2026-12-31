@@ -90,7 +90,10 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame, right: Option<&Frame>)
                 "请选择趋势图类型"
             );
             ensure!(
-                matches!(get("gap_policy"), "break" | "connect" | "zero"),
+                matches!(
+                    get("gap_policy"),
+                    "break" | "connect" | "zero" | "observed_zero"
+                ),
                 "请选择缺年口径"
             );
             if mode != "ordered" {

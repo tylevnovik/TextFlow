@@ -277,3 +277,50 @@ fn network_attribute_keys_scales_and_frame_validation() -> Result<()> {
     assert_eq!(plain.rows[0]["source_group"], "");
     Ok(())
 }
+
+#[test]
+fn fill_only_between_series_never_interpolates_an_unobserved_year() -> Result<()> {
+    let rows = json!([
+        {"y":2000,"tag":"a","v":2},
+        {"y":2001,"tag":"b","v":3},
+        {"y":2003,"tag":"b","v":0}
+    ]);
+    let mut cfg = json!({"plot_mode":"stacked","series_field":"tag","gap_policy":"observed_zero"});
+    let f = sample("trend_chart", cfg.clone(), rows.clone())?;
+    assert_eq!(f.rows.len(), 6);
+    assert_eq!(f.audit["unobserved_years"], 5);
+    assert_eq!(f.audit["imputed"], 3);
+    assert_eq!(f.audit["absent_years"], 1);
+    assert_eq!(f.audit["observed_years"], 3);
+    assert!(f.rows.iter().all(|r| r["x"] != 2002.));
+    assert_eq!(f.rows[1]["missing"], true);
+    assert!(f.rows[1]["raw_value"].is_null() && f.origins[1].is_empty());
+    assert_eq!(f.rows[5]["raw_value"], 0.);
+    assert_eq!(f.rows[5]["missing"], false);
+    assert_eq!(f.origins[5], [Origin(0, 2)]);
+    cfg["moving"] = 2.into();
+    let f = sample("trend_chart", cfg.clone(), rows)?;
+    assert_eq!(f.rows[1]["weight"], 1.);
+    assert_eq!(f.origins[1], [Origin(0, 0)]);
+    assert_eq!(f.rows[5]["weight"], 0.);
+    assert_eq!(f.origins[5], [Origin(0, 2)]);
+    cfg["plot_missing"] = "skip".into();
+    let incomplete = json!([{"y":2000,"tag":"a","v":2},{"y":2000,"tag":"b","v":null}]);
+    assert!(sample("trend_chart", cfg, incomplete).is_err());
+    Ok(())
+}
+
+#[test]
+fn focusing_keeps_other_series_as_evidence_of_coverage_only() -> Result<()> {
+    let f = sample(
+        "trend_chart",
+        json!({"plot_mode":"line","series_field":"tag","series_focus":"b","gap_policy":"observed_zero"}),
+        json!([{"y":2001,"tag":"a","v":4},{"y":2002,"tag":"b","v":2},{"y":2004,"tag":"a","v":6}]),
+    )?;
+    assert_eq!(f.rows.len(), 3);
+    assert_eq!(f.rows[0]["y"], 0.);
+    assert_eq!(f.rows[2]["y"], 0.);
+    assert!(f.origins[0].is_empty() && f.origins[2].is_empty());
+    assert_eq!(f.audit["absent_year_sample"], json!([2003]));
+    Ok(())
+}

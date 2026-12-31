@@ -305,6 +305,12 @@ impl Studio {
                 );
             }
         }
+        // Expanded cards normally have no coach wrapper. Record their
+        // actual visible area for the same layout checks as folded cards.
+        #[cfg(feature = "capture")]
+        if component.is_none() && self.graph.groups.group(&n.node_id).is_some() {
+            return Self::capture_graph_bounds(tile);
+        }
         tile
     }
 

@@ -814,12 +814,46 @@ fn keyword_branch(trace: &Value, key: &str, route: Option<&str>) -> Option<Strin
     Some(name)
 }
 
+// A chart is identified by its saved title and instance, even if the
+// draft has since been edited. Keep a stable ordinal for repeated labels.
+fn figure_title(key: &str, run: &Value, preview: &Value) -> Option<String> {
+    if !charts::mapped(key) {
+        return None;
+    }
+    let base = result_base(key);
+    let caption = rows(preview)
+        .first()
+        .map(|r| field(r, "view_title").trim())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            rows(&run["artifacts"])
+                .iter()
+                .find(|a| a["result_key"] == key)
+                .map(|a| field(a, "sheet_label").trim())
+        })?;
+    if caption.is_empty() {
+        return None;
+    }
+    let kind = result_name(base);
+    let slot = key.strip_prefix(base)?.strip_prefix("__");
+    let label = match slot {
+        Some(n) => format!("图 {n} · {caption}"),
+        None => caption.to_owned(),
+    };
+    Some(if caption == kind {
+        label
+    } else {
+        format!("{label} · {kind}")
+    })
+}
+
 fn picker_title(key: &str, title: String, wide: bool) -> String {
     let base = result_base(key);
     if (!matches!(
         base,
         "keyword_result" | "document_keyword_rows" | "project_keyword_rows" | "semantic_keywords"
-    ) && !textflow_core::retrieval::is_search(key))
+    ) && !textflow_core::retrieval::is_search(key)
+        && !charts::mapped(key))
         || title == result_name(base)
     {
         return title;
@@ -860,6 +894,9 @@ impl Studio {
         let Some(run) = project.latest() else {
             return title.to_owned();
         };
+        if let Some(name) = figure_title(key, run, &project.results[key]) {
+            return name;
+        }
         let trace = &run["execution_plan"];
         let map = &trace["analysis_outputs"];
         let info = &map[key];
@@ -1501,6 +1538,20 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mapped_result_choice_distinguishes_instances_and_keeps_saved_titles() {
+        let run = serde_json::json!({"artifacts":[{"result_key":"trend_plot","sheet_label":"原来标题"},{"result_key":"trend_plot__2","sheet_label":"各主题当年占比"}]});
+        let title = super::figure_title(
+            "trend_plot",
+            &run,
+            &serde_json::json!([{"view_title":"各主题年度篇数"}]),
+        )
+        .unwrap();
+        assert!(title.starts_with("各主题年度篇数 · "));
+        let second = super::figure_title("trend_plot__2", &run, &serde_json::Value::Null).unwrap();
+        assert!(second.starts_with("图 2 · 各主题当年占比 · "));
+        assert!(super::figure_title("frequency_table", &run, &serde_json::Value::Null).is_none());
+    }
     use super::{Studio, result_name};
     use serde_json::json;
 

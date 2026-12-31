@@ -10,6 +10,17 @@ impl Build<'_> {
             text(self.c, "combine")
         };
         let focus = text(self.c, "series_focus");
+        // Keep the coverage of the original table when focusing on a series.
+        // No other series may silently stand in for a missing measurement.
+        let within_year = self.ty == Family::Trend
+            && self.spec.mode != "ordered"
+            && self.spec.gap == "observed_zero";
+        ensure!(
+            !within_year || self.missing.is_empty(),
+            "有 {} 行缺值。按年补零前请补齐或显式筛除这些记录，避免把未知数值当成零",
+            self.missing.len()
+        );
+        let mut years = BTreeSet::new();
         for &(i, r) in items {
             check_step(self.control, i)?;
             let (label, series, x) = match self.ty {
@@ -50,8 +61,15 @@ impl Build<'_> {
                 && !focus.is_empty()
                 && focus != series
             {
+                if within_year {
+                    self.numeric(r, i, "measure_field")?;
+                    years.insert(x.unwrap() as i32);
+                }
                 self.omitted += 1;
                 continue;
+            }
+            if self.ty == Family::Trend && self.spec.mode != "ordered" {
+                years.insert(x.unwrap() as i32);
             }
             let unknown = self.ty == Family::Heatmap
                 && self.get("plot_missing") == "hatch"
@@ -131,7 +149,7 @@ impl Build<'_> {
         let nx = groups.keys().map(|t| &t.0).collect::<BTreeSet<_>>().len();
         let ny = groups.keys().map(|t| &t.1).collect::<BTreeSet<_>>().len();
         match self.ty {
-            Family::Trend => self.trend(groups),
+            Family::Trend => self.trend(groups, &years),
             Family::Heatmap => self.heat(groups, nx, ny, support),
             Family::Flow => {
                 ensure!(
@@ -187,27 +205,17 @@ impl Build<'_> {
             _ => unreachable!(),
         }
     }
-    fn trend(&mut self, groups: Grouped) -> Result<Vec<Dot>> {
+    fn trend(&mut self, groups: Grouped, years: &BTreeSet<i32>) -> Result<Vec<Dot>> {
         let mut series = BTreeMap::<String, Vec<Dot>>::new();
         for d in groups.into_values() {
             series.entry(d.series.clone()).or_default().push(d);
         }
         let ordered = self.spec.mode == "ordered";
-        let min = series
-            .values()
-            .flatten()
-            .filter_map(|d| d.x)
-            .fold(f64::INFINITY, f64::min);
-        let max = series
-            .values()
-            .flatten()
-            .filter_map(|d| d.x)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let length = if ordered {
-            0
-        } else {
-            (max - min + 1.) as usize
-        };
+        let within_year = self.spec.gap == "observed_zero";
+        let min = years.first().copied().unwrap_or(1);
+        let max = years.last().copied().unwrap_or(0);
+        let length = (max - min + 1) as usize;
+        let filled = if within_year { years.len() } else { length };
         ensure!(
             series.len() <= 8,
             "请在指定系列里填写一项，或先筛选到 8 条线以内"
@@ -224,17 +232,17 @@ impl Build<'_> {
         for (tag, mut values) in series {
             if !ordered {
                 absent += length - values.len();
-                if self.spec.gap == "zero" {
+                if self.spec.gap == "zero" || within_year {
                     ensure!(
-                        length + out.len() <= 4096,
+                        filled + out.len() <= 4096,
                         "补零后超过 4096 个点，请缩小年份范围"
                     );
                     let known = values
                         .iter()
                         .map(|d| d.x.unwrap() as i32)
                         .collect::<HashSet<_>>();
-                    for year in (min as i32)..=(max as i32) {
-                        if !known.contains(&year) {
+                    for year in min..=max {
+                        if !known.contains(&year) && (!within_year || years.contains(&year)) {
                             self.added += 1;
                             values.push(Dot {
                                 x: Some(year as f64),
@@ -248,8 +256,8 @@ impl Build<'_> {
                 }
                 if self.spec.mode == "stacked" {
                     ensure!(
-                        values.len() == length,
-                        "各系列年份不齐，堆积前请补齐或明确选择缺年补零"
+                        values.len() == filled,
+                        "各系列年份不齐，堆积前请补齐或在「缺失年份」里选择补零范围"
                     );
                 }
             }
@@ -268,8 +276,18 @@ impl Build<'_> {
                     series: tag.clone(),
                     x: Some(x),
                     y,
-                    raw: Some(v.y),
+                    raw: (!v.missing).then_some(v.y),
                     missing: v.missing,
+                    reason: if v.missing {
+                        if within_year {
+                            "当年有其他系列记录，本系列无记录，按零计算"
+                        } else {
+                            "当年无本系列记录，按零计算"
+                        }
+                        .into()
+                    } else {
+                        String::new()
+                    },
                     ..Default::default()
                 };
                 for d in slice {
@@ -288,16 +306,31 @@ impl Build<'_> {
             }
         }
         self.details["unobserved_years"] = json!(absent);
+        if !ordered {
+            self.details["observed_years"] = json!(years.len());
+            self.details["absent_years"] = json!(length - years.len());
+            self.details["absent_year_sample"] = json!(
+                (min..=max)
+                    .filter(|y| !years.contains(y))
+                    .take(24)
+                    .collect::<Vec<_>>()
+            );
+        }
         self.spec.note = if ordered {
             "按数轴顺序连接 · 不补点".into()
         } else {
             let gap = match self.spec.gap.as_str() {
-                "zero" => "显式补零",
-                "connect" => "跨年连接",
-                _ => "断线",
+                "observed_zero" => format!(
+                    "空心点为年内补零 {} 处 · {} 个无记录年份断线",
+                    self.added,
+                    length - years.len()
+                ),
+                "zero" => format!("所有缺年显式补零 {absent} 处 · 空心点标出"),
+                "connect" => format!("缺年 {absent} 处 · 跨年连接"),
+                _ => format!("缺年 {absent} 处 · 断线"),
             };
             format!(
-                "缺年 {absent} 处 · {gap}{}",
+                "{gap}{}",
                 if width > 1 {
                     format!(" · 连续近 {width} 年均值")
                 } else {

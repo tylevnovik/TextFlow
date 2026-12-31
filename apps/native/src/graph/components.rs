@@ -147,7 +147,11 @@ impl Graph {
             }
             let w = (self.width - 32.).max(80.);
             let h = (self.height - self.bottom_inset() - 72.).max(60.);
-            let z = (w / (right - left)).min(h / (bottom - top)).clamp(0.56, 1.);
+            // The overview label reaches its 10 px floor at 10 / 22.
+            // This still fits a four-column branch in a compact window.
+            let z = (w / (right - left))
+                .min(h / (bottom - top))
+                .clamp(10. / 22., 1.);
             if let Some(n) = self.draft.node(&target) {
                 let align = |start: f32, end: f32, selected: f32, limit: f32| {
                     let middle = (start + end) * 0.5;
@@ -378,6 +382,13 @@ impl Studio {
                     &format!("{} · 展开后可逐项修改", recipe.title),
                     if recipe.key=="rules"{
                         format!("{}。\n插入两份可以比较不同规则。共用项目语料和词表总开关，每份单独选表、追加临时规则和分词。",names.join(" · "))
+                    }else if recipe.key=="topic_timeline"{
+                        let source=match original.timeline_source(&g.selected) {
+                            Ok(Some(n))=>format!("沿用「{}」的文档主题表，无需另建模型。",n.label),
+                            Ok(None)=>"用全部入组文档拟合一个模型，保持各年主题编号一致。".into(),
+                            Err(e)=>e.to_string()
+                        };
+                        format!("{source}\n按年份和主题统计去重篇数，另画各主题占当年入组文档的比例。整年无记录时保留缺口。")
                     }else{names.join(" · ")},
                 )
                 .keyed(recipe.key),
@@ -443,7 +454,7 @@ impl Studio {
                     }
                     key=>{
                         let recipe=RECIPES.iter().find(|r|r.key==key).context("请选择常用流程")?;
-                        let (g,c)=original.insert_recipe(&s.ws,recipe,at)?;
+                        let (g,c)=original.insert_recipe_from(&s.ws,recipe,at,&id)?;
                         (g,Some(c))
                     }
                 };

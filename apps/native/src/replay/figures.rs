@@ -6,7 +6,7 @@ mod long_text;
 
 /// A chart with invisible pixels can still have valid row bindings and hit
 /// targets. Exclude the header, footnote, save action and the surrounding UI.
-fn check_ink(path: &std::path::Path, stage: Bounds<Pixels>, scale: f32) -> Result<()> {
+pub(super) fn check_ink(path: &std::path::Path, stage: Bounds<Pixels>, scale: f32) -> Result<()> {
     let screen = ::image::open(path)?.into_rgb8();
     let x = |d: Pixels| (f32::from(d) * scale).round() as u32;
     let w = x(stage.size.width);
@@ -230,6 +230,25 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
     Ok(())
 }
 impl Host {
+    pub(super) fn scale_action(&self, cx: &mut AsyncApp) -> Result<String> {
+        self.update(cx, |s, _, _| {
+            let action = s
+                .editor
+                .as_ref()?
+                .form
+                .fields
+                .iter()
+                .find(|i| i.key == "action")?;
+            let crate::forms::Kind::Pick(choices) = &action.kind else {
+                return None;
+            };
+            choices
+                .iter()
+                .find(|(k, _)| k.starts_with("scope-"))
+                .map(|(k, _)| k.clone())
+        })?
+        .context("missing standardization denominator action")
+    }
     async fn preview_group(&self, prefix: &str, cx: &mut AsyncApp) -> Result<()> {
         let initial = self.update(cx, |s, w, cx| {
             s.choose_result("report_panels".into(), w, cx);
@@ -827,24 +846,7 @@ impl Host {
                     self.ready(cx).await?;
                     self.click("trace-record", 0, cx)?;
                     self.ready(cx).await?;
-                    let scope = self
-                        .update(cx, |s, _, _| {
-                            let action = s
-                                .editor
-                                .as_ref()?
-                                .form
-                                .fields
-                                .iter()
-                                .find(|i| i.key == "action")?;
-                            let crate::forms::Kind::Pick(choices) = &action.kind else {
-                                return None;
-                            };
-                            choices
-                                .iter()
-                                .find(|(k, _)| k.starts_with("scope-"))
-                                .map(|(k, _)| k.clone())
-                        })?
-                        .context("missing standardization denominator action")?;
+                    let scope = self.scale_action(cx)?;
                     self.enter("action", &scope, cx)?;
                     self.frame(&format!("{prefix}-scale-point"), cx).await?;
                     self.submit(cx).await?;

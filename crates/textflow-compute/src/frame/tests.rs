@@ -234,3 +234,19 @@ fn optional_union_dedup_and_membership_preserve_stable_order() {
     assert!(stop.request_stop());
     assert!(transform("select_columns", &json!({}), &a, None, &stop).is_err());
 }
+
+#[test]
+fn composite_names_keep_the_id_and_only_separate_present_values() {
+    let rows = frame(
+        json!([{"id":0,"name":"相同"},{"id":1,"name":"相同"},{"id":2,"name":null},{"id":null,"name":"相同"}]),
+    );
+    let out = run(
+        "derive_column",
+        json!({"field":"id","other_field":"name","new_field":"caption","calculation":"concat","concat_separator":" · "}),
+        &rows,
+    );
+    assert_eq!(out.rows[0]["caption"], "0 · 相同");
+    assert_eq!(out.rows[1]["caption"], "1 · 相同");
+    assert_eq!(out.rows[2]["caption"], "2");
+    assert!(out.rows[3]["caption"].is_null());
+}

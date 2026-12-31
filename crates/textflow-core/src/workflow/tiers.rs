@@ -371,6 +371,7 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
             "operator",
             "eq",
         ),
+        ("derive_column", "concat_separator") => equals("calculation", "concat"),
         ("derive_column", "constant")
             if !get("other_field").is_empty()
                 && !matches!(get("calculation"), "length" | "ln" | "trim" | "lowercase") =>

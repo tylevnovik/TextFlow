@@ -186,6 +186,12 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                     json!(""),
                     "不填右列时可以填常数。单列计算无需填写。",
                 ),
+                param(
+                    "concat_separator",
+                    "拼接分隔符",
+                    json!(""),
+                    "放在两列之间，最多 32 个字符。右侧缺值时只保留左侧，左侧缺值时结果留空。",
+                ),
                 name("计算值"),
                 invalid(),
             ],

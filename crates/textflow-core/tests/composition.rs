@@ -31,6 +31,8 @@ mod resume;
 mod standardize;
 #[path = "composition/summaries.rs"]
 mod summaries;
+#[path = "composition/timeline.rs"]
+mod timeline;
 #[path = "composition/versions.rs"]
 mod versions;
 
