@@ -441,8 +441,9 @@ pub(super) fn embed(
                 active.push((idx, edge.a, edge.b));
             }
         }
-        // Deterministic counter-based SplitMix64 per (SEED, epoch, edge_idx)
-        // for synchronous parallel mini-batch SGD (1T == NT bit-identical).
+        // Deterministic counter-based SplitMix64 per (SEED, epoch, edge_idx).
+        // When active.len() >= 1024, both 1T and NT use the exact same MINI=512
+        // synchronous mini-batch update so coordinates match bit-for-bit.
         let hash_edge = |edge_idx: usize, salt: u64| -> u64 {
             let mut v = SEED
                 ^ (epoch as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
@@ -452,9 +453,9 @@ pub(super) fn embed(
             v = (v ^ (v >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
             v ^ (v >> 31)
         };
-        let use_par = active.len() >= 1024 && rayon::current_num_threads() > 1;
-        if use_par {
+        if active.len() >= 1024 {
             const MINI: usize = 512;
+            let use_par = rayon::current_num_threads() > 1;
             let calc_delta = |pts: &[Point], i: usize, j: usize, attract: bool| -> [f64; 2] {
                 let x = pts[i][0] - pts[j][0];
                 let y = pts[i][1] - pts[j][1];
@@ -474,32 +475,39 @@ pub(super) fn embed(
                     alpha * (coeff * y).clamp(-4., 4.),
                 ]
             };
+            type EdgeDelta = (usize, usize, [f64; 2], [[f64; 2]; NEGATIVE]);
+            let eval_edge = |pts: &[Point], &(edge_idx, ea, eb): &(usize, u32, u32)| -> EdgeDelta {
+                let flip = hash_edge(edge_idx, 0) & 1 == 0;
+                let (a, b) = if flip {
+                    (ea as usize, eb as usize)
+                } else {
+                    (eb as usize, ea as usize)
+                };
+                let attr = calc_delta(pts, a, b, true);
+                let mut rep = [[0.; 2]; NEGATIVE];
+                for (s, slot) in rep.iter_mut().enumerate().take(NEGATIVE) {
+                    let neg =
+                        ((hash_edge(edge_idx, (s + 1) as u64) as u128 * n as u128) >> 64) as usize;
+                    if neg != a {
+                        *slot = calc_delta(pts, a, neg, false);
+                    }
+                }
+                (a, b, attr, rep)
+            };
+            let mut deltas: Vec<EdgeDelta> = Vec::with_capacity(MINI);
             for chunk in active.chunks(MINI) {
                 check()?;
                 let pts: &[Point] = &points;
-                type EdgeDelta = (usize, usize, [f64; 2], [[f64; 2]; NEGATIVE]);
-                let deltas: Vec<EdgeDelta> = chunk
-                    .par_iter()
-                    .map(|&(edge_idx, ea, eb)| {
-                        let flip = hash_edge(edge_idx, 0) & 1 == 0;
-                        let (a, b) = if flip {
-                            (ea as usize, eb as usize)
-                        } else {
-                            (eb as usize, ea as usize)
-                        };
-                        let attr = calc_delta(pts, a, b, true);
-                        let mut rep = [[0.; 2]; NEGATIVE];
-                        for (s, slot) in rep.iter_mut().enumerate().take(NEGATIVE) {
-                            let neg = ((hash_edge(edge_idx, (s + 1) as u64) as u128 * n as u128)
-                                >> 64) as usize;
-                            if neg != a {
-                                *slot = calc_delta(pts, a, neg, false);
-                            }
-                        }
-                        (a, b, attr, rep)
-                    })
-                    .collect();
-                for (a, b, attr, rep) in deltas {
+                deltas.clear();
+                if use_par {
+                    chunk
+                        .par_iter()
+                        .map(|edge| eval_edge(pts, edge))
+                        .collect_into_vec(&mut deltas);
+                } else {
+                    deltas.extend(chunk.iter().map(|edge| eval_edge(pts, edge)));
+                }
+                for (a, b, attr, rep) in deltas.drain(..) {
                     points[a][0] += attr[0];
                     points[a][1] += attr[1];
                     points[b][0] -= attr[0];
@@ -559,6 +567,142 @@ mod tests {
             let rel = (got - want).abs() / want;
             assert!(rel < 2e-7, "x={x} got={got} want={want} rel={rel}");
             x *= 1.13;
+        }
+    }
+
+    fn umap_coords(n: usize, dim: usize, seed: u64, threads: usize) -> (Vec<[f64; 2]>, usize) {
+        let mut rng = Sequence::new(seed);
+        let ids: Vec<String> = (0..n).map(|i| format!("doc-{i}")).collect();
+        let vectors: Vec<Vec<f32>> = (0..n)
+            .map(|_| (0..dim).map(|_| (rng.uniform() - 0.5) as f32).collect())
+            .collect();
+        let docs: Vec<crate::Document<'_>> = ids
+            .iter()
+            .zip(&vectors)
+            .map(|(id, v)| crate::Document {
+                id,
+                title: id,
+                vector: v,
+                tokens: &[],
+            })
+            .collect();
+        let opts = Options {
+            projection: Projection::Umap,
+            index: crate::IndexKind::Exact,
+            ..Options::default()
+        };
+        let out = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                crate::analyze(
+                    &docs,
+                    &opts,
+                    None,
+                    &std::collections::BTreeMap::new(),
+                    &|| Ok(()),
+                    &mut |_, _| {},
+                )
+                .unwrap()
+            });
+        let rows = &out.tables["semantic_projection"];
+        let coords = rows
+            .iter()
+            .map(|r| [r["x"].as_f64().unwrap(), r["y"].as_f64().unwrap()])
+            .collect();
+        let fuzzy_edges = out.details["projection"]["fuzzy_edges"].as_u64().unwrap() as usize;
+        (coords, fuzzy_edges)
+    }
+
+    #[test]
+    fn umap_1t_and_nt_coordinates_are_bitwise_identical_above_minibatch_threshold() {
+        let n = 360;
+        let dim = 64;
+        // Verify the fixture actually hits active.len() >= 1024 in at least one epoch.
+        let mut rng = Sequence::new(20261231);
+        let vectors: Vec<Vec<f32>> = (0..n)
+            .map(|_| (0..dim).map(|_| (rng.uniform() - 0.5) as f32).collect())
+            .collect();
+        let units: Vec<Unit<'_>> = vectors
+            .iter()
+            .map(|v| Unit::new(v, "vec").unwrap())
+            .collect();
+        let budget = crate::budget::Budget::new().unwrap();
+        let (graph, _) = crate::index::build(
+            &units,
+            K,
+            crate::IndexKind::Exact,
+            &budget,
+            &|| Ok(()),
+            &mut |_, _| {},
+        )
+        .unwrap();
+        let mut edges = fuzzy(&graph, 200, &|| Ok(())).unwrap();
+        let mut max_active = 0usize;
+        for _ in 0..200 {
+            let mut active = 0usize;
+            for edge in &mut edges {
+                edge.credit += edge.weight;
+                if edge.credit >= 1. {
+                    edge.credit -= 1.;
+                    active += 1;
+                }
+            }
+            max_active = max_active.max(active);
+        }
+        assert!(
+            max_active >= 1024,
+            "fixture must trigger mini-batch path (max_active={max_active})"
+        );
+
+        let (c1, e1) = umap_coords(n, dim, 20261231, 1);
+        let (c2, e2) = umap_coords(n, dim, 20261231, 2);
+        let (c4, e4) = umap_coords(n, dim, 20261231, 4);
+        assert_eq!(e1, e2);
+        assert_eq!(e1, e4);
+        let mut spread = 0.0f64;
+        for i in 0..n {
+            for axis in 0..2 {
+                assert!(c1[i][axis].is_finite(), "non-finite coord at ({i}, {axis})");
+                assert_eq!(
+                    c1[i][axis].to_bits(),
+                    c2[i][axis].to_bits(),
+                    "1T vs 2T mismatch at ({i}, {axis}): {} vs {}",
+                    c1[i][axis],
+                    c2[i][axis]
+                );
+                assert_eq!(
+                    c1[i][axis].to_bits(),
+                    c4[i][axis].to_bits(),
+                    "1T vs 4T mismatch at ({i}, {axis}): {} vs {}",
+                    c1[i][axis],
+                    c4[i][axis]
+                );
+                spread = spread.max(c1[i][axis].abs());
+            }
+        }
+        assert!(spread > 0.1, "degenerate UMAP layout: max|coord|={spread}");
+    }
+
+    #[test]
+    fn umap_below_minibatch_threshold_is_bitwise_identical_across_threads() {
+        let (c1, e1) = umap_coords(48, 32, 42, 1);
+        let (c4, e4) = umap_coords(48, 32, 42, 4);
+        assert_eq!(e1, e4);
+        assert!(
+            e1 < 1024,
+            "fixture must stay below mini-batch threshold: {e1}"
+        );
+        for i in 0..48 {
+            for axis in 0..2 {
+                assert!(c1[i][axis].is_finite());
+                assert_eq!(
+                    c1[i][axis].to_bits(),
+                    c4[i][axis].to_bits(),
+                    "below-threshold 1T vs 4T mismatch at ({i}, {axis})"
+                );
+            }
         }
     }
 }
