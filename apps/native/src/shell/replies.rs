@@ -12,6 +12,13 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let v = reply.value;
+        // A copy of a project may contain the same run IDs. Discard a stale
+        // response before opening the dialog or notifying any of the guides.
+        if op == Op::CompareRuns && (self.pid().is_empty() || v["project_id"] != self.pid()) {
+            self.notice
+                .attention("无法确认对比结果属于当前项目。请在「运行记录」重新选择两次运行。");
+            return;
+        }
         self.coach_observe(op, &v);
         if matches!(op, Op::ExportProject | Op::CompareRuns) {
             self.practice_store_receipt(cx);

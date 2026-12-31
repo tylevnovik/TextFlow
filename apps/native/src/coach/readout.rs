@@ -710,7 +710,7 @@ pub(crate) fn difference(s: &Studio, course: usize) -> Option<String> {
     let book = s.coach.book.as_ref()?;
     let project = s.project()?;
     let current = project.latest()?;
-    if book.compared.is_empty() || book.compared != current["run_id"] || !s.coach_imported(course) {
+    if !book.comparison_ready(s) || !s.coach_imported(course) {
         return None;
     }
     // The general comparison form chooses its own frequency example.
@@ -802,15 +802,10 @@ pub(super) fn conclusion(s: &Studio, course: usize) -> String {
 }
 
 impl Studio {
-    pub(crate) fn lesson_comparison(&self, comparison: &Value) -> Option<String> {
+    // Read the actual dialog after it has opened, including any term the user
+    // chose instead of the lesson's example.
+    pub(super) fn lesson_comparison(&self) -> Option<String> {
         let c = self.coach.active_course()?;
-        let before = self.coach.book.as_ref()?.baseline(self)?;
-        let after = self.project()?.latest()?;
-        if comparison["left_run_id"] != before["run_id"]
-            || comparison["right_run_id"] != after["run_id"]
-        {
-            return None;
-        }
         let change = difference(self, c)?;
         let note = match c {
             0 => "最小词频提高后，参与统计的词变少，原文保留不变。",

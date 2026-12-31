@@ -5,6 +5,74 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use textflow_core::workflow::Workflow;
 
+/// The visible receipt is transient. A saved bookmark can remember a valid
+/// comparison even when the user subsequently opens a different pair.
+pub(super) struct Comparison {
+    project: String,
+    first: String,
+    latest: String,
+}
+
+impl Bookmark {
+    fn matches_pair(&self, project: &str, run: &str, data: &Value) -> bool {
+        self.track == Track::Example
+            && !project.is_empty()
+            && data["project_id"] == project
+            && !self.first.is_empty()
+            && !run.is_empty()
+            && self.first != run
+            && data["left_run_id"] == self.first
+            && data["right_run_id"] == run
+    }
+
+    pub(super) fn comparison_probe(
+        &self,
+        project: &str,
+        run: &str,
+        request: &Value,
+    ) -> Option<textflow_core::engine::RowMatch<'static>> {
+        (self.course == 2
+            && request.get("match_rows").is_none()
+            && self.matches_pair(project, run, request))
+        .then(readout::keyword_query)
+    }
+
+    pub(super) fn observe_comparison(
+        &mut self,
+        project: &str,
+        run: &str,
+        receipt: &Value,
+    ) -> Option<Comparison> {
+        if !self.matches_pair(project, run, receipt) {
+            return None;
+        }
+        self.compared = run.to_owned();
+        if let Some(example) = &mut self.keyword_example {
+            example.counts = readout::keyword_query().counts(receipt);
+        }
+        Some(Comparison {
+            project: project.to_owned(),
+            first: self.first.clone(),
+            latest: run.to_owned(),
+        })
+    }
+
+    pub(super) fn compared_run(
+        &self,
+        project: &str,
+        run: &str,
+        form: Option<&Form>,
+        receipt: Option<&Comparison>,
+    ) -> bool {
+        !run.is_empty()
+            && self.compared == run
+            && (!form.is_some_and(|f| f.has_role(FormRole::RunComparison))
+                || receipt.is_some_and(|c| {
+                    c.project == project && c.first == self.first && c.latest == run
+                }))
+    }
+}
+
 #[derive(Default, Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Formats {
@@ -239,8 +307,98 @@ impl Bookmark {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Formats, Result, Workflow, from_graph, json, same_dictionary};
+    use super::{
+        Bookmark, Form, FormRole, Formats, Result, Value, Workflow, from_graph, json, readout,
+        same_dictionary,
+    };
     use textflow_core::workflow::Node;
+    #[test]
+    fn comparison_probe_leaves_explicit_queries_and_other_projects_alone() {
+        let book = Bookmark {
+            course: 2,
+            first: "a".into(),
+            ..Default::default()
+        };
+        let mut request = json!({
+            "project_id":"p", "left_run_id":"a", "right_run_id":"b", "term":"自选词", "top_k":7
+        });
+        assert!(book.comparison_probe("other", "b", &request).is_none());
+        assert!(book.comparison_probe("p", "newer", &request).is_none());
+        let probe = book.comparison_probe("p", "b", &request).unwrap();
+        assert_eq!(
+            json!(probe),
+            json!({
+                "table":"institution_keyword_cooccurrence","column":"keyword","value":"海绵城市"
+            })
+        );
+        probe.supply_if_absent(&mut request);
+        assert_eq!(request["term"], "自选词");
+        assert_eq!(request["top_k"], 7);
+        assert_eq!(request["match_rows"], json!(probe));
+        for choice in [
+            json!({"table":"frequency_table","column":"term","value":"自选词"}),
+            Value::Null,
+        ] {
+            request["match_rows"] = choice;
+            assert!(book.comparison_probe("p", "b", &request).is_none());
+        }
+    }
+
+    #[test]
+    fn comparison_dialog_requires_its_own_pair_even_after_a_successful_comparison() {
+        let form = Form::new("changed caption", vec![]).with_role(FormRole::RunComparison);
+        let mut book = Bookmark {
+            first: "first".into(),
+            ..Default::default()
+        };
+        let mut fresh = book.clone();
+        let valid = json!({"project_id":"p", "left_run_id":"first", "right_run_id":"latest"});
+        let current = book.observe_comparison("p", "latest", &valid);
+        assert!(book.compared_run("p", "latest", Some(&form), current.as_ref()));
+        assert!(!book.compared_run("other", "latest", Some(&form), current.as_ref()));
+        assert!(!book.compared_run("p", "newer", Some(&form), current.as_ref()));
+        for stale in [
+            json!({"project_id":"p","left_run_id":"other","right_run_id":"latest"}),
+            json!({"project_id":"p","left_run_id":"first","right_run_id":"earlier"}),
+            json!({"project_id":"p","left_run_id":"latest","right_run_id":"first"}),
+            json!({"left_run_id":"first","right_run_id":"latest"}),
+            json!({"project_id":"other","left_run_id":"first","right_run_id":"latest"}),
+        ] {
+            assert!(fresh.observe_comparison("p", "latest", &stale).is_none());
+            assert!(fresh.compared.is_empty());
+            let current = book.observe_comparison("p", "latest", &stale);
+            assert!(!book.compared_run("p", "latest", Some(&form), current.as_ref()));
+            // Closing an unrelated dialog doesn't erase the completed exercise.
+            assert!(book.compared_run("p", "latest", None, None));
+        }
+    }
+
+    #[test]
+    fn comparison_uses_only_the_current_keyword_query_and_distinguishes_zero_from_missing() {
+        let mut book: Bookmark = serde_json::from_value(json!({
+            "course":2, "first":"a", "keyword_example":{"rank":4}
+        }))
+        .unwrap();
+        let mut receipt = json!({
+            "project_id":"project","left_run_id":"a","right_run_id":"b",
+            "matched_rows":{"query":readout::keyword_query(),"left":4,"right":0}
+        });
+        let observe = |book: &mut Bookmark, receipt: &Value| {
+            book.observe_comparison("project", "b", receipt).unwrap();
+            book.keyword_example.as_ref().unwrap().counts
+        };
+        assert_eq!(observe(&mut book, &receipt), Some((4, 0)));
+        receipt["matched_rows"]["query"]["value"] = json!("another term");
+        assert_eq!(observe(&mut book, &receipt), None);
+        receipt["matched_rows"]["query"] = json!(readout::keyword_query());
+        receipt["matched_rows"]["right"] = json!(3);
+        assert_eq!(observe(&mut book, &receipt), Some((4, 3)));
+        receipt["matched_rows"]["right"] = Value::Null;
+        assert_eq!(observe(&mut book, &receipt), None);
+        receipt.as_object_mut().unwrap().remove("matched_rows");
+        assert_eq!(observe(&mut book, &receipt), None);
+    }
+
     #[test]
     fn comparing_runs_requires_the_same_recorded_dictionary() {
         let first = json!({"dictionary_version":"2","execution_plan":{"dictionary_hash":"a"}});
