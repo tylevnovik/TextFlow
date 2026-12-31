@@ -15,6 +15,20 @@ fn call(session: &mut Session, action: Action, payload: Value) -> Result<Reply> 
     let reply = session.execute(action, &payload, |_| {});
     reply.with_context(|| format!("Action {action:?}"))
 }
+
+// These single-writer fixtures apply several variants to the same workflow.
+// Each variant replaces the most recently saved graph in its private project.
+fn save_variant(engine: &mut Session, project_id: &str, graph: &Workflow) -> Result<()> {
+    let current = call(engine, LoadWorkspace, json!({}))?
+        .workspace
+        .unwrap()
+        .current_project
+        .unwrap();
+    assert_eq!(current.id, project_id);
+    call(engine, SaveProject, current.workflow_patch(graph))?;
+    Ok(())
+}
+
 fn setup() -> Result<(tempfile::TempDir, Config, Session, Box<Workspace>)> {
     ensure!(
         !textflow_models::has_override(),
@@ -390,7 +404,7 @@ fn classification_review_real_model_archive_and_reopen() -> Result<()> {
         "raw_text":format!("案例 E\n\n{context}{tail}")}}),
     )?;
     graph.node_mut(&edit.focus).unwrap().config["classification_unit"] = "sentence".into();
-    call(&mut engine, SaveProject, project.workflow_patch(&graph))?;
+    call(&mut engine, SaveProject, first.workflow_patch(&graph))?;
     let rerun = call(&mut engine, RunWorkflow, run)?
         .workspace
         .unwrap()
@@ -457,7 +471,7 @@ fn classification_review_real_model_archive_and_reopen() -> Result<()> {
         revised.connect(a, &key, b, "table_in", &snapshot.port_compatibility)?;
     }
     let rerate = |engine: &mut Session, flow: &Workflow| -> Result<_> {
-        call(engine, SaveProject, saved.workflow_patch(flow))?;
+        save_variant(engine, &saved.id, flow)?;
         let outcome = call(
             engine,
             RunWorkflow,
@@ -586,7 +600,7 @@ fn semantic_saved_graph_uses_host_model_and_incremental_cache() -> Result<()> {
     call(&mut engine, LoadWorkspace, json!({}))?;
     call(&mut engine, OpenProject, json!({"project_id":project.id}))?;
     flow.node_mut(&edit.focus).unwrap().config["query"] = json!("城市公共交通");
-    call(&mut engine, SaveProject, project.workflow_patch(&flow))?;
+    call(&mut engine, SaveProject, cold.workflow_patch(&flow))?;
     let hot = call(&mut engine, RunWorkflow, run("incremental"))?
         .workspace
         .unwrap()
@@ -634,7 +648,7 @@ fn semantic_saved_graph_uses_host_model_and_incremental_cache() -> Result<()> {
     ] {
         shared.connect(from, out, to, input, &ws.port_compatibility)?;
     }
-    call(&mut engine, SaveProject, project.workflow_patch(&shared))?;
+    call(&mut engine, SaveProject, full.workflow_patch(&shared))?;
     let compared = call(&mut engine, RunWorkflow, run("incremental"))?
         .workspace
         .unwrap()
@@ -748,7 +762,7 @@ fn saved_engine_switch_does_not_reuse_another_engines_vectors() -> Result<()> {
         )?;
     }
     let run = |engine: &mut Session, graph: &Workflow| -> Result<Value> {
-        call(engine, SaveProject, project.workflow_patch(graph))?;
+        save_variant(engine, &project.id, graph)?;
         let run = call(
             engine,
             RunWorkflow,
@@ -849,7 +863,7 @@ fn saved_query_variants(
         .find(|n| n.node_type == "semantic_search")
         .unwrap()
         .config["query"] = json!("zxqvn987654");
-    call(engine, SaveProject, project.workflow_patch(&graph))?;
+    save_variant(engine, &project.id, &graph)?;
     let saved = call(
         engine,
         RunWorkflow,
@@ -912,7 +926,7 @@ fn saved_keyword_variants(engine: &mut Session, ws: &Workspace, graph: &Workflow
     let new_options = flow.node(&edit.focus).unwrap().config.clone();
     flow.node_mut(&edit.focus).unwrap().config = json!({"keyword_k":5,"candidate_limit":16});
     let run = |engine: &mut Session, g: &Workflow| -> Result<_> {
-        call(engine, SaveProject, project.workflow_patch(g))?;
+        save_variant(engine, &project.id, g)?;
         let ws = call(
             engine,
             RunWorkflow,
@@ -1043,7 +1057,7 @@ fn research_mapping_uses_saved_profile_and_reuses_all_48_embeddings() -> Result<
     let before = preview(&flow)?;
     assert!(before.contains("未识别 48 篇"), "{before}");
     let run = |engine: &mut Session, g: &Workflow| -> Result<_> {
-        call(engine, SaveProject, project.workflow_patch(g))?;
+        save_variant(engine, &project.id, g)?;
         Ok(call(
             engine,
             RunWorkflow,

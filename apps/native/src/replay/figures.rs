@@ -659,8 +659,7 @@ impl Host {
             );
             let mut g = s.ws.workflow().unwrap().clone();
             extend(&s.ws, &mut g)?;
-            s.graph.load(Some(&g), true);
-            s.graph.dirty = true;
+            s.graph.load_draft(&g, s.ws.workflow().unwrap());
             s.go(Page::Workflow, w, cx);
             w.focus(&s.focus, cx);
             Ok(())

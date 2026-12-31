@@ -1264,6 +1264,83 @@ impl Host {
             "cannot export first run after experiment"
         );
         self.key("escape", cx)?;
+        self.workflow_conflict(cx).await
+    }
+
+    async fn workflow_conflict(&self, cx: &mut AsyncApp) -> Result<()> {
+        self.update(cx, |s, w, cx| {
+            s.go(Page::Workflow, w, cx);
+            s.workflow_settings(w, cx);
+        })?;
+        self.enter("title", "本窗口的修改", cx)?;
+        self.submit(cx).await?;
+        let (pid, draft, runs) = self.update(cx, |s, _, _| {
+            (
+                s.pid().to_owned(),
+                s.graph.draft.clone(),
+                s.project().unwrap().run_history.len(),
+            )
+        })?;
+        ensure!(draft.name == "本窗口的修改", "draft rename failed");
+
+        let mut other = engine::Session::new(Config::detect()?);
+        let project = other
+            .execute(Op::LoadWorkspace, &json!({}), |_| {})?
+            .workspace
+            .unwrap()
+            .current_project
+            .context("missing peer project")?;
+        ensure!(project.id == pid, "wrong peer project");
+        let mut theirs = project.workflow().context("missing peer graph")?.clone();
+        theirs.name = "另一窗口已保存的修改".into();
+        other.execute(Op::SaveProject, &project.workflow_patch(&theirs), |_| {})?;
+        drop(other);
+
+        for (size, key, label) in [
+            ((1280., 800.), "f5", "workflow-conflict"),
+            ((724., 501.), "ctrl-s", "compact-workflow-conflict"),
+        ] {
+            capture::resize(self.h, size, cx).await?;
+            self.ready(cx).await?;
+            self.update(cx, |s, w, cx| w.focus(&s.focus, cx))?;
+            self.key(key, cx)?;
+            let error = self.ready(cx).await.err().context("stale save succeeded")?;
+            ensure!(error.to_string().contains("工作流保存冲突"), "{error:#}");
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.dirty
+                    && !s.graph.saving
+                    && s.graph.draft == draft
+                    && s.busy.is_none())?,
+                "conflict lost the draft"
+            );
+            capture::save_frame(self.h, self.output.join(format!("{label}.png")), cx)?;
+            // ready() treats any outstanding command error as a replay
+            // failure. Consume just the expected one before the next action.
+            self.update(cx, |s, _, cx| {
+                s.error = None;
+                cx.notify();
+            })?;
+        }
+
+        self.update(cx, |s, w, cx| s.workflow_settings(w, cx))?;
+        self.enter("clone", "true", cx)?;
+        self.enter("title", "保留本窗口草稿", cx)?;
+        self.submit(cx).await?;
+        self.frame("compact-workflow-copy", cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| {
+                let p = s.project().unwrap();
+                !s.graph.dirty
+                    && p.workflow_definitions.contains(&theirs)
+                    && p.active_workflow_id != theirs.workflow_id
+                    && s.graph.draft.name == "保留本窗口草稿"
+                    && s.graph.draft.nodes == draft.nodes
+                    && s.graph.draft.edges == draft.edges
+                    && p.run_history.len() == runs
+            })?,
+            "conflict overwrote the original, lost the copy, or resumed F5"
+        );
+        capture::resize(self.h, (1280., 800.), cx).await?;
         Ok(())
     }
 }

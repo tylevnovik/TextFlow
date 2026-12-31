@@ -46,11 +46,7 @@ fn legacy_profile_needs_per_run_confirmation_and_preserves_history() -> Result<(
         .unwrap();
     old.meta.get_mut("meta").unwrap()["execution_profile"] = json!("reference");
     old.meta.get_mut("meta").unwrap()["custom"] = json!({"audit":1});
-    execute(
-        &mut session,
-        SaveProject,
-        json!({"id":id,"workflow_definitions":flows}),
-    )?;
+    execute(&mut session, SaveProject, project.workflow_patch(old))?;
     let manifest = root.join("project.json");
     let original = fs::read(&manifest)?;
     let automatic = json!({"project_id":id,"execution_mode":"auto"});
@@ -756,11 +752,7 @@ fn native_project_lifecycle() -> Result<()> {
             "{key} incremental mismatch"
         );
     }
-    let mut workflows = rerun.workflow_definitions.clone();
-    let active = workflows
-        .iter_mut()
-        .find(|wf| wf.workflow_id == rerun.active_workflow_id)
-        .unwrap();
+    let mut active = rerun.workflow().unwrap().clone();
     let mut copy = active
         .nodes
         .iter()
@@ -779,13 +771,10 @@ fn native_project_lifecycle() -> Result<()> {
     extra.edge_id = "second-output-edge".into();
     extra.to_node = "second-output".into();
     active.edges.push(extra);
-    let info = textflow_core::inspect_workflow(active).unwrap();
+    let info = textflow_core::inspect_workflow(&active).unwrap();
     assert_eq!(info.outputs.len(), 5);
     assert_eq!(info.fused[0].len(), 4);
-    call(
-        SaveProject,
-        json!({"id":id,"workflow_definitions":workflows}),
-    )?;
+    call(SaveProject, rerun.workflow_patch(&active))?;
     let again = call(
         RunWorkflow,
         json!({"project_id":id,"run_mode":"incremental",

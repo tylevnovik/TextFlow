@@ -1615,17 +1615,18 @@ fn table_graph_snapshots_branch_export_and_reopen_without_documents() -> Result<
         3
     );
     let mut initial = String::new();
+    let mut saved = ws.current_project.unwrap();
     for pass in 0..2 {
-        session.execute(SaveProject, &p.workflow_patch(&g), |_| {})?;
+        session.execute(SaveProject, &saved.workflow_patch(&g), |_| {})?;
         let opened = session
-            .execute(OpenProject, &json!({"project_id":p.id}), |_| {})?
+            .execute(OpenProject, &json!({"project_id":saved.id}), |_| {})?
             .workspace
             .unwrap();
         assert_eq!(opened.workflow(), Some(&g));
         let next = session
             .execute(
                 RunWorkflow,
-                &json!({"project_id":p.id,"execution_mode":"rust"}),
+                &json!({"project_id":saved.id,"execution_mode":"rust"}),
                 |_| {},
             )?
             .workspace
@@ -1644,7 +1645,7 @@ fn table_graph_snapshots_branch_export_and_reopen_without_documents() -> Result<
         let path = &next
             .recent_projects
             .iter()
-            .find(|r| r.id == p.id)
+            .find(|r| r.id == current.id)
             .unwrap()
             .path;
         let mut total = 0;
@@ -1678,20 +1679,21 @@ fn table_graph_snapshots_branch_export_and_reopen_without_documents() -> Result<
             assert_ne!(run["run_id"], initial);
             assert_eq!(current.run_history.len(), 2);
         }
+        saved = next.current_project.unwrap();
     }
     g.node_mut(&mapping).unwrap().config["weight_field"] = "不存在的列".into();
-    session.execute(SaveProject, &p.workflow_patch(&g), |_| {})?;
+    session.execute(SaveProject, &saved.workflow_patch(&g), |_| {})?;
     assert!(
         session
             .execute(
                 RunWorkflow,
-                &json!({"project_id":p.id,"execution_mode":"rust"}),
+                &json!({"project_id":saved.id,"execution_mode":"rust"}),
                 |_| {}
             )
             .is_err()
     );
     let opened = session
-        .execute(OpenProject, &json!({"project_id":p.id}), |_| {})?
+        .execute(OpenProject, &json!({"project_id":saved.id}), |_| {})?
         .workspace
         .unwrap();
     assert_eq!(

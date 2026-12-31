@@ -1,12 +1,13 @@
 use super::store::{self, atomic, child, directory, id, now};
 use crate::{
     engine::Config,
-    model::{field, rows},
+    model::{WorkflowEdit, field, rows},
     repository::file,
     workflow::Workflow,
 };
 use anyhow::{Context, Result, ensure};
 use flate2::read::GzDecoder;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     fs::{self, File},
@@ -286,30 +287,99 @@ pub(super) fn create(cfg: &Config, projects: &Path, p: &Value) -> Result<Value> 
     Ok(summary(&dest, &m))
 }
 
+const CONFLICT: &str = "工作流保存冲突，草稿已保留。原流程已更改、已删除或编号已占用。请在「工作流设置」中另存副本，或撤销所有未保存修改后在设置中刷新项目。";
+
+/// Called inside mutate_on, after recovery and the locked manifest read.
+/// Leave unrelated definitions in their original JSON representation and order.
+fn save_workflow(m: &mut Value, edit: WorkflowEdit<Workflow>, prior: Vec<Workflow>) -> Result<()> {
+    let flows = m["workflow_definitions"]
+        .as_array_mut()
+        .context("工作流列表无效")?;
+    let mut ids = std::collections::HashSet::new();
+    for flow in flows.iter() {
+        // Some v2 graphs use the default empty string. It is still a key,
+        // distinct from a missing ID and subject to the same uniqueness check.
+        let key = flow["workflow_id"].as_str().context("工作流编号无效")?;
+        ensure!(ids.insert(key.to_owned()), "工作流编号重复");
+    }
+    let (draft, index) = match edit {
+        WorkflowEdit::Update { base, draft } => {
+            ensure!(base.workflow_id == draft.workflow_id, "工作流编号不匹配");
+            let index = flows
+                .iter()
+                .position(|w| w["workflow_id"] == draft.workflow_id)
+                .context(CONFLICT)?;
+            let current = Workflow::deserialize(&flows[index])?;
+            ensure!(current == base, "{CONFLICT}");
+            (draft, Some(index))
+        }
+        WorkflowEdit::Create { draft } => {
+            ensure!(ids.insert(draft.workflow_id.clone()), "{CONFLICT}");
+            (draft, None)
+        }
+        WorkflowEdit::Copy { mut draft } => {
+            draft.workflow_id = id("wf-copy");
+            ensure!(ids.insert(draft.workflow_id.clone()), "{CONFLICT}");
+            (draft, None)
+        }
+    };
+    let active = draft.workflow_id.clone();
+    let value = serde_json::to_value(draft)?;
+    if let Some(index) = index {
+        flows[index] = value;
+    } else {
+        flows.push(value);
+    }
+    // An earlier dirty canvas may have been deleted or replaced elsewhere.
+    // Keep its contents as a new copy, never revive the previous identity.
+    for mut copy in prior {
+        copy.workflow_id = id("wf-draft");
+        ensure!(ids.insert(copy.workflow_id.clone()), "{CONFLICT}");
+        copy.name.push_str(" · 草稿副本");
+        flows.push(serde_json::to_value(copy)?);
+    }
+    m["active_workflow_id"] = active.into();
+    Ok(())
+}
+
 pub(super) fn save(
     db_dir: &Path,
     p: &Value,
     session: &mut super::WorkflowSession,
 ) -> Result<Value> {
     let project_id = field(p, "id");
+    let fields = p.as_object().context("请检查项目设置")?;
+    let workflow = match fields.get("workflow_edit") {
+        Some(edit) => Some((
+            WorkflowEdit::deserialize(edit)?,
+            Vec::deserialize(&p["prior_drafts"])?,
+        )),
+        None => None,
+    };
     let edit = |m: &mut Value| {
         let project_rules = m["settings"]["dictionary_baseline"] == "project";
-        for (key, v) in p.as_object().context("请检查项目设置")? {
+        for (key, v) in fields {
             match key.as_str() {
                 "id" => continue,
+                "workflow_edit" | "prior_drafts" if workflow.is_some() => continue,
                 "name" => ensure!(
                     v.as_str().is_some_and(|s| !s.trim().is_empty()),
                     "请填写项目名称"
                 ),
                 "description" => ensure!(v.is_string(), "项目说明格式错误"),
                 "workflow_definitions" => {
-                    let _: Vec<Workflow> = serde_json::from_value(v.clone())?;
+                    anyhow::bail!("不能整批替换工作流，请按编辑时的版本单独保存")
                 }
-                "active_workflow_id" => ensure!(v.is_string(), "工作流标识无效"),
+                "active_workflow_id" if workflow.is_none() => {
+                    ensure!(v.is_string(), "工作流标识无效")
+                }
                 "import_template" | "settings" => ensure!(v.is_object(), "项目设置无效"),
                 _ => anyhow::bail!("不能在此处修改 {key}"),
             }
             m[key] = v.clone();
+        }
+        if let Some((draft, prior)) = workflow {
+            save_workflow(m, draft, prior)?;
         }
         if project_rules {
             m["settings"]["dictionary_baseline"] = "project".into();
@@ -322,13 +392,11 @@ pub(super) fn save(
         );
         Ok(summary(db_dir, m))
     };
-    if p.as_object().is_some_and(|v| {
-        v.keys().all(|k| {
-            matches!(
-                k.as_str(),
-                "id" | "workflow_definitions" | "active_workflow_id"
-            )
-        })
+    if fields.keys().all(|k| {
+        matches!(
+            k.as_str(),
+            "id" | "active_workflow_id" | "workflow_edit" | "prior_drafts"
+        )
     }) {
         session.save_graph(db_dir, project_id, edit)
     } else {
