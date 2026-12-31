@@ -452,13 +452,13 @@ impl Studio {
                                         s.import.stale = true;
                                     }
                                     if let Some(mut edit) =
-                                        s.pending.take().filter(|_| !err.starts_with("操作已提交"))
+                                        s.pending.take().filter(|_| !err.was_committed())
                                     {
-                                        edit.error = Some(err.clone());
+                                        edit.error = Some(err.to_string());
                                         edit.focus(w, cx);
                                         s.editor = Some(edit);
                                     }
-                                    s.fail(err, cx)
+                                    s.fail(err.into_message(), cx)
                                 }
                             }
                             // A reply can open a form or restore one after failure.

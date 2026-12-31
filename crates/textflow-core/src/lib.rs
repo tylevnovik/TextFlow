@@ -6,6 +6,7 @@ mod native;
 pub use native::concordance;
 pub use native::{BindingReport, InputPreview, Inspection, Issue, NodeBinding, inspect_workflow};
 mod native_index;
+mod outcome;
 mod quick;
 mod semantic_nodes;
 pub use textflow_compute::exchange::{is_default_branch_label, method_note};

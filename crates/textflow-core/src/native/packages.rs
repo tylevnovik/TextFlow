@@ -357,8 +357,9 @@ pub(super) fn import(
     task.commit("核对恢复内容", "添加恢复的项目")?;
     fs::rename(stage.path(), &dest)?;
     let _ = stage.keep();
-    projects::remember(projects, field(&m, "id"), false)
-        .context("操作已提交，导入完成，请刷新项目列表")?;
+    projects::remember(projects, field(&m, "id"), false).context(crate::outcome::Committed(
+        "操作已提交，导入完成，请刷新项目列表",
+    ))?;
     Ok(projects::summary(&dest, &m))
 }
 
@@ -388,8 +389,9 @@ pub(super) fn duplicate(projects: &Path, p: &Value, mut task: Task<'_>) -> Resul
         accept(dir, &dest, &mut m, Some(name), &mut task)?;
         task.commit("核对副本内容", "添加项目副本")
     })?;
-    projects::remember(projects, field(&m, "id"), false)
-        .context("操作已提交，副本已创建，请刷新项目列表")?;
+    projects::remember(projects, field(&m, "id"), false).context(crate::outcome::Committed(
+        "操作已提交，副本已创建，请刷新项目列表",
+    ))?;
     Ok(projects::summary(&dest, &m))
 }
 

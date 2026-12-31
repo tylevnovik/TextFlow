@@ -642,7 +642,7 @@ fn stage_run<T>(
     if published {
         let _ = stage.keep();
         if let Err(e) = &reply
-            && !e.to_string().starts_with("操作已提交")
+            && !e.is::<crate::outcome::Committed>()
             && final_dir.canonicalize()?.parent() == Some(runs.canonicalize()?.as_path())
             && final_dir.ends_with(run_id)
         {
@@ -753,11 +753,25 @@ mod publication {
         assert_eq!(fs::read_to_string(runs.join("old/out.csv"))?, "old");
         assert!(!store::recover(&root)?);
 
+        // Even misleading diagnostic text before commit must roll back the
+        // staged files, tables and pending journal.
+        let failure = stage_run(&root, "sample", "new", &mut session, write, || {
+            anyhow::bail!("操作已提交？仍在提交前检查")
+        })
+        .unwrap_err();
+        assert!(!failure.is::<crate::outcome::Committed>());
+        assert!(!runs.join("new").exists());
+        assert_eq!(current()?, "old");
+        assert_eq!(count()?, 1);
+        assert!(!store::recover(&root)?);
+
         // An unrelated manifest failure after commit must leave the new
         // files and the recovery journal intact, including on a retry.
         fs::write(root.join("metadata"), "occupied")?;
         let error = stage_run(&root, "sample", "new", &mut session, write, || Ok(())).unwrap_err();
-        assert!(error.to_string().starts_with("操作已提交"), "{error:#}");
+        assert!(error.is::<crate::outcome::Committed>(), "{error:#}");
+        let failure = crate::engine::Failure::from(error.context("saving a run"));
+        assert!(failure.was_committed());
         assert_eq!(current()?, "new");
         assert_eq!(count()?, 2);
         assert_eq!(fs::read_to_string(runs.join("new/out.csv"))?, "new");

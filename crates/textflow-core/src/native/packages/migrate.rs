@@ -222,8 +222,9 @@ pub(super) fn publish(
     task.commit("核对迁移结果", "发布迁移副本")?;
     fs::rename(dir, &dest)?;
     let _ = stage.keep();
-    projects::remember(projects, field(&m, "id"), false)
-        .context("操作已提交，迁移完成，请刷新项目列表")?;
+    projects::remember(projects, field(&m, "id"), false).context(crate::outcome::Committed(
+        "操作已提交，迁移完成，请刷新项目列表",
+    ))?;
     report["report"] = json!(absolute_report);
     let mut out = projects::summary(&dest, &m);
     out["migration"] = report;

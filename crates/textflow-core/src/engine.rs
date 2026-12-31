@@ -194,10 +194,11 @@ pub struct Reply {
     pub packed: Option<std::sync::Arc<crate::table::Packed>>,
 }
 
+pub use crate::outcome::Failure;
 pub use textflow_compute::RunControl;
 pub enum Event {
     Progress(Progress),
-    Complete(Result<Reply, String>),
+    Complete(Result<Reply, Failure>),
 }
 
 struct Request {
@@ -545,7 +546,9 @@ impl Session {
         let result = self.execute(action, payload, emit);
         self.workflows.control = RunControl::default();
         match result {
-            Err(e) if e.is::<textflow_compute::Stopped>() => {
+            Err(e)
+                if e.is::<textflow_compute::Stopped>() && !e.is::<crate::outcome::Committed>() =>
+            {
                 let workspace = if action == Action::RunExperimentMatrix {
                     Some(self.workspace(None)?)
                 } else {
@@ -713,7 +716,9 @@ impl Session {
             }
             Some(
                 self.workspace(published)
-                    .context("操作已提交，刷新失败。请重新加载工作区，勿重复提交")?,
+                    .context(crate::outcome::Committed(
+                        "操作已提交，刷新失败。请重新加载工作区，勿重复提交",
+                    ))?,
             )
         } else {
             None
@@ -760,12 +765,17 @@ impl Engine {
                         .execute_watched(req.action, &req.payload, req.control, |p| {
                             let _ = req.events.send_blocking(Event::Progress(p));
                         })
-                        .map_err(|e| format!("{e:#}"));
+                        .map_err(Failure::from);
                     let _ = req.events.send_blocking(Event::Complete(result));
                 }
             })?;
         Ok(Self(tx))
     }
+    /// True when the worker is gone. A full but live queue is recoverable.
+    pub fn is_closed(&self) -> bool {
+        self.0.is_closed()
+    }
+
     pub fn submit(&self, action: Action, payload: Value) -> Result<Receiver<Event>> {
         self.submit_watched(action, payload, RunControl::default())
     }

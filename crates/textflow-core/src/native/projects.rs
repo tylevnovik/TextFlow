@@ -280,7 +280,9 @@ pub(super) fn create(cfg: &Config, projects: &Path, p: &Value) -> Result<Value> 
         store::metadata(dir, &m)?;
         atomic(&dir.join("project.json"), &m)
     })?;
-    remember(projects, field(&m, "id"), false).context("操作已提交，项目已创建。请刷新工作区")?;
+    remember(projects, field(&m, "id"), false).context(crate::outcome::Committed(
+        "操作已提交，项目已创建。请刷新工作区",
+    ))?;
     Ok(summary(&dest, &m))
 }
 
@@ -363,11 +365,15 @@ pub(super) fn remove(projects: &Path, key: &str) -> Result<Value> {
         deleted.canonicalize()?.parent() == Some(projects.canonicalize()?.as_path()),
         "清理目录超出项目区"
     );
-    fs::remove_dir_all(&deleted).context("操作已提交，项目已移出列表，残余文件仍在使用")?;
-    super::pipeline::attempts::forget(workspace, key)
-        .context("操作已提交，未能清理本机尝试记录")?;
-    super::table_source::forget(workspace, key, &manifest)
-        .context("操作已提交，未能清理本机表格路径引用")?;
+    fs::remove_dir_all(&deleted).context(crate::outcome::Committed(
+        "操作已提交，项目已移出列表，残余文件仍在使用",
+    ))?;
+    super::pipeline::attempts::forget(workspace, key).context(crate::outcome::Committed(
+        "操作已提交，未能清理本机尝试记录",
+    ))?;
+    super::table_source::forget(workspace, key, &manifest).context(crate::outcome::Committed(
+        "操作已提交，未能清理本机表格路径引用",
+    ))?;
     Ok(json!({"project_id":key,"deleted_path":root}))
 }
 

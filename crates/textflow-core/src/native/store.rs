@@ -342,8 +342,9 @@ pub(super) fn mutate_on<T>(
     before_commit()?;
     tx.commit()?;
     drop(encoded);
-    let stamp = publish(root, db, &journal, Some(&previous_sha256))
-        .context("操作已提交，清单尚未发布。请重新打开工作区恢复，勿重复提交")?;
+    let stamp = publish(root, db, &journal, Some(&previous_sha256)).context(
+        crate::outcome::Committed("操作已提交，清单尚未发布。请重新打开工作区恢复，勿重复提交"),
+    )?;
     Ok((
         value,
         crate::repository::PublishedManifest {

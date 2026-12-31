@@ -321,7 +321,7 @@ fn import_with_budget(
     if result
         .as_ref()
         .err()
-        .is_none_or(|e| e.to_string().starts_with("操作已提交"))
+        .is_none_or(|e| e.is::<crate::outcome::Committed>())
     {
         copies.0.clear();
     }
