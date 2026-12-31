@@ -35,6 +35,14 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
     }
     match (kind, key) {
         ("matrix_stability", "stability_runs") => Basic,
+        ("semantic_search", "bm25_k1" | "bm25_b") => Expert,
+        ("matrix_study" | "semantic_research", "prior_limit" | "top_k" | "min_similarity")
+        | ("term_matrix" | "vector_matrix", "order_field")
+        | ("group_institutions", "delimiters")
+        | ("network_chart", "vertex_extent")
+        | ("correlate_columns", "minimum_pairs")
+        | ("semantic_stance" | "semantic_zero_shot" | "semantic_sentiment", "min_margin")
+        | ("save_svg" | "save_png", "chart_top_n" | "wordcloud_limit") => Advanced,
         ("network_chart", "vertex_size_field" | "vertex_match") => Advanced,
         (
             _,

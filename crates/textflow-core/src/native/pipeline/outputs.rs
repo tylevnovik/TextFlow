@@ -87,7 +87,7 @@ pub(super) fn enabled(n: &Node) -> bool {
     fmt.csv || fmt.xlsx || fmt.html || fmt.images()
 }
 
-pub(super) fn validate_sink(node: &Node) -> Result<()> {
+pub(super) fn validate_sink(node: &Node, inputs: crate::export::ImageInputs) -> Result<()> {
     let prefix = field(&node.config, "file_prefix").trim();
     ensure!(
         prefix
@@ -119,7 +119,7 @@ pub(super) fn validate_sink(node: &Node) -> Result<()> {
             node.label
         )
     }
-    options::parse(node)?;
+    options::parse(node, inputs)?;
     Ok(())
 }
 
@@ -239,8 +239,11 @@ pub(super) fn write<'a>(
     let write = |&(node, ordinal): &(&'a Node, usize)| -> Result<Export> {
         let start = Instant::now();
         let (format, folder, default, formats) = sink(node);
-        let settings = options::parse(node)?;
         let keys = delivery_keys(plan, node);
+        let settings = options::parse(
+            node,
+            crate::export::ImageInputs::read(keys.iter().map(String::as_str)),
+        )?;
         let selected = report
             .sheets
             .iter()

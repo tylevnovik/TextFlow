@@ -94,7 +94,7 @@ impl Workspace {
     }
 }
 fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Issue> {
-    let plan = Plan::compile(workflow.clone()).map_err(|error| {
+    let mut plan = Plan::compile(workflow.clone()).map_err(|error| {
         let at = error.downcast_ref::<At>().map(|v| v.0.clone());
         Issue {
             node_id: at,
@@ -153,6 +153,11 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
     } else {
         None
     };
+    if let Some(pr) = ws.and_then(|w| w.current_project.as_ref())
+        && !pr.table_sources.is_empty()
+    {
+        plan.bind_sources(&pr.table_sources);
+    }
     let mut bindings = plan.bindings();
     let mut independent = vec![];
     if let Some(ws) = ws {

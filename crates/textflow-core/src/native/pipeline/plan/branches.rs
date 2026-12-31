@@ -305,9 +305,10 @@ impl Plan {
         }
         Ok(())
     }
-    pub(in crate::native::pipeline) fn bind_project_inputs(&mut self, m: &Value) {
-        // A zero-row snapshot cannot recover its column order by inspecting
-        // the first record. Resolve the archive metadata in the same project.
+    pub(in crate::native::pipeline) fn bind_sources(
+        &mut self,
+        sources: &[Value],
+    ) -> HashSet<String> {
         let mut wanted = self
             .graph
             .nodes
@@ -315,16 +316,28 @@ impl Plan {
             .filter(|n| !n.bypassed() && n.node_type == "table_input")
             .map(|n| field(&n.config, "artifact_id"))
             .filter(|id| !id.is_empty())
+            .map(str::to_owned)
             .collect::<HashSet<_>>();
-        if !wanted.is_empty() {
-            for a in rows(&m["table_sources"]) {
-                let id = field(a, "id");
-                if wanted.remove(id) && a["format"] == "evidence" && a["metric_codes"].is_object() {
-                    self.history_headers
-                        .insert(id.into(), crate::views::Schema::archive(a));
-                }
+        for src in sources {
+            if wanted.is_empty() {
+                break;
+            }
+            let id = field(src, "id");
+            if wanted.remove(id) {
+                self.sources.insert(
+                    id.into(),
+                    crate::native::table_source::Description::read(src),
+                );
+                self.history_headers
+                    .insert(id.into(), crate::views::Schema::archive(src));
             }
         }
+        wanted
+    }
+    pub(in crate::native::pipeline) fn bind_project_inputs(&mut self, m: &Value) {
+        // A zero-row snapshot cannot recover its column order by inspecting
+        // the first record. Resolve the archive metadata in the same project.
+        let mut wanted = self.bind_sources(rows(&m["table_sources"]));
         if !wanted.is_empty() {
             for a in rows(&m["run_history"])
                 .iter()

@@ -166,6 +166,68 @@ pub fn quick_tables(counts: &Value, project_keywords: u64, scope: QuickScope<'_>
         .collect()
 }
 
+/// The image sink renders built-in reports and can also write explicit
+/// figures in the same batch. Its ranking and cloud controls only govern
+/// built-in reports. Resolve both editor outlets and archived keys here.
+#[derive(Clone, Copy, Default)]
+pub struct ImageInputs {
+    connected: bool,
+    ranking: bool,
+    keywords: bool,
+    explicit: bool,
+}
+impl ImageInputs {
+    pub fn read<'a>(keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut settings = Self::default();
+        for k in keys {
+            let base = crate::workflow::key(result_base(k));
+            settings.connected = true;
+            if matches!(base, "term_cloud" | "term_ranking" | "report_panels")
+                || textflow_files::figure::scene::family(base).is_some()
+            {
+                settings.explicit = true;
+            } else if base == "keyword_result" {
+                settings.ranking = true;
+                settings.keywords = true;
+            } else if chart_limit(base) > 0
+                && !matches!(
+                    base,
+                    "institution_topic_cooccurrence"
+                        | "clustering_result"
+                        | "semantic_projection"
+                        | "semantic_neighbors"
+                        | "semantic_duplicates"
+                )
+            {
+                settings.ranking = true;
+            }
+        }
+        settings
+    }
+    pub fn inactive_reason(self, key: &str) -> Option<&'static str> {
+        match key {
+            "chart_top_n" if self.connected && !self.ranking => {
+                Some("只限制自动生成的排行榜。独立图表请在制图节点调整范围。")
+            }
+            "wordcloud_limit" if self.connected && !self.keywords => {
+                Some("只限制从全部关键词结果自动生成的项目词云。独立词云请在词云图节点选词。")
+            }
+            _ => None,
+        }
+    }
+    pub fn note(self) -> Option<&'static str> {
+        if self.explicit && self.keywords {
+            Some("排行和词云上限只控制自动配图。独立图表和组合图沿用各自的设置。")
+        } else if self.explicit && self.ranking {
+            Some("排行上限只控制自动配图。独立图表和组合图沿用各自的设置。")
+        } else if self.explicit {
+            Some("图表内容由上游决定。要改词数、排行范围或版式，请双击对应图表节点。")
+        } else {
+            None
+        }
+    }
+}
+
 /// Maximum number of report images. The renderer can skip tables with
 /// missing values, zero scores, or otherwise insufficient chart data.
 pub fn chart_limit(key: &str) -> usize {
@@ -311,5 +373,32 @@ impl Inventory {
             "所选范围内没有非空数据表，请检查运行记录或选择其他范围"
         );
         Ok(selected)
+    }
+}
+
+#[cfg(test)]
+mod image_input_tests {
+    use super::*;
+    #[test]
+    fn graphic_limits_apply_only_to_the_matching_automatic_outputs() {
+        let active = |keys: &[&str]| {
+            let settings = ImageInputs::read(keys.iter().copied());
+            ["chart_top_n", "wordcloud_limit"].map(|k| settings.inactive_reason(k).is_none())
+        };
+        for key in [
+            "report_panels__2",
+            "term_cloud",
+            "term_ranking",
+            "network_plot",
+            "semantic_projection",
+            "document_cluster_table",
+        ] {
+            assert_eq!(active(&[key]), [false, false], "{key}");
+            assert_eq!(chart_limit(crate::workflow::key(key)), 1);
+        }
+        assert_eq!(active(&["frequency_table", "term_cloud"]), [true, false]);
+        assert_eq!(active(&["keyword_cluster_table"]), [true, false]);
+        assert_eq!(active(&["keyword_table", "report_panels"]), [true, true]);
+        assert_eq!(active(&["keyword_result__3"]), [true, true]);
     }
 }

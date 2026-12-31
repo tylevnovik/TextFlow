@@ -52,6 +52,24 @@ fn independent_and_linked_ntrs_panels_keep_inputs_and_recover_scales_on_reissue(
             .node_id
             .clone();
     c.edge(&child, "trend_plot", &svg, "render_in")?;
+    // Independent charts and compositions use their own limits. Dormant
+    // auto-report settings should neither claim to apply nor block them.
+    for id in [&svg, &png] {
+        let cfg = &mut c.g.node_mut(id).unwrap().config;
+        cfg["chart_top_n"] = json!(99);
+        cfg["wordcloud_limit"] = json!(0);
+    }
+    let check = c.ws.inspect_workflow(&c.g).unwrap();
+    for id in [&svg, &png] {
+        for key in ["chart_top_n", "wordcloud_limit"] {
+            let param = check.bindings.nodes[id]
+                .parameters
+                .iter()
+                .find(|s| s.key == key)
+                .unwrap();
+            assert!(!param.active && param.value == "不参与" && !param.condition.is_empty());
+        }
+    }
     c.run()?;
     assert_eq!(c.last()["status"], "completed", "{}", c.last()["errors"]);
     let before = [c.stored("trend_plot")?, c.stored("trend_plot__2")?];

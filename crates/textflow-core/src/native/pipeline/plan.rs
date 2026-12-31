@@ -106,6 +106,7 @@ pub struct Plan {
     inputs: Vec<Vec<usize>>,
     pub options: Options,
     pub(super) history_runs: HashMap<String, String>,
+    pub(super) sources: HashMap<String, crate::native::table_source::Description>,
     pub(super) history_headers: HashMap<String, crate::views::Schema>,
     pub(super) review_sets:
         HashMap<String, std::result::Result<textflow_compute::frame::Frame, String>>,
@@ -296,6 +297,7 @@ impl Plan {
             access: None,
             review_sets: HashMap::new(),
             history_runs: HashMap::new(),
+            sources: HashMap::new(),
             history_headers: HashMap::new(),
             after: HashMap::new(),
             prerequisites: Default::default(),
@@ -483,7 +485,8 @@ impl Plan {
             .ordered()
             .filter(|n| SINKS.contains(&n.node_type.as_str()))
         {
-            if self.output_keys(node).is_empty() && super::outputs::enabled(node) {
+            let keys = self.output_keys(node);
+            if keys.is_empty() && super::outputs::enabled(node) {
                 return Err(super::check::failure(
                     node,
                     format!(
@@ -492,7 +495,11 @@ impl Plan {
                     ),
                 ));
             }
-            super::outputs::validate_sink(node).context(super::check::At(node.node_id.clone()))?;
+            super::outputs::validate_sink(
+                node,
+                crate::export::ImageInputs::read(keys.iter().map(String::as_str)),
+            )
+            .context(super::check::At(node.node_id.clone()))?;
         }
 
         Ok(())

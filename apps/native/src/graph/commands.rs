@@ -304,6 +304,18 @@ impl Studio {
             .iter()
             .find(|e| e.to_node == id && e.to_port == "term_table_in")
             .map(|e| e.from_port.as_str());
+        let image_inputs = if matches!(n.node_type.as_str(), "save_svg" | "save_png") {
+            textflow_core::export::ImageInputs::read(
+                g.edges
+                    .iter()
+                    .filter(|e| {
+                        e.to_node == id && g.node(&e.from_node).is_some_and(|p| !p.bypassed())
+                    })
+                    .map(|e| e.from_port.as_str()),
+            )
+        } else {
+            Default::default()
+        };
         let column_slot = |key: &str| textflow_core::views::column_slot(&n.node_type, key);
         let columns = [0, 1].map(|slot| {
             if def
@@ -318,6 +330,7 @@ impl Studio {
         });
         let controls = |config: &Value| {
             let mut items = fields::items(def, config, Some(&self.ws));
+            items.retain(|i| image_inputs.inactive_reason(&i.key).is_none());
             if n.node_type == "compose_report" {
                 panels::edit(&mut items, g, n, config);
             }
@@ -451,6 +464,8 @@ impl Studio {
             }else if copy {
                 "使用相同输入试一组新参数。Rust 运行会分别保存各节点的结果，原节点保持不变。"
                     .to_string()
+            } else if let Some(hint)=image_inputs.note(){
+                hint.into()
             } else {
                 def.description.clone()
             })

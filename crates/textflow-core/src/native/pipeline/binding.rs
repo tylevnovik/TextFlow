@@ -76,6 +76,28 @@ impl Plan {
             };
             b.configuration = textflow_compute::fingerprint(&(kind, &n.config)).unwrap_or_default();
             b.explain(n, opt);
+            if kind == "table_input" {
+                let id = crate::model::field(&n.config, "artifact_id");
+                let title = if id.is_empty() {
+                    "嵌入工作流的表格".into()
+                } else if let Some(source) = self.sources.get(id) {
+                    if let Some(count) = source.rows {
+                        b.settings.insert("接入时行数".into(), count.to_string());
+                    }
+                    if let Some(size) = source.stored {
+                        b.settings.insert("压缩快照".into(), format!("{size} 字节"));
+                    }
+                    if let Some(hash) = &source.sha256 {
+                        b.settings.insert("来源 SHA-256".into(), hash.clone());
+                    }
+                    format!("{} · {id}", source.kind)
+                } else if crate::native::table_source::is_input(id) {
+                    format!("项目数据源 · {id}")
+                } else {
+                    format!("历史产物 · {id}")
+                };
+                b.settings.insert("表格来源".into(), title);
+            }
             if kind == "keyword_extraction" {
                 b.notices.push("逐篇关键词按文档分别排名，项目关键词在整批语料中排名。全部关键词同时包含两种范围，不可直接相加。分范围端口未连接时保存预览，接入下游或单独运行该端口可保存完整表。".into());
             }
@@ -220,15 +242,6 @@ impl NodeBinding {
             value(name, on(v).into());
         };
         match n.node_type.as_str() {
-            "table_input" => {
-                value(
-                    "表格来源",
-                    n.config["artifact_id"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .map_or_else(|| "嵌入工作流的表格".into(), |id| format!("历史产物 {id}")),
-                );
-            }
             "map_terms" => {
                 for (k, label) in [
                     ("term_field", "词项列"),

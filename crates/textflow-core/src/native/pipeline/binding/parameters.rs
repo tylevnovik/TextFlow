@@ -213,6 +213,14 @@ impl NodeBinding {
                 );
             }
         }
+        let images = if matches!(kind, "save_png" | "save_svg") {
+            crate::export::ImageInputs::read(self.inputs.iter().map(|i| i.key.as_str()))
+        } else {
+            Default::default()
+        };
+        if let Some(note) = images.note() {
+            self.notices.push(note.into());
+        }
         for p in &def.params {
             let key = p.param_id.as_str();
             let configured = n.config.get(key);
@@ -235,7 +243,9 @@ impl NodeBinding {
                 condition: String::new(),
                 active: true,
             };
-            let state = if kind == "network_chart"
+            let state = if let Some(why) = images.inactive_reason(key) {
+                ParameterState::NeedsInput("render_in", why)
+            } else if kind == "network_chart"
                 && key.starts_with("vertex_")
                 && !self.inputs.iter().any(|i| i.port == "vertices_in")
             {

@@ -355,9 +355,22 @@ fn snapshots_survive_edits_and_checked_references_reject_same_size_changes() -> 
         fs::write(&path, initial)?;
         let id = c.store_source(&p, mode)?;
         assert!(!serde_json::to_string(&c.g)?.contains("columns.csv"));
+        let saved = mode == "snapshot";
+        let binding = c.ws.inspect_workflow(&c.g).unwrap().bindings;
+        let settings = &binding.nodes[&a].settings;
+        assert!(settings["表格来源"].starts_with(if saved {
+            "项目快照"
+        } else {
+            "路径引用"
+        }));
+        assert_eq!(settings["来源 SHA-256"], p["info"]["sha256"]);
+        assert_eq!(settings["接入时行数"], "2");
+        assert_eq!(settings.contains_key("压缩快照"), saved);
+        assert!(!serde_json::to_string(&binding)?.contains("columns.csv"));
         c.run()?;
         c.open()?;
         let project = c.ws.current_project.as_ref().unwrap();
+        assert_eq!(c.record(&a)["binding"]["settings"], json!(settings));
         assert_eq!(project.table_sources.len(), 1);
         assert_eq!(project.table_sources[0]["id"], id);
         assert_eq!(project.results["sorted_rows"][0]["word"], "blue");

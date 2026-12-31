@@ -9,7 +9,7 @@ pub(super) fn report_title(node: &Node) -> Option<&str> {
     (node.node_type == "save_html_report" && !title.is_empty()).then_some(title)
 }
 
-pub(super) fn parse(node: &Node) -> Result<ExportOptions> {
+pub(super) fn parse(node: &Node, inputs: crate::export::ImageInputs) -> Result<ExportOptions> {
     let mut options = ExportOptions::default();
     let formats = sink(node).3;
     let config = &node.config;
@@ -53,8 +53,10 @@ pub(super) fn parse(node: &Node) -> Result<ExportOptions> {
             options.workbook.autofilter,
         )?;
     }
-    if formats.images() {
+    if formats.images() && inputs.inactive_reason("chart_top_n").is_none() {
         options.charts.top_n = number("chart_top_n", "排行榜条目上限", options.charts.top_n)?;
+    }
+    if formats.images() && inputs.inactive_reason("wordcloud_limit").is_none() {
         options.charts.wordcloud_limit = number(
             "wordcloud_limit",
             "词云候选词上限",

@@ -20,6 +20,36 @@ use textflow_compute::{
 use textflow_files::{FileReader, ReadOptions};
 
 const LIMIT: usize = 128 << 20;
+
+/// Enough metadata to explain the source in the plan and the frozen run.
+/// Local grant paths, names and cell contents are deliberately excluded.
+#[derive(Debug)]
+pub(super) struct Description {
+    pub kind: &'static str,
+    pub rows: Option<u64>,
+    pub sha256: Option<String>,
+    pub stored: Option<u64>,
+}
+impl Description {
+    pub fn read(record: &Value) -> Self {
+        let (kind, stored) = match (field(record, "format"), field(record, "storage")) {
+            ("evidence", "snapshot") => ("固定证据", record["snapshot_bytes"].as_u64()),
+            (_, "snapshot") => ("项目快照", record["snapshot_bytes"].as_u64()),
+            (_, "reference") => ("路径引用 · 运行时校验内容", None),
+            _ => ("未识别的项目来源", None),
+        };
+        Self {
+            kind,
+            stored,
+            rows: record["row_count"].as_u64(),
+            sha256: record["sha256"]
+                .as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned),
+        }
+    }
+}
+
 pub(super) fn is_input(id: &str) -> bool {
     id.starts_with("table-src-")
 }

@@ -231,9 +231,11 @@ fn old_sinks_keep_defaults_and_invalid_saved_settings_have_specific_errors() {
             config: json!({}),
             ..Default::default()
         };
-        validate_sink(&node).unwrap();
+        validate_sink(&node, Default::default()).unwrap();
         node.config = config;
-        let message = validate_sink(&node).unwrap_err().to_string();
+        let message = validate_sink(&node, Default::default())
+            .unwrap_err()
+            .to_string();
         assert!(
             message.contains("输出甲") && message.contains(hint),
             "{message}"
