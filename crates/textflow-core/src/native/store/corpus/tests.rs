@@ -96,3 +96,73 @@ fn digest_tracks_only_bytes_actually_transferred() -> Result<()> {
     assert_eq!(hex(input.finish()), sha(b"abc"));
     Ok(())
 }
+
+/// Alternate the same file and input to separate digest work from disk,
+/// parsing and compute. Times cover buffered writes through flush, with
+/// neither fsync nor serialization. The warm check omits projection work.
+#[test]
+#[ignore = "manual corpus binding cost probe"]
+fn measure_corpus_binding() -> Result<()> {
+    use std::{io::BufWriter, time::Instant};
+    let (_temp, _, mut snapshot) = fixture()?;
+    let mut input = vec![b'x'; 16 << 20];
+    let header = br#"[{"doc_id":"a","raw_text":""#;
+    input[..header.len()].copy_from_slice(header);
+    input
+        .last_chunk_mut::<3>()
+        .unwrap()
+        .copy_from_slice(br#""}]"#);
+    let digest = sha(&input);
+    let write = |target: &mut dyn Write| -> Result<()> {
+        let mut out = BufWriter::with_capacity(65536, target);
+        for part in input.chunks(1024) {
+            out.write_all(part)?;
+        }
+        out.flush()?;
+        Ok(())
+    };
+    let mut timings: [Vec<u128>; 6] = Default::default();
+    for i in 0..12 {
+        for mode in [i % 2, 1 - i % 2] {
+            snapshot.expected = (mode == 1).then(|| digest.clone());
+            let mut file = File::create(&snapshot.path)?;
+            let start = Instant::now();
+            if mode == 1 {
+                let mut hashed = DigestIo::new(&mut file);
+                write(&mut hashed)?;
+                assert_eq!(hex(hashed.finish()), digest);
+            } else {
+                write(&mut file)?;
+            }
+            let written = start.elapsed();
+            drop(file);
+            let start = Instant::now();
+            let (loaded, receipt) = snapshot.load()?;
+            let read = start.elapsed();
+            assert_eq!(loaded, input);
+            drop(loaded);
+            if i == 0 {
+                continue;
+            }
+            timings[mode].push(written.as_micros());
+            timings[mode + 2].push(read.as_micros());
+            if mode == 1 {
+                let start = Instant::now();
+                assert!(snapshot.current(&receipt)?);
+                timings[4].push(start.elapsed().as_micros());
+                let start = Instant::now();
+                assert!(snapshot.current(&Receipt::default())?);
+                timings[5].push(start.elapsed().as_micros());
+            }
+        }
+    }
+    let medians = timings.map(|mut samples| {
+        samples.sort_unstable();
+        samples[samples.len() / 2]
+    });
+    eprintln!(
+        "corpus,bytes={},pairs=11,median_us[write,write_bound,read,read_bound,warm,fallback]={medians:?}",
+        input.len()
+    );
+    Ok(())
+}

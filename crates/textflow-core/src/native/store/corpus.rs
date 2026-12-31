@@ -80,7 +80,10 @@ impl Snapshot {
             return Ok(&current == held);
         }
         self.scan(|reader| {
-            io::copy(reader, &mut io::sink())?;
+            // This path checks only bytes. Read larger blocks than the
+            // JSON decoder to avoid a file call per small copy buffer.
+            let mut blocks = io::BufReader::with_capacity(256 << 10, reader);
+            io::copy(&mut blocks, &mut io::sink())?;
             Ok(true)
         })
     }

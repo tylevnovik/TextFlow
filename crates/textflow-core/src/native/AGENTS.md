@@ -12,4 +12,5 @@
 - `cargo test --locked -p textflow-core --lib`
 - `cargo test --locked -p textflow-core --test composition versions::`
 - `cargo clippy --locked -p textflow-core --all-targets --no-deps -- -D warnings`
-- 修改缓存或读取成本后，可用 `cargo test --release --locked -p textflow-core --lib measure_archive_binding -- --ignored --nocapture` 对比同一压缩表的校验开销，用 `cargo test --release --locked -p textflow-core --test composition bulk:: -- --ignored --nocapture` 比对批量与逐词证据。
+- 比较存储读写成本用 `cargo test --release --locked -p textflow-core --lib measure_ -- --ignored --nocapture --test-threads=1`。探针交替测量相同字节，单独列出原文无句柄保护时的复核成本。
+- 发布版工作流测试把 `TEXTFLOW_NATIVE_RESOURCES` 指向当前工作树的 `resources` 绝对路径。用 `cargo test --release --locked -p textflow-core --test composition versions::repeated_and_batch -- --nocapture` 检查增量、热查与文件替换，用 `cargo test --release --locked -p textflow-core --test composition bulk:: -- --ignored --nocapture` 比对批量与逐词证据。
