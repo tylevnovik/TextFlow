@@ -72,31 +72,56 @@ pub(crate) struct Batches<'a> {
     pub batch_size: usize,
     pub backend: crate::Backend,
     pub check: &'a Check<'a>,
+    pub full_recompute: bool,
+    pub completed: bool,
 }
 
 impl Drop for Batches<'_> {
     fn drop(&mut self) {
-        self.runtime.finish();
+        if !self.completed || self.full_recompute || (self.check)().is_err() {
+            self.runtime.discard();
+        } else {
+            self.runtime.finish();
+        }
     }
 }
 impl Batches<'_> {
-    pub(crate) fn stop(&mut self) {
-        self.runtime.finish();
+    pub(crate) fn park(&mut self) {
+        if self.full_recompute {
+            self.runtime.discard();
+        } else {
+            self.runtime.finish();
+        }
         self.active = None;
         self.engine = None;
+    }
+    pub(crate) fn discard(&mut self) {
+        self.runtime.discard();
+        self.active = None;
+        self.engine = None;
+    }
+    pub(crate) fn finish_clean(&mut self) {
+        self.completed = true;
+        self.park();
     }
     fn ensure_active(&mut self, spec: &Model) -> Result<()> {
         if self.active.as_ref() == Some(&spec.id) {
             return Ok(());
         }
-        self.stop();
-        let engine = self.runtime.start(spec, self.check).with_context(|| {
-            if self.backend.specialized_gpu() {
-                "无法初始化 Vulkan，请检查显卡驱动，或将推理引擎改为 RTen CPU".to_owned()
-            } else {
-                format!("无法载入「{}」。请到模型中心检查是否已安装", spec.name)
-            }
-        })?;
+        if self.active.is_some() {
+            self.discard();
+        }
+        let engine = self
+            .runtime
+            .start(spec, self.check)
+            .inspect_err(|_| self.discard())
+            .with_context(|| {
+                if self.backend.specialized_gpu() {
+                    "无法初始化 Vulkan，请检查显卡驱动，或将推理引擎改为 RTen CPU".to_owned()
+                } else {
+                    format!("无法载入「{}」。请到模型中心检查是否已安装", spec.name)
+                }
+            })?;
         self.active = Some(spec.id.clone());
         self.engine = Some(engine);
         Ok(())

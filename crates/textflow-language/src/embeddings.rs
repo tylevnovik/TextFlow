@@ -290,6 +290,22 @@ fn encode_content(
     Ok((content, audit))
 }
 
+fn budget_has_warm_headroom(budget: &semantic::Budget, spec: &textflow_models::Model) -> bool {
+    let audit = budget.audit();
+    let effective = [
+        audit["host_budget_bytes"].as_u64(),
+        audit["configured_limit_bytes"].as_u64(),
+    ]
+    .into_iter()
+    .flatten()
+    .min();
+    let Some(limit) = effective else {
+        return true;
+    };
+    let used = audit["estimate_bytes"].as_u64().unwrap_or(0);
+    limit.saturating_sub(used) >= crate::runtime::warm_memory_floor(spec.bytes())
+}
+
 pub(super) fn run(
     plan: &Plan,
     e: &Embedding,
@@ -421,7 +437,11 @@ pub(super) fn run(
         } else {
             None
         };
-        session.stop();
+        if plan.rerank || !budget_has_warm_headroom(&budget, spec) {
+            session.discard();
+        } else {
+            session.park();
+        }
         let mut analysis = semantic::analyze_with_keywords(
             &docs,
             &plan.analysis,
@@ -455,7 +475,16 @@ pub(super) fn run(
                 });
             }
             analysis.tables.insert("semantic_rerank".into(), ranked);
-            session.stop();
+            let rerank_spec = plan
+                .model_for_operator("semantic_rerank")
+                .and_then(|id| model(id).ok());
+            if plan.research.is_some()
+                && rerank_spec.is_some_and(|m| !budget_has_warm_headroom(&budget, m))
+            {
+                session.discard();
+            } else {
+                session.park();
+            }
         }
         for key in ["semantic_search", "semantic_rerank"] {
             if let Some(rows) = analysis.tables.get_mut(key) {
@@ -489,7 +518,11 @@ pub(super) fn run(
         output.details["analysis"] = analysis.details;
     }
     if let Some(research) = &plan.research {
-        session.stop();
+        if !budget_has_warm_headroom(&budget, spec) {
+            session.discard();
+        } else {
+            session.park();
+        }
         let rows = docs
             .iter()
             .zip(&entries)
