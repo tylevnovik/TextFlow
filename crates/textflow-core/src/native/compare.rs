@@ -162,21 +162,19 @@ fn matching_rows(
     if n > 4096 || tables.next().is_some() || column.is_empty() {
         return None;
     }
-    let id = a["artifact_id"].as_str()?;
-    let metadata = ProjectSource::artifact_from_db(db, id, Some(0)).ok()?;
-    if metadata["run_id"] != run["run_id"]
-        || metadata["node_id"] != a["node_id"]
-        || metadata["row_count"] != n
-        || metadata["kind"] != "table"
-    {
-        return None;
-    }
-    exact_count(
-        &ProjectSource::artifact_from_db(db, id, None).ok()?,
-        n,
-        column,
-        text,
-    )
+    let data = small_table(db, run, a, 4096)?;
+    exact_count(&data, n, column, text)
+}
+
+// A preview is not an authority on a historical row, even if it happens
+// to contain all visible hits. A missing/corrupt archive leaves no evidence.
+fn small_table(db: &rusqlite::Connection, run: &Value, a: &Value, limit: usize) -> Option<Value> {
+    let key = a["result_key"].as_str()?;
+    let table = super::store::archive::TableRef::find(run, key).ok()?;
+    table
+        .bounded_rows(db, limit, 32 << 20)
+        .ok()
+        .map(Value::Array)
 }
 pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
     let m = file(&src.root().join("project.json"))?;

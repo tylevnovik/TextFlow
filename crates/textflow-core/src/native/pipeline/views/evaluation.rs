@@ -293,7 +293,7 @@ impl Flow<'_> {
                             .map(|s| s.columns.clone())
                             .unwrap_or_default()
                     };
-                    let mut data = super::source(self.db, c)?;
+                    let mut data = super::source(self.db, plan, c)?;
                     anyhow::ensure!(
                         !data.is_empty() || !names.is_empty(),
                         "这张历史表没有行，也未记录列名。请改选带列名的表。"

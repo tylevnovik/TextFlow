@@ -35,6 +35,40 @@ fn fixture() -> Result<(Connection, Value, Vec<u8>, Vec<u8>)> {
 }
 
 #[test]
+fn decoded_rows_enforce_both_sizes_and_the_frozen_output() -> Result<()> {
+    let (db, mut run, blob, _) = fixture()?;
+    let table = TableRef::find(&run, "key")?;
+    assert!(table.matches_output("run", "owner", "key", 1));
+    assert!(!table.matches_output("run", "owner", "key__2", 1));
+    assert!(!table.matches_output("run", "other", "key", 1));
+    assert!(!table.matches_output("old", "owner", "key", 1));
+    assert!(!table.matches_output("run", "owner", "key", 2));
+    assert_eq!(
+        table.bounded_rows(&db, 1, blob.len())?,
+        vec![json!({"v":1})]
+    );
+    assert!(table.bounded_rows(&db, 0, blob.len()).is_err());
+    assert!(table.bounded_rows(&db, 1, blob.len() - 1).is_err());
+    let text = serde_json::to_vec(&json!([{"s":"a".repeat(2048)}]))?;
+    let bytes = gzip(&text)?;
+    db.execute("UPDATE artifacts SET payload_json_gz=?1", [&bytes])?;
+    let record = &mut run["artifacts"][0];
+    record
+        .as_object_mut()
+        .unwrap()
+        .remove("table_binding_sha256");
+    record
+        .as_object_mut()
+        .unwrap()
+        .remove("origins_binding_sha256");
+    seal(record, &bytes, Some(&[]))?;
+    let large = TableRef::find(&run, "key")?;
+    assert!(large.bounded_rows(&db, 1, text.len() - 1).is_err());
+    assert_eq!(large.bounded_rows(&db, 1, text.len())?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn reject_crossed_equal_length_tables_and_origins_before_decoding() -> Result<()> {
     let (db, run, blob, links) = fixture()?;
     let table = TableRef::find(&run, "key")?;

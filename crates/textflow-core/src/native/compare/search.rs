@@ -1,25 +1,6 @@
 use super::*;
 use crate::{result_base, retrieval};
 
-// Verify the immutable record before reading. Neither today's table nor an
-// unverified, short preview is a substitute for a missing historical ranking.
-fn load(db: &rusqlite::Connection, artifact: &Value, count: usize) -> Option<Value> {
-    let id = artifact["artifact_id"].as_str()?;
-    let meta = ProjectSource::artifact_from_db(db, id, Some(10)).ok()?;
-    if count > 256
-        || ["run_id", "node_id", "row_count", "kind"]
-            .iter()
-            .any(|k| meta[*k] != artifact[*k])
-    {
-        return None;
-    }
-    if rows(&meta["rows"]).len() >= count.min(10) {
-        return Some(meta["rows"].clone());
-    }
-    let values = ProjectSource::artifact_from_db(db, id, None).ok()?;
-    (values.as_array()?.len() == count).then_some(values)
-}
-
 fn rankings(db: Option<&rusqlite::Connection>, run: &Value) -> Vec<Value> {
     rows(&run["artifacts"])
         .iter()
@@ -33,7 +14,9 @@ fn rankings(db: Option<&rusqlite::Connection>, run: &Value) -> Vec<Value> {
             let count = a["row_count"]
                 .as_u64()
                 .and_then(|v| usize::try_from(v).ok());
-            let records = db.and_then(|conn| count.and_then(|n| load(conn, a, n)));
+            let records = count
+                .filter(|&n| n <= 256)
+                .and_then(|_| small_table(db?, run, a, 256));
             let mut v = retrieval::ranking(
                 &run["execution_plan"],
                 key,

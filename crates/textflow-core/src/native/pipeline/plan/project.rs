@@ -4,7 +4,7 @@
 use super::{CheckedGraph, Plan};
 use crate::{
     model::{field, rows},
-    native::table_source::Description,
+    native::{store::archive::TableRef, table_source::Description},
     views::Schema,
 };
 use anyhow::{Context, Result};
@@ -18,7 +18,7 @@ use textflow_compute::{Transform, frame::Frame};
 #[derive(Debug)]
 enum Origin {
     Source(Description),
-    History(String),
+    History(Result<TableRef, String>),
 }
 
 #[derive(Debug)]
@@ -63,25 +63,31 @@ impl ProjectBindings {
     }
 
     fn read(graph: &CheckedGraph, m: &Value, workspace: &Path, key: &str) -> Self {
-        let (mut bound, mut wanted) = Self::sources(graph, rows(&m["table_sources"]));
+        let (mut bound, wanted) = Self::sources(graph, rows(&m["table_sources"]));
         bound.access = Some((workspace.to_owned(), key.to_owned()));
-        // Only resolve requested ids. A zero-row input still has a schema.
-        for run in rows(&m["run_history"]).iter().rev() {
-            if wanted.is_empty() {
-                break;
-            }
-            for artifact in rows(&run["artifacts"]) {
-                let id = field(artifact, "artifact_id");
-                if artifact["kind"] == "table" && wanted.remove(id) {
-                    bound.tables.insert(
-                        id.into(),
-                        BoundTable {
-                            schema: Schema::archive(artifact),
-                            origin: Origin::History(field(artifact, "run_id").into()),
-                        },
-                    );
-                    if wanted.is_empty() {
-                        break;
+        // Metadata only. Only allocate entries for requested IDs. Check for
+        // duplicate IDs even after all inputs were found, without rejecting
+        // unrelated branches or borrowing from the mutable manifest.
+        if !wanted.is_empty() {
+            for run in rows(&m["run_history"]) {
+                for artifact in rows(&run["artifacts"]) {
+                    let id = field(artifact, "artifact_id");
+                    if !wanted.contains(id) {
+                        continue;
+                    }
+                    if let Some(entry) = bound.tables.get_mut(id) {
+                        entry.origin =
+                            Origin::History(Err(format!("历史产物编号重复「{id}」，请重新选择")));
+                    } else {
+                        let table =
+                            TableRef::from_record(run, artifact).map_err(|e| format!("{e:#}"));
+                        bound.tables.insert(
+                            id.into(),
+                            BoundTable {
+                                schema: Schema::archive(artifact),
+                                origin: Origin::History(table),
+                            },
+                        );
                     }
                 }
             }
@@ -114,11 +120,16 @@ impl ProjectBindings {
             Origin::History(_) => None,
         }
     }
-    pub(in crate::native::pipeline) fn history_run(&self, id: &str) -> Option<&str> {
-        match &self.tables.get(id)?.origin {
-            Origin::History(run) => Some(run),
-            Origin::Source(_) => None,
+    pub(in crate::native::pipeline) fn history(&self, id: &str) -> Result<&TableRef> {
+        match self.tables.get(id).map(|b| &b.origin) {
+            Some(Origin::History(table)) => table
+                .as_ref()
+                .map_err(|message| anyhow::anyhow!("{message}")),
+            _ => anyhow::bail!("本项目中没有这张历史表，请重新选择"),
         }
+    }
+    pub(in crate::native::pipeline) fn history_run(&self, id: &str) -> Option<&str> {
+        self.history(id).ok().map(TableRef::run_id)
     }
     pub(in crate::native::pipeline) fn review(&self, version: &str) -> Result<&Frame> {
         self.review_sets
@@ -193,7 +204,7 @@ mod tests {
             "table_sources":[{"id":"table-src-local","columns":["a"],"storage":"snapshot","row_count":0},
                              {"id":"unused","columns":["b"]}],
             "run_history":[{"run_id":"old","artifacts":[
-                {"kind":"table","run_id":"old","artifact_id":"frozen","columns":["term","n"],"row_count":0}
+                {"kind":"table","run_id":"old","artifact_id":"frozen","result_key":"term_counts","columns":["term","n"],"row_count":0}
             ]}],
             "review_tasks":[{"review_id":"check","status":" Resolved "}]
         });
@@ -218,6 +229,21 @@ mod tests {
             _ => panic!("expected manual gate"),
         };
         assert_eq!(status(&plan).as_deref(), Some("resolved"));
+        let mut duplicated = manifest.clone();
+        duplicated["run_history"]
+            .as_array_mut()
+            .unwrap()
+            .push(manifest["run_history"][0].clone());
+        plan.bind_project_inputs(&duplicated, Path::new("local"), "one");
+        assert!(
+            plan.project()
+                .history("frozen")
+                .unwrap_err()
+                .to_string()
+                .contains("重复")
+        );
+        assert!(plan.project().source("table-src-local").is_some());
+        assert!(plan.project().history("table-src-local").is_err());
         plan.bind_project_inputs(&json!({}), Path::new("other"), "two");
         assert_eq!(status(&plan), None);
         assert_eq!(plan.project().access(), Some((Path::new("other"), "two")));

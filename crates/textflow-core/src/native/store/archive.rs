@@ -122,6 +122,25 @@ impl TableRef {
         crate::native::table_source::hex(hash.finalize().into())
     }
 
+    pub(in crate::native) fn run_id(&self) -> &str {
+        &self.run
+    }
+
+    /// Resume has already resolved a unique node output port on the frozen
+    /// graph. It must still name the same record after binding the project.
+    pub(in crate::native) fn matches_output(
+        &self,
+        run_id: &str,
+        node_id: &str,
+        result_key: &str,
+        rows: usize,
+    ) -> bool {
+        self.run == run_id
+            && self.node.as_deref() == Some(node_id)
+            && self.key == result_key
+            && self.count.and_then(|n| usize::try_from(n).ok()) == Some(rows)
+    }
+
     pub(in crate::native) fn verify(&self, db: &Connection) -> Result<()> {
         self.query(db, Fetch::Metadata, None, None).map(|_| ())
     }
@@ -145,6 +164,32 @@ impl TableRef {
         max_compressed: Option<usize>,
     ) -> Result<(usize, Vec<u8>)> {
         self.query(db, Fetch::Read, max_rows, max_compressed)
+    }
+
+    /// A bounded, fully decoded selection for row transforms and short
+    /// comparisons. Large result readers keep their streaming or packed path.
+    pub(in crate::native) fn bounded_rows(
+        &self,
+        db: &Connection,
+        max_rows: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<Value>> {
+        use std::io::Read;
+        let (size, bytes) = self.read(db, Some(max_rows), Some(max_bytes))?;
+        let mut data = vec![];
+        flate2::read::GzDecoder::new(bytes.as_slice())
+            .take(u64::try_from(max_bytes)?.saturating_add(1))
+            .read_to_end(&mut data)?;
+        ensure!(
+            data.len() <= max_bytes,
+            "历史表解压后超过读取上限，请缩小范围"
+        );
+        let rows: Vec<Value> = serde_json::from_slice(&data)?;
+        ensure!(
+            rows.len() == size && rows.iter().all(Value::is_object),
+            "历史表行数或结构不符"
+        );
+        Ok(rows)
     }
 
     fn query(

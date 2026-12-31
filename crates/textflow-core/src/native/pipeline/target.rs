@@ -403,22 +403,20 @@ impl Plan {
             if self.graph.node(&a.reader).is_none() {
                 continue;
             }
-            let valid: bool = db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE artifact_id=?1 AND run_id=?2
-                 AND node_id=?3 AND row_count=?4 AND kind='table' AND payload_json_gz IS NOT NULL)",
-                rusqlite::params![
-                    a.artifact,
-                    path.request.run_id,
-                    a.source,
-                    i64::try_from(a.row_count)?
-                ],
-                |r| r.get(0),
-            )?;
+            let history = self.project().history(&a.artifact)?;
             ensure!(
-                valid,
-                "找不到与运行记录一致的「{}」原表，未接入其他数据。",
-                a.label
+                path.request.run_id.as_deref().is_some_and(|run| {
+                    history.matches_output(run, &a.source, &a.result_key, a.row_count)
+                }),
+                "「{}」对应的原表与接续记录不符",
+                a.label,
             );
+            history.verify(db).with_context(|| {
+                format!(
+                    "找不到与运行记录一致的「{}」原表，未接入其他数据。",
+                    a.label
+                )
+            })?;
         }
         Ok(())
     }

@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::{collections::HashMap, io::Read, time::Instant};
+use std::{collections::HashMap, time::Instant};
 use textflow_compute::{
     RunControl,
     frame::{Frame, Origin},
@@ -205,32 +205,16 @@ pub(super) fn parse_table(text: &str) -> Result<Vec<Value>> {
     Ok(data)
 }
 
-fn source(db: &Connection, c: &Value) -> Result<Vec<Value>> {
+fn source(db: &Connection, plan: &Plan, c: &Value) -> Result<Vec<Value>> {
     let id = field(c, "artifact_id");
     if id.is_empty() {
         return parse_table(field(c, "table_text"));
     }
     // Source IDs resolve strictly inside the open project. Never follow a path in a saved graph.
-    let (size, bytes): (i64, Vec<u8>) = db
-        .query_row(
-            "SELECT row_count,payload_json_gz FROM artifacts
-         WHERE kind='table' AND artifact_id=?1 AND row_count BETWEEN 0 AND ?2
-         AND length(payload_json_gz)<=?3",
-            rusqlite::params![id, MAX_ROWS as i64, MAX_BYTES as i64],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .context("本项目中没有这张历史表，或表格超过 10 万行或 32 MiB，请重新选择")?;
-    let mut data = vec![];
-    flate2::read::GzDecoder::new(bytes.as_slice())
-        .take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut data)?;
-    ensure!(data.len() <= MAX_BYTES, "历史表解压超过 32 MiB，请缩小范围");
-    let raw: Vec<Value> = serde_json::from_slice(&data)?;
-    ensure!(
-        raw.len() == size as usize && raw.iter().all(Value::is_object),
-        "历史表行数或结构不符"
-    );
-    Ok(raw)
+    plan.project()
+        .history(id)?
+        .bounded_rows(db, MAX_ROWS, MAX_BYTES)
+        .context("无法核对历史表。请确认原表完整且不超过 10 万行或 32 MiB")
 }
 
 #[cfg(test)]

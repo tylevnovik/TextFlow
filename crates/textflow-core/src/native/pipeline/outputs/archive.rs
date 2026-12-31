@@ -166,7 +166,6 @@ pub(super) fn write(
     let control = task.control;
     let mut db = src.db()?;
     let tx = db.transaction()?;
-    let mut get=tx.prepare("SELECT payload_json_gz,row_count FROM artifacts WHERE artifact_id=?1 AND run_id=?2 AND kind='table'")?;
     let run_id = field(run, "run_id");
     let keys = selection
         .iter()
@@ -177,8 +176,11 @@ pub(super) fn write(
         .filter(|a| a["kind"] == "table" && a["row_count"] != 0)
         .filter(|a| keys.contains(field(a, "result_key")))
         .collect::<Vec<_>>();
+    let mut seen = HashSet::new();
     ensure!(
-        selected.len() == keys.len() && keys.len() == selection.len(),
+        selected.len() == keys.len()
+            && keys.len() == selection.len()
+            && selected.iter().all(|a| seen.insert(field(a, "result_key"))),
         "历史数据表与导出范围不一致，请刷新运行记录"
     );
     let n = selected.len();
@@ -196,11 +198,10 @@ pub(super) fn write(
             !key.is_empty() && a["run_id"] == run_id,
             "历史产物缺少名称或所属运行不一致"
         );
-        let (blob, count): (Vec<u8>, i64) = get
-            .query_row([field(a, "artifact_id"), run_id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .with_context(|| format!("在该次运行中找不到「{}」", exchange::table_label(key)))?;
+        let (count, blob) = crate::native::store::archive::TableRef::from_record(run, a)?
+            .read(&tx, None, None)
+            .with_context(|| format!("在该次运行中无法核对「{}」", exchange::table_label(key)))?;
+        let count = i64::try_from(count)?;
         ensure!(
             a["row_count"] == count,
             "「{}」的记录数已变更",
