@@ -59,6 +59,20 @@ fn compile(m: &Value, variant: &Value, p: &Value) -> Result<Plan> {
         execution_mode(p)? == ExecutionMode::Explicit || workflow.native_profile(),
         "旧流程尚未确认使用原生计算，结果可能与旧版不同。请核对算法与参数后确认运行，或另存原生副本。"
     );
+    if let Some(resume) = p.get("resume") {
+        ensure!(
+            variant.is_null() && p.get("targets").is_none(),
+            "一次只能选择一种局部运行范围"
+        );
+        let choice =
+            serde_json::from_value(resume.clone()).context("请重新选择起始节点与运行记录")?;
+        let path = workflow.continuation(&choice, rows(&m["run_history"]))?;
+        ensure!(
+            p["resume_stamp"] == path.stamp()? && p["canvas_hash"] == workflow.snapshot_hash()?,
+            "画布、输入或所选记录已变化，请重新核对接续范围"
+        );
+        return target::resume(workflow, path);
+    }
     if let Some(targets) = p.get("targets") {
         ensure!(
             variant.is_null(),
@@ -191,6 +205,7 @@ pub fn execute(
         let mut plan =
             compile(m, variant, p)?.bind_ready(&plugin_workspace, plugin_cache, failed)?;
         plan.access = Some((plugin_workspace.clone(), key.to_owned()));
+        plan.verify_resume(db)?;
         plan.bind_project_inputs(m);
         let incremental = p["run_mode"] == "incremental"
             || variant["variant_index"].as_u64().is_some_and(|i| i > 0);

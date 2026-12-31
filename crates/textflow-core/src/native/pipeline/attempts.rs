@@ -54,6 +54,11 @@ impl Journal {
         let mut entries = read(&path)?;
         let scope = if let Some(label) = variant["variant_label"].as_str() {
             format!("实验 · {}", label.chars().take(100).collect::<String>())
+        } else if let Some(start) = p["resume"]["node_id"].as_str() {
+            format!(
+                "从节点继续 · {}",
+                start.chars().take(90).collect::<String>()
+            )
         } else if let Some(targets) = p["targets"].as_array() {
             format!("局部运行 · {} 个目标", targets.len())
         } else {

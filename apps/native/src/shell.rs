@@ -826,6 +826,21 @@ impl Studio {
         self.start_request(request, w, cx)
     }
 
+    pub(crate) fn start_continuation(
+        &mut self,
+        choice: &workflow::Resume,
+        stamp: &str,
+        canvas: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut request = RunRequest::workflow(&self.graph.draft, self.graph.incremental);
+        request.payload["resume"] = json!(choice);
+        request.payload["resume_stamp"] = stamp.into();
+        request.payload["canvas_hash"] = canvas.into();
+        self.start_request(request, w, cx)
+    }
+
     pub(crate) fn start_targets(
         &mut self,
         targets: &[workflow::Target],
@@ -1035,6 +1050,7 @@ impl Studio {
                     self.dropped_files(&content, w, cx);
                 }
                 "s" if self.graph.dirty => self.save_graph(w, cx),
+                "f5" if self.page == Page::Workflow => self.resume_selected(w, cx),
                 "g" if self.page == Page::Workflow => self.component_manager(w, cx),
                 "d" if self.page == Page::Workflow => self.branch_node(w, cx),
                 "k" if self.page == Page::Workflow => {

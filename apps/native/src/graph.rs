@@ -1260,13 +1260,40 @@ impl Studio {
                 .child(
                     row()
                         .gap(px(4.))
-                        .child(tiny(n.label.clone(), p))
+                        .min_w_0()
+                        .w_full()
+                        .child(tiny(n.label.clone(), p).min_w_0().flex_1())
                         .child(
                             tiny(
                                 format!("· {} 入 / {} 出", n.inputs.len(), n.outputs.len()),
                                 p,
                             )
                             .flex_shrink_0(),
+                        )
+                        .when(
+                            n.can_target()
+                                && g.groups.folded(&n.node_id).is_none()
+                                && g.groups.selection_count() <= 1,
+                            |d| {
+                                d.child(overview::tutorial::probe(
+                                    "resume-node",
+                                    link("resume-node", "接续", p)
+                                        .guided(self, p)
+                                        .h(px(22.))
+                                        .text_size(px(12.))
+                                        .px(px(3.))
+                                        .aria_label("从这里继续")
+                                        .tooltip(|w, cx| {
+                                            Tooltip::new(
+                                                "从这里继续 · 当前输入或历史表 · Ctrl + F5",
+                                            )
+                                            .build(w, cx)
+                                        })
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| s.resume_selected(w, cx)),
+                                        ),
+                                ))
+                            },
                         )
                         .when(inspecting, |d| {
                             self.orb_mark(

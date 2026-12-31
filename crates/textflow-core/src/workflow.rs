@@ -17,6 +17,8 @@ mod experiments;
 pub use experiments::{
     Axis, ExperimentForecast, MAX_AXES, MAX_COMBINATIONS, expand_grid, experiment_stamp,
 };
+mod resume;
+pub use resume::{Continuation, Resume, SavedInput};
 mod targets;
 mod tiers;
 pub use targets::Target;

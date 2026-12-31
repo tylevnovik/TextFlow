@@ -379,6 +379,7 @@ impl Studio {
             Item::note("工作流版本", string(&r["workflow_hash"])),
             Item::note("词表版本", string(&r["dictionary_version"])),
         ];
+        inspector::resume_notes(&mut fields, r);
         if let Some(digest) = r["execution_plan"]["dictionary_hash"].as_str() {
             fields.push(Item::note("词表内容校验值 · SHA-256", digest));
         }

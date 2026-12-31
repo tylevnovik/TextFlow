@@ -136,6 +136,16 @@ fn status(draft: &Workflow, r: &Value) -> (&'static str, bool) {
     }
     let current = draft.snapshot_hash().ok();
     if let Some(source) = r["target_scope"]["canvas_hash"].as_str() {
+        if r["target_scope"]["resume"]["run_id"].is_string() {
+            return if current.as_deref() == Some(source) {
+                (
+                    "从历史表接续。画布与当时一致。已接入的表沿用原运行数据，未重新运行其来源步骤。",
+                    true,
+                )
+            } else {
+                ("从历史表接续。以下输入取自原记录，当前画布也已改动。", true)
+            };
+        }
         return if current.as_deref() == Some(source) {
             (
                 "局部运行。画布与当时一致，只有目标及所需上游经过验证。",
@@ -241,11 +251,41 @@ impl Studio {
     }
 }
 
+pub(super) fn resume_notes(fields: &mut Vec<Item>, r: &Value) {
+    let resume = &r["target_scope"]["resume"];
+    if let Some(id) = resume["run_id"].as_str() {
+        let list = rows(&resume["anchors"])
+            .iter()
+            .map(|a| {
+                format!(
+                    "{} · {} 行 · {}\n{} / {}{}",
+                    field(a, "label"),
+                    a["row_count"],
+                    field(a, "result_key"),
+                    field(a, "source"),
+                    field(a, "port"),
+                    if a["source_parameters_match"] == false {
+                        " · 参数与接续时不同"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fields.push(Item::note(
+            "接续时指定的历史输入",
+            format!("{id}\n{list}\n来源步骤没有用当前数据重跑。"),
+        ));
+    }
+}
+
 pub(super) fn record(r: &Value, n: &Value, review: Review) -> Vec<Item> {
     let mut fields = vec![Item::note(
         "正在查看历史记录",
         format!("{}\n{}", field(r, "run_id"), review.status),
     )];
+    resume_notes(&mut fields, r);
     let id = field(n, "node_id");
     if let Some(current) = review.current {
         fields.push(Item::note(

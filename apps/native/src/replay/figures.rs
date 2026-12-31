@@ -788,7 +788,144 @@ impl Host {
             Ok(())
         })??;
         self.frame("compact-local-result", cx).await?;
+        self.continue_chart(cx).await?;
         self.combination_experiment(cx).await
+    }
+
+    async fn continue_chart(&self, cx: &mut AsyncApp) -> Result<()> {
+        let (local, run, g, trend, expected) = self.update(cx, |s, w, cx| {
+            s.go(Page::Workflow, w, cx);
+            let id = s
+                .graph
+                .draft
+                .nodes
+                .iter()
+                .find(|n| n.node_type == "trend_chart")
+                .unwrap()
+                .node_id
+                .clone();
+            s.graph.tree_hidden = false;
+            s.graph.center(&id);
+            w.focus(&s.focus, cx);
+            let project = s.project().unwrap();
+            (
+                field(project.latest().unwrap(), "run_id").to_owned(),
+                field(
+                    project
+                        .run_history
+                        .iter()
+                        .rev()
+                        .find(|r| {
+                            r["target_scope"].is_null()
+                                && rows(&r["node_runs"])
+                                    .iter()
+                                    .any(|n| n["node_type"] == "compose_report")
+                        })
+                        .unwrap(),
+                    "run_id",
+                )
+                .to_owned(),
+                s.graph.draft.clone(),
+                id,
+                project.results["trend_plot"].clone(),
+            )
+        })?;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.ready(cx).await?;
+            self.visible_target("resume-node", 0, cx)?;
+            self.click("resume-node", 0, cx)?;
+            self.ready(cx).await?;
+            // The local run has the trend's own input, but not the value
+            // chart feeding the second panel. Do not silently mix runs.
+            self.enter("basis", &local, cx)?;
+            self.submit(cx).await?;
+            self.ready(cx).await?;
+            self.frame(&format!("{prefix}-resume-unavailable"), cx)
+                .await?;
+            ensure!(
+                self.update(cx, |s, _, _| s
+                    .editor
+                    .as_ref()
+                    .is_some_and(|e| e.form.title == "请重新核对起点")
+                    && s.project().unwrap().latest().unwrap()["run_id"] == local)?,
+                "mixed two source runs"
+            );
+            self.click("form-back", 0, cx)?;
+            self.ready(cx).await?;
+            self.enter("basis", &run, cx)?;
+            self.frame(&format!("{prefix}-resume-input"), cx).await?;
+            self.submit(cx).await?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                    .form
+                    .title
+                    == "核对接续范围"
+                    && e.form
+                        .fields
+                        .iter()
+                        .any(|v| v.value.contains("term_year_table"))))?,
+                "historical resume omitted the real yearly table"
+            );
+            self.frame(&format!("{prefix}-resume-plan"), cx).await?;
+            self.click("form-back", 0, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                    .form
+                    .fields
+                    .iter()
+                    .any(|v| v.key == "basis" && v.value == run)))?,
+                "back lost the chosen history"
+            );
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.graph.draft == g
+                    && s.project().unwrap().latest().unwrap()["run_id"] == local)?,
+                "cancel changed history or draft"
+            );
+        }
+        self.key("ctrl-f5", cx)?;
+        self.ready(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s
+                .editor
+                .as_ref()
+                .is_some_and(|e| e.form.title == "从这里继续"))?,
+            "Ctrl+F5 did not reach the workflow shortcut handler"
+        );
+        self.enter("basis", &run, cx)?;
+        self.submit(cx).await?;
+        self.ready(cx).await?;
+        self.submit(cx).await?;
+        self.ready(cx).await?;
+        self.update(cx, |s, _, _| -> Result<()> {
+            let p = s.project().context("project disappeared")?;
+            let completed = p.latest().context("run disappeared")?;
+            let start = &completed["target_scope"]["resume"];
+            ensure!(
+                start["node_id"] == trend
+                    && start["run_id"] == run
+                    && rows(&completed["node_runs"]).len() == 5
+                    && rows(&start["anchors"]).len() == 2
+                    && rows(&completed["node_runs"])
+                        .iter()
+                        .all(|n| !field(n, "node_type").starts_with("save_")),
+                "unexpected resumption {start}"
+            );
+            ensure!(
+                s.page == Page::Results
+                    && s.analysis.key == "report_panels"
+                    && p.results["trend_plot"] == expected
+                    && s.ws.workflow().is_some_and(|wf| *wf == g),
+                "historical trend changed or replaced the original graph"
+            );
+            Ok(())
+        })??;
+        self.frame("compact-resume-result", cx).await?;
+        Ok(())
     }
 
     async fn combination_experiment(&self, cx: &mut AsyncApp) -> Result<()> {

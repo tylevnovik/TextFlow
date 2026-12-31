@@ -8,6 +8,7 @@ mod fields;
 mod panels;
 pub(super) mod project_fields;
 mod promote;
+mod resume;
 mod sources;
 mod tables;
 mod targets;

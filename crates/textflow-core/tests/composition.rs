@@ -13,6 +13,8 @@ mod bulk;
 mod field_cases;
 #[path = "composition/library.rs"]
 mod library;
+#[path = "composition/resume.rs"]
+mod resume;
 
 struct Case {
     _temp: tempfile::TempDir,

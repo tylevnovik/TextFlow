@@ -51,6 +51,7 @@ impl Workflow {
 pub(super) struct Scope {
     canvas: Workflow,
     summary: Value,
+    resolved: Option<Box<Workflow>>,
 }
 impl Scope {
     pub(super) fn recompile(&self, keep: &std::collections::HashSet<String>) -> Result<Plan> {
@@ -59,14 +60,36 @@ impl Scope {
             .filter(|r| keep.contains(field(r, "node_id")))
             .map(|r| json!({"node_id":r["node_id"],"port_id":r["port_id"]}))
             .collect::<Vec<_>>();
-        compile(
+        selected(
             self.canvas.clone(),
+            self.resolved.clone(),
             &Value::Array(targets),
             Some(&self.summary["canvas_hash"]),
+            self.summary.get("resume").cloned(),
         )
     }
 }
 pub(super) fn compile(canvas: Workflow, spec: &Value, expected: Option<&Value>) -> Result<Plan> {
+    selected(canvas, None, spec, expected, None)
+}
+pub(super) fn resume(canvas: Workflow, path: crate::workflow::Continuation) -> Result<Plan> {
+    let resume = json!({"node_id":path.request.node_id,"run_id":path.request.run_id,
+        "label":path.label,"anchors":path.anchors,"dependencies":path.dependencies});
+    selected(
+        canvas,
+        Some(Box::new(path.graph)),
+        &json!(path.targets),
+        None,
+        Some(resume),
+    )
+}
+fn selected(
+    canvas: Workflow,
+    resolved: Option<Box<Workflow>>,
+    spec: &Value,
+    expected: Option<&Value>,
+    resume: Option<Value>,
+) -> Result<Plan> {
     let targets: Vec<Target> =
         serde_json::from_value(spec.clone()).context("请指定节点编号和输出端口")?;
     let hash = canvas.snapshot_hash()?;
@@ -74,7 +97,12 @@ pub(super) fn compile(canvas: Workflow, spec: &Value, expected: Option<&Value>) 
         expected.is_none_or(|value| *value == hash),
         "画布已更改，请重新核对局部运行范围"
     );
-    let mut plan = Plan::compile(canvas.for_targets(&targets)?)?;
+    let mut plan = Plan::compile(
+        resolved
+            .as_deref()
+            .unwrap_or(&canvas)
+            .for_targets(&targets)?,
+    )?;
     use textflow_compute::{DocumentOutput, Wire};
     let mut outputs = vec![];
     let mut documents = None;
@@ -150,8 +178,15 @@ pub(super) fn compile(canvas: Workflow, spec: &Value, expected: Option<&Value>) 
         plan.options.document_output = Some(stage);
         textflow_compute::validate_options(&plan.options)?;
     }
-    let summary = json!({"canvas_hash":hash,"total_nodes":canvas.nodes.len(),"included_nodes":plan.graph.nodes.len(),"outputs":outputs});
-    plan.target = Some(Box::new(Scope { canvas, summary }));
+    let mut summary = json!({"canvas_hash":hash,"total_nodes":canvas.nodes.len(),"included_nodes":plan.graph.nodes.len(),"outputs":outputs});
+    if let Some(resume) = resume {
+        summary["resume"] = resume;
+    }
+    plan.target = Some(Box::new(Scope {
+        canvas,
+        summary,
+        resolved,
+    }));
     Ok(plan)
 }
 impl Plan {
@@ -161,6 +196,35 @@ impl Plan {
             .iter()
             .find(|v| v["node_id"] == n.node_id && v["port_id"] == port)?["result_key"]
             .as_str()
+    }
+
+    pub(super) fn verify_resume(&self, db: &rusqlite::Connection) -> Result<()> {
+        let Some(scope) = &self.target else {
+            return Ok(());
+        };
+        let resume = &scope.summary["resume"];
+        for a in crate::model::rows(&resume["anchors"]) {
+            if self.graph.node(field(a, "reader")).is_none() {
+                continue;
+            }
+            let valid: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM artifacts WHERE artifact_id=?1 AND run_id=?2
+                 AND node_id=?3 AND row_count=?4 AND kind='table' AND payload_json_gz IS NOT NULL)",
+                rusqlite::params![
+                    field(a, "artifact"),
+                    field(resume, "run_id"),
+                    field(a, "source"),
+                    a["row_count"].as_i64()
+                ],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                valid,
+                "找不到与运行记录一致的「{}」原表，未接入其他数据。",
+                field(a, "label")
+            );
+        }
+        Ok(())
     }
 
     pub(super) fn snapshot_scope(&self, params: &mut Value) {
@@ -181,6 +245,12 @@ impl Plan {
             format!("{} · {}", field(first, "label"), field(first, "port_label"))
         } else {
             format!("{} 等 {n} 个输出", field(first, "label"))
+        };
+        let name = if let Some(resume) = desc.get("resume") {
+            let input = resume["run_id"].as_str().unwrap_or("当前输入");
+            format!("从「{}」继续 · {input} → {name}", field(resume, "label"))
+        } else {
+            name
         };
         run["target_scope"] = desc.clone();
         run["run_scope_summary"] = format!(
