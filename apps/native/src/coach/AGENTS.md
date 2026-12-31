@@ -14,6 +14,8 @@
 
 需要识别新窗口时，在普通表单的创建处指定 `../forms/role.rs` 中的 `FormRole`。标题、按钮文案或同名字段都不能证明窗口身份。核对当前项目、操作对象和实际结果。例如全文需匹配文档编号与正文，导出需按 `receipts.rs` 或 `short/transfer.rs` 核对回执、表及文件。只打开表单或只生成图像不能算保存了表格。
 
+比较从 `../shell/tasks.rs::submit_foreground` 进入。仅相关练习的 `comparison_probe` 可补缺省行查询，保留用户给出的查询和显式空值。Core 的 `native/compare.rs::runs` 返回已核实的项目号，`../shell/replies.rs::apply_reply` 先拒绝过期回执。`receipts.rs`、`lesson.rs` 和 `readout.rs` 再按项目、两侧运行及 `RowMatch` 查询核对证据。已完成的练习书签不能证明当前对话框显示的就是那一对运行。
+
 ## 怎么验证
 
 运行 `cargo test --locked -p textflow-studio --features capture`。同名窗口、改名按钮、复制节点和无关回执都应有反例。界面回放使用隔离工作区，按[开发与验证](../../../../docs/development.md)核对宽窄两档窗口。
