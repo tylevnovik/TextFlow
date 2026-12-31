@@ -26,12 +26,8 @@ enum Task {
     /// Update the workspace and catalog to match textflow.config.json.
     #[command(alias = "config:sync")]
     ConfigSync,
-    /// Check local dependency directions, the architecture map and renderer pins.
-    Architecture {
-        /// Regenerate the map after reviewing dependency changes.
-        #[arg(long)]
-        write: bool,
-    },
+    /// Check local dependencies and pins, or inspect a task's impact before editing.
+    Architecture(architecture::Args),
     /// Launch Studio with the local inference worker.
     Dev,
     /// Package portable Studio for Windows x64. Optional editions are opt-in.
@@ -83,7 +79,7 @@ enum Task {
 const TOOLS: &str = "tools/xtask/Cargo.toml";
 
 fn lint() -> Result<()> {
-    architecture::run(false)?;
+    architecture::run(Default::default())?;
     for manifest in ["Cargo.toml", TOOLS] {
         checked(cargo().args(["fmt", "--manifest-path", manifest, "--all", "--", "--check"]))?;
         checked(cargo().args([
@@ -145,7 +141,7 @@ fn arguments(mut args: Vec<OsString>) -> Vec<OsString> {
 
 fn main() -> Result<()> {
     match Cli::parse_from(arguments(env::args_os().collect())).task {
-        Task::Architecture { write } => architecture::run(write),
+        Task::Architecture(args) => architecture::run(args),
         Task::ConfigCheck => config::run(false),
         Task::ConfigSync => config::run(true),
         Task::Dev => build::dev(),
@@ -190,6 +186,10 @@ mod tests {
         };
         assert!(parse("xtask architecture").is_ok());
         assert!(parse("xtask architecture --write").is_ok());
+        assert!(parse("xtask architecture --for core apps/native --for neural --json").is_ok());
+        assert!(parse("xtask architecture --for").is_err());
+        assert!(parse("xtask architecture --json").is_err());
+        assert!(parse("xtask architecture --for core --write").is_err());
         assert!(parse("xtask build").is_ok());
         assert!(parse("xtask build -Installer -MakeNSIS file.exe -StandaloneCompute").is_ok());
         assert!(parse("xtask build -MakeNSIS file.exe").is_err());

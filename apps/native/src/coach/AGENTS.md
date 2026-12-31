@@ -24,3 +24,7 @@
 - `cargo xtask smoke --routes-only` 检查结果比较。`../replay/exercise.rs` 独立查找 `table-left`、`table-right`，验证左控件在右控件左侧，两个探针各自覆盖对应控件中心。
 - 首次使用分别运行 `cargo xtask smoke` 的 `--opening-only` 和 `--introduction-only`，检查跳过、重播、取消、两篇原文、导出和关闭引导后换文件再做一次。
 - 练习和命令搜索分别运行 `--coach-only`、`--coach-tools-only`、`--coach-paths-only`、`--coach-search-only`。依赖模型和样例插件的专题使用 `--application-root <app> --release-capture --coach-labs-only`。
+
+## 开工前核对
+
+沿可见控件、表单角色、项目号和运行回执核对推进条件。首用改动跑 `cargo xtask smoke --opening-only`，练习改动另查对应回放、取消及恢复。

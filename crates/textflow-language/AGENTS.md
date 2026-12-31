@@ -20,3 +20,7 @@ cargo test --locked --manifest-path tools/inference-bench/worker/Cargo.toml
 实模测试使用已核验的只读模型库。指定本机环境变量 `TEXTFLOW_MODEL_DIR` 后运行 `cargo test --locked --release -p textflow-infer --test verified_models -- --ignored --test-threads=1`。专用内核与 GPU 对照见[推理说明](../../docs/cpu-inference.md)。
 
 Windows MSVC 调试版的 `textflow-infer` 由 `crates/textflow-infer/build.rs` 预留 4 MiB 主线程栈，供 RTen 加载 BGE-M3。发布版沿用默认设置。验证该路径时使用同一模型库，运行 `cargo test --locked -p textflow-infer --test verified_models -- --ignored --test-threads=1`。
+
+## 开工前核对
+
+沿 Neural 协议追到独立的 textflow-infer 进程。核对实际引擎身份、截断、量化组、缓存失效与 Semantic 消费的行序。

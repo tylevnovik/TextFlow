@@ -21,3 +21,7 @@ cargo test --locked --release -p textflow-infer --test specialized -- --ignored 
 核对八模型、三波回填和实际引擎标签。自动模式取决于设备，强制分块必须为 `+fp32+vk-tiled`。同机同语料用[工作进程测速](../../tools/inference-bench/worker/README.md)分开比较载入和热运行。用[质量对照](../../tools/inference-bench/compare-cpu/README.md)检查精度、分组与线程稳定性。硬件作业串行运行。
 
 复核大模型装包内存时，交替启动基线和候选的 release 程序，使用 `--model bge-m3 --backend specialized_gpu --threads 6`。保持分词器并行关闭、RTen 和 Rayon 各设为 6 线程。每次见到普通 `ready` 后核对模型指纹和引擎，在发请求前读取 Windows 的 `Process.PeakWorkingSet64`，关闭输入并等工作进程退出。两种模式各测至少三对，比较中位数。此值只衡量进程启动阶段的主机内存。
+
+## 开工前核对
+
+工作进程与 Language 通过 Neural 通信。模型、设备、精度或分波变化要复核握手、批次回填、向量缓存和真实后端，另查独立 worker 基准。

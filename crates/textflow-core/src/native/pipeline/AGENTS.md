@@ -22,3 +22,7 @@ cargo clippy --locked -p textflow-core -p textflow-studio --all-targets -- -D wa
 ```
 
 对照 NTRS 混合目标的错误、单节点多出口的归档键和行数、修改画布后的拒绝、旁路与环路、部分失败后的范围及审批。合入前按根目录要求运行工作区检查与桌面回放。
+
+## 开工前核对
+
+追踪画布目标、编译计划、Compute 请求和结果实例键。用 `target_planning` 与 `composition` 对照预览、部分失败、恢复和缓存失效。

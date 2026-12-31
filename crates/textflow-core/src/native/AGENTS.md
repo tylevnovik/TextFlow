@@ -15,3 +15,7 @@
 - `cargo clippy --locked -p textflow-core --all-targets --no-deps -- -D warnings`
 - 比较存储读写成本用 `cargo test --release --locked -p textflow-core --lib measure_ -- --ignored --nocapture --test-threads=1`。探针交替测量相同字节，单独列出原文无句柄保护时的复核成本。
 - 发布版工作流测试把 `TEXTFLOW_NATIVE_RESOURCES` 指向当前工作树的 `resources` 绝对路径。用 `cargo test --release --locked -p textflow-core --test composition versions::repeated_and_batch -- --nocapture` 检查增量、热查与文件替换，用 `cargo test --release --locked -p textflow-core --test composition bulk:: -- --ignored --nocapture` 比对批量与逐词证据。
+
+## 开工前核对
+
+对照项目清单、SQLite、外部快照和历史表的读写双方。改持久化语义要复测重开、损坏输入和重复导出，运行 `cargo xtask test-workflows`。

@@ -9,3 +9,7 @@
 - 导出缓存仅持有会话内的私有副本。命中后按本次表键出回执。保留不覆盖已有文件的发布方式、HTML 标签范围、调用方线程池和实时内存预算。
 
 独立验证用 `cargo test --locked -p textflow-files` 和 `cargo clippy --locked -p textflow-files --all-targets -- -D warnings`。涉及历史重导时加跑 `cargo test --locked -p textflow-core --lib native::pipeline::outputs`，按根目录规则完成集成验证。
+
+## 开工前核对
+
+核对 Compute 输出键、Core 历史绑定和 Studio 选区。用相同实例对照图表、表格、报告和重导出的顺序、单位及空列。

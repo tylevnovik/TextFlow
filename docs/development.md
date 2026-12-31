@@ -2,7 +2,7 @@
 
 桌面用户请先看[入门](native-start.md)。开发者在 Windows PowerShell 或 PowerShell 7 的仓库根目录中执行下面的命令。所有开发、测试和打包步骤都可以在不含 `deprecated/` 的检出中运行。
 
-并行任务先读[架构地图](architecture.md)。工作区和锁文件只由当前任务的负责人修改。依赖方向由 [architecture.rs](../tools/xtask/src/architecture.rs) 限制，覆盖产品成员间的目标条件、可选依赖、构建和测试依赖。工具检查读取声明，不负责运行时的文件访问、协议或缓存一致性。节点注册另由 `cargo test --locked -p textflow-studio --features capture current_node_inventory` 校验，见[节点清单](node-audit/current/README.md)。
+先从[架构地图](architecture.md)定位职责，按[开工前检查](architecture/parallel.md#开工前检查)核对直接依赖、使用方、运行时约定和写入范围。工作区和锁文件只由当前任务的负责人修改。依赖方向由 [architecture.rs](../tools/xtask/src/architecture.rs) 限制，覆盖产品成员间的目标条件、可选依赖、构建和测试依赖。工具检查读取声明，不负责运行时的文件访问、协议或缓存一致性。节点注册另由 `cargo test --locked -p textflow-studio --features capture current_node_inventory` 校验，见[节点清单](node-audit/current/README.md)。
 
 ## 开发机
 
@@ -26,6 +26,7 @@ cargo xtask dev
 
 | 命令 | 检查范围 |
 | --- | --- |
+| `cargo xtask architecture --for compute apps/native/src/coach` | 从本地清单查询直接与间接依赖、反向使用者、适用引导和候选测试。加 `--json` 可供脚本读取 |
 | `cargo xtask architecture` | 离线读产品 Cargo 元数据，检查直接依赖、GPUI 双重固定和[架构图](architecture/dependencies.md)。仅在确认变更后用 `--write` 重建图 |
 | `cargo xtask lint` | 先做架构检查，再检查应用工作区及开发工具包的 Rust 格式和所有特性、目标的 Clippy，警告视为错误 |
 | `cargo xtask test-desktop` | 工作区的全部特性，包括原生回放和打包工具 |
@@ -36,6 +37,18 @@ cargo xtask dev
 | `cargo run --locked -p textflow-dist -- resources` | 校验法条全文和三份法规摘录 CSV，从公共模板与分项目增量恢复三个 NASA 题录项目并核对内容 |
 | `cargo xtask test-workflows` | 项目、迁移、三条教学流程、节点连接、增量、Wasm、重放和语义任务 |
 | `cargo xtask smoke` | 需要图形桌面，执行窗口操作、工作流及项目读写对照 |
+
+### 查询改动影响
+
+`--for` 接受包名（可省略 `textflow-`）和当前检出内的已有路径。每次从产品工作区以及 `tools/`、`plugins/` 下的独立工作区读取本地依赖声明，条件、可选、构建和测试依赖都计入。输出不包含第三方库。包级查询只列到包目录，传入文件可继续找到子目录规则，包括 `pipeline.rs` 同级的 `pipeline/AGENTS.md`。
+
+`--json` 的 `targets` 按输入顺序给出 `dependencies` 和 `consumers`，二者各分 `direct` 和 `indirect`。`guides` 从根到局部排列，`review` 摘取各文件 `## 开工前核对` 下的第一段。`local_test` 和 `consumer_tests` 提示本包和直接使用者的测试，命令不会自动执行，仍须按实际影响完成联调。
+
+新增包时在负责该包的局部 `AGENTS.md` 中写明要核对的运行时约定。`cargo xtask test-tools` 会逐包检查是否能找到这段说明。同一目录下共用接口的多个包可以共享一份说明。
+
+`product_map_current` 只表示产品依赖图是否与当前声明一致。查询不写图，不能与 `--write` 合用。任一目标无法定位时整次查询失败。产品检查和 `--write` 保持独立，新增开发工具不会因此成为允许的产品依赖。
+
+### 原生回放
 
 图形回放使用带 `capture` 特性的专用程序和临时目录。查看末尾输出的 `frames` 目录、`verified.txt` 以及桌面和紧凑窗口的截图。正式发行程序不启用回放。每次给 `cargo xtask smoke` 传入一个场景开关，分别检查对应的报告和截图。原有的 `scripts/smoke-native.ps1` 和 `scripts/test-native-workflows.ps1` 只转发参数，仍兼容旧命令。以下命令可直接从源码运行，前五组覆盖开屏导览、法条练习、主动查看页面介绍、弹窗交互和首次完整练习。`--coach-labs-only` 另需完整 Studio 包中的 `bundled-models` 和 `term-share.wasm`，按[Windows 分发](#windows-分发)中的命令传入 `--application-root`。
 

@@ -19,3 +19,7 @@
 运行 `cargo test --locked -p textflow-compute` 和 `cargo clippy --locked -p textflow-compute --all-targets -- -D warnings`，再按根目录要求验证工作区。规则改动对照全量和增量，节点改动检查多路径、重复实例、失败定位和下游导出。资源改动比较单线程、并行和受限预算下的有序结果与审计。
 
 调度对照可分别设置 `TEXTFLOW_THREADS=1` 和 `6`，用相同 release 构建参数运行 `cargo run --release --locked -p textflow-compute --example pass_probe -- 5 1024`。探针只用固定测试数据，每种状态预热一次，计时排除造数、快照、缓存预填和摘要校验。先核对各状态的摘要、命中数和实际线程预算，再比较中位数。共享矩阵读者数为零时也可能有一个分支在本地建矩阵。
+
+## 开工前核对
+
+沿 Core 快照与独立 CLI 两个入口核对同一请求。改分支或输出时检查缓存身份、排序和 Files 的实例键，按需运行 `cargo xtask test-workflows`。

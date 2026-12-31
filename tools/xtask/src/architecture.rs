@@ -11,7 +11,24 @@ use std::{
 };
 use toml_edit::DocumentMut;
 
+mod impact;
+
 const MAP: &str = "docs/architecture/dependencies.md";
+
+#[derive(clap::Args, Default)]
+pub struct Args {
+    /// Inspect dependencies, consumers and guides for local packages or paths.
+    /// Use paths from the checkout root, e.g. --for neural apps/native/src/coach.
+    /// Reads live declarations and never rewrites the product map.
+    #[arg(long = "for", value_name = "TARGET", num_args = 1.., conflicts_with = "write")]
+    targets: Vec<String>,
+    /// Print a machine-readable preflight report.
+    #[arg(long, requires = "targets")]
+    json: bool,
+    /// Regenerate the product map after reviewing dependency changes.
+    #[arg(long)]
+    write: bool,
+}
 
 // Allowed direct product dependencies. This is intentionally narrower than
 // topological order (Studio must not depend directly on Compute or Infer).
@@ -52,6 +69,14 @@ struct Dependency {
     target: Option<String>,
     #[serde(default)]
     optional: bool,
+}
+
+impl Package {
+    fn local(&self) -> impl Iterator<Item = &Dependency> {
+        self.dependencies
+            .iter()
+            .filter(|dep| dep.path.is_some() || dep.name.starts_with("textflow-"))
+    }
 }
 
 fn short(name: &str) -> Result<&str> {
@@ -108,10 +133,7 @@ impl Metadata {
                 "Non-product manifest {path}"
             );
             let mut edges = BTreeSet::new();
-            for dep in &package.dependencies {
-                if dep.path.is_none() && !dep.name.starts_with("textflow-") {
-                    continue;
-                }
+            for dep in package.local() {
                 let to = short(&dep.name)?;
                 let target = packages.get(to).with_context(|| {
                     format!("{} depends on non-member {}", package.name, dep.name)
@@ -150,22 +172,23 @@ impl Metadata {
     }
 }
 
+fn map_current(path: &Path, rendered: &str) -> bool {
+    fs::read_to_string(path).is_ok_and(|existing| existing.replace("\r\n", "\n") == rendered)
+}
+
 fn check_or_write(path: &Path, rendered: &str, write: bool) -> Result<()> {
     if write {
         fs::write(path, rendered)?;
     } else {
         ensure!(
-            fs::read_to_string(path)
-                .is_ok_and(|existing| existing.replace("\r\n", "\n") == rendered),
+            map_current(path, rendered),
             "{MAP} is missing or stale. Review the manifest changes and run cargo xtask architecture --write"
         );
     }
     Ok(())
 }
 
-pub fn run(write: bool) -> Result<()> {
-    let dir = root();
-    validate_pins(&fs::read_to_string(dir.join("Cargo.toml"))?)?;
+fn metadata(manifest: &Path) -> Result<Metadata> {
     let output = cargo()
         .args([
             "metadata",
@@ -174,16 +197,30 @@ pub fn run(write: bool) -> Result<()> {
             "--format-version",
             "1",
             "--no-deps",
+            "--manifest-path",
         ])
+        .arg(manifest)
         .output()?;
     ensure!(
         output.status.success(),
-        "cargo metadata failed: {}",
+        "cargo metadata failed for {}: {}",
+        manifest.display(),
         String::from_utf8_lossy(&output.stderr)
     );
-    let data: Metadata = serde_json::from_slice(&output.stdout)?;
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+pub fn run(args: Args) -> Result<()> {
+    let dir = root();
+    let manifest = dir.join("Cargo.toml");
+    validate_pins(&fs::read_to_string(&manifest)?)?;
+    let data = metadata(&manifest)?;
     let rendered = data.render()?;
-    check_or_write(&dir.join(MAP), &rendered, write)?;
+    if !args.targets.is_empty() {
+        let current = map_current(&dir.join(MAP), &rendered);
+        return impact::run(data, &args.targets, current, args.json);
+    }
+    check_or_write(&dir.join(MAP), &rendered, args.write)?;
     println!(
         "Verified {} product packages, local dependencies and renderer pins ({MAP}).",
         data.packages.len()
