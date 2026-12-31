@@ -120,10 +120,7 @@ impl Metric {
 /// Only a known producer may provide defaults. A CSV or plugin that happens
 /// to have a field called 'score' or 'tf' must never acquire this metadata.
 pub fn builtin(key: &str, column: &str) -> Option<Metric> {
-    let table = key
-        .rsplit_once("__")
-        .filter(|(_, n)| !n.starts_with(['+', '0']) && n.parse::<usize>().is_ok_and(|k| k > 1))
-        .map_or(key, |(base, _)| base);
+    let table = crate::instance::candidate(key).map_or(key, |(base, _)| base);
     use Metric::*;
     Some(match (table, column) {
         ("network_plot", "source_degree" | "target_degree") => NetworkDegree,

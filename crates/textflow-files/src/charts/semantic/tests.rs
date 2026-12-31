@@ -1,6 +1,6 @@
 use crate::{
     ExportOptions, Formats, Report, Sheet, StoredTable,
-    charts::{build, configured_with_sources},
+    charts::{build, render_charts},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -36,8 +36,9 @@ fn html_limits_document_labels_without_changing_the_ranking_or_png() -> Result<(
         ("semantic_duplicates", "0.9500"),
     ] {
         let tables = [Sheet::json(key, "复核 & 对照", &rows)?];
-        let output = configured_with_sources(&tables, None, options, fmt, |_| {})?;
-        let chart = &output[0];
+        let output = render_charts(&tables, None, options, fmt)?;
+        assert_eq!(output[0].source_key, key);
+        let chart = &output[0].chart;
         let html = chart.embedded();
         assert!(
             html.contains(expected) && html.contains("原表第 2 行"),
@@ -46,7 +47,7 @@ fn html_limits_document_labels_without_changing_the_ranking_or_png() -> Result<(
         assert!(!html.contains("保密"), "{key}");
         assert!(chart.svg.contains("保密"), "{key}");
         assert_eq!(chart.svg, charts(key, &rows)?[0].svg, "{key}");
-        let with_svg = configured_with_sources(
+        let with_svg = render_charts(
             &tables,
             None,
             options,
@@ -55,10 +56,10 @@ fn html_limits_document_labels_without_changing_the_ranking_or_png() -> Result<(
                 html: true,
                 ..Default::default()
             },
-            |_| {},
         )?;
-        assert_eq!(with_svg[0].svg, chart.svg);
-        assert_eq!(with_svg[0].embedded(), html);
+        assert_eq!(with_svg[0].source_key, key);
+        assert_eq!(with_svg[0].chart.svg, chart.svg);
+        assert_eq!(with_svg[0].chart.embedded(), html);
         if key.ends_with("__2") {
             assert!(html.contains("复核 &amp; 对照") && html.contains("可见"));
         }
@@ -81,7 +82,7 @@ fn svg_does_not_restore_suffixes_omitted_from_html_cells() -> Result<()> {
         "semantic_neighbors",
         "research_transfer",
     ] {
-        let output = configured_with_sources(
+        let output = render_charts(
             &[Sheet::json(key, key, &records)?],
             None,
             ExportOptions::default(),
@@ -90,10 +91,9 @@ fn svg_does_not_restore_suffixes_omitted_from_html_cells() -> Result<()> {
                 png: true,
                 ..Default::default()
             },
-            |_| {},
         )?;
-        assert!(!output[0].embedded().contains("密尾"), "{key}");
-        assert_eq!(output[0].svg, charts(key, &records)?[0].svg);
+        assert!(!output[0].chart.embedded().contains("密尾"), "{key}");
+        assert_eq!(output[0].chart.svg, charts(key, &records)?[0].svg);
     }
     Ok(())
 }

@@ -5,7 +5,7 @@ mod reissue;
 use crate::{
     Sheet,
     cache::{ExportCache, Fingerprint},
-    charts::{self, clip, escape},
+    charts::{self, SourcedChart, clip, escape},
     output::{csv_with_options, workbook_with_options},
     value_text,
 };
@@ -259,19 +259,14 @@ impl Report<'_> {
             files.push(OutputFile::binary(path, ticket));
         }
         if formats.html || formats.images() {
-            let mut sources = vec![];
             let charts = if formats.images() || options.include_charts {
-                charts::configured_with_sources(&self.sheets, cache, options, formats, |key| {
-                    sources.push(key.to_owned());
-                })?
+                charts::render_charts(&self.sheets, cache, options, formats)?
             } else {
                 vec![]
             };
             if formats.html {
                 let path = dir.join("report.html");
-                let embedded = options
-                    .include_charts
-                    .then_some((&charts[..], &sources[..]));
+                let embedded = options.include_charts.then_some(&charts[..]);
                 let ticket = self.html(
                     &path,
                     embedded,
@@ -286,7 +281,7 @@ impl Report<'_> {
                 });
             }
             if formats.svg {
-                let (svg, n) = Self::svg_files(dir, &charts, &sources, cache, &|| {
+                let (svg, n) = Self::svg_files(dir, &charts, cache, &|| {
                     for s in &self.sheets {
                         s.checkpoint()?;
                     }
@@ -296,7 +291,7 @@ impl Report<'_> {
                 files.extend(svg);
             }
             if formats.png {
-                let (mut png, n) = Self::png_files(
+                let (png, n) = Self::png_files(
                     dir,
                     &charts,
                     dpi,
@@ -311,32 +306,20 @@ impl Report<'_> {
                     },
                 )?;
                 hits.fetch_add(n, Ordering::Relaxed);
-                Self::bind_chart_sources(&mut png, sources)?;
                 files.extend(png);
             }
         }
         Ok((files, hits.into_inner()))
     }
-    // png_files preserves chart order across parallel batches. A single
-    // source may produce zero, one, or several differently named images.
-    fn bind_chart_sources(png: &mut [OutputFile], sources: Vec<String>) -> Result<()> {
-        ensure!(png.len() == sources.len(), "图表与数据表清单不一致");
-        for (file, key) in png.iter_mut().zip(sources) {
-            file.chart_table = Some(key);
-        }
-        Ok(())
-    }
     fn svg_files(
         dir: &Path,
-        charts: &[charts::Chart],
-        sources: &[String],
+        charts: &[SourcedChart],
         cache: Option<&ExportCache>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<(Vec<OutputFile>, usize)> {
-        ensure!(charts.len() == sources.len(), "图表与数据表清单不一致");
         let mut files = Vec::with_capacity(charts.len());
         let mut reused = 0;
-        for (chart, source) in charts.iter().zip(sources) {
+        for SourcedChart { source_key, chart } in charts {
             check()?;
             let path = dir.join(format!("{}.svg", chart.key));
             let render = || -> Result<()> {
@@ -351,15 +334,13 @@ impl Report<'_> {
                 render()?;
                 None
             };
-            let mut file = OutputFile::binary(path, ticket);
-            file.chart_table = Some(source.clone());
-            files.push(file);
+            files.push(OutputFile::image(path, ticket, source_key));
         }
         Ok((files, reused))
     }
     fn png_files(
         dir: &Path,
-        charts: &[charts::Chart],
+        charts: &[SourcedChart],
         dpi: u32,
         cache: Option<&ExportCache>,
         worker_limit: Option<usize>,
@@ -369,7 +350,7 @@ impl Report<'_> {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let mut files = Vec::new();
         let hits = AtomicUsize::new(0);
-        let draw = |chart: &charts::Chart| -> Result<OutputFile> {
+        let draw = |SourcedChart { source_key, chart }: &SourcedChart| -> Result<OutputFile> {
             check()?;
             let path = dir.join(format!("{}.png", chart.key));
             let render = || {
@@ -394,7 +375,7 @@ impl Report<'_> {
             } else {
                 render()?;
             }
-            Ok(OutputFile::binary(path, ticket))
+            Ok(OutputFile::image(path, ticket, source_key))
         };
         // Stay inside the caller's pool. Never start the global pool.
         let workers = rayon::current_thread_index().map_or(1, |_| rayon::current_num_threads());
@@ -405,7 +386,7 @@ impl Report<'_> {
             let widest = pending
                 .iter()
                 .take(workers)
-                .map(|c| c.workspace(dpi))
+                .map(|c| c.chart.workspace(dpi))
                 .max()
                 .unwrap_or(1);
             let slots = batch_slots(
@@ -475,7 +456,7 @@ impl Report<'_> {
     fn html(
         &self,
         path: &Path,
-        figures: Option<(&[charts::Chart], &[String])>,
+        figures: Option<&[SourcedChart]>,
         counts: &std::collections::HashMap<&str, usize>,
         preview_rows: usize,
         cache: Option<&ExportCache>,
@@ -490,8 +471,8 @@ impl Report<'_> {
             0
         };
         let mut file = BufWriter::new(crate::LimitedCopy::new(header, limit));
-        if let Some((charts, sources)) = figures {
-            panels::write(&mut file, &self.sheets, charts, sources)?;
+        if let Some(charts) = figures {
+            panels::write(&mut file, &self.sheets, charts)?;
         }
         write!(
             file,

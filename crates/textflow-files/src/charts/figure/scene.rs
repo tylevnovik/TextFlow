@@ -32,6 +32,9 @@ pub fn family(key: &str) -> Option<Family> {
         _ => return None,
     })
 }
+pub(crate) fn is_mapped(base: &str) -> bool {
+    matches!(base, "term_cloud" | "term_ranking") || family(base).is_some()
+}
 pub fn fields(key: &str) -> &'static [&'static str] {
     if family(key) == Some(Family::Network) {
         network::FIELDS
@@ -59,10 +62,9 @@ pub const FIELDS: &[&str] = &[
 /// The compact grid and report use the same field order. Keep the wire names
 /// and the complete spec in the machine-readable table.
 pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'static str)] {
-    let key = key
-        .rsplit_once("__")
-        .filter(|(_, n)| n.parse::<usize>().is_ok_and(|i| i > 1))
-        .map_or(key, |(k, _)| k);
+    let (key, _) = crate::split_result_key(key, |base| {
+        is_mapped(base) || matches!(base, "correlation_table" | "report_panels")
+    });
     if matches!(key, "term_cloud" | "term_ranking") {
         if spec
             .as_str()
@@ -542,6 +544,7 @@ mod graph;
 mod grid;
 pub mod network;
 pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<Mark>)> {
+    let (key, _) = crate::split_result_key(key, is_mapped);
     if matches!(key, "term_cloud" | "term_ranking") {
         return super::term_chart(key, rows);
     }

@@ -36,12 +36,11 @@ pub struct ArchiveWriter<'a> {
     formats: Formats,
     dpi: u32,
     book: Option<StreamBook>,
-    charts: Vec<charts::Chart>,
-    chart_sources: Vec<String>,
+    charts: Vec<SourcedChart>,
     // Sources needed only for an embedded HTML panel must not turn into
     // extra images or tables in a single-result download.
-    inline: Vec<(String, charts::Chart)>,
-    pages: Vec<charts::Chart>,
+    inline: Vec<SourcedChart>,
+    pages: Vec<SourcedChart>,
     preview: Vec<Preview>,
     files: Vec<PathBuf>,
     seen: HashSet<String>,
@@ -69,7 +68,6 @@ impl<'a> Report<'a> {
             dpi,
             book: formats.xlsx.then(StreamBook::new),
             charts: vec![],
-            chart_sources: vec![],
             inline: vec![],
             pages: vec![],
             preview: vec![],
@@ -142,16 +140,12 @@ impl ArchiveWriter<'_> {
             }
         }
         if formats.images() || formats.html {
-            let rendered = charts::configured_with_sources(
+            charts.extend(charts::render_charts(
                 std::slice::from_ref(&sheet),
                 None,
                 ExportOptions::default(),
                 formats,
-                |_| {},
-            )?;
-            self.chart_sources
-                .extend(rendered.iter().map(|_| sheet.key.to_owned()));
-            charts.extend(rendered);
+            )?);
         }
         if formats.html {
             let preview_limit = if ReportPanel::is_sheet(sheet.key) {
@@ -179,20 +173,23 @@ impl ArchiveWriter<'_> {
     }
     /// Supply an already verified composition after the selected tables.
     pub fn add_page(&mut self, page: PanelComposition) -> Result<()> {
-        if self.formats.html {
-            for (key, chart) in page.children() {
-                if !self.seen.contains(key) && !self.inline.iter().any(|(k, _)| k == key) {
-                    self.inline.push((key.into(), chart.clone()));
-                }
-            }
-        }
         if self.formats.images() {
-            let chart = page.finish()?.into_chart();
+            let chart = page.render()?.into_chart();
             ensure!(
-                self.seen.contains(&chart.key) && !self.pages.iter().any(|c| c.key == chart.key),
+                self.seen.contains(&chart.source_key)
+                    && !self.pages.iter().any(|c| c.source_key == chart.source_key),
                 "组合图与所选的结果表不一致"
             );
             self.pages.push(chart);
+        }
+        if self.formats.html {
+            for child in page.into_children() {
+                if !self.seen.contains(&child.source_key)
+                    && !self.inline.iter().any(|c| c.source_key == child.source_key)
+                {
+                    self.inline.push(child);
+                }
+            }
         }
         Ok(())
     }
@@ -213,7 +210,7 @@ impl ArchiveWriter<'_> {
             .map(|file| file.path)
             .collect())
     }
-    /// Keep the actual source of each rendered PNG for the export receipt.
+    /// Keep the actual source of each rendered image for the export receipt.
     pub fn finish_files(
         self,
         check: &(dyn Fn() -> Result<()> + Sync),
@@ -222,7 +219,6 @@ impl ArchiveWriter<'_> {
         let Self {
             book,
             mut charts,
-            mut chart_sources,
             inline,
             pages,
             preview,
@@ -268,37 +264,29 @@ impl ArchiveWriter<'_> {
                 sheets: views,
             };
             let selected = charts.len();
-            for (key, child) in inline {
-                charts.push(child);
-                chart_sources.push(key);
-            }
+            charts.extend(inline);
             report.html(
                 &path,
-                Some((&charts, &chart_sources)),
+                Some(&charts),
                 &counts,
                 ExportOptions::default().preview_rows,
                 None,
             )?;
             charts.truncate(selected);
-            chart_sources.truncate(selected);
             files.push(path)
         }
-        for chart in pages {
-            chart_sources.push(chart.key.clone());
-            charts.push(chart);
-        }
+        charts.extend(pages);
         check()?;
         let mut files = files
             .into_iter()
             .map(|path| OutputFile::binary(path, None))
             .collect::<Vec<_>>();
         if formats.svg {
-            let (svg, _) = Report::svg_files(dir, &charts, &chart_sources, None, check)?;
+            let (svg, _) = Report::svg_files(dir, &charts, None, check)?;
             files.extend(svg);
         }
         if formats.png {
-            let (mut png, _) = Report::png_files(dir, &charts, dpi, None, None, available, check)?;
-            Report::bind_chart_sources(&mut png, chart_sources)?;
+            let (png, _) = Report::png_files(dir, &charts, dpi, None, None, available, check)?;
             files.extend(png);
         }
         check()?;

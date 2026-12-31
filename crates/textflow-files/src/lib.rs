@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 mod limited;
 pub use limited::LimitedCopy;
+mod instance;
+pub use instance::split_result_key;
 mod memory;
 pub use memory::xlsx_expanded_bytes;
 mod input;

@@ -55,7 +55,7 @@ pub struct Sheet<'a> {
     pub count: usize,
     row: std::sync::Arc<Fetch<'a>>,
     stream: std::sync::Arc<Stream<'a>>,
-    scan: Option<(Vec<String>, std::sync::Arc<flat::Scan<'a>>)>,
+    scan: Option<flat::Scan<'a>>,
     pub(crate) chart_rows: std::ops::Range<usize>,
     digest: SharedDigest,
     check: Option<Checkpoint<'a>>,
@@ -117,6 +117,22 @@ impl<'a> Sheet<'a> {
             row: std::sync::Arc::new(move |i| Ok(Cow::Borrowed(&records[i]))),
         })
     }
+    /// Restore the producer's column order, including wholly absent columns.
+    /// Old manifests may omit fields that occur in the rows. Keep those at the
+    /// end in their original order. Never rewrite the JSON stream or digest.
+    pub fn with_declared_columns(mut self, columns: &[String]) -> Self {
+        if !columns.is_empty() && columns != self.fields {
+            let mut seen = HashSet::new();
+            self.fields = columns
+                .iter()
+                .chain(&self.fields)
+                .filter(|key| seen.insert(key.as_str()))
+                .cloned()
+                .collect();
+        }
+        self
+    }
+
     /// Project original row numbers in the caller's order. Retain the complete
     /// source schema even if the selected rows have no value in a column.
     /// A scan over the unfiltered backing storage cannot be reused here.

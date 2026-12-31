@@ -2,7 +2,7 @@
 //! can place a chart the exporter already selected, never fetch a table, load
 //! HTML or reference a path. Keep the archived chart geometry unchanged.
 mod publication;
-use super::{Sheet, charts::Chart, escape};
+use super::{Sheet, SourcedChart, charts::Chart, escape};
 use crate::figure::scene::{Alignment, Link};
 use anyhow::{Context, Result, ensure};
 pub use publication::{PanelComposition, PanelFigure};
@@ -57,7 +57,7 @@ impl ReportPanel {
         "scale_summary",
     ];
     pub fn is_sheet(key: &str) -> bool {
-        key.split_once("__").map_or(key, |(base, _)| base) == "report_panels"
+        crate::split_result_key(key, |base| base == "report_panels").0 == "report_panels"
     }
 }
 
@@ -103,13 +103,8 @@ fn source_data<'a>(
 pub(super) fn write(
     file: &mut impl Write,
     sheets: &[Sheet<'_>],
-    charts: &[Chart],
-    sources: &[String],
+    charts: &[SourcedChart],
 ) -> Result<()> {
-    ensure!(
-        charts.len() == sources.len(),
-        "图表来源清单和图像数量不一致"
-    );
     let mut placed = HashSet::new();
     if !charts.is_empty() {
         write!(
@@ -130,14 +125,21 @@ pub(super) fn write(
         validate(&panels)?;
         let first = &panels[0];
         let mut alignment = Alignment::new(first.panel_axes, first.common_legend);
-        let present = panels.iter().all(|p| sources.contains(&p.source_key));
-        for p in &panels {
-            if present && alignment.enabled() {
-                let idx = sources
+        let sources = panels
+            .iter()
+            .map(|p| {
+                let source = charts
                     .iter()
-                    .position(|s| s == &p.source_key)
-                    .context("缺少面板来源")?;
-                alignment.add_panel(source_data(p, &charts[idx])?)?;
+                    .enumerate()
+                    .find(|(_, c)| c.source_key == p.source_key);
+                (p, source)
+            })
+            .collect::<Vec<_>>();
+        let present = sources.iter().all(|(_, chart)| chart.is_some());
+        if present && alignment.enabled() {
+            for (p, source) in &sources {
+                let (_, item) = source.context("缺少面板来源")?;
+                alignment.add_panel(source_data(p, &item.chart)?)?;
             }
         }
         write!(
@@ -173,20 +175,20 @@ pub(super) fn write(
             r#"<div class="plots panels cols-{}">"#,
             first.layout_columns
         )?;
-        for p in &panels {
+        for (p, source) in sources {
             write!(
                 file,
                 r#"<figure><figcaption><span class="panel-number">图 {:02}</span><strong>{}</strong></figcaption>"#,
                 p.panel,
                 escape(&p.method)
             )?;
-            if let Some(idx) = sources.iter().position(|s| s == &p.source_key) {
+            if let Some((idx, item)) = source {
                 placed.insert(idx);
                 if alignment.enabled() {
-                    let (chart, _) = alignment.draw(source_data(p, &charts[idx])?)?;
+                    let (chart, _) = alignment.draw(source_data(p, &item.chart)?)?;
                     write!(file, "{}", chart.embedded())?;
                 } else {
-                    write!(file, "{}", charts[idx].embedded())?;
+                    write!(file, "{}", item.chart.embedded())?;
                 }
             } else {
                 let reason = if p.source_rows == 0 {
@@ -224,9 +226,9 @@ pub(super) fn write(
     }
     if placed.len() < charts.len() {
         write!(file, r#"<div class="plots">"#)?;
-        for (i, chart) in charts.iter().enumerate() {
+        for (i, item) in charts.iter().enumerate() {
             if !placed.contains(&i) {
-                write!(file, "<figure>{}</figure>", chart.embedded())?;
+                write!(file, "<figure>{}</figure>", item.chart.embedded())?;
             }
         }
         write!(file, "</div>")?;
@@ -248,7 +250,7 @@ mod tests {
         let rows = [panel(1, 0, "term_cloud"), panel(2, 3, "term_cloud__2")];
         let layout = Sheet::json("report_panels__2", "并排", &rows)?;
         let mut bytes = vec![];
-        write(&mut bytes, &[layout], &[], &[])?;
+        write(&mut bytes, &[layout], &[])?;
         let text = String::from_utf8(bytes)?;
         assert_eq!(text.matches("<figure>").count(), 2);
         assert!(!text.contains("<script>"));
@@ -263,7 +265,7 @@ mod tests {
             vec![panel(2, 1, "term_ranking")],
         ] {
             let layout = Sheet::json("report_panels", "并排", &entries)?;
-            assert!(write(&mut vec![], &[layout], &[], &[]).is_err());
+            assert!(write(&mut vec![], &[layout], &[]).is_err());
         }
         Ok(())
     }
