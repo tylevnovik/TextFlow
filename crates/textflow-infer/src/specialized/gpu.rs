@@ -10,12 +10,11 @@ mod spirv;
 mod vk;
 
 use super::{
-    Profile,
-    block::Norm,
+    layout::{Head, Layer, Norm, Profile, Projection},
     weights::{Matrix, Weights},
 };
 use crate::{decode, encode::Encoded};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use textflow_models::{Model, Task};
 use textflow_neural::{Backend, Input, Prediction};
@@ -94,10 +93,7 @@ struct GpuLayer {
     norm2_b: u32,
 }
 
-struct GpuHead {
-    dense: Option<GpuLinear>,
-    output: GpuLinear,
-}
+type GpuHead = Head<GpuLinear>;
 
 struct PipelineNeeds {
     quantized_word: bool,
@@ -214,15 +210,13 @@ struct PackedLinear {
     bias: Vec<f32>,
 }
 
-fn pack_matrix(
-    in_dim: usize,
-    out_dim: usize,
-    mat: Matrix,
-    bias: Vec<f32>,
-    coop: bool,
-    force_f32: bool,
-) -> Result<PackedLinear> {
-    let want_f16 = coop && !force_f32;
+fn pack_matrix(projection: Projection, want_f16: bool) -> Result<PackedLinear> {
+    let Projection {
+        input: in_dim,
+        matrix: mat,
+        bias,
+    } = projection;
+    let out_dim = bias.len();
     if want_f16 {
         ensure!(
             in_dim.is_multiple_of(32),
@@ -277,27 +271,6 @@ fn pack_matrix(
         scales,
         bias: b_pad,
     })
-}
-
-fn concat_matrices(mut a: Matrix, b: Matrix) -> Result<Matrix> {
-    match (&mut a, b) {
-        (Matrix::F32(a), Matrix::F32(b)) => a.extend(b),
-        (
-            Matrix::I8 {
-                codes: a,
-                scales: sa,
-            },
-            Matrix::I8 {
-                codes: b,
-                scales: sb,
-            },
-        ) => {
-            a.extend(b);
-            sa.extend(sb);
-        }
-        _ => bail!("GPU 注意力投影权重类型不一致"),
-    }
-    Ok(a)
 }
 
 /// Keep the selected Vulkan device alive between cache lookup and the first
@@ -389,108 +362,18 @@ impl GpuEncoder {
         let quantized_word = word_quant.is_some();
         let (word_zero, word_scale) = word_quant.map_or((0u32, 1.0f32), |(z, s)| (u32::from(z), s));
 
-        // Extract raw layer matrices sequentially (Weights::graph is RefCell), then pack in parallel.
-        struct RawLayer {
-            q_cls: Option<(Matrix, Vec<f32>)>,
-            proj: (Matrix, Vec<f32>),
-            out: (Matrix, Vec<f32>),
-            n1_w: Vec<f32>,
-            n1_b: Vec<f32>,
-            up: (Matrix, Vec<f32>),
-            down: (Matrix, Vec<f32>),
-            n2_w: Vec<f32>,
-            n2_b: Vec<f32>,
-        }
-        let mut raw_layers = Vec::with_capacity(profile.depth);
-        for i in 0..profile.depth {
-            let base = format!("encoder.layer.{i}");
-            let load = |name: &str, inp, out| -> Result<(Matrix, Vec<f32>)> {
-                let p = format!("{base}.{name}");
-                Ok((
-                    w.linear(&p, inp, out)?,
-                    w.vector(&format!("{p}.bias"), out)?,
-                ))
-            };
-            let (mut proj_m, mut proj_b) = load("attention.self.key", d, d)?;
-            let (vm, vb) = load("attention.self.value", d, d)?;
-            proj_m = concat_matrices(proj_m, vm)?;
-            proj_b.extend(vb);
-            let (qm, qb) = load("attention.self.query", d, d)?;
-            let q_cls = if profile.cls && i + 1 == profile.depth {
-                Some((qm, qb))
-            } else {
-                proj_m = concat_matrices(proj_m, qm)?;
-                proj_b.extend(qb);
-                None
-            };
-            let out = load("attention.output.dense", d, d)?;
-            let n1 = Norm::new(&w, &format!("{base}.attention.output"), profile)?;
-            let up = load("intermediate.dense", d, 4 * d)?;
-            let down = load("output.dense", 4 * d, d)?;
-            let n2 = Norm::new(&w, &format!("{base}.output"), profile)?;
-            raw_layers.push(RawLayer {
-                q_cls,
-                proj: (proj_m, proj_b),
-                out,
-                n1_w: n1.weight,
-                n1_b: n1.bias,
-                up,
-                down,
-                n2_w: n2.weight,
-                n2_b: n2.bias,
-            });
-        }
-
-        // Extract optional classification/NER head (always kept in FP32).
-        let raw_head = match model.task {
-            Task::Embedding => None,
-            Task::Ner => {
-                let m = w.linear("classifier", d, model.dimensions)?;
-                let b = w.vector("classifier.bias", model.dimensions)?;
-                Some((None, (d, model.dimensions, m, b)))
-            }
-            Task::Sentiment => {
-                let dm = w.linear("pooler.dense", d, d)?;
-                let db = w.vector("pooler.dense.bias", d)?;
-                let om = w.linear("classifier", d, model.dimensions)?;
-                let ob = w.vector("classifier.bias", model.dimensions)?;
-                Some((Some((d, d, dm, db)), (d, model.dimensions, om, ob)))
-            }
-            Task::Rerank | Task::ZeroShot => {
-                let dm = w.linear("classifier.dense", d, d)?;
-                let db = w.vector("classifier.dense.bias", d)?;
-                let om = w.linear("classifier.out_proj", d, model.dimensions)?;
-                let ob = w.vector("classifier.out_proj.bias", model.dimensions)?;
-                Some((Some((d, d, dm, db)), (d, model.dimensions, om, ob)))
-            }
-            Task::Acceleration => bail!("加速包不是推理模型"),
-        };
-
-        // Pack all layers in parallel (FP16 for CoopMat or FP32 for fallback).
-        let pack_layer = |rl: RawLayer| -> Result<_> {
-            let proj_out = if rl.q_cls.is_some() { 2 * d } else { 3 * d };
-            let q_cls = rl
-                .q_cls
-                .map(|(m, b)| pack_matrix(d, d, m, b, coop, false))
-                .transpose()?;
-            let proj = pack_matrix(d, proj_out, rl.proj.0, rl.proj.1, coop, false)?;
-            let out = pack_matrix(d, d, rl.out.0, rl.out.1, coop, false)?;
-            let up = pack_matrix(d, 4 * d, rl.up.0, rl.up.1, coop, false)?;
-            let down = pack_matrix(4 * d, d, rl.down.0, rl.down.1, coop, false)?;
-            Ok((
-                q_cls, proj, out, rl.n1_w, rl.n1_b, up, down, rl.n2_w, rl.n2_b,
-            ))
-        };
+        // Graph::take hands each independent tensor to one worker. Collecting
+        // in index order preserves device offsets regardless of scheduling.
+        let pack_layer = |i| Layer::load(&w, profile, i, |p| pack_matrix(p, coop));
         let packed_layers = if let Some(pool) = dispatch {
             pool.install(|| {
-                raw_layers
+                (0..profile.depth)
                     .into_par_iter()
                     .map(pack_layer)
                     .collect::<Result<Vec<_>>>()
             })?
         } else {
-            raw_layers
-                .into_iter()
+            (0..profile.depth)
                 .map(pack_layer)
                 .collect::<Result<Vec<_>>>()?
         };
@@ -534,33 +417,26 @@ impl GpuEncoder {
         let emb_ln_b = push_params(&mut params_slab, &emb_norm.bias);
 
         let mut layers = Vec::with_capacity(packed_layers.len());
-        for (q_cls, proj, out, n1_w, n1_b, up, down, n2_w, n2_b) in packed_layers {
+        for layer in packed_layers {
             layers.push(GpuLayer {
-                query_cls: q_cls.map(|pl| push_lin(&mut w16_slab, &mut params_slab, pl)),
-                proj: push_lin(&mut w16_slab, &mut params_slab, proj),
-                attn_out: push_lin(&mut w16_slab, &mut params_slab, out),
-                norm1_w: push_params(&mut params_slab, &n1_w),
-                norm1_b: push_params(&mut params_slab, &n1_b),
-                up: push_lin(&mut w16_slab, &mut params_slab, up),
-                down: push_lin(&mut w16_slab, &mut params_slab, down),
-                norm2_w: push_params(&mut params_slab, &n2_w),
-                norm2_b: push_params(&mut params_slab, &n2_b),
+                query_cls: layer
+                    .query
+                    .map(|pl| push_lin(&mut w16_slab, &mut params_slab, pl)),
+                proj: push_lin(&mut w16_slab, &mut params_slab, layer.projection),
+                attn_out: push_lin(&mut w16_slab, &mut params_slab, layer.attention_out),
+                norm1_w: push_params(&mut params_slab, &layer.norm1.weight),
+                norm1_b: push_params(&mut params_slab, &layer.norm1.bias),
+                up: push_lin(&mut w16_slab, &mut params_slab, layer.up),
+                down: push_lin(&mut w16_slab, &mut params_slab, layer.down),
+                norm2_w: push_params(&mut params_slab, &layer.norm2.weight),
+                norm2_b: push_params(&mut params_slab, &layer.norm2.bias),
             });
         }
 
-        let head = if let Some((dense_opt, (oi, oo, om, ob))) = raw_head {
-            let dense = if let Some((di, do_, dm, db)) = dense_opt {
-                let pl = pack_matrix(di, do_, dm, db, coop, true)?;
-                Some(push_lin(&mut w16_slab, &mut params_slab, pl))
-            } else {
-                None
-            };
-            let pl = pack_matrix(oi, oo, om, ob, coop, true)?;
-            let output = push_lin(&mut w16_slab, &mut params_slab, pl);
-            Some(GpuHead { dense, output })
-        } else {
-            None
-        };
+        let head = GpuHead::load(&w, model, d, |p| {
+            let packed = pack_matrix(p, false)?;
+            Ok(push_lin(&mut w16_slab, &mut params_slab, packed))
+        })?;
 
         // Compile only the SPIR-V compute pipelines this model dispatches.
         let needs = PipelineNeeds {

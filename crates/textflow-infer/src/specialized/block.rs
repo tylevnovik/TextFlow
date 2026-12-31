@@ -1,27 +1,17 @@
 //! Prepack K, V and (except for the reduced last layer) Q together. The
 //! projection includes the original bias, followed by L1-resident fused
 //! post-residual LayerNorm (+ optional INT8 quantization for the next layer).
-use super::{Attention, Linear, Profile, Scratch, Weights, linear::QuantBuf, weights::Matrix};
-use anyhow::{Result, bail};
+use super::{
+    Attention, Linear, Profile, Scratch, Weights,
+    layout::{Layer, Norm},
+    linear::QuantBuf,
+};
+use anyhow::Result;
 use rayon::prelude::*;
 use rten_simd::SimdOp;
 use rten_vecmath::{Normalize, NormalizeOptions, Sum, SumSquareSub};
 
-pub(super) struct Norm {
-    pub(super) weight: Vec<f32>,
-    pub(super) bias: Vec<f32>,
-    pub(super) eps: f32,
-}
-
 impl Norm {
-    pub(super) fn new(w: &Weights, path: &str, profile: Profile) -> Result<Self> {
-        Ok(Self {
-            weight: w.vector(&format!("{path}.LayerNorm.weight"), profile.width)?,
-            bias: w.vector(&format!("{path}.LayerNorm.bias"), profile.width)?,
-            eps: if profile.roberta { 1e-5 } else { 1e-12 },
-        })
-    }
-
     pub(super) fn step(&self, row: &mut [f32]) {
         let d = row.len() as f32;
         let mean = Sum::new(row).dispatch() / d;
@@ -170,71 +160,12 @@ impl Norm {
     }
 }
 
-fn combine(a: &mut Matrix, b: Matrix) -> Result<()> {
-    match (a, b) {
-        (Matrix::F32(a), Matrix::F32(b)) => a.extend(b),
-        (
-            Matrix::I8 {
-                codes: a,
-                scales: x,
-            },
-            Matrix::I8 {
-                codes: b,
-                scales: y,
-            },
-        ) => {
-            a.extend(b);
-            x.extend(y);
-        }
-        _ => bail!("注意力投影权重类型不一致"),
-    }
-    Ok(())
-}
-
-pub(super) struct Block {
-    query: Option<Linear>,
-    projection: Linear,
-    attention_out: Linear,
-    norm1: Norm,
-    up: Linear,
-    down: Linear,
-    norm2: Norm,
-}
+pub(super) type Block = Layer<Linear>;
 
 impl Block {
     pub(super) fn new(w: &Weights, p: Profile, i: usize) -> Result<Self> {
-        let d = p.width;
-        let base = format!("encoder.layer.{i}");
-        let load = |name: &str, input, output| {
-            let path = format!("{base}.{name}");
-            let matrix = w.linear(&path, input, output)?;
-            let bias = w.vector(&format!("{path}.bias"), output)?;
-            Ok::<_, anyhow::Error>((matrix, bias))
-        };
-        let linear = |name, input, output| {
-            let (matrix, bias) = load(name, input, output)?;
-            Linear::new(input, matrix, bias, p.quantize)
-        };
-        let (mut proj, mut biases) = load("attention.self.key", d, d)?;
-        let (v, b) = load("attention.self.value", d, d)?;
-        combine(&mut proj, v)?;
-        biases.extend(b);
-        let (q, b) = load("attention.self.query", d, d)?;
-        let query = if p.cls && i + 1 == p.depth {
-            Some(Linear::new(d, q, b, p.quantize)?)
-        } else {
-            combine(&mut proj, q)?;
-            biases.extend(b);
-            None
-        };
-        Ok(Self {
-            query,
-            projection: Linear::new(d, proj, biases, p.quantize)?,
-            attention_out: linear("attention.output.dense", d, d)?,
-            norm1: Norm::new(w, &format!("{base}.attention.output"), p)?,
-            up: linear("intermediate.dense", d, 4 * d)?,
-            down: linear("output.dense", 4 * d, d)?,
-            norm2: Norm::new(w, &format!("{base}.output"), p)?,
+        Self::load(w, p, i, |linear| {
+            Linear::new(linear.input, linear.matrix, linear.bias, p.quantize)
         })
     }
 
@@ -318,22 +249,6 @@ impl Block {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn packed_columns_keep_the_correct_scales() {
-        let q = |v: i8| Matrix::I8 {
-            codes: vec![v, v],
-            scales: vec![v as f32 * 0.5],
-        };
-        let mut m = q(3);
-        combine(&mut m, q(5)).unwrap();
-        assert!(combine(&mut m, Matrix::F32(vec![4.])).is_err());
-        let Matrix::I8 { codes, scales } = m else {
-            unreachable!()
-        };
-        assert_eq!(codes, [3, 3, 5, 5]);
-        assert_eq!(scales, [1.5, 2.5]);
-    }
 
     #[test]
     fn normalize_after_the_residual() {

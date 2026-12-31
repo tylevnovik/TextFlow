@@ -7,6 +7,7 @@ mod attention;
 mod attention_avx512;
 mod block;
 pub(super) mod gpu;
+mod layout;
 mod linear;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
@@ -14,101 +15,16 @@ mod simd_avx512;
 mod weights;
 
 use crate::{decode, encode::Encoded};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Result, ensure};
 use attention::{Attention, AttnScratch};
-use block::{Block, Norm};
+use block::Block;
+use layout::{Head, Norm, Profile};
 use linear::{Linear, QuantBuf};
-use textflow_models::{Model, Task};
+use textflow_models::Model;
 use textflow_neural::{Backend, Input, Prediction};
 use weights::{Embedding, Weights};
 
-#[derive(Clone, Copy)]
-pub(super) struct Profile {
-    pub(super) width: usize,
-    pub(super) heads: usize,
-    pub(super) depth: usize,
-    pub(super) roberta: bool,
-    pub(super) scale_qk: bool,
-    pub(super) cls: bool,
-    pub(super) quantize: bool,
-}
-
-impl Profile {
-    pub(super) fn for_model(model: &Model, backend: Backend) -> Result<Self> {
-        let (width, heads, depth, roberta) = match model.id.as_str() {
-            "bge-small-zh-v1.5" | "bge-small-zh-v1.5-int8" => (512, 8, 4, false),
-            "multilingual-e5-small" => (384, 12, 12, false),
-            "chinese-ner" => (288, 8, 6, false),
-            "chinese-sentiment-bert" => (768, 12, 12, false),
-            "minilm-xnli" => (384, 12, 6, true),
-            "mmarco-reranker" => (384, 12, 12, true),
-            "bge-m3" => (1024, 16, 24, true),
-            _ => bail!("专用 CPU 尚未适配该模型，请选择 RTen"),
-        };
-        let cls = match model.task {
-            Task::Embedding => {
-                ensure!(
-                    model.dimensions == width && matches!(model.pooling.as_str(), "cls" | "mean"),
-                    "嵌入维度或池化方法不受支持"
-                );
-                model.pooling == "cls"
-            }
-            Task::Ner => false,
-            Task::Sentiment | Task::ZeroShot | Task::Rerank => true,
-            Task::Acceleration => bail!("加速包不是推理模型"),
-        };
-        Ok(Self {
-            width,
-            heads,
-            depth,
-            roberta,
-            cls,
-            scale_qk: matches!(model.id.as_str(), "minilm-xnli" | "chinese-sentiment-bert"),
-            quantize: model.precision == "int8" || backend.requantizes(&model.id),
-        })
-    }
-
-    pub(super) fn position(self, token: u32, index: usize, non_pad: &mut usize) -> usize {
-        if !self.roberta {
-            return index;
-        }
-        if token == 1 {
-            1
-        } else {
-            *non_pad += 1;
-            *non_pad + 1
-        }
-    }
-}
-
-struct Head {
-    dense: Option<Linear>,
-    output: Linear,
-}
-
-impl Head {
-    fn load(w: &Weights, model: &Model, d: usize) -> Result<Option<Self>> {
-        let (dense, output) = match model.task {
-            Task::Embedding => return Ok(None),
-            Task::Ner => (None, "classifier"),
-            Task::Sentiment => (Some("pooler.dense"), "classifier"),
-            Task::Rerank | Task::ZeroShot => (Some("classifier.dense"), "classifier.out_proj"),
-            Task::Acceleration => bail!("无法加载分类头"),
-        };
-        let load = |name: &str, n| {
-            Linear::new(
-                d,
-                w.linear(name, d, n)?,
-                w.vector(&format!("{name}.bias"), n)?,
-                false,
-            )
-        };
-        Ok(Some(Self {
-            dense: dense.map(|name| load(name, d)).transpose()?,
-            output: load(output, model.dimensions)?,
-        }))
-    }
-
+impl Head<Linear> {
     fn run(&self, x: &[f32], q_tmp: &mut QuantBuf, parallel: bool) -> Result<Vec<f32>> {
         if let Some(dense) = &self.dense {
             let mut hidden = vec![0.0f32; x.len()];
@@ -175,7 +91,7 @@ pub(super) struct Encoder {
     norm: Norm,
     layers: Vec<Block>,
     attention: Attention,
-    head: Option<Head>,
+    head: Option<Head<Linear>>,
 }
 
 impl Encoder {
@@ -233,7 +149,9 @@ impl Encoder {
             norm: Norm::new(&w, "embeddings", profile)?,
             layers,
             attention: Attention::new(profile),
-            head: Head::load(&w, model, d)?,
+            head: Head::load(&w, model, d, |p| {
+                Linear::new(p.input, p.matrix, p.bias, false)
+            })?,
         })
     }
 
@@ -336,50 +254,5 @@ impl Encoder {
                 decode::prediction(self.model, raw, &rows[idx], &inputs[idx].text)
             })
             .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use textflow_models::model;
-
-    #[test]
-    fn only_cls_models_can_skip_the_last_token_outputs() {
-        for (id, width, cls) in [
-            ("bge-small-zh-v1.5", 64, true),
-            ("bge-small-zh-v1.5-int8", 64, true),
-            ("multilingual-e5-small", 32, false),
-            ("chinese-ner", 36, false),
-            ("minilm-xnli", 32, true),
-            ("chinese-sentiment-bert", 64, true),
-            ("mmarco-reranker", 32, true),
-            ("bge-m3", 64, true),
-        ] {
-            let m = model(id).unwrap();
-            let p = Profile::for_model(m, Backend::Specialized).unwrap();
-            assert_eq!((p.width / p.heads, p.cls), (width, cls));
-            assert_eq!(p.quantize, m.precision == "int8");
-            assert_eq!(
-                Profile::for_model(m, Backend::SpecializedQ8)
-                    .unwrap()
-                    .quantize,
-                p.quantize || matches!(id, "bge-small-zh-v1.5" | "minilm-xnli")
-            );
-        }
-    }
-
-    #[test]
-    fn roberta_counts_non_pad_ids_with_the_offset() {
-        for (id, expected) in [("minilm-xnli", [2, 3, 1, 4]), ("chinese-ner", [0, 1, 2, 3])] {
-            let p = Profile::for_model(model(id).unwrap(), Backend::Specialized).unwrap();
-            let mut non_pad = 0;
-            let positions: Vec<_> = [0, 13, 1, 2]
-                .into_iter()
-                .enumerate()
-                .map(|(i, t)| p.position(t, i, &mut non_pad))
-                .collect();
-            assert_eq!(positions, expected);
-        }
     }
 }
