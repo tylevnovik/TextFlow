@@ -56,7 +56,6 @@ impl Execution<'_> {
         let millis = built.elapsed().as_secs_f64() * 1000.;
         let matrix = shared.as_ref();
         let docs = &*docs;
-        let mut primary;
         // A caller already inside Rayon must stay available to its pool.
         // Blocking that worker to pump progress from the same pool can
         // deadlock several concurrent requests. Kernels still parallelize.
@@ -71,7 +70,7 @@ impl Execution<'_> {
         let weight = 0.38 / (2 + rest.len()) as f32;
         let fraction = |step: f32| ((step - 0.50) / 0.42).clamp(0., 1.);
         let mut relay = |work: f32, msg| progress((0.54 + weight * work).min(0.92), msg);
-        if parallel {
+        let (mut primary, other) = if parallel {
             // Bound speculation to two projections. Nested kernels use the
             // same Rayon pool, and only small progress messages leave it.
             relay(0., "并行计算独立分析分支");
@@ -107,22 +106,26 @@ impl Execution<'_> {
                     .map_err(|_| anyhow::anyhow!("分析分支工作线程异常退出"))
             })?;
             self.control.check()?;
-            primary = a?;
+            let mut primary = a?;
             primary.parallel_branches = true;
             primary.batches.push("parallel_analysis");
-            publish(&mut primary, first, b?, docs.len(), 2)?;
-            relay(2., "并行分析分支已完成");
+            (primary, b?)
         } else {
             relay(0., "分析共用语料上的各条分支");
-            primary = self.calculate(Rows::Shared(docs), main, matrix, &mut |step, msg| {
-                relay(fraction(step), msg)
-            })?;
+            let primary =
+                self.project_at(1, Rows::Shared(docs), main, matrix, &mut |step, msg| {
+                    relay(fraction(step), msg)
+                })?;
             relay(1., "处理第二条分析分支");
             let other =
                 self.project_at(2, Rows::Shared(docs), second, matrix, &mut |step, msg| {
                     relay(1. + fraction(step), msg)
                 })?;
-            publish(&mut primary, first, other, docs.len(), 2)?;
+            (primary, other)
+        };
+        publish(&mut primary, first, other, docs.len(), 2)?;
+        if parallel {
+            relay(2., "并行分析分支已完成");
         }
         for (i, (pass, plan)) in rest.iter().zip(later).enumerate() {
             self.control.check()?;

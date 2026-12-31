@@ -240,7 +240,9 @@ fn publish(
     )?;
     for binding in &pass.bindings {
         let op = binding.operator.as_str();
-        if let Some(source) = src.checkpoints.remove(op) {
+        let checkpoint = src.checkpoints.remove(op);
+        let reused = checkpoint.is_some();
+        if let Some(source) = checkpoint {
             dest.checkpoints
                 .insert(format!("@{}", binding.node_id), source);
         }
@@ -270,7 +272,11 @@ fn publish(
                 };
                 f.consumers.contains(&projection)
             });
-            let duration_ms = if focused {
+            // A sibling may have executed in this phase while this operator
+            // was restored. Its timing cannot be charged to a cache hit.
+            let duration_ms = if reused {
+                0.
+            } else if focused {
                 src.operations
                     .get("focused_statistics")
                     .context("缺少聚焦计数")?

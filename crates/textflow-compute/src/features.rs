@@ -5,7 +5,9 @@ mod groups;
 mod keywords;
 mod rankers;
 pub(crate) use rankers::align_keywords;
+mod similarity;
 pub(crate) mod spherical;
+mod tasks;
 pub(crate) mod topics;
 pub(crate) mod yake;
 use crate::projection::{
@@ -13,13 +15,12 @@ use crate::projection::{
     plan::{MatrixUse, PassNeeds, shared_readers},
 };
 use crate::{
-    Clusters, FeatureTerm, KeywordMethod, Options, Similarity, SimilarityMethod, Tables,
-    prepare::Prepared, tuning::FeatureRanking,
+    Clusters, FeatureTerm, KeywordMethod, Options, Tables, prepare::Prepared,
+    tuning::FeatureRanking,
 };
 use anyhow::Result;
 use indexmap::IndexMap;
 use std::sync::Arc;
-use textflow_kernels::similarity::{Metric, Search};
 
 /// Exported method notes must include secondary passes and text routes.
 pub(crate) fn merge_methods(to: &mut Vec<&'static str>, from: &[&'static str]) {
@@ -84,14 +85,17 @@ fn normalize(values: &mut [f64]) {
 }
 
 impl<'a> Matrix<'a> {
-    fn from_docs(docs: &'a [Prepared], control: &crate::RunControl) -> Self {
+    fn from_docs(docs: &'a [Prepared], control: &crate::RunControl) -> Result<Self> {
         let mut vocabulary = IndexMap::<&str, usize, foldhash::fast::RandomState>::default();
         let mut offsets = Vec::with_capacity(docs.len() + 1);
         let mut indices = Vec::new();
         let mut values = Vec::new();
         offsets.push(0);
         let mut counts = Vec::<usize>::new();
-        for doc in docs {
+        for (row, doc) in docs.iter().enumerate() {
+            if row.is_multiple_of(128) {
+                control.check()?;
+            }
             let start = indices.len();
             for term in doc.tokens.iter().flat_map(|t| t.split_whitespace()) {
                 let entry = vocabulary.entry(term);
@@ -115,6 +119,7 @@ impl<'a> Matrix<'a> {
             offsets.push(indices.len());
         }
         drop(counts);
+        control.check()?;
         let idf = vocabulary
             .values()
             .map(|df| ((1. + docs.len() as f64) / (1. + *df as f64)).ln() + 1.)
@@ -126,25 +131,22 @@ impl<'a> Matrix<'a> {
         for range in offsets.windows(2) {
             normalize(&mut values[range[0]..range[1]]);
         }
-        Self {
+        Ok(Self {
             control: control.clone(),
             terms,
             offsets,
             indices,
             values,
             ranks: Vec::new(),
-        }
+        })
     }
 
     fn needs_ranking(&self, options: &Options) -> bool {
         let n = self.terms.len();
         options.feature_terms
-            || options.feature_term_count.is_some_and(|k| k < n)
-            || options
-                .branches
-                .as_ref()
-                .and_then(|b| b.similarity_feature_count)
-                .is_some_and(|k| k < n)
+            || ((options.branches.is_none() || options.keyword_clusters)
+                && options.feature_term_count.is_some_and(|k| k < n))
+            || (options.similarity && options.similarity_feature_limit().is_some_and(|k| k < n))
     }
     fn order(&self, mode: FeatureRanking) -> Ranking {
         let mut scores = vec![0.; self.terms.len()];
@@ -238,67 +240,6 @@ impl<'a> Matrix<'a> {
             }
         }
         Some(ordered)
-    }
-
-    fn related(&self, docs: &[Prepared], options: &Options) -> Result<Vec<Similarity>> {
-        let (method, metric) = match options.similarity_method {
-            SimilarityMethod::Cosine => ("cosine", Metric::Cosine),
-            SimilarityMethod::Jaccard => ("jaccard", Metric::Jaccard),
-            SimilarityMethod::Dice => ("dice", Metric::Dice),
-        };
-        let mut subset;
-        let cap = options.similarity_feature_limit();
-        let values = if let Some(n) = cap.filter(|n| *n < self.terms.len()) {
-            subset = self.values.clone();
-            if options.branches.is_some() {
-                for (&col, v) in self.indices.iter().zip(&mut subset) {
-                    if self.ranks[col] >= n {
-                        *v = 0.;
-                    }
-                }
-            }
-            if metric == Metric::Cosine {
-                for range in self.offsets.windows(2) {
-                    normalize(&mut subset[range[0]..range[1]]);
-                }
-            }
-            &subset
-        } else {
-            &self.values
-        };
-        let ids = docs.iter().map(|d| d.id.to_string()).collect::<Vec<_>>();
-        let pairs = textflow_kernels::similarity::top_pairs_by(
-            &ids,
-            &self.offsets,
-            &self.indices,
-            values,
-            Search {
-                metric,
-                minimum: options.min_similarity,
-                limit: options.similarity_top_k,
-            },
-            || self.control.should_abort_work(),
-        );
-        self.control.check()?;
-        let pairs = pairs.map_err(anyhow::Error::msg)?;
-        Ok(pairs
-            .into_iter()
-            .map(|(left, right, score)| {
-                let (a, b) = (&docs[left], &docs[right]);
-                Similarity {
-                    doc_id_a: a.id.clone(),
-                    doc_id_b: b.id.clone(),
-                    title_a: a.title.clone(),
-                    title_b: b.title.clone(),
-                    year_a: a.year,
-                    year_b: b.year,
-                    institution_a: a.institution.clone(),
-                    institution_b: b.institution.clone(),
-                    similarity: score,
-                    similarity_method: method,
-                }
-            })
-            .collect())
     }
 }
 
@@ -395,7 +336,7 @@ impl<'a> Shared<'a> {
             return Ok(None);
         };
         control.check()?;
-        let mut matrix = Matrix::from_docs(docs, control);
+        let mut matrix = Matrix::from_docs(docs, control)?;
         control.check()?;
         let rank = pending
             .filter(|p| p.matrix == MatrixUse::ReadOnly)
@@ -416,7 +357,7 @@ pub(crate) fn project(
     clusters: &mut Clusters,
     operations: &mut std::collections::BTreeMap<String, crate::StageRun>,
     progress: &mut impl FnMut(f32, &'static str),
-) -> Result<()> {
+) -> Result<bool> {
     let (docs, shared, control) = context;
     let options = needs.options;
     let keywords = needs.keywords;
@@ -429,7 +370,7 @@ pub(crate) fn project(
         };
         operations.insert("keyword_extraction".into(), run);
         if needs.matrix == MatrixUse::None {
-            return Ok(());
+            return Ok(false);
         }
     }
     let mut local;
@@ -437,7 +378,7 @@ pub(crate) fn project(
     let (matrix, default_order) = if let Some(shared) = shared {
         (&shared.matrix, shared.rank.as_ref())
     } else {
-        local = Matrix::from_docs(docs, control);
+        local = Matrix::from_docs(docs, control)?;
         control.check()?;
         base = local.rank(options);
         (&local, base.as_ref())
@@ -464,17 +405,17 @@ pub(crate) fn project(
     });
     drop(custom);
     if matrix.terms.is_empty() && !options.uses_clustering() && options.topic_model.is_none() {
-        return Ok(());
+        return Ok(false);
     }
-    let evaluation = projections(
-        (matrix, mask.as_deref()),
+    let readers = tasks::Readers {
+        matrix,
         docs,
-        options,
-        tables,
-        clusters,
-        progress,
-        keywords == Some(KeywordMethod::Tfidf),
-    )?;
+        needs,
+        selected: mask.as_deref(),
+    };
+    let outcome = readers.run(progress)?;
+    let parallel = outcome.parallel;
+    let evaluation = outcome.publish(tables, clusters);
     control.check()?;
     if options.institution_keyword_members {
         progress(0.72, "沿用已有词簇，按机构统计覆盖文档");
@@ -503,109 +444,5 @@ pub(crate) fn project(
         matrix.control.check()?;
         topics::analyze(matrix, docs, options, tables, operations)?;
     }
-    Ok(())
-}
-
-fn projections(
-    (matrix, selected): (&Matrix<'_>, Option<&[bool]>),
-    docs: &[Prepared],
-    options: &Options,
-    tables: &mut Tables,
-    clusters: &mut Clusters,
-    progress: &mut impl FnMut(f32, &'static str),
-    tfidf_keywords: bool,
-) -> Result<Option<spherical::Vectors>> {
-    let mut evaluation = None;
-    let need_docs = options.document_clusters
-        || (options.institution_topics
-            && !options.institution_keyword_members
-            && options.institution_topic_k.is_none());
-    // No vocabulary means no comparison. In a nonempty vocabulary keep
-    // zero rows: the kernel admits their zero-score pairs at threshold zero.
-    let need_similarity = options.similarity && !matrix.terms.is_empty();
-    // All four readers share one immutable matrix. Isolate only the output
-    // vectors and preserve accumulation order within each branch.
-    let readers = tfidf_keywords as usize
-        + need_similarity as usize
-        + (need_docs) as usize
-        + options.keyword_clusters as usize;
-    if readers > 1
-        && matrix
-            .control
-            .parallel_branches(matrix.indices.len(), 2_000_000)
-        && textflow_kernels::runtime::threads() > 1
-    {
-        progress(0.63, "并行计算特征、相似关系和聚类");
-        matrix.control.check()?;
-        let ((similarity, terms), documents) = textflow_kernels::runtime::install(|| {
-            rayon::join(
-                || {
-                    rayon::join(
-                        || {
-                            if need_similarity {
-                                matrix.related(docs, options)
-                            } else {
-                                Ok(vec![])
-                            }
-                        },
-                        || {
-                            let mut out = Tables::default();
-                            let info = options
-                                .keyword_clusters
-                                .then(|| matrix.group_terms(options, selected, &mut out));
-                            (info, out.keyword_cluster_result)
-                        },
-                    )
-                },
-                || {
-                    let mut out = Tables::default();
-                    let info = rayon::join(
-                        || {
-                            if tfidf_keywords {
-                                matrix.keywords(docs, options, tables);
-                            }
-                        },
-                        || (need_docs).then(|| matrix.group_documents(docs, options, &mut out)),
-                    )
-                    .1;
-                    (info, out)
-                },
-            )
-        });
-        tables.similarity_table = similarity.map_err(at("similarity_analysis"))?;
-        (clusters.terms, tables.keyword_cluster_result) = terms;
-        if let Some((info, vectors)) = documents.0 {
-            clusters.documents = Some(info);
-            evaluation = vectors;
-        }
-        tables.clustering_result = documents.1.clustering_result;
-        // The isolated document branch produces its own named summaries.
-        tables.extra.extend(documents.1.extra);
-        tables.group_membership = documents.1.group_membership;
-        tables.institution_topic_cooccurrence = documents.1.institution_topic_cooccurrence;
-        return Ok(evaluation);
-    }
-    if tfidf_keywords {
-        matrix.keywords(docs, options, tables);
-    }
-    if need_similarity {
-        progress(0.61, "检索相似文档");
-        matrix.control.check()?;
-        tables.similarity_table = matrix
-            .related(docs, options)
-            .map_err(at("similarity_analysis"))?;
-    }
-    if need_docs {
-        progress(0.66, "按文档聚类，汇总机构与主题");
-        matrix.control.check()?;
-        let (info, vectors) = matrix.group_documents(docs, options, tables);
-        clusters.documents = Some(info);
-        evaluation = vectors;
-    }
-    if options.keyword_clusters {
-        progress(0.72, "按文档分布对特征词聚类");
-        matrix.control.check()?;
-        clusters.terms = Some(matrix.group_terms(options, selected, tables));
-    }
-    Ok(evaluation)
+    Ok(parallel)
 }

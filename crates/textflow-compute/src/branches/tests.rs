@@ -214,6 +214,14 @@ fn repeated_sibling_has_its_own_key_and_audited_publication() -> Result<()> {
         c.operations["@freq-b"].details["output_ordinal"],
         Value::from(2)
     );
+    let mut partial = repeated(3)?;
+    partial.options.analysis_passes[0]
+        .options
+        .tuning
+        .document_min_count = 2;
+    let d = run(partial, &cache, "d", true)?;
+    assert_eq!(d.checkpoints["@freq-b"], "a");
+    assert_eq!(d.operations["@freq-b"].duration_ms, 0.);
     Ok(())
 }
 

@@ -242,8 +242,10 @@ pub(super) fn analyze(
         .map(|p| PassNeeds::estimate(p, c.docs, c.tokens));
     let shared = shared_readers(passes.clone()).is_some();
     let mut all = Work::default();
-    let fork = overlap && threads > 1 && c.tokens >= super::super::BRANCH_MIN as u64;
-    let concurrent = overlap && threads > 1 && c.nonzero >= super::super::BRANCH_MIN as u64;
+    // The runtime checks actual CSR nonzeros. The average-density estimate
+    // can fall below BRANCH_MIN even if every token in each row is distinct.
+    // Budget possible overlap from the full token count in that interval.
+    let concurrent = overlap && threads > 1 && c.tokens >= super::super::BRANCH_MIN as u64;
     for (index, pass) in passes.enumerate() {
         let parallel_keywords = concurrent && pass.keywords == Some(KeywordMethod::Tfidf);
         let mut work = keywords(c, pass, threads)
@@ -253,14 +255,14 @@ pub(super) fn analyze(
             )
             .combine(
                 counts::analyze(c, pass.options, threads, overlap),
-                fork && pass.options.uses_vectors(),
+                concurrent && pass.options.uses_vectors(),
             );
         if let Some(plan) = pass.options.semantic.as_deref() {
             work = work.combine(neural::analyze(input, c, plan, threads), false);
         }
         // At most the first two projections overlap. Neural passes and
         // later projections are sequential regardless of the CPU pool size.
-        let parallel = index == 1 && fork && can_pair(o, pass.options);
+        let parallel = index == 1 && concurrent && can_pair(o, pass.options);
         all = all.combine(work, parallel);
     }
     if shared {
