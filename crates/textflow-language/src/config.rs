@@ -339,14 +339,7 @@ impl Plan {
     }
     pub fn required(&self) -> Vec<&str> {
         let mut models = Vec::new();
-        for kind in [
-            "semantic_embedding",
-            "semantic_rerank",
-            "semantic_sentiment",
-            "semantic_ner",
-            "semantic_zero_shot",
-            "semantic_stance",
-        ] {
+        for &(kind, _) in NODES {
             if let Some(id) = self.model_for_operator(kind)
                 && !models.contains(&id)
             {
@@ -354,7 +347,7 @@ impl Plan {
             }
         }
         if self.backend.needs_acceleration() {
-            models.push("ort-directml-x64");
+            models.push(textflow_models::acceleration::ID);
         }
         models
     }

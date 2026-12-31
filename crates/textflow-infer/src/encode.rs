@@ -7,15 +7,13 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use textflow_models::{Model, Task};
-use textflow_neural::Input;
+pub(crate) use textflow_neural::limits::{ATTENTION_CELLS, PADDED_TOKENS};
+use textflow_neural::{Input, limits::SINGLE_SEQUENCE_TOKENS};
 use tokenizers::{
     Encoding, PostProcessor, Tokenizer, TruncationParams, utils::truncation::truncate_encodings,
 };
 
 const TEXT_BYTES: usize = 256 * 1024;
-pub(crate) const PADDED_TOKENS: usize = 8192;
-const SINGLE_SEQUENCE_TOKENS: usize = 2048;
-pub(crate) const ATTENTION_CELLS: usize = SINGLE_SEQUENCE_TOKENS * SINGLE_SEQUENCE_TOKENS;
 
 #[derive(Deserialize)]
 struct Config {

@@ -1,0 +1,22 @@
+# 本机推理与语义分析
+
+- `textflow-language` 持有一次语义分析的计划、原文分段、批次顺序、向量缓存和审计。`Plan::model_for_operator` 决定各算子实际使用的模型。`Runtime` 允许在无权重测试中替换执行端。
+- `runtime::Local` 持有一个模型子进程，换模型、出错或取消时负责回收。CPU 全命中时无需启动。Vulkan 先取真实设备与内核信息，命中时无需加载权重。`textflow-models` 决定来源并校验文件。
+- `textflow-neural` 定义协议 2 的请求、应答、握手和帧上限。现有引擎名、模型指纹与数值策略须匹配。修改数值策略须评估缓存版本。`tools/xtask` 的独立校验保留自己的解码实现。
+- `batch` 按字符估算逻辑批，动态 INT8 的有序邻项属于缓存身份。传输分组保留批界。`textflow-infer` 在分词后按真实词元分波，GPU 另查设备上限。`textflow-semantic` 只消费已生成的向量、词项和元数据。
+- 全量计算仅复用本次成功写入的向量。缓存读取或本次记录异常时须报告并重新计算。保留查询前缀、截断重分段、原始顺序和 UTF-8 区间。
+
+## 独立验证
+
+在仓库根目录执行下列无权重测试。完整集成检查依照根目录说明。
+
+```powershell
+cargo test --locked -p textflow-neural -p textflow-language -p textflow-infer
+cargo test --locked -p textflow-compute --lib resources::estimate
+cargo test --locked -p textflow-compute --test semantic_branches
+cargo test --locked --manifest-path tools/inference-bench/worker/Cargo.toml
+```
+
+实模测试使用已核验的只读模型库。指定本机环境变量 `TEXTFLOW_MODEL_DIR` 后运行 `cargo test --locked --release -p textflow-infer --test verified_models -- --ignored --test-threads=1`。专用内核与 GPU 对照见[推理说明](../../docs/cpu-inference.md)。
+
+Windows MSVC 调试版的 `textflow-infer` 由 `crates/textflow-infer/build.rs` 预留 4 MiB 主线程栈，供 RTen 加载 BGE-M3。发布版沿用默认设置。验证该路径时使用同一模型库，运行 `cargo test --locked -p textflow-infer --test verified_models -- --ignored --test-threads=1`。

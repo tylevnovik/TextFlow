@@ -46,7 +46,7 @@ impl ConsumerFailure {
 use serde_json::{Value, json};
 use std::{path::Path, time::Instant};
 pub use textflow_models as models;
-pub use textflow_neural::{Input, Prediction};
+pub use textflow_neural::{Input, Prediction, limits as inference_limits};
 pub use textflow_semantic as semantic;
 use textflow_semantic::Output;
 pub type Check<'a> = textflow_semantic::Check<'a>;

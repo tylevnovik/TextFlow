@@ -3,13 +3,29 @@
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use std::{path::Path, time::Duration};
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, Mutex, MutexGuard},
+    time::Duration,
+};
 use textflow_neural::{Input, PROTOCOL, Prediction};
 
 /// Only keys which this particular full computation has successfully written
 /// may be read by its later branches. Persist no run id in project files.
 #[derive(Clone, Default)]
-pub struct FreshVectors(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<[u8; 32]>>>);
+pub struct FreshVectors(Arc<Mutex<HashSet<[u8; 32]>>>);
+
+impl FreshVectors {
+    /// A damaged run scope cannot grant permission to read a previous run.
+    /// The caller records this as a warning and recomputes the requested rows.
+    fn keys(&self) -> Result<MutexGuard<'_, HashSet<[u8; 32]>>> {
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("本次全量计算的向量记录不可用，已跳过缓存复用"))
+    }
+}
+
 pub(super) struct VectorCache {
     db: Connection,
     fresh: Option<FreshVectors>,
@@ -135,7 +151,7 @@ impl VectorCache {
     }
     pub fn get(&self, key: &[u8; 32], dimensions: usize) -> Result<Option<Prediction>> {
         if let Some(fresh) = &self.fresh
-            && !fresh.0.lock().is_ok_and(|set| set.contains(key))
+            && !fresh.keys()?.contains(key)
         {
             return Ok(None);
         }
@@ -153,7 +169,7 @@ impl VectorCache {
         if keys.is_empty() {
             return Ok(out);
         }
-        let fresh_guard = self.fresh.as_ref().and_then(|f| f.0.lock().ok());
+        let fresh_guard = self.fresh.as_ref().map(FreshVectors::keys).transpose()?;
         let tx = self.db.unchecked_transaction()?;
         {
             let mut query = tx.prepare_cached(
@@ -243,10 +259,8 @@ impl VectorCache {
             }
         }
         tx.commit()?;
-        if let Some(fresh) = &self.fresh
-            && let Ok(mut keys) = fresh.0.lock()
-        {
-            keys.extend(written);
+        if let Some(fresh) = &self.fresh {
+            fresh.keys()?.extend(written);
         }
         Ok(())
     }
@@ -302,6 +316,39 @@ mod tests {
         assert!(cache.get(&da, 2)?.is_none());
         Ok(())
     }
+    #[test]
+    fn poisoned_refresh_scope_never_grants_access_to_earlier_runs() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("vectors.db");
+        let old = [1; 32];
+        let current = [2; 32];
+        let row = Prediction {
+            values: vec![1., 0.],
+            tokens: 3,
+            ..Default::default()
+        };
+        let mut previous = VectorCache::open(&path, None)?;
+        previous.save(std::iter::once((&old, &row)))?;
+        let scope = FreshVectors::default();
+        let mut cache = VectorCache::open(&path, Some(scope.clone()))?;
+        cache.save(std::iter::once((&current, &row)))?;
+        let keys = [old, current];
+        let hits = cache.get_batch(&keys, 2)?;
+        assert!(hits[0].is_none() && hits[1].is_some());
+        assert!(
+            std::thread::spawn(move || {
+                let _guard = scope.0.lock().unwrap();
+                panic!("interrupted refresh");
+            })
+            .join()
+            .is_err()
+        );
+        assert!(cache.get(&old, 2).is_err());
+        assert!(cache.get_batch(&keys, 2).is_err());
+        assert!(previous.get_batch(&keys, 2)?.iter().all(Option::is_some));
+        Ok(())
+    }
+
     #[test]
     fn a_foreign_database_is_never_repurposed() -> Result<()> {
         let folder = tempfile::tempdir()?;

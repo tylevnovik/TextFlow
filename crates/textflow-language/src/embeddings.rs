@@ -440,7 +440,7 @@ pub(super) fn run(
             let mut ranked = rerank(
                 &entries,
                 &positions,
-                &plan.query,
+                plan,
                 &analysis.tables["semantic_search"],
                 session,
                 &budget,
@@ -526,14 +526,17 @@ pub(super) fn run(
 fn rerank(
     entries: &[Entry<'_>],
     positions: &HashMap<&str, usize>,
-    query: &str,
+    plan: &Plan,
     rows: &[Value],
     session: &mut Batches<'_>,
     budget: &semantic::Budget,
     progress: &mut Progress<'_>,
 ) -> Result<Vec<Value>> {
-    let model = model("mmarco-reranker")?;
-    let query = query.trim();
+    let id = plan
+        .model_for_operator("semantic_rerank")
+        .context("未配置相关性重排模型")?;
+    let model = model(id)?;
+    let query = plan.query.trim();
     let length = model
         .max_tokens
         .saturating_sub(query.chars().count() + 12)

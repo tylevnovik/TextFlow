@@ -3,7 +3,7 @@
 use crate::Check;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -14,8 +14,8 @@ use std::{
 };
 use textflow_models::Model;
 use textflow_neural::{
-    Batch, BatchGroup, FRAME_BYTES, Input, MAX_BATCH, MAX_GROUP_BATCHES, PROTOCOL, Prediction,
-    Reply, VectorRequest,
+    Batch, BatchGroup, HandshakeError, Input, MAX_BATCH, Prediction, Reply, ReplyFormat, Request,
+    frame,
 };
 
 pub trait Runtime {
@@ -93,25 +93,38 @@ impl Drop for Registration {
 struct Worker {
     child: Child,
     _registration: Registration,
-    compact: bool,
+    group_format: ReplyFormat,
     gpu_profile: Option<String>,
     input: SyncSender<Vec<u8>>,
     output: Receiver<Result<Reply>>,
 }
 
 fn read_reply(reader: &mut impl BufRead, buf: &mut Vec<u8>) -> Result<Reply> {
-    buf.clear();
-    let n = Read::by_ref(reader)
-        .take(FRAME_BYTES as u64 + 1)
-        .read_until(b'\n', buf)
-        .context("读取本机推理结果失败")?;
-    ensure!(n > 0, "推理程序提前结束，请检查模型及可用内存");
-    ensure!(
-        buf.last() == Some(&b'\n') || n <= FRAME_BYTES,
-        "推理结果超出传输上限"
-    );
-    ensure!(buf.last() == Some(&b'\n'), "推理结果不完整，缺少帧结束符");
-    serde_json::from_slice(buf).context("无法解析本机推理结果")
+    let payload = match frame::read(reader, buf) {
+        Ok(Some(payload)) => payload,
+        Ok(None) => bail!("推理程序提前结束，请检查模型及可用内存"),
+        Err(error) if error.kind() == io::ErrorKind::FileTooLarge => bail!("推理结果超出传输上限"),
+        Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            bail!("推理结果不完整，缺少帧结束符")
+        }
+        Err(error) => return Err(error).context("读取本机推理结果失败"),
+    };
+    serde_json::from_slice(payload).context("无法解析本机推理结果")
+}
+
+/// A group that expands beyond the frame limit may still be sent one logical
+/// batch at a time. Any other serialization error must surface immediately.
+fn encode_request(request: &Request) -> Result<Option<Vec<u8>>> {
+    let mut buf = Vec::new();
+    let mut writer = frame::Writer::new(&mut buf);
+    match serde_json::to_writer(&mut writer, request) {
+        Ok(()) => {
+            writer.finish();
+            Ok(Some(buf))
+        }
+        Err(error) if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn program() -> Result<PathBuf> {
@@ -175,7 +188,13 @@ impl Worker {
             _registration: Registration::new(child.id()),
             gpu_profile: None,
             child,
-            compact: backend.grouped() && model.task == textflow_models::Task::Embedding,
+            group_format: if backend.grouped() && model.task == textflow_models::Task::Embedding {
+                ReplyFormat::Vectors {
+                    dimensions: model.dimensions,
+                }
+            } else {
+                ReplyFormat::Predictions
+            },
             input,
             output,
         };
@@ -199,6 +218,24 @@ impl Worker {
                 }
             })?;
         Ok(worker)
+    }
+
+    fn exchange(
+        &self,
+        buf: Vec<u8>,
+        expected: usize,
+        format: ReplyFormat,
+        check: &Check<'_>,
+    ) -> Result<Vec<Prediction>> {
+        check()?;
+        self.input
+            .try_send(buf)
+            .map_err(|_| anyhow::anyhow!("推理程序未就绪或已停止"))?;
+        let rows = format
+            .decode(self.receive(check)?)
+            .map_err(anyhow::Error::msg)?;
+        ensure!(rows.len() == expected, "推理结果条数不符");
+        Ok(rows)
     }
 
     fn receive(&self, check: &Check<'_>) -> Result<Reply> {
@@ -251,22 +288,24 @@ impl Local {
 
     fn request(
         &mut self,
-        mut buf: Vec<u8>,
+        buf: Vec<u8>,
         expected: usize,
+        format: ReplyFormat,
         check: &Check<'_>,
     ) -> Result<Vec<Prediction>> {
-        check()?;
-        ensure!(buf.len() <= FRAME_BYTES, "输入批次过大，请减少分段长度");
-        let worker = self.worker.as_mut().context("尚未加载模型")?;
-        buf.push(b'\n');
+        let worker = self.worker.as_ref().context("尚未加载模型")?;
+        // Once a request has been attempted, an interrupted or malformed
+        // exchange makes this process unsuitable for further requests.
         worker
-            .input
-            .try_send(buf)
-            .map_err(|_| anyhow::anyhow!("推理程序未就绪或已停止"))?;
-        let reply = worker.receive(check).inspect_err(|_| self.finish())?;
-        let rows = reply.into_predictions().map_err(anyhow::Error::msg)?;
-        ensure!(rows.len() == expected, "推理结果条数不符");
-        Ok(rows)
+            .exchange(buf, expected, format, check)
+            .inspect_err(|_| self.finish())
+    }
+
+    fn single(&mut self, batch: Batch, check: &Check<'_>) -> Result<Vec<Prediction>> {
+        let expected = batch.items.len();
+        let buf =
+            encode_request(&Request::Single(batch))?.context("输入批次过大，请减少分段长度")?;
+        self.request(buf, expected, ReplyFormat::Predictions, check)
     }
 }
 impl Runtime for Local {
@@ -286,54 +325,40 @@ impl Runtime for Local {
         self.finish();
         check()?;
         let mut worker = Worker::open(model, self.threads, self.backend, self.root.as_deref())?;
-        let (protocol, engine, fingerprint) = match worker.receive(check)? {
-            Reply::Ready {
-                protocol,
-                engine,
-                fingerprint,
-            } if !self.backend.specialized_gpu() => (protocol, engine, fingerprint),
-            Reply::GpuReady {
-                protocol,
-                engine,
-                fingerprint,
-                profile,
-            } if self.backend.specialized_gpu() => {
-                ensure!(
-                    !profile.is_empty()
-                        && profile.len() <= 64
-                        && profile.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'),
-                    "Vulkan 设备信息无效"
-                );
-                worker.gpu_profile = Some(profile);
-                (protocol, engine, fingerprint)
-            }
-            _ => bail!("推理程序没有完成初始化，请确认使用同一版本的程序和推理组件"),
-        };
-        ensure!(
-            protocol == PROTOCOL
-                && fingerprint == model.fingerprint()
-                && self
-                    .backend
-                    .accepts_model(&engine, &model.id, &model.precision),
-            "推理程序、后端或模型清单版本不匹配，请检查安装目录"
-        );
+        let handshake = worker
+            .receive(check)?
+            .into_handshake(
+                self.backend,
+                &model.id,
+                &model.precision,
+                Some(&model.fingerprint()),
+                self.backend.specialized_gpu(),
+            )
+            .map_err(|error| match error {
+                HandshakeError::UnexpectedEvent => {
+                    anyhow::anyhow!("推理程序没有完成初始化，请确认使用同一版本的程序和推理组件")
+                }
+                HandshakeError::Profile => anyhow::anyhow!("Vulkan 设备信息无效"),
+                HandshakeError::Protocol | HandshakeError::Engine | HandshakeError::Fingerprint => {
+                    anyhow::anyhow!("推理程序、后端或模型清单版本不匹配，请检查安装目录")
+                }
+            })?;
+        worker.gpu_profile = handshake.gpu_profile;
         self.worker = Some(worker);
-        Ok(engine)
+        Ok(handshake.engine)
     }
     fn predict(&mut self, items: &[Input], check: &Check<'_>) -> Result<Vec<Prediction>> {
         check()?;
         ensure!((1..=MAX_BATCH).contains(&items.len()), "无效的推理批次大小");
-        let buf = serde_json::to_vec(&Batch {
-            items: items.to_vec(),
-        })?;
-        self.request(buf, items.len(), check)
+        self.single(
+            Batch {
+                items: items.to_vec(),
+            },
+            check,
+        )
     }
     fn group_size(&self) -> usize {
-        if self.backend.grouped() {
-            self.threads.min(MAX_GROUP_BATCHES)
-        } else {
-            1
-        }
+        self.backend.group_capacity(self.threads)
     }
     fn predict_group(&mut self, group: BatchGroup, check: &Check<'_>) -> Result<Vec<Prediction>> {
         check()?;
@@ -341,71 +366,25 @@ impl Runtime for Local {
             group.valid() && group.batches.len() <= self.group_size(),
             "无效的推理批次组"
         );
-        let compact = self.worker.as_ref().is_some_and(|worker| worker.compact);
-        if !compact && let [batch] = group.batches.as_slice() {
-            return self.request(serde_json::to_vec(batch)?, batch.items.len(), check);
-        }
+        let format = self.worker.as_ref().context("尚未加载模型")?.group_format;
         let expected = group.batches.iter().map(|b| b.items.len()).sum();
-        let (buf, group) = if compact {
-            let request = VectorRequest { vectors: group };
-            (serde_json::to_vec(&request)?, request.vectors)
-        } else {
-            (serde_json::to_vec(&group)?, group)
-        };
-        if buf.len() > FRAME_BYTES {
-            // Escaped strings may expand more than the raw UTF-8 estimate.
-            // Split only on an existing boundary, preserving every cache key.
-            let mut output = Vec::with_capacity(expected);
-            for batch in group.batches {
-                output.extend(self.request(
-                    serde_json::to_vec(&batch)?,
-                    batch.items.len(),
-                    check,
-                )?);
-            }
-            return Ok(output);
+        let request = Request::for_group(group, format);
+        if let Some(buf) = encode_request(&request)? {
+            return self.request(buf, expected, format, check);
         }
-        self.request(buf, expected, check)
+        // Split only on existing boundaries, preserving every cache key.
+        // The fallback uses plain replies even for an embedding model.
+        let mut output = Vec::with_capacity(expected);
+        for batch in request.into_group().batches {
+            check()?;
+            output.extend(self.single(batch, check)?);
+        }
+        Ok(output)
     }
     fn finish(&mut self) {
         self.worker.take();
     }
 }
 
-#[test]
-fn registrations_are_released_independently_even_on_pid_reuse() {
-    let pid = u32::MAX;
-    let first = Registration::new(pid);
-    let second = Registration::new(pid);
-    assert_eq!(
-        active_worker_pids().iter().filter(|&&p| p == pid).count(),
-        1
-    );
-    drop(first);
-    assert!(active_worker_pids().contains(&pid));
-    drop(second);
-    assert!(!active_worker_pids().contains(&pid));
-}
-
-#[test]
-fn broken_replies_have_distinct_errors() {
-    let mut buffer = Vec::new();
-    for (input, reason) in [
-        ("", "提前结束"),
-        ("{}", "缺少帧结束符"),
-        ("oops\n", "无法解析"),
-    ] {
-        let err = read_reply(&mut input.as_bytes(), &mut buffer).unwrap_err();
-        assert!(err.to_string().contains(reason), "{err:?}");
-    }
-}
-
-#[test]
-fn handshake_rejects_silent_backend_changes() {
-    use crate::Backend;
-    assert!(Backend::Rten.accepts("rten/0.28.0"));
-    assert!(Backend::Directml.accepts("directml/1.15.4+ort/1.24.4"));
-    assert!(!Backend::Ort.accepts("directml/1.15.4+ort/1.24.4"));
-    assert!(!Backend::Directml.accepts("ort/1.24.4"));
-    assert!(!Backend::Rten.accepts("rten/"));
-}
+#[cfg(test)]
+mod tests;

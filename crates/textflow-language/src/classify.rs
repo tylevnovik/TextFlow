@@ -98,41 +98,35 @@ pub(super) fn run(
     progress: &mut Progress<'_>,
 ) -> Result<()> {
     let mut tasks = vec![];
-    if plan.sentiment {
-        tasks.push((
+    for (key, action, min_confidence, settings) in [
+        (
             "semantic_sentiment",
-            "chinese-sentiment-bert",
             Action::Sentiment,
             plan.sentiment_min_confidence,
             plan.sentiment_options,
-        ));
-    }
-    if plan.ner {
-        tasks.push((
+        ),
+        (
             "semantic_ner",
-            "chinese-ner",
             Action::Ner,
             plan.ner_min_confidence,
             Classification::default(),
-        ));
-    }
-    if !plan.labels.is_empty() {
-        tasks.push((
+        ),
+        (
             "semantic_zero_shot",
-            "minilm-xnli",
             Action::Labels(&plan.labels),
             plan.zero_shot_min_confidence,
             plan.zero_shot_options,
-        ));
-    }
-    if !plan.stance.is_empty() {
-        tasks.push((
+        ),
+        (
             "semantic_stance",
-            "minilm-xnli",
             Action::Stance(&plan.stance),
             plan.stance_min_confidence,
             plan.stance_options,
-        ));
+        ),
+    ] {
+        if let Some(id) = plan.model_for_operator(key) {
+            tasks.push((key, id, action, min_confidence, settings));
+        }
     }
     let n = tasks.len().max(1) as f32;
     let budget = textflow_semantic::Budget::new()?;

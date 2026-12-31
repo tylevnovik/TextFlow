@@ -12,11 +12,9 @@ mod windows;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, BufRead, Write};
 use textflow_models::{Model, ModelStore, Task};
-use textflow_neural::{
-    Backend, Batch, BatchGroup, FRAME_BYTES, MAX_BATCH, PROTOCOL, Reply, VectorRequest,
-};
+use textflow_neural::{Backend, PROTOCOL, Reply, Request, frame};
 
 struct Options {
     model_id: String,
@@ -60,35 +58,6 @@ impl Options {
             threads: threads.unwrap_or(1),
             backend: backend.unwrap_or_default(),
         })
-    }
-}
-
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum Request {
-    Single(Batch),
-    Group(BatchGroup),
-    Vectors(VectorRequest),
-}
-
-impl Request {
-    fn validate(self, grouped: bool) -> Result<BatchGroup> {
-        match self {
-            Self::Single(batch) => {
-                ensure!(
-                    (1..=MAX_BATCH).contains(&batch.items.len()),
-                    "批次必须包含 1 到 {MAX_BATCH} 条文本"
-                );
-                Ok(BatchGroup {
-                    batches: vec![batch],
-                })
-            }
-            Self::Group(group) | Self::Vectors(VectorRequest { vectors: group }) => {
-                ensure!(grouped, "当前后端不支持并行批次");
-                ensure!(group.valid(), "推理批次组为空或超出限制");
-                Ok(group)
-            }
-        }
     }
 }
 
@@ -151,17 +120,15 @@ impl Worker {
 
     fn predict(&mut self, request: Request) -> Result<Reply> {
         let compact = matches!(request, Request::Vectors(_));
-        ensure!(
-            !compact || self.model.task == Task::Embedding,
-            "仅向量模型支持紧凑返回"
-        );
-        let group = request.validate(self.provider.grouped())?;
+        request
+            .validate(self.provider.grouped(), self.model.task == Task::Embedding)
+            .map_err(anyhow::Error::msg)?;
         let rows = schedule::predict(
             &mut self.engine,
             self.model,
             &self.encoder,
             self.provider,
-            group,
+            request.into_group(),
         )?;
         if compact {
             Reply::pack_vectors(rows, self.model.dimensions).map_err(anyhow::Error::msg)
@@ -172,11 +139,9 @@ impl Worker {
 }
 
 fn send(out: &mut impl Write, reply: &Reply, buf: &mut Vec<u8>) -> Result<()> {
-    buf.clear();
-    serde_json::to_writer(&mut *buf, reply)?;
-    ensure!(buf.len() <= FRAME_BYTES, "推理结果过大，请缩小批次");
-    buf.push(b'\n');
-    out.write_all(buf)?;
+    let mut writer = frame::Writer::new(buf);
+    serde_json::to_writer(&mut writer, reply).context("推理结果过大或无法编码，请缩小批次")?;
+    out.write_all(writer.finish())?;
     out.flush()?;
     Ok(())
 }
@@ -184,20 +149,9 @@ fn send(out: &mut impl Write, reply: &Reply, buf: &mut Vec<u8>) -> Result<()> {
 fn serve(input: &mut impl BufRead, output: &mut impl Write, mut worker: Worker) -> Result<()> {
     let mut reply_buf = Vec::with_capacity(64 * 1024);
     let mut raw = Vec::new();
-    loop {
-        raw.clear();
-        let n = input
-            .by_ref()
-            .take(FRAME_BYTES as u64 + 1)
-            .read_until(b'\n', &mut raw)?;
-        if n == 0 {
-            break;
-        }
-        ensure!(
-            raw.last() == Some(&b'\n') && n - 1 <= FRAME_BYTES,
-            "推理请求过大或请求帧不完整"
-        );
-        let reply = serde_json::from_slice::<Request>(&raw)
+    while let Some(payload) = frame::read(input, &mut raw).context("推理请求过大或请求帧不完整")?
+    {
+        let reply = serde_json::from_slice::<Request>(payload)
             .context("推理请求格式无效")
             .and_then(|batch| worker.predict(batch));
         match reply {
@@ -281,7 +235,11 @@ mod tests {
     #[test]
     fn grouped_requests_are_explicit_and_bounded() {
         let parse = |s: &str, grouped| -> Result<_> {
-            serde_json::from_str::<Request>(s)?.validate(grouped)
+            let request = serde_json::from_str::<Request>(s)?;
+            request
+                .validate(grouped, true)
+                .map_err(anyhow::Error::msg)?;
+            Ok(request.into_group())
         };
         let req = r#"{"batches":[{"items":[{"text":"a"}]},{"items":[{"text":"b"}]}]}"#;
         assert!(parse(req, false).is_err());

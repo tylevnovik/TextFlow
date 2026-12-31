@@ -112,9 +112,9 @@ impl Accelerated {
 impl Accelerated {
     pub(crate) fn name(&self) -> &'static str {
         if self.gpu {
-            "directml/1.15.4+ort/1.24.4"
+            textflow_neural::DIRECTML_ENGINE
         } else {
-            "ort/1.24.4"
+            textflow_neural::ORT_ENGINE
         }
     }
 
