@@ -267,9 +267,28 @@ pub(super) fn place(
     // A wide form field can leave just enough room above it at minimum
     // window height. Let the card slide there without moving the ball into
     // the title bar. Prefer the regular inset whenever the target fits.
+    // The outline can be larger than the actual control. Keep the entire
+    // hit rectangle clear, including half a pixel for the final snap.
+    let hit = avoid.target.map(|area| {
+        let actual = area.dilate(px(0.5 - HIGHLIGHT_PADDING));
+        if actual.is_empty() { area } else { actual }
+    });
     let inset = cards.top();
     if has_target && !tight {
-        cards = Bounds::from_corners(point(cards.left(), px(9.).min(inset)), cards.bottom_right());
+        let mut end = cards.bottom_right();
+        let margin = px(9.).min(inset);
+        // A wrapped card can miss the space below a paired row by a
+        // fraction of a pixel. Give up the decorative bottom margin
+        // before giving up a whole column. Keep the orb's drag limits.
+        if let Some(hit) = hit
+            && hit.bottom() > end.y
+        {
+            let flush = extent(viewport.height) - panel.height;
+            if hit.bottom() <= flush {
+                end.y = (flush - margin).max(hit.bottom());
+            }
+        }
+        cards = Bounds::from_corners(point(cards.left(), margin), end);
     }
     let mut least = None;
     let anchors = [
@@ -341,14 +360,8 @@ pub(super) fn place(
                 // two placements can differ by a fraction of a pixel there.
                 // Keep the target clickable and the real buttons exposed
                 // before comparing any of those padded areas.
-                // The outline is deliberately larger than the clickable
-                // target. Keep its entire hit rectangle clear, not only its
-                // center. Reserve half a pixel for fractional display scales.
-                let target = avoid
-                    .target
-                    .map(|b| {
-                        let actual = b.dilate(px(0.5 - HIGHLIGHT_PADDING));
-                        let hit = if actual.is_empty() { b } else { actual };
+                let target = hit
+                    .map(|hit| {
                         (
                             ball.contains(&hit.center()) || card.contains(&hit.center()),
                             ball.intersects(&hit) || card.intersects(&hit),

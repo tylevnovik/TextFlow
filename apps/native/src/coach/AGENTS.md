@@ -6,6 +6,7 @@
 
 - `../coach.rs` 管会话与项目切换。`lesson.rs` 和 `tracks.rs` 管练习步骤与书签。进度保存在本机偏好，保留已有场景键和项目格式。
 - `opening.rs` 介绍工作台。`orientation.rs` 说明刚出现的界面。`short/` 负责首次实操。`practice/`、`personal.rs` 和 `workshops.rs` 负责样例、独立练习和专题任务。
+- `orb/case_focus.rs` 收集预览两列、表头和正文等本帧范围。比较左右两列时，先留出整行和确认按钮。卡片下方只差几个像素时让出底部留白，保留高亮、可点击范围和精灵球的保存位置。
 - `inspect.rs` 识别用户指向的控件。`highlight.rs` 和 `placement.rs` 根据实际测量定位高亮与说明。`tasks.rs` 和 `assist.rs` 处理命令搜索与帮助。
 
 ## 怎样判断用户做了什么
@@ -18,7 +19,7 @@
 
 ## 怎么验证
 
-运行 `cargo test --locked -p textflow-studio --features capture`。同名窗口、改名按钮、复制节点和无关回执都应有反例。界面回放使用隔离工作区，按[开发与验证](../../../../docs/development.md)核对宽窄两档窗口。
+运行 `cargo test --locked -p textflow-studio --features capture`。在高分屏用 `TEXTFLOW_CAPTURE_SCALE=1` 运行 `cargo xtask smoke --opening-only`，检查 `frames/scales` 下比原生密度低的 100%、125%、150% 档。复核文字折行和导入预览行两列，结束后清除本次进程的变量。同名窗口、改名按钮、复制节点和无关回执都应有反例。界面回放使用隔离工作区，按[开发与验证](../../../../docs/development.md)核对宽窄两档窗口。
 
 - `cargo xtask smoke --routes-only` 检查结果比较。`../replay/exercise.rs` 独立查找 `table-left`、`table-right`，验证左控件在右控件左侧，两个探针各自覆盖对应控件中心。
 - 首次使用分别运行 `cargo xtask smoke` 的 `--opening-only` 和 `--introduction-only`，检查跳过、重播、取消、两篇原文、导出和关闭引导后换文件再做一次。

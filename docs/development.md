@@ -227,6 +227,18 @@ cargo xtask smoke --application-root $app --release-capture --tutorial-only
 
 ### 从一句问题到第一张能解释的表
 
+在 175% 显示器上用下面的附加检查覆盖 100%、125%、150% 三档。GPUI 只在回放窗口内切换测试比例，保持相同的逻辑视口，每次测量后恢复系统比例。只测试能放进当前渲染目标的较低比例。查看 `frames/scales` 中两种窗口的开场、预览行、正文、导出卡片，核对预览两列均可见、标题和正文相邻处没有重叠。
+
+```powershell
+$previousScale = $env:TEXTFLOW_CAPTURE_SCALE
+try {
+    $env:TEXTFLOW_CAPTURE_SCALE = '1'
+    cargo xtask smoke --opening-only --release-capture
+} finally {
+    $env:TEXTFLOW_CAPTURE_SCALE = $previousScale
+}
+```
+
 法条练习使用 `resources/coach/consumer.csv`，构建时核对文件清单、长度、摘要、表头和行数。材料与校验方法见[消费者权益保护法](consumer-source.md)、[三课法规摘录](workshop-sources.md)和 [NASA 题录](reference-data.md)。原生回放在隔离工作区操作真实控件。检查提示时，同时核对表单、画布、运行记录和导出内容。收起精灵后，应能在同一项目继续编辑，并在另一个项目用自选资料复做。
 
 **开屏导览与首次操作**

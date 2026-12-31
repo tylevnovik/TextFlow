@@ -354,6 +354,44 @@ mod tests {
     }
 
     #[test]
+    fn short_clearance_below_a_paired_preview_keeps_both_columns_visible() {
+        // Live desktop geometry, including the snapped row at 100% DPI.
+        let viewport = size(px(1280.), px(800.));
+        let confirm = rect(1131., 734., 118., 33.);
+        let pair = rect(237., 268., 1013., 232.);
+        let home = placement::orb(viewport, None);
+        let bounds = Bounds::new(point(px(0.), px(0.)), viewport);
+        for height in [281., 281.5, 282.] {
+            let panel = size(px(480.), px(height));
+            let mut positions = None;
+            for source in [rect(254., 268., 423., 232.), rect(677., 268., 573., 232.)] {
+                let focus = Focus {
+                    pair: Some(pair),
+                    ..Focus::single(source)
+                };
+                let mut avoid = placement::Obstacles {
+                    actions: vec![confirm],
+                    ..Default::default()
+                };
+                let (ball, card, area) = focus.place(viewport, home, panel, &mut avoid);
+                assert_eq!(area, source);
+                for item in [
+                    Bounds::new(ball, size(px(ORB), px(ORB))),
+                    Bounds::new(card, panel),
+                ] {
+                    assert!(item.is_contained_within(&bounds));
+                    assert!(
+                        !item.intersects(&pair.dilate(px(5.))),
+                        "height={height} item={item:?}"
+                    );
+                    assert!(!item.intersects(&confirm));
+                }
+                assert_eq!(*positions.get_or_insert((ball, card)), (ball, card));
+            }
+        }
+    }
+
+    #[test]
     fn finishing_in_the_reader_keeps_both_document_arrows_clickable() {
         let hits = Targets::default();
         let back = Subject::Control("back-results".into());
