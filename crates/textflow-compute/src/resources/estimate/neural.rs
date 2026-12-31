@@ -2,7 +2,7 @@
 //! precision and logical batch size do not shrink on CPU serial fallback.
 use super::{Corpus, InputSize, MIB, Parts, Work, ratio, sum};
 use crate::semantic::{
-    Backend, Embedding, Local, Plan, Runtime, TextSource, Unit,
+    Backend, Embedding, Plan, TextSource, Unit, inference_limits as limits,
     models::{Model, Task, model},
     semantic::{IndexKind, KeywordMethod, Projection},
 };
@@ -28,21 +28,20 @@ fn worker(plan: &Plan, spec: &Model, items: u64, chars: u64, cjk: bool, lanes: u
         Backend::Directml => (200, 130, 104),
     };
     let fixed = sum([base * MIB, tokenizer.saturating_mul(6)]);
-    // batch_end limits the estimated character square per batch; the
-    // worker then limits actual padded tokens and attention cells per wave.
-    let limit = (spec.max_tokens as u64).clamp(1, 2048);
-    let length = sum([chars, 16]).min(limit);
-    let batch = (plan.batch_size.clamp(1, 64) as u64).min((2_097_152 / (length * length)).max(1));
-    // The row cap applies to the whole group. Reducing the width changes
-    // how many logical batches coexist, never a batch's inputs or cache key.
-    let rows = (batch * lanes).min(128);
+    // Keep the widest valid group for admission. The host can submit fewer
+    // batches to balance RTen threads or when lengths vary within a group.
+    let length = limits::estimated_width(chars, spec.max_tokens);
+    let batch = limits::logical_rows(plan.batch_size, length) as u64;
+    let rows = (batch * lanes).min(limits::MAX_GROUP_ROWS as u64);
     let width = if cjk {
         length
     } else {
-        sum([chars.div_ceil(4), 16]).min(limit)
-    };
-    let padded = (items.min(rows) * width).min(8192);
-    let cells = (padded * width).min(2048 * 2048);
+        limits::estimated_width(chars.div_ceil(4), spec.max_tokens)
+    } as u64;
+    // Estimate host memory using the CPU wave limits. Vulkan storage limits
+    // and device memory are resolved separately inside the worker.
+    let padded = (items.min(rows) * width).min(limits::PADDED_TOKENS as u64);
+    let cells = (padded * width).min(limits::ATTENTION_CELLS as u64);
     let hidden = match spec.task {
         Task::Embedding => spec.dimensions as u64,
         Task::Sentiment => 768,
@@ -239,8 +238,8 @@ fn embedding(
     analysis.kept.semantic = sum([analysis.kept.semantic, keyword_rows]);
     analysis.peak.semantic = sum([analysis.peak.semantic, workspace, phrases, keyword_rows]);
     let mut work = infer.combine(analysis, false);
-    if plan.rerank
-        && let Ok(spec) = model("mmarco-reranker")
+    if let Some(id) = plan.model_for_operator("semantic_rerank")
+        && let Ok(spec) = model(id)
     {
         // Reranking scores every search candidate before truncating results.
         let n = units.min(a.search_k() as u64);
@@ -267,9 +266,7 @@ fn embedding(
 }
 
 pub(super) fn analyze(input: InputSize, c: Corpus, plan: &Plan, threads: u64) -> Work {
-    // Local only starts its worker on demand. Ask the same runtime as
-    // language::Sources::project for each proposed thread count.
-    let lanes = Local::new(threads as usize, plan.backend).group_size() as u64;
+    let lanes = plan.backend.group_capacity(threads as usize) as u64;
     let mut work = Work::default();
     if let Some(e) = &plan.embedding
         && let Ok(spec) = model(&e.model)

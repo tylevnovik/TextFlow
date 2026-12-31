@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod frame;
 mod handshake;
+pub mod limits;
 mod request;
 mod vectors;
 

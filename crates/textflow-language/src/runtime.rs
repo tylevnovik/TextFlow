@@ -14,8 +14,8 @@ use std::{
 };
 use textflow_models::Model;
 use textflow_neural::{
-    Batch, BatchGroup, HandshakeError, Input, MAX_BATCH, MAX_GROUP_BATCHES, Prediction, Reply,
-    ReplyFormat, Request, frame,
+    Batch, BatchGroup, HandshakeError, Input, MAX_BATCH, Prediction, Reply, ReplyFormat, Request,
+    frame,
 };
 
 pub trait Runtime {
@@ -358,11 +358,7 @@ impl Runtime for Local {
         )
     }
     fn group_size(&self) -> usize {
-        if self.backend.grouped() {
-            self.threads.min(MAX_GROUP_BATCHES)
-        } else {
-            1
-        }
+        self.backend.group_capacity(self.threads)
     }
     fn predict_group(&mut self, group: BatchGroup, check: &Check<'_>) -> Result<Vec<Prediction>> {
         check()?;

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::Arc, time::Instant};
 use textflow_models::{Model, Task};
-use textflow_neural::{Batch, BatchGroup, Input, MAX_GROUP_BATCHES, MAX_GROUP_ROWS, Prediction};
+use textflow_neural::{Batch, BatchGroup, Input, MAX_GROUP_ROWS, Prediction, limits};
 
 type Todo = (usize, [u8; 32], usize);
 
@@ -16,8 +16,8 @@ fn batch_end(todo: &[Todo], begin: usize, size: usize, max_tokens: usize) -> usi
     // Keep long-context models from allocating quadratic attention matrices
     // for a full batch of unusually long records.
     while end < todo.len() && end - begin < size {
-        let tokens = (todo[end].2 + 16).min(max_tokens);
-        if (end - begin + 1).saturating_mul(tokens.saturating_mul(tokens)) > 2_097_152 {
+        let width = limits::estimated_width(todo[end].2 as u64, max_tokens);
+        if end - begin >= limits::logical_rows(size, width) {
             break;
         }
         end += 1;
@@ -214,11 +214,7 @@ impl Batches<'_> {
         // even when duplicate texts appear in different positions or labels.
         todo.sort_by_key(|(_, _, len)| *len);
         let mut batches = 0;
-        let lanes = if self.backend.grouped() {
-            self.runtime.group_size().clamp(1, MAX_GROUP_BATCHES)
-        } else {
-            1
-        };
+        let lanes = self.backend.group_capacity(self.runtime.group_size());
         let mut groups = 0;
         let mut begin = 0;
         let mut truncated = 0;
@@ -235,15 +231,8 @@ impl Batches<'_> {
             while begin < todo.len() && group.batches.len() < limit {
                 (self.check)()?;
                 let end = batch_end(&todo, begin, self.batch_size, spec.max_tokens);
-                if group.batches.is_empty() && self.backend == crate::Backend::RtenParallel {
-                    // The worker redistributes RTen threads when at most half the
-                    // lanes are active. Avoid sending e.g. four 32-row batches to
-                    // six single-thread pools. Use the actual first batch width,
-                    // since the attention limit can shrink long batches.
-                    let fit = MAX_GROUP_ROWS / (end - begin);
-                    if fit < lanes && fit > lanes / 2 {
-                        limit = lanes / 2;
-                    }
+                if group.batches.is_empty() {
+                    limit = self.backend.group_limit(lanes, end - begin);
                 }
                 if queued.len() + end - begin > MAX_GROUP_ROWS {
                     break;
@@ -384,4 +373,23 @@ fn validate(row: &Prediction, item: &Input, spec: &Model) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_logical_batch_boundary_preserves_the_original_character_budget() {
+        for model_limit in [256, 512, 8192] {
+            for size in 1usize..=64 {
+                for chars in [0usize, 32, 165, 166, 240, 496, 497, 1008, 1009, 2048, 8192] {
+                    let todo = vec![(0, [0; 32], chars); 65];
+                    let tokens = (chars + 16).min(model_limit);
+                    let expected = size.min((2_097_152 / (tokens * tokens)).max(1));
+                    assert_eq!(batch_end(&todo, 1, size, model_limit), 1 + expected);
+                }
+            }
+        }
+    }
 }

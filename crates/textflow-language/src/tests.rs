@@ -331,6 +331,53 @@ fn explicit_bge_requantization_cannot_reuse_fp32_vectors() -> Result<()> {
     Ok(())
 }
 #[test]
+fn bound_models_cover_every_launched_operator_and_share_xnli() -> Result<()> {
+    let mut p = Plan {
+        query: "水".into(),
+        rerank: true,
+        sentiment: true,
+        ner: true,
+        labels: vec!["机械".into(), "环境".into()],
+        stance: "谈论环境问题".into(),
+        ..plan()
+    };
+    p.analysis.search = true;
+    p.bind()?;
+    let expected = [
+        "bge-small-zh-v1.5",
+        "mmarco-reranker",
+        "chinese-sentiment-bert",
+        "chinese-ner",
+        "minilm-xnli",
+    ];
+    assert_eq!(p.required(), expected);
+    assert_eq!(p.model_versions.len(), expected.len());
+    assert_eq!(p.model_for_operator("semantic_search"), None);
+    let out = test_run(
+        &p,
+        &[doc("a", "张三提到水环境")],
+        &mut Fake::default(),
+        None,
+    )?;
+    let mut actual = Vec::new();
+    for batch in out.details["batches"].as_array().unwrap() {
+        let id = batch["model"].as_str().unwrap();
+        assert_eq!(batch["model_sha256"], p.model_versions[id]);
+        if !actual.contains(&id) {
+            actual.push(id);
+        }
+    }
+    assert_eq!(actual, expected);
+    for key in ["semantic_zero_shot", "semantic_stance"] {
+        assert_eq!(
+            out.details[key]["model"],
+            p.model_for_operator(key).unwrap()
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn classification_uses_task_heads_and_offsets() -> Result<()> {
     let docs = [doc("a", "🙂张三提到环境"), doc("b", "")];
     let p = Plan {
