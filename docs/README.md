@@ -61,6 +61,7 @@
 ## 维护与协作
 
 - [架构与维护入口](architecture.md) · 从用户操作找到模块、调用路径和本地验证
+- [项目任务看板](architecture/board.md) · 待办、计划、认领、阻塞与验收记录
 - [并行开发与交接](architecture/parallel.md) · 分工、独立工作区和集成
 - [数据契约与失效规则](architecture/contracts.md) · 工作流、缓存、推理、历史和文件
 - [产品直接依赖](architecture/dependencies.md) · 从 Cargo 元数据生成

@@ -5,7 +5,7 @@ TextFlow 把本地文件组织为项目。用户用可保存的图重复处理�
 ## 维护者先读这里
 
 1. **看一次运行。** 下图是控制和数据的流向。实线在同一进程内，虚线表示进程或文件边界。编译依赖看[由 Cargo 生成的图](architecture/dependencies.md)。
-2. **找任务所在行。** 修改前执行 `cargo xtask architecture --for <包名或路径>`，读[根规则](../AGENTS.md)和查询列出的局部说明，完成[开工前检查](architecture/parallel.md#开工前检查)。要改跨层数据，先查[格式、缓存与失效](architecture/contracts.md)。需要多人分工时看[任务卡与六组示例](architecture/parallel.md)。
+2. **找任务所在行。** 先查[共享任务看板](architecture/board.md)中的负责人和冲突范围。修改前执行 `cargo xtask architecture --for <包名或路径>`，读[根规则](../AGENTS.md)和查询列出的局部说明，完成[开工前检查](architecture/parallel.md#开工前检查)。要改跨层数据，先查[格式、缓存与失效](architecture/contracts.md)。需要多人分工时看[任务卡与六组示例](architecture/parallel.md)。
 3. **判断变更影响。** 查[原有问题与历史证据](architecture/review.md)、[取舍和未来计算图](adr/2026-12-31-boundaries.md)、[本轮调整和剩余限制](architecture/changes.md)以及[实测验收](architecture/validation.md)。构建、测试和回放命令见[开发说明](development.md)。
 
 ~~~mermaid

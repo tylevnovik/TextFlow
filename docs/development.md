@@ -2,7 +2,7 @@
 
 桌面用户请先看[入门](native-start.md)。开发者在 Windows PowerShell 或 PowerShell 7 的仓库根目录中执行下面的命令。所有开发、测试和打包步骤都可以在不含 `deprecated/` 的检出中运行。
 
-先从[架构地图](architecture.md)定位职责，按[开工前检查](architecture/parallel.md#开工前检查)核对直接依赖、使用方、运行时约定和写入范围。工作区和锁文件只由当前任务的负责人修改。依赖方向由 [architecture.rs](../tools/xtask/src/architecture.rs) 限制，覆盖产品成员间的目标条件、可选依赖、构建和测试依赖。工具检查读取声明，不负责运行时的文件访问、协议或缓存一致性。节点注册另由 `cargo test --locked -p textflow-studio --features capture current_node_inventory` 校验，见[节点清单](node-audit/current/README.md)。
+先用 `cargo xtask board` 查已有任务，再从[架构地图](architecture.md)定位职责，按[开工前检查](architecture/parallel.md#开工前检查)核对直接依赖、使用方、运行时约定和写入范围。工作区和锁文件只由当前任务的负责人修改。依赖方向由 [architecture.rs](../tools/xtask/src/architecture.rs) 限制，覆盖产品成员间的目标条件、可选依赖、构建和测试依赖。工具检查读取声明，不负责运行时的文件访问、协议或缓存一致性。节点注册另由 `cargo test --locked -p textflow-studio --features capture current_node_inventory` 校验，见[节点清单](node-audit/current/README.md)。
 
 ## 开发机
 
@@ -26,6 +26,7 @@ cargo xtask dev
 
 | 命令 | 检查范围 |
 | --- | --- |
+| `cargo xtask board` | 从当前 Git 仓库的[本地项目看板](architecture/board.md)查看任务状态、依赖与冲突。用 `board list --ready` 筛选可认领任务，`board export` 生成交互看板与 Markdown |
 | `cargo xtask architecture --for compute apps/native/src/coach` | 从本地清单查询直接与间接依赖、反向使用者、适用引导和候选测试。加 `--json` 可供脚本读取 |
 | `cargo xtask architecture` | 离线读产品 Cargo 元数据，检查直接依赖、GPUI 双重固定和[架构图](architecture/dependencies.md)。仅在确认变更后用 `--write` 重建图 |
 | `cargo xtask lint` | 先做架构检查，再检查应用工作区及开发工具包的 Rust 格式和所有特性、目标的 Clippy，警告视为错误 |

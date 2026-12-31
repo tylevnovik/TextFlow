@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use std::{env, ffi::OsString};
 use textflow_xtask::{
-    architecture, build,
+    architecture, board, build,
     common::{cargo, checked},
     config, cpu, keywords, nodes, replay, semantic, sources, validation, wiki,
 };
@@ -28,6 +28,8 @@ enum Task {
     ConfigSync,
     /// Check local dependencies and pins, or inspect a task's impact before editing.
     Architecture(architecture::Args),
+    /// Track tasks, write scopes and handoffs across this repository's worktrees.
+    Board(board::Args),
     /// Launch Studio with the local inference worker.
     Dev,
     /// Package portable Studio for Windows x64. Optional editions are opt-in.
@@ -142,6 +144,7 @@ fn arguments(mut args: Vec<OsString>) -> Vec<OsString> {
 fn main() -> Result<()> {
     match Cli::parse_from(arguments(env::args_os().collect())).task {
         Task::Architecture(args) => architecture::run(args),
+        Task::Board(args) => board::run(args),
         Task::ConfigCheck => config::run(false),
         Task::ConfigSync => config::run(true),
         Task::Dev => build::dev(),
@@ -184,6 +187,9 @@ mod tests {
                 text.split_whitespace().map(OsString::from).collect(),
             ))
         };
+        assert!(parse("xtask board").is_ok());
+        assert!(parse("xtask board claim TF-001 --agent worker --if-version 2 --json").is_ok());
+        assert!(parse("xtask board blocked TF-002").is_err());
         assert!(parse("xtask architecture").is_ok());
         assert!(parse("xtask architecture --write").is_ok());
         assert!(parse("xtask architecture --for core apps/native --for neural --json").is_ok());

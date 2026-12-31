@@ -140,4 +140,4 @@ cargo xtask test-package
 
 版本由 [textflow.config.json](textflow.config.json) 管理。旧前端、Python 引擎和历史文档保存在 [deprecated/](deprecated/README.md)，已退出构建、测试和发行流程。
 
-[开发、构建与验证](docs/development.md) · [架构与维护入口](docs/architecture.md) · [并行开发](docs/architecture/parallel.md) · [计算性能](docs/benchmark.md) · [版本记录](CHANGELOG.md) · [TextFlow Studio Source-Available License](LICENSE)
+[开发、构建与验证](docs/development.md) · [架构与维护入口](docs/architecture.md) · [项目看板](docs/architecture/board.md) · [并行开发](docs/architecture/parallel.md) · [计算性能](docs/benchmark.md) · [版本记录](CHANGELOG.md) · [TextFlow Studio Source-Available License](LICENSE)
