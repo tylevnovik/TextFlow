@@ -205,8 +205,9 @@ pub(super) fn group(
         origins.sort_unstable_by_key(|v| v.1);
         out.push(Value::Object(row), origins)?;
     }
+    let used_metric = if method == "count" { "" } else { metric };
     out.audit = json!({"aggregation":method,"missing_count":absent,"group_by":fields,
-        "merged_count":input.rows.len().saturating_sub(out.rows.len()),"value_field":metric,"pivot_columns":labels.len()});
+        "merged_count":input.rows.len().saturating_sub(out.rows.len()),"value_field":used_metric,"pivot_columns":labels.len()});
     Ok(out)
 }
 pub(super) fn unpivot(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {

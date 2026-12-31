@@ -1143,4 +1143,230 @@ mod tests {
             json!({"k":8,"extra":"flag"})
         );
     }
+
+#[test]
+    fn table_transform_editor_matches_plan_active_tiers_defaults_and_values() -> anyhow::Result<()> {
+        use super::{CatalogEntry, fields};
+        use anyhow::Context;
+        use crate::forms::{Form, Item};
+        use serde_json::{Value, json};
+        use textflow_core::engine::{Action::*, Config, Session};
+        use textflow_core::views::TableTransform as Step;
+        use textflow_core::workflow::{ParameterState, Tier, parameter_state, parameter_tier};
+        let root = tempfile::tempdir()?;
+        let mut session = Session::new(Config {
+            resources: std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../resources"),
+            workspace: root.path().join("workspace"),
+        });
+        session.execute(LoadWorkspace, &json!({}), |_| {})?;
+        let ws = session
+            .execute(
+                CreateProject,
+                &json!({"name":"表变换编辑器","empty":true}),
+                |_| {},
+            )?
+            .workspace
+            .unwrap();
+        let mut states: Vec<(String, &'static str, Value)> = vec![
+            (
+                "fill_flag".into(),
+                "fill_missing",
+                json!({"field":"text","missing_mode":"flag","new_field":"missing","replacement":"0","data_type":"text"}),
+            ),
+            (
+                "fill_fill".into(),
+                "fill_missing",
+                json!({"field":"text","missing_mode":"fill","replacement":"空白","data_type":"text","new_field":"missing"}),
+            ),
+            (
+                "fill_mean".into(),
+                "fill_missing",
+                json!({"field":"tf","missing_mode":"mean","new_field":"missing","replacement":"0","data_type":"number"}),
+            ),
+            (
+                "fill_drop".into(),
+                "fill_missing",
+                json!({"field":"text","missing_mode":"drop","new_field":"missing","replacement":"0","data_type":"number"}),
+            ),
+            (
+                "filter_missing".into(),
+                "filter_rows",
+                json!({"field":"text","operator":"missing","values_text":""}),
+            ),
+            (
+                "filter_present".into(),
+                "filter_rows",
+                json!({"field":"text","operator":"present","values_text":""}),
+            ),
+            (
+                "filter_eq".into(),
+                "filter_rows",
+                json!({"field":"id","operator":"eq","values_text":"a"}),
+            ),
+            (
+                "derive_length".into(),
+                "derive_column",
+                json!({"field":"text","calculation":"length","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            ),
+            (
+                "derive_ln".into(),
+                "derive_column",
+                json!({"field":"tf","calculation":"ln","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            ),
+            (
+                "derive_add_other".into(),
+                "derive_column",
+                json!({"field":"tf","calculation":"add","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            ),
+            (
+                "derive_concat".into(),
+                "derive_column",
+                json!({"field":"text","calculation":"concat","other_field":"id","constant":"X","concat_separator":"-","new_field":"n","invalid":"error"}),
+            ),
+            (
+                "aggregate_count".into(),
+                "aggregate_rows",
+                json!({"group_by":"id","value_field":"tf","aggregation":"count","new_field":"汇总值"}),
+            ),
+            (
+                "aggregate_sum".into(),
+                "aggregate_rows",
+                json!({"group_by":"id","value_field":"tf","aggregation":"sum","new_field":"汇总值"}),
+            ),
+            (
+                "pivot_count".into(),
+                "pivot_rows",
+                json!({"group_by":"id","pivot_field":"tf","value_field":"tf","aggregation":"count"}),
+            ),
+            (
+                "pivot_sum".into(),
+                "pivot_rows",
+                json!({"group_by":"id","pivot_field":"tf","value_field":"tf","aggregation":"sum"}),
+            ),
+        ];
+        for &step in Step::ALL {
+            states.push((
+                format!("default/{}", step.spec().kind),
+                step.spec().kind,
+                json!({}),
+            ));
+        }
+        let check = |def: &CatalogEntry,
+                     cfg: &Value,
+                     binding: Option<&textflow_core::NodeBinding>,
+                     name: &str|
+         -> anyhow::Result<()> {
+            let mut controls = vec![
+                Item::line("_label", "节点名称", ""),
+                Item::flag("_enabled", "执行此节点", true),
+            ];
+            let mut items = fields::items(def, cfg, None);
+            let keys: Vec<&str> = items.iter().map(|item| item.key.as_str()).collect();
+            let params: Vec<&str> = def.params.iter().map(|p| p.param_id.as_str()).collect();
+            assert_eq!(keys, params, "{name} editor controls differ from catalog params");
+            controls.append(&mut items);
+            let end = controls.len();
+            let mut form = Form::new("", controls).node(def.kind.as_str(), false, end, vec![]);
+            let expert = form.test_control_visibility(Tier::Expert);
+            let basic = form.test_control_visibility(Tier::Basic);
+            assert_eq!(expert.len(), basic.len(), "{name} visibility shape");
+            for ((key, active, visible), (basic_key, basic_active, basic_visible)) in
+                expert.iter().zip(&basic)
+            {
+                assert_eq!(key, basic_key, "{name} key order");
+                if key.starts_with('_') {
+                    continue;
+                }
+                let raw = cfg
+                    .get(key)
+                    .or_else(|| def.parameter(key).map(|p| &p.default_value))
+                    .with_context(|| format!("{name}/{key} missing declared value"))?;
+                let expected = match raw {
+                    Value::String(s) => s.clone(),
+                    Value::Bool(b) => b.to_string(),
+                    Value::Number(n) => n.to_string(),
+                    other => other.to_string(),
+                };
+                let item = form
+                    .fields
+                    .iter()
+                    .find(|item| item.key == *key)
+                    .with_context(|| format!("{name}/{key} missing editor control"))?;
+                assert_eq!(item.value, expected, "{name}/{key} editor value");
+                let get = |name: &str| {
+                    cfg.get(name)
+                        .or_else(|| def.parameter(name).map(|p| &p.default_value))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                };
+                let state = parameter_state(&def.kind, key, get);
+                assert_eq!(
+                    *active,
+                    state == ParameterState::Shown,
+                    "{name}/{key} editor active disagrees with {state:?}"
+                );
+                assert_eq!(*visible, *active, "{name}/{key} expert visibility");
+                let tier = parameter_tier(&def.kind, key);
+                assert_eq!(*basic_active, *active, "{name}/{key} basic active");
+                assert_eq!(
+                    *basic_visible,
+                    *active && tier == Tier::Basic,
+                    "{name}/{key} basic visibility at {tier:?}"
+                );
+                if let Some(binding) = binding {
+                    let planned = binding
+                        .parameters
+                        .iter()
+                        .find(|p| p.key == *key)
+                        .with_context(|| format!("{name}/{key} missing plan parameter"))?;
+                    assert_eq!(planned.active, *active, "{name}/{key} plan active vs editor");
+                    assert_eq!(planned.level, tier.label(), "{name}/{key} plan level");
+                    assert_eq!(
+                        planned.condition.is_empty(),
+                        *active,
+                        "{name}/{key} plan condition presence"
+                    );
+                    if !*active {
+                        assert_eq!(planned.value, "不参与", "{name}/{key} plan value");
+                        assert_eq!(planned.source, "未启用", "{name}/{key} plan source");
+                    }
+                }
+            }
+            Ok(())
+        };
+        for (name, kind, overrides) in states {
+            let def = ws.definition(kind).expect("table definition");
+            if name.starts_with("default/") {
+                let mut dummy = textflow_core::workflow::Workflow::default();
+                let id = dummy.add(def, Default::default());
+                let cfg = dummy.node(&id).unwrap().config.clone();
+                check(def, &cfg, None, &name)?;
+                continue;
+            }
+            let mut graph = ws.workflow().unwrap().clone();
+            let source = graph.add(ws.definition("table_input").unwrap(), Default::default());
+            graph.node_mut(&source).unwrap().config["table_text"] =
+                "id,tf,text,lo\na,2,alpha,1\nb,6,beta,3\nc,4,,4\nd,2,gamma,5".into();
+            let id = graph.add(def, Default::default());
+            if let Some(map) = overrides.as_object() {
+                for (key, value) in map {
+                    graph.node_mut(&id).unwrap().config[key] = value.clone();
+                }
+            }
+            graph.connect(
+                &source,
+                "source_rows",
+                &id,
+                "table_in",
+                &ws.port_compatibility,
+            )?;
+            let cfg = graph.node(&id).unwrap().config.clone();
+            let inspected = ws
+                .inspect_workflow(&graph)
+                .map_err(|error| anyhow::anyhow!("{name}: {} at {:?}", error.message, error.node_id))?;
+            let binding = &inspected.bindings.nodes[&id];
+            check(def, &cfg, Some(binding), &name)?;
+        }
+        Ok(())
+    }
 }

@@ -298,3 +298,704 @@ fn inactive_table_parameters_do_not_drive_the_kernel() -> Result<()> {
     }
     Ok(())
 }
+
+// --- TF-005: audited declarations, tiers, inactive conditions and outputs ---
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DefaultCondition {
+    Shown,
+    Requires(&'static str, &'static str),
+}
+
+fn expected_table_declarations() -> Vec<(
+    Step,
+    Vec<(&'static str, serde_json::Value, textflow_core::workflow::Tier, DefaultCondition)>,
+)> {
+    use DefaultCondition::{Requires, Shown};
+    use serde_json::json;
+    use textflow_core::workflow::Tier::{Advanced, Basic};
+    use Step::*;
+    vec![
+        (SelectColumns, vec![("columns", json!(""), Basic, Shown)]),
+        (
+            ConvertColumn,
+            vec![
+                ("field", json!(""), Basic, Shown),
+                ("data_type", json!("number"), Basic, Shown),
+                ("new_field", json!(""), Basic, Shown),
+                ("invalid", json!("error"), Advanced, Shown),
+            ],
+        ),
+        (
+            FillMissing,
+            vec![
+                ("field", json!(""), Basic, Shown),
+                ("missing_mode", json!("flag"), Basic, Shown),
+                ("new_field", json!("缺失"), Basic, Shown),
+                ("replacement", json!("0"), Basic, Requires("missing_mode", "fill")),
+                ("data_type", json!("number"), Basic, Requires("missing_mode", "fill")),
+            ],
+        ),
+        (
+            FilterRows,
+            vec![
+                ("field", json!(""), Basic, Shown),
+                ("operator", json!("eq"), Basic, Shown),
+                ("values_text", json!(""), Basic, Shown),
+            ],
+        ),
+        (
+            SortRows,
+            vec![
+                ("field", json!(""), Basic, Shown),
+                ("direction", json!("desc"), Basic, Shown),
+                ("order_type", json!("numeric"), Basic, Shown),
+                ("limit", json!(0), Basic, Shown),
+                ("keep_ties", json!(true), Advanced, Shown),
+            ],
+        ),
+        (
+            UniqueRows,
+            vec![
+                ("keys", json!(""), Basic, Shown),
+                ("keep", json!("first"), Basic, Shown),
+            ],
+        ),
+        (
+            DeriveColumn,
+            vec![
+                ("field", json!(""), Basic, Shown),
+                ("calculation", json!("add"), Basic, Shown),
+                ("other_field", json!(""), Basic, Shown),
+                ("constant", json!(""), Basic, Shown),
+                ("concat_separator", json!(""), Basic, Requires("calculation", "concat")),
+                ("new_field", json!("计算值"), Basic, Shown),
+                ("invalid", json!("error"), Advanced, Shown),
+            ],
+        ),
+        (
+            StandardizeValues,
+            vec![
+                ("value_field", json!(""), Basic, Shown),
+                ("group_by", json!(""), Basic, Shown),
+                ("scale_method", json!("ask"), Basic, Shown),
+                ("scale_missing", json!("error"), Basic, Shown),
+                ("new_field", json!("scaled"), Basic, Shown),
+            ],
+        ),
+        (
+            AggregateRows,
+            vec![
+                ("group_by", json!(""), Basic, Shown),
+                ("value_field", json!(""), Basic, Requires("aggregation", "sum")),
+                ("aggregation", json!("count"), Basic, Shown),
+                ("new_field", json!("汇总值"), Basic, Shown),
+            ],
+        ),
+        (
+            AppendRows,
+            vec![
+                ("align", json!("strict"), Basic, Shown),
+                ("source_field", json!(""), Basic, Shown),
+            ],
+        ),
+        (
+            PivotRows,
+            vec![
+                ("group_by", json!(""), Basic, Shown),
+                ("pivot_field", json!(""), Basic, Shown),
+                ("value_field", json!(""), Basic, Requires("aggregation", "sum")),
+                ("aggregation", json!("count"), Basic, Shown),
+            ],
+        ),
+        (
+            UnpivotRows,
+            vec![
+                ("columns", json!(""), Basic, Shown),
+                ("name_field", json!("指标"), Basic, Shown),
+                ("value_field", json!("数值"), Basic, Shown),
+                ("drop_missing", json!(false), Basic, Shown),
+            ],
+        ),
+        (
+            SelectKeys,
+            vec![
+                ("field", json!(""), Basic, Shown),
+                ("right_field", json!(""), Basic, Shown),
+                ("membership", json!("include"), Basic, Shown),
+            ],
+        ),
+        (
+            TermSet,
+            vec![
+                ("field", json!(""), Basic, Shown),
+                ("case_sensitive", json!(true), Basic, Shown),
+            ],
+        ),
+    ]
+}
+
+#[test]
+fn audited_table_declarations_match_catalog_defaults_tiers_conditions_and_outputs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut session = Session::new(Config::for_workspace(root.path().join("workspace"))?);
+    session.execute(LoadWorkspace, &serde_json::json!({}), |_| {})?;
+    let ws = session
+        .execute(
+            CreateProject,
+            &serde_json::json!({"name":"声明核对","empty":true}),
+            |_| {},
+        )?
+        .workspace
+        .context("missing workspace")?;
+    let expected = expected_table_declarations();
+    assert_eq!(expected.len(), Step::ALL.len());
+    for (step, fields) in expected {
+        let spec = step.spec();
+        let def = ws.definition(spec.kind).context("missing definition")?;
+        assert_eq!(def.title, spec.title, "{}", spec.kind);
+        assert_eq!(def.outputs.len(), 1, "{}", spec.kind);
+        assert_eq!(def.outputs[0].port_id, spec.out, "{}", spec.kind);
+        assert_eq!(def.outputs[0].port_type, "ViewRows", "{}", spec.kind);
+        assert_eq!(
+            def.outputs[0].extra["result_bundle_key"], spec.out,
+            "{}",
+            spec.kind
+        );
+        let ports: Vec<&str> = def.inputs.iter().map(|p| p.port_id.as_str()).collect();
+        assert_eq!(ports, spec.inputs.ports(), "{}", spec.kind);
+        assert!(def.inputs.iter().all(|p| p.port_type == "AnyTable"));
+        assert_eq!(def.params.len(), fields.len(), "{}", spec.kind);
+        let expected_config: serde_json::Map<String, serde_json::Value> = fields
+            .iter()
+            .map(|(key, default, _, _)| ((*key).to_owned(), default.clone()))
+            .collect();
+        assert_eq!(
+            def.initial_config(&ws.corpus),
+            serde_json::Value::Object(expected_config),
+            "{}: empty-corpus insert config differs from catalog defaults",
+            spec.kind
+        );
+        for (param, (key, default, tier, condition)) in def.params.iter().zip(fields) {
+            assert_eq!(param.param_id, key, "{}", spec.kind);
+            assert_eq!(param.default_value, default, "{}: {key}", spec.kind);
+            assert_eq!(
+                parameter_tier(&def.kind, &param.param_id),
+                tier,
+                "{}: {key}",
+                spec.kind
+            );
+            let get = |name: &str| -> &str {
+                def.params
+                    .iter()
+                    .find(|p| p.param_id == name)
+                    .map_or("", |p| match &p.default_value {
+                        serde_json::Value::String(s) => s.as_str(),
+                        serde_json::Value::Bool(true) => "true",
+                        serde_json::Value::Bool(false) => "false",
+                        _ => "",
+                    })
+            };
+            let state = parameter_state(&def.kind, &param.param_id, get);
+            match condition {
+                DefaultCondition::Shown => assert_eq!(
+                    state,
+                    ParameterState::Shown,
+                    "{}: {key}",
+                    spec.kind
+                ),
+                DefaultCondition::Requires(trigger, value) => assert_eq!(
+                    state,
+                    ParameterState::Requires(trigger, value),
+                    "{}: {key}",
+                    spec.kind
+                ),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn table_audit_states() -> Vec<(
+    &'static str,
+    &'static str,
+    serde_json::Value,
+    Vec<(&'static str, serde_json::Value)>,
+)> {
+    use serde_json::json;
+    vec![
+        (
+            "fill_flag",
+            "fill_missing",
+            json!({"field":"text","missing_mode":"flag","new_field":"missing","replacement":"0","data_type":"text"}),
+            vec![
+                ("replacement", json!("99")),
+                ("data_type", json!("boolean")),
+            ],
+        ),
+        (
+            "fill_fill",
+            "fill_missing",
+            json!({"field":"text","missing_mode":"fill","replacement":"空白","data_type":"text","new_field":"ignored"}),
+            vec![("new_field", json!("other"))],
+        ),
+        (
+            "fill_mean",
+            "fill_missing",
+            json!({"field":"tf","missing_mode":"mean","new_field":"缺失","replacement":"0","data_type":"number"}),
+            vec![
+                ("new_field", json!("other")),
+                ("replacement", json!("not a number")),
+                ("data_type", json!("boolean")),
+            ],
+        ),
+        (
+            "fill_drop",
+            "fill_missing",
+            json!({"field":"text","missing_mode":"drop","new_field":"缺失","replacement":"0","data_type":"number"}),
+            vec![
+                ("new_field", json!("other")),
+                ("replacement", json!("not a number")),
+                ("data_type", json!("boolean")),
+            ],
+        ),
+        (
+            "fill_median",
+            "fill_missing",
+            json!({"field":"tf","missing_mode":"median","new_field":"缺失","replacement":"0","data_type":"number"}),
+            vec![
+                ("new_field", json!("other")),
+                ("replacement", json!("not a number")),
+                ("data_type", json!("boolean")),
+            ],
+        ),
+        (
+            "filter_missing",
+            "filter_rows",
+            json!({"field":"text","operator":"missing","values_text":""}),
+            vec![("values_text", json!("99,alpha"))],
+        ),
+        (
+            "filter_present",
+            "filter_rows",
+            json!({"field":"text","operator":"present","values_text":""}),
+            vec![("values_text", json!("absent"))],
+        ),
+        (
+            "derive_length",
+            "derive_column",
+            json!({"field":"text","calculation":"length","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            vec![
+                ("other_field", json!("bad")),
+                ("constant", json!("not a number")),
+                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+            ],
+        ),
+        (
+            "derive_ln",
+            "derive_column",
+            json!({"field":"tf","calculation":"ln","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            vec![
+                ("other_field", json!("bad")),
+                ("constant", json!("not a number")),
+                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+            ],
+        ),
+        (
+            "derive_trim",
+            "derive_column",
+            json!({"field":"text","calculation":"trim","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            vec![
+                ("other_field", json!("bad")),
+                ("constant", json!("not a number")),
+                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+            ],
+        ),
+        (
+            "derive_lowercase",
+            "derive_column",
+            json!({"field":"text","calculation":"lowercase","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            vec![
+                ("other_field", json!("bad")),
+                ("constant", json!("not a number")),
+                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+            ],
+        ),
+        (
+            "derive_add_other",
+            "derive_column",
+            json!({"field":"tf","calculation":"add","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            vec![
+                ("constant", json!("not a number")),
+                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+            ],
+        ),
+        (
+            "derive_concat_other",
+            "derive_column",
+            json!({"field":"text","calculation":"concat","other_field":"id","constant":"X","concat_separator":"-","new_field":"n","invalid":"error"}),
+            vec![("constant", json!("Y"))],
+        ),
+        (
+            "aggregate_count",
+            "aggregate_rows",
+            json!({"group_by":"id","value_field":"tf","aggregation":"count","new_field":"汇总值"}),
+            vec![("value_field", json!("absent"))],
+        ),
+        (
+            "pivot_count",
+            "pivot_rows",
+            json!({"group_by":"id","pivot_field":"tf","value_field":"tf","aggregation":"count"}),
+            vec![("value_field", json!("absent"))],
+        ),
+    ]
+}
+
+fn table_audit_input() -> Result<textflow_compute::frame::Frame> {
+    use serde_json::json;
+    textflow_compute::frame::Frame::from_rows(vec![
+        json!({"id":"a","tf":2,"text":"alpha","lo":1}),
+        json!({"id":"b","tf":6,"text":"beta","lo":3}),
+        json!({"id":"c","tf":4,"text":"","lo":4}),
+        json!({"id":"d","tf":2,"text":"gamma","lo":5}),
+    ])
+}
+
+#[test]
+fn every_inactive_table_parameter_is_inert_in_the_kernel_including_empty_input() -> Result<()> {
+    use std::collections::BTreeSet;
+    use textflow_compute::frame::{Frame, transform};
+    let input = table_audit_input()?;
+    let empty = Frame::new(input.columns.clone(), vec![])?;
+    for (name, kind, base, variants) in table_audit_states() {
+        let state = |cfg: &serde_json::Value, key: &str| {
+            parameter_state(kind, key, |k| {
+                cfg.get(k).and_then(serde_json::Value::as_str).unwrap_or("")
+            })
+        };
+        let mut inactive = BTreeSet::new();
+        for key in base.as_object().context("state config")?.keys() {
+            if !matches!(state(&base, key), ParameterState::Shown) {
+                inactive.insert(key.clone());
+            }
+        }
+        let expected: BTreeSet<String> = variants.iter().map(|(key, _)| key.to_string()).collect();
+        assert_eq!(inactive, expected, "{name} inactive keys");
+        let run = |cfg: &serde_json::Value, frame: &Frame| {
+            transform(kind, cfg, frame, None, &Default::default())
+        };
+        let baseline = serde_json::to_value(run(&base, &input)?)?;
+        let empty_baseline = match run(&base, &empty) {
+            Ok(frame) => Some(serde_json::to_value(&frame)?),
+            Err(_) => None,
+        };
+        for (key, alt) in &variants {
+            assert_ne!(base.get(*key), Some(alt), "{name}/{key} alternate");
+            let mut cfg = base.clone();
+            cfg[*key] = alt.clone();
+            assert!(
+                matches!(
+                    state(&cfg, key),
+                    ParameterState::Requires(..) | ParameterState::NeedsInput(..)
+                ),
+                "{name}/{key} should stay inactive: {:?}",
+                state(&cfg, key)
+            );
+            let actual = serde_json::to_value(run(&cfg, &input)?)?;
+            assert_eq!(actual, baseline, "{name}/{key} changed rows, origins or audit");
+            if let Some(expected_empty) = &empty_baseline {
+                let actual_empty = serde_json::to_value(run(&cfg, &empty)?)?;
+                assert_eq!(
+                    &actual_empty, expected_empty,
+                    "{name}/{key} changed empty-table output"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn active_table_parameters_stay_shown_and_still_change_results() -> Result<()> {
+    use serde_json::{Value, json};
+    use textflow_compute::frame::transform;
+    let input = table_audit_input()?;
+    let cases: Vec<(&str, &str, Value, &str, Value)> = vec![
+        (
+            "fill_new_field",
+            "fill_missing",
+            json!({"field":"text","missing_mode":"flag","new_field":"missing","replacement":"0","data_type":"text"}),
+            "new_field",
+            json!("有缺"),
+        ),
+        (
+            "fill_replacement",
+            "fill_missing",
+            json!({"field":"text","missing_mode":"fill","replacement":"空白","data_type":"text","new_field":"缺失"}),
+            "replacement",
+            json!("未填"),
+        ),
+        (
+            "fill_data_type",
+            "fill_missing",
+            json!({"field":"text","missing_mode":"fill","replacement":"1","data_type":"text","new_field":"缺失"}),
+            "data_type",
+            json!("number"),
+        ),
+        (
+            "filter_values",
+            "filter_rows",
+            json!({"field":"id","operator":"eq","values_text":"a"}),
+            "values_text",
+            json!("b"),
+        ),
+        (
+            "derive_separator",
+            "derive_column",
+            json!({"field":"text","calculation":"concat","other_field":"id","constant":"X","concat_separator":"-","new_field":"n","invalid":"error"}),
+            "concat_separator",
+            json!("_"),
+        ),
+        (
+            "derive_other_field",
+            "derive_column",
+            json!({"field":"tf","calculation":"add","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+            "other_field",
+            json!("tf"),
+        ),
+        (
+            "aggregate_value",
+            "aggregate_rows",
+            json!({"group_by":"id","value_field":"tf","aggregation":"sum","new_field":"汇总值"}),
+            "value_field",
+            json!("lo"),
+        ),
+        (
+            "pivot_value",
+            "pivot_rows",
+            json!({"group_by":"id","pivot_field":"tf","value_field":"tf","aggregation":"sum"}),
+            "value_field",
+            json!("lo"),
+        ),
+    ];
+    for (name, kind, base, key, alt) in cases {
+        let state = |cfg: &Value| {
+            parameter_state(kind, key, |k| {
+                cfg.get(k).and_then(Value::as_str).unwrap_or("")
+            })
+        };
+        assert_eq!(state(&base), ParameterState::Shown, "{name}/{key} inactive before");
+        let before = transform(kind, &base, &input, None, &Default::default())?;
+        let mut changed = base;
+        changed[key] = alt;
+        assert_eq!(state(&changed), ParameterState::Shown, "{name}/{key} inactive after");
+        let after = transform(kind, &changed, &input, None, &Default::default())?;
+        assert_ne!(
+            serde_json::to_value(&after)?,
+            serde_json::to_value(&before)?,
+            "{name}/{key} active change did not affect the result"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() -> Result<()> {
+    use serde_json::json;
+    use std::collections::{BTreeMap, HashMap};
+    let root = tempfile::tempdir()?;
+    let mut session = Session::new(Config::for_workspace(root.path().join("workspace"))?);
+    session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    let mut ws = session
+        .execute(
+            CreateProject,
+            &json!({"name":"参数生效","empty":true}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap();
+    let project = ws.current_project.as_ref().unwrap().id.clone();
+    let kinds = [
+        "fill_missing",
+        "filter_rows",
+        "derive_column",
+        "aggregate_rows",
+        "pivot_rows",
+    ];
+    let defaults: HashMap<&str, serde_json::Value> = [
+        (
+            "fill_missing",
+            json!({"field":"text","missing_mode":"flag","new_field":"missing","replacement":"0","data_type":"text"}),
+        ),
+        (
+            "filter_rows",
+            json!({"field":"id","operator":"eq","values_text":"a"}),
+        ),
+        (
+            "derive_column",
+            json!({"field":"text","calculation":"length","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
+        ),
+        (
+            "aggregate_rows",
+            json!({"group_by":"id","value_field":"tf","aggregation":"count","new_field":"汇总值"}),
+        ),
+        (
+            "pivot_rows",
+            json!({"group_by":"id","pivot_field":"tf","value_field":"tf","aggregation":"count"}),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let mut graph = ws.workflow().unwrap().clone();
+    let source = graph.add(ws.definition("table_input").unwrap(), Default::default());
+    graph.node_mut(&source).unwrap().config["table_text"] =
+        "id,tf,text,lo\na,2,alpha,1\nb,6,beta,3\nc,4,,4\nd,2,gamma,5".into();
+    let mut nodes = HashMap::new();
+    for kind in kinds {
+        let id = graph.add(ws.definition(kind).unwrap(), Default::default());
+        graph.node_mut(&id).unwrap().config = defaults[kind].clone();
+        graph.connect(
+            &source,
+            "source_rows",
+            &id,
+            "table_in",
+            &ws.port_compatibility,
+        )?;
+        nodes.insert(kind, id);
+    }
+    ws.inspect_workflow(&graph).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    let project_snapshot = ws.current_project.as_ref().unwrap();
+    session.execute(SaveProject, &project_snapshot.workflow_patch(&graph), |_| {})?;
+    let request = json!({"project_id":project,"run_mode":"full","execution_mode":"rust"});
+    ws = session.execute(RunWorkflow, &request, |_| {})?.workspace.unwrap();
+
+    let workflow_states = [
+        "fill_flag",
+        "fill_fill",
+        "fill_mean",
+        "fill_drop",
+        "filter_missing",
+        "filter_present",
+        "derive_length",
+        "derive_add_other",
+        "derive_concat_other",
+        "aggregate_count",
+        "pivot_count",
+    ];
+    let all_states = table_audit_states();
+    let mut checks = 0usize;
+    for (name, kind, base, variants) in &all_states {
+        if !workflow_states.contains(name) {
+            continue;
+        }
+        let id = nodes[*kind].clone();
+        let result_key = Step::ALL
+            .iter()
+            .find(|step| step.spec().kind == *kind)
+            .context("unknown step")?
+            .spec()
+            .out;
+        // Reset every node to a valid baseline config before selecting this state.
+        let reset_and_set = |graph: &mut textflow_core::workflow::Workflow, config: &serde_json::Value| {
+            for (other, other_id) in &nodes {
+                graph.node_mut(other_id).unwrap().config = defaults[other].clone();
+            }
+            graph.node_mut(&id).unwrap().config = config.clone();
+        };
+        let mut graph = ws.workflow().unwrap().clone();
+        reset_and_set(&mut graph, base);
+        let before_inspect = ws.inspect_workflow(&graph).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let before_binding = &before_inspect.bindings.nodes[&id];
+        assert!(before_binding.notices.is_empty(), "{name}");
+        let before_active: BTreeMap<String, bool> = before_binding
+            .parameters
+            .iter()
+            .map(|p| (p.key.clone(), p.active))
+            .collect();
+        let before_outputs = serde_json::to_value(&before_binding.outputs)?;
+        let before_inputs = serde_json::to_value(&before_binding.inputs)?;
+        let snapshot = ws.current_project.as_ref().unwrap();
+        session.execute(SaveProject, &snapshot.workflow_patch(&graph), |_| {})?;
+        ws = session.execute(RunWorkflow, &request, |_| {})?.workspace.unwrap();
+        assert_eq!(
+            ws.current_project.as_ref().unwrap().latest().unwrap()["status"],
+            "completed",
+            "{name} baseline run"
+        );
+        let baseline_value =
+            session.call(LoadResult, &json!({"project_id":project,"key":result_key}), |_| {})?;
+        let baseline_rows = baseline_value["rows"].clone();
+
+        for (key, alt) in variants {
+            checks += 1;
+            let mut graph = ws.workflow().unwrap().clone();
+            reset_and_set(&mut graph, base);
+            graph.node_mut(&id).unwrap().config[*key] = alt.clone();
+            let cfg = graph.node(&id).unwrap().config.clone();
+            let inspect = ws.inspect_workflow(&graph).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            let binding = &inspect.bindings.nodes[&id];
+            assert!(binding.notices.is_empty(), "{name}/{key}");
+            for p in &binding.parameters {
+                let state = parameter_state(kind, &p.key, |k| {
+                    cfg.get(k).and_then(serde_json::Value::as_str).unwrap_or("")
+                });
+                assert_eq!(
+                    p.active,
+                    state == ParameterState::Shown,
+                    "{name}/{key}: {} plan active disagrees with rule {:?}",
+                    p.key,
+                    state
+                );
+            }
+            let target = binding
+                .parameters
+                .iter()
+                .find(|p| p.key == *key)
+                .context("missing mutated parameter")?;
+            assert!(!target.active, "{name}/{key} still active in plan");
+            assert!(!target.condition.is_empty(), "{name}/{key} lacks condition");
+            assert_eq!(target.value, "不参与", "{name}/{key} plan value");
+            assert_eq!(target.source, "未启用", "{name}/{key} plan source");
+            let after_active: BTreeMap<String, bool> = binding
+                .parameters
+                .iter()
+                .map(|p| (p.key.clone(), p.active))
+                .collect();
+            assert_eq!(after_active, before_active, "{name}/{key} plan active flags changed");
+            assert_eq!(
+                serde_json::to_value(&binding.outputs)?,
+                before_outputs,
+                "{name}/{key} outputs changed"
+            );
+            assert_eq!(
+                serde_json::to_value(&binding.inputs)?,
+                before_inputs,
+                "{name}/{key} inputs changed"
+            );
+            let snapshot = ws.current_project.as_ref().unwrap();
+            session.execute(SaveProject, &snapshot.workflow_patch(&graph), |_| {})?;
+            ws = session.execute(RunWorkflow, &request, |_| {})?.workspace.unwrap();
+            assert_eq!(
+                ws.current_project.as_ref().unwrap().latest().unwrap()["status"],
+                "completed",
+                "{name}/{key} run"
+            );
+            let actual_value =
+                session.call(LoadResult, &json!({"project_id":project,"key":result_key}), |_| {})?;
+            let actual_rows = actual_value["rows"].clone();
+            assert_eq!(actual_rows, baseline_rows, "{name}/{key} changed workflow result table");
+        }
+    }
+    assert!(checks >= 18, "expected all inactive parameter checks, got {checks}");
+    let reopened = session
+        .execute(OpenProject, &json!({"project_id":project}), |_| {})?
+        .workspace
+        .context("reopen failed")?;
+    let latest = reopened.current_project.as_ref().unwrap().latest().context("missing latest run")?;
+    assert_eq!(latest["status"], "completed");
+    assert_eq!(
+        reopened.current_project.as_ref().unwrap().workflow().unwrap().nodes.len(),
+        nodes.len() + 1
+    );
+    Ok(())
+}
