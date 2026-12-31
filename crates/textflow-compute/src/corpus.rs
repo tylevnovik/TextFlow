@@ -340,20 +340,20 @@ fn filter(documents: &mut Vec<Document>, cfg: &Filter, audit: &mut Log) -> Resul
             ),
             "元数据筛选条件无效"
         );
-        let number = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
         if matches!(op, "gt" | "gte" | "lt" | "lte") {
+            use crate::numeric::Numeric;
             let target = values
                 .first()
-                .and_then(|s| number(s))
+                .and_then(|s| Numeric::parse(s))
                 .context("元数据数值比较需要有效的数字")?;
             documents.retain(|d| {
-                let raw = text(&lookup(d, &field));
-                let Some(value) = number(&raw) else {
+                let raw = lookup(d, &field);
+                let Some(value) = Numeric::read(&raw) else {
                     audit.filtered(
                         d,
                         rule,
                         &field,
-                        if raw.trim().is_empty() {
+                        if raw.is_null() || raw.as_str().is_some_and(|s| s.trim().is_empty()) {
                             "筛选字段为空或缺失"
                         } else {
                             "字段不能解析为有限数值"

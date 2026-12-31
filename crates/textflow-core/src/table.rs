@@ -156,10 +156,7 @@ fn compare_values(a: &Value, b: &Value) -> std::cmp::Ordering {
         (Value::Null, Value::Null) => std::cmp::Ordering::Equal,
         (Value::String(x), Value::String(y)) => x.cmp(y),
         (Value::Bool(x), Value::Bool(y)) => x.cmp(y),
-        (Value::Number(x), Value::Number(y)) => x
-            .as_f64()
-            .unwrap_or_default()
-            .total_cmp(&y.as_f64().unwrap_or_default()),
+        (Value::Number(x), Value::Number(y)) => textflow_compute::compare_numbers(x, y),
         (Value::Array(_), Value::Array(_)) | (Value::Object(_), Value::Object(_)) => {
             a.to_string().cmp(&b.to_string())
         }

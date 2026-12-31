@@ -299,6 +299,67 @@ impl<'de> DeserializeSeed<'de> for &mut Builder {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn large_integers_have_the_same_visible_and_exported_order() -> anyhow::Result<()> {
+        let base = 1_u64 << 53;
+        let records = vec![
+            json!({"n":base + 1}),
+            json!({"n":base}),
+            json!({"n":u64::MAX - 1}),
+            json!({"n":u64::MAX}),
+            json!({"n":i64::MIN + 1}),
+            json!({"n":i64::MIN}),
+            json!({"n":"001"}),
+            json!({"n":null}),
+            json!({"n":base as f64}),
+            json!({"n":-0.5}),
+            json!({"n":false}),
+            json!({"n":"1"}),
+        ];
+        let packed = Packed::decode(&serde_json::to_vec(&records)?, records.len()).unwrap();
+        let (mut plain, mut encoded) = (Selection::default(), Selection::default());
+        for order in [
+            [11, 6, 3, 2, 0, 1, 8, 9, 4, 5, 10, 7],
+            [7, 10, 5, 4, 9, 1, 8, 0, 2, 3, 6, 11],
+        ] {
+            plain.sort_by("n");
+            encoded.sort_by("n");
+            plain.rebuild(&records, "", &[], |_| true);
+            packed.select(&mut encoded, "", None);
+            assert_eq!(plain.visible, order);
+            assert_eq!(encoded.visible, order);
+        }
+
+        let dir = tempfile::tempdir()?;
+        for (name, sheet, visible) in [
+            (
+                "plain",
+                textflow_files::Sheet::json("k", "table", &records)?,
+                plain.visible,
+            ),
+            ("packed", packed.sheet("k", "table")?, encoded.visible),
+        ] {
+            let ids = visible
+                .into_iter()
+                .filter(|&i| !records[i]["n"].is_f64() && records[i]["n"].is_number())
+                .collect::<Vec<_>>();
+            let selection = sheet.select_rows(&ids)?;
+            let csv = dir.path().join(format!("{name}.csv"));
+            let xlsx = dir.path().join(format!("{name}.xlsx"));
+            textflow_files::write_csv(&selection, &csv)?;
+            textflow_files::write_workbook(&[selection], &xlsx)?;
+            for path in [csv, xlsx] {
+                let table = textflow_files::read(&path, records.len())?;
+                assert_eq!(
+                    table.rows,
+                    [5, 4, 1, 0, 2, 3].map(|i| vec![json!(records[i]["n"].to_string())])
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn matches_json_through_selection_and_mixed_stable_order() {
         let records=(0..10287).map(|i|{
