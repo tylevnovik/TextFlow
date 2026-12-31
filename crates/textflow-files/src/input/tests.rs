@@ -153,10 +153,108 @@ fn excel_code_masks_are_scoped_to_numbers_and_have_an_auditable_override() -> Re
 }
 
 #[test]
+fn unclosed_delimited_fields_report_the_record_start() -> Result<()> {
+    let dir = tempdir()?;
+    for (name, content, line) in [
+        ("bad.csv", "id,text\n1,\"\n2,alpha\n3,beta\n".into(), 2),
+        (
+            "bad.tsv",
+            format!(
+                "id\ttext\r\n01\t\"one\r\ntwo\"\r\n\r\n02\t\"{}\r\n03\tnext",
+                "a".repeat(65536)
+            ),
+            5,
+        ),
+        ("bad-header.csv", "id,\"text".into(), 1),
+        ("escaped-eof.csv", "id,text\r01,\"said \"\"".into(), 2),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, content)?;
+        let expected = format!("第 {line} 行开始的记录有未闭合的双引号");
+        let mut reader = FileReader::default();
+        let preview = reader.read(&path, 1).unwrap_err();
+        let full = reader
+            .visit(&path, |_| {
+                panic!("incomplete final batch must not be delivered")
+            })
+            .unwrap_err();
+        assert!(format!("{preview:#}").contains(&expected), "{preview:#}");
+        assert_eq!(format!("{preview:#}"), format!("{full:#}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn delimited_quote_escapes_and_crlf_survive_the_sample_boundary() -> Result<()> {
+    let dir = tempdir()?;
+    let path = dir.path().join("sep.csv");
+    let prefix = "sep=;\r\nid;text\r\n01;\"";
+    for n in [65535, 65533] {
+        let body = "a".repeat(n - prefix.len());
+        fs::write(
+            &path,
+            format!("{prefix}{body}\"\"\r\nx;y\"\r\n02;literal\"quote\r\n03;\"last\""),
+        )?;
+        let mut reader = FileReader::default();
+        let preview = reader.read(&path, 1)?;
+        assert_eq!(reader.options.delimiter, Delimiter::Semicolon);
+        assert_eq!(reader.options.header_row, Some(2));
+        assert_eq!(preview.count, 3);
+        let mut rows = vec![];
+        assert_eq!(
+            reader.visit(&path, |t| {
+                rows.extend(t.rows.clone());
+                Ok(())
+            })?,
+            3
+        );
+        assert_eq!(preview.rows[0], rows[0]);
+        assert_eq!(
+            rows,
+            [
+                vec![json!("01"), json!(format!("{body}\"\r\nx;y"))],
+                vec![json!("02"), json!("literal\"quote")],
+                vec![json!("03"), json!("last")],
+            ]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn delimited_reader_propagates_a_checkpoint_during_a_long_quoted_record() -> Result<()> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempdir()?;
+    let path = dir.path().join("long.csv");
+    fs::write(&path, format!("id,text\n1,\"{}\"", "a".repeat(200000)))?;
+    let mut reader = FileReader::new(ReadOptions {
+        encoding: TextEncoding::Utf8,
+        ..Default::default()
+    });
+    let checks = AtomicUsize::new(0);
+    reader.set_checkpoint(move || {
+        if checks.fetch_add(1, Ordering::Relaxed) == 10 {
+            return Err(std::io::Error::from(std::io::ErrorKind::Interrupted).into());
+        }
+        Ok(())
+    });
+    let error = reader
+        .visit(&path, |_| {
+            panic!("interrupted record must not be delivered")
+        })
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        std::io::ErrorKind::Interrupted
+    );
+    Ok(())
+}
+
+#[test]
 fn gb18030_and_quoted_csv_preview_replays_exactly() -> Result<()> {
     let dir = tempdir()?;
     let file = dir.path().join("旧表.csv");
-    let text = "编号;标题;正文\r\n0001;城市研究;\"有,逗号;和\n换行\"\r\n0002;资料;扩展字𠀀";
+    let text = "编号;标题;正文\r\n0001;城市研究;\"有,逗号;和\r\n换行及\"\"引号\"\"\"\r\n0002;资料;扩展字𠀀";
     let (data, _, bad) = encoding_rs::GB18030.encode(text);
     assert!(!bad);
     fs::write(&file, data)?;
@@ -165,7 +263,7 @@ fn gb18030_and_quoted_csv_preview_replays_exactly() -> Result<()> {
     assert_eq!(preview.count, 2);
     assert_eq!(
         preview.rows[0],
-        vec!["0001", "城市研究", "有,逗号;和\n换行"]
+        vec!["0001", "城市研究", "有,逗号;和\r\n换行及\"引号\""]
     );
     assert_eq!(r.options.encoding, TextEncoding::Gb18030);
     assert_eq!(r.options.delimiter, Delimiter::Semicolon);

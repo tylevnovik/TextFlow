@@ -1,9 +1,9 @@
-use super::{BatchHandler, ReadOptions, Table, encoding};
+use super::{BatchHandler, Checkpoint, ReadOptions, Table, encoding};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    io::{Cursor, Read},
+    io::{self, Cursor, Read},
     path::Path,
 };
 
@@ -80,13 +80,98 @@ fn detect(data: &[u8], fallback: Delimiter, header: usize) -> Delimiter {
     best.3
 }
 
+#[derive(PartialEq, Eq)]
+enum FieldState {
+    Start,
+    Unquoted,
+    Quoted,
+    AfterQuote,
+}
+
+/// The CSV reader accepts EOF inside a quoted field. Follow its quote
+/// transitions on the decoded stream and reject that one state at real EOF.
+/// Leave delimiter detection permissive because its sample can end mid-field.
+struct QuoteCheck<'a, R> {
+    source: R,
+    delimiter: u8,
+    check: &'a Checkpoint,
+    check_error: Option<anyhow::Error>,
+    state: FieldState,
+    line: usize,
+    record_line: usize,
+    previous_cr: bool,
+    first_block: bool,
+}
+impl<R: Read> QuoteCheck<'_, R> {
+    fn scan(&mut self, data: &[u8]) {
+        use FieldState::*;
+        // Match csv's optional UTF-8 BOM handling at the start of its input.
+        let data = if std::mem::take(&mut self.first_block) {
+            data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data)
+        } else {
+            data
+        };
+        for &byte in data {
+            let line_break = matches!(byte, b'\r' | b'\n');
+            if line_break && !(self.previous_cr && byte == b'\n') {
+                self.line += 1;
+            }
+            self.previous_cr = byte == b'\r';
+            self.state = match self.state {
+                Quoted if byte == b'"' => AfterQuote,
+                Quoted => Quoted,
+                AfterQuote if byte == b'"' => Quoted,
+                _ if line_break => {
+                    self.record_line = self.line;
+                    Start
+                }
+                _ if byte == self.delimiter => Start,
+                Start if byte == b'"' => Quoted,
+                _ => Unquoted,
+            };
+        }
+    }
+}
+impl<R: Read> Read for QuoteCheck<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Err(error) = self.check.check() {
+            // csv's I/O error does not expose the original error in its chain.
+            self.check_error = Some(error);
+            return Err(io::Error::other("读取已中断"));
+        }
+        let n = self.source.read(buf)?;
+        if n == 0 && self.state == FieldState::Quoted {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("第 {} 行开始的记录有未闭合的双引号", self.record_line),
+            ));
+        }
+        self.scan(&buf[..n]);
+        Ok(n)
+    }
+}
+
+fn read_record<R: Read>(
+    input: &mut csv::Reader<QuoteCheck<'_, R>>,
+    record: &mut csv::StringRecord,
+) -> Result<bool> {
+    let result = input.read_record(record);
+    if let Some(error) = input.get_mut().check_error.take() {
+        return Err(error);
+    }
+    Ok(result?)
+}
+
 pub(super) fn read(
     path: &Path,
     options: &mut ReadOptions,
     tsv: bool,
     limit: usize,
     mut batch: Option<&mut BatchHandler<'_>>,
-    check: &super::Checkpoint,
+    check: &Checkpoint,
 ) -> Result<Table> {
     let mut source = encoding::open(path, &mut options.encoding, check)?;
     let mut data = Vec::new();
@@ -111,19 +196,29 @@ pub(super) fn read(
         };
         options.delimiter = hint.unwrap_or_else(|| detect(&data, fallback, header));
     }
-    let mut input = reader(Cursor::new(data).chain(source), options.delimiter);
+    let validated = QuoteCheck {
+        source: Cursor::new(data).chain(source),
+        delimiter: options.delimiter.byte(),
+        check,
+        check_error: None,
+        state: FieldState::Start,
+        line: 1,
+        record_line: 1,
+        previous_cr: false,
+        first_block: true,
+    };
+    let mut input = reader(validated, options.delimiter);
     let mut record = csv::StringRecord::new();
     for i in 1..=header {
         check.row(i)?;
         ensure!(
-            input
-                .read_record(&mut record)
+            read_record(&mut input, &mut record)
                 .with_context(|| format!("请检查第 {i} 行及文件编码"))?,
             "指定的表头行 {header} 超出文件范围"
         );
     }
     let mut result = Table::empty(record.iter().map(str::to_owned).collect())?;
-    while input.read_record(&mut record).with_context(|| {
+    while read_record(&mut input, &mut record).with_context(|| {
         format!(
             "第 {} 条记录读取失败，请检查编码及引号",
             header + result.count + 1
