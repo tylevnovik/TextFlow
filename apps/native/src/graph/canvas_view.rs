@@ -35,6 +35,37 @@ fn rect(origin: Point<Pixels>, x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels>
     Bounds::new(origin + coord(x, y), size(px(w), px(h)))
 }
 
+struct WireBatch {
+    line: PathBuilder,
+    arrows: Option<PathBuilder>,
+    color: u32,
+    alpha: u8,
+}
+
+impl WireBatch {
+    fn new(width: Pixels, color: u32, alpha: u8) -> Self {
+        Self {
+            line: PathBuilder::stroke(width),
+            arrows: None,
+            color,
+            alpha,
+        }
+    }
+
+    fn arrow(&mut self, middle: Point<Pixels>, dx: f32, dy: f32) {
+        // Overlapping arrowheads of the same color should stay filled.
+        let path = self.arrows.get_or_insert_with(|| {
+            PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+                fill_rule: FillRule::NonZero,
+            }))
+        });
+        path.move_to(middle + coord(dx, dy));
+        path.line_to(middle + coord(-dx - 0.85 * dy, -dy + 0.85 * dx));
+        path.line_to(middle + coord(-dx + 0.85 * dy, -dy - 0.85 * dx));
+        path.close();
+    }
+}
+
 impl Studio {
     fn node_tile(
         &self,
@@ -591,7 +622,6 @@ impl Studio {
                 ));
             }
         }
-        arcs.sort_by_key(|(a, b, ..)| a.selected || b.selected);
         let preview = g.wire.as_ref().and_then(|wire| {
             let start = &wire.start;
             let (tile, node) = positions.get(start.node.as_str())?;
@@ -691,19 +721,29 @@ impl Studio {
                 move |b, _, w, _| {
                     surface.set(b);
                     let (width, height) = (f32::from(b.size.width), f32::from(b.size.height));
-                    let step = (24. * z).clamp(16., 36.);
+                    // Keep the dots anchored to the camera and give the grid a
+                    // lower density when zoomed out to inspect the whole graph.
+                    let step = (24. * z).clamp(28., 36.);
+                    let dot = tint(muted(p), 49);
+                    let first_x = camera.x.rem_euclid(step);
                     let mut y = camera.y.rem_euclid(step);
                     while y < height {
-                        let mut x = camera.x.rem_euclid(step);
+                        let mut x = first_x;
                         while x < width {
                             w.paint_quad(
-                                fill(rect(b.origin, x, y, 1.45, 1.45), tint(muted(p), 49))
-                                    .corner_radii(px(0.7)),
+                                fill(rect(b.origin, x, y, 1.45, 1.45), dot).corner_radii(px(0.7)),
                             );
                             x += step;
                         }
                         y += step;
                     }
+                    let weight = z.clamp(0.52, 1.3);
+                    let heavy = px(2.35 * weight);
+                    let mut ordinary =
+                        WireBatch::new(px(1.12 * weight), muted(p), if p.dark { 100 } else { 83 });
+                    let mut downstream = WireBatch::new(heavy, brand(p), 226);
+                    let mut upstream = WireBatch::new(heavy, teal(p), 226);
+                    let mut broken_links = WireBatch::new(heavy, p.minus, 226);
                     for (a, target, start, finish, direction, broken, lane) in arcs {
                         let from = a.x + WIDTH * z;
                         let to = target.x;
@@ -724,31 +764,22 @@ impl Studio {
                             continue;
                         };
                         let on = broken || a.selected || target.selected || direction.is_some();
-                        let mut path = PathBuilder::stroke(px(
-                            if on { 2.35 } else { 1.12 } * z.clamp(0.52, 1.3)
-                        ));
-                        let vertex = |(x, y)| b.origin + coord(x, y);
-                        path.move_to(vertex(a0));
-                        path.cubic_bezier_to(vertex(a3), vertex(a1), vertex(a2));
-                        let tone = if broken {
-                            p.minus
+                        let batch = if !on {
+                            &mut ordinary
+                        } else if broken {
+                            &mut broken_links
                         } else if target.selected
                             || direction == Some(workflow::Direction::Upstream)
                         {
-                            teal(p)
+                            &mut upstream
                         } else {
-                            brand(p)
+                            &mut downstream
                         };
-                        if let Ok(line) = path.build() {
-                            w.paint_path(
-                                line,
-                                if on {
-                                    tint(tone, 226)
-                                } else {
-                                    tint(muted(p), if p.dark { 100 } else { 83 })
-                                },
-                            );
-                        }
+                        let vertex = |(x, y)| b.origin + coord(x, y);
+                        batch.line.move_to(vertex(a0));
+                        batch
+                            .line
+                            .cubic_bezier_to(vertex(a3), vertex(a1), vertex(a2));
                         let mid_x = (from + to) * 0.5 + shift * 0.75;
                         if on
                             && z >= labels::INDEX_ZOOM
@@ -763,15 +794,24 @@ impl Studio {
                                 let factor = (6. * z).clamp(3., 6.) / len;
                                 let (dx, dy) = (factor * dx, factor * dy);
                                 let middle = b.origin + coord(mid_x, (y + end) * 0.5);
-                                let mut arrow = PathBuilder::fill();
-                                arrow.move_to(middle + coord(dx, dy));
-                                arrow.line_to(middle + coord(-dx - 0.85 * dy, -dy + 0.85 * dx));
-                                arrow.line_to(middle + coord(-dx + 0.85 * dy, -dy - 0.85 * dx));
-                                arrow.close();
-                                if let Ok(mark) = arrow.build() {
-                                    w.paint_path(mark, tint(tone, 255));
-                                }
+                                batch.arrow(middle, dx, dy);
                             }
+                        }
+                    }
+                    // Put highlights above ordinary links and keep their arrowheads legible.
+                    let mut arrows = [None, None, None, None];
+                    for (batch, marks) in [ordinary, downstream, upstream, broken_links]
+                        .into_iter()
+                        .zip(&mut arrows)
+                    {
+                        if let Ok(path) = batch.line.build() {
+                            w.paint_path(path, tint(batch.color, batch.alpha));
+                        }
+                        *marks = batch.arrows.map(|path| (path, batch.color));
+                    }
+                    for (path, color) in arrows.into_iter().flatten() {
+                        if let Ok(path) = path.build() {
+                            w.paint_path(path, tint(color, 255));
                         }
                     }
                     if let Some((anchor, cursor, output)) = preview
