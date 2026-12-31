@@ -16,6 +16,7 @@ mod plan;
 mod recovery;
 mod session;
 mod target;
+pub use target::TargetPreview;
 mod views;
 pub(crate) use session::Session;
 
@@ -67,11 +68,12 @@ fn compile(m: &Value, variant: &Value, p: &Value) -> Result<Plan> {
         let choice =
             serde_json::from_value(resume.clone()).context("请重新选择起始节点与运行记录")?;
         let path = workflow.continuation(&choice, rows(&m["run_history"]))?;
+        let hash = workflow.snapshot_hash()?;
         ensure!(
-            p["resume_stamp"] == path.stamp()? && p["canvas_hash"] == workflow.snapshot_hash()?,
+            p["resume_stamp"] == path.stamp()? && p["canvas_hash"] == hash,
             "画布、输入或所选记录已变化，请重新核对接续范围"
         );
-        return target::resume(workflow, path);
+        return target::resume(workflow, hash, path);
     }
     if let Some(targets) = p.get("targets") {
         ensure!(

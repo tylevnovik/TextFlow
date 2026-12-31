@@ -18,7 +18,7 @@ fn preview(ws: &Workspace, draft: &Workflow, choice: &Resume) -> anyhow::Result<
     let project = ws.current_project.as_ref().context("请先打开项目")?;
     let path = draft.continuation(choice, &project.run_history)?;
     let info = ws
-        .inspect_workflow(&path.graph)
+        .inspect_targets(&path.graph, &path.targets)
         .map_err(|e| anyhow::anyhow!("{}", e.message))?;
     let steps = info
         .levels
@@ -27,18 +27,13 @@ fn preview(ws: &Workspace, draft: &Workflow, choice: &Resume) -> anyhow::Result<
         .map(|(i, level)| format!("{}. {}", i + 1, level.join("、")))
         .collect::<Vec<_>>()
         .join("\n");
-    let has_text = path
-        .graph
-        .nodes
-        .iter()
-        .any(|n| n.node_type == "corpus_input" && !n.bypassed());
     Ok(Preview {
         stamp: path.stamp()?,
         path,
         canvas: draft.snapshot_hash()?,
         steps,
         models: info.models,
-        has_text,
+        has_text: !info.table_only,
     })
 }
 

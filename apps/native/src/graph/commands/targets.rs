@@ -1,64 +1,36 @@
 //! A selection chooses outlets; the core resolves dependencies. Eligibility
 //! and the full canvas digest are checked once more inside the worker.
 use super::*;
-use workflow::Target;
+use textflow_core::TargetPreview;
 
 struct Preview {
-    targets: Vec<Target>,
+    scope: TargetPreview,
     labels: Vec<(String, String)>,
-    hash: String,
-    included: usize,
-    total: usize,
-    requires_text: bool,
-    models: Vec<String>,
     steps: String,
 }
-fn preview(
-    ws: &textflow_core::model::Workspace,
-    g: &workflow::Workflow,
-    marked: &[String],
-) -> anyhow::Result<Preview> {
-    let chosen: std::collections::HashSet<_> = marked.iter().map(String::as_str).collect();
-    let nodes = g
-        .nodes
-        .iter()
-        .filter(|n| chosen.contains(n.node_id.as_str()) && n.can_target())
-        .collect::<Vec<_>>();
-    ensure!(
-        !nodes.is_empty(),
-        "请选择有数据输出的节点。局部运行不写文件，可选择导出前的节点。"
-    );
-    let inner = g
-        .edges
-        .iter()
-        .filter(|e| {
-            chosen.contains(e.to_node.as_str()) && g.node(&e.to_node).is_some_and(Node::can_target)
-        })
-        .map(|e| e.from_node.as_str())
-        .collect::<std::collections::HashSet<_>>();
-    let mut targets = vec![];
-    let mut labels = vec![];
-    for n in nodes {
-        if inner.contains(n.node_id.as_str()) {
-            continue;
-        }
-        for port in n.outputs.iter().filter(|p| n.port_enabled(&p.port_id)) {
-            labels.push((
-                targets.len().to_string(),
-                if n.label == port.label {
-                    n.label.clone()
-                } else {
-                    format!("{} · {}", n.label, port.label)
-                },
-            ));
-            targets.push(Target::new(n, &port.port_id));
-        }
-    }
-    let scope = g.for_targets(&targets)?;
-    let info = ws
-        .inspect_workflow(&scope)
+
+fn preview(ws: &Workspace, g: &Workflow, marked: &[String]) -> anyhow::Result<Preview> {
+    let scope = ws
+        .preview_targets(g, marked)
         .map_err(|e| anyhow::anyhow!("{}", e.message))?;
-    let steps = info
+    let mut labels = Vec::with_capacity(scope.candidates().len());
+    for target in scope.candidates() {
+        let n = g.node(&target.node_id).context("目标节点不存在")?;
+        let p = n
+            .outputs
+            .iter()
+            .find(|p| p.port_id == target.port_id)
+            .context("目标端口不存在")?;
+        labels.push((
+            labels.len().to_string(),
+            if n.label == p.label {
+                n.label.clone()
+            } else {
+                format!("{} · {}", n.label, p.label)
+            },
+        ));
+    }
+    let steps = scope
         .levels
         .iter()
         .enumerate()
@@ -66,13 +38,8 @@ fn preview(
         .collect::<Vec<_>>()
         .join("\n");
     Ok(Preview {
-        targets,
+        scope,
         labels,
-        hash: g.snapshot_hash()?,
-        included: scope.nodes.len(),
-        total: g.nodes.len(),
-        requires_text: scope.nodes.iter().any(|n| n.node_type == "corpus_input"),
-        models: info.models,
         steps,
     })
 }
@@ -115,16 +82,13 @@ impl Studio {
     }
     fn show_targets(&mut self, plan: Preview, w: &mut Window, cx: &mut Context<Self>) {
         let Preview {
-            targets,
+            scope,
             labels,
-            hash,
-            included,
-            total,
-            requires_text,
-            models,
             steps,
         } = plan;
-        let choose = targets.len() > 1 && targets.iter().all(|t| t.node_id == targets[0].node_id);
+        let choose = scope.choose_one();
+        let included = scope.included_nodes;
+        let total = scope.total_nodes;
         let mut fields = vec![];
         if let Some(reason) = self.prefs.run_warning(&self.graph.draft) {
             fields.push(Item::note("本次使用原生算法", reason));
@@ -149,14 +113,16 @@ impl Studio {
             format!("{included} / {total} 个节点\n{steps}"),
         ));
         fields.push(Item::note("哪些结果会更新","把本次结果单独存为一条局部运行，保留原画布和历史。结果页将显示这次的表。不会执行其他分支或写出图表、表格文件和整份报告。"));
-        if requires_text && self.ws.corpus.is_empty() {
+        if scope.requires_text && self.ws.corpus.is_empty() {
             fields.push(Item::note("需要语料", "请先在语料库添加文档。"));
             self.show(Form::new("运行到这里", fields), w, cx);
             return;
         }
-        let missing = models
-            .into_iter()
+        let missing = scope
+            .models
+            .iter()
             .filter(|id| self.model_state(id) != textflow_models::State::Ready)
+            .cloned()
             .collect::<Vec<_>>();
         if !missing.is_empty() {
             fields.push(Item::note("还需要准备", self.semantic_model_list(&missing)));
@@ -183,20 +149,19 @@ impl Studio {
                 .detail("Shift+F5 · 只执行所选输出需要的步骤")
                 .commit(title, move |s, v, w, cx| {
                     ensure!(
-                        s.busy.is_none() && s.graph.draft.snapshot_hash()? == hash,
+                        s.busy.is_none() && s.graph.draft.snapshot_hash()? == scope.canvas_hash,
                         "画布已更改，请重新选择运行目标"
                     );
                     ensure!(
                         s.live_budget()?.usable_bytes != Some(0),
                         "可用内存不足，请先查看资源监控。"
                     );
-                    if choose {
-                        let i = field(&v, "output").parse::<usize>()?;
-                        let t = targets.get(i).context("请重新选择输出")?;
-                        s.start_targets(std::slice::from_ref(t), &hash, w, cx);
+                    let choice = if choose {
+                        Some(field(&v, "output").parse::<usize>()?)
                     } else {
-                        s.start_targets(&targets, &hash, w, cx);
-                    }
+                        None
+                    };
+                    s.start_targets(scope.request(choice)?, &scope.canvas_hash, w, cx);
                     Ok(())
                 }),
             w,

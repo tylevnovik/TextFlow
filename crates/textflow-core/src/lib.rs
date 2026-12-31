@@ -4,7 +4,9 @@ mod materialize;
 pub use textflow_kernels::runtime::{limit as thread_limit, prefer_threads};
 mod native;
 pub use native::concordance;
-pub use native::{BindingReport, InputPreview, Inspection, Issue, NodeBinding, inspect_workflow};
+pub use native::{
+    BindingReport, InputPreview, Inspection, Issue, NodeBinding, TargetPreview, inspect_workflow,
+};
 mod native_index;
 mod outcome;
 mod quick;
