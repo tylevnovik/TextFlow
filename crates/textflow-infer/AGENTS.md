@@ -5,6 +5,7 @@
 ## 按改动选择入口
 
 - `src/backend.rs` 选择引擎和分词线程池。`src/schedule.rs` 保留逻辑批次、统一分词和输出元数据。RTen 与 Windows 图执行使用补齐后的输入，动态量化不能跨逻辑批合并。
+- 普通 RTen 和并行 RTen 各在工作进程内复用一个有界线程池。并行版的分词、批次、图内矩阵运算共用线程。按原始行范围回填，保留词元和注意力预算。传输组宽不等于物理线程数。修改后跑 `specialized` 中的 `changing_group_widths` 和 `independent_batches`。
 - `src/specialized/weights/` 读取已核验的 ONNX 张量，每个张量只取一次。`src/specialized/layout.rs` 统一层形状、K/V/Q 顺序、末层 CLS 和分类头。装包按投影交给各后端，保持层序，避免另存整套权重。
 - CPU 在 `src/specialized/batches.rs` 分桶和复用线程工作区。在 `block.rs`、`linear.rs`、`attention.rs` 修改算子。保留可移植路径、硬件检测、尾块和标量参考对照。
 - Vulkan 在 `src/specialized/gpu/waves.rs` 分波，`scratch.rs` 分配整组工作缓冲并更新两个槽的绑定，`queue.rs` 管理提交和等待。共用激活与输出缓冲，只有主机读回、元数据和命令槽轮换。提交后出错必须排空队列，未能排空时禁止重用。着色器在 `spirv.rs`，设备探测和不安全调用集中在 `vk.rs`。

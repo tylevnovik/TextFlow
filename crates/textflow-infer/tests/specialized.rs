@@ -443,6 +443,43 @@ fn independent_batches_recover_source_order_without_combining_quantization_range
     }
 }
 
+#[test]
+#[ignore = "requires BGE INT8 and MiniLM XNLI in TEXTFLOW_MODEL_DIR"]
+fn changing_group_widths_keep_the_original_batches_on_one_pool() {
+    // A short tail, a skipped row and reused wide groups change which lanes
+    // can work. Compare the full rows, including metadata, to a serial oracle.
+    for id in ["bge-small-zh-v1.5-int8", "minilm-xnli"] {
+        let m = model(id).unwrap();
+        let mut rows = samples(m);
+        if m.task == Task::Embedding {
+            rows.insert(1, single(&"人 ".repeat(600)));
+        }
+        let batches: Vec<_> = (0..8)
+            .map(|i| {
+                let n = 1 + i % rows.len();
+                json!({"items": rows.iter().cycle().skip(i).take(n).collect::<Vec<_>>()})
+            })
+            .collect();
+        let serial = infer(m, Backend::Rten, "1", &batches);
+        let sizes = [1, 4, 2, 8, 3, 1, 8];
+        let frames: Vec<_> = sizes
+            .iter()
+            .map(|&n| json!({"batches": &batches[..n]}))
+            .collect();
+        for width in ["1", "3", "6"] {
+            let actual = infer(m, Backend::RtenParallel, width, &frames);
+            assert_eq!(actual.len(), frames.len());
+            for (n, result) in sizes.into_iter().zip(&actual) {
+                let expected: Vec<_> = serial[..n].iter().flatten().collect();
+                assert!(
+                    json!(result) == json!(expected),
+                    "{id}, {width} threads, {n} batches"
+                );
+            }
+        }
+    }
+}
+
 fn try_probe_gpu(m: &Model) -> bool {
     let Ok(directory) = std::env::var("TEXTFLOW_MODEL_DIR") else {
         return false;
