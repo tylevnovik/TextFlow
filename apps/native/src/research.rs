@@ -1,6 +1,7 @@
 use super::*;
 mod evidence;
 mod inspector;
+mod profile;
 #[derive(Default)]
 pub struct History {
     pub index: usize,
@@ -264,6 +265,7 @@ impl Studio {
                         .on_click(cx.listener(|s, _, w, cx| s.read_artifact(true, w, cx))),
                 )
             })
+            .when(self.can_profile(), |d| d.child(self.profile_button(p, cx)))
             .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
             .when(tab == 0, |d| d.child(attempts()))
             .when(wide || (tab != 0 && tab != 4), |d| d.child(tiny(hint, p)))

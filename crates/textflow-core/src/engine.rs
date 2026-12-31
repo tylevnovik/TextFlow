@@ -33,6 +33,7 @@ pub enum Action {
     StoreTableSource,
     ListRunAttempts,
     TraceEvidence,
+    ProfileArtifact,
     PinEvidence,
     RunWorkflow,
     ExportProject,
@@ -100,6 +101,7 @@ impl Action {
                 | Self::InspectTableSource
                 | Self::StoreTableSource
                 | Self::TraceEvidence
+                | Self::ProfileArtifact
                 | Self::PinEvidence
                 | Self::InstallModel
                 | Self::VerifyModel
@@ -139,6 +141,7 @@ impl Action {
                     | Self::ListRunArtifacts
                     | Self::ListRunAttempts
                     | Self::TraceEvidence
+                    | Self::ProfileArtifact
                     | Self::InspectSources
                     | Self::InspectTableSource
                     | Self::LoadTable
@@ -674,6 +677,7 @@ impl Engine {
                         Action::LoadResult
                             | Action::LoadQuickTable
                             | Action::LoadTable
+                            | Action::ProfileArtifact
                             | Action::LoadArtifactPreview
                             | Action::LoadArtifactPayload
                             | Action::ListRunArtifacts

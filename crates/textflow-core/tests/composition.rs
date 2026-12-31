@@ -19,6 +19,8 @@ mod network;
 mod plugin;
 #[path = "composition/presentation.rs"]
 mod presentation;
+#[path = "composition/profile.rs"]
+mod profile;
 #[path = "composition/resume.rs"]
 mod resume;
 #[path = "composition/standardize.rs"]

@@ -133,6 +133,7 @@ pub(crate) fn dispatch(
             | ExportDictionarySheet
             | ImportProjectFiles
             | ListRunAttempts
+            | ProfileArtifact
             | TraceEvidence
             | PinEvidence
             | InspectTableSource
@@ -180,6 +181,9 @@ pub(crate) fn dispatch(
             match action {
                 SaveProject => projects::save(dir, p, session),
                 ListRunAttempts => pipeline::attempts::list(&cfg.workspace, dir, key),
+                ProfileArtifact => {
+                    evidence::profile::run(src, p, Task::start(&session.control, emit))
+                }
                 TraceEvidence | PinEvidence => evidence::trace(
                     &cfg.workspace,
                     src,

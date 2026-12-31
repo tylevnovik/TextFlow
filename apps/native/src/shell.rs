@@ -609,6 +609,7 @@ impl Studio {
             Op::ListProjectTemplates => self.template_form(v, w, cx),
             Op::ListImportTemplates => self.import_template_form(v, w, cx),
             Op::ListRunAttempts => self.attempts_detail(&v, w, cx),
+            Op::ProfileArtifact => self.profile_detail(v, w, cx),
             Op::TraceEvidence => self.trace_detail(v, w, cx),
             Op::PinEvidence => {
                 self.notice.done(format!(
@@ -1032,6 +1033,9 @@ impl Studio {
                 "b" => self.collapse(cx),
                 "d" if self.page == Page::Results && self.can_compare_counts() => {
                     self.compare_counts(w, cx)
+                }
+                "u" if e.keystroke.modifiers.shift && self.can_profile() => {
+                    self.request_profile(w, cx)
                 }
                 "e" if e.keystroke.modifiers.shift && self.can_trace() => self.request_trace(w, cx),
                 "e" if self.page == Page::Results => self.open_evidence(w, cx),

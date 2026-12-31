@@ -1,8 +1,7 @@
 //! Follow one archived document through all materialized outputs of this run.
 //! No comparisons with today's words, names, document list or most recent graph.
 use super::*;
-use serde::de::{Deserializer, SeqAccess, Visitor};
-use std::{fmt, marker::PhantomData};
+use crate::table::stream::scan;
 mod counts;
 use counts::{Counts, Tokens};
 const MAX_VISITED: usize = 8_000_000;
@@ -67,38 +66,6 @@ pub(super) fn document_fields<'a>(
     })
 }
 
-/// Consume one array element at a time even for wide embeddings and large
-/// collections. Decompression, parsing and origin walking are cancellable.
-struct Scan<'a, T, F>(&'a RunControl, F, PhantomData<T>);
-impl<'de, T: DeserializeOwned, F: FnMut(usize, T) -> Result<()>> Visitor<'de> for Scan<'_, T, F> {
-    type Value = usize;
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("已归档的记录数组")
-    }
-    fn visit_seq<A: SeqAccess<'de>>(mut self, mut seq: A) -> Result<usize, A::Error> {
-        let mut index = 0;
-        while let Some(row) = seq.next_element::<T>()? {
-            if index % 128 == 0 {
-                self.0.check().map_err(serde::de::Error::custom)?;
-            }
-            (self.1)(index, row).map_err(serde::de::Error::custom)?;
-            index += 1;
-        }
-        Ok(index)
-    }
-}
-fn scan<T: DeserializeOwned>(
-    reader: impl Read,
-    control: &RunControl,
-    callback: impl FnMut(usize, T) -> Result<()>,
-) -> Result<usize> {
-    let mut data = serde_json::Deserializer::from_reader(BufReader::new(reader));
-    let result = data.deserialize_seq(Scan(control, callback, PhantomData));
-    control.check()?;
-    let n = result?;
-    data.end()?;
-    Ok(n)
-}
 #[derive(Default)]
 struct Hits {
     rows: Ids,

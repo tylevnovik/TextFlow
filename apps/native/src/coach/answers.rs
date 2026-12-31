@@ -226,8 +226,49 @@ fn asks_for_figure(query: &str) -> bool {
         .any(|s| query.contains(s))
 }
 
+fn asks_for_profile(query: &str) -> bool {
+    [
+        "整表概况",
+        "缺失率",
+        "多少缺失",
+        "缺了多少",
+        "不同值",
+        "整张表的平均",
+        "整列的平均",
+        "列统计",
+    ]
+    .iter()
+    .any(|x| query.contains(x))
+        && [
+            "怎么",
+            "如何",
+            "哪里",
+            "为什么",
+            "能否",
+            "多少",
+            "什么意思",
+            "？",
+            "?",
+        ]
+        .iter()
+        .any(|x| query.contains(x))
+}
+
 pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
     use Question::*;
+    if s.editor.is_none() && asks_for_profile(query) {
+        let action = if s.can_profile() {
+            "按 Ctrl+Shift+U 打开「整表概况」，选择想核对的列。"
+        } else {
+            "打开已运行的分析结果。也能在工作流点节点的眼睛，选输入或输出，点「预览产物」。看到表格后按 Ctrl+Shift+U。"
+        };
+        return Some(Answer::new(
+            "先核对整张表",
+            format!(
+                "{action}\n\n它会读取这次运行的全部行。空值、空白文本和没有这个字段的行会分开列出。平均值只统计数值，编号样的文本不会自动参与。"
+            ),
+        ));
+    }
     if s.editor.is_none() && asks_for_figure(query) {
         let answer = Answer::new(
             "从一张表做词云和排行",
@@ -1484,6 +1525,9 @@ mod tests {
 
     #[test]
     fn figure_help_keeps_direct_commands_and_general_chart_questions_separate() {
+        assert!(asks_for_profile("怎么查某一列的缺失率？"));
+        assert!(!asks_for_profile("添加处理缺失值"));
+        assert!(!asks_for_profile("列统计"));
         assert!(asks_for_figure("已有词频表怎么做词云？"));
         assert!(asks_for_figure("排行图的权重选哪列"));
         assert!(!asks_for_figure("添加词云图"));

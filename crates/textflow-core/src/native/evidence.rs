@@ -26,6 +26,7 @@ use textflow_compute::{
 };
 
 mod forward;
+pub(super) mod profile;
 mod related;
 pub(super) const MAX_LINKS: usize = 400_000;
 const MAX_PIN: usize = 96 << 20;

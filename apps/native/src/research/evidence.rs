@@ -95,7 +95,7 @@ fn detail(row: &Value, full: bool) -> String {
     text.join("\n")
 }
 impl Studio {
-    fn trace_origin(&self) -> Option<(&Value, &Value)> {
+    pub(super) fn trace_origin(&self) -> Option<(&Value, &Value)> {
         let pr = self.project()?;
         match self.page {
             Page::Results

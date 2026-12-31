@@ -1146,6 +1146,7 @@ impl Studio {
                     .on_click(cx.listener(|s, _, w, cx| s.reuse_result(w, cx))),
                 ))
             })
+            .when(self.can_profile(), |d| d.child(self.profile_button(p, cx)))
             .when(self.can_trace(), |d| d.child(self.trace_button(p, cx)))
             .when(self.evidence_target().is_some(), |d| {
                 let reader = if wide {

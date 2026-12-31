@@ -666,9 +666,30 @@ impl Host {
             "mapping inspector must expose both its input and output"
         );
         self.frame("compact-table-inspector", cx).await?;
+        self.submit(cx).await?;
+        ensure!(
+            self.update(cx, |s, _, _| s.page == Page::History
+                && s.history.tab == 4
+                && s.can_profile())?,
+            "inspector must open the actual saved table"
+        );
+        self.frame("compact-inspected-table", cx).await?;
+        self.click("profile-artifact", 0, cx)?;
+        self.ready(cx).await?;
+        self.enter("profile_column", "weight", cx)?;
+        ensure!(
+            self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                .form
+                .fields
+                .iter()
+                .any(|v| v.value.contains("仅计 13 个数值"))))?,
+            "archived weight column missing"
+        );
+        self.frame("compact-archived-profile", cx).await?;
         self.key("escape", cx)?;
         self.ready(cx).await?;
         self.update(cx, |s, w, cx| {
+            s.go(Page::Workflow, w, cx);
             s.graph.center(&source);
             w.focus(&s.focus, cx);
             s.edit_node(w, cx)
@@ -696,7 +717,11 @@ impl Host {
         self.key("escape", cx)?;
         self.key("ctrl-z", cx)?;
         self.ready(cx).await?;
-        self.update(cx, |s, w, cx| s.go(Page::History, w, cx))?;
+        self.update(cx, |s, w, cx| {
+            s.go(Page::History, w, cx);
+            // The inspector intentionally leaves the last artifact open.
+            s.run_tab(0, w, cx);
+        })?;
         for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
             capture::resize(self.h, size, cx).await?;
             self.frame(&format!("{prefix}-history-receipts"), cx)

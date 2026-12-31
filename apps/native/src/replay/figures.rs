@@ -1164,6 +1164,42 @@ impl Host {
             Ok(())
         })??;
         self.frame("compact-grid-runs", cx).await?;
+        self.update(cx, |s, w, cx| {
+            s.go(Page::Results, w, cx);
+            s.choose_result("frequency_table".into(), w, cx);
+        })?;
+        for (prefix, size) in [("desktop", (1280., 800.)), ("compact", (724., 501.))] {
+            capture::resize(self.h, size, cx).await?;
+            self.ready(cx).await?;
+            self.frame(&format!("{prefix}-profile-tools"), cx).await?;
+            self.click("profile-artifact", 0, cx)?;
+            self.ready(cx).await?;
+            self.enter("profile_column", "tf", cx)?;
+            self.frame(&format!("{prefix}-profile"), cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                    .form
+                    .fields
+                    .iter()
+                    .any(
+                        |v| v.value.contains("仅计 398 个数值") && v.value.contains("最大 112")
+                    )))?,
+                "profile should be calculated over the saved table, not the preview"
+            );
+            self.submit(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| e
+                    .form
+                    .fields
+                    .iter()
+                    .any(|v| v.value.contains("上次输出 · 398 行")
+                        && v.value.matches("最大 112").count() == 2)))?,
+                "profile comparison lost selection"
+            );
+            self.frame(&format!("{prefix}-profile-diff"), cx).await?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+        }
         Ok(())
     }
 }

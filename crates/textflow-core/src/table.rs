@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 pub use textflow_files::clipboard_row;
 use textflow_kernels::runtime;
 mod packed;
+pub mod profile;
+pub(crate) mod stream;
 pub use packed::Changes;
 pub(crate) use packed::Counts;
 pub(crate) use packed::MIN_ROWS;
