@@ -1,6 +1,7 @@
 //! Paired observations are the evidence. Never substitute a missing cell
 //! with a zero or report a constant variable as uncorrelated.
 use super::Operation;
+use crate::frame::standardize::{center, sum};
 use crate::{
     RunControl,
     frame::{Frame, MAX_CELLS, Origin, check_step, list, missing, names, number, text},
@@ -62,45 +63,6 @@ fn midranks(data: &mut [f64]) {
     }
 }
 
-fn sum(xs: impl Iterator<Item = f64>) -> f64 {
-    let mut total: f64 = 0.;
-    let mut residue = 0.;
-    for x in xs {
-        let t = total + x;
-        residue += if total.abs() >= x.abs() {
-            (total - t) + x
-        } else {
-            (x - t) + total
-        };
-        total = t;
-    }
-    total + residue
-}
-
-/// Translation before scaling protects small differences on a large offset.
-/// Fall back to half-scale subtraction when opposite finite signs overflow.
-fn center(data: &mut [f64]) -> bool {
-    let origin = data[0];
-    let factor = if data.iter().all(|x| (*x - origin).is_finite()) {
-        1.
-    } else {
-        0.5
-    };
-    let mut peak: f64 = 0.;
-    for v in &mut *data {
-        *v = *v * factor - origin * factor;
-        peak = peak.max(v.abs());
-    }
-    if peak == 0. {
-        return false;
-    }
-    let mean = sum(data.iter().map(|v| v / peak)) / data.len() as f64;
-    for v in data {
-        *v = *v / peak - mean;
-    }
-    true
-}
-
 fn coefficient(
     a: &mut [f64],
     b: &mut [f64],
@@ -114,7 +76,7 @@ fn coefficient(
         midranks(a);
         midranks(b);
     }
-    if !center(a) || !center(b) {
+    if center(a).is_none() || center(b).is_none() {
         return (None, "变量为常数");
     }
     let denominator = (sum(a.iter().map(|x| x * x)) * sum(b.iter().map(|x| x * x))).sqrt();

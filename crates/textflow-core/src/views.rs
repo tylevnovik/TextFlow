@@ -33,7 +33,7 @@ pub(crate) fn bind_correlation_heatmap(c: &mut Value) {
 pub use promote::{BranchEdit, HISTORY_ROW_LIMIT, chart_kinds, history_indices, reuse_kinds};
 pub use reviews::review_choices;
 mod schema;
-pub use frame::column_slot;
+pub use frame::{column_slot, multiple_columns};
 pub(crate) use schema::inherited_ports;
 pub use schema::{input_columns, input_schema};
 pub use textflow_compute::frame::STEPS as TABLE_STEPS;

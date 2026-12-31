@@ -702,7 +702,7 @@ pub(super) fn save(
         }
         return Ok(true);
     }
-    if (kind, key) == ("correlate_columns", "numeric_columns")
+    if textflow_core::views::multiple_columns(kind, key)
         && let Some(submitted) = data[key].as_array()
     {
         let keys = submitted.iter().map(string).collect::<Vec<_>>();

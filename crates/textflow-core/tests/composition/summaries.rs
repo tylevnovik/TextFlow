@@ -187,7 +187,8 @@ fn distinct_group_ports_share_computation_without_overwriting_each_other() -> Re
     assert_eq!(c.stored("document_group_summary")?, second);
     assert!(c.last()["execution_plan"]["analysis_outputs"]["topic_summary_table"].is_null());
     assert!(
-        !c.ws.current_project
+        !c.ws
+            .current_project
             .as_ref()
             .unwrap()
             .result_counts

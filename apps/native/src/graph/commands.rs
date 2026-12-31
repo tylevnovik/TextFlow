@@ -322,7 +322,9 @@ impl Studio {
                 panels::edit(&mut items, g, n, config);
             }
             for item in &mut items {
-                if n.node_type == "correlate_columns" && item.key == "numeric_columns" {
+                if textflow_core::views::multiple_columns(&n.node_type, &item.key)
+                    && (!columns[0].is_empty() || n.node_type == "correlate_columns")
+                {
                     let values = field(config, &item.key)
                         .split([',', '，', '\n'])
                         .map(str::trim)

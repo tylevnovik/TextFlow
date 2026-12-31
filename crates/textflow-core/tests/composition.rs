@@ -17,6 +17,8 @@ mod library;
 mod plugin;
 #[path = "composition/resume.rs"]
 mod resume;
+#[path = "composition/standardize.rs"]
+mod standardize;
 #[path = "composition/summaries.rs"]
 mod summaries;
 

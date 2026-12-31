@@ -218,6 +218,7 @@ impl Studio {
             "losses" => "未进入结果的文档",
             "selected" => "本表选集",
             "upstream" => "直接上游选集",
+            "scale_scope" => "组内有效记录与原文",
             _ => "记录来源与原文",
         };
         let total = v["row_count"].as_u64().unwrap_or_default() as usize;
@@ -259,7 +260,31 @@ impl Studio {
         }
         if mode != "losses" {
             if mode != "evidence" {
-                actions.push(("evidence".into(), "查看贡献记录和原文".into()));
+                actions.push((
+                    "evidence".into(),
+                    if mode == "scale_scope" {
+                        "返回原值的贡献记录和原文"
+                    } else {
+                        "查看贡献记录和原文"
+                    }
+                    .into(),
+                ));
+            }
+            if mode == "evidence" {
+                let mut added = std::collections::HashSet::new();
+                for step in rows(&v["steps"]) {
+                    let id = field(step, "artifact_id");
+                    let column = field(step, "scale_field");
+                    if !column.is_empty() && added.insert(id) {
+                        actions.push((
+                            format!("scope-{id}"),
+                            format!(
+                                "查看「{column}」的组内有效记录 · {}",
+                                results::result_name(field(step, "key"))
+                            ),
+                        ));
+                    }
+                }
             }
             if mode != "selected" {
                 actions.push(("selected".into(), "预览本表选集".into()));
@@ -287,7 +312,7 @@ impl Studio {
             }
         }
         let mut documents = vec![];
-        if matches!(mode, "evidence" | "losses") {
+        if matches!(mode, "evidence" | "losses" | "scale_scope") {
             for (i, r) in items.iter().enumerate() {
                 let id = field(r, "doc_id");
                 let run = field(r, "run_id");
@@ -383,6 +408,10 @@ impl Studio {
                         }
                         _ => {
                             match action {
+                                a if a.starts_with("scope-") => {
+                                    query["mode"] = "scale_scope".into();
+                                    query["scope_id"] = a[6..].into();
+                                }
                                 a if a.starts_with("related-") => {
                                     query["mode"] = "related".into();
                                     query["target_key"] = a[8..].into();

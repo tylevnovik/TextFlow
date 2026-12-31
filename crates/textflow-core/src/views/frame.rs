@@ -190,6 +190,43 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
                 invalid(),
             ],
         ),
+        "standardize_values" => (
+            "在整张表或各组内换算一个数值列，保留原值、有效行数、基准值、除数与缺值原因。",
+            vec![
+                col("value_field", "要换算的列"),
+                param(
+                    "group_by",
+                    "按哪些列分组",
+                    json!(""),
+                    "留空使用整张输入表。绘制热图时，选行名列可以在每行内换算。",
+                ),
+                choice(
+                    "scale_method",
+                    "换算方法",
+                    &[
+                        ("ask", "请选择统计口径"),
+                        ("population", "总体标准分 · 方差除以 n"),
+                        ("sample", "样本标准分 · 方差除以 n−1"),
+                        ("minmax", "极差归一 · 最小值到最大值映射为 0 到 1"),
+                        ("share", "组内占比 · 非负可加值除以组内合计"),
+                    ],
+                ),
+                choice(
+                    "scale_missing",
+                    "遇到缺失值",
+                    &[
+                        ("error", "停止并指出缺值行"),
+                        ("keep", "不计入分母，原行保留空值"),
+                    ],
+                ),
+                param(
+                    "new_field",
+                    "结果列名",
+                    json!("scaled"),
+                    "同时生成同前缀的 _n、_offset、_divisor、_method、_status 列。",
+                ),
+            ],
+        ),
         "aggregate_rows" | "pivot_rows" => {
             let mut params = vec![
                 param(
@@ -304,9 +341,21 @@ pub(super) fn spec(kind: &str) -> (&'static str, Vec<Value>) {
     }
 }
 
+pub fn multiple_columns(kind: &str, key: &str) -> bool {
+    matches!(
+        (kind, key),
+        ("correlate_columns", "numeric_columns")
+            | (
+                "standardize_values" | "aggregate_rows" | "pivot_rows",
+                "group_by"
+            )
+    )
+}
+
 pub fn column_slot(kind: &str, key: &str) -> Option<usize> {
     match (kind, key) {
-        ("correlate_columns", "numeric_columns") => Some(0),
+        _ if multiple_columns(kind, key) => Some(0),
+        ("standardize_values", "value_field") => Some(0),
         (
             "matrix_study",
             "id_field"

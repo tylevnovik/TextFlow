@@ -41,6 +41,21 @@ impl Schema {
             | "result_gate" | "conditional_router" | "manual_review_gate" => {
                 out = a.as_ref().clone();
             }
+            "standardize_values" => {
+                out = a.as_ref().clone();
+                let name = get("new_field");
+                let metric = match get("scale_method") {
+                    "population" => Metric::PopulationScore,
+                    "sample" => Metric::SampleScore,
+                    "share" => Metric::ScaledShare,
+                    "minmax" => Metric::ScaledRange,
+                    _ => return,
+                };
+                out.insert(name.into(), metric);
+                out.insert(format!("{name}_n"), Metric::ScaleCount);
+                out.insert(format!("{name}_offset"), Metric::ScaleOffset);
+                out.insert(format!("{name}_divisor"), Metric::ScaleDivisor);
+            }
             "word_cloud" | "ranking_chart" => {
                 if let Some(&m) = a.get("weight") {
                     Arc::make_mut(&mut self.measures).insert("weight".into(), m);

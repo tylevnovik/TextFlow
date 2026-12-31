@@ -117,10 +117,40 @@ impl Walk<'_> {
             if let Some(a) = header(run, &key) {
                 let n = field(a, "node_id");
                 let op = &run["execution_plan"]["operations"][format!("@{n}")]["details"];
-                self.proof.steps.push(
-                    json!({"run_id":rid,"key":key,"node_id":n,"artifact_id":a["artifact_id"],
-                    "rows":ids,"total":a["row_count"],"exclusions":op["exclusions"]}),
-                );
+                let mut step = json!({"run_id":rid,"key":key,"node_id":n,"artifact_id":a["artifact_id"],
+                    "total":a["row_count"],"exclusions":op["exclusions"]});
+                let mut ids = ids;
+                if result_base(&key) == "standardized_rows" && op["denominator_scope"] == "group" {
+                    let name = field(op, "new_field");
+                    step["scale_field"] = name.into();
+                    if self.proof.query["mode"] == "scale_scope"
+                        && self.proof.query["scope_id"] == a["artifact_id"]
+                    {
+                        let table = data(self.db, run, &key)?;
+                        ids = textflow_compute::frame::scale_contributors(
+                            &table,
+                            op,
+                            &ids,
+                            self.control,
+                        )?;
+                        step["scope_expanded"] = true.into();
+                        let by = rows(&op["group_by"])
+                            .iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join("、");
+                        let scope = if by.is_empty() {
+                            "全表".into()
+                        } else {
+                            format!("按 {by} 分组")
+                        };
+                        self.proof.notes.insert(format!("已展开「{name}」的计算范围（{scope}）。只计入「{}」有有效数值的行。贡献次数指这些行对应的原文命中次数。",field(op,"value_field")));
+                    } else {
+                        self.proof.notes.insert(format!("「{name}」当前追溯原值。要核对标准化的基准值和除数，请选择查看该列的组内有效记录。"));
+                    }
+                }
+                step["rows"] = json!(ids);
+                self.proof.steps.push(step);
                 if a["has_origins"] == true {
                     if result_base(&key) == "institution_group_summary" {
                         self.proof.notes.insert("回查的是分组内全部文档，包括缺少机构及未通过单元门槛的文档。每篇在该组内只计一次。".into());
@@ -235,8 +265,10 @@ pub(super) fn trace(
     );
     let mode = p["mode"].as_str().unwrap_or("evidence");
     ensure!(
-        matches!(mode, "evidence" | "selected" | "losses" | "upstream")
-            || (!save && mode == "related"),
+        matches!(
+            mode,
+            "evidence" | "selected" | "losses" | "upstream" | "scale_scope"
+        ) || (!save && mode == "related"),
         "回查方式无效"
     );
     let (start, ids) = if mode == "losses" {
@@ -263,7 +295,14 @@ pub(super) fn trace(
         task.step(0.15, "按共同输入行关联图表")?;
         return related::trace(&db, run, p, ids, task.control);
     }
-    let query = json!({"run_id":rid,"result_key":key,"artifact_id":a["artifact_id"],"mode":mode,"indices":ids});
+    let mut query = json!({"run_id":rid,"result_key":key,"artifact_id":a["artifact_id"],"mode":mode,"indices":ids});
+    if mode == "scale_scope" {
+        ensure!(
+            !field(p, "scope_id").is_empty(),
+            "请先选择要核对的标准化结果"
+        );
+        query["scope_id"] = p["scope_id"].clone();
+    }
     let mut walk = Walk {
         workspace,
         source,
@@ -314,6 +353,10 @@ pub(super) fn trace(
     } else {
         walk.schedule(rid, &start, ids)?;
         walk.walk()?;
+        ensure!(
+            mode != "scale_scope" || walk.proof.steps.iter().any(|s| s["scope_expanded"] == true),
+            "所选标准化结果不在本次记录的来源中"
+        );
     }
     let proof = walk.proof;
     task.step(0.78, "核对选集与可固定的证据")?;
@@ -366,7 +409,8 @@ pub(super) fn trace(
                 .filter_map(|v| v.as_u64().map(|n| n + 1))
                 .collect();
             *step = json!({"run_id":step["run_id"],"key":step["key"],"artifact_id":step["artifact_id"],
-                "total":step["total"],"selected":indices.len(),"examples":first,"exclusions":step["exclusions"]});
+                "total":step["total"],"selected":indices.len(),"examples":first,"exclusions":step["exclusions"],
+                "scale_field":step["scale_field"],"scope_expanded":step["scope_expanded"]});
         }
         return Ok(
             json!({"project_id":pid,"query":proof.query,"steps":steps,"notes":proof.notes,
@@ -383,6 +427,8 @@ pub(super) fn trace(
     let id = store::id("table-src");
     let title = if matches!(mode, "selected" | "upstream") {
         "选集"
+    } else if mode == "scale_scope" {
+        "组内有效记录的证据"
     } else {
         "证据"
     };

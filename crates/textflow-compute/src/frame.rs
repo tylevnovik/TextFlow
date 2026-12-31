@@ -13,7 +13,9 @@ pub(crate) use combine::join_keys;
 pub use combine::{JoinForecast, forecast_join};
 mod derive;
 mod meaning;
+mod standardize;
 pub use meaning::Schema;
+pub use standardize::scale_contributors;
 pub mod object;
 #[cfg(test)]
 mod tests;
@@ -31,6 +33,7 @@ pub const STEPS: &[(&str, &str, &str)] = &[
     ("sort_rows", "排序与截取", "sorted_rows"),
     ("unique_rows", "按键去重", "unique_rows"),
     ("derive_column", "计算新列", "derived_rows"),
+    ("standardize_values", "组内标准化", "standardized_rows"),
     ("aggregate_rows", "分组汇总", "grouped_rows"),
     ("append_rows", "纵向追加", "appended_rows"),
     ("pivot_rows", "长表转宽表", "pivoted_rows"),
@@ -276,6 +279,7 @@ pub fn transform(
         "convert_column" | "fill_missing" | "derive_column" => {
             derive::calculate(kind, left, cfg, control)?
         }
+        "standardize_values" => standardize::run(left, cfg, control)?,
         "filter_rows" => filter(left, cfg, control)?,
         "sort_rows" => sort(left, cfg, control)?,
         "unique_rows" | "term_set" => aggregate::unique(left, cfg, kind == "term_set", control)?,
