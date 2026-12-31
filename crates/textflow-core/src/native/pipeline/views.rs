@@ -374,12 +374,7 @@ pub(super) fn run(
     emit: &mut dyn FnMut(Progress),
 ) -> Result<Value> {
     let plan = target.plan;
-    let key = plan
-        .access
-        .as_ref()
-        .context("请打开表格所属项目")?
-        .1
-        .as_str();
+    let key = plan.project().access().context("请打开表格所属项目")?.1;
     let clock = Instant::now();
     let started = store::now()?;
     let check = || target.control.check();

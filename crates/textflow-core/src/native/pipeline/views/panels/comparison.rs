@@ -79,7 +79,7 @@ impl Settings {
             let mut known: Option<textflow_files::metrics::Metric> = None;
             for n in &sources {
                 let info = crate::views::input_schema(&plan.graph, &n.node_id, 0, |id| {
-                    plan.history_headers.get(id).cloned().unwrap_or_default()
+                    plan.project().schema(id).cloned().unwrap_or_default()
                 });
                 if let Some(&metric) = info.measures.get(key) {
                     if let Some(previous) = known {

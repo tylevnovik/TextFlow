@@ -80,7 +80,7 @@ impl Plan {
                 let id = crate::model::field(&n.config, "artifact_id");
                 let title = if id.is_empty() {
                     "嵌入工作流的表格".into()
-                } else if let Some(source) = self.sources.get(id) {
+                } else if let Some(source) = self.project().source(id) {
                     if let Some(count) = source.rows {
                         b.settings.insert("接入时行数".into(), count.to_string());
                     }

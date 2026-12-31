@@ -8,6 +8,7 @@ pub(super) mod dictionary;
 #[cfg(test)]
 mod parameter_tests;
 mod paths;
+mod project;
 mod schedule;
 mod semantics;
 use crate::{
@@ -105,12 +106,7 @@ pub struct Plan {
     pub(super) dictionaries: dictionary::Routing,
     kinds: HashMap<String, usize>,
     pub options: Options,
-    pub(super) history_runs: HashMap<String, String>,
-    pub(super) sources: HashMap<String, crate::native::table_source::Description>,
-    pub(super) history_headers: HashMap<String, crate::views::Schema>,
-    pub(super) review_sets:
-        HashMap<String, std::result::Result<textflow_compute::frame::Frame, String>>,
-    pub(super) access: Option<(std::path::PathBuf, String)>,
+    project: project::ProjectBindings,
     /// A table that consumes derived or external rows executes after the text passes.
     /// Keep the exact node id (including second and later joins) beside each binding.
     pub(super) after: HashMap<String, textflow_compute::TableStep>,
@@ -225,11 +221,7 @@ impl Plan {
             slots: HashMap::new(),
             streams: Default::default(),
             options: Options::default(),
-            access: None,
-            review_sets: HashMap::new(),
-            history_runs: HashMap::new(),
-            sources: HashMap::new(),
-            history_headers: HashMap::new(),
+            project: Default::default(),
             after: HashMap::new(),
             prerequisites: Default::default(),
         };

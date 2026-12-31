@@ -71,11 +71,7 @@ fn scope<'a>(plan: &'a Plan, source: &'a Node) -> String {
                 } else if crate::native::table_source::is_input(id) {
                     format!("项目数据源 {id}")
                 } else {
-                    let run = plan
-                        .history_runs
-                        .get(id)
-                        .map(String::as_str)
-                        .unwrap_or("未标明");
+                    let run = plan.project().history_run(id).unwrap_or("未标明");
                     let range = if field(&n.config, "history_rows").is_empty() {
                         "整表"
                     } else {

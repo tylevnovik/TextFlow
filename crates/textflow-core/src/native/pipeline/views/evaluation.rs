@@ -275,7 +275,7 @@ impl Flow<'_> {
             let data = match kind {
                 "table_input" if crate::native::table_source::is_input(field(c, "artifact_id")) => {
                     let (workspace, project) =
-                        plan.access.as_ref().context("需要打开表格所属项目")?;
+                        plan.project().access().context("需要打开表格所属项目")?;
                     crate::native::table_source::read(
                         self.db,
                         workspace,
@@ -288,8 +288,8 @@ impl Flow<'_> {
                     let names = if field(c, "artifact_id").is_empty() {
                         crate::views::pasted_columns(field(c, "table_text"))?
                     } else {
-                        plan.history_headers
-                            .get(field(c, "artifact_id"))
+                        plan.project()
+                            .schema(field(c, "artifact_id"))
                             .map(|s| s.columns.clone())
                             .unwrap_or_default()
                     };
@@ -316,12 +316,7 @@ impl Flow<'_> {
                     f
                 }
                 "apply_review" => {
-                    let ready = plan
-                        .review_sets
-                        .get(field(c, "review_set"))
-                        .context("没有核定版本")?
-                        .as_ref()
-                        .map_err(|msg| anyhow::anyhow!("{msg}"))?;
+                    let ready = plan.project().review(field(c, "review_set"))?;
                     frame::transform(kind, c, &args[0], Some(ready), control)?
                 }
                 "map_terms" => map_frame(&args[0], c, control)?,

@@ -178,7 +178,7 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
     if let Some(pr) = ws.and_then(|w| w.current_project.as_ref())
         && !pr.table_sources.is_empty()
     {
-        plan.bind_sources(&pr.table_sources);
+        plan.describe_sources(&pr.table_sources);
     }
     let mut bindings = plan.bindings();
     for (id, msg) in &invalid {

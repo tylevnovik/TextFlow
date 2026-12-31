@@ -19,7 +19,7 @@ impl Plan {
             let kind = node.node_type.as_str();
             let cfg = &node.config;
             if kind == "table_input" {
-                if let Some(source) = self.history_headers.get(field(cfg, "artifact_id")) {
+                if let Some(source) = self.project().schema(field(cfg, "artifact_id")) {
                     for port in &node.outputs {
                         let key = self.result_key(node, &port.port_id);
                         if let Some(&idx) = indexes.get(key.as_str()) {

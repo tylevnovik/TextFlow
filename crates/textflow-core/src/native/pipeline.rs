@@ -204,9 +204,8 @@ pub fn execute(
         let clock = Instant::now();
         let mut plan =
             compile(m, variant, p)?.bind_ready(db, &plugin_workspace, plugin_cache, failed)?;
-        plan.access = Some((plugin_workspace.clone(), key.to_owned()));
         plan.verify_resume(db)?;
-        plan.bind_project_inputs(m);
+        plan.bind_project_inputs(m, &plugin_workspace, key);
         let incremental = p["run_mode"] == "incremental"
             || variant["variant_index"].as_u64().is_some_and(|i| i > 0);
         if plan.table_only() {
