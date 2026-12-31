@@ -420,10 +420,27 @@ mod tests {
     fn workflow_suite_clears_user_settings_and_runs_ignored_tests() {
         let cmd = workflow_command(true);
         let args: Vec<_> = cmd.get_args().map(|arg| arg.to_str().unwrap()).collect();
-        assert!(args.ends_with(&["--release", "--", "--ignored", "--nocapture", "--skip", "field_cases::"]));
+        assert!(args.ends_with(&[
+            "--release",
+            "--",
+            "--ignored",
+            "--nocapture",
+            "--skip",
+            "field_cases::"
+        ]));
         assert_eq!(
-            args.windows(2).filter_map(|w| (w[0] == "--test").then_some(w[1])).collect::<Vec<_>>(),
-            ["standalone", "native_samples", "migration", "wasm_plugins", "composition", "semantic_workflow", "keyword_workflow"]
+            args.windows(2)
+                .filter_map(|w| (w[0] == "--test").then_some(w[1]))
+                .collect::<Vec<_>>(),
+            [
+                "standalone",
+                "native_samples",
+                "migration",
+                "wasm_plugins",
+                "composition",
+                "semantic_workflow",
+                "keyword_workflow"
+            ]
         );
         for name in [
             "TEXTFLOW_WORKSPACE_ROOT",
