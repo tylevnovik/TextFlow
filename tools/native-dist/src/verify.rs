@@ -11,13 +11,17 @@ pub(crate) use manuals::check_manuals;
 mod process;
 use process::Sandbox;
 
-const ANALYSIS_TABLES: [&str; 8] = [
+// Studio augments the base resource catalog with the native operations.
+// Check the complete approved inventory, not just the JSON definitions.
+const STUDIO_NODES: usize = 116;
+const ANALYSIS_TABLES: [&str; 9] = [
+    "document_group_summary",
+    "institution_group_summary",
     "similarity_table",
     "selected_feature_terms",
     "keyword_result",
     "institution_keyword_cooccurrence",
     "keyword_cluster_result",
-    "topic_summary_table",
     "clustering_result",
     "institution_topic_cooccurrence",
 ];
@@ -63,13 +67,30 @@ fn validate_diagnostic(report: &Value) -> Result<()> {
     );
     ensure!(
         report["projects"] == 3
-            && report["nodes"] == 63
             && report["profiles"] == 7
             && report["documents"] == 240
             && report["stat_documents"] == 18
             && positive(&report["token_count"]),
         "Unexpected sample analysis: {report}"
     );
+    ensure!(
+        report["nodes"] == STUDIO_NODES,
+        "Expected {STUDIO_NODES} built-in nodes, found {}",
+        report["nodes"]
+    );
+    // The 18-document self-check selects document clustering and
+    // institution topics, not an independent topic model.
+    for (key, expected) in [
+        ("document_group_summary", 4),
+        ("institution_group_summary", 4),
+        ("topic_summary_table", 0),
+    ] {
+        ensure!(
+            report["stat_tables"][key] == expected,
+            "Expected {expected} rows in {key}, found {}",
+            report["stat_tables"][key]
+        );
+    }
     for table in [
         "frequency_table",
         "term_document_table",
@@ -223,14 +244,49 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn approved_node_count_matches_the_checked_studio_inventory() {
+        // The generated catalog index has one markdown row per node with
+        // a backtick-quoted ID as its second column.
+        let index = include_str!("../../../docs/node-audit/current/README.md");
+        let nodes = index
+            .lines()
+            .filter(|line| {
+                line.starts_with('|')
+                    && line
+                        .split('|')
+                        .nth(2)
+                        .is_some_and(|id| id.starts_with('`') && id.ends_with('`'))
+            })
+            .count();
+        assert_eq!(nodes, STUDIO_NODES);
+    }
+    #[test]
     fn diagnostics_require_native_engine_and_complete_analysis() -> Result<()> {
         let mut report = json!({"version":VERSION,"engine":"textflow-compute","projects":3,
-            "nodes":63,"profiles":7,"documents":240,"stat_documents":18,"token_count":12,
-            "stat_tables":{"frequency_table":4,"term_document_table":4,"term_year_table":1,"filtered_documents":18}});
+            "nodes":STUDIO_NODES,"profiles":7,"documents":240,"stat_documents":18,"token_count":12,
+            "stat_tables":{"document_group_summary":4,"institution_group_summary":4,"topic_summary_table":0,"frequency_table":4,"term_document_table":4,"term_year_table":1,"filtered_documents":18}});
         for table in ANALYSIS_TABLES {
-            report["stat_tables"][table] = 1.into();
+            if report["stat_tables"][table].is_null() {
+                report["stat_tables"][table] = 1.into();
+            }
         }
         validate_diagnostic(&report)?;
+        for nodes in [63, STUDIO_NODES - 1, STUDIO_NODES + 1] {
+            let mut wrong = report.clone();
+            wrong["nodes"] = nodes.into();
+            assert!(validate_diagnostic(&wrong).is_err());
+        }
+        for (key, count) in [
+            ("document_group_summary", 0),
+            ("institution_group_summary", 3),
+            ("topic_summary_table", 4),
+        ] {
+            let mut wrong = report.clone();
+            wrong["stat_tables"][key] = count.into();
+            assert!(validate_diagnostic(&wrong).is_err());
+            wrong["stat_tables"].as_object_mut().unwrap().remove(key);
+            assert!(validate_diagnostic(&wrong).is_err());
+        }
         report["engine"] = "wrong".into();
         assert!(validate_diagnostic(&report).is_err());
         report["engine"] = "textflow-compute".into();

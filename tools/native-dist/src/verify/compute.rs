@@ -132,6 +132,60 @@ fn examples(env: &Sandbox<'_>) -> Result<Value> {
     )
 }
 
+const REPORT_CHARTS: [&str; 9] = [
+    "frequency",
+    "cooccurrence",
+    "clusters",
+    "document_groups",
+    "institution_groups",
+    "keyword_clusters",
+    "project_keywords",
+    "keyword_wordcloud",
+    "institution_topic_heatmap",
+];
+
+fn check_png(dir: &Path, chart: &str) -> Result<()> {
+    let mut signature = [0; 8];
+    fs::File::open(dir.join(format!("{chart}.png")))
+        .with_context(|| format!("Missing PNG: {chart}"))?
+        .read_exact(&mut signature)?;
+    ensure!(&signature == b"\x89PNG\r\n\x1a\n", "Invalid PNG: {chart}");
+    Ok(())
+}
+
+// Run the shipped request again with a separate three-topic model.
+// The two original groups and their exports must survive this addition.
+fn independent_topics(env: &Sandbox<'_>) -> Result<Value> {
+    let mut query = read_json(&env.dir.join("example.json"))?;
+    query["options"]["topic_model"] = json!({
+        "topic_algorithm":"nmf", "topic_model_k":3, "top_terms_per_topic":6
+    });
+    env.success(
+        env.compute(&["--reports", "--export", "with-topics"])?,
+        &serde_json::to_vec(&query)?,
+    )?;
+    let dir = env.dir.join("with-topics");
+    let result = read_json(&dir.join("report.json"))?;
+    let mut sizes = json!({});
+    for (table, key, count) in [
+        ("document_group_summary", "document_groups", 2),
+        ("institution_group_summary", "institution_groups", 2),
+        ("topic_summary_table", "topics", 3),
+    ] {
+        let rows = result["tables"][table]
+            .as_array()
+            .with_context(|| format!("Missing table {table}"))?;
+        ensure!(rows.len() == count, "Expected {count} rows in {table}");
+        ensure!(
+            dir.join(format!("{table}.csv")).metadata()?.len() > 0,
+            "Empty {table}"
+        );
+        check_png(&dir, key)?;
+        sizes[table] = count.into();
+    }
+    Ok(sizes)
+}
+
 fn reports(dir: &Path) -> Result<()> {
     let mut book = zip::ZipArchive::new(fs::File::open(dir.join("tables.xlsx"))?)?;
     let mut has_sheet = false;
@@ -142,20 +196,13 @@ fn reports(dir: &Path) -> Result<()> {
         io::copy(&mut item, &mut io::sink())?;
     }
     ensure!(has_sheet, "Missing worksheet 12");
-    for chart in [
-        "frequency",
-        "cooccurrence",
-        "clusters",
-        "topics",
-        "keyword_clusters",
-        "project_keywords",
-        "keyword_wordcloud",
-        "institution_topic_heatmap",
-    ] {
-        let mut signature = [0; 8];
-        fs::File::open(dir.join(format!("{chart}.png")))?.read_exact(&mut signature)?;
-        ensure!(&signature == b"\x89PNG\r\n\x1a\n", "Invalid PNG: {chart}");
+    for chart in REPORT_CHARTS {
+        check_png(dir, chart)?;
     }
+    ensure!(
+        !dir.join("topics.png").try_exists()?,
+        "Unexpected model chart without a topic model"
+    );
     let html = fs::read_to_string(dir.join("report.html"))?;
     ensure!(
         html.contains("<svg")
@@ -322,6 +369,12 @@ fn exported_tables(env: &Sandbox<'_>) -> Result<Value> {
             "Missing or empty {name}"
         );
     }
+    ensure!(
+        sizes["document_group_summary"] == 2
+            && sizes["institution_group_summary"] == 2
+            && sizes["topic_summary_table"] == 0,
+        "Unexpected group counts in example.json: {sizes}"
+    );
     let closest = &tables["similarity_table"][0];
     ensure!(
         closest["doc_id_a"] == "T10"
@@ -368,6 +421,7 @@ pub(super) fn check(env: &Sandbox<'_>, inference: Value) -> Result<Value> {
         &[],
     )?;
     reports(&env.dir.join("complete"))?;
+    native_examples["independent_topics"] = independent_topics(env)?;
     native_examples["terms_and_pairs"] = worker(env)?;
     Ok(json!({
         "documents":raw["document_count"],"tokens":raw["token_count"],"engine":raw["engine"],
@@ -411,16 +465,7 @@ mod tests {
         )?;
         book.write_all(b"<worksheet/>")?;
         book.finish()?;
-        for chart in [
-            "frequency",
-            "cooccurrence",
-            "clusters",
-            "topics",
-            "keyword_clusters",
-            "project_keywords",
-            "keyword_wordcloud",
-            "institution_topic_heatmap",
-        ] {
+        for chart in REPORT_CHARTS {
             fs::write(dir.join(format!("{chart}.png")), b"\x89PNG\r\n\x1a\n")?;
         }
         let path = dir.join("report.html");
@@ -428,7 +473,10 @@ mod tests {
         assert!(reports(dir).is_err());
         fs::write(path, "语料分析报告<svg/>")?;
         reports(dir)?;
-        fs::write(dir.join("topics.png"), b"not a png")?;
+        fs::write(dir.join("institution_groups.png"), b"not a png")?;
+        assert!(reports(dir).is_err());
+        fs::write(dir.join("institution_groups.png"), b"\x89PNG\r\n\x1a\n")?;
+        fs::write(dir.join("topics.png"), b"\x89PNG\r\n\x1a\n")?;
         assert!(reports(dir).is_err());
         Ok(())
     }
