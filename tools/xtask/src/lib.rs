@@ -1,4 +1,5 @@
 //! Independent development and acceptance tools for TextFlow.
+pub mod architecture;
 pub mod archive;
 pub mod build;
 pub mod common;

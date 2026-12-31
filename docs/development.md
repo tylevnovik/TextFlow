@@ -2,6 +2,8 @@
 
 桌面用户请先看[入门](native-start.md)。开发者在 Windows PowerShell 或 PowerShell 7 的仓库根目录中执行下面的命令。所有开发、测试和打包步骤都可以在不含 `deprecated/` 的检出中运行。
 
+并行任务先读[架构地图](architecture.md)。工作区和锁文件只由当前任务的负责人修改。依赖方向由 [architecture.rs](../tools/xtask/src/architecture.rs) 限制，覆盖产品成员间的目标条件、可选依赖、构建和测试依赖。工具检查读取声明，不负责运行时的文件访问、协议或缓存一致性。节点注册另由 `cargo test --locked -p textflow-studio --features capture current_node_inventory` 校验，见[节点清单](node-audit/current/README.md)。
+
 ## 开发机
 
 - 安装 Git、rustup、Visual Studio 的“使用 C++ 的桌面开发”工作负载和 Windows SDK。选择 x64 MSVC 目标。D3D11 着色器构建使用 SDK 的 `fxc.exe`。
@@ -24,7 +26,8 @@ cargo xtask dev
 
 | 命令 | 检查范围 |
 | --- | --- |
-| `cargo xtask lint` | 应用工作区及开发工具包的 Rust 格式和所有特性、目标的 Clippy，警告视为错误 |
+| `cargo xtask architecture` | 离线读产品 Cargo 元数据，检查直接依赖、GPUI 双重固定和[架构图](architecture/dependencies.md)。仅在确认变更后用 `--write` 重建图 |
+| `cargo xtask lint` | 先做架构检查，再检查应用工作区及开发工具包的 Rust 格式和所有特性、目标的 Clippy，警告视为错误 |
 | `cargo xtask test-desktop` | 工作区的全部特性，包括原生回放和打包工具 |
 | `cargo test --locked --workspace` | 默认特性 |
 | `cargo xtask test-tools` | 第三方清单、独立推理计时、配置同步、教学语料、关键词评测、语义与插件验收工具、Wiki 转换 |
@@ -76,7 +79,7 @@ cargo xtask smoke --coach-index-only
 | `--files-only` | 在两种窗口尺寸下选择本地文件、搜索、多选、进入文件夹、重试错误路径、创建目录、保存、取消和确认覆盖。通过 F2 打开文件窗口的“认识本页”，分别检查打开、另存、创建目录和选目录的提示。用“指着问”点已启用的按钮和文件行，断言没有打开文件、更改选择或执行写入。检查 `files-` 和 `compact-files-` 截图 |
 | `--coach-manual-only` | 用 1280×800 窗口完成“轨道交通”，并抽查小窗口。手动输入项目名，从文件浏览器打开语料，点“使用建议”后检查标题和摘要。添加短语、节点和连线，查看 T08 和 T10，比较两次运行。选“仅当前表”，只留 CSV，核对 31 行数据和“轨道交通”的 21 次、10 篇。按 `coach-manual.csv` 和 `manual-targets.jsonl` 逐次核对操作、命中区域和截图。再收起精灵，在独立空项目复做，核对 `manual-independent.csv` 的 18 处对照结果 |
 | `--coach-manual-extra-only` | 用 724×501 窗口完成“电池回收”，用 1280×800 窗口完成“海绵城市”并抽查小窗口。核对 P01 标题与条文里的词距、R01 逐篇排名和机构统计。查看 `coach-manual-extra.csv`、`manual-targets.jsonl` 和 `compact-manual-batteries-`、`manual-batteries-`、`manual-institutions-` 截图。另两个 `*-independent.csv` 分别记录这两课隐藏精灵后的逐步对照 |
-| `--coach-index-only` | 独立运行，在宽窗口对全部操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将 63 种节点各添加到草稿一次并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
+| `--coach-index-only` | 独立运行，在宽窗口对全部操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将当前可添加的节点逐一加入草稿并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
 | `--coach-search-only` | 可独立运行。检查 `coach-index.json`，按操作或课程全名、“添加＋节点名”、“节点名 字段名”搜索时，目标都应排第一（`rank` 为 1）。参数另验“节点 ID 字段 ID”。回放取消删除和追加导入、保护练习草稿、中文提问、设置及依赖字段定位、撤销重做。核对数字、开关和下拉选项的定位、预填、取消及应用。查看 `verified.txt`、`search-` 和 `compact-search-` 截图 |
 | `--tutorial-only` | 在“全部项目”逐一打开三个 NASA 题录项目，检查提示与实际文档、运行和结果表一致。在小窗口退出证据视图后，保持精灵卡片展开。即使它指向“工作流”，也应能点“项目概览”返回。分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
 | `--pickers-only` | 逐帧检查语料库长菜单、取消、重开、鼠标、减少动画和键盘操作。175% 缩放下对照 `positions.csv` 和 `opening-040.png`。小窗口选择末项时，用 `last-positions.csv` 检查文字跟随展开边缘的轨迹 |

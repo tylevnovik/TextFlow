@@ -2,7 +2,7 @@ use anyhow::Result;
 use clap::{CommandFactory, Parser, Subcommand};
 use std::{env, ffi::OsString};
 use textflow_xtask::{
-    build,
+    architecture, build,
     common::{cargo, checked},
     config, cpu, keywords, nodes, replay, semantic, sources, validation, wiki,
 };
@@ -26,6 +26,12 @@ enum Task {
     /// Update the workspace and catalog to match textflow.config.json.
     #[command(alias = "config:sync")]
     ConfigSync,
+    /// Check local dependency directions, the architecture map and renderer pins.
+    Architecture {
+        /// Regenerate the map after reviewing dependency changes.
+        #[arg(long)]
+        write: bool,
+    },
     /// Launch Studio with the local inference worker.
     Dev,
     /// Package portable Studio for Windows x64. Optional editions are opt-in.
@@ -77,6 +83,7 @@ enum Task {
 const TOOLS: &str = "tools/xtask/Cargo.toml";
 
 fn lint() -> Result<()> {
+    architecture::run(false)?;
     for manifest in ["Cargo.toml", TOOLS] {
         checked(cargo().args(["fmt", "--manifest-path", manifest, "--all", "--", "--check"]))?;
         checked(cargo().args([
@@ -138,6 +145,7 @@ fn arguments(mut args: Vec<OsString>) -> Vec<OsString> {
 
 fn main() -> Result<()> {
     match Cli::parse_from(arguments(env::args_os().collect())).task {
+        Task::Architecture { write } => architecture::run(write),
         Task::ConfigCheck => config::run(false),
         Task::ConfigSync => config::run(true),
         Task::Dev => build::dev(),
@@ -180,6 +188,8 @@ mod tests {
                 text.split_whitespace().map(OsString::from).collect(),
             ))
         };
+        assert!(parse("xtask architecture").is_ok());
+        assert!(parse("xtask architecture --write").is_ok());
         assert!(parse("xtask build").is_ok());
         assert!(parse("xtask build -Installer -MakeNSIS file.exe -StandaloneCompute").is_ok());
         assert!(parse("xtask build -MakeNSIS file.exe").is_err());
