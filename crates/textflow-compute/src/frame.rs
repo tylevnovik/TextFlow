@@ -25,34 +25,30 @@ pub const MAX_COLUMNS: usize = 256;
 pub const MAX_CELLS: usize = 4_000_000;
 pub const MAX_BYTES: usize = 96 << 20;
 
-pub const STEPS: &[(&str, &str, &str)] = &[
-    ("select_columns", "选择与改名", "selected_rows"),
-    ("convert_column", "转换列类型", "converted_rows"),
-    ("fill_missing", "处理缺失值", "filled_rows"),
-    ("filter_rows", "筛选数据行", "filtered_rows"),
-    ("sort_rows", "排序与截取", "sorted_rows"),
-    ("unique_rows", "按键去重", "unique_rows"),
-    ("derive_column", "计算新列", "derived_rows"),
-    ("standardize_values", "组内标准化", "standardized_rows"),
-    ("aggregate_rows", "分组汇总", "grouped_rows"),
-    ("append_rows", "纵向追加", "appended_rows"),
-    ("pivot_rows", "长表转宽表", "pivoted_rows"),
-    ("unpivot_rows", "宽表转长表", "unpivoted_rows"),
-    ("select_keys", "按键回选", "matched_rows"),
-    ("term_set", "提取词集合", "term_set_rows"),
-];
+mod steps;
+pub use steps::{HeaderUse, Inputs, STEPS, Step, StepSpec};
 
 pub fn output(kind: &str) -> Option<&'static str> {
-    STEPS
-        .iter()
-        .find(|v| v.0 == kind)
-        .map(|v| v.2)
+    Step::from_kind(kind)
+        .map(|step| step.spec().out)
         .or_else(|| object::operation(kind).map(|op| op.out))
 }
 
-pub fn binary(kind: &str) -> bool {
-    matches!(kind, "append_rows" | "select_keys" | "join_results")
+/// Required table arguments. Optional graph vertices are resolved by the host.
+pub fn inputs(kind: &str) -> Inputs {
+    if let Some(step) = Step::from_kind(kind) {
+        step.spec().inputs
+    } else if kind == "join_results"
         || object::operation(kind).is_some_and(|op| op.second.is_some())
+    {
+        Inputs::Pair
+    } else {
+        Inputs::Single
+    }
+}
+
+pub fn binary(kind: &str) -> bool {
+    inputs(kind) == Inputs::Pair
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,26 +269,14 @@ pub fn transform(
     control: &RunControl,
 ) -> Result<Frame> {
     control.check()?;
-    let rhs = || right.context("请连接右表");
-    let mut out = match kind {
-        "select_columns" => derive::project(left, cfg, control)?,
-        "convert_column" | "fill_missing" | "derive_column" => {
-            derive::calculate(kind, left, cfg, control)?
-        }
-        "standardize_values" => standardize::run(left, cfg, control)?,
-        "filter_rows" => filter(left, cfg, control)?,
-        "sort_rows" => sort(left, cfg, control)?,
-        "unique_rows" | "term_set" => aggregate::unique(left, cfg, kind == "term_set", control)?,
-        "aggregate_rows" | "pivot_rows" => {
-            aggregate::group(left, cfg, kind == "pivot_rows", control)?
-        }
-        "unpivot_rows" => aggregate::unpivot(left, cfg, control)?,
-        "append_rows" => combine::append(left, rhs()?, cfg, control)?,
-        "join_results" => combine::join(left, rhs()?, cfg, control)?,
-        "select_keys" => combine::subset(left, rhs()?, cfg, control)?,
-        _ => object::operation(kind)
+    let mut out = if let Some(step) = Step::from_kind(kind) {
+        step.apply(cfg, left, right, control)?
+    } else if kind == "join_results" {
+        combine::join(left, right.context("请连接右表")?, cfg, control)?
+    } else {
+        object::operation(kind)
             .with_context(|| format!("未知表格操作 {kind}"))?
-            .run(cfg, left, right, control)?,
+            .run(cfg, left, right, control)?
     };
     out.check()?;
     out.audit["input_count"] = left.rows.len().into();
@@ -660,7 +644,7 @@ pub fn columns(key: &str) -> &'static [&'static str] {
             "view_spec",
             "layout_status",
         ],
-        "term_set_rows" => &["term", "source_count"],
+        key if key == Step::TermSet.spec().out => aggregate::TERM_FIELDS,
         "graph_edge_table" => &["term_a", "term_b", "weight"],
         "graph_node_table" => &["term", "degree"],
         "main_path_table" => &[

@@ -1,6 +1,8 @@
 use super::*;
 use indexmap::IndexMap;
 
+pub(super) const TERM_FIELDS: &[&str] = &["term", "source_count"];
+
 pub(super) fn unique(
     input: &Frame,
     cfg: &Value,
@@ -34,7 +36,7 @@ pub(super) fn unique(
         groups.entry(k).or_default().push(i);
     }
     let mut out = empty(if terms {
-        vec!["term".into(), "source_count".into()]
+        TERM_FIELDS.iter().map(|s| s.to_string()).collect()
     } else {
         input.columns.clone()
     });

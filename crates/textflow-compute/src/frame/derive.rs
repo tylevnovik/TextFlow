@@ -117,7 +117,7 @@ fn operation(a: &Value, b: &Value, op: &str, separator: &str) -> Result<Value> {
 }
 
 pub(super) fn calculate(
-    kind: &str,
+    kind: Step,
     input: &Frame,
     cfg: &Value,
     control: &RunControl,
@@ -128,7 +128,7 @@ pub(super) fn calculate(
     let mut columns = input.columns.clone();
     let op = text(cfg, "calculation");
     let separator = cfg["concat_separator"].as_str().unwrap_or_default();
-    if kind == "derive_column" && op == "concat" {
+    if kind == Step::DeriveColumn && op == "concat" {
         ensure!(
             separator.chars().count() <= 32 && !separator.chars().any(char::is_control),
             "拼接分隔符最多 32 个字符，不能包含控制符"
@@ -139,7 +139,7 @@ pub(super) fn calculate(
     input.require(field)?;
     let mut replacement = Value::Null;
     match kind {
-        "derive_column" => {
+        Step::DeriveColumn => {
             fresh(&mut columns, name)?;
             ensure!(
                 matches!(
@@ -165,7 +165,7 @@ pub(super) fn calculate(
                 }
             }
         }
-        "convert_column" => {
+        Step::ConvertColumn => {
             ensure!(
                 matches!(ty, "text" | "integer" | "number" | "boolean" | "year"),
                 "请选择转换类型"
@@ -176,7 +176,7 @@ pub(super) fn calculate(
                 fresh(&mut columns, name)?;
             }
         }
-        "fill_missing" => {
+        Step::FillMissing => {
             name = field;
             replacement = match missing_mode {
                 "drop" | "flag" | "error" => Value::Null,
@@ -212,14 +212,14 @@ pub(super) fn calculate(
         let a = &r[field];
         absent += usize::from(missing(a));
         let result = match kind {
-            "fill_missing" => match missing_mode {
+            Step::FillMissing => match missing_mode {
                 "flag" => Ok(missing(a).into()),
                 _ if !missing(a) => Ok(a.clone()),
                 "drop" => continue,
                 "error" => bail!("第 {} 行「{field}」缺值", i + 1),
                 _ => Ok(replacement.clone()),
             },
-            "convert_column" => {
+            Step::ConvertColumn => {
                 if missing(a) {
                     Ok(Value::Null)
                 } else {
