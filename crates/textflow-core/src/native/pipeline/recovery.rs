@@ -222,7 +222,7 @@ impl Plan {
                 "binding":bindings.nodes.get(&n.node_id)}));
         }
         active.partial = Some(Box::new(Partial {
-            graph: self.graph,
+            graph: self.into_graph(),
             records,
             problems,
         }));

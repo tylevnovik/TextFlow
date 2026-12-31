@@ -3,6 +3,7 @@
 //! may be fused. Fail before execution on an unimplemented or ambiguous branch.
 mod analysis;
 mod branches;
+mod checked;
 pub(super) mod dictionary;
 #[cfg(test)]
 mod parameter_tests;
@@ -14,6 +15,7 @@ use crate::{
     workflow::{Node, Workflow},
 };
 use anyhow::{Context, Result, ensure};
+use checked::CheckedGraph;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use textflow_compute::{Options, VectorBranches};
@@ -94,17 +96,14 @@ pub(crate) use crate::workflow::key;
 
 #[derive(Debug)]
 pub struct Plan {
-    pub graph: Workflow,
+    checked: CheckedGraph,
     pub(super) partial: Option<Box<super::recovery::Partial>>,
     pub(super) target: Option<Box<super::target::Scope>>,
     pub(super) selection: super::input::Selection,
-    pub batches: Vec<Vec<usize>>,
     slots: HashMap<String, schedule::Slot>,
     streams: paths::Streams,
     pub(super) dictionaries: dictionary::Routing,
-    indices: HashMap<String, usize>,
     kinds: HashMap<String, usize>,
-    inputs: Vec<Vec<usize>>,
     pub options: Options,
     pub(super) history_runs: HashMap<String, String>,
     pub(super) sources: HashMap<String, crate::native::table_source::Description>,
@@ -118,44 +117,36 @@ pub struct Plan {
     pub(super) prerequisites: super::views::Inputs,
 }
 
-pub(super) fn is_table_step(n: &Node) -> bool {
-    paths::table(n)
+// Existing projections can read plan.graph and its wiring without taking
+// ownership. No mutable projection can invalidate the checked node indices.
+impl std::ops::Deref for Plan {
+    type Target = CheckedGraph;
+    fn deref(&self) -> &Self::Target {
+        &self.checked
+    }
 }
-impl Plan {
-    pub fn compile(graph: Workflow) -> Result<Self> {
-        let n = graph.nodes.len();
-        let mut indices = HashMap::new();
+
+/// Compilation uses canvas order for repeated operator instances. The
+/// topology is already frozen and never inherits a pass-local kind lookup.
+struct CompileState {
+    kinds: HashMap<String, usize>,
+    separate_passes: bool,
+    multiple_inputs: bool,
+}
+
+impl CompileState {
+    fn inspect(checked: &CheckedGraph) -> Result<Self> {
         let mut kinds = HashMap::new();
         let mut separate_passes = false;
         let mut engine = None;
         let mut multiple_inputs = false;
-        let mut active = vec![false; n];
-        let mut inputs = vec![vec![]; n];
-        let mut outgoing = vec![vec![]; n];
-        for (i, node) in graph.nodes.iter().enumerate() {
-            ensure!(
-                !node.node_id.is_empty() && indices.insert(node.node_id.clone(), i).is_none(),
-                "节点编号缺失或重复"
-            );
-            if node.bypassed() || matches!(node.node_type.as_str(), "note" | "group") {
-                continue;
-            }
-            if !supported(&node.node_type) {
-                let advice = if graph
-                    .nodes
-                    .iter()
-                    .any(|n| !n.bypassed() && plugin(&n.node_type).is_some())
-                {
-                    "当前流程含 Wasm 表格插件，请替换不支持的节点或拆分为两个流程"
-                } else {
-                    "请替换或移除该节点，旧版插件可改用受支持的 Wasm 插件"
-                };
-                return Err(super::check::failure(
-                    node,
-                    format!("原生引擎暂不支持「{}」，{advice}", node.label),
-                ));
-            }
-            active[i] = true;
+        for (i, node) in checked
+            .graph
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, n)| checked::enabled(n))
+        {
             if let Some(b) = semantics::requested_backend(node)? {
                 separate_passes |= engine.is_some_and(|previous| previous != b);
                 engine = Some(b);
@@ -193,87 +184,26 @@ impl Plan {
                 node.label
             );
         }
-        let mut ids = HashSet::new();
-        for (j, e) in graph.edges.iter().enumerate() {
-            ensure!(ids.insert(e.edge_id.as_str()), "连线编号重复");
-            let from = *indices.get(&e.from_node).context("连线起点不存在")?;
-            let to = *indices.get(&e.to_node).context("连线终点不存在")?;
-            let a = &graph.nodes[from];
-            let b = &graph.nodes[to];
-            ensure!(
-                a.outputs.iter().any(|q| q.port_id == e.from_port)
-                    && b.inputs.iter().any(|q| q.port_id == e.to_port),
-                "「{}」到「{}」之间的端口不存在",
-                a.label,
-                b.label
-            );
-            if active[to] {
-                b.check_early_link(a, &e.from_port, &e.to_port, false)
-                    .context(super::check::At(b.node_id.clone()))?;
-            }
-            inputs[to].push(j);
-            outgoing[from].push(to);
-        }
-        let mut need: Vec<usize> = inputs.iter().map(Vec::len).collect();
-        let mut ready: Vec<_> = (0..n).filter(|&i| need[i] == 0).collect();
-        let mut batches = vec![];
-        let mut visited = 0;
-        while !ready.is_empty() {
-            visited += ready.len();
-            let mut next = vec![];
-            for &i in &ready {
-                for &to in &outgoing[i] {
-                    need[to] -= 1;
-                    if need[to] == 0 {
-                        next.push(to);
-                    }
-                }
-            }
-            ready.retain(|&i| active[i]);
-            if !ready.is_empty() {
-                batches.push(ready);
-            }
-            next.sort_unstable();
-            ready = next;
-        }
-        ensure!(visited == n, "计算图存在环路，请检查连线");
-        let rules = &crate::workflow::registry().compatibility;
-        for (to, incoming) in inputs.iter().enumerate().filter(|(i, _)| active[*i]) {
-            let b = &graph.nodes[to];
-            for (i, &j) in incoming.iter().enumerate() {
-                let e = &graph.edges[j];
-                let a = &graph.nodes[indices[&e.from_node]];
-                if a.bypassed() {
-                    continue;
-                }
-                let output = a.outputs.iter().find(|p| p.port_id == e.from_port).unwrap();
-                let input = b.inputs.iter().find(|p| p.port_id == e.to_port).unwrap();
-                let via = rules
-                    .role(
-                        a,
-                        output,
-                        b,
-                        input,
-                        incoming[..i].iter().map(|&k| &graph.edges[k]),
-                    )
-                    .with_context(|| {
-                        format!(
-                            "「{}」的输入「{}」与「{}」的输出「{}」不匹配",
-                            b.label, input.label, a.label, output.label
-                        )
-                    })
-                    .context(super::check::At(b.node_id.clone()))?;
-                if via {
-                    return Err(super::check::failure(
-                        b,
-                        format!(
-                            "「{}」的「{}」需要词项。请插入切词节点，再接到这个端口。",
-                            b.label, input.label
-                        ),
-                    ));
-                }
-            }
-        }
+        Ok(Self {
+            kinds,
+            separate_passes,
+            multiple_inputs,
+        })
+    }
+}
+
+pub(super) fn is_table_step(n: &Node) -> bool {
+    paths::table(n)
+}
+impl Plan {
+    pub fn compile(graph: Workflow) -> Result<Self> {
+        let checked = CheckedGraph::new(graph)?;
+        let CompileState {
+            kinds,
+            separate_passes,
+            multiple_inputs,
+        } = CompileState::inspect(&checked)?;
+        let graph = &checked.graph;
         let selection = if kinds.contains_key("table_input") && !kinds.contains_key("corpus_input")
         {
             super::input::Selection::All
@@ -284,19 +214,16 @@ impl Plan {
             super::input::Selection::compile(&source.config)
                 .context(super::check::At(source.node_id.clone()))?
         };
-        let dictionaries = dictionary::Routing::resolve(&graph, None)?;
+        let dictionaries = dictionary::Routing::resolve(graph, None)?;
         let mut plan = Self {
-            graph,
+            checked,
             dictionaries,
             target: None,
             partial: None,
             selection,
-            indices,
             kinds,
             slots: HashMap::new(),
             streams: Default::default(),
-            batches,
-            inputs,
             options: Options::default(),
             access: None,
             review_sets: HashMap::new(),
@@ -343,57 +270,11 @@ impl Plan {
     pub fn config(&self, kind: &str) -> &Value {
         self.node(kind).map_or(&Value::Null, |n| &n.config)
     }
-    pub fn ordered(&self) -> impl Iterator<Item = &Node> {
-        self.batches.iter().flatten().map(|&i| &self.graph.nodes[i])
-    }
-    pub(super) fn wires(
-        &self,
-        node: &Node,
-    ) -> impl Iterator<Item = (&Node, &crate::workflow::Edge)> {
-        self.inputs[self.indices[&node.node_id]].iter().map(|&idx| {
-            let link = &self.graph.edges[idx];
-            (&self.graph.nodes[self.indices[&link.from_node]], link)
-        })
-    }
-    pub fn inputs(&self, node: &Node) -> impl Iterator<Item = (&Node, &str, &str)> {
-        self.wires(node)
-            .map(|(parent, e)| (parent, e.from_port.as_str(), e.to_port.as_str()))
+    pub(super) fn into_graph(self) -> Workflow {
+        self.checked.graph
     }
     pub fn producer(&self, kind: &str, port: &str) -> Option<(&Node, &str)> {
         self.producer_of(self.node(kind)?, port)
-    }
-    pub fn producer_of<'a>(
-        &'a self,
-        mut node: &'a Node,
-        port: &str,
-    ) -> Option<(&'a Node, &'a str)> {
-        let mut input = port;
-        loop {
-            let (source, output, _) = self.inputs(node).find(|v| v.2 == input)?;
-            if !source.bypassed() {
-                return Some((source, output));
-            }
-            if RESOURCES[1..].contains(&source.node_type.as_str()) {
-                node = source;
-                input = "dictionary_set_in";
-                continue;
-            }
-            if !CORPUS.contains(&source.node_type.as_str())
-                && !matches!(
-                    source.node_type.as_str(),
-                    "clean_text" | "normalize_text" | "apply_dictionary_rules" | "filter_terms"
-                )
-            {
-                return None;
-            }
-            node = source;
-            input =
-                if node.node_type == "apply_dictionary_rules" || node.node_type == "filter_terms" {
-                    "token_corpus_in"
-                } else {
-                    "corpus_in"
-                };
-        }
     }
     pub fn owners(&self) -> HashMap<String, usize> {
         let mut keys = HashMap::new();
@@ -954,22 +835,6 @@ impl Plan {
         o.preview_stages = true;
         o.include_tokens = self.has("tokenize");
         Ok(o)
-    }
-
-    pub fn batches_json(&self) -> Value {
-        Value::Array(
-            self.batches
-                .iter()
-                .map(|batch| {
-                    Value::Array(
-                        batch
-                            .iter()
-                            .map(|&i| json!(self.graph.nodes[i].node_id))
-                            .collect(),
-                    )
-                })
-                .collect(),
-        )
     }
 }
 

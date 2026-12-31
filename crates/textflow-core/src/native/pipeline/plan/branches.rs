@@ -361,6 +361,7 @@ impl Plan {
             }
         }
         for node in self
+            .checked
             .graph
             .nodes
             .iter()

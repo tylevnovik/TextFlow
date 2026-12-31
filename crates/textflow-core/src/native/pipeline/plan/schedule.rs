@@ -95,7 +95,7 @@ impl Plan {
         let mut first = HashMap::new();
         for (index, pass) in passes.iter().enumerate() {
             for &i in &pass.emit {
-                let node = &self.graph.nodes[i];
+                let node = &self.checked.graph.nodes[i];
                 let ordinal = ordinals.entry(node.node_type.clone()).or_insert(0);
                 *ordinal += 1;
                 self.slots.insert(
@@ -128,7 +128,7 @@ impl Plan {
                 .emit
                 .iter()
                 .map(|&i| {
-                    let node = &self.graph.nodes[i];
+                    let node = &self.checked.graph.nodes[i];
                     AnalysisBinding {
                         node_id: node.node_id.clone(),
                         operator: node.node_type.clone(),
