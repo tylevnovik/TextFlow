@@ -1,6 +1,7 @@
 //! Resolve token streams by actual port ownership. Compile each projection
 //! with exactly the preprocessing ancestors that reach it. Corpus operators,
 //! project rules, output sinks and table decisions remain owned by the graph.
+use super::checked::enabled;
 use super::*;
 use schedule::Slot;
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,9 +26,6 @@ pub(super) struct Streams {
 pub(super) fn table(n: &Node) -> bool {
     (branches::TABLES.contains(&n.node_type.as_str()) || plugin(&n.node_type).is_some())
         && !branches::is_route(n)
-}
-fn enabled(n: &Node) -> bool {
-    !n.bypassed() && !matches!(n.node_type.as_str(), "note" | "group")
 }
 
 #[derive(Default)]
@@ -204,7 +202,7 @@ impl Plan {
         let mut already = HashSet::new();
         for (index, (endpoint, path)) in paths.into_iter().enumerate() {
             let ordinal = index + 1;
-            let endpoint_node = &self.graph.nodes[endpoint];
+            let endpoint_node = &self.checked.graph.nodes[endpoint];
             let audit = path
                 .prep
                 .get("apply_dictionary_rules")
@@ -217,7 +215,7 @@ impl Plan {
                 if !already.insert(i) {
                     continue;
                 }
-                let n = &self.graph.nodes[i];
+                let n = &self.checked.graph.nodes[i];
                 unique.insert(kind.clone(), n.node_id.clone());
                 chosen.entry(kind.clone()).or_insert(i);
                 self.streams.source.insert(n.node_id.clone(), ordinal);
@@ -230,11 +228,11 @@ impl Plan {
             let mut bindings = vec![];
             let mut ordered = path.analytics.into_iter().collect::<Vec<_>>();
             ordered.sort_by_key(|&i| {
-                let id = &self.graph.nodes[i].node_id;
+                let id = &self.checked.graph.nodes[i].node_id;
                 (child.slots.get(id).map_or(1, |s| s.pass), id)
             });
             for i in ordered {
-                let n = &self.graph.nodes[i];
+                let n = &self.checked.graph.nodes[i];
                 let kind = &n.node_type;
                 let count = ordinals.entry(kind.clone()).or_insert(0);
                 *count += 1;

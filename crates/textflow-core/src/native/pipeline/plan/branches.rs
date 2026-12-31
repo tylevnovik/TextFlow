@@ -1,10 +1,7 @@
 //! Lower corpus and control edges by their actual source port. A linear
 //! pipeline retains the compact representation used by the common path.
 use super::{CORPUS, Plan};
-use crate::{
-    model::{field, rows},
-    workflow::Node,
-};
+use crate::{model::field, workflow::Node};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -309,89 +306,6 @@ impl Plan {
         }
         Ok(())
     }
-    pub(in crate::native::pipeline) fn bind_sources(
-        &mut self,
-        sources: &[Value],
-    ) -> HashSet<String> {
-        let mut wanted = self
-            .graph
-            .nodes
-            .iter()
-            .filter(|n| !n.bypassed() && n.node_type == "table_input")
-            .map(|n| field(&n.config, "artifact_id"))
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned)
-            .collect::<HashSet<_>>();
-        for src in sources {
-            if wanted.is_empty() {
-                break;
-            }
-            let id = field(src, "id");
-            if wanted.remove(id) {
-                self.sources.insert(
-                    id.into(),
-                    crate::native::table_source::Description::read(src),
-                );
-                self.history_headers
-                    .insert(id.into(), crate::views::Schema::archive(src));
-            }
-        }
-        wanted
-    }
-    pub(in crate::native::pipeline) fn bind_project_inputs(&mut self, m: &Value) {
-        // A zero-row snapshot cannot recover its column order by inspecting
-        // the first record. Resolve the archive metadata in the same project.
-        let mut wanted = self.bind_sources(rows(&m["table_sources"]));
-        if !wanted.is_empty() {
-            for a in rows(&m["run_history"])
-                .iter()
-                .rev()
-                .flat_map(|run| rows(&run["artifacts"]))
-            {
-                let id = field(a, "artifact_id");
-                if a["kind"] == "table" && wanted.remove(id) {
-                    let columns = crate::views::Schema::archive(a);
-                    self.history_runs
-                        .insert(id.into(), field(a, "run_id").into());
-                    self.history_headers.insert(id.into(), columns);
-                    if wanted.is_empty() {
-                        break;
-                    }
-                }
-            }
-        }
-        for node in self
-            .graph
-            .nodes
-            .iter()
-            .filter(|n| !n.bypassed() && n.node_type == "apply_review")
-        {
-            let version = field(&node.config, "review_set");
-            self.review_sets
-                .entry(version.to_owned())
-                .or_insert_with(|| {
-                    crate::views::reviews::bind(m, version).map_err(|e| format!("{e:#}"))
-                });
-        }
-        for task in self
-            .options
-            .table_steps
-            .iter_mut()
-            .chain(self.after.values_mut())
-        {
-            if let Transform::ManualReviewGate(ref mut review) = task.action {
-                let id = review.review_id.trim();
-                review.status = rows(&m["review_tasks"])
-                    .iter()
-                    .find(|r| !id.is_empty() && (r["review_id"] == id || r["id"] == id))
-                    .and_then(|r| r["status"].as_str())
-                    .map(|s| s.trim().to_lowercase());
-            }
-        }
-    }
-}
-
-impl Plan {
     /// Lower table operations only when concrete pass and route ordinals are known.
     /// Text-only requests remain self-contained and replayable by Compute.
     pub(super) fn bind_tables(&mut self) -> Result<()> {

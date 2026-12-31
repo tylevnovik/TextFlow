@@ -86,21 +86,27 @@ pub(super) fn failure(n: &Node, msg: String) -> anyhow::Error {
 }
 
 pub fn inspect_workflow(workflow: &Workflow) -> Result<Inspection, Issue> {
-    inspect(workflow, None)
+    inspect(Plan::compile(workflow.clone())?, None, workflow)
 }
 impl Workspace {
     pub fn inspect_workflow(&self, workflow: &Workflow) -> Result<Inspection, Issue> {
-        inspect(workflow, Some(self))
+        inspect(Plan::compile(workflow.clone())?, Some(self), workflow)
     }
 }
-fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Issue> {
-    let mut plan = Plan::compile(workflow.clone()).map_err(|error| {
-        let at = error.downcast_ref::<At>().map(|v| v.0.clone());
-        Issue {
-            node_id: at,
+impl From<anyhow::Error> for Issue {
+    fn from(error: anyhow::Error) -> Self {
+        Self {
+            node_id: error.downcast_ref::<At>().map(|v| v.0.clone()),
             message: format!("{error:#}"),
         }
-    })?;
+    }
+}
+
+pub(super) fn inspect(
+    mut plan: Plan,
+    ws: Option<&Workspace>,
+    draft: &Workflow,
+) -> Result<Inspection, Issue> {
     let levels = plan
         .batches
         .iter()
@@ -126,7 +132,8 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
         .filter(|g| g.len() > 1)
         .map(|g| g.into_iter().map(|n| n.label.clone()).collect())
         .collect();
-    let skipped = workflow
+    let skipped = plan
+        .graph
         .nodes
         .iter()
         .filter(|n| n.bypassed())
@@ -154,23 +161,16 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
         );
     }
     let remaining = if let Some((id, message)) = invalid.first_key_value() {
-        Some(
-            Plan::compile(workflow.clone())
-                .and_then(|p| p.isolate(&invalid))
-                .map_err(|_| Issue {
-                    node_id: Some(id.clone()),
-                    message: message.clone(),
-                })?,
-        )
+        Some(plan.remaining_plan(&invalid, draft).map_err(|_| Issue {
+            node_id: Some(id.clone()),
+            message: message.clone(),
+        })?)
     } else {
         None
     };
     let usable = remaining.as_ref().unwrap_or(&plan);
     let dictionary = if usable.has("dictionary_input") {
-        let (selected, extra) = usable.rule_selection().map_err(|error| Issue {
-            node_id: error.downcast_ref::<At>().map(|at| at.0.clone()),
-            message: format!("{error:#}"),
-        })?;
+        let (selected, extra) = usable.rule_selection()?;
         Some((selected, extra.len() as u64))
     } else {
         None
@@ -178,7 +178,7 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
     if let Some(pr) = ws.and_then(|w| w.current_project.as_ref())
         && !pr.table_sources.is_empty()
     {
-        plan.bind_sources(&pr.table_sources);
+        plan.describe_sources(&pr.table_sources);
     }
     let mut bindings = plan.bindings();
     for (id, msg) in &invalid {
@@ -213,16 +213,12 @@ fn inspect(workflow: &Workflow, ws: Option<&Workspace>) -> Result<Inspection, Is
                 b.notices.push(msg.clone());
             }
         }
-        if !unavailable.is_empty()
-            && Plan::compile(workflow.clone())
-                .and_then(|p| {
-                    let mut all = invalid.clone();
-                    all.extend(unavailable.clone());
-                    p.isolate(&all)
-                })
-                .is_ok()
-        {
-            independent.extend(unavailable.into_values());
+        if !unavailable.is_empty() {
+            let mut all = invalid;
+            all.extend(unavailable.clone());
+            if plan.remaining_plan(&all, draft).is_ok() {
+                independent.extend(unavailable.into_values());
+            }
         }
     }
     let mut schemas = columns::Columns::default();

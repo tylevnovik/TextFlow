@@ -29,6 +29,12 @@ pub(super) struct Partial {
     pub problems: Problems,
 }
 
+struct Remainder {
+    active: Plan,
+    keep: HashSet<String>,
+    blocked: HashSet<String>,
+}
+
 impl Plan {
     /// Find the exact inference pass, including independently configured
     /// embeddings, ONNX backends and repeat classifiers.
@@ -106,10 +112,10 @@ impl Plan {
         sources
     }
 
-    pub(super) fn isolate(self, failed: &Failures) -> Result<Self> {
-        if failed.is_empty() {
-            return Ok(self);
-        }
+    // Use the same terminal closures for an inspection as for a transaction.
+    // Inspecting a scoped run must not accidentally recompile it as a full run.
+    fn remainder(&self, failed: &Failures, draft: Option<&Workflow>) -> Result<Remainder> {
+        let reason = failed.values().next().context("没有需要隔离的分支")?;
         let owners = self.owners();
         let mut parents = HashMap::new();
         let mut children = HashMap::<String, Vec<String>>::new();
@@ -132,7 +138,6 @@ impl Plan {
                 down.extend(next.iter().cloned());
             }
         }
-        let reason = failed.values().next().unwrap();
         // A shared report or file sink can be the *only* child of a
         // healthy branch. An unavailable sibling prevents the joint
         // delivery, but its other explicitly requested inputs still matter.
@@ -176,15 +181,15 @@ impl Plan {
                 keep.insert(n.node_id.clone());
             }
         }
-        let mut graph = self.graph.clone();
-        graph.nodes.retain(|n| keep.contains(&n.node_id));
-        graph
-            .edges
-            .retain(|e| keep.contains(&e.from_node) && keep.contains(&e.to_node));
-        graph.meta.remove("components");
-        let mut active = if let Some(scope) = self.target.as_deref() {
-            scope.recompile(&keep)?
+        let active = if let Some(scope) = self.target.as_deref() {
+            scope.recompile(&keep, draft)?
         } else {
+            let mut graph = self.graph.clone();
+            graph.nodes.retain(|n| keep.contains(&n.node_id));
+            graph
+                .edges
+                .retain(|e| keep.contains(&e.from_node) && keep.contains(&e.to_node));
+            graph.meta.remove("components");
             Self::compile(graph).with_context(|| format!("未能单独执行其他分支。{reason}"))?
         };
         // Implicit table selectors must continue to name the same producer.
@@ -197,6 +202,26 @@ impl Plan {
                 n.label
             );
         }
+        Ok(Remainder {
+            active,
+            keep,
+            blocked,
+        })
+    }
+
+    pub(super) fn remaining_plan(&self, failed: &Failures, draft: &Workflow) -> Result<Self> {
+        Ok(self.remainder(failed, Some(draft))?.active)
+    }
+
+    pub(super) fn isolate(self, failed: &Failures) -> Result<Self> {
+        if failed.is_empty() {
+            return Ok(self);
+        }
+        let Remainder {
+            mut active,
+            keep,
+            blocked,
+        } = self.remainder(failed, None)?;
         let mut records = Vec::new();
         let mut problems = Problems::default();
         let bindings = self.bindings();
@@ -222,7 +247,7 @@ impl Plan {
                 "binding":bindings.nodes.get(&n.node_id)}));
         }
         active.partial = Some(Box::new(Partial {
-            graph: self.graph,
+            graph: self.into_graph(),
             records,
             problems,
         }));

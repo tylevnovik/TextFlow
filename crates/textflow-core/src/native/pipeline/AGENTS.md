@@ -1,0 +1,24 @@
+# 工作流编译与执行
+
+先读仓库根目录的 `AGENTS.md` 和 [架构决策](../../../../../docs/adr/2026-12-31-boundaries.md)。这里的图是计算输入。Studio 负责编辑与呈现，项目事务负责确认本次可用的外部输入和审批。
+
+## 修改入口
+
+- 拓扑、连线、旁路改 `plan/checked.rs`。用 `CheckedGraph::new` 建立不可变的图和索引。停用节点仍参加端口和环路检查，执行批次只含启用节点。`inputs` 返回物理连线，`producer_of` 只沿允许旁路的输入找生产者。改变拓扑后重新编译，保留 `Plan` 对图的只读访问。
+- 同类节点、分路和逐次分析改 `plan.rs` 的 `CompileState`、`plan/paths.rs`、`plan/schedule.rs`。实例编号、结果键、模型和词典选择必须与实际生产者对应。检查和执行都调用 `Plan::compile`。
+- 局部运行改 `target.rs`。Studio 传选中节点给 `Workspace::preview_targets`，再用 `TargetPreview::request` 提交具体端口。单个节点的多出口供用户选一项。接续的 `Workspace::inspect_targets` 和执行请求按全部指定出口检查。`Source::selected` 统一裁剪依赖、检查输出和确定停止阶段。
+- 检查报告改 `check.rs`。局部预览借用原画布，只复制所需的上游与目标。运行从 `../pipeline.rs` 的事务内重新读取画布，核验哈希、接续凭据与历史表。运行快照保留完整画布，单独存放局部范围和接续信息。不要接受客户端提交的替代图或表格。
+- 运行输入改 `plan/project.rs`。`describe_sources` 仅提供列描述。`bind_project_inputs` 按当前项目重新绑定所需表和核定版本，并覆盖计算步骤和后处理步骤中的审批状态。读取走 `plan.project()`，失效版本的错误留给对应分支。
+- 部分失败改 `recovery.rs`。检查和执行共用 `remainder`，只重编译幸存目标。不得把失败目标的任意上游作为新结果。检查生产者身份，重走事务中的输入绑定，保留失败与跳过记录。
+
+## 验收
+
+从仓库根目录使用锁定依赖。测试写入隔离的临时工作区。
+
+```powershell
+cargo test --locked -p textflow-core --lib --test target_planning
+cargo test --locked -p textflow-core --test composition -- resume:: dictionaries:: local_ outlet_scope partial_ partition_ attempts_preserve
+cargo clippy --locked -p textflow-core -p textflow-studio --all-targets -- -D warnings
+```
+
+对照 NTRS 混合目标的错误、单节点多出口的归档键和行数、修改画布后的拒绝、旁路与环路、部分失败后的范围及审批。合入前按根目录要求运行工作区检查与桌面回放。
