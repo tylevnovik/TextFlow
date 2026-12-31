@@ -1,4 +1,57 @@
-# TextFlow Studio 架构
+# TextFlow Studio 架构与维护入口
+
+TextFlow 把本地文件组织为项目。用户用可保存的图重复处理一批材料，统计词频、共现、关键词、聚类、主题和机构关系，运行本机语义分析，从图表回查原文，导出表格、图片或报告。独立 Compute 可以在没有桌面和项目索引的情况下运行同一份计算请求。
+
+## 维护者先读这里
+
+1. **看一次运行。** 下图是控制和数据的流向。实线在同一进程内，虚线表示进程或文件边界。编译依赖看[由 Cargo 生成的图](architecture/dependencies.md)。
+2. **找任务所在行。** 读目标路径上的 [AGENTS.md](../AGENTS.md) 和局部说明即可开工。要改跨层数据，先查[格式、缓存与失效](architecture/contracts.md)。需要多人分工时看[任务卡与六组示例](architecture/parallel.md)。
+3. **判断变更影响。** 查[原有问题与历史证据](architecture/review.md)、[取舍和未来计算图](adr/2026-12-31-boundaries.md)、[本轮调整和剩余限制](architecture/changes.md)以及[实测验收](architecture/validation.md)。构建、测试和回放命令见[开发说明](development.md)。
+
+~~~mermaid
+flowchart TB
+    User["用户操作"] --> UI["Studio 画布、表单、结果"]
+    UI -->|"Action / RunControl"| S["Core 引擎线程和项目会话"]
+    UI -->|"可见控件与实际回执"| Coach["可选教学覆盖层"]
+    S -->|"进度、回执、工作区"| UI
+    S --> Plan["已检查的图、选中出口、项目绑定"]
+    Plan -->|"请求、分支、实例"| C["Compute 计算与复用"]
+    CLI["Compute CLI"] --> C
+    C --> K["CPU 统计内核"]
+    C --> W["受限 Wasm 表格插件"]
+    C --> L["Language 分段、分批和向量缓存"]
+    L -. "Neural 协议 2" .-> I["Infer 进程"]
+    I -. "带行序、精度和设备身份的结果" .-> L
+    I --> B["RTen、专用 CPU、Vulkan、可选 ORT"]
+    L --> V["Semantic 向量和研究分析"]
+    C -->|"表、指标、来源和执行记录"| R["Core 归档与发布"]
+    S -. "导入和编辑" .-> P["项目清单、SQLite、运行目录"]
+    R -. "提交" .-> P
+    P -. "历史证据" .-> S
+    R --> F["Files 图、表、报告"]
+    CLI --> F
+~~~
+
+### 按任务进入源码
+
+|要做的事|主要写入点|第一个独立检查|
+|---|---|---|
+|项目、导入、工作台命令|[Studio](../apps/native/AGENTS.md) 的 `ingest`、`shell/tasks` 和 [Core](../crates/textflow-core/AGENTS.md) 的 `engine/action`、`native/corpus`|`cargo test --locked -p textflow-studio --features capture shell::`，Core 的 `engine::`|
+|画布、端口、参数和新节点|[节点族和增量开发](node-catalog-schema.md)、[真实节点清单](node-audit/current/README.md)、[计划和作用域](../crates/textflow-core/src/native/pipeline/AGENTS.md)|`cargo test --locked -p textflow-core --test table_contract --test target_planning`|
+|清洗、规则、关键词、分析和图调度|[Compute](../crates/textflow-compute/AGENTS.md) 的 `prepare`、`branches`、`passes`、`projection`。词项窗口、稀疏相似度与线程池在 [Kernels](../crates/textflow-kernels/AGENTS.md)|`cargo test --locked -p textflow-kernels -p textflow-compute --lib`，多实例另跑 `analysis_passes`|
+|模型、协议、缓存、语义算法|模型来源在 [Models](../crates/textflow-models/src/lib.rs)，消息在 [Neural](../crates/textflow-neural/src/lib.rs)，组批、子进程和复用见 [Language](../crates/textflow-language/AGENTS.md)，向量到指标见 [Semantic](../crates/textflow-semantic/AGENTS.md)|`cargo test --locked -p textflow-neural -p textflow-models -p textflow-language -p textflow-semantic`|
+|推理内核、分桶和设备|[Infer](../crates/textflow-infer/AGENTS.md) 的 `backend`、`schedule`、`specialized`。仅改变物理层时，保持逻辑批次、精度、模型指纹和行序|`cargo test --locked -p textflow-infer`，再用只读模型库跑真实后端|
+|保存、历史、兼容和复现|[存储](../crates/textflow-core/src/native/AGENTS.md)、[归档身份](../crates/textflow-core/src/archive.rs)、[只读投影](../crates/textflow-core/src/repository.rs)。写入同一项目先经过工作区锁|`cargo test --locked -p textflow-core --test composition`，跨版本用 `archive_probe`|
+|表、词云、交互图和文件|[Files](../crates/textflow-files/AGENTS.md) 拥有导出格式和场景，Core 负责选表、度量和归档，`apps/native/src/results` 负责屏幕交互|`cargo test --locked -p textflow-files`，核对实际文件内容及来源|
+|练习、定位与首用|[Coach](../apps/native/src/coach/AGENTS.md) 和[首用设计](first-use-design.md)。普通项目功能先脱离引导验收|`cargo xtask smoke --opening-only` 与相关练习回放，检查宽窄窗口|
+|扩展、依赖和交付|[插件 SDK](wasm.md)、[编排工具](../tools/xtask/AGENTS.md)、[分发校验](../tools/native-dist/src/main.rs)|`cargo xtask architecture`、`cargo xtask test-tools`，其余见[开发说明](development.md)|
+
+### 一次运行经过哪些边界
+
+1. **编辑与提交。** 工作台维护未保存的图。普通按钮、快捷键和搜索命令使用相同的编辑操作。前台任务交给引擎线程，界面只在对应保存成功且项目和图仍一致时接续运行。中断、拒绝、已写入后失败、连接丢失分别处理。教学读取同一运行的结果。
+2. **编译与绑定。** `Workflow` 保存真实节点，`CheckedGraph` 校验拓扑，`Plan::compile` 生成当前作用域内的路由、分析批次和结果绑定。预览和执行共用出口规则。运行时重新核验画布、外部输入、历史制品和审批。画布位置与折叠状态不会改变计算语义。
+3. **调度与物理执行。** Compute 先排除已命中的计算，再按尚需执行的消费者决定是否共享词项矩阵。Language 保留逻辑批次，推理程序按词元和设备限制安排实际工作。只在合适的边界上共享只读数据或重用工作缓冲。时间、命中和输出实例随实际运行记录。
+4. **发布与核对。** 文本图和纯表图都通过 `RunRecord::stage` 形成记录。可识别的局部失败仅重建独立目标，部分结果需确认再生成整份报告。完成记录关联具体节点、结果键、快照及证据。从历史表重导出不会借用当前表。查看详细例子可沿[四条操作路径](architecture/review.md#四条实际操作)逐步追踪。
 
 ## 原生扩展和项目升级
 
@@ -6,27 +59,7 @@
 - [textflow-wasm](../crates/textflow-wasm/src/lib.rs) 隔离表格扩展，Studio 维护本机模块和启用状态，Compute 只加载显式提供的文件。图及复算请求只保存内容标识和参数。见 [Rust SDK 与接口限制](wasm.md)。
 - [九种无模型关键词方法](yake.md)和[正则兼容层](regex.md) 在 Compute 原生库中执行。普通正则优先走线性匹配路径。关键词算法按节点配置，支持多分支和自动选择。
 
-## 三个可用入口
-
-```text
-textflow-studio.exe · apps/native · GPUI + gpui-liquid-glass
-        │ typed actions / progress
-        ▼
-textflow-core ─────────────── projects/*.tfproj · SQLite v2
-  session / graph / persistence
-        │
-        ▼
-textflow-compute ◄─────────── textflow-compute.exe
-  ├─ textflow-kernels         bounded Rayon pool
-  ├─ textflow-files           local import / CSV / XLSX / PNG / HTML
-  ├─ textflow-wasm            table plugins
-  └─ textflow-language ────── textflow-semantic
-        │                     vector analysis / research
-        │ textflow-neural / stdio
-        ▼
-textflow-infer.exe ────────── textflow-models
-  RTen CPU / optional ORT + DirectML
-```
+## 进程和运行方式
 
 - Studio 直接调用 Rust 库编辑项目、运行工作流、保存批次和导出文件。[Cargo.toml](../Cargo.toml) 将控件库与 D3D11 渲染补丁固定到同一提交。TextFlow Studio 使用 [GPUI Liquid Glass 0.3.2](https://github.com/tylevnovik/gpui-liquid-glass/tree/34838d6f023d0088ae89738b047e981b3a6bd8de)。UI 库的排行条、对话框和原生输入配合工作台的表格、节点画布和可选中图表。
 - [本机语义分析](semantic.md)从原始文本、过滤词项和文献元数据生成模型输入。CPU 后端在缓存未命中时启动独立的 Rust 推理程序。Vulkan 后端先通过可取消的子进程确定设备与内核，只有缓存未命中才校验并加载权重。设备型号、驱动版本和子组算术能力与内核一起区分向量缓存。输入与结果走本机有界消息，协调线程在等待时可以响应取消。安装来源、文件摘要与目录由[模型中心](model-center.md)管理。设计理由见[架构决策](adr/2026-12-26-semantic-runtime.md)。
@@ -35,7 +68,7 @@ textflow-infer.exe ────────── textflow-models
 
 ## 交互和任务
 
-GPUI 拥有视图、焦点、表单和工作流草稿。`engine::Engine` 运行单独的命令线程，保留 SQLite 读取上下文、可丢弃的缓存和请求的取消状态。每个请求单独接收进度和最终响应。计算和文件读写在后台完成。未保存的工作流会阻止切换项目。运行会先保存工作流草稿，保存失败时不继续。
+GPUI 拥有视图、焦点、表单和工作流草稿。`engine::Engine` 运行单独的命令线程，保留项目来源、可丢弃的缓存和请求的取消状态。每个请求单独接收进度和最终响应。计算和文件读写在后台完成。未保存的工作流会阻止切换项目。运行会先保存工作流草稿，保存失败时不继续。
 
 [操作精灵](native-start.md#悬浮球和点选解释)是 GPUI 窗口内的覆盖层，11 个主页面共用悬浮球和卡片。首次打开时，开屏导览先说明软件名、材料和用途，再指向现有导航。用户选择案例以后才开始实际操作。翻页无需打开项目或执行分析。可以跳过、重看，也能点“认识本页”单独查看当前页面。介绍偏好和练习进度保存在本机，按项目标识区分各条练习。F2 可找回隐藏的精灵球，在主界面查操作和练习，在表单中查字段。
 
@@ -53,7 +86,7 @@ Windows 上其他程序短暂占用工作区索引时，原子替换操作会在
 
 工作区快照由 `Arc` 共享。结果首屏只取预览，表格以可见索引驱动虚拟列表。后台筛选任务在新查询到来时失效。大型、结构固定的表直接从 JSON 解码成字典编码列，聚合图与筛选共用字段。用户打开某行时再还原对象。稀疏字段、嵌套对象和有序结构不一致的 JSON 使用通用读取。列选择器扫描已加载记录，列宽与可显示数量随窗口调整。
 
-`workflow::Workflow` 对应持久化的图。`native/pipeline/plan` 校验端口、拓扑与节点参数，将连线翻译成计算请求。`textflow-compute` 只接收文档、规则、选项和可选的进度、缓存、取消接口。执行器不读取窗口或平台偏好。[原生引擎说明](native-engine.md)介绍优化条件和复算方法。
+`workflow::Workflow` 对应持久化的图。`native/pipeline/plan` 校验端口、拓扑与节点参数，将连线翻译成计算请求。`textflow-compute` 只接收文档、规则、选项、路由及可选的进度、缓存、取消接口。执行器不读取窗口或平台偏好。[原生引擎说明](native-engine.md)介绍优化条件和复算方法。
 
 ## 工作区与版本
 
@@ -76,6 +109,8 @@ projects/
     exports/                       用户导出的副本及从历史表重新生成的文件
 ```
 
+新增历史表把实体身份与压缩内容、预览、可选的来源索引分别绑定。查证按需检查实际读取的成员，原文另外保留摘要。已打开项目只缓存一份按清单字节校验的归档索引，界面选择列式读取时若遇到变长列，直接用同一次查询的压缩字节还原行。旧项目保留原有读法及可用的证据检查，不能靠重算补写旧摘要。
+
 同一张词项表可同时服务词频、旧算法和短语排名。仅在保留词序、自动追加组合且有关键词分支排除追加项时，查证才需要按文档记住原始词项的范围。`keyword_prefixes` 记录每个流的快照版本、行数、压缩大小与未压缩内容的 SHA-256。文件按词项表行序存放小端 `u64` 长度，不复制语料。旧记录缺少标记时沿用原词项表。新快照损坏时只阻止依赖它的查证。
 
 工作区写入持有文件锁。项目变更在 SQLite 即时事务内完成，提交时记录待发布的元数据。通过临时文件替换项目清单后清除待发布标记。中断后再次打开时根据 `schema_meta.native_pending_v1` 恢复。文件锁和事务降低多写入者竞争，不提供多用户同步或数据库之外的完整崩溃回滚。外部应用修改 v2 文件前应关闭 Studio。
@@ -90,5 +125,5 @@ projects/
 
 - `textflow.config.json` 是版本来源。`cargo xtask build` 默认在 `dist/native/` 生成 Windows x64 Studio 便携 ZIP 和 `SHA256SUMS`。安装程序和独立 Compute ZIP 分别按明确请求生成。Studio 自带 Compute。每个包都提供推理程序、校验过的 8 个模型、`bundled-models.json` 和 `model-licenses/`。模型权重不入源码库。可选加速库由用户另行安装。
 - `graph/catalog.rs` 按用途组织节点。`forms/library.rs` 维护搜索、分组和当前选择，展示节点用途、输入输出和内置示例。浏览不改动草稿，点“添加到画布”或按 Enter、Ctrl+Enter 才会添加节点。新建语义方案和独立模型节点读取“设置 → 本机计算 → 推理引擎”的偏好，已有节点保留原配置。
-- `native_index::catalog` 校验静态目录中的 49 项定义，合入 `semantic_nodes::definitions()` 提供的 14 个语义节点，再由工作区加载已启用的 Wasm 插件。新增内置节点还应实现编译校验、执行逻辑、参数 UI、结果和测试。见[节点目录](node-catalog-schema.md)和[工作流运行时](workflow-runtime.md)。
+- `native_index::register_nodes` 合并静态目录、语义节点、文档节点和视图。经过分层参数和重复标识检查后，工作区再加入启用的 Wasm 插件。内置数量和逐项覆盖看[生成清单](node-audit/current/README.md)，修改方式看[节点目录](node-catalog-schema.md)和[工作流运行时](workflow-runtime.md)。
 - 运行 `cargo xtask test-workflows` 检查工作流。用 `cargo xtask smoke` 验证窗口操作与真实项目读写。安装验证和运行环境见[开发说明](development.md)。
