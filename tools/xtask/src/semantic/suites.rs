@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use super::{
     BGE, E5, INT8, OPERATIONS, RESEARCH, check_entity_offsets,
     checks::{doc_ids, vector},
-    cosine, rows,
+    cosine, retrieval, rows,
     runner::{Mode, Release, Run},
 };
 
@@ -134,7 +134,7 @@ pub(super) fn chinese(app: &mut Release<'_>, docs: &[Value]) -> Result<()> {
             "search":true,"hybrid":true,"neighbors":true,"duplicates":true,"clusters":true,"projection":"umap","topics":true,
             "keywords":true,"top_k":5,"keyword_k":3,"candidate_limit":6,"index":"hnsw","min_similarity":0
         },
-        "query":"机器学习","rerank":true,"research":{},"sentiment":true,"ner":true,"labels":LABELS,"stance":"人工智能可以提高效率"
+        "query":retrieval::QUERY,"rerank":true,"research":{},"sentiment":true,"ner":true,"labels":LABELS,"stance":"人工智能可以提高效率"
     });
     let Run { tables, details } = app.run("zh_all", &zh, &plan, None, Mode::Reports)?;
     ensure!(
@@ -174,28 +174,12 @@ pub(super) fn chinese(app: &mut Release<'_>, docs: &[Value]) -> Result<()> {
     for row in rows(&tables, "semantic_zero_shot")? {
         check_labels(row)?;
     }
-    let ranked = rows(&tables, "semantic_rerank")?;
-    ensure!(
-        ranked.len() == 5 && doc_ids(ranked)? == doc_ids(rows(&tables, "semantic_search")?)?,
-        "rerank candidates"
-    );
-    let mut previous = f64::INFINITY;
-    for row in ranked {
-        let score = row["rerank_logit"]
-            .as_f64()
-            .context("missing rerank logit")?;
-        ensure!(score.is_finite() && score <= previous, "rerank ordering");
-        previous = score;
-    }
     let methods = &details["analysis"];
     ensure!(
         methods["neighbors"]["method"] == "hnsw" && methods["projection"]["method"] == "umap",
         "HNSW/UMAP"
     );
-    ensure!(
-        methods["search"]["method"] == "bm25_rrf",
-        "hybrid retrieval"
-    );
+    retrieval::verify(app, &zh, &tables, &methods["search"])?;
     let pairs = &zh[..2];
     app.run(
         "m3_sentences",

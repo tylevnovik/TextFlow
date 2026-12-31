@@ -175,6 +175,8 @@ cargo run --release --locked --manifest-path $manifest -- `
 
 [端到端验收](../tools/xtask/src/semantic/mod.rs)需要八个本地模型和实际的论文、专利语料。使用完整 Compute 包时，`TEXTFLOW_MODEL_DIR` 可指定新建的空用户库。请提供 Compute 查询格式的 `query.json`，包含至少 32 条编号唯一的文档、标题、年份、中英文正文、机构、来源与研究领域，至少五条含中文。报告路径必须尚不存在。普通测试不会联网获取这些数据。
 
+混合检索的固定查询是“机器学习”。若中文原文含这个词，验收要求实际命中 BM25。其他语料若无词面命中，先核实回退原因、余弦分数和原始排名，再从首篇中文原文取前 48 个字符单独运行 `zh_hybrid_control`。对照必须产生词面命中。验收按权重、排名和常数独立复算 RRF 的两项贡献与总分，核对重排前后五个候选的身份，并检查重排分数降序排列。若首段只有标点或停用词，请换用有内容的中文材料。报告保留命中数、计数和摘要，不写入查询原文。
+
 ```powershell
 $scratch = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("tf-eval-" + [guid]::NewGuid()))
 cargo xtask verify-semantic-release --exe "$bin\textflow-compute.exe" `

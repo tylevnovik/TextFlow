@@ -2,6 +2,7 @@
 //! Keep corpus text, vectors and paths out of the published metrics.
 mod checks;
 mod examples;
+mod retrieval;
 mod runner;
 mod suites;
 
