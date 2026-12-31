@@ -148,6 +148,31 @@ fn extend(ws: &Workspace, g: &mut Workflow) -> Result<()> {
         &correlation,
         "correlation_table",
     )?;
+    let scale = add(
+        "standardize_values",
+        json!({"value_field":"tf_in_year","group_by":"term","scale_method":"population","new_field":"z"}),
+        &year,
+        "term_year_table",
+    )?;
+    let terms = add(
+        "filter_rows",
+        json!({"field":"term","operator":"in","values_text":"laser,energy,space,solar,system,analysis,results,design,aircraft"}),
+        &scale,
+        "standardized_rows",
+    )?;
+    let window = add(
+        "filter_rows",
+        json!({"field":"year","operator":"gte","values_text":"1977"}),
+        &terms,
+        "filtered_rows",
+    )?;
+    add(
+        "heatmap_chart",
+        json!({"measure_field":"z","plot_missing":"hatch","plot_mode":"standardized","heat_domain":"signed","heat_limit":5.0,
+        "view_title":"各词在有记录年份内的标准分","y_caption":"词项","x_caption":"展示年份"}),
+        &window,
+        "filtered_rows",
+    )?;
     let layout = g.add(
         ws.definition("compose_report")
             .context("missing composition")?,
@@ -581,6 +606,7 @@ impl Host {
                 "network_plot",
                 "heatmap_plot",
                 "heatmap_plot__2",
+                "heatmap_plot__3",
                 "distribution_plot",
                 "distribution_plot__2",
                 "flow_plot",
@@ -606,6 +632,52 @@ impl Host {
                     self.update(cx, |_, w, _| w.scale_factor())?,
                 )?;
                 self.visible_target("figure-hit-0", 0, cx)?;
+                if key == "heatmap_plot__3" {
+                    let index = self
+                        .update(cx, |s, _, _| {
+                            (0..s.record_count()).find(|&i| {
+                                s.cell(i, "series") == "laser" && s.cell(i, "label") == "1982"
+                            })
+                        })?
+                        .context("no 1982 laser observation on standardized heatmap")?;
+                    self.click(&format!("figure-hit-{index}"), 0, cx)?;
+                    self.ready(cx).await?;
+                    self.click("trace-record", 0, cx)?;
+                    self.ready(cx).await?;
+                    let scope = self
+                        .update(cx, |s, _, _| {
+                            let action = s
+                                .editor
+                                .as_ref()?
+                                .form
+                                .fields
+                                .iter()
+                                .find(|i| i.key == "action")?;
+                            let crate::forms::Kind::Pick(choices) = &action.kind else {
+                                return None;
+                            };
+                            choices
+                                .iter()
+                                .find(|(k, _)| k.starts_with("scope-"))
+                                .map(|(k, _)| k.clone())
+                        })?
+                        .context("missing standardization denominator action")?;
+                    self.enter("action", &scope, cx)?;
+                    self.frame(&format!("{prefix}-scale-point"), cx).await?;
+                    self.submit(cx).await?;
+                    self.frame(&format!("{prefix}-scale-group"), cx).await?;
+                    ensure!(
+                        self.update(cx, |s, _, _| s.editor.as_ref().is_some_and(|e| {
+                            e.form.title == "组内有效记录与原文"
+                                && e.form.fields.iter().any(|i| {
+                                    i.value.contains("110 篇") && i.value.contains("112 次")
+                                })
+                        }))?,
+                        "wrong denominator after heatmap filter"
+                    );
+                    self.key("escape", cx)?;
+                    self.ready(cx).await?;
+                }
                 if key == "distribution_plot" {
                     self.figure_ctrl_click(0, cx).await?;
                     self.figure_ctrl_click(2, cx).await?;

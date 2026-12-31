@@ -1,9 +1,9 @@
 use super::*;
-type Grouped = BTreeMap<(String, String), Dot>;
+pub(super) type Grouped = BTreeMap<(String, String), Dot>;
 impl Build<'_> {
     pub(super) fn aggregate(&mut self, items: &[(usize, &Value)]) -> Result<Vec<Dot>> {
         let mut groups = Grouped::new();
-        let mut method = None;
+        let mut support = heat::Support::default();
         let combine = if self.ty == Family::Flow {
             "sum"
         } else {
@@ -84,42 +84,6 @@ impl Build<'_> {
                     ..Default::default()
                 });
             d.missing = unknown;
-            if self.ty == Family::Heatmap && self.spec.mode == "correlation" {
-                let n = self.numeric(r, i, "pair_count_field")?;
-                ensure!(
-                    n >= 0. && n.fract() == 0. && n <= 9_007_199_254_740_991.,
-                    "第 {} 行的配对数必须是可精确表示的非负整数",
-                    i + 1
-                );
-                ensure!(
-                    unknown || ((-1.0..=1.0).contains(&v) && n >= 2.),
-                    "第 {} 行相关系数须在 -1 至 1 之间，且有至少两条有效配对",
-                    i + 1
-                );
-                d.weight = Some(n);
-                if !self.get("pair_method_field").is_empty() {
-                    let m = self.label(r, i, "pair_method_field")?;
-                    let name = match m.to_ascii_lowercase().as_str() {
-                        "spearman" => "Spearman".to_owned(),
-                        "pearson" => "Pearson".to_owned(),
-                        _ => m,
-                    };
-                    ensure!(
-                        name.chars().count() <= 16,
-                        "第 {} 行的相关方法超过 16 个字符，请先整理方法名称",
-                        i + 1
-                    );
-                    ensure!(
-                        method.as_ref().is_none_or(|prior| prior == &name),
-                        "第 {} 行的相关方法与此前不同，请按方法筛选后分别制图",
-                        i + 1
-                    );
-                    method = Some(name);
-                }
-                if !self.get("pair_status_field").is_empty() {
-                    d.reason = self.label(r, i, "pair_status_field")?;
-                }
-            }
             if self.ty == Family::Bars && !self.get("lower_field").is_empty() {
                 let lo = self.numeric(r, i, "lower_field")?;
                 let hi = self.numeric(r, i, "upper_field")?;
@@ -146,6 +110,9 @@ impl Build<'_> {
                     ),
                 }
             }
+            if self.ty == Family::Heatmap {
+                support.read(self, i, r, d)?;
+            }
             d.src.push(i);
         }
         ensure!(!groups.is_empty(), "没有可用记录，请检查指定系列或数值");
@@ -165,48 +132,7 @@ impl Build<'_> {
         let ny = groups.keys().map(|t| &t.1).collect::<BTreeSet<_>>().len();
         match self.ty {
             Family::Trend => self.trend(groups),
-            Family::Heatmap => {
-                ensure!(
-                    nx <= 28 && ny <= 20,
-                    "热图为 {ny} 行 × {nx} 列，请先筛选到 20 行和 28 列以内"
-                );
-                let undefined = groups.values().filter(|d| d.missing).count();
-                self.details["empty_cells"] = json!(nx * ny - groups.len());
-                self.details["undefined_cells"] = json!(undefined);
-                let by_row = self.spec.mode == "row";
-                if matches!(self.spec.mode.as_str(), "row" | "column") {
-                    let mut totals = BTreeMap::<String, f64>::new();
-                    for ((col, row), d) in &groups {
-                        ensure!(d.y >= 0., "存在负数，不能换算行列占比。请显示原值。");
-                        *totals
-                            .entry(if by_row { row } else { col }.clone())
-                            .or_default() += d.y;
-                    }
-                    for ((col, row), d) in &mut groups {
-                        if d.missing {
-                            continue;
-                        }
-                        let n = totals[if by_row { row } else { col }];
-                        ensure!(n > 0., "行或列的合计为零，无法计算占比，请选择原值");
-                        d.raw = Some(d.y);
-                        d.y /= n;
-                    }
-                }
-                self.spec.note = format!(
-                    "{} · 斜纹为缺值或未定义",
-                    match self.spec.mode.as_str() {
-                        "correlation" => "相关系数 −1 至 1",
-                        "row" => "行内占比",
-                        "column" => "列内占比",
-                        _ => "原始数值",
-                    }
-                );
-                if let Some(method) = method {
-                    self.spec.note = format!("{method} · {}", self.spec.note);
-                    self.details["correlation_method"] = json!(method);
-                }
-                Ok(groups.into_values().collect())
-            }
+            Family::Heatmap => self.heat(groups, nx, ny, support),
             Family::Flow => {
                 ensure!(
                     nx.max(ny) <= 12 && groups.len() <= 96,

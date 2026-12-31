@@ -131,7 +131,7 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
             ],
         ),
         Family::Heatmap => (
-            "用两个维度和一个数值生成热图。斜纹表示无记录。占比按观测合计计算，不能对负值或零分母求占比。",
+            "按行、列和数值绘图。组内标准化结果需保留同名前缀的 _n、_status 和 _method。斜纹表示缺值或未定义。占比要求非负且合计大于零。",
             vec![
                 col("row_field", "行标签列", "term"),
                 col("column_field", "列标签列", "year"),
@@ -143,7 +143,23 @@ pub(super) fn spec(key: &str, title: &str) -> (&'static str, Vec<Value>) {
                         ("raw", "实际值"),
                         ("row", "每行内的占比"),
                         ("column", "每列内的占比"),
+                        ("standardized", "组内标准化结果 · 保留组内有效行数"),
                         ("correlation", "相关系数 · 固定 −1 至 1"),
+                    ],
+                ),
+                param(
+                    "heat_limit",
+                    "色阶上限",
+                    json!(0.0),
+                    "设为 0 按整张图确定。比较多图可设相同正数，所有值的绝对值都必须在范围内。",
+                ),
+                choice(
+                    "heat_domain",
+                    "色阶范围",
+                    &[
+                        ("auto", "按原图数据和计算方法确定"),
+                        ("signed", "正负对称，以零为中心"),
+                        ("positive", "从零开始，只接受非负值"),
                     ],
                 ),
                 col("pair_count_field", "每对有效配对数列", "paired_n"),

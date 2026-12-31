@@ -4,6 +4,20 @@ use super::*;
 mod forward;
 use textflow_core::result_base;
 
+// A trace can cross historical runs. Use its actual table ordinal, not the
+// current canvas label or the latest project's result title.
+fn trace_name(key: &str) -> String {
+    let base = result_base(key);
+    let title = results::result_name(base);
+    if key != base
+        && let Some((_, ordinal)) = key.rsplit_once("__")
+    {
+        format!("{title} · 第 {ordinal} 份")
+    } else {
+        title.to_owned()
+    }
+}
+
 fn document_scope(key: &str) -> bool {
     matches!(
         result_base(key),
@@ -230,7 +244,7 @@ impl Studio {
             format!(
                 "{} · {} · {}",
                 field(&query, "run_id"),
-                results::result_name(key),
+                trace_name(key),
                 field(&query, "artifact_id")
             ),
         )];
@@ -280,7 +294,7 @@ impl Studio {
                             format!("scope-{id}"),
                             format!(
                                 "查看「{column}」的组内有效记录 · {}",
-                                results::result_name(field(step, "key"))
+                                trace_name(field(step, "key"))
                             ),
                         ));
                     }
@@ -343,7 +357,7 @@ impl Studio {
         let stages = rows(&v["steps"])
             .iter()
             .map(|step| {
-                let label = results::result_name(field(step, "key"));
+                let label = trace_name(field(step, "key"));
                 let first = rows(&step["examples"])
                     .iter()
                     .map(string)
@@ -356,10 +370,14 @@ impl Studio {
                 };
                 [
                     format!("{} · {}", label, field(step, "run_id")),
-                    format!(
-                        "{} / {} 行 · 第 {first} 行{more}",
-                        step["selected"], step["total"]
-                    ),
+                    if first.is_empty() {
+                        format!("0 / {} 行 · 没有有效记录", step["total"])
+                    } else {
+                        format!(
+                            "{} / {} 行 · 第 {first} 行{more}",
+                            step["selected"], step["total"]
+                        )
+                    },
                 ]
             })
             .collect::<Vec<_>>();
@@ -377,7 +395,7 @@ impl Studio {
                 format!(
                     "第 {} 条 · {} 第 {} 行",
                     offset + i + 1,
-                    results::result_name(field(r, "source_table")),
+                    trace_name(field(r, "source_table")),
                     r["source_row"]
                 )
             } else {
@@ -436,13 +454,18 @@ impl Studio {
 }
 #[cfg(test)]
 mod tests {
-    use super::{detail, document_scope};
+    use super::{detail, document_scope, trace_name};
     use serde_json::json;
     #[test]
     fn summary_and_expanded_record_keep_the_original_scope() {
         let row = json!({"doc_id":"A","target":"term","token_ranges":"[[1,2]]","raw_text":"x".repeat(320),"source_table":"frequency_table"});
         assert!(detail(&row, false).contains("[[1,2]]"));
         assert!(detail(&row, true).contains(&"x".repeat(320)));
+        assert_eq!(trace_name("filtered_rows__2"), "筛选数据行 · 第 2 份");
+        assert_eq!(
+            trace_name("heatmap_plot__3"),
+            format!("{} · 第 3 份", trace_name("heatmap_plot"))
+        );
         assert!(document_scope("clustering_result__2"));
         assert!(!document_scope("source_rows"));
     }

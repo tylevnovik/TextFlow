@@ -16,6 +16,27 @@ pub fn chart_kinds() -> impl Iterator<Item = (&'static str, &'static str)> {
             })
     })
 }
+/// An ordinary external column named "scaled" is not evidence of the
+/// denominator. Require the archived measure codes and all companion fields.
+fn scale_fields(a: &Value) -> Vec<String> {
+    use super::metrics::{Metric::*, archived};
+    let metrics = archived(a);
+    let columns = rows(&a["columns"])
+        .iter()
+        .filter_map(Value::as_str)
+        .collect::<BTreeSet<_>>();
+    metrics
+        .iter()
+        .filter(|(k, m)| {
+            matches!(m, PopulationScore | SampleScore | ScaledShare | ScaledRange)
+                && metrics.get(&format!("{k}_n")) == Some(&ScaleCount)
+                && ["method", "status"]
+                    .iter()
+                    .all(|s| columns.contains(format!("{k}_{s}").as_str()))
+        })
+        .map(|(k, _)| k.clone())
+        .collect()
+}
 fn transform(kind: &str) -> Option<&'static str> {
     match kind {
         "word_cloud" | "ranking_chart" => Some("map_terms"),
@@ -120,6 +141,11 @@ impl Workflow {
         } else {
             String::new()
         };
+        let scaled = if kind == "heatmap_chart" {
+            scale_fields(a)
+        } else {
+            vec![]
+        };
         let mut draft = self.clone();
         let source = draft.add(ws.definition("table_input").context("缺少表输入节点")?, at);
         let node = draft.node_mut(&source).context("未能添加历史表")?;
@@ -164,6 +190,17 @@ impl Workflow {
                     &mut draft.node_mut(&id).context("无法配置热图")?.config,
                 );
             }
+            if step == "heatmap_chart" && !scaled.is_empty() {
+                let cfg = &mut draft.node_mut(&id).context("无法配置标准化热图")?.config;
+                cfg["plot_mode"] = "standardized".into();
+                cfg["plot_missing"] = "hatch".into();
+                cfg["combine"] = "reject".into();
+                cfg["measure_field"] = match scaled.as_slice() {
+                    [name] => name.clone().into(),
+                    _ => "".into(),
+                };
+                cfg["view_title"] = "组内标准化结果".into();
+            }
             if step == "focus_terms" {
                 let cfg = &mut draft.node_mut(&id).context("未能添加筛词节点")?.config;
                 cfg["term_source"] = "term_set".into();
@@ -198,6 +235,12 @@ impl Workflow {
             && crate::result_base(field(a, "result_key")) == "correlation_table"
         {
             "已按原相关系数表连接行变量、列变量、系数、方法、实际配对数和计算情况。系数范围固定为 −1 至 1。".to_owned()
+        } else if let [name] = scaled.as_slice() {
+            format!(
+                "归档表中只有「{name}」同时保留换算口径、有效行数和计算情况。已选用这列，请核对行和列标签。"
+            )
+        } else if !scaled.is_empty() {
+            "归档表保留了多个换算值。请选择要显示的数值列，并核对行和列标签。".into()
         } else if kind == "table_input" {
             "可继续接入整理、分析或图表节点。".to_owned()
         } else {

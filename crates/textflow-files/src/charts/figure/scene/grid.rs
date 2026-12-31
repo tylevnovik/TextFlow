@@ -22,15 +22,26 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
         "请先筛选到 20 行和 28 列以内"
     );
     let correlation = c.spec.mode == "correlation";
+    let standardized = c.spec.mode == "standardized";
     let peak = if correlation {
         1.
     } else {
+        c.spec.heat_limit.unwrap_or_else(|| {
+            data.iter()
+                .filter_map(|d| d.y)
+                .map(f64::abs)
+                .fold(0., f64::max)
+        })
+    };
+    let negative = correlation
+        || c.spec.heat_signed
+        || (c.spec.heat_limit.is_none() && data.iter().any(|d| d.y.is_some_and(|n| n < 0.)));
+    ensure!(
         data.iter()
             .filter_map(|d| d.y)
-            .map(f64::abs)
-            .fold(0., f64::max)
-    };
-    let negative = correlation || data.iter().any(|d| d.y.is_some_and(|n| n < 0.));
+            .all(|z| z.abs() <= peak && (negative || z >= 0.)),
+        "图中数值超出保存的热图色阶"
+    );
     let (left, top, width, height) = (
         232.,
         191.,
@@ -43,8 +54,35 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
     );
     c.text(47., 161., 18, "start", &c.spec.y_caption, 10);
     for (i, s) in columns.iter().enumerate() {
-        let cap = (width / 16.).floor().clamp(2., 13.) as usize;
-        c.text(left + width * (i as f64 + 0.5), 166., 17, "middle", s, cap);
+        // Stagger dense columns so that four-digit years never collapse to
+        // the same prefix. Keep full text in the SVG even for long labels.
+        let x = left + width * (i as f64 + 0.5);
+        let dense = width < 80.;
+        let size = c.spec.publication.size(17).min(22);
+        let y = if dense {
+            if i % 2 == 0 { 149 } else { 175 }
+        } else {
+            166
+        };
+        let span = if dense { width * 2. - 5. } else { width - 5. };
+        let glyph = if s.chars().all(|c| c.is_ascii_digit()) {
+            0.66
+        } else if s.is_ascii() {
+            0.77
+        } else {
+            1.
+        };
+        let cap = (span / (glyph * f64::from(size))).floor().clamp(2., 14.) as usize;
+        let title = escape(s);
+        let visible = if s.chars().count() > cap {
+            short(s, cap.saturating_sub(1))
+        } else {
+            title.clone()
+        };
+        let _ = write!(
+            c.svg,
+            r#"<text x="{x:.2}" y="{y}" font-size="{size}" text-anchor="middle"><title>{title}</title>{visible}</text>"#
+        );
     }
     for (j, t) in rows.iter().enumerate() {
         c.text(
@@ -73,6 +111,16 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
                 "相关系数或配对数无效"
             );
             pairs as u64
+        } else if standardized {
+            let n = d.weight.context("缺少组内有效行数")?;
+            ensure!(
+                n >= 0.
+                    && n.fract() == 0.
+                    && n <= 9_007_199_254_740_991.
+                    && (d.missing && d.y.is_none() || n > 0. && !d.missing && d.y.is_some()),
+                "组内有效行数与换算值不符"
+            );
+            n as u64
         } else {
             d.n as u64
         };
@@ -122,7 +170,9 @@ pub(super) fn heat(c: &mut Canvas<'_>, data: &[Datum]) -> Result<()> {
     if !c.spec.publication.show_legend {
         return Ok(());
     }
-    let steps = if negative {
+    let steps = if peak == 0. {
+        vec![0.]
+    } else if negative {
         vec![-1., -0.5, 0., 0.5, 1.]
     } else {
         vec![0., 0.25, 0.5, 0.75, 1.]

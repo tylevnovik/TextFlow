@@ -161,6 +161,13 @@ pub fn table_fields(key: &str, spec: &Value) -> &'static [(&'static str, &'stati
             ("weight", "配对数"),
             ("mark_reason", "计算情况"),
         ],
+        (Family::Heatmap, "standardized") => &[
+            ("series", "行"),
+            ("label", "列"),
+            ("y", "换算值"),
+            ("weight", "组内有效行数"),
+            ("mark_reason", "计算情况"),
+        ],
         (Family::Heatmap, _) => &[
             ("series", "行"),
             ("label", "列"),
@@ -242,6 +249,10 @@ pub struct Spec {
     pub directed: bool,
     pub note: String,
     pub gap: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub heat_limit: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub heat_signed: bool,
 }
 impl Spec {
     pub fn checked(&self, key: &str) -> Result<Family> {
@@ -265,6 +276,12 @@ impl Spec {
             !self.y_log || matches!(ty, Family::Scatter | Family::Trend),
             "此纵轴不支持对数刻度"
         );
+        if let Some(v) = self.heat_limit {
+            ensure!(
+                ty == Family::Heatmap && (0.0..=1e100).contains(&v),
+                "热图色阶上限无效"
+            );
+        }
         Ok(ty)
     }
 }
@@ -514,7 +531,7 @@ pub(in crate::charts) fn draw(key: &str, rows: &[Value]) -> Result<(Chart, Vec<M
             ""
         }
     );
-    if kind == Family::Heatmap && spec.mode == "correlation" {
+    if kind == Family::Heatmap && matches!(spec.mode.as_str(), "correlation" | "standardized") {
         // Compute the range again for the active view. After filtering it
         // may be narrower than the range in the archived table.
         let mut counts = data.iter().filter_map(|d| d.weight.map(|n| n as u64));

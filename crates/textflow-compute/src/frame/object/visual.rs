@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use textflow_files::figure::scene::{Family, Spec, family};
 mod aggregate;
 mod distribution;
+mod heat;
 mod network;
 
 fn limit(cfg: &Value, k: &str, lo: usize, hi: usize) -> Result<usize> {
@@ -113,9 +114,31 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
         }
         Family::Heatmap => {
             ensure!(
-                matches!(mode, "raw" | "row" | "column" | "correlation"),
+                matches!(
+                    mode,
+                    "raw" | "row" | "column" | "standardized" | "correlation"
+                ),
                 "请选择热图色阶"
             );
+            if matches!(mode, "raw" | "standardized") {
+                ensure!(
+                    matches!(get("heat_domain"), "" | "auto" | "signed" | "positive"),
+                    "请选择热图色阶范围"
+                );
+                ensure!(
+                    c["heat_limit"].is_null()
+                        || number(&c["heat_limit"]).is_some_and(|v| (0.0..=1e100).contains(&v)),
+                    "色阶上限需要填写 0 到 1e100 的有限数值"
+                );
+            }
+            if mode == "standardized" {
+                let name = get("measure_field");
+                for suffix in ["n", "status", "method"] {
+                    t.require(&format!("{name}_{suffix}")).with_context(|| {
+                        format!("请用「组内标准化」的结果列制图，并保留 {name}_{suffix}")
+                    })?;
+                }
+            }
             if mode == "correlation" {
                 let count = get("pair_count_field");
                 t.require(count)
@@ -132,10 +155,10 @@ pub(super) fn check(op: &Operation, c: &Value, t: &Frame) -> Result<()> {
                     ensure!(used.insert(status), "计算情况列不能与其他输入重复");
                 }
             }
-            if get("plot_missing") == "hatch" || mode == "correlation" {
+            if get("plot_missing") == "hatch" || matches!(mode, "correlation" | "standardized") {
                 ensure!(
                     get("combine") == "reject",
-                    "相关系数和逐格保留缺值的图都要求每格只有一行，请将重复记录设为停止。"
+                    "标准化、相关系数和逐格保留缺值的图都要求每格只有一行，请将重复记录设为停止。"
                 );
             }
         }

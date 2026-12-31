@@ -44,17 +44,27 @@ impl Schema {
             "standardize_values" => {
                 out = a.as_ref().clone();
                 let name = get("new_field");
-                let metric = match get("scale_method") {
-                    "population" => Metric::PopulationScore,
-                    "sample" => Metric::SampleScore,
-                    "share" => Metric::ScaledShare,
-                    "minmax" => Metric::ScaledRange,
-                    _ => return,
+                let Ok(method) =
+                    serde_json::from_value::<standardize::Method>(cfg["scale_method"].clone())
+                else {
+                    return;
                 };
-                out.insert(name.into(), metric);
+                out.insert(name.into(), method.metric());
                 out.insert(format!("{name}_n"), Metric::ScaleCount);
                 out.insert(format!("{name}_offset"), Metric::ScaleOffset);
                 out.insert(format!("{name}_divisor"), Metric::ScaleDivisor);
+            }
+            "heatmap_chart" if get("plot_mode") == "standardized" => {
+                if let Some(
+                    &m @ (Metric::PopulationScore
+                    | Metric::SampleScore
+                    | Metric::ScaledRange
+                    | Metric::ScaledShare),
+                ) = a.get(get("measure_field"))
+                {
+                    out.insert("y".into(), m);
+                    out.insert("weight".into(), Metric::ScaleCount);
+                }
             }
             "word_cloud" | "ranking_chart" => {
                 if let Some(&m) = a.get("weight") {

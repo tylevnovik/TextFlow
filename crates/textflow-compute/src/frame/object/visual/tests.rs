@@ -165,3 +165,53 @@ fn correlation_heatmaps_preserve_zero_unknown_pair_count_and_source_order() -> R
     assert!(sample("heatmap_chart", cfg, data).is_err());
     Ok(())
 }
+
+#[test]
+fn scale_heatmap_freezes_domain_keeps_counts_and_rejects_ambiguous_cells() -> Result<()> {
+    let mut cfg = json!({"plot_mode":"standardized","row_field":"term","column_field":"year","plot_missing":"hatch"});
+    let data = json!([
+        {"term":"x","year":2021,"v":-1.8,"v_method":"population","v_status":"已计算","v_n":11},
+        {"term":"x","year":2022,"v":0.2,"v_method":"population","v_status":"已计算","v_n":11},
+        {"term":"y","year":2022,"v":null,"v_method":"population","v_status":"组内为常量","v_n":1}
+    ]);
+    let out = sample("heatmap_chart", cfg.clone(), data.clone())?;
+    let spec: Spec = serde_json::from_str(out.rows[1]["view_spec"].as_str().unwrap())?;
+    assert_eq!(spec.heat_limit, Some(1.8));
+    assert!(spec.heat_signed);
+    assert_eq!(out.rows[1]["weight"], 11.);
+    assert_eq!(out.rows[2]["mark_reason"], "组内为常量");
+    let view = textflow_files::figure::scene::preview("heatmap_plot", &out.rows[1..])?;
+    assert_eq!(view.marks.len(), 2);
+    let mut copy = out.rows.clone();
+    copy[0]["y"] = (-2.).into();
+    assert!(textflow_files::figure::scene::preview("heatmap_plot", &copy).is_err());
+    for (k, v) in [
+        ("heat_domain", json!("positive")),
+        ("heat_limit", json!(1.0)),
+        ("heat_limit", json!(-1)),
+        ("combine", json!("mean")),
+    ] {
+        let mut bad = cfg.clone();
+        bad[k] = v;
+        assert!(sample("heatmap_chart", bad, data.clone()).is_err());
+    }
+    for (k, v) in [
+        ("v_method", json!("sample")),
+        ("v_n", json!(1)),
+        ("v_status", json!("缺少数值")),
+    ] {
+        let mut bad = data.clone();
+        bad[1][k] = v;
+        assert!(sample("heatmap_chart", cfg.clone(), bad).is_err());
+    }
+    cfg["heat_limit"] = json!(4.5);
+    let fixed = sample("heatmap_chart", cfg.clone(), data.clone())?;
+    let spec: Spec = serde_json::from_str(fixed.rows[0]["view_spec"].as_str().unwrap())?;
+    assert_eq!(spec.heat_limit, Some(4.5));
+    let mut wrong = data;
+    for r in wrong.as_array_mut().unwrap() {
+        r["v_method"] = "share".into();
+    }
+    assert!(sample("heatmap_chart", cfg, wrong).is_err());
+    Ok(())
+}

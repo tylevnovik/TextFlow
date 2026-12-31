@@ -16,7 +16,7 @@ fn ntrs_standardize_before_display_and_trace_denominators() -> Result<()> {
     c.g = draft.for_targets(&[Target::new(year, "term_year_table")])?;
     let scale=c.node("standardize_values",json!({"group_by":"term","value_field":"tf_in_year","scale_method":"population","new_field":"z"}));
     let selected=c.node("sort_rows",json!({"field":"tf_in_year","direction":"desc","order_type":"numeric","limit":15,"keep_ties":false}));
-    let heat=c.node("heatmap_chart",json!({"view_title":"高频词年 · 在本词有记录的年份中比较","measure_field":"z","plot_missing":"hatch"}));
+    let heat=c.node("heatmap_chart",json!({"view_title":"高频词年 · 在本词有记录的年份中比较","measure_field":"z","plot_mode":"standardized","heat_limit":6.0,"plot_missing":"hatch"}));
     let svg = c.node("save_svg", json!({}));
     c.edge(&year_id, "term_year_table", &scale, "table_in")?;
     c.wire(&scale, &selected)?;
@@ -35,6 +35,17 @@ fn ntrs_standardize_before_display_and_trace_denominators() -> Result<()> {
         .find(|a| a["result_key"] == "standardized_rows")
         .unwrap()["artifact_id"]
         .clone();
+    let promoted = Workflow::default().branch_from_artifact(
+        &c.ws,
+        id.as_str().unwrap(),
+        None,
+        "heatmap_chart",
+        Default::default(),
+    )?;
+    let chart = promoted.draft.node(&promoted.output).unwrap();
+    assert_eq!(chart.config["measure_field"], "z");
+    assert_eq!(chart.config["plot_mode"], "standardized");
+    assert!(promoted.guidance.contains("有效行数"));
     let orig = c.stored("term_year_table")?;
     let normalized = c.stored("standardized_rows")?;
     assert_eq!(orig.len(), 1091);
@@ -76,6 +87,11 @@ fn ntrs_standardize_before_display_and_trace_denominators() -> Result<()> {
     let year = field(d, "label").parse::<i32>()?;
     let raw = group.iter().find(|u| u["year"] == year).unwrap();
     assert_eq!(d["y"], raw["z"]);
+    assert_eq!(d["weight"], group.len() as f64);
+    let path = &c.ws.active_summary().unwrap().path;
+    let pr = c.ws.current_project.as_ref().unwrap();
+    let svg = std::fs::read_to_string(path.join(pr.results["report_files"][0].as_str().unwrap()))?;
+    assert!(svg.contains("总体标准分") && svg.contains("(n=25)") && svg.contains(">-6</text>"));
     let total = group
         .iter()
         .map(|r| r["tf_in_year"].as_u64().unwrap())

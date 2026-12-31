@@ -117,8 +117,9 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
         | ("result_gate", "metric_artifact" | "metric_name_field" | "metric_field") => Advanced,
         (
             _,
-            "x_caption" | "y_caption" | "plot_labels" | "grid_lines" | "bar_order" | "x_log"
-            | "y_log" | "moving" | "keep_label" | "outgoing_only" | "lower_field" | "upper_field",
+            "heat_limit" | "heat_domain" | "x_caption" | "y_caption" | "plot_labels" | "grid_lines"
+            | "bar_order" | "x_log" | "y_log" | "moving" | "keep_label" | "outgoing_only"
+            | "lower_field" | "upper_field",
         ) if kind.ends_with("_chart") => Advanced,
         ("map_terms", "minimum" | "term_group_field")
         | ("sort_rows", "keep_ties")
@@ -285,6 +286,11 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
                 "选择项目中已保存的历史表。尚无历史表时，先运行产生表格的流程。",
             )
         }
+        ("heatmap_chart", "heat_limit" | "heat_domain") => require(
+            matches!(get("plot_mode"), "raw" | "standardized"),
+            "plot_mode",
+            "raw",
+        ),
         ("heatmap_chart", "pair_count_field" | "pair_status_field" | "pair_method_field") => {
             equals("plot_mode", "correlation")
         }

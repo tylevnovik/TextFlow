@@ -52,12 +52,27 @@ pub(super) fn center(data: &mut [f64]) -> Option<Center> {
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Debug)]
 #[serde(rename_all = "snake_case")]
-enum Method {
+pub(super) enum Method {
     Population,
     Sample,
     Minmax,
     Share,
 }
+impl Method {
+    pub(super) fn metric(self) -> textflow_files::metrics::Metric {
+        use textflow_files::metrics::Metric;
+        match self {
+            Self::Population => Metric::PopulationScore,
+            Self::Sample => Metric::SampleScore,
+            Self::Minmax => Metric::ScaledRange,
+            Self::Share => Metric::ScaledShare,
+        }
+    }
+    pub(super) fn unit_interval(self) -> bool {
+        matches!(self, Self::Minmax | Self::Share)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Summary {
     valid: usize,
