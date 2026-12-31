@@ -53,6 +53,13 @@ macro_rules! steps {
                 }
             }
 
+            pub fn from_output(base: &str) -> Option<Self> {
+                match base {
+                    $($out => Some(Self::$step),)+
+                    _ => None,
+                }
+            }
+
             pub const fn spec(self) -> &'static StepSpec {
                 match self {
                     $(Self::$step => &StepSpec {

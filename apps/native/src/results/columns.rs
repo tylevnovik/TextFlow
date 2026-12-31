@@ -1,7 +1,7 @@
 //! Discover dynamic columns once per loaded table. A later batch of rows
 //! can contain fields absent from the preview or selected rows.
 use super::*;
-use textflow_core::views::metrics;
+use textflow_core::views::{TableTransform, metrics};
 
 fn aliasable(key: &str) -> bool {
     let base = textflow_core::result_base(key);
@@ -17,9 +17,7 @@ fn aliasable(key: &str) -> bool {
             | "blocked_payload"
             | "wasm_table"
     ) || base.starts_with("wasm_table__")
-        || textflow_core::views::TABLE_STEPS
-            .iter()
-            .any(|s| s.2 == base && s.0 != "term_set")
+        || TableTransform::from_output(base).is_some_and(|step| step != TableTransform::TermSet)
 }
 fn variable_title<'a>(name: &'a str, measures: &metrics::Measures) -> &'a str {
     measures.get(name).map_or(name, |m| m.meaning().label)

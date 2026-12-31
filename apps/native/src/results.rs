@@ -511,11 +511,8 @@ pub fn result_name(key: &str) -> &str {
     if result_base(key) == "document_changes" {
         return "文档去留记录";
     }
-    if let Some((_, title, _)) = textflow_core::views::TABLE_STEPS
-        .iter()
-        .find(|v| v.2 == result_base(key))
-    {
-        return title;
+    if let Some(step) = textflow_core::views::TableTransform::from_output(result_base(key)) {
+        return step.spec().title;
     }
     match key {
         "filtered_documents" => "逐篇分词",

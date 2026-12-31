@@ -36,11 +36,9 @@ pub fn result_key(base: &str, ordinal: usize) -> String {
 
 /// Only recognize names emitted by this writer. Plugin keys remain intact.
 pub fn result_base(key: &str) -> &str {
-    if let Some((base, index)) = key.rsplit_once("__")
-        && index.parse::<usize>().is_ok_and(|n| n > 1)
-        && !index.starts_with(['0', '+'])
-        && (operator(base).is_some()
-            || crate::frame::STEPS.iter().any(|v| v.2 == base)
+    textflow_files::split_result_key(key, |base| {
+        operator(base).is_some()
+            || crate::frame::Step::from_output(base).is_some()
             || crate::frame::object::OPS.iter().any(|v| v.out == base)
             || matches!(
                 base,
@@ -67,12 +65,9 @@ pub fn result_base(key: &str) -> &str {
                     | "weighted_terms"
                     | "term_cloud"
                     | "term_ranking"
-            ))
-    {
-        base
-    } else {
-        key
-    }
+            )
+    })
+    .0
 }
 
 macro_rules! analyses {

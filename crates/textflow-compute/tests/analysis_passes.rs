@@ -51,7 +51,16 @@ fn two_projections_equal_their_own_independent_runs() -> Result<()> {
     assert_eq!(together.operations["@net"].details["analysis_pass"], 2);
     assert!(together.batches.contains(&"shared_token_stream"));
     assert_eq!(result_base("cooccurrence_table__2"), "cooccurrence_table");
-    assert_eq!(result_base("custom__2"), "custom__2");
+    for exact in [
+        "custom__2",
+        "cooccurrence_table__02",
+        "cooccurrence_table__+2",
+        "filtered_rows__1",
+        "joined_table__2__3",
+    ] {
+        assert_eq!(result_base(exact), exact);
+    }
+    assert_eq!(result_base("joined_table__27"), "joined_table");
     let sheets = exchange::sheets(&together.tables)?;
     let wide = sheets
         .iter()

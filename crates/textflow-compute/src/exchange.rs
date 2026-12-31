@@ -191,8 +191,8 @@ pub fn summarize(report: &Report) -> Value {
 
 /// Keep exported sheet names identical for live and historical results.
 pub fn table_label(key: &str) -> &str {
-    if let Some(step) = crate::frame::STEPS.iter().find(|v| v.2 == key) {
-        return step.1;
+    if let Some(step) = crate::frame::Step::from_output(key) {
+        return step.spec().title;
     }
     if let Some(title) = crate::semantic::title(key) {
         return title;

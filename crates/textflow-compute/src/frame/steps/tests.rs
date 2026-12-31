@@ -145,6 +145,7 @@ fn every_transform_checks_headers_origins_and_repeated_result_keys() -> Result<(
         let (kind, key, cfg, field, value, metric) = case(step);
         let spec = step.spec();
         assert_eq!(Step::from_kind(kind), Some(step));
+        assert_eq!(Step::from_output(key), Some(step));
         assert!(names.insert(kind) && outputs.insert(key));
         assert_eq!(legacy, (kind, spec.title, key));
         assert_eq!(output(kind), Some(key));

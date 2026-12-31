@@ -92,7 +92,7 @@
 
 以“按键回选”为例，`select_keys` 消费 `left_table_in` 上要保留的原行和 `right_table_in` 上的键集合。两条线的创建顺序可以颠倒。左键 `field` 从槽 0 选列，右键 `right_field` 从槽 1 选列。输出 `matched_rows` 的列沿用左表，命中行的 `Origin(0, i)` 和 `Origin(1, j)` 分别指向两份直接输入的物理行。右表重复键不会放大结果。第二个实例使用 `matched_rows__2`，查看证据时还需核对运行、节点编号和实际输入表。
 
-- [Compute 表变换](../crates/textflow-compute/src/frame/steps.rs) 在 `steps!` 中声明 14 个成员。同一声明生成枚举、按名称查找、固定顺序和兼容的 `STEPS` 元组列表。`Inputs::Single` 使用 `table_in`，`Inputs::Pair` 使用有序左右端口。`Step::apply` 选择算法，[Schema::derive](../crates/textflow-compute/src/frame/meaning.rs) 逐项决定列的度量是否仍然成立。图里的 `join_results` 由控制流单独编译，带可选顶点表的网络图由对象契约负责。
+- [Compute 表变换](../crates/textflow-compute/src/frame/steps.rs) 在 `steps!` 中声明 14 个成员。同一声明生成枚举、按节点名和结果基名查找、固定顺序和兼容的 `STEPS` 元组列表。`Inputs::Single` 使用 `table_in`，`Inputs::Pair` 使用有序左右端口。`Step::apply` 选择算法，[Schema::derive](../crates/textflow-compute/src/frame/meaning.rs) 逐项决定列的度量是否仍然成立。图里的 `join_results` 由控制流单独编译，带可选顶点表的网络图由对象契约负责。
 - [Core 表单](../crates/textflow-core/src/views/frame.rs) 在同一字段声明旁给出默认值、选择哪一路的列、是否多选、层级和显示条件。[工作台](../apps/native/src/graph/commands.rs) 用 `column_picker` 选择控件，[参数解释](../crates/textflow-core/src/native/pipeline/binding/parameters.rs) 和精灵按相同的层级与依赖说明哪些字段生效。输出列名和含改名语法的表达式保持文本输入。
 - [编辑器列建议](../crates/textflow-core/src/views/schema.rs) 和[执行预检](../crates/textflow-core/src/native/pipeline/check/columns.rs) 均调用 `Step::header`。建议模式允许尚未配置完成的保列节点展示已知字段。预检模式仍检查字段名称和参数。透视后的列名由真实取值决定，因此预检不把已知分组列当成完整结果。均值和中位数填补在预检时只要求输入列存在，执行时再检查有效观测。真实空表不能凭空产生填充值。
 - [执行](../crates/textflow-core/src/native/pipeline/views/evaluation.rs) 按输入槽读取上游，调用 `frame::transform`，保存实际列、输入表、逐行来源和审计数据。[实例绑定](../crates/textflow-core/src/native/pipeline/plan/schedule.rs) 负责结果键。[检查点](../crates/textflow-core/src/native/pipeline/views/checkpoints.rs) 只复用符合条件的已核验结果。
