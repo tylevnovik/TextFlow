@@ -438,6 +438,9 @@ catalog! {
     }
 }
 
+#[cfg(all(test, feature = "capture"))]
+mod inventory;
+
 #[cfg(test)]
 mod tests {
     use super::*;

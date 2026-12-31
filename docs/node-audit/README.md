@@ -1,6 +1,6 @@
 # TextFlow Studio 0.4.6 工作流审查与重构提案
 
-2026-12-30 · Windows 原生版 · 基线 [354b666](https://github.com/tylevnovik/TextFlow/tree/354b666a70c0ebb4504bffbd4c2384a052dff64a) · 本目录记录审查时的 63 个节点及原始实测数据。分阶段实现见[工作流指南](../workflow-system.md)与[重构验收](acceptance.md)。早期实现见[节点检查和表格视图](../workflow-runtime.md#节点检查和表格视图)与[图表操作](../workflow-parameters.md#从表格做词云和排行)。历史表格和截图保留原始口径。
+2026-12-30 · Windows 原生版 · 基线 [354b666](https://github.com/tylevnovik/TextFlow/tree/354b666a70c0ebb4504bffbd4c2384a052dff64a) · 本目录记录审查时的 63 个节点及原始实测数据。新版见[新旧对照与 17 项复核](implementation.md)、[工作台节点和参数实表](current/README.md)、[工作流指南](../workflow-system.md)与[重构验收](acceptance.md)。早期实现见[节点检查和表格视图](../workflow-runtime.md#节点检查和表格视图)与[图表操作](../workflow-parameters.md#从表格做词云和排行)。历史表格和截图保留原始口径。
 
 ## 结论
 

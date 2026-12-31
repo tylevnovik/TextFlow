@@ -1,0 +1,658 @@
+节点,字段,名称,类型,参数层级,目录默认,空语料添加,默认条件,选项,说明
+corpus_input,resource_mode,资源来源,enum,基础,"""project_corpus""","""project_corpus""",显示,"[{""value"":""project_corpus"",""label"":""项目语料""}]",MVP 先固定引用项目语料。
+corpus_input,mode,处理范围,enum,基础,"""all_documents""","""all_documents""",显示,"[{""value"":""all_documents"",""label"":""全部文档""},{""value"":""filtered_subset"",""label"":""筛选子集""},{""value"":""selected_documents"",""label"":""指定文档""}]",
+corpus_input,year_from,起始年份,number,基础,null,null,例如先选 mode = filtered_subset,[],
+corpus_input,year_to,结束年份,number,基础,null,null,例如先选 mode = filtered_subset,[],
+filter_by_metadata,field,筛选字段,string,基础,"""institution""","""institution""",显示,[],可填 year、institution、source、category_or_tag 等元数据字段名。
+filter_by_metadata,operator,运算符,enum,基础,"""in""","""in""",显示,"[{""value"":""in"",""label"":""属于""},{""value"":""not_in"",""label"":""不属于""},{""value"":""contains"",""label"":""包含文本""},{""value"":""eq"",""label"":""等于""},{""value"":""neq"",""label"":""不等于""},{""value"":""gt"",""label"":""大于""},{""value"":""gte"",""label"":""大于等于""},{""value"":""lt"",""label"":""小于""},{""value"":""lte"",""label"":""小于等于""}]",数值比较只使用第一个筛选值，空值和无法转换为数字的字段不会命中。
+filter_by_metadata,values_text,筛选值,string,基础,"""""","""""",显示,[],
+normalize_metadata,institution_aliases_text,机构别名映射,string,基础,"""""","""""",显示,[],
+normalize_metadata,country_aliases_text,国家别名映射,string,基础,"""""","""""",显示,[],
+normalize_metadata,category_aliases_text,类别别名映射,string,基础,"""""","""""",显示,[],
+normalize_metadata,split_delimiters,分隔符,string,高级,""";；|""",""";；|""",显示,[],
+normalize_metadata,keep_first_institution,仅保留首个机构,boolean,高级,true,true,显示,[],
+normalize_metadata,year_source_field,年份来源字段,string,高级,"""year""","""year""",显示,[],
+deduplicate_documents,dedupe_keys_text,去重字段,string,基础,"""title,year""","""title,year""",显示,[],
+deduplicate_documents,strategy,保留策略,enum,基础,"""keep_first""","""keep_first""",显示,"[{""value"":""keep_first"",""label"":""保留首条""},{""value"":""keep_last"",""label"":""保留末条""},{""value"":""longest_text"",""label"":""保留最长正文""}]",按去重字段分组，正文长度按字符计算。长度相同保留首条，结果维持原来的排列顺序。
+sample_corpus,sample_mode,抽样方式,enum,基础,"""random""","""random""",显示,"[{""value"":""random"",""label"":""随机抽样""},{""value"":""first"",""label"":""取开头若干篇""},{""value"":""last"",""label"":""取末尾若干篇""},{""value"":""systematic"",""label"":""等距抽样""}]",所有方式都保持原序。等距抽样把语料分为数量相同或接近的区间，每段取中间一篇。
+sample_corpus,sample_size,样本数量,number,基础,200,200,显示,[],未填写比例时生效。填 0 或超过总篇数时保留全部。
+sample_corpus,sample_ratio,抽样比例,number,基础,null,null,例如先选 _sample_by = ratio,[],可留空。填写后优先按比例抽样，范围 0 到 1，例如 0.25 表示四分之一。
+sample_corpus,seed,随机种子,number,专家,42,42,显示,[],仅用于随机抽样。相同种子和相同输入可复现抽样，填 0 沿用默认值 42。
+merge_corpora,strategy,合并策略,enum,基础,"""append""","""append""",显示,"[{""value"":""append"",""label"":""追加""},{""value"":""dedupe"",""label"":""去重追加""}]",
+split_corpus,split_strategy,切分方式,enum,基础,"""ratio""","""ratio""",显示,"[{""value"":""ratio"",""label"":""随机按比例""},{""value"":""ordered"",""label"":""按原序分段""},{""value"":""chronological"",""label"":""按年份从早到晚""}]",按原序或年份切分时依次填满各组。年份相同保持原序，年份缺失排在最后。
+split_corpus,splits_text,切分定义,string,基础,"""train:0.7\ntest:0.3""","""train:0.7\ntest:0.3""",显示,[],
+split_corpus,seed,随机种子,number,专家,42,42,显示,[],仅用于随机切分。填 0 沿用默认值 42。
+select_documents,id_field,表中编号列,string,基础,"""doc_id""","""doc_id""",显示,[],请确认编号与当前项目代表同一文档。区分大小写和前导零，重复编号只计算一次。
+select_documents,selection_mode,使用方式,enum,基础,"""include""","""include""",显示,"[{""value"":""include"",""label"":""仅保留列出的编号""},{""value"":""exclude"",""label"":""排除列出的编号""}]",只保留或只排除列出的文档，保持原语料顺序。
+select_documents,unmatched_id,表中的编号不在语料内,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""停下检查""},{""value"":""ignore"",""label"":""忽略并记录数量""}]",默认停下核对。明确忽略时，记下未匹配的编号数。空编号仍须先处理。
+document_metadata,fields_text,提取哪些字段,string,基础,"""year,institution,source""","""year,institution,source""",显示,[],每行一个字段，也可用逗号分隔。可添加分组写入的新字段。文档编号始终保留，留空只提取编号。
+select_partition,mode,怎样使用分组,enum,基础,"""select""","""select""",显示,"[{""value"":""select"",""label"":""只保留指定组""},{""value"":""annotate"",""label"":""把分组写入新字段""}]",回选只保留对应组。写入字段会保留所有文档，未分组的字段为空。
+select_partition,labels_text,保留的组名,string,基础,"""""","""""",显示,[],每行一个组名，如 train、test 或 2021-2025。按分配表中的完整名称匹配。没有匹配项时返回空语料。
+select_partition,partition_field,新的字段名,string,基础,"""partition""","""partition""",例如先选 mode = annotate,[],可供后续筛选和比较使用。名称不能与原有字段重复。
+bucket_by_time,field,时间字段,string,基础,"""year""","""year""",显示,[],
+bucket_by_time,granularity,分桶粒度,enum,基础,"""year""","""year""",显示,"[{""value"":""year"",""label"":""按年""},{""value"":""5_year"",""label"":""五年""},{""value"":""decade"",""label"":""十年""}]",
+clean_text,strip_html,去 HTML,boolean,基础,true,true,显示,[],
+clean_text,strip_urls,去 URL,boolean,基础,true,true,显示,[],
+clean_text,strip_email,去邮箱,boolean,基础,false,false,显示,[],
+clean_text,strip_phone,去手机号,boolean,基础,false,false,显示,[],
+clean_text,strip_control_chars,去控制符与零宽空格,boolean,高级,false,false,显示,[],清除不可见控制符、零宽空格和字节顺序标记，保留换行和制表符。
+clean_text,normalize_whitespace,统一空白,boolean,高级,true,true,显示,[],
+clean_text,normalize_punctuation,统一标点,boolean,高级,true,true,显示,[],把句号、逗号和冒号等标点替换为空格。需保留时间里的冒号或小数点时可关闭。
+clean_text,full_half_width_normalize,全半角归一,boolean,高级,true,true,显示,[],
+clean_text,lowercase_english,英文小写,boolean,高级,true,true,显示,[],在分词和正则处理前转为小写。如需保留英文大小写或拆分驼峰词，请关闭此项。
+clean_text,remove_emoji,去表情,boolean,高级,false,false,显示,[],
+clean_text,remove_special_chars,去特殊字符,boolean,高级,false,false,显示,[],
+normalize_text,convert_traditional_to_simplified,繁转简,boolean,基础,false,false,显示,[],
+normalize_text,normalize_numbers,数字归一,boolean,基础,false,false,显示,[],
+normalize_text,normalize_time_expr,时间表达归一,boolean,基础,false,false,显示,[],
+normalize_text,normalization_order,数字与时间处理顺序,enum,专家,"""numbers_first""","""numbers_first""",例如先选 normalize_numbers = true,"[{""value"":""numbers_first"",""label"":""先数字，后时间""},{""value"":""dates_first"",""label"":""先时间，后数字""}]",两项归一同时启用时，先处理时间能完整保留日期与时刻标记。
+normalize_text,apply_regex_rules,应用 Regex 规则,boolean,基础,true,true,显示,[],
+normalize_text,regex_rule_priority,Regex 优先策略,enum,专家,"""rule_order""","""rule_order""",显示,"[{""value"":""rule_order"",""label"":""按规则顺序""},{""value"":""first_match"",""label"":""命中首条后停止""}]",
+tokenize,language_mode,语言模式,enum,基础,"""mixed""","""mixed""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""zh"",""label"":""中文""},{""value"":""en"",""label"":""英文""},{""value"":""mixed"",""label"":""多语混合""}]",自动与混合保留 Unicode 单词。中文保留汉字和数字，英文保留拉丁字母单词和数字。短语词典优先。
+tokenize,tokenizer_backend,中文切分方式,enum,专家,"""default""","""default""",显示,"[{""value"":""default"",""label"":""Jieba · 词典与新词识别""},{""value"":""jieba_exact"",""label"":""Jieba · 仅词典""},{""value"":""character"",""label"":""汉字逐字切分""}]",仅词典模式关闭新词识别。逐字切分仍保留受保护的短语，若需单字请将最小词长设为 1。
+tokenize,use_custom_lexicon,使用自定义词典,boolean,基础,true,true,显示,[],
+tokenize,use_phrase_lexicon,使用短语词典,boolean,基础,true,true,显示,[],
+tokenize,preserve_domain_phrases,保留领域短语,boolean,基础,true,true,显示,[],先保留较长的词典短语，再对其余文本切词。
+tokenize,phrase_matching,短语匹配与兼容,enum,高级,"""word""","""word""",显示,"[{""value"":""word"",""label"":""按词界匹配（推荐）""},{""value"":""substring"",""label"":""允许词内子串""},{""value"":""legacy"",""label"":""旧版兼容（0.4.4）""}]",按词界匹配可保留“维护AI系统”中的 AI，跳过 rail 内的 ai。旧版兼容会沿用子串匹配、中英文切词和旧日期及短语合并规则。
+tokenize,protect_negations,保留短评否定搭配,boolean,高级,false,false,显示,[],词典短语优先。将“不满意”“不太好”“没问题”等连续搭配保留为一个词，可查规则命中。建议在过滤节点将最小词长调为 1。
+tokenize,english_lemma,英文词形还原（规则）,boolean,高级,false,false,显示,[],尝试将 studies、running 等还原为 study、run。仅处理纯英文字母，歧义词可加入例外。
+tokenize,lemma_exceptions_text,保留原词形和专名,string,高级,"""""","""""",例如先选 english_lemma = true,[],用空格、逗号或换行分隔，例如 Windows、James。忽略大小写，若要保留大小写还需关闭上游小写转换并勾选保留英文大小写。
+tokenize,split_hyphenated_terms,拆分连字符,boolean,高级,true,true,显示,[],
+tokenize,split_slash_terms,拆分斜杠词,boolean,高级,false,false,显示,[],
+tokenize,normalize_camel_case,拆分 CamelCase,boolean,高级,true,true,显示,[],拆分由小写字母过渡到大写字母的英文词。需先关闭上游清洗中的英文小写。
+tokenize,preserve_english_case,保留英文大小写,boolean,高级,false,false,显示,[],保留切分后英文词项的原始大小写。上游清洗已转为小写的文本无法恢复。
+tokenize,keep_original_order,保留原始顺序,boolean,高级,true,true,显示,[],
+tokenize,min_token_length_before_filter,切词前最短长度,number,高级,1,1,显示,[],在生成组合词和套用词表之前过滤过短的词，按字符数计算。
+tokenize,enable_ngrams,生成 n-gram,boolean,高级,false,false,显示,[],
+tokenize,ngram_min,最小 n-gram,number,高级,2,2,例如先选 enable_ngrams = true,[],
+tokenize,ngram_max,最大 n-gram,number,高级,2,2,例如先选 enable_ngrams = true,[],
+dictionary_input,resource_mode,资源来源,enum,基础,"""project_dictionary""","""project_dictionary""",显示,"[{""value"":""project_dictionary"",""label"":""项目词表""}]",
+dictionary_input,resource_id,资源 ID,string,基础,"""project:dictionary_set""","""project:dictionary_set""",显示,[],
+dictionary_input,use_custom_lexicon,使用自定义词典,boolean,基础,true,true,显示,[],
+dictionary_input,use_phrase_lexicon,使用短语词典,boolean,基础,true,true,显示,[],
+dictionary_input,apply_regex_rules,启用 Regex 规则,boolean,基础,true,true,显示,[],
+dictionary_input,apply_standard_terms,启用标准词,boolean,基础,true,true,显示,[],
+dictionary_input,apply_synonym_map,启用同义词,boolean,基础,true,true,显示,[],
+dictionary_input,apply_near_synonym_map,启用近义词,boolean,基础,true,true,显示,[],
+dictionary_input,apply_stopwords,启用停用词,boolean,基础,true,true,显示,[],
+dictionary_input,apply_exclusion_terms,启用排除词,boolean,基础,true,true,显示,[],
+select_dictionary_tables,selected_table_ids_text,启用分表 ID / 类型,string,基础,"""""","""""",显示,[],
+overlay_dictionary_rules,overlay_rows_text,临时规则,string,基础,"""""","""""",显示,[],
+apply_dictionary_rules,apply_standard_terms,应用标准词,boolean,基础,true,true,显示,[],
+apply_dictionary_rules,apply_synonym_map,应用同义词,boolean,基础,true,true,显示,[],
+apply_dictionary_rules,apply_near_synonym_map,应用近义词,boolean,基础,true,true,显示,[],
+apply_dictionary_rules,apply_stopwords,应用停用词,boolean,基础,true,true,显示,[],
+apply_dictionary_rules,apply_exclusion_terms,应用排除词,boolean,基础,true,true,显示,[],
+apply_dictionary_rules,conflict_resolution,冲突处理,enum,高级,"""priority""","""priority""",显示,"[{""value"":""priority"",""label"":""按词表优先级""},{""value"":""first_match"",""label"":""命中首条后停止""}]",
+filter_terms,min_term_frequency,最小词频,number,基础,1,1,显示,[],词项在本条路径全部文档中的总出现次数。
+filter_terms,min_document_frequency,最少出现文档数,number,基础,1,1,显示,[],同一个词在单篇里重复出现只计一篇。可用来排除仅在个别文档频繁出现的词。
+filter_terms,min_token_length,最小词长,number,基础,2,2,显示,[],
+filter_terms,max_token_length,最大词长,number,基础,0,0,显示,[],按字符数计算。填 0 表示不限，其他值应不小于最小词长。
+filter_terms,filter_numeric_tokens,过滤纯数字,boolean,基础,false,false,显示,[],
+filter_terms,filter_by_pos,按词性过滤,boolean,高级,false,false,显示,[],
+filter_terms,keep_single_char_important_terms,保留关键单字词,boolean,高级,true,true,显示,[],保留自定义词表标记的单字，使其免于最小词长和词性过滤。词频和文档数限制仍然生效。
+focus_terms,term_source,词项来源,enum,基础,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动识别""},{""value"":""feature_terms"",""label"":""特征词表""},{""value"":""keywords"",""label"":""关键词表""},{""value"":""term_set"",""label"":""完整词集合""}]",按连线选择关键词、特征词或显式词集合。词集合按完整词匹配，另两类会匹配词组变体。
+focus_terms,term_field,词项字段,enum,基础,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动识别""},{""value"":""keyword"",""label"":""关键词列 · keyword""},{""value"":""term"",""label"":""词项列 · term""}]",
+focus_terms,max_terms,最大词项数,number,基础,80,80,显示,[],按上游表顺序选取不重复的候选词，填 0 表示不限。
+focus_terms,selected_only,仅保留已选特征词,boolean,基础,true,true,显示,[],
+focus_terms,project_keywords_only,仅项目级关键词,boolean,基础,true,true,显示,[],
+focus_terms,on_empty,无候选词时,enum,基础,"""empty""","""empty""",显示,"[{""value"":""pass_through"",""label"":""沿用上游""},{""value"":""empty"",""label"":""输出空词项""}]",候选词集合为空时默认不计任何词。选择沿用上游会保留原有的全部词项，仅在确定需要此行为时使用。
+frequency_statistics,top_n,Top N,number,基础,200,200,显示,[],
+frequency_statistics,frequency_min_tf,最低总词频,number,基础,1,1,显示,[],只保留出现次数达到门槛的词，不影响其他分析。
+frequency_statistics,frequency_min_df,最少覆盖文档数,number,基础,1,1,显示,[],同一篇内出现多次只算一篇。两项门槛同时满足才保留。
+frequency_statistics,frequency_sort,排序依据,enum,基础,"""total""","""total""",显示,"[{""value"":""total"",""label"":""总词频优先""},{""value"":""coverage"",""label"":""覆盖文档数优先""},{""value"":""average"",""label"":""篇均次数优先""}]",篇均次数按含有该词的文档计算。
+term_document_analysis,document_min_count,篇内最少出现次数,number,基础,1,1,显示,[],只保留达到次数的词与文档关系。
+term_document_analysis,document_term_limit,每篇最多保留词数,number,基础,0,0,显示,[],按篇内出现次数从高到低选取，0 表示保留全部。
+term_year_analysis,annual_min_tf,年内最低词频,number,基础,1,1,显示,[],词频占比仍以该年完整词数为分母。
+term_year_analysis,annual_min_df,年内最少覆盖篇数,number,基础,1,1,显示,[],只保留在这一年达到覆盖要求的词。
+term_year_analysis,annual_term_limit,每年最多保留词数,number,基础,0,0,显示,[],按年内词频取前几名，0 表示全部。下游技术指标也会使用筛选后的数据。
+group_compare,group_field,分组字段,string,基础,"""institution""","""institution""",显示,[],选择机构、年份或其他用于分组的字段。没有分组值的文档会跳过。
+group_compare,baseline_group,基准分组,string,基础,"""""","""""",显示,[],选择基准组。留空时仍可查看各组的次数和频率，不能计算组间差值或比值。
+group_compare,comparison_groups_text,对比分组,string,基础,"""""","""""",显示,[],多个组用逗号或换行分隔，留空选全部。基准组另列供核对。
+group_compare,min_frequency,最小词频,number,基础,1,1,显示,[],按两组中该词的原始次数之和筛选，统计文档有无时也使用原始词次。
+group_compare,count_unit,计数单位,enum,基础,"""token""","""token""",显示,"[{""value"":""token"",""label"":""词次 · 每次出现都计""},{""value"":""document"",""label"":""文档有无 · 每篇最多一次""}]",词次按组内总词数归一化。文档有无按组内篇数归一化，适合避免长文多次重复同一词的影响。
+group_compare,min_documents,最少覆盖篇数,number,高级,1,1,显示,[],两组中含该词的文档数之和。基准组自身只计一次。
+group_compare,smoothing,平滑比值,enum,高级,"""none""","""none""",显示,"[{""value"":""none"",""label"":""不平滑 · 基准为零时留空""},{""value"":""jeffreys"",""label"":""Jeffreys · α = 0.5""},{""value"":""laplace"",""label"":""Laplace · α = 1""}]",原始比值始终保留。选择平滑后另列比值，频率按 (命中数 + α) / (总数 + 2α) 计算，不补缺失组。
+group_compare,min_rate_difference,每万差值下限,number,高级,0,0,显示,[],按每万词次或每万篇频率之差的绝对值筛选。0 表示不筛选。只想看明显差异可先试 10。
+keyness_analysis,group_field,分组字段,string,基础,"""institution""","""institution""",显示,[],选择机构、年份或其他用于分组的字段。没有分组值的文档会跳过。
+keyness_analysis,baseline_group,基准分组,string,基础,"""""","""""",显示,[],选择基准组。基准缺失时无法计算比值和差值。
+keyness_analysis,comparison_group,目标分组,string,基础,"""""","""""",显示,[],请选择与基准组不同的组。每万差值为正，表示该词在比较组更常见。
+keyness_analysis,min_frequency,最小词频,number,基础,2,2,显示,[],按两组中该词的原始次数之和筛选，统计文档有无时也使用原始词次。
+keyness_analysis,count_unit,计数单位,enum,基础,"""token""","""token""",显示,"[{""value"":""token"",""label"":""词次 · 每次出现都计""},{""value"":""document"",""label"":""文档有无 · 每篇最多一次""}]",词次按组内总词数归一化。文档有无按组内篇数归一化，适合避免长文多次重复同一词的影响。
+keyness_analysis,min_documents,最少覆盖篇数,number,高级,1,1,显示,[],两组中含该词的文档数之和。基准组自身只计一次。
+keyness_analysis,smoothing,平滑比值,enum,高级,"""none""","""none""",显示,"[{""value"":""none"",""label"":""不平滑 · 基准为零时留空""},{""value"":""jeffreys"",""label"":""Jeffreys · α = 0.5""},{""value"":""laplace"",""label"":""Laplace · α = 1""}]",原始比值始终保留。选择平滑后另列比值，频率按 (命中数 + α) / (总数 + 2α) 计算，不补缺失组。
+keyness_analysis,min_rate_difference,每万差值下限,number,高级,0,0,显示,[],按每万词次或每万篇频率之差的绝对值筛选。0 表示不筛选。只想看明显差异可先试 10。
+keyness_analysis,p_adjustment,多重检验校正,enum,高级,"""bh""","""bh""",显示,"[{""value"":""bh"",""label"":""BH · 控制错误发现率""},{""value"":""bonferroni"",""label"":""Bonferroni · 控制家族错误率""},{""value"":""none"",""label"":""不校正 · 使用原始 p 值""}]",按同一对分组、通过词频和覆盖门槛且可检验的全部词校正，再筛选差值和显著性。
+keyness_analysis,significance_level,显著性水平,number,高级,0,0,显示,[],0 保留全部。填 0.05 仅保留按所选方式计算后 p 值不超过 0.05 的词。低频词的近似检验需谨慎。
+keyword_extraction,keyword_method,提取算法,enum,基础,"""engine""","""engine""",显示,"[{""value"":""engine"",""label"":""引擎默认 · TF-IDF""},{""value"":""tfidf"",""label"":""TF-IDF · 语料权重""},{""value"":""yake"",""label"":""YAKE · 单篇关键词""},{""value"":""rake"",""label"":""RAKE · 快速短语""},{""value"":""textrank"",""label"":""TextRank · 词语共现""},{""value"":""positionrank"",""label"":""PositionRank · 位置加权""},{""value"":""topicrank"",""label"":""TopicRank · 主题代表词""},{""value"":""multipartiterank"",""label"":""MultipartiteRank · 跨主题排序""},{""value"":""c_value"",""label"":""C-Value · 嵌套术语""},{""value"":""nc_value"",""label"":""NC-Value · 上下文术语""},{""value"":""auto"",""label"":""自动 · 按语料规模""}]",
+keyword_extraction,top_k_per_doc,每文档关键词数,number,基础,10,10,显示,[],
+keyword_extraction,top_k_project,项目关键词数,number,基础,100,100,显示,[],
+keyword_extraction,keyword_min_chars,候选词最短字符数,number,高级,1,1,显示,[],不计空格。筛选后再截取每篇的前几名。
+keyword_extraction,project_scoring,跨文档汇总,enum,高级,"""coverage""","""coverage""",显示,"[{""value"":""coverage"",""label"":""均分 × 对数覆盖权重""},{""value"":""mean"",""label"":""平均得分""},{""value"":""maximum"",""label"":""最高得分""},{""value"":""documents"",""label"":""入选文档数""}]",用各篇入选词汇总项目关键词。按文档数排序可突出反复出现的词。
+keyword_extraction,project_min_docs,项目词最少覆盖篇数,number,高级,1,1,显示,[],只影响项目汇总，不删单篇提取结果。
+keyword_extraction,yake_include_title,使用文档标题,boolean,高级,true,true,例如先选 keyword_method = yake,[],标题会参与 YAKE 候选生成和排序。
+keyword_extraction,yake_include_keywords,使用导入的关键词字段,boolean,高级,true,true,例如先选 keyword_method = yake,[],做人工标注效果评估时请关闭，避免把参考答案作为输入。
+keyword_extraction,yake_max_words,YAKE 短语最多词数,number,高级,3,3,例如先选 keyword_method = yake,[],1 只取单词，2 或 3 可以包含短语。
+keyword_extraction,rank_window,词图窗口大小,number,高级,0,0,例如先选 keyword_method = textrank,[],0 使用算法默认窗口，也可设置 2 至 64。主题图默认比较全文。
+keyword_extraction,rank_damping,图排序阻尼系数,number,专家,0.85,0.85,例如先选 keyword_method = textrank,[],越高越依赖相邻词或主题传来的权重。
+keyword_extraction,rank_iterations,图排序最多迭代轮数,number,专家,100,100,例如先选 keyword_method = textrank,[],达到收敛条件时提前结束。
+keyword_extraction,term_support,短语内部最少重复次数,number,高级,2,2,例如先选 keyword_method = rake,[],没有明显分隔符时，短语内部相邻词至少共同出现几次。设为 1 会放宽筛选。
+keyword_extraction,nc_context_weight,NC-Value 上下文权重,number,专家,0.2,0.2,例如先选 keyword_method = nc_value,[],0 只使用 C-Value，1 只使用邻近词证据。
+institution_keyword_analysis,institution_keyword_by_year,按年份分别统计,boolean,基础,true,true,显示,[],关闭后跨年合并同一机构的相同关键词。
+institution_keyword_analysis,institution_keyword_min_count,最少关联篇数,number,基础,1,1,显示,[],按入选该关键词的文档数筛选，重复出现不重复计数。
+institution_keyword_analysis,institution_keyword_counting,一篇含多家机构时,enum,基础,"""whole""","""full""",显示,"[{""value"":""whole"",""label"":""保留整格（旧流程）""},{""value"":""first"",""label"":""只计首家""},{""value"":""full"",""label"":""每家各计 1 篇""},{""value"":""fractional"",""label"":""每家均分 1 篇""}]",拆分后先合并别名并在篇内去重，再给每家计贡献。分数计数时每篇贡献合计为 1。
+institution_keyword_analysis,institution_keyword_delimiters,机构分隔符,string,高级,""";；|、""",""";；|、""",显示,[],每个字符均为分隔符。默认不含逗号，可按数据增减。保留整格时忽略。
+institution_keyword_analysis,institution_keyword_aliases,机构别名,string,高级,"""""","""""",显示,[],每行填写 别名=标准名，如 北大=北京大学。拆分后按完整名称匹配，保留整格时忽略。
+feature_term_selection,feature_term_count,特征词规模,string,基础,"""1000""","""1000""",显示,[],可选常用规模，也可输入任意正整数。全部保留时使用 all。
+feature_term_selection,feature_ranking,特征词排序,enum,基础,"""tfidf""","""tfidf""",显示,"[{""value"":""tfidf"",""label"":""累计 TF-IDF""},{""value"":""coverage"",""label"":""覆盖文档数""},{""value"":""mean"",""label"":""篇均 TF-IDF""}]",篇均只统计包含该词的文档。排序决定入选词及其下游关键词聚类。
+document_clustering,document_cluster_k,文档聚类数,number,基础,4,4,显示,[],
+document_clustering,document_weight,文档向量权重,enum,基础,"""tfidf""","""tfidf""",显示,"[{""value"":""tfidf"",""label"":""TF-IDF 词项权重""},{""value"":""binary"",""label"":""二元 · 只计是否出现""},{""value"":""sqrt"",""label"":""平方根 · 减弱高权重词""}]",二元权重降低篇内重复用词的影响。
+document_clustering,document_iterations,最大迭代轮数,number,专家,30,30,显示,[],球面 K 均值。分组稳定后提前结束。
+document_clustering,document_label_terms,每组标签词数,number,高级,3,3,显示,[],用最接近各组中心的词命名分组。
+cluster_evaluation,evaluation_space,评估空间,enum,基础,"""projection""","""tfidf""",显示,"[{""value"":""tfidf"",""label"":""原聚类向量 · 使用拟合时的权重""},{""value"":""projection"",""label"":""二维投影 · 与图中的坐标一致""}]",原向量沿用文档聚类的词项和权重。二维投影用于核对图形，两者的分数不能直接比较。
+cluster_evaluation,evaluation_distance,评估距离,enum,基础,"""euclidean""","""cosine""",显示,"[{""value"":""euclidean"",""label"":""欧氏距离 · 直线""},{""value"":""manhattan"",""label"":""曼哈顿距离 · 各维绝对差之和""},{""value"":""cosine"",""label"":""余弦距离 · 1 减余弦相似度""}]",球面 K 均值按方向分组，可用原向量的余弦距离核对。二维图会损失信息，得分排序可能改变。
+cluster_evaluation,silhouette_samples,轮廓系数抽样篇数,number,专家,0,0,显示,[],0 表示全量。正数按输入顺序等距抽样，每个样本仍与全部有效文档比较。请核对抽到的组数，缺组时调高篇数。
+cluster_evaluation,cluster_breakdown,输出各组明细,boolean,高级,true,true,显示,[],显示每组的真实均值、抽样篇数和轮廓系数最低的文档。未抽到的组留空。
+cluster_evaluation,evaluation_k_values,对照其他 K 值,string,高级,"""""","""""",显示,[],"留空只看当前分组。可填 3,4,5 或 2-6，范围 2 至 32。每个候选 K 都会重新拟合，阈值判定只看当前分组的总体指标。"
+cluster_evaluation,stability_runs,每个 K 额外复算次数,number,专家,0,0,显示,[],0 关闭，最多 32 次。按种子选择首个中心，ARI 与同一 K 的确定性分组对照，1 表示一致。只有一组或每组仅一篇时跳过复算。
+cluster_evaluation,evaluation_seed,稳定性起始种子,number,专家,42,42,显示,[],各轮从这个种子依次加 1。只影响稳定性复算。
+similarity_analysis,similarity_method,相似度算法,enum,基础,"""cosine""","""cosine""",显示,"[{""value"":""cosine"",""label"":""Cosine · 余弦相似度""},{""value"":""jaccard"",""label"":""Jaccard · 交并比""},{""value"":""dice"",""label"":""Sørensen–Dice · 词项重合""}]",
+similarity_analysis,min_similarity,最小相似度,number,基础,0.2,0.2,显示,[],
+similarity_analysis,similarity_top_k,最多文档对,number,基础,200,200,显示,[],
+similarity_analysis,feature_term_count,特征词数量,string,基础,"""1000""","""1000""",显示,[],可选常用规模，也可输入任意正整数。全部保留时使用 all。
+keyword_clustering,keyword_cluster_k,关键词聚类数,number,基础,4,4,显示,[],
+keyword_clustering,keyword_weight,词项向量权重,enum,基础,"""tfidf""","""tfidf""",显示,"[{""value"":""tfidf"",""label"":""TF-IDF 词项权重""},{""value"":""binary"",""label"":""二元 · 只计出现在哪些文档""},{""value"":""sqrt"",""label"":""平方根 · 减弱高权重词""}]",比较词在不同文档中的分布。
+keyword_clustering,keyword_iterations,最大迭代轮数,number,专家,30,30,显示,[],分组稳定后提前结束。
+keyword_clustering,keyword_label_terms,每组标签词数,number,高级,3,3,显示,[],按到分组中心的距离选取标签。
+institution_topic_analysis,institution_topic_basis,怎样使用词簇,enum,基础,"""ask""","""ask""",显示,"[{""value"":""ask"",""label"":""请选择统计方式""},{""value"":""keyword_members"",""label"":""沿用词簇 · 按文档覆盖计数""},{""value"":""refit"",""label"":""使用词汇重新拟合主题""}]",沿用时每篇文档在命中的每个簇内只计一次。重新拟合只沿用词汇，主题编号会改变。
+institution_topic_analysis,topic_model_k,主题数量,number,基础,4,4,例如先选 institution_topic_basis = refit,[],
+institution_topic_analysis,institution_topic_algorithm,建模方法,enum,基础,"""nmf""","""nmf""",例如先选 institution_topic_basis = refit,"[{""value"":""nmf"",""label"":""NMF · 非负矩阵分解""},{""value"":""lda"",""label"":""LDA · 潜在狄利克雷分配""}]",在关键词聚类传入的词汇范围内拟合主题。
+institution_topic_analysis,institution_topic_seed,随机种子,number,专家,42,42,例如先选 institution_topic_basis = refit,[],仅用于本节点重新拟合。固定种子可重复同一组初始化。
+institution_topic_analysis,institution_nmf_iterations,NMF 最大迭代轮数,number,专家,240,240,例如先选 institution_topic_basis = refit,[],仅用于本节点重新拟合。数值收敛时提前结束。
+institution_topic_analysis,institution_lda_iterations,LDA 迭代轮数,number,专家,20,20,例如先选 institution_topic_basis = refit,[],仅用于本节点重新拟合。轮数越多越耗时。可用不同种子检查主题是否稳定。
+institution_topic_analysis,institution_topic_by_year,按年份分别统计,boolean,基础,true,true,显示,[],关闭后同一机构的相同主题跨年合并。
+institution_topic_analysis,institution_topic_min_count,最少关联篇数,number,基础,1,1,显示,[],过滤文档数量不足的机构与主题组合。
+institution_topic_analysis,institution_topic_counting,一篇含多家机构时,enum,基础,"""whole""","""full""",显示,"[{""value"":""whole"",""label"":""保留整格（旧流程）""},{""value"":""first"",""label"":""只计首家""},{""value"":""full"",""label"":""每家各计 1 篇""},{""value"":""fractional"",""label"":""每家均分 1 篇""}]",拆分后先合并别名并在篇内去重，再给每家计贡献。分数计数时每篇贡献合计为 1。
+institution_topic_analysis,institution_topic_delimiters,机构分隔符,string,高级,""";；|、""",""";；|、""",显示,[],每个字符均为分隔符。默认不含逗号，可按数据增减。保留整格时忽略。
+institution_topic_analysis,institution_topic_aliases,机构别名,string,高级,"""""","""""",显示,[],每行填写 别名=标准名，如 北大=北京大学。拆分后按完整名称匹配，保留整格时忽略。
+topic_modeling,topic_algorithm,主题算法,enum,基础,"""nmf""","""nmf""",显示,"[{""value"":""nmf"",""label"":""NMF""},{""value"":""lda"",""label"":""LDA""}]",
+topic_modeling,topic_model_k,主题数量,number,基础,4,4,显示,[],
+topic_modeling,top_terms_per_topic,每主题词项数,number,基础,5,5,显示,[],每个主题展示多少个代表词。只有一个词时无法计算一致性。
+topic_modeling,topic_seed,随机种子,number,专家,42,42,显示,[],固定种子可重复同一组初始化。
+topic_modeling,nmf_iterations,NMF 最大迭代轮数,number,专家,240,240,显示,[],数值收敛时提前结束。
+topic_modeling,lda_iterations,LDA 迭代轮数,number,专家,20,20,例如先选 topic_algorithm = lda,[],轮数越多越耗时。可用不同种子检查主题是否稳定。
+topic_modeling,topic_quality_terms,评估时每主题最多取词数,number,专家,10,10,显示,[],评估取每主题已输出的前几个词，计算文档共现 NPMI、多样性和跨种子重合度。用词太少时一致性留空。
+topic_modeling,topic_stability_runs,更换种子复算次数,number,专家,0,0,显示,[],0 只运行一次。建议先试 3 次，种子逐次加 1，按代表词重合度配对。复算不改主结果，次数越多越慢。
+topic_modeling,topic_label_rules,重命名与锁定主题,string,高级,"""""","""""",显示,[],每行一条。按表中编号重命名用 #0=城市出行。跨次锁定名称用 城市出行=地铁|公交，按评估词重合度匹配，不改变模型。
+cooccurrence_analysis,cooccurrence_unit,共现单位,enum,基础,"""window""","""window""",显示,"[{""value"":""window"",""label"":""滑动窗口""},{""value"":""sentence"",""label"":""句子""},{""value"":""document"",""label"":""文档""}]",同一单位内相同词对只计一次。滑窗逐词开始，尾部保留短窗，一篇可计多次。
+cooccurrence_analysis,cooccurrence_window,共现窗口,number,基础,5,5,显示,[],仅滑窗生效，按词数计。宽度 1 无法容纳两个不同词，建议至少 2。
+cooccurrence_analysis,cross_sentence,允许窗口跨句,boolean,高级,true,true,显示,[],只影响滑动窗口。关闭后按句末标点或换行划界，保留词序。
+cooccurrence_analysis,min_cooccurrence,最小共现次数,number,基础,2,2,显示,[],按所选单位计数。单篇或小样本可先设为 1。
+cooccurrence_analysis,pair_min_docs,词对最少覆盖篇数,number,高级,1,1,显示,[],同一篇内重复共现只计为一篇，独立于最小共现次数。
+cooccurrence_analysis,cooccurrence_score,关系分值,enum,基础,"""log_count""","""log_count""",显示,"[{""value"":""log_count"",""label"":""对数压缩 · ln(1 + 次数)""},{""value"":""count"",""label"":""原始共现次数""},{""value"":""share"",""label"":""保留词对中的占比""},{""value"":""pmi"",""label"":""PMI · 点互信息（以 2 为底）""},{""value"":""npmi"",""label"":""NPMI · 归一化点互信息""},{""value"":""llr"",""label"":""LLR · 对数似然比 G²""}]",PMI 和 NPMI 可为负，LLR 衡量偏离独立的程度。稀有词易得高分，可提高最少覆盖篇数。
+cooccurrence_analysis,pair_limit,最多保留词对,number,高级,0,0,显示,[],按分值从高到低保留，0 为不限。占比以保留词对总次数为分母，只有保留的词对进入网络。
+build_network,min_edge_weight,最小边权重,number,基础,1,1,显示,[],
+build_network,max_edges,最大边数,number,基础,5000,5000,显示,[],
+build_network,edge_source,边权来源,enum,基础,"""count""","""count""",显示,"[{""value"":""count"",""label"":""共现次数""},{""value"":""score"",""label"":""关系分值（仅正值）""}]",先按原始次数筛选。分值模式忽略非正分值，按强度保留前若干条边。开启无权网络后按次数筛选并统一为 1。
+build_network,binary_edges,使用无权网络,boolean,基础,false,false,显示,[],先按出现次数筛选边，再把每条保留边的权重设为 1。
+graph_metrics,pagerank_damping,PageRank 阻尼系数,number,专家,0.85,0.85,显示,[],取值越大，链接关系对排序的影响越强。
+graph_metrics,pagerank_iterations,PageRank 最大迭代轮数,number,专家,200,200,显示,[],达到收敛条件时提前结束。
+graph_metrics,path_distance,路径距离,enum,基础,"""raw""","""raw""",显示,"[{""value"":""raw"",""label"":""原始边权 · 成本""},{""value"":""inverse"",""label"":""边权倒数 · 强度""}]",边权代表联系强度时，倒数让强联系更近，同时用于介数和接近中心性。原始模式的接近中心性沿用边数。
+graph_metrics,unweighted_paths,介数只计算边数,boolean,基础,false,false,显示,[],优先于路径距离设置。开启后介数和接近中心性都使用边数。
+community_detection,community_method,社区方法,enum,基础,"""greedy_modularity""","""greedy_modularity""",显示,"[{""value"":""greedy_modularity"",""label"":""贪心模块度""},{""value"":""label_propagation"",""label"":""标签传播""},{""value"":""leiden"",""label"":""Leiden · 多层模块度优化""}]",
+community_detection,community_min_size,最小社区规模,number,基础,1,1,显示,[],只显示含有足够词项的社区，社区编号保持不变。
+community_detection,leiden_resolution,Leiden 分辨率,number,高级,1,1,例如先选 community_method = leiden,[],仅 Leiden 生效。数值越大，倾向于划分更小的社区。
+community_detection,leiden_seed,Leiden 随机种子,number,专家,42,42,例如先选 community_method = leiden,[],第一轮的随机种子，每次重复加 1。
+community_detection,leiden_restarts,Leiden 重复次数,number,专家,3,3,例如先选 community_method = leiden,[],比较多次独立运行，保留模块度最高的结果，并报告分区稳定性。
+main_path_analysis,main_path_mode,主路径模式,enum,基础,"""cooccurrence_backbone""","""cooccurrence_backbone""",显示,"[{""value"":""cooccurrence_backbone"",""label"":""共现骨干""}]",
+main_path_analysis,path_limit,最多输出记录数,number,基础,0,0,显示,[],按主路径结果的原始顺序截取，0 保留完整结果。
+link_prediction,link_prediction_top_n,Top N 预测,number,基础,200,200,显示,[],
+link_prediction,link_metric,预测分值,enum,基础,"""jaccard""","""jaccard""",显示,"[{""value"":""jaccard"",""label"":""Jaccard · 邻居交并比""},{""value"":""dice"",""label"":""Dice · 邻居重合度""},{""value"":""overlap"",""label"":""重叠系数 · 较小邻域覆盖率""}]",只在尚无直接连接的词对上计算。
+link_prediction,link_min_common,最少共同邻居数,number,高级,0,0,显示,[],设为 1 可排除没有共同邻居的零分词对。
+edge_graph,direction,边的含义,enum,基础,"""ask""","""ask""",显示,"[{""value"":""ask"",""label"":""请明确选择""},{""value"":""undirected"",""label"":""无向关系，例如共现""},{""value"":""directed"",""label"":""有向记录，起点指向终点""}]",
+edge_graph,from_field,起点列,string,基础,"""source""","""source""",显示,[],文献编号、词项等稳定标识。
+edge_graph,to_field,终点列,string,基础,"""target""","""target""",显示,[],整数或非空文本。
+edge_graph,weight_field,权重列,string,基础,"""""","""""",显示,[],留空表示每条边权重为 1。指定列时要求有限正数。
+edge_graph,duplicate_mode,重复边,enum,基础,"""sum""","""sum""",显示,"[{""value"":""sum"",""label"":""累加权重""},{""value"":""max"",""label"":""取最大权重""},{""value"":""reject"",""label"":""发现重复就停止""}]",
+edge_graph,loop_mode,起点与终点相同,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""提示检查原始数据""},{""value"":""drop"",""label"":""排除并计数""}]",
+graph_backbone,cycle_mode,有向图中存在环,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""停止并提示检查""},{""value"":""pagerank"",""label"":""明确改用 PageRank 排名""}]",
+graph_partition,community_method,分组算法,enum,基础,"""leiden""","""leiden""",显示,"[{""value"":""leiden"",""label"":""Leiden""},{""value"":""greedy_modularity"",""label"":""贪心模块度""},{""value"":""label_propagation"",""label"":""标签传播""}]",
+technology_indicators,indicator_current_year,基准年份,number,基础,null,按语料最大年份，缺年份时固定添加时的年份,显示,[],近期窗口的最后一年。插入时建议项目最新年份，没有年份时填写当年。保存后不随时间改变。
+technology_indicators,recent_years,近期窗口年数,number,基础,3,3,显示,[],包含基准年，向前累计这一段的词频。
+technology_indicators,baseline_years,对照窗口年数,number,基础,5,5,显示,[],取紧邻近期窗口之前的年份。增长倍数比较两个窗口各加 1 的总词次，年均次数比按各自窗口年数折算。
+technology_classification,threshold_emerging_novelty,新兴-新颖度阈值,number,基础,0.65,0.65,显示,[],请输入大于 0 的数。
+technology_classification,threshold_emerging_growth,新兴-总量增长倍数阈值,number,基础,1.5,1.5,显示,[],填写大于 0 的倍数。采用 (近期总词次 + 1) / (对照总词次 + 1)，年均次数比只供参考。
+technology_classification,threshold_disruptive,颠覆-颠覆度阈值,number,基础,0.65,0.65,显示,[],请输入大于 0 的数。
+technology_classification,threshold_core,核心-成熟度阈值,number,基础,0.65,0.65,显示,[],请输入大于 0 的数。
+technology_classification,threshold_declining_growth,衰退-总量增长倍数阈值,number,基础,0.75,0.75,显示,[],填写大于 0 的倍数。采用 (近期总词次 + 1) / (对照总词次 + 1)，年均次数比只供参考。
+technology_classification,threshold_declining_maturity,衰退-成熟度阈值,number,基础,0.4,0.4,显示,[],请输入大于 0 的数。
+semantic_embedding,model,向量模型,enum,基础,"""bge-small-zh-v1.5""","""bge-small-zh-v1.5""",显示,"[{""value"":""bge-small-zh-v1.5"",""label"":""BGE Small 中文""},{""value"":""bge-small-zh-v1.5-int8"",""label"":""BGE Small 中文 · INT8""},{""value"":""multilingual-e5-small"",""label"":""E5 Small 多语言""},{""value"":""bge-m3"",""label"":""BGE M3 多语言""}]",
+semantic_embedding,source,文本来源,enum,基础,"""original""","""original""",显示,"[{""value"":""original"",""label"":""正文""},{""value"":""title_body"",""label"":""标题与正文""},{""value"":""terms"",""label"":""处理后的词项""}]",
+semantic_embedding,unit,计算单位,enum,基础,"""document""","""document""",显示,"[{""value"":""document"",""label"":""文档""},{""value"":""paragraph"",""label"":""段落""},{""value"":""sentence"",""label"":""句子""}]",
+semantic_embedding,window_chars,长文分段字数,number,专家,320,320,显示,[],32 至 2048 字。遇到模型长度限制会继续分段。
+semantic_embedding,export_vectors,在结果中保留向量,boolean,高级,true,true,显示,[],关闭后仍可供下游分析使用，可缩小结果文件。
+semantic_embedding,index,近邻索引,enum,基础,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""按规模自动选择""},{""value"":""exact"",""label"":""精确搜索""},{""value"":""hnsw"",""label"":""HNSW 近似搜索""}]",
+semantic_embedding,top_k,近邻与检索数量,number,基础,10,10,显示,[],每个单元最多保留 1 至 256 个候选。
+semantic_embedding,batch_size,推理批次大小,number,专家,16,16,显示,[],1 至 64。大模型内存不足时请降低。
+semantic_embedding,backend,推理引擎,enum,专家,"""rten""","""rten""",显示,"[{""value"":""rten"",""label"":""RTen CPU""},{""value"":""rten_parallel"",""label"":""RTen CPU · 并行批次""},{""value"":""specialized"",""label"":""专用 CPU · 实验""},{""value"":""specialized_q8"",""label"":""专用 CPU · Q8（实验）""},{""value"":""specialized_gpu"",""label"":""Vulkan GPU · 实验""},{""value"":""ort"",""label"":""ONNX Runtime CPU""},{""value"":""directml"",""label"":""DirectML GPU""}]",默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime 和 DirectML 需加速包。切换引擎可能改变结果。
+semantic_search,query,检索内容,string,基础,"""""","""""",显示,[],可输入一句话，最多 384 字。
+semantic_search,hybrid,融合 BM25 词项排序,boolean,基础,true,true,显示,[],按两路倒数名次加权。没有词项命中时自动改用余弦相似度，两种分数不能直接比较。
+semantic_search,search_min_similarity,检索最低余弦相似度,number,基础,-1.0,-1.0,显示,[],−1 至 1。即使融合 BM25，也按原始向量余弦过滤。−1 保留全部候选。
+semantic_search,search_limit,检索结果上限,number,基础,0,0,显示,[],0 跟随上游向量节点。正数取与上游上限较小者。若启用重排，这些结果将作为候选。
+semantic_search,bm25_k1,BM25 词频系数 k1,number,专家,1.2,1.2,显示,[],0 至 100。越大越看重重复出现的词。设为 0 只看词是否出现。
+semantic_search,bm25_b,BM25 长度系数 b,number,专家,0.75,0.75,显示,[],0 至 1。值越大，长文本的词频优势削弱得越多。设为 0 不按长度调整。
+semantic_search,rrf_constant,排名融合常数 RRF,number,专家,60,60,显示,[],0 至 1000 的整数。每路贡献为权重 ÷（常数 + 名次）。越小越重视最前面的几名。
+semantic_search,semantic_weight,语义排名权重,number,高级,1.0,1.0,显示,[],0 至 100。重视近义表达时调高。余弦筛选仍然生效。
+semantic_search,lexical_weight,BM25 排名权重,number,高级,1.0,1.0,显示,[],0 至 100。重视专有词命中时调高。两项权重不能同时为 0。
+semantic_rerank,rerank_limit,重排后保留数量,number,基础,0,0,显示,[],启用重排时，先对全部检索候选评分，再保留前几项。0 保留全部。
+semantic_neighbors,min_similarity,最低相似度,number,基础,0.5,0.5,显示,[],取值为 −1 至 1。
+semantic_neighbors,neighbor_limit,每个单元的近邻上限,number,基础,0,0,显示,[],每个单元主动选出的候选数，双向合并后可能更多。0 跟随上游向量节点，正数不能超过上游实际候选数。
+semantic_duplicates,duplicate_threshold,重复阈值,number,基础,0.94,0.94,显示,[],建议从 0.94 起，按语料复核后调整。
+semantic_duplicates,duplicate_limit,每个单元的查重候选上限,number,基础,0,0,显示,[],每个单元主动选出的候选数，双向合并后可能更多。0 跟随上游向量节点，正数不能超过上游实际候选数。
+semantic_clusters,cluster_k,聚类数量,number,基础,5,5,显示,[],1 至 128 组。
+semantic_clusters,cluster_iterations,聚类最大迭代次数,number,专家,48,48,显示,[],1 至 512 次。分组不再变化时提前结束。
+semantic_projection,projection,降维方法,enum,基础,"""umap""","""umap""",显示,"[{""value"":""umap"",""label"":""UMAP · 局部邻域""},{""value"":""pca"",""label"":""PCA · 主成分""}]",
+semantic_projection,projection_iterations,降维迭代次数,number,专家,0,0,显示,[],0 按算法和数据规模自动选择，最多 1000。UMAP 设置训练轮数，PCA 设置每个主成分的迭代次数。
+semantic_topics,min_topic_size,最小主题规模,number,基础,3,3,显示,[],至少 2 个文本单元。
+semantic_topics,topic_terms,每个主题的代表词数,number,基础,0,0,显示,[],1 至 64。0 使用同组语义关键词的数量设置，未添加关键词节点时默认 5。
+semantic_keywords,keyword_method,关键词算法,enum,基础,"""keybert""","""keybert""",显示,"[{""value"":""keybert"",""label"":""KeyBERT · 文本与短语""},{""value"":""embedrank"",""label"":""EmbedRank · 内容词与名词短语""}]",
+semantic_keywords,keyword_k,每个单元的关键词数,number,基础,5,5,显示,[],按上游文档、段落或句子分别提取。
+semantic_keywords,candidate_limit,每个单元的候选上限,number,高级,16,16,显示,[],提高上限可以扩大候选范围，也会增加推理耗时。
+semantic_keywords,mmr,MMR 去冗余,boolean,基础,false,false,显示,[],保留最相关的第一项。后续优先选取与已选短语语义不同的内容。
+semantic_keywords,mmr_lambda,MMR 相关性权重,number,高级,0.7,0.7,例如先选 mmr = true,[],仅启用 MMR 时生效。0 偏好多样性，1 只看相关性。可从 0.7 开始，怕漏掉相关词可试 0.85。
+semantic_research,kind_field,文献类型字段,string,基础,"""source""","""source""",显示,[],逐项精确匹配论文或专利，来源库名不代表文献类型。
+semantic_research,kind_aliases,文献类型映射,string,基础,"""""","""""",显示,[],每行写 原值=论文、原值=专利 或 原值=其他。忽略首尾空格和英文大小写，自定义映射优先，其余沿用内置名称。
+semantic_research,research_group_field,沿用的分组字段,string,基础,"""""","""""",显示,[],留空时独立拟合研究方向。填入字段时仅沿用正整数，缺失或无效的记录不分组。
+semantic_research,discipline_field,学科字段,string,基础,"""discipline""","""discipline""",显示,[],例如研究领域或 CPC 分类。
+semantic_research,top_k,保留关联数,number,高级,5,5,显示,[],1 至 128 条。
+semantic_research,min_similarity,关联最低相似度,number,高级,0.6,0.6,显示,[],取值为 −1 至 1。
+semantic_research,prior_limit,前序文档候选上限,number,高级,4096,4096,显示,[],新颖度仅比较早于当前文档的年份。
+semantic_research,cluster_k,研究方向分组数,number,基础,8,8,显示,[],1 至 128 组。
+semantic_sentiment,min_confidence,情感最低置信度,number,基础,0.0,0.0,显示,[],范围 0 至 1。低于阈值的文档标为「待确认」，保留模型分数。设为 0 时不筛选。
+semantic_sentiment,input_source,模型输入,enum,基础,"""original""","""original""",显示,"[{""value"":""original"",""label"":""导入正文（可能包含标题）""},{""value"":""body"",""label"":""正文去掉同名标题行""},{""value"":""title"",""label"":""仅标题""}]",去标题仅移除开头与标题完全一致的独立行。分词、停用词和向量设置不改变分类输入。
+semantic_sentiment,classification_unit,分窗方式,enum,基础,"""document""","""document""",显示,"[{""value"":""document"",""label"":""全文倾向""},{""value"":""paragraph"",""label"":""按段落找证据""},{""value"":""sentence"",""label"":""逐句找表态""}]",每篇保留一个加权结论。可在结果中查看每窗文本和分数，超长句会继续拆分。
+semantic_sentiment,min_margin,前两名最低分差,number,高级,0.0,0.0,显示,[],最高分减次高分低于此值也标为「待确认」。0 至 1，0 不筛选。高分仍可能误判，请抽查原文。
+semantic_sentiment,backend,推理引擎,enum,专家,"""inherit""","""inherit""",显示,"[{""value"":""inherit"",""label"":""跟随本组 · 默认 RTen""},{""value"":""rten"",""label"":""RTen CPU""},{""value"":""rten_parallel"",""label"":""RTen CPU · 并行批次""},{""value"":""specialized"",""label"":""专用 CPU · 实验""},{""value"":""specialized_q8"",""label"":""专用 CPU · Q8（实验）""},{""value"":""specialized_gpu"",""label"":""Vulkan GPU · 实验""},{""value"":""ort"",""label"":""ONNX Runtime CPU""},{""value"":""directml"",""label"":""DirectML GPU""}]",默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime 和 DirectML 需加速包。切换引擎可能改变结果。
+semantic_stance,claim,目标观点,string,基础,"""""","""""",显示,[],用一句陈述句表达观点，最多 160 字。
+semantic_stance,min_confidence,立场最低置信度,number,基础,0.0,0.0,显示,[],范围 0 至 1。低于阈值的文档标为「待确认」，保留模型分数。设为 0 时不筛选。
+semantic_stance,input_source,模型输入,enum,基础,"""original""","""original""",显示,"[{""value"":""original"",""label"":""导入正文（可能包含标题）""},{""value"":""body"",""label"":""正文去掉同名标题行""},{""value"":""title"",""label"":""仅标题""}]",去标题仅移除开头与标题完全一致的独立行。分词、停用词和向量设置不改变分类输入。
+semantic_stance,classification_unit,分窗方式,enum,基础,"""document""","""document""",显示,"[{""value"":""document"",""label"":""全文倾向""},{""value"":""paragraph"",""label"":""按段落找证据""},{""value"":""sentence"",""label"":""逐句找表态""}]",每篇保留一个加权结论。可在结果中查看每窗文本和分数，超长句会继续拆分。
+semantic_stance,min_margin,前两名最低分差,number,高级,0.0,0.0,显示,[],最高分减次高分低于此值也标为「待确认」。0 至 1，0 不筛选。高分仍可能误判，请抽查原文。
+semantic_stance,backend,推理引擎,enum,专家,"""inherit""","""inherit""",显示,"[{""value"":""inherit"",""label"":""跟随本组 · 默认 RTen""},{""value"":""rten"",""label"":""RTen CPU""},{""value"":""rten_parallel"",""label"":""RTen CPU · 并行批次""},{""value"":""specialized"",""label"":""专用 CPU · 实验""},{""value"":""specialized_q8"",""label"":""专用 CPU · Q8（实验）""},{""value"":""specialized_gpu"",""label"":""Vulkan GPU · 实验""},{""value"":""ort"",""label"":""ONNX Runtime CPU""},{""value"":""directml"",""label"":""DirectML GPU""}]",默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime 和 DirectML 需加速包。切换引擎可能改变结果。
+semantic_ner,entity_types,保留的实体类型,string,基础,[],[],显示,[],留空保留全部类型，可多选人名、地名、机构或其他实体。
+semantic_ner,min_confidence,实体最低置信度,number,基础,0.0,0.0,显示,[],范围 0 至 1。低于阈值的实体不输出，0 保留全部置信度。
+semantic_ner,backend,推理引擎,enum,专家,"""inherit""","""inherit""",显示,"[{""value"":""inherit"",""label"":""跟随本组 · 默认 RTen""},{""value"":""rten"",""label"":""RTen CPU""},{""value"":""rten_parallel"",""label"":""RTen CPU · 并行批次""},{""value"":""specialized"",""label"":""专用 CPU · 实验""},{""value"":""specialized_q8"",""label"":""专用 CPU · Q8（实验）""},{""value"":""specialized_gpu"",""label"":""Vulkan GPU · 实验""},{""value"":""ort"",""label"":""ONNX Runtime CPU""},{""value"":""directml"",""label"":""DirectML GPU""}]",默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime 和 DirectML 需加速包。切换引擎可能改变结果。
+class_scores,score_source,概率来源,enum,基础,"""native""","""native""",显示,"[{""value"":""native"",""label"":""识别唯一的原分类任务""},{""value"":""stance"",""label"":""立场""},{""value"":""sentiment"",""label"":""情感""},{""value"":""label"",""label"":""零样本分类""},{""value"":""columns"",""label"":""各类别各占一列""}]",
+class_scores,id_field,对象编号列,string,基础,"""doc_id""","""doc_id""",例如先选 score_source = columns,[],选择唯一且非空的编号。
+class_scores,score_columns,概率列,string,基础,"""""","""""",例如先选 score_source = columns,[],按顺序输入列名，以逗号分隔。2 至 32 列，每行合计为 1，最高分并列时取第一列。
+class_scores,task_name,分类问题,string,基础,"""""","""""",例如先选 score_source = columns,[],写明研究对象和问题，避免混淆同名标签。
+class_decision,min_confidence,最高分下限,number,基础,0.5,0.5,显示,[],0 至 1。先核对各类原分，再决定哪些需要人工查看。
+class_decision,min_margin,最小领先分差,number,基础,0.0,0.0,显示,[],0 至 1。0 表示接受并列时的候选顺序。
+apply_review,review_set,核定版本,string,基础,"""""","""""",显示,[],只读本项目中已核定的分类记录。更正不会改变已选择的版本。
+apply_review,review_policy,未核定的对象,enum,基础,"""require""","""require""",显示,"[{""value"":""require"",""label"":""缺少核定就停止""},{""value"":""only"",""label"":""只保留已核定对象""},{""value"":""keep"",""label"":""沿用阈值判定并标明来源""}]",
+class_evaluation,truth_id,真值表编号列,string,基础,"""doc_id""","""doc_id""",显示,[],按对象编号一一匹配。重复编号会停止。
+class_evaluation,truth_field,真实标签列,string,基础,"""truth""","""truth""",显示,[],标签须与模型类别一致。请使用独立收集的参考答案。
+class_evaluation,independent_truth,已核对标签来自独立标注,boolean,基础,false,false,显示,[],用当前预测或改判作真值会高估模型表现，未确认前不评价。
+class_evaluation,alignment,对象不全,enum,基础,"""exact""","""exact""",显示,"[{""value"":""exact"",""label"":""两边编号必须一致""},{""value"":""intersection"",""label"":""明确只评价交集，报告未匹配数""}]",
+class_curve,truth_id,真值表编号列,string,基础,"""doc_id""","""doc_id""",显示,[],按对象编号一一匹配。重复编号会停止。
+class_curve,truth_field,真实标签列,string,基础,"""truth""","""truth""",显示,[],标签须与模型类别一致。请使用独立收集的参考答案。
+class_curve,positive_label,正类名称,string,基础,"""""","""""",显示,[],请输入完整类别名。其余类别作为负类。
+class_curve,independent_truth,已核对标签来自独立标注,boolean,基础,false,false,显示,[],用当前预测或改判作真值会高估模型表现，未确认前不评价。
+class_curve,alignment,对象不全,enum,基础,"""exact""","""exact""",显示,"[{""value"":""exact"",""label"":""两边编号必须一致""},{""value"":""intersection"",""label"":""明确只评价交集，报告未匹配数""}]",
+semantic_zero_shot,labels,候选类别,string,基础,"""科技，教育，经济，环境""","""科技，教育，经济，环境""",显示,[],用逗号分隔 2 至 32 个类别，每项最多 60 字。
+semantic_zero_shot,min_confidence,分类最低置信度,number,基础,0.0,0.0,显示,[],范围 0 至 1。低于阈值的文档标为「待确认」，保留模型分数。设为 0 时不筛选。
+semantic_zero_shot,input_source,模型输入,enum,基础,"""original""","""original""",显示,"[{""value"":""original"",""label"":""导入正文（可能包含标题）""},{""value"":""body"",""label"":""正文去掉同名标题行""},{""value"":""title"",""label"":""仅标题""}]",去标题仅移除开头与标题完全一致的独立行。分词、停用词和向量设置不改变分类输入。
+semantic_zero_shot,classification_unit,分窗方式,enum,基础,"""document""","""document""",显示,"[{""value"":""document"",""label"":""全文倾向""},{""value"":""paragraph"",""label"":""按段落找证据""},{""value"":""sentence"",""label"":""逐句找表态""}]",每篇保留一个加权结论。可在结果中查看每窗文本和分数，超长句会继续拆分。
+semantic_zero_shot,min_margin,前两名最低分差,number,高级,0.0,0.0,显示,[],最高分减次高分低于此值也标为「待确认」。0 至 1，0 不筛选。高分仍可能误判，请抽查原文。
+semantic_zero_shot,backend,推理引擎,enum,专家,"""inherit""","""inherit""",显示,"[{""value"":""inherit"",""label"":""跟随本组 · 默认 RTen""},{""value"":""rten"",""label"":""RTen CPU""},{""value"":""rten_parallel"",""label"":""RTen CPU · 并行批次""},{""value"":""specialized"",""label"":""专用 CPU · 实验""},{""value"":""specialized_q8"",""label"":""专用 CPU · Q8（实验）""},{""value"":""specialized_gpu"",""label"":""Vulkan GPU · 实验""},{""value"":""ort"",""label"":""ONNX Runtime CPU""},{""value"":""directml"",""label"":""DirectML GPU""}]",默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime 和 DirectML 需加速包。切换引擎可能改变结果。
+conditional_router,source_kind,条件来源,enum,基础,"""corpus_metadata""","""corpus_metadata""",显示,"[{""value"":""corpus_metadata"",""label"":""语料元数据""},{""value"":""table_field"",""label"":""表格字段""},{""value"":""comparison_result"",""label"":""比较结果字段""}]",
+conditional_router,field,字段,string,基础,"""institution""","""institution""",显示,[],
+conditional_router,operator,运算符,enum,基础,"""in""","""in""",显示,"[{""value"":""in"",""label"":""属于""},{""value"":""not_in"",""label"":""不属于""},{""value"":""contains"",""label"":""包含文本""},{""value"":""eq"",""label"":""等于""},{""value"":""neq"",""label"":""不等于""},{""value"":""gt"",""label"":""大于""},{""value"":""gte"",""label"":""大于等于""},{""value"":""lt"",""label"":""小于""},{""value"":""lte"",""label"":""小于等于""}]",
+conditional_router,values_text,条件值,string,基础,"""""","""""",显示,[],
+join_results,left_artifact,左侧结果键,string,高级,"""""","""""",显示,[],没有连线时可用表名查找唯一来源。已连接时只读取连线指向的表。
+join_results,right_artifact,右侧结果键,string,高级,"""""","""""",显示,[],没有连线时可用表名查找唯一来源。已连接时只读取连线指向的表。
+join_results,join_keys_text,连接键,string,基础,"""term""","""term""",显示,[],
+join_results,join_type,连接方式,enum,基础,"""inner""","""inner""",显示,"[{""value"":""inner"",""label"":""内连接""},{""value"":""left"",""label"":""左连接""},{""value"":""right"",""label"":""右连接""},{""value"":""outer"",""label"":""全连接""}]",
+result_gate,metric_artifact,指标产物,string,高级,"""""","""""",显示,[],没有连线时可用表名查找唯一来源。已连接时只读取连线指向的表。
+result_gate,metric_name,指标名,string,基础,"""silhouette_score""","""silhouette_score""",显示,[],
+result_gate,metric_name_field,指标名字段,string,高级,"""metric""","""metric""",显示,[],
+result_gate,metric_field,指标值字段,string,高级,"""value""","""value""",显示,[],
+result_gate,operator,判断条件,enum,基础,"""gte""","""gte""",显示,"[{""value"":""gte"",""label"":""大于等于""},{""value"":""gt"",""label"":""大于""},{""value"":""lte"",""label"":""小于等于""},{""value"":""lt"",""label"":""小于""},{""value"":""eq"",""label"":""等于""},{""value"":""neq"",""label"":""不等于""}]",
+result_gate,threshold,阈值,number,基础,0.5,0.5,显示,[],
+manual_review_gate,review_id,复核任务,string,基础,"""""","""""",显示,[],
+manual_review_gate,required_status,放行状态,enum,基础,"""resolved""","""resolved""",显示,"[{""value"":""resolved"",""label"":""已解决""},{""value"":""open"",""label"":""打开""}]",
+note,text,注释内容,string,基础,"""备注""","""备注""",显示,[],
+group,title,分组标题,string,基础,"""分组""","""分组""",显示,[],
+save_csv,file_prefix,文件名前缀,string,基础,"""tables""","""tables""",显示,[],
+save_csv,export_csv,启用 CSV 导出,boolean,基础,true,true,显示,[],
+save_csv,csv_delimiter,字段分隔符,enum,基础,"""comma""","""comma""",显示,"[{""value"":""comma"",""label"":""逗号（,）""},{""value"":""tab"",""label"":""制表符（Tab）""},{""value"":""semicolon"",""label"":""分号（;）""},{""value"":""pipe"",""label"":""竖线（|）""}]",保留 .csv 扩展名。含分隔符、引号或换行的字段会自动加引号。
+save_csv,csv_utf8_bom,写入 UTF-8 BOM,boolean,高级,true,true,显示,[],开启便于 Excel 识别中文。接入要求纯 UTF-8 的程序时可关闭。
+save_xlsx,file_prefix,文件名前缀,string,基础,"""tables""","""tables""",显示,[],
+save_xlsx,export_xlsx,启用 Excel 导出,boolean,基础,true,true,显示,[],
+save_xlsx,xlsx_freeze,冻结窗格,enum,高级,"""header_and_first""","""header_and_first""",显示,"[{""value"":""header_and_first"",""label"":""冻结表头和首列""},{""value"":""header"",""label"":""仅冻结表头""},{""value"":""none"",""label"":""不冻结""}]",应用于每张有数据的工作表。
+save_xlsx,xlsx_autofilter,启用表头筛选,boolean,高级,true,true,显示,[],为每张工作表添加筛选按钮，写入全部数据行。
+save_png,file_prefix,文件名前缀,string,基础,"""charts""","""charts""",显示,[],
+save_png,export_png,启用 PNG 导出,boolean,基础,true,true,显示,[],
+save_png,chart_dpi,PNG 分辨率（DPI）,number,高级,320,320,显示,[],
+save_png,chart_top_n,排行榜条目上限,number,高级,10,10,显示,[],每张条形图最多显示的项目数。散点图、关系图、热图和词云单独排版。
+save_png,wordcloud_limit,词云候选词上限,number,高级,52,52,显示,[],仅用于项目关键词词云。按得分选择候选词，实际显示数受画布空间限制。
+save_svg,file_prefix,文件名前缀,string,基础,"""charts""","""charts""",显示,[],
+save_svg,export_svg,启用 SVG 导出,boolean,基础,true,true,显示,[],
+save_svg,chart_top_n,排行榜条目上限,number,高级,10,10,显示,[],每张条形图最多显示的项目数。散点图、关系图、热图和词云单独排版。
+save_svg,wordcloud_limit,词云候选词上限,number,高级,52,52,显示,[],仅用于项目关键词词云。按得分选择候选词，实际显示数受画布空间限制。
+save_html_report,file_prefix,文件名前缀,string,基础,"""report""","""report""",显示,[],
+save_html_report,export_html_report,启用 HTML 报告,boolean,基础,true,true,显示,[],
+save_html_report,include_audit,附带审计摘要,boolean,基础,true,true,显示,[],
+save_html_report,report_title,报告标题,string,基础,"""""","""""",显示,[],留空沿用项目标题，最多 160 个字符。
+save_html_report,preview_rows,每表展示行数,number,高级,12,12,显示,[],每张结果表按原顺序展示前若干行。表头显示完整行数。
+save_html_report,include_charts,嵌入图表,boolean,基础,true,true,显示,[],将支持绘图的结果以矢量图嵌入离线报告，关闭后仅保留说明与表格。
+table_input,artifact_id,数据来源,string,基础,"""""","""""",显示,[],选择已保存的运行产物，读取完整数据。
+table_input,history_rows,历史行范围,string,基础,"""""","""""",依赖 artifact_id · 选择项目中已保存的历史表。尚无历史表时，先运行产生表格的流程。,[],从结果表制图时固定。左侧为原表编号，竖线后是从 1 开始的原始行号。清空后使用整张表。换表前请先清空。
+table_input,table_text,外部表格,string,基础,"""""","""""",显示,[],从表格复制，含首行字段名。内容随工作流保存，不读取原路径。
+map_terms,term_field,词项列,string,基础,"""term""","""term""",显示,[],使用源表列名，例如 term 或 keyword。
+map_terms,weight_field,权重列,string,基础,"""tf""","""tf""",显示,[],tf 是总次数，df 是覆盖篇数。也可用其他非负数值列。
+map_terms,term_group_field,按类别分开同名词,string,高级,"""""","""""",显示,[],可选。指定一列后，只在同一类别内合并同名词。各类别按首次进入权重排行的顺序编号。单张图最多 8 类。
+map_terms,combine,重复词,enum,基础,"""sum""","""sum""",显示,"[{""value"":""sum"",""label"":""合计""},{""value"":""max"",""label"":""取最大值""},{""value"":""reject"",""label"":""报告重复并停止""}]",
+map_terms,minimum,最低权重,number,高级,0.0,0.0,显示,[],只绘制大于零的权重。
+word_cloud,view_title,图名,string,基础,"""词云图""","""词云图""",显示,[],建议写清资料来源和度量单位。
+word_cloud,view_limit,最多展示,number,基础,60,60,显示,[],1–160，空间不足的词保留在映射表中。
+word_cloud,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""单色""}]",
+word_cloud,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+word_cloud,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+word_cloud,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+word_cloud,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+word_cloud,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+word_cloud,show_legend,显示图例,boolean,高级,true,true,显示,[],有分组时显示组别，热图显示色标。并排比较前请核对单位与刻度。
+word_cloud,cloud_scale,字号与权重,enum,高级,"""balanced""","""balanced""",显示,"[{""value"":""balanced"",""label"":""兼顾排名与权重""},{""value"":""root"",""label"":""权重开平方""},{""value"":""linear"",""label"":""按权重比例""},{""value"":""log"",""label"":""加一后取对数""}]",
+word_cloud,cloud_spacing,词间留白,number,高级,10,10,显示,[],2 至 32，以 1200 宽的画布为准。留白越大，能排入的词可能越少。
+word_cloud,cloud_seed,布局种子,number,专家,0,0,显示,[],0 至 4294967295 的整数。调整词的位置，词项和权重保持不变。
+ranking_chart,view_title,图名,string,基础,"""排行图""","""排行图""",显示,[],建议写清资料来源和度量单位。
+ranking_chart,view_limit,最多展示,number,基础,10,10,显示,[],1–16，仅影响排行图。
+ranking_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""单色""}]",
+ranking_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+ranking_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+ranking_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+ranking_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+ranking_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+ranking_chart,show_legend,显示图例,boolean,高级,true,true,显示,[],有分组时显示组别，热图显示色标。并排比较前请核对单位与刻度。
+ranking_chart,rank_ascending,从低到高排列,boolean,高级,false,false,显示,[],先选权重最高的若干项，再在图中调整显示顺序。
+ranking_chart,rank_values,显示条末数值,boolean,高级,true,true,显示,[],只控制图中的数字。结果表和图形提示仍保留权重。
+compose_report,view_title,小节标题,string,基础,"""""","""""",显示,[],留空时使用节点名称。
+compose_report,layout_columns,每行图数,enum,基础,"""2""","""2""",显示,"[{""value"":""2"",""label"":""双列""},{""value"":""1"",""label"":""单列""},{""value"":""3"",""label"":""三列""}]",
+compose_report,page_width_mm,整图宽度（毫米）,number,高级,170,170,显示,[],60 至 210 毫米。导出 PNG 和 SVG 时按整图宽度等比缩放。HTML 随窗口宽度排版。
+compose_report,section_note,本节说明,string,基础,"""""","""""",显示,[],说明研究问题、数据范围和比较限制。不要包含不便公开的信息。
+compose_report,panel_axes,共用坐标轴,enum,高级,"""independent""","""independent""",显示,"[{""value"":""independent"",""label"":""各图独立""},{""value"":""x"",""label"":""横轴""},{""value"":""y"",""label"":""纵轴""},{""value"":""both"",""label"":""横轴和纵轴""}]",
+compose_report,common_legend,共用图例,boolean,高级,false,false,显示,[],同类图表的系列列和配色须一致。所有图合计最多 8 个系列。
+compose_report,comparison_basis,比较依据,string,高级,"""""","""""",例如先选 panel_axes = y,[],不同输入表共用坐标或图例时必填。说明字段、单位、坐标系或类别为何可比。分别拟合的投影和组号通常不可直接对照。最多 400 字。
+compose_report,panel_layout,面板顺序和图注,string,基础,"""""","""""",显示,[],顺序由图表的编号决定。图注随每个来源保存。
+curve_chart,plot_mode,评价方式,enum,基础,"""roc""","""roc""",显示,"[{""value"":""roc"",""label"":""ROC · 真阳性率与假阳性率""},{""value"":""pr"",""label"":""PR · 精确率与召回率""}]",
+curve_chart,view_title,图名,string,基础,"""分类评价曲线""","""分类评价曲线""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+curve_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+curve_chart,plot_labels,显示数值或标签,boolean,高级,false,false,显示,[],空间有限时会减少标注，明细可在结果表查看。
+curve_chart,grid_lines,显示辅助网格,boolean,高级,true,true,显示,[],不会改变坐标与统计值。
+curve_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+curve_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+curve_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+curve_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+curve_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+curve_chart,point_scale,点大小（%）,number,高级,100,100,显示,[],65 至 150。改变图中点的尺寸，不改动数值和排名。
+curve_chart,line_style,线型,enum,高级,"""solid""","""solid""",显示,"[{""value"":""solid"",""label"":""实线""},{""value"":""dashed"",""label"":""虚线""}]",
+trend_chart,year_field,横轴列,string,基础,"""year""","""year""",显示,[],在上游字段中选择，或输入准确的列名。
+trend_chart,measure_field,数值列,string,基础,"""tf_in_year""","""tf_in_year""",显示,[],在上游字段中选择，或输入准确的列名。
+trend_chart,series_field,系列列,string,基础,"""""","""""",显示,[],可选。最多 8 个系列。留空表示同一系列。
+trend_chart,series_focus,只看指定系列,string,基础,"""""","""""",依赖 series_field · 先填写用于区分各条线的列名，再指定其中的一个值。,[],例如填入一个词。留空查看所有系列。
+trend_chart,plot_mode,趋势类型,enum,基础,"""line""","""line""",显示,"[{""value"":""line"",""label"":""年度折线""},{""value"":""stacked"",""label"":""年度堆积面积""},{""value"":""ordered"",""label"":""连续数轴折线""}]",
+trend_chart,gap_policy,缺失年份,enum,基础,"""break""","""break""",显示,"[{""value"":""break"",""label"":""保留缺口""},{""value"":""zero"",""label"":""明确补零""},{""value"":""connect"",""label"":""跨缺口连接""}]",
+trend_chart,combine,同一位置有多条记录,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""指出重复项，等待选择""},{""value"":""sum"",""label"":""求和""},{""value"":""mean"",""label"":""取算术均值""},{""value"":""max"",""label"":""取最大值""}]",
+trend_chart,moving,近几年均值,number,高级,1,1,显示,[],1 至 30。仅使用连续年份，开头按已有年数。补零后再计算，断档后重新计数。
+trend_chart,y_log,纵轴使用对数刻度,boolean,高级,false,false,显示,[],所有值都须为正。使用以 10 为底的对数。
+trend_chart,plot_missing,缺少所选字段值,enum,基础,"""error""","""error""",显示,"[{""value"":""error"",""label"":""指出行号并停止此分支""},{""value"":""skip"",""label"":""跳过并记录缺值数""}]",
+trend_chart,x_caption,横轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+trend_chart,y_caption,纵轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+trend_chart,view_title,图名,string,基础,"""年度趋势图""","""年度趋势图""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+trend_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+trend_chart,plot_labels,显示数值或标签,boolean,高级,false,false,显示,[],空间有限时会减少标注，明细可在结果表查看。
+trend_chart,grid_lines,显示辅助网格,boolean,高级,true,true,显示,[],不会改变坐标与统计值。
+trend_chart,x_range,横轴范围,string,高级,"""""","""""",显示,[],留空按整张图定轴。可填写下限..上限，例如 1970..2005。年份填整数，对数轴也填原值。
+trend_chart,y_range,纵轴范围,string,高级,"""""","""""",显示,[],留空按整张图定轴。例 -10..20。需包住所有图元和误差范围。条柱、直方和堆积需含零，对数轴须大于零。
+trend_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+trend_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+trend_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+trend_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+trend_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+trend_chart,show_legend,显示图例,boolean,高级,true,true,显示,[],有分组时显示组别，热图显示色标。并排比较前请核对单位与刻度。
+trend_chart,point_scale,点大小（%）,number,高级,100,100,显示,[],65 至 150。改变图中点的尺寸，不改动数值和排名。
+trend_chart,line_style,线型,enum,高级,"""solid""","""solid""",显示,"[{""value"":""solid"",""label"":""实线""},{""value"":""dashed"",""label"":""虚线""},{""value"":""alternate"",""label"":""按系列交替""}]",
+scatter_chart,x_field,横坐标列,string,基础,"""x""","""x""",显示,[],在上游字段中选择，或输入准确的列名。
+scatter_chart,y_field,纵坐标列,string,基础,"""y""","""y""",显示,[],在上游字段中选择，或输入准确的列名。
+scatter_chart,label_field,对象标签列，可留空,string,基础,"""""","""""",显示,[],在上游字段中选择，或输入准确的列名。
+scatter_chart,series_field,系列列,string,基础,"""""","""""",显示,[],可选。最多 8 个系列。留空表示同一系列。
+scatter_chart,size_field,点大小列，可留空,string,基础,"""""","""""",显示,[],在上游字段中选择，或输入准确的列名。
+scatter_chart,point_limit,最多绘制点数,number,高级,600,600,显示,[],2 到 4096 个点。按显示范围回查。
+scatter_chart,keep_label,指定保留的对象,string,高级,"""""","""""",依赖 label_field · 先设置对象标签列，才能按标签保留指定点。,[],可选。填写能唯一标识对象的标签。
+scatter_chart,x_log,横轴使用对数刻度,boolean,高级,false,false,显示,[],所有值都须为正。
+scatter_chart,y_log,纵轴使用对数刻度,boolean,高级,false,false,显示,[],所有值都须为正。使用以 10 为底的对数。
+scatter_chart,seed,随机种子,number,专家,42,42,显示,[],0 至 4294967295 的整数。相同输入与种子可重现本次选择或布局。
+scatter_chart,plot_missing,缺少所选字段值,enum,基础,"""error""","""error""",显示,"[{""value"":""error"",""label"":""指出行号并停止此分支""},{""value"":""skip"",""label"":""跳过并记录缺值数""}]",
+scatter_chart,x_caption,横轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+scatter_chart,y_caption,纵轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+scatter_chart,view_title,图名,string,基础,"""散点与投影图""","""散点与投影图""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+scatter_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+scatter_chart,plot_labels,显示数值或标签,boolean,高级,false,false,显示,[],空间有限时会减少标注，明细可在结果表查看。
+scatter_chart,grid_lines,显示辅助网格,boolean,高级,true,true,显示,[],不会改变坐标与统计值。
+scatter_chart,x_range,横轴范围,string,高级,"""""","""""",显示,[],留空按整张图定轴。可填写下限..上限，例如 1970..2005。年份填整数，对数轴也填原值。
+scatter_chart,y_range,纵轴范围,string,高级,"""""","""""",显示,[],留空按整张图定轴。例 -10..20。需包住所有图元和误差范围。条柱、直方和堆积需含零，对数轴须大于零。
+scatter_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+scatter_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+scatter_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+scatter_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+scatter_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+scatter_chart,show_legend,显示图例,boolean,高级,true,true,显示,[],有分组时显示组别，热图显示色标。并排比较前请核对单位与刻度。
+scatter_chart,point_scale,点大小（%）,number,高级,100,100,显示,[],65 至 150。改变图中点的尺寸，不改动数值和排名。
+heatmap_chart,row_field,行标签列,string,基础,"""term""","""term""",显示,[],在上游字段中选择，或输入准确的列名。
+heatmap_chart,column_field,列标签列,string,基础,"""year""","""year""",显示,[],在上游字段中选择，或输入准确的列名。
+heatmap_chart,measure_field,数值列,string,基础,"""tf_in_year""","""tf_in_year""",显示,[],在上游字段中选择，或输入准确的列名。
+heatmap_chart,plot_mode,色阶表示,enum,基础,"""raw""","""raw""",显示,"[{""value"":""raw"",""label"":""实际值""},{""value"":""row"",""label"":""每行内的占比""},{""value"":""column"",""label"":""每列内的占比""},{""value"":""standardized"",""label"":""组内标准化结果 · 保留组内有效行数""},{""value"":""correlation"",""label"":""相关系数 · 固定 −1 至 1""}]",
+heatmap_chart,heat_limit,色阶上限,number,高级,0.0,0.0,显示,[],设为 0 按整张图确定。比较多图可设相同正数，所有值的绝对值都必须在范围内。
+heatmap_chart,heat_domain,色阶范围,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""按原图数据和计算方法确定""},{""value"":""signed"",""label"":""正负对称，以零为中心""},{""value"":""positive"",""label"":""从零开始，只接受非负值""}]",
+heatmap_chart,pair_count_field,每对有效配对数列,string,基础,"""paired_n""","""paired_n""",例如先选 plot_mode = correlation,[],在上游字段中选择，或输入准确的列名。
+heatmap_chart,pair_method_field,相关方法列,string,基础,"""""","""""",例如先选 plot_mode = correlation,[],可选。在图下注明相关方法，同一张图只允许一种方法。使用「变量相关分析」的结果时选 correlation_method。
+heatmap_chart,pair_status_field,计算情况列,string,基础,"""""","""""",例如先选 plot_mode = correlation,[],可选。用来源表中的计算情况解释常数列、样本不足等缺值。
+heatmap_chart,combine,同一位置有多条记录,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""指出重复项，等待选择""},{""value"":""sum"",""label"":""求和""},{""value"":""mean"",""label"":""取算术均值""},{""value"":""max"",""label"":""取最大值""}]",
+heatmap_chart,plot_missing,缺少所选字段值,enum,基础,"""error""","""error""",显示,"[{""value"":""error"",""label"":""指出行号并停止此分支""},{""value"":""skip"",""label"":""跳过并记录缺值数""},{""value"":""hatch"",""label"":""数值留空并画斜纹，保留行列和来源""}]",
+heatmap_chart,x_caption,横轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+heatmap_chart,y_caption,纵轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+heatmap_chart,view_title,图名,string,基础,"""矩阵热图""","""矩阵热图""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+heatmap_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+heatmap_chart,plot_labels,显示数值或标签,boolean,高级,true,true,显示,[],空间有限时会减少标注，明细可在结果表查看。
+heatmap_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+heatmap_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+heatmap_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+heatmap_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+heatmap_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+heatmap_chart,show_legend,显示图例,boolean,高级,true,true,显示,[],有分组时显示组别，热图显示色标。并排比较前请核对单位与刻度。
+value_chart,label_field,类别列,string,基础,"""term""","""term""",显示,[],在上游字段中选择，或输入准确的列名。
+value_chart,measure_field,数值列,string,基础,"""tf""","""tf""",显示,[],在上游字段中选择，或输入准确的列名。
+value_chart,series_field,系列列,string,基础,"""""","""""",显示,[],可选。最多 8 个系列。留空表示同一系列。
+value_chart,plot_mode,多个系列,enum,基础,"""grouped""","""grouped""",显示,"[{""value"":""grouped"",""label"":""分组并排""},{""value"":""stacked"",""label"":""堆积显示""}]",
+value_chart,bar_order,类别顺序,enum,高级,"""value""","""value""",显示,"[{""value"":""value"",""label"":""按合计降序""},{""value"":""name"",""label"":""按标签顺序""}]",
+value_chart,combine,同一位置有多条记录,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""指出重复项，等待选择""},{""value"":""sum"",""label"":""求和""},{""value"":""mean"",""label"":""取算术均值""},{""value"":""max"",""label"":""取最大值""}]",
+value_chart,share,换算类别内占比,boolean,基础,false,false,显示,[],同一类别全部系列的合计作为分母。
+value_chart,lower_field,误差下界列，可留空,string,高级,"""""","""""",显示,[],在上游字段中选择，或输入准确的列名。
+value_chart,upper_field,误差上界列，可留空,string,高级,"""""","""""",显示,[],在上游字段中选择，或输入准确的列名。
+value_chart,plot_missing,缺少所选字段值,enum,基础,"""error""","""error""",显示,"[{""value"":""error"",""label"":""指出行号并停止此分支""},{""value"":""skip"",""label"":""跳过并记录缺值数""}]",
+value_chart,x_caption,横轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+value_chart,y_caption,纵轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+value_chart,view_title,图名,string,基础,"""分组条柱图""","""分组条柱图""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+value_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+value_chart,plot_labels,显示数值或标签,boolean,高级,false,false,显示,[],空间有限时会减少标注，明细可在结果表查看。
+value_chart,grid_lines,显示辅助网格,boolean,高级,true,true,显示,[],不会改变坐标与统计值。
+value_chart,y_range,纵轴范围,string,高级,"""""","""""",显示,[],留空按整张图定轴。例 -10..20。需包住所有图元和误差范围。条柱、直方和堆积需含零，对数轴须大于零。
+value_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+value_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+value_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+value_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+value_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+value_chart,show_legend,显示图例,boolean,高级,true,true,显示,[],有分组时显示组别，热图显示色标。并排比较前请核对单位与刻度。
+distribution_chart,measure_field,数值列,string,基础,"""tf""","""tf""",显示,[],在上游字段中选择，或输入准确的列名。
+distribution_chart,series_field,系列列,string,基础,"""""","""""",显示,[],可选。最多 8 个系列。留空表示同一系列。
+distribution_chart,plot_mode,显示方式,enum,基础,"""histogram""","""histogram""",显示,"[{""value"":""histogram"",""label"":""等宽直方图""},{""value"":""box"",""label"":""分组箱线图""}]",
+distribution_chart,bins,分箱数,number,基础,10,10,显示,[],2 至 48。最后一个区间含上界。所有值相同时只有一个区间。
+distribution_chart,plot_missing,缺少所选字段值,enum,基础,"""error""","""error""",显示,"[{""value"":""error"",""label"":""指出行号并停止此分支""},{""value"":""skip"",""label"":""跳过并记录缺值数""}]",
+distribution_chart,x_caption,横轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+distribution_chart,y_caption,纵轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+distribution_chart,view_title,图名,string,基础,"""数值分布图""","""数值分布图""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+distribution_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+distribution_chart,plot_labels,显示数值或标签,boolean,高级,false,false,显示,[],空间有限时会减少标注，明细可在结果表查看。
+distribution_chart,grid_lines,显示辅助网格,boolean,高级,true,true,显示,[],不会改变坐标与统计值。
+distribution_chart,y_range,纵轴范围,string,高级,"""""","""""",显示,[],留空按整张图定轴。例 -10..20。需包住所有图元和误差范围。条柱、直方和堆积需含零，对数轴须大于零。
+distribution_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+distribution_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+distribution_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+distribution_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+distribution_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+network_chart,centre,中心节点,string,基础,"""""","""""",显示,[],留空查看全网范围，否则填写完整节点名。
+network_chart,depth,邻域层数,number,基础,1,1,依赖 centre · 先填写图中已有的中心节点名称，才能限定周围的关系范围。,[],以选定中心为起点，1 至 4 层。
+network_chart,outgoing_only,有向图仅沿出边,boolean,高级,false,false,依赖 centre · 先填写图中已有的中心节点名称，才能限定周围的关系范围。,[],决定邻域成员，成员间原有方向保留。
+network_chart,edge_min,最低边权,number,基础,0.0,0.0,显示,[],按阈值选边后确定邻域。
+network_chart,edge_limit,最多显示边数,number,基础,48,48,显示,[],按边权优先，最多 128 条边和 36 个顶点。
+network_chart,plot_mode,位置布局,enum,基础,"""force""","""force""",显示,"[{""value"":""force"",""label"":""力导向布局""},{""value"":""circle"",""label"":""环形布局""},{""value"":""fixed"",""label"":""指定坐标 · 需接入顶点属性表""}]",
+network_chart,vertex_id_field,顶点编号列,string,基础,"""object_id""","""object_id""",显示,[],接入顶点属性表后生效。每个顶点要有一个唯一编号，和边表端点完全对应。
+network_chart,vertex_group_field,组别列,string,基础,"""group_id""","""group_id""",显示,[],接入顶点属性表后生效。相同组使用同一数字和颜色，最多显示 8 组。留空不区分组。
+network_chart,vertex_size_field,大小依据列,string,高级,"""""","""""",显示,[],接入顶点属性表后可指定非负数值。留空按制图时入选边的度数。
+network_chart,vertex_match,顶点表与网络的范围,enum,高级,"""exact""","""exact""",显示,"[{""value"":""exact"",""label"":""所有编号一一对应""},{""value"":""allow_extra"",""label"":""忽略属性表中网络没有的顶点""}]",
+network_chart,vertex_x_field,顶点横坐标列,string,基础,"""x""","""x""",例如先选 plot_mode = fixed,[],在上游字段中选择，或输入准确的列名。
+network_chart,vertex_y_field,顶点纵坐标列,string,基础,"""y""","""y""",例如先选 plot_mode = fixed,[],在上游字段中选择，或输入准确的列名。
+network_chart,vertex_extent,指定坐标的范围,enum,高级,"""fit""","""fit""",例如先选 plot_mode = fixed,"[{""value"":""fit"",""label"":""按全网坐标等比例缩放到图内""},{""value"":""unit"",""label"":""按 0 到 1 直接定位 · 原点在左下""}]",
+network_chart,seed,随机种子,number,专家,42,42,显示,[],0 至 4294967295 的整数。相同输入与种子可重现本次选择或布局。
+network_chart,view_title,图名,string,基础,"""关系网络图""","""关系网络图""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+network_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+network_chart,plot_labels,显示数值或标签,boolean,高级,false,false,显示,[],空间有限时会减少标注，明细可在结果表查看。
+network_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+network_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+network_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+network_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+network_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+flow_chart,from_field,起点列,string,基础,"""source""","""source""",显示,[],在上游字段中选择，或输入准确的列名。
+flow_chart,to_field,终点列,string,基础,"""target""","""target""",显示,[],在上游字段中选择，或输入准确的列名。
+flow_chart,measure_field,数值列,string,基础,"""count""","""count""",显示,[],在上游字段中选择，或输入准确的列名。
+flow_chart,flow_unit,数值含义,enum,基础,"""ask""","""ask""",显示,"[{""value"":""ask"",""label"":""请选择流量含义""},{""value"":""quantity"",""label"":""同一单位的可加转移量""}]",
+flow_chart,plot_missing,缺少所选字段值,enum,基础,"""error""","""error""",显示,"[{""value"":""error"",""label"":""指出行号并停止此分支""},{""value"":""skip"",""label"":""跳过并记录缺值数""}]",
+flow_chart,x_caption,横轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+flow_chart,y_caption,纵轴说明,string,高级,"""""","""""",显示,[],建议写明单位。留空使用对应列名。
+flow_chart,view_title,图名,string,基础,"""两阶段流向图""","""两阶段流向图""",显示,[],建议写清研究对象和范围。过长图名会按版面缩短显示。
+flow_chart,palette,配色,enum,高级,"""ocean""","""ocean""",显示,"[{""value"":""ocean"",""label"":""蓝绿""},{""value"":""earth"",""label"":""暖色""},{""value"":""ink"",""label"":""墨色""},{""value"":""contrast"",""label"":""高对比""}]",
+flow_chart,plot_labels,显示数值或标签,boolean,高级,false,false,显示,[],空间有限时会减少标注，明细可在结果表查看。
+flow_chart,figure_width_mm,出版宽度（毫米）,number,高级,0,0,显示,[],0 沿用默认尺寸。可填 60 至 210，例如单栏 85、双栏 170。PNG 像素还由保存节点的 DPI 决定。
+flow_chart,font_family,字体类别,enum,高级,"""sans""","""sans""",显示,"[{""value"":""sans"",""label"":""无衬线 · 黑体""},{""value"":""serif"",""label"":""衬线 · 宋体""}]",
+flow_chart,font_weight,字重,enum,高级,"""auto""","""auto""",显示,"[{""value"":""auto"",""label"":""自动""},{""value"":""regular"",""label"":""常规""},{""value"":""medium"",""label"":""中等""},{""value"":""bold"",""label"":""粗体""}]",
+flow_chart,font_scale,字号比例（%）,number,高级,100,100,显示,[],85 至 115。过长的标签会缩短，原值保留在表中。
+flow_chart,show_brand,在页脚显示软件名,boolean,专家,true,true,显示,[],仅控制图片左下方的署名，不影响运行记录或数据来源。
+correlate_columns,numeric_columns,要比较的数值列,string,基础,"""""","""""",显示,[],选择 2 至 20 列，每行须代表同一观测对象。先把需比较的数据按对象编号连接到同一张表。
+correlate_columns,correlation_method,相关系数,enum,基础,"""ask""","""ask""",显示,"[{""value"":""ask"",""label"":""请选择研究口径""},{""value"":""pearson"",""label"":""Pearson · 原值的线性相关""},{""value"":""spearman"",""label"":""Spearman · 成对数据的秩相关""}]",
+correlate_columns,pair_missing,有观测缺值时,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""指出行号并停止此分支""},{""value"":""pairwise"",""label"":""逐对排除，仅检查正在比较的两列""},{""value"":""listwise"",""label"":""整行排除，各对使用同一批记录""}]",
+correlate_columns,minimum_pairs,最低配对数,number,高级,3,3,显示,[],2 至 100000。少于此数或任一变量恒定时，系数留空并注明原因。
+term_matrix,axis,按什么分组,enum,基础,"""document""","""document""",显示,"[{""value"":""document"",""label"":""文档，每列是词项""},{""value"":""term"",""label"":""词项，每列是文档""}]",
+term_matrix,id_field,对象编号列,string,基础,"""doc_id""","""doc_id""",显示,[],须在同一范围内唯一。段落或句子建议使用 unit_id。
+term_matrix,order_field,对象顺序列,string,高级,"""""","""""",显示,[],默认按编号升序。可指定每个对象唯一的正整数次序，影响随机起点和并列处理。复现文档顺序选 document_order。段落和句向量选 vector_order。
+term_matrix,term_field,词项列,string,基础,"""term""","""term""",显示,[],每条记录对应一个词项。
+term_matrix,count_field,次数列,string,基础,"""term_count_in_doc""","""term_count_in_doc""",显示,[],非负整数，相同文档和词项累计相加。
+term_matrix,weighting,权重,enum,基础,"""tfidf""","""tfidf""",显示,"[{""value"":""tfidf"",""label"":""平滑 TF-IDF""},{""value"":""binary"",""label"":""出现记 1""},{""value"":""sqrt"",""label"":""TF-IDF 开方""},{""value"":""tf"",""label"":""原始次数""}]",
+vector_matrix,vector_format,向量格式,enum,基础,"""vector""","""vector""",显示,"[{""value"":""vector"",""label"":""单列 JSON 数组""},{""value"":""wide"",""label"":""多列数值特征""}]",
+vector_matrix,id_field,对象编号列,string,基础,"""doc_id""","""doc_id""",显示,[],须在同一范围内唯一。段落或句子建议使用 unit_id。
+vector_matrix,unit,每行代表什么,enum,基础,"""document""","""document""",显示,"[{""value"":""document"",""label"":""文档""},{""value"":""term"",""label"":""词项""},{""value"":""paragraph"",""label"":""段落""},{""value"":""sentence"",""label"":""句子""},{""value"":""vertex"",""label"":""网络顶点""},{""value"":""record"",""label"":""其他记录""}]",
+vector_matrix,order_field,对象顺序列,string,高级,"""""","""""",显示,[],默认按编号升序。可指定每个对象唯一的正整数次序，影响随机起点和并列处理。复现文档顺序选 document_order。段落和句向量选 vector_order。
+vector_matrix,vector_field,向量列,string,基础,"""vector""","""vector""",显示,[],来自文本向量时请启用导出向量值。
+vector_matrix,features,按顺序列出数值列,string,基础,"""""","""""",例如先选 vector_format = wide,[],用逗号分隔，不含对象编号。特征列顺序会影响空间标识。
+vector_matrix,model_name,模型或特征版本,string,高级,"""""","""""",显示,[],可选。向量行带有 model 时会检查版本是否一致。
+matrix_neighbors,neighbor_mode,怎样列出近邻,enum,基础,"""outgoing""","""outgoing""",显示,"[{""value"":""outgoing"",""label"":""逐个对象列出，有方向""},{""value"":""single"",""label"":""只查一个对象""},{""value"":""mutual"",""label"":""双方互选才保留，无方向""},{""value"":""union"",""label"":""任一方选中就保留，无方向""}]",
+matrix_neighbors,query_object,要查询的对象编号,string,基础,"""""","""""",例如先选 neighbor_mode = single,[],填写一个原始编号，按文本精确匹配。单个查询只计算这一行的近邻。
+matrix_neighbors,neighbors,每个对象的近邻数,number,基础,5,5,显示,[],1 到 200。先按此上限为每个对象选近邻，再判断是否互选。候选总数最多 10 万条。
+matrix_neighbors,min_cosine,最低余弦相似度,number,基础,0.01,0.01,显示,[],从 -1 到 1，包含边界。0 表示方向垂直。若用作网络权重，请设置正数下限。
+matrix_clusters,cluster_method,怎样确定中心,enum,基础,"""spherical_kmeans""","""spherical_kmeans""",显示,"[{""value"":""spherical_kmeans"",""label"":""球面 K 均值 · 平均方向""},{""value"":""cosine_kmedoids"",""label"":""余弦 K 中心点 · 组内代表""}]",
+matrix_clusters,groups,期望组数,number,基础,4,4,显示,[],1 到 32。相同方向不会强行分开。
+matrix_clusters,document_iterations,迭代上限,number,专家,80,80,显示,[],1 到 1000 轮。
+matrix_clusters,start_mode,初始中心,enum,高级,"""richest""","""richest""",显示,"[{""value"":""richest"",""label"":""从非零项最多的对象开始""},{""value"":""seed"",""label"":""从指定种子抽样""}]",
+matrix_clusters,seed,随机种子,number,专家,42,42,例如先选 start_mode = seed,[],固定种子复查初始化差异。
+map_members,id_field,对象编号列,string,基础,"""doc_id""","""doc_id""",显示,[],须在同一范围内唯一。段落或句子建议使用 unit_id。
+map_members,unit,每行代表什么,enum,基础,"""document""","""document""",显示,"[{""value"":""document"",""label"":""文档""},{""value"":""term"",""label"":""词项""},{""value"":""paragraph"",""label"":""段落""},{""value"":""sentence"",""label"":""句子""},{""value"":""vertex"",""label"":""网络顶点""},{""value"":""record"",""label"":""其他记录""}]",
+map_members,group_field,组号或类别列,string,基础,"""cluster_id""","""cluster_id""",显示,[],同一个对象只能归入一个组。
+map_members,missing_group,空组号,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""先提示补全""},{""value"":""exclude"",""label"":""保留编号并排除""}]",
+group_institutions,id_field,对象编号列,string,基础,"""doc_id""","""doc_id""",显示,[],须在同一范围内唯一。段落或句子建议使用 unit_id。
+group_institutions,institution_field,机构列,string,基础,"""institution""","""institution""",显示,[],读取每篇文档的机构名称，多个机构可拆开计算。
+group_institutions,match_policy,编号范围,enum,基础,"""exact""","""exact""",显示,"[{""value"":""exact"",""label"":""两边编号须一致""},{""value"":""intersection"",""label"":""明确取交集，并记录排除数量""}]",
+group_institutions,counting,一篇含多个机构时,enum,基础,"""whole""","""whole""",显示,"[{""value"":""whole"",""label"":""保留整格为一个名称""},{""value"":""first"",""label"":""只记第一家""},{""value"":""full"",""label"":""每家各记一篇""},{""value"":""fractional"",""label"":""在各家之间平均分摊""}]",
+group_institutions,delimiters,机构分隔符,string,高级,""";；|""",""";；|""",例如先选 counting = fractional,[],所填每个字符都是分隔符。先拆开再按别名归并，同一机构在一篇中只算一次。
+group_institutions,aliases,机构别名,string,高级,"""""","""""",例如先选 counting = fractional,[],每行填写 别名=标准名。按完整名称匹配。
+group_institutions,time_scope,时间范围,enum,基础,"""all""","""all""",显示,"[{""value"":""all"",""label"":""合并全部年份""},{""value"":""year"",""label"":""按年分别统计""}]",
+group_institutions,year_field,年份列,string,基础,"""year""","""year""",例如先选 time_scope = year,[],请使用 1 至 9999 的整数。按年统计时每年的分母分开计算。
+group_institutions,missing_policy,机构或所需年份缺失,enum,基础,"""reject""","""reject""",显示,"[{""value"":""reject"",""label"":""停下并检查字段""},{""value"":""exclude"",""label"":""明确排除并记录数量""}]",
+matrix_study,study_metric,研究指标,enum,基础,"""research_novelty""","""research_novelty""",显示,"[{""value"":""research_novelty"",""label"":""历年新颖度""},{""value"":""research_transfer"",""label"":""论文与专利关联""},{""value"":""research_routes"",""label"":""技术演化路径""},{""value"":""research_convergence"",""label"":""技术融合线索""},{""value"":""research_disciplines"",""label"":""学科语义距离""},{""value"":""research_institutions"",""label"":""机构方向相似度""},{""value"":""research_gaps"",""label"":""覆盖缺口线索""},{""value"":""research_emerging"",""label"":""新兴主题""},{""value"":""research_drift"",""label"":""年度语义漂移""}]",
+matrix_study,id_field,对象编号列,string,基础,"""doc_id""","""doc_id""",显示,[],须在同一范围内唯一。段落或句子建议使用 unit_id。
+matrix_study,match_policy,编号范围,enum,基础,"""exact""","""exact""",显示,"[{""value"":""exact"",""label"":""两边编号须一致""},{""value"":""intersection"",""label"":""明确取交集，并记录排除数量""}]",
+matrix_study,year_field,年份列,string,基础,"""year""","""year""",显示,[],使用 1 至 9999 的整数，同年不推断先后。
+matrix_study,title_field,原文标题列,string,基础,"""""","""""",显示,[],可选，用于展示候选。
+matrix_study,kind_field,文献类型列,string,基础,"""source""","""source""",例如先选 study_metric = research_transfer,[],只匹配完整值。请在运行前核对实际类别。
+matrix_study,kind_aliases,文献类型映射,string,基础,"""""","""""",例如先选 study_metric = research_transfer,[],每行填写 原值=论文、原值=专利 或 原值=其他，优先使用自定义映射。
+matrix_study,research_group_field,已有组号列,string,基础,"""""","""""",例如先选 study_metric = research_transfer,[],仅取正整数组号。融合、覆盖和新兴主题必须提供，其他指标可选。可先按编号连接成员表。
+matrix_study,institution_field,机构列,string,基础,"""institution""","""institution""",例如先选 study_metric = research_institutions,[],多个标签用分号或竖线分隔，每篇权重合计为 1。
+matrix_study,discipline_field,学科列,string,基础,"""discipline""","""discipline""",例如先选 study_metric = research_disciplines,[],多个标签用分号或竖线分隔，每篇权重合计为 1。
+matrix_study,min_similarity,最低相似度,number,高级,0.6,0.6,例如先选 study_metric = research_transfer,[],取值 −1 至 1。
+matrix_study,top_k,保留关联数,number,高级,5,5,例如先选 study_metric = research_transfer,[],取值 1 至 128。
+matrix_study,prior_limit,前序候选上限,number,高级,4096,4096,显示,[],每个窗口 1 至 100000 条。
+matrix_stability,stability_runs,重启次数,number,基础,5,5,显示,[],1 到 32 次，每次拟合一次。看各次调整兰德指数和实际组数。少量重启不能说明哪种方法最佳。
+matrix_stability,evaluation_seed,首个随机种子,number,专家,42,42,显示,[],从这个非负整数开始，每次加一。只改变首个中心的选择，后续按离现有中心最远的方向初始化。
+matrix_evaluation,alignment,空间要求,enum,基础,"""same""","""same""",显示,"[{""value"":""same"",""label"":""仅接受在本矩阵上生成的成员""},{""value"":""compare"",""label"":""按相同编号跨空间评价""}]",
+matrix_evaluation,evaluation_distance,距离,enum,基础,"""cosine""","""cosine""",显示,"[{""value"":""cosine"",""label"":""余弦距离""},{""value"":""euclidean"",""label"":""欧氏距离""},{""value"":""manhattan"",""label"":""曼哈顿距离""}]",
+matrix_evaluation,cluster_breakdown,同时给出每组结果,boolean,高级,true,true,显示,[],总体评价仍覆盖全部合格对象。
+matrix_evaluation,silhouette_samples,轮廓抽样数,number,专家,512,512,显示,[],0 使用完整样本。抽到的每个对象仍与所有合格对象比较。
+select_columns,columns,选列与改名,string,基础,"""""","""""",显示,[],"例如 term=词项,tf=出现次数。留空保留全部列。"
+convert_column,field,数据列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+convert_column,data_type,目标类型,enum,基础,"""number""","""number""",显示,"[{""value"":""number"",""label"":""数值""},{""value"":""text"",""label"":""文本""},{""value"":""integer"",""label"":""整数""},{""value"":""year"",""label"":""四位年份""},{""value"":""boolean"",""label"":""是或否""}]",
+convert_column,new_field,新列名,string,基础,"""""","""""",显示,[],留空在当前列转换，填写新列名可同时保留原值。
+convert_column,invalid,遇到无效值,enum,高级,"""error""","""error""",显示,"[{""value"":""error"",""label"":""停止此分支并指出行号""},{""value"":""null"",""label"":""记为空并计数""}]",
+fill_missing,field,数据列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+fill_missing,missing_mode,缺值处理,enum,基础,"""flag""","""flag""",显示,"[{""value"":""flag"",""label"":""增加缺失标记""},{""value"":""drop"",""label"":""剔除缺值行""},{""value"":""fill"",""label"":""按指定值填入""},{""value"":""mean"",""label"":""按均值填入""},{""value"":""median"",""label"":""按中位数填入""},{""value"":""error"",""label"":""遇到缺值停止此分支""}]",
+fill_missing,new_field,结果列名,string,基础,"""缺失""","""缺失""",显示,[],避免与现有列重名。
+fill_missing,replacement,指定值,string,基础,"""0""","""0""",例如先选 missing_mode = fill,[],只在选择指定值时使用。
+fill_missing,data_type,目标类型,enum,基础,"""number""","""number""",例如先选 missing_mode = fill,"[{""value"":""number"",""label"":""数值""},{""value"":""text"",""label"":""文本""},{""value"":""integer"",""label"":""整数""},{""value"":""year"",""label"":""四位年份""},{""value"":""boolean"",""label"":""是或否""}]",
+filter_rows,field,数据列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+filter_rows,operator,条件,enum,基础,"""eq""","""eq""",显示,"[{""value"":""eq"",""label"":""等于""},{""value"":""neq"",""label"":""不等于""},{""value"":""contains"",""label"":""包含""},{""value"":""in"",""label"":""属于列表""},{""value"":""not_in"",""label"":""不属于列表""},{""value"":""gt"",""label"":""大于""},{""value"":""gte"",""label"":""大于等于""},{""value"":""lt"",""label"":""小于""},{""value"":""lte"",""label"":""小于等于""},{""value"":""missing"",""label"":""缺值""},{""value"":""present"",""label"":""有值""}]",
+filter_rows,values_text,比较值,string,基础,"""""","""""",显示,[],列表使用逗号分隔。大小比较使用数字，缺值判断不需要填。
+sort_rows,field,数据列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+sort_rows,direction,方向,enum,基础,"""desc""","""desc""",显示,"[{""value"":""desc"",""label"":""从大到小""},{""value"":""asc"",""label"":""从小到大""}]",
+sort_rows,order_type,排序依据,enum,基础,"""numeric""","""numeric""",显示,"[{""value"":""numeric"",""label"":""数值""},{""value"":""text"",""label"":""文本""}]",
+sort_rows,limit,保留前几行,number,基础,0,0,显示,[],0 表示保留全部。
+sort_rows,keep_ties,保留末位并列,boolean,高级,true,true,显示,[],最后一行出现并列时保留并列项。
+unique_rows,keys,去重依据,string,基础,"""""","""""",显示,[],按顺序填写列名，多个列名用逗号分隔。
+unique_rows,keep,遇到重复,enum,基础,"""first""","""first""",显示,"[{""value"":""first"",""label"":""保留第一行""},{""value"":""last"",""label"":""保留末行""},{""value"":""reject"",""label"":""停止并指出重复行""}]",
+derive_column,field,左列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+derive_column,calculation,计算方法,enum,基础,"""add""","""add""",显示,"[{""value"":""add"",""label"":""加""},{""value"":""subtract"",""label"":""减""},{""value"":""multiply"",""label"":""乘""},{""value"":""divide"",""label"":""除""},{""value"":""percentage"",""label"":""占比 × 100""},{""value"":""ln"",""label"":""自然对数""},{""value"":""length"",""label"":""字符数""},{""value"":""trim"",""label"":""去首尾空白""},{""value"":""lowercase"",""label"":""转小写""},{""value"":""concat"",""label"":""拼接文本""}]",
+derive_column,other_field,右列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+derive_column,constant,右侧常数,string,基础,"""""","""""",显示,[],不填右列时可以填常数。单列计算无需填写。
+derive_column,new_field,结果列名,string,基础,"""计算值""","""计算值""",显示,[],避免与现有列重名。
+derive_column,invalid,遇到无效值,enum,高级,"""error""","""error""",显示,"[{""value"":""error"",""label"":""停止此分支并指出行号""},{""value"":""null"",""label"":""记为空并计数""}]",
+standardize_values,value_field,要换算的列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+standardize_values,group_by,按哪些列分组,string,基础,"""""","""""",显示,[],留空使用整张输入表。绘制热图时，选行名列可以在每行内换算。
+standardize_values,scale_method,换算方法,enum,基础,"""ask""","""ask""",显示,"[{""value"":""ask"",""label"":""请选择统计口径""},{""value"":""population"",""label"":""总体标准分 · 方差除以 n""},{""value"":""sample"",""label"":""样本标准分 · 方差除以 n−1""},{""value"":""minmax"",""label"":""极差归一 · 最小值到最大值映射为 0 到 1""},{""value"":""share"",""label"":""组内占比 · 非负可加值除以组内合计""}]",
+standardize_values,scale_missing,遇到缺失值,enum,基础,"""error""","""error""",显示,"[{""value"":""error"",""label"":""停止并指出缺值行""},{""value"":""keep"",""label"":""不计入分母，原行保留空值""}]",
+standardize_values,new_field,结果列名,string,基础,"""scaled""","""scaled""",显示,[],同时生成同前缀的 _n、_offset、_divisor、_method、_status 列。
+aggregate_rows,group_by,按哪些列分组,string,基础,"""""","""""",显示,[],多列用逗号分隔。留空汇总整张表。
+aggregate_rows,value_field,度量列,string,基础,"""""","""""",例如先选 aggregation = sum,[],从当前输入表选列，或填写完整列名。
+aggregate_rows,aggregation,汇总方式,enum,基础,"""count""","""count""",显示,"[{""value"":""count"",""label"":""行数""},{""value"":""unique"",""label"":""要求每组只有一行""},{""value"":""nonempty"",""label"":""非空数""},{""value"":""distinct"",""label"":""不同非空值的个数""},{""value"":""sum"",""label"":""总和""},{""value"":""mean"",""label"":""平均值""},{""value"":""median"",""label"":""中位数""},{""value"":""min"",""label"":""最小值""},{""value"":""max"",""label"":""最大值""},{""value"":""stddev"",""label"":""样本标准差""}]",
+aggregate_rows,new_field,结果列名,string,基础,"""汇总值""","""汇总值""",显示,[],避免与现有列重名。
+append_rows,align,列名不同时,enum,基础,"""strict""","""strict""",显示,"[{""value"":""strict"",""label"":""停止并提示对齐""},{""value"":""union"",""label"":""保留所有列，缺项留空""}]",
+append_rows,source_field,来源标记列,string,基础,"""""","""""",显示,[],填写新列名标记 left 或 right，留空不添加。
+pivot_rows,group_by,按哪些列分组,string,基础,"""""","""""",显示,[],多列用逗号分隔。留空汇总整张表。
+pivot_rows,pivot_field,转为列名的字段,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+pivot_rows,value_field,度量列,string,基础,"""""","""""",例如先选 aggregation = sum,[],从当前输入表选列，或填写完整列名。
+pivot_rows,aggregation,汇总方式,enum,基础,"""count""","""count""",显示,"[{""value"":""count"",""label"":""行数""},{""value"":""unique"",""label"":""要求每组只有一行""},{""value"":""nonempty"",""label"":""非空数""},{""value"":""distinct"",""label"":""不同非空值的个数""},{""value"":""sum"",""label"":""总和""},{""value"":""mean"",""label"":""平均值""},{""value"":""median"",""label"":""中位数""},{""value"":""min"",""label"":""最小值""},{""value"":""max"",""label"":""最大值""},{""value"":""stddev"",""label"":""样本标准差""}]",
+unpivot_rows,columns,要展开的列,string,基础,"""""","""""",显示,[],按顺序填写列名，多个列名用逗号分隔。
+unpivot_rows,name_field,原列名写入,string,基础,"""指标""","""指标""",显示,[],展开后保存原字段名的列。
+unpivot_rows,value_field,原数值写入,string,基础,"""数值""","""数值""",显示,[],展开后保存原单元格值的列。
+unpivot_rows,drop_missing,省略缺值,boolean,基础,false,false,显示,[],省略的格子会在运行中计数。
+select_keys,field,左表键,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+select_keys,right_field,右表键,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+select_keys,membership,保留左表中,enum,基础,"""include""","""include""",显示,"[{""value"":""include"",""label"":""能在右表找到的行""},{""value"":""exclude"",""label"":""未在右表找到的行""}]",
+term_set,field,词项列,string,基础,"""""","""""",显示,[],从当前输入表选列，或填写完整列名。
+term_set,case_sensitive,区分大小写,boolean,基础,true,true,显示,[],关闭时转为小写后去重。

@@ -1,6 +1,6 @@
 # 工作流重构决策与验证
 
-本文记录 2026-12-30 确认的产品行为。问题编号见[审查记录](node-audit/findings.md)。[原实施提案](node-audit/roadmap.md)中的迁移策略由下面的决策取代。这里列的是验收目标，已验证范围单独记录。
+本文记录 2026-12-30 确认的产品行为。[新旧对照](node-audit/implementation.md)把[审查记录](node-audit/findings.md)里的问题对应到操作和源码。[节点目录](node-audit/current/README.md)提供参数、端口和接线判定。[原实施提案](node-audit/roadmap.md)中的迁移策略由下面的决策取代。这里列的是验收目标，已验证范围单独记录。
 
 ## 工作台和执行链
 
