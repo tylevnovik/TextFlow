@@ -78,7 +78,7 @@ cargo xtask smoke --coach-index-only
 | `--coach-manual-extra-only` | 用 724×501 窗口完成“电池回收”，用 1280×800 窗口完成“海绵城市”并抽查小窗口。核对 P01 标题与条文里的词距、R01 逐篇排名和机构统计。查看 `coach-manual-extra.csv`、`manual-targets.jsonl` 和 `compact-manual-batteries-`、`manual-batteries-`、`manual-institutions-` 截图。另两个 `*-independent.csv` 分别记录这两课隐藏精灵后的逐步对照 |
 | `--coach-index-only` | 独立运行，在宽窗口对全部操作逐一按 F2、按名称检索、进入「带我去」，核对到达页面或指南章节。`coach-locations.json` 记录入口和当前前置条件。另将 63 种节点各添加到草稿一次并用 Ctrl+Z 还原，生成 `coach-additions.json`。导航检查不执行需确认的动作 |
 | `--coach-search-only` | 可独立运行。检查 `coach-index.json`，按操作或课程全名、“添加＋节点名”、“节点名 字段名”搜索时，目标都应排第一（`rank` 为 1）。参数另验“节点 ID 字段 ID”。回放取消删除和追加导入、保护练习草稿、中文提问、设置及依赖字段定位、撤销重做。核对数字、开关和下拉选项的定位、预填、取消及应用。查看 `verified.txt`、`search-` 和 `compact-search-` 截图 |
-| `--tutorial-only` | 在“全部项目”逐一打开三个 NASA 题录项目，检查提示与实际文档、运行和结果表一致。在小窗口分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
+| `--tutorial-only` | 在“全部项目”逐一打开三个 NASA 题录项目，检查提示与实际文档、运行和结果表一致。在小窗口退出证据视图后，保持精灵卡片展开。即使它指向“工作流”，也应能点“项目概览”返回。分别改最小词频、共现窗口和每文档关键词数，重跑并比较两次归档。检查 `tutorial-runs.csv` |
 | `--pickers-only` | 逐帧检查语料库长菜单、取消、重开、鼠标、减少动画和键盘操作。175% 缩放下对照 `positions.csv` 和 `opening-040.png`。小窗口选择末项时，用 `last-positions.csv` 检查文字跟随展开边缘的轨迹 |
 | `--modals-only` | 在项目概览和语料库检查弹窗开关、叠加指南、后台忙碌、延时提示和文件拖放。宽屏深色玻璃与紧凑浅色窗口的 `modal-layout.csv` 记录布局和相对弹窗打开前的最大边缘位移（物理像素）。`wide-home-hover.png` 应没有背景按钮提示，`wide-home-foreground-tip.png` 应显示查找框内的关闭提示 |
 | `--routes-only` | 按[多路径练习](native-tour.md)构造对照路径，保存 `routes.json.gz` |

@@ -590,11 +590,20 @@ impl Host {
         capture::checked_click(self.h, "destinations", 1, (24., 18.), cx)?;
         self.ready(cx).await?;
         self.visible_target("coach-panel", 0, cx)?;
-        ensure!(
-            self.update(cx, |s, _, _| s.page == Page::Overview
-                && s.orb_reference_hint().is_some())?,
-            "overview navigation did not restore the reference actions on the open card"
-        );
+        let (page, hint, touring, busy) = self.update(cx, |s, _, _| {
+            (
+                s.page,
+                s.orb_reference_hint(),
+                s.orb_touring(),
+                s.busy.is_some(),
+            )
+        })?;
+        if page != Page::Overview || hint.is_none() {
+            self.frame("tutorial-overview-return", cx).await?;
+            anyhow::bail!(
+                "overview navigation did not restore the reference actions on the open card: page={page:?}, touring={touring}, busy={busy}, hint={hint:?}"
+            );
+        }
         Ok(())
     }
 

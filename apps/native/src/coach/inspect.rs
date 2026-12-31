@@ -105,6 +105,18 @@ impl Targets {
             target: target.map(|b| b.dilate(px(placement::HIGHLIGHT_PADDING))),
             ..Default::default()
         };
+        // When a hint recommends switching pages, keep the other page
+        // choices reachable too. Score the live rail once, so a long rail
+        // never outweighs several independent actions in a small window.
+        if matches!(selected, Some(Subject::Page(_)))
+            && let Some(rail) = hits
+                .iter()
+                .filter(|hit| matches!(hit.what, Subject::Page(_)))
+                .map(|hit| hit.bounds)
+                .reduce(|a, b| a.union(&b))
+        {
+            avoid.actions.push(rail);
+        }
         for t in &*hits {
             if matches!(&t.what, Subject::Page(_) | Subject::Control(_))
                 && t.bounds.size.height <= px(44.)
@@ -738,6 +750,42 @@ mod tests {
                 .any(|b| b.contains(&secondary.center()))
         );
         assert!(overview.target.unwrap().contains(&rect(200., 20.).center()));
+    }
+    #[test]
+    fn page_hint_leaves_the_other_destinations_clickable_above_a_compact_grid() {
+        let hits = Targets::default();
+        let area =
+            |x, y, width, height| Bounds::new(point(px(x), px(y)), size(px(width), px(height)));
+        let view = size(px(724.), px(501.14));
+        let panel = size(px(325.), px(126.));
+        let workflow = Subject::Page(Page::Workflow);
+        let overview = area(16., 59., 44., 30.);
+        let target = area(16., 184., 44., 30.);
+        hits.record(Subject::Page(Page::Overview), false, overview);
+        hits.record(workflow.clone(), false, target);
+        hits.record(
+            Subject::Page(Page::Settings),
+            false,
+            area(16., 460., 44., 30.),
+        );
+        let tools = area(435., 91., 265., 29.);
+        hits.record(Subject::Action, false, tools);
+        hits.record(Subject::Number, false, area(285., 193., 344., 298.));
+        let avoid = hits.obstacles(Some(&workflow), None, false, None);
+        assert_eq!(avoid.actions.len(), 2);
+        assert_eq!(hits.obstacles(None, None, false, None).actions, [tools]);
+        for parked in [placement::orb(view, None), point(px(260.), px(138.))] {
+            let (ball, card) = placement::place(view, parked, panel, &avoid);
+            for b in [
+                Bounds::new(ball, size(px(placement::ORB), px(placement::ORB))),
+                Bounds::new(card, panel),
+            ] {
+                assert!(
+                    !b.intersects(&overview) && !b.intersects(&target) && !b.intersects(&tools),
+                    "{b:?}"
+                );
+            }
+        }
     }
     #[test]
     fn compact_quick_controls_take_priority_over_numeric_columns() {
