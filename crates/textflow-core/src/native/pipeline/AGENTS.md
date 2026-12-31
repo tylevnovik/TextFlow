@@ -21,7 +21,7 @@ cargo test --locked -p textflow-core --test composition -- resume:: dictionaries
 cargo clippy --locked -p textflow-core -p textflow-studio --all-targets -- -D warnings
 ```
 
-对照 NTRS 混合目标的错误、单节点多出口的归档键和行数、修改画布后的拒绝、旁路与环路、部分失败后的范围及审批。合入前按根目录要求运行工作区检查与桌面回放。
+对照 NTRS 混合目标的错误、单节点多出口的归档键和行数、修改画布后的拒绝、旁路与环路、部分失败后的范围及审批。集成人在最终版本按根目录要求统一运行工作区检查与桌面回放。
 
 ## 开工前核对
 

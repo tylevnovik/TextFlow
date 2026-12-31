@@ -24,7 +24,7 @@ cargo test --locked -p textflow-studio
 cargo clippy --locked -p textflow-studio --all-targets --all-features -- -D warnings
 ```
 
-合入前按根目录规则完成工作区检查。用隔离工作区运行 `cargo xtask smoke`，在宽窄窗口核对停止导入后映射仍可使用、停止运行后 F5 可重启、资源监控关闭后焦点正确。改动连线或结果时分别追加 `--ports-only` 或 `--figures-only`。弹窗、选择器和引导场景见[原生验证](../../docs/development.md)。
+任务负责人按改动选择上面的测试和专项回放。改动连线或结果时分别验证 `--ports-only` 或 `--figures-only`。弹窗、选择器和引导场景见[原生验证](../../docs/development.md)。集成人按根规则统一完成工作区检查和适用的默认 `cargo xtask smoke`。回放使用隔离工作区，在宽窄窗口核对停止导入后映射仍可使用、停止运行后 F5 可重启、资源监控关闭后焦点正确。
 
 ## 开工前核对
 

@@ -4,7 +4,7 @@
 
 ## 开工前检查
 
-每名 Agent 在自己的检出中先确认分支、提交和已有改动。运行 `cargo xtask board` 查[项目看板](board.md)，按编号查看已有工作、负责人、阻塞原因和写入范围。**第一次修改文件前**，从仓库根目录查询所有目标，读输出列出的各层 `AGENTS.md`。单人任务也按此执行。优先传实际文件，新文件传已有父目录。可以一次查多个目标。
+先确认当前检出的分支、提交和已有改动。运行 `cargo xtask board` 查[项目看板](board.md)，按编号查看已有工作、负责人、阻塞原因和写入范围。**第一次修改文件前**，从仓库根目录查询所有目标，读输出列出的各层 `AGENTS.md`。单人任务也按此执行。优先传实际文件，新文件传已有父目录。可以一次查多个目标。
 
 ```powershell
 cargo xtask architecture --for crates/textflow-core/src/native/pipeline.rs apps/native/src/coach
@@ -16,29 +16,50 @@ cargo xtask architecture --for neural --json
 3. 把影响范围、可写文件、共享接口负责人、局部测试和联调命令写进任务计划或交接消息。修改前登记并认领任务，扩大写入范围前先更新卡片。记录检查结果无需另建文件或发起审批。查询结果不扩大写入范围。扩大范围、切换基线或变更依赖后重新查询。
 4. 查询失败时说明原因，手动核对当前清单、源码与局部说明，恢复后补查。产品图过期时先核对清单差异，不能把失败当成没有依赖，也不要用 `--write` 消除警告。
 
-例如修改 `crates/textflow-neural/src/frame.rs` 的错误处理，查询 `neural` 会列出直接使用者 Infer、Language 和独立的 worker 基准，间接使用者有 Compute、Core 和 Studio。另查 xtask 如何校验帧。可以把写入范围限定在 `frame.rs` 和帧测试，协议格式由 Neural 的负责人统一维护。先跑 `cargo test --locked -p textflow-neural` 和 `cargo xtask test-tools`，再用有效帧与错帧联测两端，按下文完成集成检查。
+例如修改 `crates/textflow-neural/src/frame.rs` 的错误处理，查询 `neural` 会列出直接使用者 Infer、Language 和独立的 worker 基准，间接使用者有 Compute、Core 和 Studio。另查 xtask 如何校验帧。可以把写入范围限定在 `frame.rs` 和帧测试，协议格式由 Neural 的负责人统一维护。任务负责人跑 `cargo test --locked -p textflow-neural`，用有效帧与错帧联测两端。集成人把 `cargo xtask test-tools` 纳入本批验收。
+
+## 选择工作树和编译目录
+
+派工前按写入冲突和编译成本分组。涉及同一入口或依赖同一批大型库的小改动，优先交给同一人串行处理。只读排查、用例设计可以并行。按同时写代码的人数分配检出，按机器余量安排构建，任务卡数量不决定两者。
+
+|情况|工作树|编译与运行|
+|---|---|---|
+|只读排查、审查|在现有检出核对所查版本，允许多人只读|查已有证据，避免为看板或审查新建编译目录|
+|单人或串行交接|优先复用基线相符、没有其他写者的检出。切换分支前确认没有待交接的改动|优先复用已有 `target`。每次验证使用独立的临时项目和输出|
+|多名写者同时开发|一名写者独占一个检出。先找空闲检出，缺少时才按下例新建。路径重叠仍须协调或串行|优先排队复用已预热的编译目录。确需同时编译时，每个并发构建使用独立目录|
+
+同一检出内可连续处理多张卡，逐卡认领、提交和记录证据。需要不同基线、保留在制改动或独立复现时，另选隔离检出。只分离写入路径无法隔离 Git 暂存区。
+
+跨检出串行复用时，在各自终端把 `CARGO_TARGET_DIR` 指向约定的同一绝对路径。从当前源码运行 Cargo，核对工具链、锁文件、目标平台、特性和构建模式。等当前命令和使用其产物的子进程全部退出再交接，包括回放和打包。Cargo 的编译锁无法保护后续直接启动的程序。无法保证独占时使用独立目录。不要直接运行其他分支留下的 worker 或插件，也不要硬链接可写产物。
 
 ## 先冻结行为，再拆写入范围
 
 1. 集成人检查 `git worktree list --porcelain`、`git branch -vv`、`git log -10 --oneline`。对候选工作树分别运行 `git status --short --branch --untracked-files=all`、`git diff --stat` 和 `git diff --cached --stat`。用 `git merge-base --is-ancestor` 确认其它必需成果已经合入。未提交内容不会进入新 worktree。遇到在制任务，先约定基线、排除路径或由原作者交接完整提交。禁止代为清理、回退或暂存。
 2. 以一个能失败的例子确定边界。写清数据类型、缺失值、顺序、错误、取消、缓存失效以及如何判断结果没变。跨层先提交可编译的共同约定和样本，示例是项目写入后失败仍要保留数据的 `engine::Failure`。工作分支均指向确认过的同一提交。
 3. 分配文件或具体函数。每个共享符号只设一名写者。`Cargo.toml`、对应锁、`textflow.config.json`、根导出、命令表、节点族入口、生成清单、发布脚本和全局文档由指定负责人修改。新增族内实现可先单独成文件，合并时才由负责人拼接注册。新增依赖先说明原因、平台、许可证和构建成本。独立工具也可能有自己的锁。
-4. 任务中遇到边界变化，先给依赖方最小例子、签名及旧新语义，重划范围后再改。其它独立代码和测试继续进行。不要让两个分支分别补同名临时接口。只共享只读输入和已校验的模型源。
+4. 任务中遇到边界变化，先给依赖方最小例子、签名及旧新语义，重划范围后再改。其它独立代码和测试继续进行。不要让两个分支分别补同名临时接口。运行时只共享只读输入和已校验的模型源。
 
-看板用任务编号关联计划与进度。以下内容可放在卡片的计划、验收标准和交接记录中。共享符号用 `文件#符号` 标记。
+## 派工模板
+
+派工时按实际情况填写，复用同一张卡交接。共享符号用 `文件#符号` 标记。明确需要在分支上提前跑的整套检查及原因，其他整套检查交给集成人。
 
 ```text
-基线    提交、分支、工作目录、依赖的前置提交
+任务    编号、负责人、基线提交、分支、前置提交
+环境    复用哪个检出或为何隔离、编译目录和使用次序、独立运行目录
 目的    具体反例和预期行为
 影响    直接依赖、使用方、受影响的间接路径与运行时约定
 写入    文件或函数、接口负责人、预留给其他人的入口
 不变量  序列化、顺序、缓存、资源所有权与失败处置
-验收    独立命令、成对基准、最终联调负责人
+本卡    缺陷复现、受影响包和调用方的回归命令、专项指标
+集成    负责人、同批卡号、统一执行的套件、回放与性能测量时段
+交接    提交号、实测结果、失败或未跑项，待联调时用 review
 ```
 
 ## Windows 隔离示例
 
-在已选定基线的仓库根目录运行。下面使用唯一名称，保留既有检出和用户设置。每个任务用单独的 PowerShell 进程。先确认基线确实包含任务依赖。
+串行任务通常直接在已选检出运行，保留已有 Cargo 设置。例如在复用的检出中验证文件读取改动，先执行 `cargo test --locked -p textflow-files`，再按受影响入口检查导入或导出。
+
+仅在需要新工作树且要并发构建时使用下面的完整示例。先确认基线包含任务依赖。在单独的 PowerShell 进程中从仓库根目录运行，保留既有检出和用户设置。
 
 ```powershell
 $base = git rev-parse HEAD
@@ -49,7 +70,7 @@ if ($LASTEXITCODE) { throw 'worktree creation failed' }
 Set-Location -LiteralPath $tree
 if ((git rev-parse HEAD) -ne $base) { throw 'wrong baseline' }
 $env:CARGO_TARGET_DIR = Join-Path $tree 'target'
-$local = Join-Path $env:CARGO_TARGET_DIR 'session'
+$local = Join-Path $tree "target/session-$tag"
 $env:TEXTFLOW_WORKSPACE_ROOT = Join-Path $local 'workspace'
 $env:TEXTFLOW_MODEL_DIR = Join-Path $local 'user-models'
 $env:TEXTFLOW_NATIVE_RESOURCES = Join-Path $tree 'resources'
@@ -59,12 +80,11 @@ New-Item -ItemType Directory -Force -Path $env:TEMP | Out-Null
 Remove-Item Env:TEXTFLOW_INFER_BIN, Env:TEXTFLOW_REFRESH_NODE_AUDIT -ErrorAction SilentlyContinue
 git status --short --branch
 cargo xtask board
-cargo xtask architecture
 # 示例为协议任务，按实际修改范围替换目标
 cargo xtask architecture --for crates/textflow-neural/src/frame.rs
 ```
 
-- Cargo 的下载缓存可由 Cargo 管理。编译目录、打包输出、工作区、数据库、用户模型库、向量缓存、回放帧和性能数据按任务分开。不要将另一个分支编出的 worker 或插件当成本分支的实现。开发机并发时可以用 `CARGO_BUILD_JOBS` 限制各自编译作业。分析的线程预算另行设置。
+- 让 Cargo 管理依赖下载缓存。重编译和链接优先排队，确需并发时用 `CARGO_BUILD_JOBS` 分配每个构建的作业数。分析的线程预算另行设置。打包输出、工作区、数据库、用户模型库、向量缓存、回放帧和性能数据始终按任务隔离。
 - 标准验收命令会自己创建隔离区。离线实模或打包使用[开发说明](../development.md)指定的模型源，记录是否使用便携包自带模型。不要把权重复制进 Git。操作模型中心写入时必须使用可丢弃的用户库。
 - 图形桌面回放、GPU 作业和正式计时在同一机器上排队执行。并发编译期间的运行仅证明功能。每轮隔离输入，预热后交替旧新版本，检查同一后端、线程、语料摘要、精度、结果顺序和截断，再比较中位数、尾延迟及峰值。报告 CPU 内存与显存各自测量能力。
 - 各分支独立提交前先核对 `git status`、`git diff --check` 和 `git diff --cached`。只暂存自己负责的路径。检查预期新增文件，未跟踪文件不会出现在普通 `git diff` 中。清理仅限已确认归属的临时产物，保留日志和用户验收材料。工作树退出前由集成人确认没有未合并修改。
@@ -86,4 +106,12 @@ cargo xtask architecture --for crates/textflow-neural/src/frame.rs
 
 各分支交付提交号、实际改动文件、行为差异与兼容性、执行过的命令和结果、未跑项与原因、性能条件、未接入的调用点。集成人比较 `git diff --name-only 基线...分支`、检查差异和真实消费者。先合契约，再合提供者、消费者、验收与生成物。验证合入的是审查过的提交。发现冲突先比语义，用实际用例解决，不机械选整侧版本。合入后检查未被文本冲突提示的交叉条件。
 
-最低联调为 `cargo xtask lint`、`cargo xtask test-desktop`。工作流、I/O、插件或迁移增加 `cargo xtask test-workflows`，工具增加 `cargo xtask test-tools`。首用、回放、例库、打包按[根规则](../../AGENTS.md)和[命令表](../development.md)执行。独立分支的局部通过不能代替最终联调。提交报告需分开记录自动化通过、实机观察、跳过或未验证以及后续建议。
+|阶段|谁执行、如何判断完成|
+|---|---|
+|任务开发|负责人复现问题，跑受影响包、直接调用方和卡片要求的专项回归。涉及持久化、跨进程协议、数值或取消时，补对应边界用例。失败后先定向复测，再重跑受影响的验收。|
+|集成验收|集成人按同批改动的并集选检查。Rust 工作区改动跑 `cargo xtask lint`、`cargo xtask test-desktop`。项目、I/O、迁移、插件或工作流另跑 `cargo xtask test-workflows`。开发工具及局部规则要求的工具验收跑 `cargo xtask test-tools`。单独交付时本人兼任集成人。|
+|专项与发布|按实际影响安排图形回放、GPU、大图、内存和性能对照。卡片规定的场景、阈值和成对测量必须完成。首用、随包数据、内嵌手册和发布按[根规则](../../AGENTS.md)和[开发说明](../development.md)验收。仅改协作说明时检查差异、链接、示例和涉及的工具读取结果。|
+
+例如 CSV 和 JSON 两项导入修复分别检查解析、预览和事务回滚。集成人确认最终提交包含两项修复后，统一跑一轮 lint、桌面和工作流套件，把同一份结果记到两张卡。若已按相同配置成功完成[默认回放](../development.md#原生回放)，其中的工作流套件计入本轮。
+
+只有受测源码、提交、特性、构建模式、资源和测试输入一致的成功结果可以共用。修订、配置或输入变化后重新评估覆盖范围，在最终版本补跑适用检查。只跑局部时写明待联调项。失败或中断时记录缺口，按需返工或登记阻塞，不得标为完成。按[看板验收步骤](board.md#进度阻塞和验收)逐卡记录实测提交、命令和结果，分开报告自动化检查、实机观察和未验证项。

@@ -22,7 +22,7 @@ cargo xtask dev
 
 ## 回归测试
 
-下列命令由仓库根目录的 [Cargo 别名](../.cargo/config.toml) 启动。开发、测试、发布和文档生成都使用 Rust。工具包与应用分开构建，开发工具的依赖不会进入 Studio 或 Compute 的发行包。
+先按[分工和验收阶段](architecture/parallel.md#集成和交接)选命令。开发时跑受影响包、调用方和专项回归。集成人在最终版本上统一执行适用套件。下表列出检查范围，单张任务卡无需逐行执行。仓库根目录的 [Cargo 别名](../.cargo/config.toml) 启动独立工具包，开发工具的依赖不会进入 Studio 或 Compute 的发行包。
 
 | 命令 | 检查范围 |
 | --- | --- |
@@ -30,13 +30,13 @@ cargo xtask dev
 | `cargo xtask architecture --for compute apps/native/src/coach` | 从本地清单查询直接与间接依赖、反向使用者、适用引导和候选测试。加 `--json` 可供脚本读取 |
 | `cargo xtask architecture` | 离线读产品 Cargo 元数据，检查直接依赖、GPUI 双重固定和[架构图](architecture/dependencies.md)。仅在确认变更后用 `--write` 重建图 |
 | `cargo xtask lint` | 先做架构检查，再检查应用工作区及开发工具包的 Rust 格式和所有特性、目标的 Clippy，警告视为错误 |
-| `cargo xtask test-desktop` | 工作区的全部特性，包括原生回放和打包工具 |
+| `cargo xtask test-desktop` | `cargo test --locked --workspace --all-features`，覆盖整个应用工作区的普通测试。实际窗口回放另选 `smoke` |
 | `cargo test --locked --workspace` | 默认特性 |
 | `cargo xtask test-tools` | 第三方清单、独立推理计时、配置同步、教学语料、关键词评测、语义与插件验收工具、Wiki 转换 |
 | `cargo test --locked --manifest-path plugins/rust/Cargo.toml` | 插件 SDK 和示例 |
 | `cargo test --locked -p gpui-liquid-glass --lib` | 组件库与长菜单回归 |
 | `cargo run --locked -p textflow-dist -- resources` | 校验法条全文和三份法规摘录 CSV，从公共模板与分项目增量恢复三个 NASA 题录项目并核对内容 |
-| `cargo xtask test-workflows` | 项目、迁移、三条教学流程、节点连接、增量、Wasm、重放和语义任务 |
+| `cargo xtask test-workflows` | Core 七组集成测试中默认忽略的用例，排除外部 `field_cases::`。包括项目、迁移、教学流程、节点连接、增量、Wasm、重放和语义任务 |
 | `cargo xtask smoke` | 需要图形桌面，执行窗口操作、工作流及项目读写对照 |
 
 ### 查询改动影响
@@ -50,6 +50,8 @@ cargo xtask dev
 `product_map_current` 只表示产品依赖图是否与当前声明一致。查询不写图，不能与 `--write` 合用。任一目标无法定位时整次查询失败。产品检查和 `--write` 保持独立，新增开发工具不会因此成为允许的产品依赖。
 
 ### 原生回放
+
+不指定场景的 `cargo xtask smoke` 在窗口回放成功后还会执行工作流套件。相同提交、资源、模式和输入下，默认回放完整通过即可记录这项覆盖。只需工作流测试时直接跑 `cargo xtask test-workflows`。带 `--files-only` 等场景开关的回放不含该套件，回放中断也不能据此认定工作流通过。
 
 图形回放使用带 `capture` 特性的专用程序和临时目录。查看末尾输出的 `frames` 目录、`verified.txt` 以及桌面和紧凑窗口的截图。正式发行程序不启用回放。每次给 `cargo xtask smoke` 传入一个场景开关，分别检查对应的报告和截图。原有的 `scripts/smoke-native.ps1` 和 `scripts/test-native-workflows.ps1` 只转发参数，仍兼容旧命令。以下命令可直接从源码运行，前五组覆盖开屏导览、法条练习、主动查看页面介绍、弹窗交互和首次完整练习。`--coach-labs-only` 另需完整 Studio 包中的 `bundled-models` 和 `term-share.wasm`，按[Windows 分发](#windows-分发)中的命令传入 `--application-root`。
 
@@ -186,15 +188,14 @@ cargo xtask test-package --output-dir "dist/$version"
 
 构建脚本编译静态 MSVC 运行库版本、示例插件和第三方清单。Rust 工具 `textflow-dist` 检查程序导入表、教学资源和压缩包内容。只分发本次 `dist/native/SHA256SUMS` 列出的文件和清单本身。目录中同版本的旧可选包会保留，未选中时不进入清单。不同版本的安装文件和压缩包请分目录保存。打包只选取 `tools/native-dist/src/bundles.rs` 核准的清单文件，生成 `bundled-models.json` 和 `model-licenses/`，跳过用户安装记录、加速库和其他文件。更新模型时需复核来源、摘要、再分发条件与声明。权重不进入 Git。
 
-多个检出目录可以共用 `CARGO_TARGET_DIR`。请在要构建的检出目录里运行打包和校验命令。工具在启动时查找当前工作区，清单与发行文件均以这份源码为准。
+多个检出目录可[串行复用编译目录](architecture/parallel.md#选择工作树和编译目录)。并发构建时分开设置 `CARGO_TARGET_DIR`，打包输出始终隔离。请在要构建的检出目录里运行打包和校验命令。工具在启动时查找当前工作区，清单与发行文件均以这份源码为准。
 
 `cargo xtask test-package` 按清单校验本次发行物，默认运行便携版内的 Compute、Wasm 和 Studio 自检。逐件检查模型文件和来源，在空用户库运行中文 FP32 检索和 INT8 样例。清单含独立 Compute 包时从该包运行命令行测试。清单含安装程序时还会用 NSIS 测试模式在临时目录验证安装、损坏检出、重装修复和卸载保护。需要 JSON 报告时使用 `cargo run --locked --release -p textflow-dist -- verify dist/native <新报告路径>`。
 
-构建完成后，复制日志末尾 `Staged application` 指向的目录，对实际资源再做一次交互验收。
+构建完成后，复制日志末尾 `Staged application` 指向的目录，对实际资源再做一次交互验收。下面第一条默认回放包含 `cargo xtask test-workflows --application-root $app --release-tests`。若需单独诊断工作流，可直接运行这条测试命令，仍须完成回放。
 
 ```powershell
 $app = 'D:\build\target\native-stage-xxxxxxxxxx\studio'
-cargo xtask test-workflows --application-root $app --release-tests
 cargo xtask smoke --application-root $app --release-capture
 cargo xtask smoke --application-root $app --release-capture --files-only
 cargo xtask smoke --application-root $app --release-capture --pickers-only

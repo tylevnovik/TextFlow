@@ -33,8 +33,10 @@ cargo xtask architecture --for crates/textflow-neural/src/frame.rs
 
 登记待办只需标题和 `--module`。已明确范围时，可一次写入计划和验收标准。未指定优先级时为 P2，P0 优先级最高，P3 最低。描述使用单行文本，较长的计划可引用仓库内的设计文档。
 
+按[派工模板](parallel.md#派工模板)分清本卡回归和统一联调。认领记录当前分支和提交，串行任务可以复用同一检出。卡片仅列出工作区套件、未指定执行阶段时，默认纳入集成验收。需要每个分支独立执行的检查应写明阶段和原因。已有专项用例、阈值及明确的分支要求仍须满足。
+
 ```powershell
-$added = cargo xtask board add '复核截断帧的错误分类' --module neural --priority P1 --planned --scope crates/textflow-neural/src/frame.rs --plan '核对 Language、Infer 和独立 worker 的读取结果' --accept '空流、错帧和正常帧均有断言，两个调用端的结果一致' --json | ConvertFrom-Json
+$added = cargo xtask board add '复核截断帧的错误分类' --module neural --priority P1 --planned --scope crates/textflow-neural/src/frame.rs --plan '核对 Language、Infer 和独立 worker 的读取结果' --accept '本卡验证空流、错帧和正常帧，两个调用端的结果一致。集成人统一跑工作区检查和 cargo xtask test-tools。' --json | ConvertFrom-Json
 if ($LASTEXITCODE) { throw 'Registration failed' }
 $id = $added.tasks[0].id
 ```
@@ -60,7 +62,7 @@ if ($LASTEXITCODE) { throw 'Read the task again before editing' }
 
 ## 进度、阻塞和验收
 
-以下子命令均接在 `cargo xtask board` 后，`$id` 表示实际编号。正常路径为待规划、已计划、进行中、待验收、已完成。遇到问题时从进行中转入阻塞。
+以下子命令均接在 `cargo xtask board` 后，`$id` 表示实际编号。示例中的 `HEAD` 分别指送审和集成验收时实际测试的提交，证据应换成实测记录。正常路径为待规划、已计划、进行中、待验收、已完成。遇到问题时从进行中转入阻塞。
 
 |操作|登记命令|结果|
 |---|---|---|
@@ -69,13 +71,15 @@ if ($LASTEXITCODE) { throw 'Read the task again before editing' }
 |登记阻塞|`blocked $id '需要接口负责人确认截断定义'`|保留负责人和写入范围，记录具体原因|
 |恢复或返工|`resume $id '定义已确认，开始回归'`|从阻塞或待验收回到进行中|
 |移交工作|`release $id '已提交复现用例，交接读取端验证'`|回到已计划并释放范围，交接说明保留在原卡|
-|提交验收|`review $id --evidence '单元测试通过，待两端联测' --commit HEAD`|保留范围，等待本人或集成人核验|
-|验收归档|`done $id --evidence '两端与独立基准通过，详见验收记录'`|保留验收证据和提交，释放范围|
+|提交验收|`review $id --evidence 'cargo test --locked -p textflow-neural 和两端帧回归通过，待集成人跑工作区和工具套件' --commit HEAD`|保留范围，等待本人或集成人核验|
+|验收归档|`done $id --evidence '已核对本卡送审提交，集成版 lint、test-desktop、test-tools 通过，配置和同批编号见验收记录' --commit HEAD`|保留验收证据和提交，释放范围|
 |重开|`reopen $id '发现未覆盖的空帧边界'`|回到已计划，保留原历史。若已有后续任务开始或验收，应另开修复任务|
 
 只有当前负责人可更新、阻塞、调整在制任务或释放范围。接手人先核对已有提交和遗留改动，原负责人 `release` 后再 `claim`。中断会话可用原身份恢复，但必须先确认原写者已停止。待验收任务可由集成人 `done`，负责人自行完成全部验收时也可从进行中直接 `done`。
 
-`review` 和 `done` 必须写 `--evidence`，填写真实命令、结果以及尚未验证的部分。`--commit` 会解析为本地完整提交号。验收时未指定提交会沿用送审时的提交。补录既有成果用 `add` 加 `--completed <提交> --evidence <依据>`，只留一条补录记录，不推测过去的负责人和时间。
+`review` 和 `done` 必须写 `--evidence`。送审时用 `--commit` 指定任务提交，写明本卡实测命令、结果及交给谁补验哪些项目。集成人核对各项改动确实包含在受测版本中，按[集成和交接](parallel.md#集成和交接)统一验证。每张卡分别 `done`，用 `--commit` 指定实际受测的集成提交，在证据中关联本卡提交、同批编号、配置和结果。看板只记录证据，不会自动执行测试或批量完成任务。
+
+`--commit` 会解析为本地完整提交号。验收时省略它会沿用送审时的提交，集成提交变化时必须显式指定。补录既有成果用 `add` 加 `--completed <提交> --evidence <依据>`，只留一条补录记录，不推测过去的负责人和时间。
 
 ## 共享范围与恢复
 
