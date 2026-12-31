@@ -8,7 +8,7 @@ use textflow_core::{
     model::rows,
     result_key,
     views::{TableTransform as Step, column_picker, input_columns},
-    workflow::{ParameterState, parameter_state, parameter_tier},
+    workflow::{ConnectionRoute, ParameterState, parameter_state, parameter_tier},
 };
 
 fn settings(step: Step) -> Value {
@@ -87,6 +87,18 @@ fn every_table_transform_binds_both_instances_in_the_opened_project() -> Result<
             // Physical edge order must not change the input slots.
             for (slot, &port) in ports.iter().enumerate().rev() {
                 let selected = (source + slot) % 2;
+                let producer = g.node(&sources[selected]).unwrap();
+                let consumer = g.node(&id).unwrap();
+                assert_eq!(
+                    g.connection_route(
+                        &ws,
+                        producer,
+                        &producer.outputs[0],
+                        consumer,
+                        &consumer.inputs[slot]
+                    )?,
+                    ConnectionRoute::Direct
+                );
                 g.connect(
                     &sources[selected],
                     "source_rows",
@@ -210,4 +222,79 @@ fn picker_roles_distinguish_keys_grouping_and_new_output_names() {
     assert_eq!(column_picker("unpivot_rows", "value_field"), None);
     assert_eq!(column_picker("standardize_values", "new_field"), None);
     assert_eq!(column_picker("wasm_unknown", "field"), None);
+}
+
+#[test]
+fn inactive_table_parameters_do_not_drive_the_kernel() -> Result<()> {
+    use textflow_compute::frame::{Frame, transform};
+    use textflow_core::workflow::Tier;
+    let input = Frame::from_rows(vec![json!({"id":"a","tf":2}), json!({"id":"b","tf":6})])?;
+    for (step, key, cfg, ignored, trigger) in [
+        (
+            Step::FillMissing,
+            "replacement",
+            json!({"field":"tf","missing_mode":"flag","new_field":"missing","data_type":"number"}),
+            json!("not a number"),
+            "missing_mode",
+        ),
+        (
+            Step::FilterRows,
+            "values_text",
+            json!({"field":"tf","operator":"present"}),
+            json!("99"),
+            "operator",
+        ),
+        (
+            Step::DeriveColumn,
+            "other_field",
+            json!({"field":"id","calculation":"length","new_field":"n"}),
+            json!("absent"),
+            "calculation",
+        ),
+        (
+            Step::DeriveColumn,
+            "constant",
+            json!({"field":"tf","calculation":"add","other_field":"tf","new_field":"n"}),
+            json!("not a number"),
+            "other_field",
+        ),
+        (
+            Step::AggregateRows,
+            "value_field",
+            json!({"aggregation":"count","new_field":"n"}),
+            json!("absent"),
+            "aggregation",
+        ),
+        (
+            Step::PivotRows,
+            "value_field",
+            json!({"aggregation":"count","pivot_field":"id"}),
+            json!("absent"),
+            "aggregation",
+        ),
+    ] {
+        let kind = step.spec().kind;
+        let state = parameter_state(kind, key, |k| cfg[k].as_str().unwrap_or(""));
+        match state {
+            ParameterState::Requires(k, _) | ParameterState::NeedsInput(k, _) => {
+                assert_eq!(k, trigger)
+            }
+            _ => panic!("{kind}.{key} should explain the dormant input"),
+        }
+        let run = |c: &Value| transform(kind, c, &input, None, &Default::default());
+        let baseline = run(&cfg)?;
+        let mut old = cfg;
+        old[key] = ignored;
+        let actual = run(&old)?;
+        assert_eq!(actual.rows, baseline.rows, "{kind}");
+        assert_eq!(actual.origins, baseline.origins, "{kind}");
+    }
+    for (kind, key) in [
+        ("sort_rows", "keep_ties"),
+        ("derive_column", "invalid"),
+        ("convert_column", "invalid"),
+    ] {
+        assert_eq!(parameter_tier(kind, key), Tier::Advanced);
+    }
+    Ok(())
 }

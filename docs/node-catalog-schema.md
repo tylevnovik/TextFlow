@@ -1,6 +1,6 @@
 # 原生节点目录与端口契约
 
-目录用于创建节点、解释参数和指导连线。项目保存每个节点实例的配置、位置和端口。图能否执行由实际的 [Plan::compile](../crates/textflow-core/src/native/pipeline/plan.rs) 判定，新增目录行不会自动注册一个算子。
+目录用于创建节点、解释参数和指导连线。项目保存每个节点实例的配置、位置和端口。[Plan::compile](../crates/textflow-core/src/native/pipeline/plan.rs) 校验连接和执行安排，[工作流预检](../crates/textflow-core/src/native/pipeline/check.rs) 继续核对已知列与参数，运行时按实际数据和资源再检查。单独新增目录行不会注册算子。
 
 想按分析问题选择参数，请参阅[工作流节点怎么调](workflow-parameters.md)。下文说明开发者需要维护的持久化字段、端口和编译约束。
 
@@ -72,14 +72,18 @@
 
 ## 连线规则
 
+工作台通过 [Workflow::connection_route](../crates/textflow-core/src/workflow/connections.rs) 检查启用状态、端口角色和已有连线，决定能否直连、复用现有切词节点或补入新切词节点。保存的图需要包含已经确认的实际路径。
+
 `Workflow::connect` 查找两端实例及端口，通过 `Compatibility::can_link` 检查类型，再拒绝成环和重复的连线。输入端口未明确声明 `allow_multiple = true` 时，只能有一条入边。导入旧图后仍需进行编译预检，端口类型通过只是第一步。
 
-| 目标输入 | 允许的来源 |
+| 端口 | 连接要求 |
 | --- | --- |
 | 同类型普通端口 | 来源和目标的 `port_type` 相同。 |
 | 语料层级 | 依 `port_compatibility.corpus_order` 比较下标，来源下标小于或等于目标下标时允许连接。具体算子仍须满足所需的上游语义。 |
 | `AnyTable`、`AnyRenderable`、`AnyAnalysisResult` | 分别检查 `table_sources`、`renderable_sources` 和 `analysis_result_sources`。为保留旧图的图表连接，`can_link` 也允许部分已知表端口接入 `AnyRenderable`。 |
 | `SemanticInput` | 仅接收 `TokenCorpus` 或 `FilteredTokenCorpus`。 |
+| `ViewRows` 与研究对象 | 可接入同类型、`AnyTable` 和 `AnyAnalysisResult`。`Figure`、`TermFigure` 和 `ReportLayout` 可额外接入 `AnyRenderable`。 |
+| `FigureInput` | 组合报告的输入可连接多张 `Figure` 或 `TermFigure`。 |
 | 语义输出 | `SemanticTable`、`SemanticVectors`、`SemanticSearch` 均可接入以上三类通用结果端口。 |
 
 端口编号与结果键有时不同。例如 `keyword_table` 对应 `keyword_result`，`feature_term_table` 对应 `selected_feature_terms`。映射见 [workflow::key](../crates/textflow-core/src/workflow/wiring.rs)。同类分析有多个实例时，`textflow_compute::result_key` 会生成 `frequency_table`、`frequency_table__2` 等独立键。结果追溯应同时读取实际连接、节点编号和运行记录中的输出绑定。
@@ -107,7 +111,7 @@
 ```powershell
 cargo test --locked -p textflow-compute --lib frame::
 cargo test --locked -p textflow-core --test table_contract --test composition
-cargo test --locked -p textflow-studio --features capture current_node_inventory -- --nocapture
+cargo test --locked -p textflow-studio --features capture -- graph::commands::tests graph::catalog:: forms::node::tests --nocapture
 cargo xtask lint
 cargo xtask test-desktop
 cargo xtask test-workflows
