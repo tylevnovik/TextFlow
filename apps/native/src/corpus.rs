@@ -293,6 +293,23 @@ impl Studio {
             cx,
         );
     }
+    pub(crate) fn request_delete_view(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.import.scope.view() else {
+            return;
+        };
+        self.ask(
+            Question::new(
+                "删除当前视图？",
+                "只会移除本视图的筛选条件，文档全部保留。",
+                "删除视图",
+            )
+            .destructive(),
+            Confirm::Submit(Op::DeleteCorpusView, json!({"view_id":id})),
+            w,
+            cx,
+        );
+    }
+
     pub(crate) fn view_form(&mut self, edit: bool, w: &mut Window, cx: &mut Context<Self>) {
         if self.grid.job.is_some() || self.busy.is_some() {
             self.notice.attention("请先等待文档列表更新完成");
@@ -510,22 +527,7 @@ impl Studio {
                 .child(
                     mini("delete-view", Icon::Trash, "删除当前视图", p)
                         .guided(self, p)
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.ask(
-                                Question::new(
-                                    "删除当前视图？",
-                                    "只会移除本视图的筛选条件，文档全部保留。",
-                                    "删除视图",
-                                )
-                                .destructive(),
-                                Confirm::Submit(
-                                    Op::DeleteCorpusView,
-                                    json!({"view_id":s.import.scope.view()}),
-                                ),
-                                w,
-                                cx,
-                            )
-                        })),
+                        .on_click(cx.listener(|s, _, w, cx| s.request_delete_view(w, cx))),
                 )
             })
             .child(

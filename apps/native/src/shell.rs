@@ -1538,19 +1538,7 @@ impl Studio {
                     d.child(
                         tool("discard", Icon::Undo2, "撤销所有未保存修改", false, cx)
                             .guided(self, p)
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                s.ask(
-                                    Question::new(
-                                        "放弃未保存的修改？",
-                                        "恢复到上次保存的流程。",
-                                        "放弃修改",
-                                    )
-                                    .destructive(),
-                                    Confirm::Discard,
-                                    w,
-                                    cx,
-                                )
-                            })),
+                            .on_click(cx.listener(|s, _, w, cx| s.request_discard(w, cx))),
                     )
                     .child(
                         button("save-graph", Icon::Save, "保存", false, cx)

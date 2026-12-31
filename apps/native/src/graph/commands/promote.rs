@@ -64,7 +64,7 @@ impl Studio {
         )
         .detail("制图沿用原表数值。筛词或回选后重新统计，比例会按新范围计算。接下来请核对列名。")
         .commit("添加到画布", move |s, values, w, cx| {
-            coach::editable(s)?;
+            edit::editable(s)?;
             ensure!(
                 s.graph.draft.workflow_id == origin
                     && s.promotion_source().is_some_and(|a| a["artifact_id"] == id),

@@ -9,7 +9,7 @@ impl Studio {
             cx.notify();
             return;
         }
-        let editable = coach::editable(self).is_ok();
+        let editable = edit::editable(self).is_ok();
         let position = self.graph.insertion_position();
         self.inspect_draft(
             move |ws, draft, cancelled| {
@@ -42,13 +42,13 @@ impl Studio {
             },
             move |s, (choices, connected, repair, result, input), w, cx| {
                 if let Some(wiring) = choices {
-                    if coach::editable(s).is_ok() {
+                    if edit::editable(s).is_ok() {
                         s.resolve_wires(wiring, w, cx);
                     }
                     return;
                 }
                 if let Some((draft, id, count)) = connected {
-                    if coach::editable(s).is_err() {
+                    if edit::editable(s).is_err() {
                         return;
                     }
                     s.graph.install_connection(draft, &id);
@@ -100,7 +100,7 @@ impl Studio {
                 if let Some((next, _, target)) = repair {
                     let original = self.graph.draft.clone();
                     form = form.commit("修复切词路径", move |s, _, _, _| {
-                        coach::editable(s)?;
+                        edit::editable(s)?;
                         ensure!(s.graph.draft == original, "流程已更改，请重新检查");
                         s.graph.install_connection(next.clone(), &target);
                         s.notice
@@ -475,7 +475,7 @@ impl Studio {
             )
             .detail("应用后会在画布上画出实际连线，按 Ctrl+Z 可撤销。按 Ctrl+K 继续检查，F5 运行。")
             .commit("应用连线", move |s, v, _, cx| {
-                coach::editable(s)?;
+                edit::editable(s)?;
                 ensure!(s.graph.draft == draft, "工作流已更改，请重新检查");
                 let mut edges = wiring.automatic.clone();
                 if choice {

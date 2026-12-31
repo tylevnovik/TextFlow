@@ -4,7 +4,7 @@ use super::*;
 use workflow::{ComponentField, PublishedComponent, VersionChange};
 
 fn unchanged(s: &Studio, original: &Workflow) -> Result<()> {
-    coach::editable(s)?;
+    edit::editable(s)?;
     ensure!(&s.graph.draft == original, "画布已有变化，请重新选择组合");
     Ok(())
 }

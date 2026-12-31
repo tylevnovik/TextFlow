@@ -8,6 +8,7 @@ pub(crate) mod catalog;
 pub(crate) mod coach;
 mod commands;
 mod components;
+pub(crate) mod edit;
 mod inspection;
 mod labels;
 mod navigator;

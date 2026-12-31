@@ -1701,20 +1701,8 @@ impl Task {
             ProjectWarnings => s.details("工作区读取提示", &json!(s.ws.index_warnings), w, cx),
             DeleteProject => {
                 if let Some(project) = s.project() {
-                    s.ask(
-                        Question::new(
-                            "删除本地项目？",
-                            format!(
-                                "永久删除「{}」及其中的语料、流程、运行记录与导出文件。",
-                                project.name
-                            ),
-                            "删除项目",
-                        )
-                        .destructive(),
-                        Confirm::Submit(Op::DeleteProject, json!({"project_id":project.id})),
-                        w,
-                        cx,
-                    );
+                    let (id, name) = (project.id.clone(), project.name.clone());
+                    s.request_delete_project(&id, &name, w, cx);
                 }
             }
             ProjectInfo => s.project_info(w, cx),
@@ -1866,20 +1854,7 @@ impl Task {
             AllDocuments => s.jump_to_scope(Scope::All, w, cx),
             ChooseView => s.show(view_picker(s), w, cx),
             SaveView | EditView => s.view_form(self == EditView, w, cx),
-            DeleteView => s.ask(
-                Question::new(
-                    "删除当前视图？",
-                    "只会移除本视图的筛选条件，文档全部保留。",
-                    "删除视图",
-                )
-                .destructive(),
-                Confirm::Submit(
-                    Op::DeleteCorpusView,
-                    json!({"view_id":s.import.scope.view()}),
-                ),
-                w,
-                cx,
-            ),
+            DeleteView => s.request_delete_view(w, cx),
             WorkflowScope => s.workflow_scope(w, cx),
             Quick => s.quick_form(w, cx),
             NewSheet => s.new_sheet(w, cx),
@@ -2030,16 +2005,10 @@ impl Task {
             }
             DeleteNode => s.remove_node(w, cx),
             Undo | Redo => {
-                s.graph.history(self == Redo);
+                s.workflow_history(self == Redo);
                 cx.notify();
             }
-            Discard => s.ask(
-                Question::new("放弃未保存的修改？", "恢复到上次保存的流程。", "放弃修改")
-                    .destructive(),
-                Confirm::Discard,
-                w,
-                cx,
-            ),
+            Discard => s.request_discard(w, cx),
             MiniMap => {
                 s.graph.map_hidden = !s.graph.map_hidden;
                 cx.notify();

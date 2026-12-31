@@ -5,6 +5,27 @@ use shell::Confirm;
 mod guide;
 
 impl Studio {
+    // The card may name a project other than the active project.
+    pub(crate) fn request_delete_project(
+        &mut self,
+        id: &str,
+        name: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.ask(
+            Question::new(
+                "删除本地项目？",
+                format!("永久删除「{name}」及其中的语料、流程、运行记录与导出文件。"),
+                "删除项目",
+            )
+            .destructive(),
+            Confirm::Submit(Op::DeleteProject, json!({"project_id":id})),
+            w,
+            cx,
+        );
+    }
+
     pub fn pick_package(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.choose_files(
             files::Kind::Project,
@@ -345,22 +366,7 @@ impl Studio {
                 ))
                 .child(action(
                     mini(("remove", i), Icon::Trash, "删除项目", p).on_click(cx.listener(
-                        move |s, _, w, cx| {
-                            let question = Question::new(
-                                "删除本地项目？",
-                                format!(
-                                    "永久删除「{del_name}」及其中的语料、流程、运行记录与导出文件。"
-                                ),
-                                "删除项目",
-                            )
-                            .destructive();
-                            s.ask(
-                                question,
-                                Confirm::Submit(Op::DeleteProject, json!({"project_id":del_id})),
-                                w,
-                                cx,
-                            )
-                        },
+                        move |s, _, w, cx| s.request_delete_project(&del_id, &del_name, w, cx),
                     )),
                 ));
             let card = paper(p)
