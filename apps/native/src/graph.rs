@@ -171,6 +171,25 @@ enum Drag {
 type ProbeCard = (String, Point<Pixels>);
 
 #[derive(Default)]
+struct ObjectTree(UniformListScrollHandle);
+
+impl ObjectTree {
+    fn set_offset(&self, offset: Point<Pixels>) {
+        let mut state = self.0.0.borrow_mut();
+        state.deferred_scroll_to_item = None;
+        state.base_handle.set_offset(offset);
+    }
+
+    fn scroll_to_item(&self, index: usize) {
+        self.0.scroll_to_item(index, ScrollStrategy::Nearest);
+    }
+
+    fn scroll_to_bottom(&self) {
+        self.0.scroll_to_bottom();
+    }
+}
+
+#[derive(Default)]
 pub struct Graph {
     pub draft: Workflow,
     groups: components::Groups,
@@ -196,7 +215,7 @@ pub struct Graph {
     pub(crate) map_hidden: bool,
     map_offset: (f32, f32),
     pub(crate) tree_hidden: bool,
-    tree: ScrollHandle,
+    tree: ObjectTree,
     pending_camera: bool,
     traced_from: Option<(Camera, String)>,
     pub incremental: bool,
@@ -942,86 +961,110 @@ impl Studio {
             .py(px(if short { 5. } else { 10. }))
             .px(side)
             .gap(px(if short { 3. } else { 8. }));
-        let mut list = col()
-            .id("object-tree")
-            .size_full()
-            .gap(px(2.))
-            .pb(px(if short { 2. } else { 6. }))
-            // Extend into the sidebar padding and reserve the GPUI track.
-            // The thumb must never cover a node number or completion mark.
-            .pr(Scrollbar::width())
-            .overflow_y_scroll()
-            .track_scroll(&g.tree);
-        let target_kind = self.coach_node_kind();
+        // Resolve the rows after GPUI has applied any pending reveal, so
+        // keyboard navigation, the coach and pointer clicks share live bounds.
+        let dimmed = trace.map(|path| {
+            g.draft
+                .nodes
+                .iter()
+                .map(|n| !path.includes(&n.node_id))
+                .collect::<Vec<_>>()
+        });
         let inspecting = self.orb_inspecting();
-        // A pending scroll changes the visible range during prepaint. Keep
-        // all anchors in that case so the newly revealed row is usable.
-        let mark_all = self.practice_visible() || cfg!(feature = "capture");
-        let visible_rows = (!mark_all && g.tree.bounds_for_item(0).is_some())
-            .then(|| g.tree.top_item()..=g.tree.bottom_item());
-        for (index, n) in g.draft.nodes.iter().enumerate() {
-            let visible = visible_rows
-                .as_ref()
-                .is_none_or(|rows| rows.contains(&index));
-            let id = n.node_id.clone();
-            let on = g.groups.selected(&id, &g.selected);
-            let (glyph, color, _) = self.class(n, p);
-            let status = self.node_status(n);
-            let tip = format!("{}  ·  {}", n.label, n.node_type);
-            list = list.child(
-                tap(format!("tree-{id}"))
-                    .when(visible, |d| self.graph_control(d, p))
-                    .when(target_kind == Some(n.node_type.as_str()), |d| {
-                        self.orb_reading_target(d.relative())
+        let list = uniform_list(
+            "object-tree",
+            g.draft.nodes.len(),
+            cx.processor(move |s, range: Range<usize>, _, cx| {
+                let g = &s.graph;
+                let target_kind = s.coach_node_kind();
+                range
+                    .filter_map(|index| {
+                        let n = g.draft.nodes.get(index)?;
+                        let id = n.node_id.clone();
+                        let on = g.groups.selected(&id, &g.selected);
+                        let (glyph, color, _) = s.class(n, p);
+                        let status = s.node_status(n);
+                        let tip = format!("{}  ·  {}", n.label, n.node_type);
+                        Some(
+                            row().w_full().h(px(33.)).pr(Scrollbar::width()).child(
+                                tap(format!("tree-{id}"))
+                                    .map(|d| s.graph_control(d, p))
+                                    .when(target_kind == Some(n.node_type.as_str()), |d| {
+                                        s.orb_reading_target(d.relative())
+                                    })
+                                    .h(px(31.))
+                                    .flex_shrink_0()
+                                    .w_full()
+                                    .rounded(px(8.))
+                                    .px(px(6.))
+                                    .gap(px(6.))
+                                    .when(dimmed.as_ref().is_some_and(|rows| rows[index]), |d| {
+                                        d.opacity(0.53)
+                                    })
+                                    .when(on, |d| d.bg(tint(brand(p), 26)))
+                                    .when(!on, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
+                                    .when(g.camera.z < labels::INDEX_ZOOM, |d| {
+                                        d.child(
+                                            bold(format!("{:02}", index + 1), 11., color)
+                                                .w(px(16.)),
+                                        )
+                                    })
+                                    .when(g.camera.z >= labels::INDEX_ZOOM, |d| {
+                                        d.child(icon(
+                                            glyph,
+                                            14.,
+                                            if n.bypassed() { p.faint } else { color },
+                                        ))
+                                    })
+                                    .child(
+                                        text(
+                                            n.label.clone(),
+                                            12.5,
+                                            if on { brand(p) } else { ink(p) },
+                                        )
+                                        .flex_1()
+                                        .truncate(),
+                                    )
+                                    .when(n.bypassed(), |d| {
+                                        d.child(icon(Icon::Pause, 12., p.faint))
+                                    })
+                                    .when(!n.bypassed(), |d| match status {
+                                        "running" => d.child(dot(brand(p))),
+                                        "completed" => d.child(icon(Icon::Check, 13., teal(p))),
+                                        "failed" => d.child(dot(p.minus)),
+                                        _ if g.camera.z >= labels::INDEX_ZOOM => d.child(
+                                            text(format!("{:02}", index + 1), 10., p.faint)
+                                                .flex_shrink_0(),
+                                        ),
+                                        _ => d,
+                                    })
+                                    .when(inspecting, |d| {
+                                        s.orb_mark(
+                                            d.relative(),
+                                            crate::coach::Subject::Node(id.clone()),
+                                        )
+                                    })
+                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
+                                        if e.modifiers().control || e.modifiers().platform {
+                                            s.graph.expand_member(&id);
+                                            s.graph.mark(&id);
+                                            w.focus(&s.focus, cx);
+                                            cx.notify();
+                                        } else if s.select_graph_node(&id, w, cx).is_ok()
+                                            && e.click_count() >= 2
+                                        {
+                                            s.edit_node(w, cx)
+                                        }
+                                    })),
+                            ),
+                        )
                     })
-                    .h(px(31.))
-                    .flex_shrink_0()
-                    .w_full()
-                    .rounded(px(8.))
-                    .px(px(6.))
-                    .gap(px(6.))
-                    .when(trace.is_some_and(|path| !path.includes(&id)), |d| {
-                        d.opacity(0.53)
-                    })
-                    .when(on, |d| d.bg(tint(brand(p), 26)))
-                    .when(!on, |d| d.hover(move |s| s.bg(rgb(wash(p)))))
-                    .when(g.camera.z < labels::INDEX_ZOOM, |d| {
-                        d.child(bold(format!("{:02}", index + 1), 11., color).w(px(16.)))
-                    })
-                    .when(g.camera.z >= labels::INDEX_ZOOM, |d| {
-                        d.child(icon(glyph, 14., if n.bypassed() { p.faint } else { color }))
-                    })
-                    .child(
-                        text(n.label.clone(), 12.5, if on { brand(p) } else { ink(p) })
-                            .flex_1()
-                            .truncate(),
-                    )
-                    .when(n.bypassed(), |d| d.child(icon(Icon::Pause, 12., p.faint)))
-                    .when(!n.bypassed(), |d| match status {
-                        "running" => d.child(dot(brand(p))),
-                        "completed" => d.child(icon(Icon::Check, 13., teal(p))),
-                        "failed" => d.child(dot(p.minus)),
-                        _ if g.camera.z >= labels::INDEX_ZOOM => {
-                            d.child(text(format!("{:02}", index + 1), 10., p.faint).flex_shrink_0())
-                        }
-                        _ => d,
-                    })
-                    .when(inspecting && visible, |d| {
-                        self.orb_mark(d.relative(), crate::coach::Subject::Node(id.clone()))
-                    })
-                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                    .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                        if e.modifiers().control || e.modifiers().platform {
-                            s.graph.expand_member(&id);
-                            s.graph.mark(&id);
-                            w.focus(&s.focus, cx);
-                            cx.notify();
-                        } else if s.select_graph_node(&id, w, cx).is_ok() && e.click_count() >= 2 {
-                            s.edit_node(w, cx)
-                        }
-                    })),
-            );
-        }
+                    .collect()
+            }),
+        )
+        .track_scroll(&g.tree.0)
+        .size_full();
         let selected = g.draft.node(&g.selected);
         let tools = self
             .orb_region(row().relative(), "workflow-actions")
@@ -1185,7 +1228,7 @@ impl Studio {
                         div()
                             .absolute()
                             .inset_0()
-                            .child(Scrollbar::vertical(&g.tree)),
+                            .child(Scrollbar::vertical(&g.tree.0)),
                     ),
             )
             .child(hairline(p))
@@ -1482,6 +1525,15 @@ mod tests {
         g.history(true);
         assert_eq!(g.draft, committed);
     }
+    #[test]
+    fn object_tree_reset_clears_a_pending_reveal_from_another_workflow() {
+        let tree = super::ObjectTree::default();
+        tree.scroll_to_item(599);
+        assert_eq!(tree.0.logical_scroll_top_index(), 599);
+        tree.set_offset(point(px(0.), px(0.)));
+        assert_eq!(tree.0.logical_scroll_top_index(), 0);
+    }
+
     #[test]
     fn scrolling_to_another_node_does_not_select_or_edit_it() {
         let mut g = Graph::default();

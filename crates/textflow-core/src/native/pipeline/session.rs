@@ -22,6 +22,17 @@ pub(crate) struct Session {
     exports: ExportCache,
     archive: super::history::ArchiveCache,
 }
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // The engine replaces this session on a project switch and drops
+        // it on shutdown. Pure readers never opened a workflow workspace.
+        if !self.workspace.as_os_str().is_empty() {
+            textflow_compute::semantic::release_warm_worker();
+        }
+    }
+}
+
 pub(super) struct Transaction<'a> {
     pub db: &'a Connection,
     pub m: &'a mut Value,

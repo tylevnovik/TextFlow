@@ -10,6 +10,10 @@ use textflow_core::resources::{self as res, Budget, Decision, Forecast, Sample, 
 
 const CAPACITY: usize = 60;
 
+fn under_pressure(sample: Sample, reserve_mib: Option<u64>) -> bool {
+    Budget::from_sample(sample.memory, reserve_mib).is_ok_and(|b| b.usable_bytes == Some(0))
+}
+
 #[derive(Default)]
 struct Readout {
     memory: Option<u64>,
@@ -109,7 +113,15 @@ impl Monitor {
                         if let Some(run) = s.monitor.run.as_mut().filter(|r| r.active) {
                             run.peak = run.peak.max(sample.process_bytes);
                         }
-                        let low = s.live_budget().is_ok_and(|b| b.usable_bytes == Some(0));
+                        let low = under_pressure(sample, s.prefs.reserve_mib);
+                        if low && sample.workers != 0 {
+                            // Only the parked worker is eligible. Waiting for
+                            // the child to exit must not stall the GPUI thread.
+                            cx.background_spawn(async {
+                                textflow_core::semantic::release_warm_worker()
+                            })
+                            .detach();
+                        }
                         s.monitor.readout.update(cx, |ui, cx| {
                             if ui.low != low
                                 || ui.memory.map(short) != sample.process_bytes.map(short)
@@ -314,6 +326,20 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{CAPACITY, Reading, Sample, reserve_input, reserve_text};
+    #[test]
+    fn pressure_respects_the_user_reserve_and_requires_a_real_sample() {
+        let sample = Sample {
+            memory: Some(super::res::Memory {
+                total_bytes: 8 << 30,
+                available_bytes: 2 << 30,
+            }),
+            ..Default::default()
+        };
+        assert!(super::under_pressure(sample, Some(2048)));
+        assert!(!super::under_pressure(sample, Some(2047)));
+        assert!(!super::under_pressure(Sample::default(), Some(2048)));
+    }
+
     #[test]
     fn reserve_uses_gib_and_does_not_round_up_to_the_whole_machine() {
         for bad in ["", "0", "NaN", "-3", "1e999", "0.000001", "8", "7.99999"] {
