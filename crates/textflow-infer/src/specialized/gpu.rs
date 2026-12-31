@@ -276,6 +276,42 @@ fn pack_matrix(projection: Projection, want_f16: bool) -> Result<PackedLinear> {
     })
 }
 
+/// Count actual packed rows, including cooperative-matrix padding and FP32
+/// classifier heads. Growing slabs geometrically temporarily copies up to a
+/// whole large model during startup.
+fn slab_lengths(
+    layers: &[Layer<PackedLinear>],
+    head: Option<&Head<PackedLinear>>,
+    embedding_params: usize,
+) -> (usize, usize) {
+    let mut half = 0;
+    let mut params = embedding_params;
+    let mut count = |linear: &PackedLinear| {
+        half += linear.w16.len();
+        params += linear.w32.len() + linear.scales.len() + linear.bias.len();
+    };
+    for layer in layers {
+        if let Some(query) = &layer.query {
+            count(query);
+        }
+        count(&layer.projection);
+        count(&layer.attention_out);
+        count(&layer.up);
+        count(&layer.down);
+    }
+    if let Some(head) = head {
+        if let Some(dense) = &head.dense {
+            count(dense);
+        }
+        count(&head.output);
+    }
+    for layer in layers {
+        params += layer.norm1.weight.len() + layer.norm1.bias.len();
+        params += layer.norm2.weight.len() + layer.norm2.bias.len();
+    }
+    (half, params)
+}
+
 /// Keep the selected Vulkan device alive between cache lookup and the first
 /// miss. A fully cached request never needs to load or upload model weights.
 pub(crate) struct Device {
@@ -377,6 +413,7 @@ impl GpuEncoder {
                 .collect::<Result<Vec<_>>>()?
         };
 
+        let packed_head = Head::load(&w, model, d, |p| pack_matrix(p, false))?;
         // Assemble slabs: W_f16 (u16) and Params_f32 (f32).
         let mut w16_slab: Vec<u16> = Vec::new();
         let mut params_slab: Vec<f32> = Vec::new();
@@ -415,6 +452,24 @@ impl GpuEncoder {
         let emb_ln_w = push_params(&mut params_slab, &emb_norm.weight);
         let emb_ln_b = push_params(&mut params_slab, &emb_norm.bias);
 
+        let (half_len, params_len) =
+            slab_lengths(&packed_layers, packed_head.as_ref(), params_slab.len());
+        let w16_raw_bytes = half_len * 2;
+        let params_raw_bytes = params_len * 4;
+        let word_raw_bytes = word_raw.len();
+        let w16_bytes = w16_raw_bytes.max(64) as u64;
+        let params_bytes = params_raw_bytes.max(64) as u64;
+        let word_bytes = word_raw_bytes.next_multiple_of(4).max(64) as u64;
+        let max_range = ctx.max_storage_buffer_range();
+        ensure!(
+            [w16_bytes, params_bytes, word_bytes]
+                .into_iter()
+                .all(|n| n.next_multiple_of(16) <= max_range),
+            "模型权重超出设备 maxStorageBufferRange 上限 ({max_range} B)"
+        );
+        w16_slab.try_reserve_exact(half_len)?;
+        params_slab.try_reserve_exact(params_len - params_slab.len())?;
+
         let mut layers = Vec::with_capacity(packed_layers.len());
         for layer in packed_layers {
             layers.push(GpuLayer {
@@ -432,10 +487,16 @@ impl GpuEncoder {
             });
         }
 
-        let head = GpuHead::load(&w, model, d, |p| {
-            let packed = pack_matrix(p, false)?;
-            Ok(push_lin(&mut w16_slab, &mut params_slab, packed))
-        })?;
+        let head = packed_head.map(|head| GpuHead {
+            dense: head
+                .dense
+                .map(|dense| push_lin(&mut w16_slab, &mut params_slab, dense)),
+            output: push_lin(&mut w16_slab, &mut params_slab, head.output),
+        });
+        ensure!(
+            w16_slab.len() == half_len && params_slab.len() == params_len,
+            "GPU 权重布局与预计算长度不一致"
+        );
 
         // Compile only the SPIR-V compute pipelines this model dispatches.
         let needs = PipelineNeeds {
@@ -448,19 +509,6 @@ impl GpuEncoder {
         let pipes = Pipelines::compile(&ctx, needs)?;
 
         // Allocate immutable DEVICE_LOCAL buffers & upload directly via mapped staging (<= 64 MiB).
-        let w16_raw_bytes = w16_slab.len() * 2;
-        let params_raw_bytes = params_slab.len() * 4;
-        let word_raw_bytes = word_raw.len();
-        let w16_bytes = w16_raw_bytes.max(64) as u64;
-        let params_bytes = params_raw_bytes.max(64) as u64;
-        let word_bytes = word_raw_bytes.next_multiple_of(4).max(64) as u64;
-        let max_range = ctx.max_storage_buffer_range();
-        ensure!(
-            [w16_bytes, params_bytes, word_bytes]
-                .into_iter()
-                .all(|n| n.next_multiple_of(16) <= max_range),
-            "模型权重超出设备 maxStorageBufferRange 上限 ({max_range} B)"
-        );
         let p_off = w16_raw_bytes.next_multiple_of(16);
         let w_off = (p_off + params_raw_bytes).next_multiple_of(16);
         let merged_bytes = (w_off + word_raw_bytes).next_multiple_of(16).max(64) as u64;
@@ -1191,6 +1239,54 @@ struct WaveMeta {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slab_sizes_include_padding_separate_query_and_float_classifier() {
+        let linear = |outputs, half| {
+            pack_matrix(
+                Projection {
+                    input: 32,
+                    matrix: Matrix::F32(vec![0.; 32 * outputs]),
+                    bias: vec![0.; outputs],
+                },
+                half,
+            )
+            .unwrap()
+        };
+        let norm = || Norm {
+            weight: vec![1.; 32],
+            bias: vec![0.; 32],
+            eps: 1e-5,
+        };
+        let head = Head {
+            dense: Some(linear(32, false)),
+            output: linear(3, false),
+        };
+        for coop in [false, true] {
+            let layer = Layer {
+                query: Some(linear(32, coop)),
+                projection: linear(64, coop),
+                attention_out: linear(32, coop),
+                up: linear(128, coop),
+                down: linear(32, coop),
+                norm1: norm(),
+                norm2: norm(),
+            };
+            let rows = if coop {
+                4 * 64 + 128
+            } else {
+                32 + 64 + 32 + 128 + 32
+            };
+            let half = if coop { rows * 32 } else { 0 };
+            let params = 27 + 4 * 32 + 2 * rows + if coop { 0 } else { rows * 32 };
+            let layers = [layer];
+            assert_eq!(slab_lengths(&layers, None, 27), (half, params));
+            assert_eq!(
+                slab_lengths(&layers, Some(&head), 27),
+                (half, params + (32 + 3) * (32 + 2))
+            );
+        }
+    }
 
     #[test]
     fn fp32_to_fp16_preserves_small_integers_and_clamps_overflow() {
