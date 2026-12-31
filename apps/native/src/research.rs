@@ -617,30 +617,61 @@ impl Studio {
             .rev()
             .map(|(i, r)| (string(&r["run_id"]), run_name(r, i)))
             .collect::<Vec<_>>();
+        let mut fields = vec![
+            Item::pick(
+                "left_run_id",
+                "基准",
+                field(&list[pair[0]], "run_id"),
+                choices.clone(),
+            ),
+            Item::pick(
+                "right_run_id",
+                "对照",
+                field(&list[pair[1]], "run_id"),
+                choices,
+            ),
+            Item::line("top_k", "词频和关键词榜比较前几项（1–100）", "25").required(),
+            Item::line("term", "核对词项（可选）", "")
+                .hint("留空时，核对对照表中排名最靠前的共有词。"),
+        ];
+        let (left_run, right_run) = (&list[pair[0]], &list[pair[1]]);
+        for (picker, base, label, hint) in [
+            (
+                "frequency_instance",
+                "frequency_table",
+                "词频表实例",
+                "多轮有多个词频统计节点时，按生产节点在两轮读取各自归档。",
+            ),
+            (
+                "keyword_instance",
+                "keyword_result",
+                "项目关键词榜实例",
+                "多轮有多个关键词提取节点时，按生产节点在两轮读取各自归档。",
+            ),
+        ] {
+            let options = comparison::instance_choices(left_run, right_run, base);
+            if !options.is_empty() {
+                fields.push(Item::pick(picker, label, "", options).hint(hint));
+            }
+        }
         self.show(
-            Form::new(
-                "对比两次运行",
-                vec![
-                    Item::pick(
-                        "left_run_id",
-                        "基准",
-                        field(&list[pair[0]], "run_id"),
-                        choices.clone(),
-                    ),
-                    Item::pick(
-                        "right_run_id",
-                        "对照",
-                        field(&list[pair[1]], "run_id"),
-                        choices,
-                    ),
-                    Item::line("top_k", "词频和关键词榜比较前几项（1–100）", "25").required(),
-                    Item::line("term", "核对词项（可选）", "")
-                        .hint("留空时，核对对照表中排名最靠前的共有词。"),
-                ],
-            )
-            .detail("按基准 → 对照比较。关键词只看项目榜。两轮都做了主题建模时，自动对齐主题并核对年度篇数。")
+            Form::new("对比两次运行", fields)
+            .detail("按基准 → 对照比较。关键词只看项目榜。同类节点有多个实例时可按节点选择，未选择时优先按生产节点对应。两轮都做了主题建模时，自动对齐主题并核对年度篇数。")
             .with_role(forms::FormRole::CompareRuns)
             .commit("对比", |s, mut v, w, cx| {
+                for (picker, family) in [
+                    ("frequency_instance", "frequency"),
+                    ("keyword_instance", "keyword"),
+                ] {
+                    let selected = field(&v, picker).trim().to_owned();
+                    if let Some(values) = v.as_object_mut() {
+                        values.remove(picker);
+                        if !selected.is_empty() {
+                            values.insert(format!("left_{family}"), selected.clone().into());
+                            values.insert(format!("right_{family}"), selected.into());
+                        }
+                    }
+                }
                 let k = field(&v, "top_k")
                     .trim()
                     .parse::<u64>()

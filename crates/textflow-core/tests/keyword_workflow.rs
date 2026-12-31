@@ -2,7 +2,7 @@
 #[path = "keyword_workflow/sources.rs"]
 mod sources;
 use anyhow::{Context, Result};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{fs, path::Path};
 use textflow_compute::{analyze, exchange, result_key};
 use textflow_core::{
@@ -233,6 +233,146 @@ fn repeated_methods_keep_owners_through_replay_and_historical_export() -> Result
             doc.tokens.iter().any(|token| token == "solar_energy") == (expected == 4)
         }));
     }
+    // Compare both archived runs. The single-instance default follows the
+    // producing node, so the first ranking stays unchanged while the second
+    // keyword algorithm can be inspected by selecting its node.
+    let latest_run = current.latest().context("missing incremental run")?.clone();
+    let compare = |session: &mut Session, extra: Value| -> Result<Value> {
+        let mut request = json!({"project_id":id,"left_run_id":history["run_id"],
+            "right_run_id":latest_run["run_id"],"top_k":25});
+        if let Some(extra) = extra.as_object() {
+            for (key, value) in extra {
+                request[key] = value.clone();
+            }
+        }
+        session.call(CompareRuns, &request, |_| {})
+    };
+    let rank_of = |session: &mut Session, run: &Value, key: &str| -> Result<Vec<String>> {
+        let artifact = rows(&run["artifacts"])
+            .iter()
+            .find(|a| a["result_key"] == key)
+            .with_context(|| format!("missing artifact {key}"))?;
+        let data = session.call(
+            LoadArtifactPayload,
+            &json!({"project_id":id,"artifact_id":artifact["artifact_id"]}),
+            |_| {},
+        )?;
+        let mut ranked = rows(&data)
+            .iter()
+            .filter(|r| r["scope"] == "project")
+            .map(|r| {
+                (
+                    r["rank"].as_u64().unwrap_or(0),
+                    field(r, "keyword").to_owned(),
+                )
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by_key(|(rank, _)| *rank);
+        Ok(ranked.into_iter().map(|(_, word)| word).collect())
+    };
+    let unchanged = json!({"available":true,"added":[],"removed":[]});
+    let first = compare(&mut reopened, json!({}))?;
+    assert_eq!(first["keyword_comparison"]["available"], true);
+    assert_eq!(first["keyword_comparison"]["left"]["node_id"], nodes[0]);
+    assert_eq!(first["keyword_comparison"]["right"]["node_id"], nodes[0]);
+    assert_eq!(
+        first["keyword_comparison"]["left"]["result_key"],
+        "keyword_result"
+    );
+    assert_eq!(
+        first["keyword_comparison"]["right"]["result_key"],
+        "keyword_result"
+    );
+    assert!(field(&first["keyword_comparison"]["left"], "method").contains("C-Value"));
+    assert!(field(&first["keyword_comparison"]["right"], "method").contains("C-Value"));
+    assert_eq!(first["top_keyword_diff"], unchanged);
+    assert_eq!(first["keyword_comparison"]["full_diff"]["added_count"], 0);
+    assert_eq!(first["keyword_comparison"]["full_diff"]["removed_count"], 0);
+
+    let second = compare(&mut reopened, json!({"left_keyword": nodes[1]}))?;
+    assert_eq!(second["keyword_comparison"]["available"], true);
+    assert_eq!(second["keyword_comparison"]["left"]["node_id"], nodes[1]);
+    assert_eq!(second["keyword_comparison"]["right"]["node_id"], nodes[1]);
+    assert_eq!(
+        second["keyword_comparison"]["left"]["result_key"],
+        "keyword_result__2"
+    );
+    assert_eq!(
+        second["keyword_comparison"]["right"]["result_key"],
+        "keyword_result__2"
+    );
+    assert!(field(&second["keyword_comparison"]["left"], "method").contains("TF-IDF"));
+    assert!(field(&second["keyword_comparison"]["right"], "method").contains("RAKE"));
+    let left_rank = rank_of(&mut reopened, history, "keyword_result__2")?;
+    let right_rank = rank_of(&mut reopened, &latest_run, "keyword_result__2")?;
+    let left_top = left_rank.iter().take(25).collect::<Vec<_>>();
+    let right_top = right_rank.iter().take(25).collect::<Vec<_>>();
+    let added = right_top
+        .iter()
+        .filter(|word| !left_top.contains(word))
+        .map(|word| word.as_str())
+        .collect::<Vec<_>>();
+    let removed = left_top
+        .iter()
+        .filter(|word| !right_top.contains(word))
+        .map(|word| word.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(second["top_keyword_diff"]["added"], json!(added));
+    assert_eq!(second["top_keyword_diff"]["removed"], json!(removed));
+    let left_set = left_rank
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    let right_set = right_rank
+        .iter()
+        .map(String::as_str)
+        .collect::<std::collections::HashSet<_>>();
+    let full_added = right_rank
+        .iter()
+        .filter(|word| !left_set.contains(word.as_str()))
+        .take(25)
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let full_removed = left_rank
+        .iter()
+        .filter(|word| !right_set.contains(word.as_str()))
+        .take(25)
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let full = &second["keyword_comparison"]["full_diff"];
+    assert_eq!(full["added"], json!(full_added));
+    assert_eq!(full["removed"], json!(full_removed));
+    assert_eq!(
+        full["added_count"],
+        right_rank
+            .iter()
+            .filter(|word| !left_set.contains(word.as_str()))
+            .count() as u64
+    );
+    assert_eq!(
+        full["removed_count"],
+        left_rank
+            .iter()
+            .filter(|word| !right_set.contains(word.as_str()))
+            .count() as u64
+    );
+
+    let third = compare(
+        &mut reopened,
+        json!({"left_keyword": nodes[2], "right_keyword": nodes[2]}),
+    )?;
+    assert_eq!(
+        third["keyword_comparison"]["left"]["result_key"],
+        "keyword_result__3"
+    );
+    assert_eq!(
+        third["keyword_comparison"]["right"]["result_key"],
+        "keyword_result__3"
+    );
+    assert!(field(&third["keyword_comparison"]["left"], "method").contains("PositionRank"));
+    assert!(field(&third["keyword_comparison"]["right"], "method").contains("PositionRank"));
+    assert_eq!(third["top_keyword_diff"], unchanged);
+
     for ((kind, ordinal, _, _), node) in METHODS.into_iter().zip(&nodes) {
         let key = result_key(ports(kind).2, ordinal);
         let artifact = rows(&history["artifacts"])

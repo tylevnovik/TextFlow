@@ -110,13 +110,206 @@ fn example(row: &Value) -> String {
     )
 }
 
+fn side_source(side: &Value) -> String {
+    let source = field(side, "source");
+    let mut detail = Vec::new();
+    let name = side["node_label"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| side["node_id"].as_str().filter(|s| !s.trim().is_empty()));
+    if let Some(name) = name {
+        detail.push(name.to_owned());
+    }
+    if let Some(method) = side["method"].as_str().filter(|s| !s.trim().is_empty()) {
+        detail.push(method.to_owned());
+    }
+    if !detail.is_empty()
+        && let Some(key) = side["result_key"].as_str().filter(|s| !s.trim().is_empty())
+    {
+        detail.push(format!("结果键 {key}"));
+    }
+    if detail.is_empty() {
+        source.to_owned()
+    } else {
+        format!("{source}（{}）", detail.join(" · "))
+    }
+}
+
 fn status(v: &Value) -> String {
-    let (a, b) = (field(&v["left"], "source"), field(&v["right"], "source"));
+    let (a, b) = (side_source(&v["left"]), side_source(&v["right"]));
     if a == b {
-        a.to_owned()
+        a
     } else {
         format!("基准 · {a}\n对照 · {b}")
     }
+}
+
+fn family_key(base: &str, key: &str) -> bool {
+    key == base
+        || key
+            .strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix("__"))
+            .is_some_and(|n| {
+                !n.is_empty()
+                    && !n.starts_with('0')
+                    && n.bytes().all(|b| b.is_ascii_digit())
+                    && n.parse::<usize>().is_ok_and(|v| v > 1)
+            })
+}
+
+fn ordinal(base: &str, key: &str) -> usize {
+    if key == base {
+        1
+    } else {
+        key.strip_prefix(base)
+            .and_then(|rest| rest.strip_prefix("__"))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(usize::MAX)
+    }
+}
+
+struct InstanceChoice {
+    node: String,
+    label: String,
+    method: String,
+    key: String,
+}
+
+fn trace_label(run: &Value, node: &str) -> String {
+    rows(&run["node_runs"])
+        .iter()
+        .find(|n| n["node_id"] == node)
+        .and_then(|n| n["label"].as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn run_instances(run: &Value, base: &str) -> Vec<InstanceChoice> {
+    let mut list: Vec<InstanceChoice> = Vec::new();
+    let mut merge = |key: &str, node: Option<&str>, label: &str| {
+        if !family_key(base, key) {
+            return;
+        }
+        let node = node.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(existing) = list.iter_mut().find(|i| i.key == key) {
+            if existing.node.is_empty()
+                && let Some(node) = node
+            {
+                existing.node = node.to_owned();
+                existing.method = method(run, node);
+            }
+            if existing.label.trim().is_empty() && !label.trim().is_empty() {
+                existing.label = label.to_owned();
+            }
+            return;
+        }
+        let method = node.map(|n| method(run, n)).unwrap_or_default();
+        list.push(InstanceChoice {
+            node: node.unwrap_or_default().to_owned(),
+            label: label.to_owned(),
+            method,
+            key: key.to_owned(),
+        });
+    };
+    if let Some(outputs) = run["execution_plan"]["analysis_outputs"].as_object() {
+        for (key, info) in outputs {
+            if !family_key(base, key) {
+                continue;
+            }
+            let node = info["node_id"].as_str();
+            let label = info["label"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| node.map(|n| trace_label(run, n)).unwrap_or_default());
+            merge(key, node, &label);
+        }
+    }
+    for a in rows(&run["artifacts"]) {
+        if a["kind"] != "table" {
+            continue;
+        }
+        if let (Some(r), Some(id)) = (a["run_id"].as_str(), run["run_id"].as_str())
+            && !r.is_empty()
+            && !id.is_empty()
+            && r != id
+        {
+            continue;
+        }
+        let key = field(a, "result_key");
+        if !family_key(base, key) {
+            continue;
+        }
+        let node = a["node_id"].as_str();
+        let label = node.map(|n| trace_label(run, n)).unwrap_or_default();
+        merge(key, node, &label);
+    }
+    list.retain(|i| !i.node.is_empty());
+    list.sort_by_key(|i| ordinal(base, &i.key));
+    list
+}
+
+fn method(run: &Value, node: &str) -> String {
+    let plan = &run["execution_plan"];
+    plan["algorithms"][node]["method"]
+        .as_str()
+        .or_else(|| plan["operations"][format!("@{node}")]["method"].as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+/// Instance picker options for the two selected runs. Empty when neither run
+/// has more than one producer, so single-instance forms stay unchanged.
+pub(super) fn instance_choices(left: &Value, right: &Value, base: &str) -> Vec<(String, String)> {
+    let (l, r) = (run_instances(left, base), run_instances(right, base));
+    if l.len().max(r.len()) <= 1 {
+        return vec![];
+    }
+    let mut choices = vec![("".to_owned(), "自动（按节点身份对应）".to_owned())];
+    let mut seen = std::collections::HashSet::new();
+    for (side, list, other) in [("基准", &l, &r), ("对照", &r, &l)] {
+        for item in list {
+            if !seen.insert(item.node.clone()) {
+                continue;
+            }
+            let name = if item.label.trim().is_empty() {
+                item.node.clone()
+            } else {
+                item.label.clone()
+            };
+            let mut text = name;
+            let peer = other.iter().find(|o| o.node == item.node);
+            match (item.method.as_str(), peer.map(|p| p.method.as_str())) {
+                ("", _) => {}
+                (mine, Some(theirs)) if !theirs.is_empty() && theirs != mine => {
+                    let (a, b) = if side == "基准" {
+                        (mine, theirs)
+                    } else {
+                        (theirs, mine)
+                    };
+                    text.push_str(&format!(" · 基准 {a} → 对照 {b}"));
+                }
+                (mine, _) => text.push_str(&format!(" · {mine}")),
+            }
+            match peer {
+                Some(peer) if peer.key != item.key => {
+                    let (a, b) = if side == "基准" {
+                        (&item.key, &peer.key)
+                    } else {
+                        (&peer.key, &item.key)
+                    };
+                    text.push_str(&format!(" · 基准 {a} → 对照 {b}"));
+                }
+                Some(_) => text.push_str(&format!(" · {}", item.key)),
+                None => text.push_str(&format!(" · {}（仅{side}）", item.key)),
+            }
+            choices.push((item.node.clone(), text));
+        }
+    }
+    choices
 }
 
 fn summary(meta: &Value, top: &Value) -> String {
@@ -306,7 +499,9 @@ pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
 
 #[cfg(test)]
 mod tests {
-    use super::{FieldRole, Workspace, example, fields, moves, summary};
+    use super::{
+        FieldRole, Workspace, example, fields, instance_choices, moves, side_source, summary,
+    };
     use serde_json::{Value, json};
     #[test]
     fn the_same_word_explains_both_denominators_and_project_rank() {
@@ -376,5 +571,115 @@ mod tests {
         let (primary, rest) = super::artifact_counts(&diffs);
         assert_eq!(primary, "词频统计    0 → 0");
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn comparison_sources_name_the_instance_on_both_sides() {
+        let receipt = json!({
+            "artifact_diffs": [],
+            "frequency_comparison": {
+                "available": true,
+                "left": {"source":"完整归档","node_label":"词频 A","method":"词频统计","result_key":"frequency_table","total":2,"shown":2},
+                "right": {"source":"完整归档","node_label":"词频 A","method":"词频统计","result_key":"frequency_table__2","total":2,"shown":2}
+            },
+            "keyword_comparison": {
+                "available": true,
+                "left": {"source":"完整归档","node_label":"方案 2","method":"TF-IDF","result_key":"keyword_result__2","total":2,"shown":2},
+                "right": {"source":"完整归档","node_label":"方案 2","method":"RAKE","result_key":"keyword_result__2","total":2,"shown":2},
+                "rank_changes": [],
+                "full_diff": {"added_count":1,"removed_count":1,"added":["全新"],"removed":["丙"]}
+            },
+            "top_term_diff": {"available":true,"added":[],"removed":[]},
+            "top_keyword_diff": {"available":true,"added":["全新"],"removed":["丙"]},
+            "cluster_count_diff": {"left_status":"未计算","right_status":"未计算"}
+        });
+        let items = fields(&Workspace::default(), &receipt);
+        let keyword = items.iter().find(|i| i.label == "项目关键词榜").unwrap();
+        assert!(
+            keyword.value.contains(
+                "数据来源    基准 · 完整归档（方案 2 · TF-IDF · 结果键 keyword_result__2）"
+            ),
+            "{}",
+            keyword.value
+        );
+        assert!(
+            keyword
+                .value
+                .contains("对照 · 完整归档（方案 2 · RAKE · 结果键 keyword_result__2）"),
+            "{}",
+            keyword.value
+        );
+        let frequency = items.iter().find(|i| i.label == "词频表").unwrap();
+        assert!(
+            frequency
+                .value
+                .contains("基准 · 完整归档（词频 A · 词频统计 · 结果键 frequency_table）"),
+            "{}",
+            frequency.value
+        );
+        assert!(
+            frequency
+                .value
+                .contains("对照 · 完整归档（词频 A · 词频统计 · 结果键 frequency_table__2）"),
+            "{}",
+            frequency.value
+        );
+        let missing = json!({"left":{"source":"完整归档","node_label":"方案 1","method":"TF-IDF","result_key":"keyword_result"},
+            "right":{"source":"对照运行中没有同一节点的同类实例，请选择要对比的实例"}});
+        assert!(side_source(&missing["right"]).contains("没有同一节点"));
+        assert_eq!(
+            summary(&missing, &json!({"added":[],"removed":[]})),
+            "不可比\n基准 · 完整归档（方案 1 · TF-IDF · 结果键 keyword_result）\n对照 · 对照运行中没有同一节点的同类实例，请选择要对比的实例"
+        );
+    }
+
+    #[test]
+    fn instance_picker_lists_nodes_from_both_runs_and_keeps_single_instances_unchanged() {
+        let single = |id: &str, node: &str, key: &str| {
+            json!({"run_id":id,"execution_plan":{"analysis_outputs":{
+                key: {"node_id":node,"label":"方案 1"}},"algorithms":{node:{"method":"TF-IDF"}}},
+                "artifacts":[{"kind":"table","run_id":id,"result_key":key,"node_id":node}]})
+        };
+        assert!(
+            instance_choices(
+                &single("a", "n1", "keyword_result"),
+                &single("b", "n2", "keyword_result"),
+                "keyword_result"
+            )
+            .is_empty()
+        );
+        let left = json!({"run_id":"a","execution_plan":{"analysis_outputs":{
+            "keyword_result":{"node_id":"n1","label":"方案 1"},
+            "keyword_result__2":{"node_id":"n2","label":"方案 2"}},
+            "algorithms":{"n1":{"method":"TF-IDF"},"n2":{"method":"TF-IDF"}}},
+            "artifacts":[]});
+        let right = json!({"run_id":"b","execution_plan":{"analysis_outputs":{
+            "keyword_result":{"node_id":"n2","label":"方案 2"},
+            "keyword_result__2":{"node_id":"n3","label":"方案 3"}},
+            "algorithms":{"n2":{"method":"RAKE"},"n3":{"method":"RAKE"}}},
+            "artifacts":[]});
+        let choices = instance_choices(&left, &right, "keyword_result");
+        assert_eq!(choices[0].0, "");
+        assert!(choices[0].1.contains("自动"));
+        let label = |node: &str| {
+            choices
+                .iter()
+                .find(|(value, _)| value == node)
+                .map(|(_, text)| text.clone())
+                .unwrap()
+        };
+        assert!(label("n1").contains("仅基准"), "{}", label("n1"));
+        assert!(
+            label("n2").contains("基准 keyword_result__2 → 对照 keyword_result"),
+            "{}",
+            label("n2")
+        );
+        assert!(label("n3").contains("仅对照"), "{}", label("n3"));
+        assert!(
+            label("n2").contains("TF-IDF") && label("n2").contains("RAKE"),
+            "{}",
+            label("n2")
+        );
+        assert_eq!(choices.len(), 4);
     }
 }

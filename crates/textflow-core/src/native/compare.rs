@@ -201,6 +201,7 @@ pub fn runs(src: &ProjectSource, p: &Value) -> Result<Value> {
         right,
         limit,
         field(p, "term").trim(),
+        &ranking::Selections::from_request(p),
     );
     if let Some(query) = crate::engine::RowMatch::requested(p)
         && let Some(conn) = db.as_ref()
@@ -256,7 +257,16 @@ mod tests {
         let a = json!({"run_id":"run-1","artifacts":[{"node_id":"a","row_count":5},{"node_id":"a","row_count":1}]});
         let b = json!({"run_id":"run-2","comparison_snapshot":{"frequency_table":["甲","乙"]},"artifacts":[{"node_id":"a","row_count":3}]});
         let mut v = compare(dir.path(), &a, &b);
-        ranking::enrich(&mut v, None, dir.path(), &a, &b, 25, "");
+        ranking::enrich(
+            &mut v,
+            None,
+            dir.path(),
+            &a,
+            &b,
+            25,
+            "",
+            &ranking::Selections::default(),
+        );
         assert_eq!(
             v["top_term_diff"],
             json!({"available":true,"added":["乙"],"removed":["书","册"]})
@@ -272,6 +282,7 @@ mod tests {
             &b,
             25,
             "",
+            &ranking::Selections::default(),
         );
         assert_eq!(v["top_term_diff"]["available"], false);
     }
