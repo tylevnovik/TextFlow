@@ -48,11 +48,11 @@ impl Form {
     pub(super) fn orb_mark_field(&self, i: usize, row: Div, studio: &Studio) -> Div {
         // Keep the output counts legible when the assistant is open above
         // a comparison. The ordinary form still owns scrolling and focus.
-        let row = if self.title == "核对组合版本"
+        let row = if self.has_role(FormRole::ComponentVersion)
             && matches!(self.fields[i].key.as_str(), "keep" | "retained" | "replace")
         {
             studio.orb_form_action(row)
-        } else if self.title == "运行对比"
+        } else if self.has_role(FormRole::RunComparison)
             && (self.fields[i].label == "产物记录数"
                 || self.fields[i].label.starts_with("节点与输入变化"))
         {
@@ -191,7 +191,7 @@ impl Form {
 
     fn orb_purpose(&self, item: &Item) -> Option<&'static str> {
         let key = item.key.as_str();
-        if key == "backend" && (self.node.is_some() || self.title.ends_with(" · 设置")) {
+        if key == "backend" && (self.node.is_some() || self.has_role(FormRole::SemanticSettings)) {
             return Some(match item.value.as_str() {
                 "specialized_gpu" => {
                     "优先使用 FP16 协作矩阵，设备不支持时用 FP32 分块。可在「运行记录 → 计划」核对实际精度。初始化失败时可改回 RTen。"
@@ -224,62 +224,68 @@ impl Form {
                 "这个名称显示在画布上。若有两条分析路径，可以分别命名为「保留短语」和「普通分词」，方便对照结果。",
             );
         }
-        let title = self.title.as_str();
+        let role = self.role();
         let label = item.label.as_str();
         if matches!(item.kind, Kind::Info) {
-            return note_purpose(title, label);
+            return note_purpose(role, label);
         }
-        Some(match (title, key) {
-            ("新建项目" | "从模板创建" | "项目设置", "name") => {
+        Some(match (role, key) {
+            (
+                FormRole::NewProject | FormRole::ProjectFromTemplate | FormRole::ProjectSettings,
+                "name",
+            ) => {
                 "建议写清材料和时间范围，例如「城市公共交通条例 · 2024」。以后可以在「项目设置」里改名。"
             }
-            ("新建项目" | "从模板创建" | "项目设置", "description") => {
+            (
+                FormRole::NewProject | FormRole::ProjectFromTemplate | FormRole::ProjectSettings,
+                "description",
+            ) => {
                 "可留空。建议记下语料来源和想回答的问题，例如「哪些条文提到了轨道交通？」保存后可在项目详情中查看。"
             }
-            ("新建项目", "starter") => {
+            (FormRole::NewProject, "starter") => {
                 "想导入自己的资料后直接试跑，可勾选以带入基础流程和词表。想自己添加节点和规则，就保持关闭。"
             }
-            ("复制项目", "name") => {
+            (FormRole::DuplicateProject, "name") => {
                 "给副本起一个与原项目不同的名称。对照两种处理方法时，可在原名后注明改了哪一步。"
             }
-            ("保存为项目模板", "name") => {
+            (FormRole::SaveTemplate, "name") => {
                 "下次从模板创建项目时会用这个名字查找。可写明适用的材料和处理方法，例如「法规条文 · 清洗与词频」。"
             }
-            ("保存为项目模板", "description") => {
+            (FormRole::SaveTemplate, "description") => {
                 "建议写清所需列名、采用的词表和流程用途，方便下次判断能否复用。"
             }
-            ("使用项目模板", "template") => {
+            (FormRole::ChooseTemplate, "template") => {
                 "新项目会沿用模板的导入配置、词表和工作流。文档与运行记录保持为空，需要另行导入语料。"
             }
 
-            ("读取设置", "text_unit") => {
+            (FormRole::ReaderOptions, "text_unit") => {
                 "一篇文档是一次单独统计的单位。例如一个人写了三行意见，按行读会算成三篇。想让每个人只算一篇，就按实际的分隔方式来读。"
             }
-            ("读取设置", "json_path") => {
+            (FormRole::ReaderOptions, "json_path") => {
                 "JSON 可以在一条信息里再放一份清单。每一层都可以有自己的名字。这里要选的是逐篇列出原文的那一层。点「重新预览」核对篇数和第一条内容。"
             }
-            ("读取设置", "filename_as_title") => {
+            (FormRole::ReaderOptions, "filename_as_title") => {
                 "文件名可以帮你在结果里辨认来源。设置后再看「正文来源」，检查是否把文件名也拼进了要分析的文字。"
             }
-            ("读取设置", "worksheet") => {
+            (FormRole::ReaderOptions, "worksheet") => {
                 "默认读取第一张工作表。如果第一页是说明或汇总，请改选每行一篇文档的明细表，再点「重新预览」。"
             }
-            ("读取设置", "delimiter") => {
+            (FormRole::ReaderOptions, "delimiter") => {
                 "它决定每行如何拆成列。若标题和正文挤在一列，先检查文件用逗号还是制表符分列，改选后点「重新预览」。"
             }
-            ("读取设置", "header_row") => {
+            (FormRole::ReaderOptions, "header_row") => {
                 "找到写着「标题」「摘要」等列名的那一行。若前几行是说明文字，在这里指定真正的表头行。"
             }
-            ("字段映射与正文", "body") => {
+            (FormRole::Mapping, "body") => {
                 "这些列会按填写顺序组成每篇文档的正文，供后续分词。点「更新预览」核对拼接结果，确认导入后才写入项目。"
             }
-            ("字段映射与正文", "delimiter") => {
+            (FormRole::Mapping, "delimiter") => {
                 "它决定两段正文之间插入什么。例如用换行隔开标题和摘要，方便在预览中核对两段内容。"
             }
-            ("字段映射与正文", "skip_empty") => {
+            (FormRole::Mapping, "skip_empty") => {
                 "拼接多列时略过没有内容的字段。例如标题、摘要、关键词中只有摘要为空，勾选后标题与关键词之间只留一个分隔符。"
             }
-            ("字段映射与正文", k) if k.starts_with("source-") => match label {
+            (FormRole::Mapping, k) if k.starts_with("source-") => match label {
                 "年份" => {
                     "选择记录年份的列，供按年统计使用。先核对它指发表年、公布年还是其他年份。没有对应列时可选「不映射」。"
                 }
@@ -299,86 +305,86 @@ impl Form {
                     "选择文件里对应的原始列。没有相应信息可选「不映射」。改选列名会清除这项的原模板别名。"
                 }
             },
-            ("字段映射与正文", k) if k.starts_with("required-") => {
+            (FormRole::Mapping, k) if k.starts_with("required-") => {
                 "勾选后，导入时必须提供这项信息。若有些材料缺少这项信息，建议先保留为可选，再更新预览核对。"
             }
-            ("载入导入配置", "index") => {
+            (FormRole::LoadMapping, "index") => {
                 "通用模板可跨项目使用，项目规格属于当前项目。点「加载并预览」后，先核对列名和正文是否匹配这批文件。"
             }
-            ("保存项目导入规格", "name") => {
+            (FormRole::SaveSpec, "name") => {
                 "给当前项目的字段映射、正文拼接和去重规则取名，方便下次导入同一来源的文件时复用。"
             }
-            ("保存为通用导入模板", "name") => {
+            (FormRole::SaveMapping, "name") => {
                 "给这套字段映射与正文拼接方式取名，其他项目也能载入。可用「来源 + 列结构」区分模板。"
             }
-            ("新建文档" | "编辑文档", "title") => {
+            (FormRole::DocumentEditor, "title") => {
                 "用简短的标题标识这篇材料，方便在语料库中查找，或从结果回看原文。"
             }
-            ("新建文档" | "编辑文档", "raw_text") => {
+            (FormRole::DocumentEditor, "raw_text") => {
                 "在这里粘贴一篇文档中要分析的文字。保存后重新运行工作流，结果才会反映正文的变化。"
             }
-            ("新建文档" | "编辑文档", "year") => {
+            (FormRole::DocumentEditor, "year") => {
                 "按年份统计词项时会用到它。填写年份数字，例如 2025，范围为 1 至 9999。年份未知可留空。"
             }
-            ("新建文档" | "编辑文档", "institution") => {
+            (FormRole::DocumentEditor, "institution") => {
                 "填写材料对应的单位，供机构与关键词、主题分析使用。建议同一单位统一写法，方便汇总。"
             }
-            ("新建词表", "kind") => {
+            (FormRole::NewSheet, "kind") => {
                 "先确定要怎样处理词项。例如，过滤常见虚词可选「停用词」，想让多字词保持完整可选「短语保护」。"
             }
-            ("新建词表", "name") => {
+            (FormRole::NewSheet, "name") => {
                 "可按来源或用途命名，例如「交通短语」，方便区分同类词表和单独停用。"
             }
-            ("添加词条" | "编辑词条", "source") if label == "正则表达式" => {
+            (FormRole::AddEntry | FormRole::EditEntry, "source") if label == "正则表达式" => {
                 "填写要匹配的文本模式。例如 [0-9]+ 匹配一串数字。请先用少量样本检查匹配范围。"
             }
-            ("添加词条" | "编辑词条", "source") => {
+            (FormRole::AddEntry | FormRole::EditEntry, "source") => {
                 "填写原文中实际出现的词或短语。词表类型决定处理方式，例如把「机器学习」加入短语保护表可让它保留为一个词。"
             }
-            ("添加词条" | "编辑词条", "target") if label.starts_with("替换为") => {
+            (FormRole::AddEntry | FormRole::EditEntry, "target") if label.starts_with("替换为") => {
                 "填写匹配成功后要换成的文字。留空会删除匹配到的内容。"
             }
-            ("添加词条" | "编辑词条", "target") => {
+            (FormRole::AddEntry | FormRole::EditEntry, "target") => {
                 "填写希望保留的统一写法。例如将「AI」归并到「人工智能」时，这里填「人工智能」。"
             }
-            ("添加词条" | "编辑词条", "notes") => {
+            (FormRole::AddEntry | FormRole::EditEntry, "notes") => {
                 "可记下这条规则的理由、出处或需要留意的例外，便于以后复核。"
             }
-            ("添加词条" | "编辑词条", "enabled") => {
+            (FormRole::AddEntry | FormRole::EditEntry, "enabled") => {
                 "关闭即可保留词条、暂停使用这条规则。需要恢复时，请同时检查所属词表是否启用。"
             }
 
-            ("添加节点", "kind") => {
+            (FormRole::NodeLibrary, "kind") => {
                 "搜「分词」或「词频」，选左边的节点，右边会显示它的输入和输出。点「添加到画布」才会加进流程。"
             }
-            ("添加节点", "label") => {
+            (FormRole::NodeLibrary, "label") => {
                 "可留空。若同一种节点有多个，给每个起个易辨认的名字，例如「去重前词频」「去重后词频」。"
             }
-            ("设置工作流输入", "range") => {
+            (FormRole::WorkflowInput, "range") => {
                 "点「应用到草稿」后按 Ctrl + K，核对工作流会读入多少篇文档。"
             }
-            ("工作流设置", "active") => {
+            (FormRole::WorkflowSettings, "active") => {
                 "切换前先保存当前工作流的改动。若要复制另一条流程，先切换到它，再打开设置另存。"
             }
-            ("工作流设置", "title") => {
+            (FormRole::WorkflowSettings, "title") => {
                 "用它区分同一项目中的多条流程。勾选另存时，这里填写的是新副本的名称。"
             }
-            ("对比两次运行", "left_run_id") => {
+            (FormRole::CompareRuns, "left_run_id") => {
                 "选一次运行作参照，例如修改词表之前的结果。变化量按「对照值减去基准值」计算。"
             }
-            ("对比两次运行", "right_run_id") => {
+            (FormRole::CompareRuns, "right_run_id") => {
                 "选择与基准不同的运行，例如修改词表之后的结果。变化量为正表示这次的数值更大。"
             }
-            ("语义分析", "preset") => {
+            (FormRole::SemanticTask, "preset") => {
                 "先按问题选任务，例如想找相似文章可选「查重与近邻」。下一步确认输入与模型，标有「内置」的模型可离线使用。"
             }
-            ("导出快速统计", "scope") => {
+            (FormRole::QuickExport, "scope") => {
                 "选「仅当前表」会保存整张表，搜索不会减少导出的行数。「汇总」不含逐篇记录。「完整复核」包含明细，分享前请检查内容。"
             }
-            ("导出本次运行" | "导出所选运行" | "导出快速统计", k) => {
+            (FormRole::RunExport | FormRole::HistoryExport | FormRole::QuickExport, k) => {
                 return export_purpose(k);
             }
-            (t, k) if t.starts_with("快速统计 · ") => return quick_purpose(k),
+            (FormRole::QuickOptions, k) => return quick_purpose(k),
             _ => return None,
         })
     }
@@ -452,43 +458,40 @@ fn quick_purpose(key: &str) -> Option<&'static str> {
 
 // Read-only rows have no field key. Their labels, unlike their contents,
 // identify the particular check or snapshot the user points at.
-fn note_purpose(title: &str, label: &str) -> Option<&'static str> {
-    Some(match (title, label) {
-        ("字段映射与正文", "识别到的原始列") => {
+fn note_purpose(role: &FormRole, label: &str) -> Option<&'static str> {
+    Some(match (role, label) {
+        (FormRole::Mapping, "识别到的原始列") => {
             "这是从预览文件里读出的列名。填正文列时可照着写，若列名被挤在一起，请先检查「读取设置」里的列分隔符。"
         }
-        ("统计详情", "输入指纹 · SHA-256") => {
+        (FormRole::QuickDetails, "输入指纹 · SHA-256") => {
             "这串字符由本次计算的输入生成。即使文档相同，换了词表或统计参数，指纹也可能改变。两次结果有出入时，先核对这三项。"
         }
-        ("运行信息", "运行编号") => {
+        (FormRole::RunDetails, "运行编号") => {
             "用于区分每一次执行。要复核结果，建议同时记录运行编号、工作流版本和词表版本。"
         }
-        ("运行信息", "执行范围") => {
+        (FormRole::RunDetails, "执行范围") => {
             "核对这次运行处理的范围。若两次统计差异很大，先确认输入的文档范围是否相同。"
         }
-        ("运行信息", "工作流版本") => {
+        (FormRole::RunDetails, "工作流版本") => {
             "用来核对两次执行时的工作流配置。版本不同时，可检查参数快照确定哪些设置发生了变化。"
         }
-        ("运行信息", "词表版本" | "词表内容校验值 · SHA-256") => {
+        (FormRole::RunDetails, "词表版本" | "词表内容校验值 · SHA-256") => {
             "对照两次运行采用的词表，排查词频变化是否与规则调整有关。"
         }
-        ("运行信息", "独立复算文件") => {
+        (FormRole::RunDetails, "独立复算文件") => {
             "供 TextFlow Compute 复算，包含该次运行的语料和启用的规则。分享前请检查原文与词表内容。"
         }
-        ("运行信息", "参数快照") => {
+        (FormRole::RunDetails, "参数快照") => {
             "记录这次运行使用的参数。点「定位参数文件」查看当时的设置，方便与当前草稿对照。"
         }
-        ("运行信息", "分阶段耗时") => {
+        (FormRole::RunDetails, "分阶段耗时") => {
             "查看各个处理阶段花了多久，定位耗时较长的步骤。比较两次耗时前也要核对文档数量。"
         }
-        (
-            "原生工作流检查通过" | "流程结构有效，缺少输入语料" | "流程结构有效，需检查内存预留",
-            row,
-        ) => return check_purpose(row),
-        (t, "文件夹") if t.starts_with("导出完成 · ") => {
+        (FormRole::WorkflowCheck { .. }, row) => return check_purpose(row),
+        (t, "文件夹") if t.is_receipt() => {
             "这是本次导出的保存位置。可点「打开文件夹」查看实际生成的文件。"
         }
-        (t, "本次运行未生成") if t.starts_with("导出完成 · ") => {
+        (t, "本次运行未生成") if t.is_receipt() => {
             "核对这次运行是否有可用的数据和输出节点。若缺少格式，可尝试从已保存的数据表重新生成。"
         }
         _ => return None,
@@ -539,14 +542,15 @@ impl Item {
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, Item};
+    use super::{Form, FormRole, Item};
 
     #[test]
     fn trial_search_and_input_identity_have_distinct_guidance() {
         let form = Form::new(
             "快速统计 · 7 篇",
             vec![Item::flag("preview_three", "先试切前 3 篇", false)],
-        );
+        )
+        .with_role(FormRole::QuickOptions);
         assert!(
             form.orb_description("preview_three", None)
                 .unwrap()
@@ -561,7 +565,8 @@ mod tests {
                 "current",
                 vec![("current".into(), "仅当前表".into())],
             )],
-        );
+        )
+        .with_role(FormRole::QuickExport);
         assert!(
             export
                 .orb_description("scope", None)
@@ -570,7 +575,7 @@ mod tests {
                 .contains("搜索不会减少")
         );
         assert!(
-            super::note_purpose("统计详情", "输入指纹 · SHA-256")
+            super::note_purpose(&FormRole::QuickDetails, "输入指纹 · SHA-256")
                 .unwrap()
                 .contains("词表")
         );
@@ -590,7 +595,8 @@ mod tests {
                 "specialized_gpu",
                 choices,
             )],
-        );
+        )
+        .with_role(FormRole::SemanticSettings);
         let (_, gpu) = form.orb_description("backend", None).unwrap();
         assert!(gpu.contains("FP16") && gpu.contains("FP32") && gpu.contains("运行记录"));
         form.fields[0].value = "directml".into();
@@ -608,7 +614,8 @@ mod tests {
                 Item::flag("starter", "加入基础工作流和内置词表", false)
                     .hint("默认从空白画布开始。"),
             ],
-        );
+        )
+        .with_role(FormRole::NewProject);
         for (key, example) in [
             ("name", "城市公共交通条例"),
             ("description", "语料来源"),
@@ -620,7 +627,8 @@ mod tests {
         }
         let (_, starter) = form.orb_description("starter", None).unwrap();
         assert!(starter.contains("默认从空白画布开始"));
-        let dictionary = Form::new("新建词表", vec![Item::line("name", "词表名称", "")]);
+        let dictionary = Form::new("新建词表", vec![Item::line("name", "词表名称", "")])
+            .with_role(FormRole::NewSheet);
         let (_, name) = dictionary.orb_description("name", None).unwrap();
         assert!(name.contains("词表") && !name.contains("项目列表"));
     }
@@ -630,7 +638,8 @@ mod tests {
         let reader = Form::new(
             "读取设置",
             vec![Item::pick("delimiter", "列分隔符", "", vec![])],
-        );
+        )
+        .with_role(FormRole::ReaderOptions);
         let mapping = Form::new(
             "字段映射与正文",
             vec![
@@ -639,7 +648,8 @@ mod tests {
                 Item::flag("required-2", "此列必填", false),
                 Item::pick("source-3", "机构", "私密列", vec![]),
             ],
-        );
+        )
+        .with_role(FormRole::Mapping);
         let (_, split) = reader.orb_description("delimiter", None).unwrap();
         let (_, join) = mapping.orb_description("delimiter", None).unwrap();
         assert!(split.contains("拆成列") && !split.contains("正文之间"));
@@ -662,15 +672,19 @@ mod tests {
 
     #[test]
     fn run_and_export_help_uses_the_owning_form_and_visible_metadata() {
-        let run = Form::new("运行信息", vec![Item::note("参数快照", "私密路径")]);
+        let run = Form::new("运行信息", vec![Item::note("参数快照", "私密路径")])
+            .with_role(FormRole::RunDetails);
         let (_, info) = run.orb_description(&run.orb_key(0), None).unwrap();
         assert!(info.contains("定位参数文件") && !info.contains("私密"));
         let fields = vec![Item::flag("csv", "独立数据表", true)];
-        for title in ["导出本次运行", "导出所选运行"] {
-            let form = Form::new(title, fields.clone());
+        for role in [FormRole::RunExport, FormRole::HistoryExport] {
+            let form = Form::new("改名的导出窗口", fields.clone()).with_role(role);
             let (_, csv) = form.orb_description("csv", None).unwrap();
             assert!(csv.contains("每张数据表单独保存"));
         }
+        let unrelated = Form::new("导出本次运行", fields);
+        let (_, csv) = unrelated.orb_description("csv", None).unwrap();
+        assert!(!csv.contains("每张数据表单独保存"));
         // A custom node can have exactly the same display title and field key.
         let node = Form::new(
             "导出本次运行",
@@ -709,6 +723,7 @@ mod tests {
                 Item::note("第二条", "保密附件"),
             ],
         )
+        .with_role(FormRole::Mapping)
         .detail("保密预览");
         let (title, body) = form.orb_description("body", None).unwrap();
         assert_eq!(title, "正文列");

@@ -90,7 +90,7 @@ impl Studio {
                 .iter()
                 .any(|p| field(p, "sha256") == hash);
             let request = json!({"path":entry["path"],"sha256":hash});
-            Form::new("确认安装插件",fields)
+            Form::new("确认安装插件",fields).with_role(forms::FormRole::InstallPlugin)
                 .detail("仅安装可信来源的文件。插件可读取连接到它的输入表和参数，无法直接访问本地文件或网络。安装后本机所有项目均可使用。")
                 .commit(if exists{"重新安装并启用"}else{"安装并启用"},move|s,_,w,cx|{
                     s.send(Op::InstallPlugin,request.clone(),w,cx);
@@ -99,6 +99,7 @@ impl Studio {
         } else {
             let digest = hash.to_owned();
             Form::new("插件详情", fields)
+                .with_role(forms::FormRole::PluginDetails)
                 .detail(
                     "工作流按完整校验值锁定插件版本。迁移到另一台电脑时，请在那里安装同一个文件。",
                 )

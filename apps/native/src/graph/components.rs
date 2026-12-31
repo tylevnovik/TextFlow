@@ -409,7 +409,7 @@ impl Studio {
                 }
             })
             .commit("应用",move|s,v,w,cx|{
-                coach::editable(s)?;
+                edit::editable(s)?;
                 ensure!(s.graph.draft==original,"工作流已变化，请重新选择");
                 let group=||group.as_ref().context("请先选中一个组合");
                 let at=s.graph.insertion_position();

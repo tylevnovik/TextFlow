@@ -714,7 +714,7 @@ pub(crate) fn difference(s: &Studio, course: usize) -> Option<String> {
     let example = s
         .editor
         .as_ref()
-        .filter(|e| e.form.title == "运行对比")
+        .filter(|e| e.form.has_role(super::FormRole::RunComparison))
         .and_then(|e| {
             e.form
                 .fields

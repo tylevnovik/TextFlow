@@ -148,6 +148,14 @@ impl Studio {
             self.go(Page::Dictionary, w, cx)
         }
     }
+    pub(crate) fn entry_details(&mut self, record: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        self.show(
+            Self::details_form("词条详情", record).with_role(forms::FormRole::EntryDetails),
+            w,
+            cx,
+        )
+    }
+
     pub fn new_sheet(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let kinds = model::DICTIONARIES
             .iter()
@@ -161,6 +169,7 @@ impl Studio {
                     Item::line("name", "词表名称", "").required(),
                 ],
             )
+            .with_role(forms::FormRole::NewSheet)
             .commit("创建", |s, mut data, w, cx| {
                 s.dict.kind = string(&data["kind"]);
                 data["operation"] = json!("create");
@@ -237,7 +246,11 @@ impl Studio {
         fields.push(Item::flag("enabled", "启用词条", item["enabled"] != false));
         self.show(
             self.entry_preview(
-                Form::new(if edit { "编辑词条" } else { "添加词条" }, fields),
+                Form::new(if edit { "编辑词条" } else { "添加词条" }, fields).with_role(if edit {
+                    forms::FormRole::EditEntry
+                } else {
+                    forms::FormRole::AddEntry
+                }),
                 false,
             )
             .detail(descr)
@@ -661,7 +674,7 @@ impl Studio {
                             .guided(self, p)
                             .on_click(cx.listener(|s, _, w, cx| {
                                 if let Some(v) = s.selected().as_deref().cloned() {
-                                    s.details("词条详情", &v, w, cx)
+                                    s.entry_details(&v, w, cx)
                                 }
                             })),
                     )

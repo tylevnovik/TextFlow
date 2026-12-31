@@ -305,7 +305,7 @@ impl Studio {
             .detail("创建独立草稿。原工作流和历史记录保留。离开结果页会结束临时预览，保存或运行后写入项目。")
             .commit("创建独立草稿",move |s,v,w,cx| {
                 ensure!(std::sync::Arc::ptr_eq(&s.ws,&ws),"项目已更新，请重新统计");
-                coach::editable(s)?;
+                edit::editable(s)?;
                 let mut draft = next.clone();
                 draft.name = field(&v,"name").trim().to_owned();
                 ensure!(!draft.name.is_empty(),"请填写新流程名称");

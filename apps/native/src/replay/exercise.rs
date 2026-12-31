@@ -1772,10 +1772,32 @@ impl Host {
         Ok(())
     }
 
+    fn verify_source_pickers(&self, cx: &mut AsyncApp) -> Result<()> {
+        // Use independent probe names and physical ordering. A duplicated ID
+        // in the overlay must not be able to validate itself.
+        let left = self.visible_target("table-left", 0, cx)?;
+        let right = self.visible_target("table-right", 0, cx)?;
+        ensure!(
+            left.right() <= right.left(),
+            "comparison pickers out of order: {left:?}, {right:?}"
+        );
+        for (name, actual, other) in [("table-left", left, right), ("table-right", right, left)] {
+            let marked = self
+                .update(cx, |s, _, _| s.orb_control_bounds(name))?
+                .with_context(|| format!("missing measurement for {name}"))?;
+            ensure!(
+                marked.contains(&actual.center()) && !marked.contains(&other.center()),
+                "{name} was measured at {marked:?}, expected picker {actual:?}"
+            );
+        }
+        Ok(())
+    }
+
     async fn compare_windows(&self, cx: &mut AsyncApp) -> Result<()> {
         self.click("compare-counts", 0, cx)?;
         self.dismiss_receipt(cx)?;
         self.frame("window-counts", cx).await?;
+        self.verify_source_pickers(cx)?;
         ensure!(
             self.update(cx, |s, _, _| s.analysis.comparison.as_ref().is_some_and(
                 |v| {
@@ -1805,6 +1827,7 @@ impl Host {
         );
         capture::resize(self.h, (724., 501.), cx).await?;
         self.frame("compact-counts", cx).await?;
+        self.verify_source_pickers(cx)?;
         self.key("ctrl-e", cx)?;
         self.frame("compact-counts-evidence", cx).await?;
         ensure!(

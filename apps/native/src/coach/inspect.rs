@@ -620,6 +620,7 @@ impl Studio {
         // Keep reverse lookup and forward highlighting on a single source of
         // truth. A row with multiple possible meanings must not guess a write.
         let special = match id {
+            key if results::CompareSide::from_control(key).is_some() => Some(Task::CompareSources),
             "corpus-view" => Some(Task::ChooseView),
             "copy-result" => Some(Task::CopyRow),
             "confirm-import" => Some(if self.import.stale {

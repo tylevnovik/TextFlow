@@ -27,6 +27,32 @@ pub(super) struct Scene {
     pub page: Page,
     pub id: &'static str,
 }
+// Preserve the existing preference keys. Fields and captions may coincide
+// across unrelated dialogs, including user-named nodes.
+fn editor_scene(page: Page, form: &Form) -> &'static str {
+    if form.node_kind().is_some() {
+        return "node-params";
+    }
+    match form.role() {
+        FormRole::Mapping => "mapping",
+        FormRole::ReaderOptions => "reader",
+        FormRole::NewProject => "create",
+        FormRole::QuickOptions => "quick-options",
+        FormRole::QuickExport | FormRole::RunExport | FormRole::HistoryExport => "export",
+        FormRole::CompareRuns => "compare-runs",
+        FormRole::NewSheet if page == Page::Dictionary => "new-sheet",
+        FormRole::AddEntry | FormRole::EditEntry if page == Page::Dictionary => "entry",
+        FormRole::NodeLibrary if page == Page::Workflow => "add-node",
+        FormRole::Connect { .. } if page == Page::Workflow => "connect",
+        FormRole::Experiment if page == Page::Experiments => "experiment",
+        FormRole::ExperimentValues if page == Page::Experiments => "experiment-values",
+        FormRole::Review => "review",
+        FormRole::ReviewTerms => "review-terms",
+        FormRole::DocumentEditor => "document",
+        _ => "editor",
+    }
+}
+
 impl Scene {
     pub fn current(s: &Studio) -> Self {
         let page = s.page;
@@ -43,43 +69,7 @@ impl Scene {
         } else if s.chooser_active() {
             (Layer::Choices, "choices")
         } else if let Some(e) = &s.editor {
-            let has = |key: &str| e.form.fields.iter().any(|f| f.key == key);
-            let key = if has("body") && has("skip_empty") {
-                "mapping"
-            } else if e.form.title == "读取设置" {
-                "reader"
-            } else if has("starter") {
-                "create"
-            } else if has("preview_three") && has("min_token_length") {
-                "quick-options"
-            } else if has("xlsx") && has("csv") && has("png") && has("html") {
-                "export"
-            } else if has("left_run_id") && has("right_run_id") {
-                "compare-runs"
-            } else if e.form.node_kind().is_some() {
-                "node-params"
-            } else if page == Page::Dictionary && has("kind") && has("name") {
-                "new-sheet"
-            } else if page == Page::Dictionary && has("source") && has("notes") && has("enabled") {
-                "entry"
-            } else if page == Page::Workflow && has("kind") && has("label") {
-                "add-node"
-            } else if page == Page::Workflow && has("pair") && e.form.confirm == "连接" {
-                "connect"
-            } else if page == Page::Experiments && has("name") && has("param") {
-                "experiment"
-            } else if page == Page::Experiments && has("base") && has("values") {
-                "experiment-values"
-            } else if has("kind") && has("reason") && e.form.confirm == "填写建议" {
-                "review"
-            } else if e.form.confirm == "加入队列" && has("source_term") && has("target_term") {
-                "review-terms"
-            } else if has("title") && has("raw_text") && has("year") {
-                "document"
-            } else {
-                "editor"
-            };
-            (Layer::Editor, key)
+            (Layer::Editor, editor_scene(page, &e.form))
         } else {
             (
                 Layer::Page,
@@ -876,7 +866,55 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{Layer, Page, Scene, Stop, Subject, region_info};
+    use super::{
+        Form, FormRole, Item, Layer, Page, Scene, Stop, Studio, Subject, editor_scene, region_info,
+    };
+
+    #[test]
+    fn only_a_real_blank_project_form_can_start_the_creation_scene() {
+        let mut blank = Studio::new_project_form("", "", "");
+        let mut template = Studio::new_project_form("example", "", "");
+        template.title.clone_from(&blank.title);
+        let mimic = Form::new("新建项目", blank.fields.clone());
+        blank.title = "创建空白工作区项目".into();
+        blank.confirm = "继续";
+        assert_eq!(editor_scene(Page::Projects, &blank), "create");
+        assert_eq!(editor_scene(Page::Projects, &template), "editor");
+        assert_eq!(editor_scene(Page::Projects, &mimic), "editor");
+        assert_eq!(editor_scene(Page::Corpus, &blank), "create");
+    }
+
+    #[test]
+    fn stable_scene_names_do_not_come_from_captions_or_matching_field_names() {
+        let unrelated = || {
+            Form::new(
+                "读取设置",
+                vec![
+                    Item::line("body", "正文", ""),
+                    Item::flag("skip_empty", "忽略空值", false),
+                ],
+            )
+        };
+        assert_eq!(editor_scene(Page::Corpus, &unrelated()), "editor");
+        for (role, name) in [
+            (FormRole::Mapping, "mapping"),
+            (FormRole::ReaderOptions, "reader"),
+            (FormRole::QuickOptions, "quick-options"),
+            (FormRole::CompareRuns, "compare-runs"),
+            (FormRole::QuickExport, "export"),
+            (FormRole::HistoryExport, "export"),
+        ] {
+            let form = unrelated().with_role(role);
+            assert_eq!(editor_scene(Page::Corpus, &form), name);
+        }
+        let form = unrelated().with_role(FormRole::Connect {
+            source: "node-2".into(),
+        });
+        assert_eq!(editor_scene(Page::Workflow, &form), "connect");
+        assert_eq!(editor_scene(Page::Corpus, &form), "editor");
+        let node = unrelated().node("plugin", false, 2, vec![]);
+        assert_eq!(editor_scene(Page::Workflow, &node), "node-params");
+    }
     #[test]
     fn each_stop_names_a_control_and_explains_both_its_role_and_use() {
         let mut ids = std::collections::BTreeSet::new();

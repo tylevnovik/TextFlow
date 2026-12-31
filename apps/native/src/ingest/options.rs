@@ -462,6 +462,7 @@ impl Studio {
         };
         self.show(
             Form::new("读取设置", items)
+                .with_role(forms::FormRole::ReaderOptions)
                 .show_fields_when(|items, key| {
                     key != "text_separator"
                         || items

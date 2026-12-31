@@ -162,7 +162,7 @@ impl Goal {
                 PasteFiles | DropFiles => "corpus-drop",
                 ReserveMemory | ResetReserve => "settings-monitor",
                 PluginToggle => "plugin-info",
-                CompareSources => "table-left",
+                CompareSources => results::CompareSide::Left.control(),
                 ReadTutorial => return None,
                 TuneTutorial => return None,
                 CompareTutorial => return None,

@@ -4,7 +4,7 @@ use super::*;
 use workflow::{ComponentField, PublishedComponent, VersionChange};
 
 fn unchanged(s: &Studio, original: &Workflow) -> Result<()> {
-    coach::editable(s)?;
+    edit::editable(s)?;
     ensure!(&s.graph.draft == original, "画布已有变化，请重新选择组合");
     Ok(())
 }
@@ -399,6 +399,7 @@ impl Studio {
             fields.push(Item::note("可直接调整", labels.join("\n")));
         }
         let form = Form::new("核对组合版本", fields)
+            .with_role(forms::FormRole::ComponentVersion)
             .guide_on_request(if group.is_some() {
                 "左边是原值，右边是新值。Esc 可返回。"
             } else {

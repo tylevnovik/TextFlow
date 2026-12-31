@@ -528,7 +528,13 @@ impl Studio {
             Page::Experiments => self.edit_experiment(Some(i), w, cx),
             _ => {
                 let record = row.into_owned();
-                self.details(format!("{} · 详细信息", self.page.label()), &record, w, cx)
+                let form = Self::details_form(format!("{} · 详细信息", self.page.label()), &record);
+                let form = if self.page == Page::Reviews {
+                    form.with_role(forms::FormRole::ReviewDetails)
+                } else {
+                    form
+                };
+                self.show(form, w, cx)
             }
         }
     }

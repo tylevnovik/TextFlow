@@ -267,7 +267,7 @@ impl Studio {
             ));
         };
         ensure!(
-            e.form.title == "新建项目",
+            e.form.has_role(FormRole::NewProject),
             "当前打开的是「{}」。关掉这个窗口后，可继续新建练习项目。",
             e.form.title
         );
@@ -352,8 +352,7 @@ impl Studio {
             self.coach_preview_ready(p.course),
             "当前文件与练习不符。请先核对文件名和读取设置。"
         );
-        if e.form.title.starts_with("选择正文列 · ") && self.coach_suggestion_ready(p.course)
-        {
+        if e.form.has_role(FormRole::PickBody) && self.coach_suggestion_ready(p.course) {
             if e.guide_value("column", cx).as_deref() != Some("suggestion") {
                 return p.field(
                     e,
@@ -370,7 +369,7 @@ impl Studio {
             ));
         }
         ensure!(
-            e.form.title == "字段映射与正文",
+            e.form.has_role(FormRole::Mapping),
             "当前打开的是「{}」。回到预览后可以再选正文列。",
             e.form.title
         );
@@ -430,7 +429,7 @@ impl Studio {
         use Stage::*;
         let c = p.course;
         let step = p.stage;
-        if step == Export && e.form.title.starts_with("导出完成") {
+        if step == Export && e.form.has_role(FormRole::RunReceipt) {
             let run = latest(self);
             if b.ready(self)
                 && let Some(note) = self.export.as_ref().and_then(|r| b.formats.receipt(r, c))
@@ -457,16 +456,16 @@ impl Studio {
         }
         if matches!(e.form.intent, Intent::Read) {
             let (action, why) = match step {
-                Save if e.form.title == "原生工作流检查通过" => (
+                Save if e.form.has_role(FormRole::WorkflowCheck { ready: true }) => (
                     PracticeOp::Checked,
                     "检查通过了。节点的输入和连线都已接好，接下来保存工作流。".to_string(),
                 ),
-                Compare if e.form.title == "运行对比" && b.ready(self) => (
+                Compare if e.form.has_role(FormRole::RunComparison) && b.ready(self) => (
                     PracticeOp::Finish,
                     readout::difference(self, c)
                         .unwrap_or_else(|| "看变化量这一列，正数是增加，负数是减少。".into()),
                 ),
-                Compare if e.form.title == "运行对比" => (
+                Compare if e.form.has_role(FormRole::RunComparison) => (
                     PracticeOp::Control,
                     "这两次运行与练习不符。关闭后重新选第一次为基准，最新一次为对照。".into(),
                 ),
@@ -485,7 +484,7 @@ impl Studio {
             Table => {
                 ensure!(
                     self.page == Page::Dictionary
-                        && e.form.title == "新建词表"
+                        && e.form.has_role(FormRole::NewSheet)
                         && !self.practice_table_exists(c),
                     "请先处理「{}」，回到词表中心后继续。",
                     e.form.title
@@ -527,10 +526,10 @@ impl Studio {
                 ensure!(
                     self.page == Page::Dictionary
                         && self.practice_sheet_selected(c)
-                        && match e.form.title.as_str() {
-                            "添加词条" =>
+                        && match e.form.role() {
+                            FormRole::AddEntry =>
                                 matches!(self.practice_phrase(c), lexicon::Phrase::Absent),
-                            "编辑词条" => {
+                            FormRole::EditEntry => {
                                 matches!(
                                     self.practice_phrase(c),
                                     lexicon::Phrase::Disabled(_) | lexicon::Phrase::Conflict
@@ -569,7 +568,7 @@ impl Studio {
             }
             Graph(s @ (Step::Sources | Step::Prepare | Step::Analyze)) => {
                 ensure!(
-                    self.page == Page::Workflow && e.form.title == "添加节点",
+                    self.page == Page::Workflow && e.form.has_role(FormRole::NodeLibrary),
                     "请先处理「{}」，回到工作流后继续添加节点。",
                     e.form.title
                 );
@@ -617,7 +616,7 @@ impl Studio {
                 let edge = path::next_link(self, c)?.context("连线已完成。")?;
                 ensure!(
                     self.page == Page::Workflow
-                        && e.form.title == format!("从「{}」连接", edge.source),
+                        && matches!(e.form.role(), FormRole::Connect { source } if *source == edge.from),
                     "当前窗口没有从「{}」连向「{}」。回到画布可继续点两端的圆点。",
                     edge.source,
                     edge.target
@@ -650,7 +649,7 @@ impl Studio {
             Graph(Step::Tune) => {
                 let (kind, key, node, label, trial) = path::trial(c).context("找不到参数。")?;
                 ensure!(
-                    e.form.node_kind() == Some(kind) && e.form.confirm == "应用修改",
+                    e.form.edits_node(kind),
                     "要调整的是「{node}」的「{label}」。处理完当前窗口后，回到工作流打开这个节点的参数。"
                 );
                 let wanted = trial.to_string();
@@ -667,7 +666,7 @@ impl Studio {
             }
             Compare => {
                 ensure!(
-                    e.form.title == "对比两次运行",
+                    e.form.has_role(FormRole::CompareRuns),
                     "请先处理当前窗口，再点「对比」。"
                 );
                 for (key, wanted, label) in [
@@ -707,7 +706,7 @@ impl Studio {
             Export => {
                 let topic = COURSES[c].topic;
                 ensure!(
-                    e.form.title == "导出本次运行"
+                    e.form.has_role(FormRole::RunExport)
                         && self.page == Page::Results
                         && self.analysis.key == readout::key(c),
                     "请先处理当前窗口。要单独保存「{topic}」，在「分析结果」打开这张表后再点「导出结果」。"

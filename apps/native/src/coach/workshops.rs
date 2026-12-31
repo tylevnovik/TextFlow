@@ -1,6 +1,6 @@
 //! Guided practice on the active project. The existing Task dispatcher owns
 //! all actions and confirmations. This module only describes and observes them.
-use super::{Stage, tasks::Task};
+use super::{FormRole, Stage, tasks::Task};
 use crate::{Op, Page, Studio, Value, clip, corpus::Scope, field, rows, workflow::Preset};
 use textflow_core::{concordance::Target, result_key};
 
@@ -781,7 +781,7 @@ impl Stop {
         {
             return s.page == Page::Settings
                 && s.editor.as_ref().is_some_and(|e| {
-                    e.form.title == "插件详情"
+                    e.form.has_role(FormRole::PluginDetails)
                         && e.form
                             .fields
                             .iter()
@@ -795,7 +795,7 @@ impl Stop {
         }
         let ids = subject(s);
         let id = primary(ids);
-        let dialog = |title: &str| s.editor.as_ref().is_some_and(|e| e.form.title == title);
+        let dialog = |role| s.editor.as_ref().is_some_and(|e| e.form.has_role(role));
         let corpus = s.page == Page::Corpus && !s.import.active;
         let results = s.page == Page::Results
             && s.analysis.quick.is_none()
@@ -817,7 +817,7 @@ impl Stop {
                     && !s.ws.corpus.is_empty()
             }
             Quick => s.page == Page::Results && s.analysis.quick.is_some(),
-            QuickDetails => self.blocked(s).is_none() && dialog("统计详情"),
+            QuickDetails => self.blocked(s).is_none() && dialog(FormRole::QuickDetails),
             SaveView => {
                 corpus
                     && !id.is_empty()
@@ -833,7 +833,10 @@ impl Stop {
                     && !s.grid.items.visible.is_empty()
             }
             DocumentInfo => {
-                corpus && !id.is_empty() && s.import.scope.view() == Some(id) && dialog("文档信息")
+                corpus
+                    && !id.is_empty()
+                    && s.import.scope.view() == Some(id)
+                    && dialog(FormRole::DocumentDetails)
             }
             Stopwords => s.page == Page::Dictionary && s.dict.kind == "stopwords",
             NewSheet | NewEntry => {
@@ -841,7 +844,7 @@ impl Stop {
                     && s.edit_target()
                         .is_some_and(|sheet| (sheet.entry_count == 0) == (self.task == NewSheet))
             }
-            EntryInfo => selected_entry(s, ids) && dialog("词条详情"),
+            EntryInfo => selected_entry(s, ids) && dialog(FormRole::EntryDetails),
             Evidence => {
                 results
                     && s.analysis.evidence.as_ref().is_some_and(|reader| {
@@ -856,7 +859,19 @@ impl Stop {
                             })
                     })
             }
-            EvidenceText => source() && s.analysis.evidence.is_some() && dialog("原始文档"),
+            EvidenceText => {
+                source()
+                    && s.analysis
+                        .evidence
+                        .as_ref()
+                        .and_then(|view| view.data.documents.get(view.doc))
+                        .is_some_and(|doc| {
+                            doc.keyword_source.is_empty()
+                                && s.editor
+                                    .as_ref()
+                                    .is_some_and(|e| e.form.displays_source(&doc.id, &doc.original))
+                        })
+            }
             CloseEvidence => source() && s.analysis.evidence.is_none(),
             SubmitReview => {
                 s.page == Page::Reviews
@@ -875,7 +890,7 @@ impl Stop {
             ReviewInfo => {
                 s.page == Page::Reviews
                     && selected_id(s, "review_id", id)
-                    && dialog("复核队列 · 详细信息")
+                    && dialog(FormRole::ReviewDetails)
             }
             NewExperiment => {
                 s.page == Page::Experiments
@@ -893,7 +908,7 @@ impl Stop {
                             })
                     })
             }
-            CompareRuns => s.page == Page::History && dialog("运行对比"),
+            CompareRuns => s.page == Page::History && dialog(FormRole::RunComparison),
             RefreshModels => s.page == Page::Models,
             VerifyModel => s.page == Page::Models && s.models.verified(BGE),
             Semantic => {
@@ -904,7 +919,7 @@ impl Stop {
             }
             Check => {
                 s.page == Page::Workflow
-                    && dialog("原生工作流检查通过")
+                    && dialog(FormRole::WorkflowCheck { ready: true })
                     && self.blocked(s).is_none()
             }
             Plan => {
@@ -915,7 +930,7 @@ impl Stop {
             PreviewArtifact => history(4) && same_run() && !s.history.artifact_id.is_empty(),
             Guide => s.guide.is_some(),
             Monitor => s.monitor.panel.is_some(),
-            ExamplePlugin => s.page == Page::Settings && dialog("确认安装插件"),
+            ExamplePlugin => s.page == Page::Settings && dialog(FormRole::InstallPlugin),
             _ => false,
         }
     }

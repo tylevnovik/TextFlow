@@ -170,7 +170,7 @@ impl Goal {
         s.coach_page(Page::Workflow, w, cx);
         match self {
             Self::Add(kind) => {
-                plan::add(s, &kind)?;
+                graph::edit::add(s, &kind)?;
                 s.coach.goal = None;
                 s.coach.showing = false;
                 // This action removes its own button. Keep the canvas live for
@@ -194,7 +194,7 @@ impl Goal {
                     def.value(&id, value.value(), &param.default_value)?;
                 }
                 if !s.graph.draft.nodes.iter().any(|n| n.node_type == kind) {
-                    plan::add(s, &kind)?;
+                    graph::edit::add(s, &kind)?;
                 }
                 s.coach_parameter(&kind, &id, w, cx)?;
                 if let Some(value) = requested

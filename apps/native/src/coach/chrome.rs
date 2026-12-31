@@ -202,7 +202,7 @@ impl Studio {
             ("connect",Stage::Graph(step @ Step::Wire))=>plan::picker_hint(self,course,step)?,
             ("compare-runs",Stage::Compare)=>"基准选第一次运行，对照选第二次。点「对比」，先核对处理篇数，再看改动的参数。".into(),
             ("export",Stage::Export)=>"核对当前数据表，选择 CSV 或 XLSX，点「开始导出」。在项目的 exports 文件夹里查看文件。".into(),
-            _ if editor.form.title.starts_with("导出完成")=>"这里列出已经生成的文件。可以打开文件夹核对，或按 Esc 回到结果表。".into(),
+            _ if editor.form.role().is_receipt()=>"这里列出已经生成的文件。可以打开文件夹核对，或按 Esc 回到结果表。".into(),
             _=>return None,
         };
         Some((editor.form.title.clone(), note))
@@ -216,7 +216,7 @@ impl Studio {
         if self
             .editor
             .as_ref()
-            .is_some_and(|e| e.form.title == "运行对比")
+            .is_some_and(|e| e.form.has_role(FormRole::RunComparison))
             && let Some(note) = &self.coach.comparison
         {
             return Some(("这次改动的影响".into(), note.clone()));

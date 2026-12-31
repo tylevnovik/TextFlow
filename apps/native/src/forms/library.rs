@@ -339,7 +339,7 @@ impl Form {
         };
         library.reveal();
         form.library = Some(Box::new(library));
-        form
+        form.with_role(FormRole::NodeLibrary)
     }
 }
 

@@ -135,6 +135,7 @@ impl Studio {
                 ],
             )
             .detail("先记录修改建议，复核通过后再写回。要核定立场、情感或分类，请在对应结果表选中一行后提交复核。")
+            .with_role(forms::FormRole::Review)
             .commit("填写建议", move |s, v, w, cx| {
                 s.propose_review(field(&v, "kind"), field(&v, "reason"), &result, w, cx);
                 Ok(())
@@ -223,7 +224,13 @@ impl Studio {
         };
         let kind = kind.to_owned();
         let reason = reason.to_owned();
-        self.show(Form::new(review_label(&kind),items).commit("加入队列",move|s,v,w,cx|{
+        let form = Form::new(review_label(&kind), items);
+        let form = if matches!(kind.as_str(), "keyword_merge" | "dictionary_patch") {
+            form.with_role(forms::FormRole::ReviewTerms)
+        } else {
+            form
+        };
+        self.show(form.commit("加入队列",move|s,v,w,cx|{
             let patch=proposal(&kind,v)?;
             if kind=="document_patch"{ensure!(s.ws.corpus.iter().any(|r|r["doc_id"]==patch["doc_id"]),"找不到这篇文档")}
             if kind=="institution_merge"{ensure!(s.ws.corpus.iter().any(|r|rows(&patch["source_values"]).contains(&r["institution"])),"当前语料没有精确匹配的机构")}

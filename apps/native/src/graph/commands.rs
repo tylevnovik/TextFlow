@@ -534,7 +534,7 @@ impl Studio {
             form.commit("添加到画布", |s, v, _, _| {
                 let kind = field(&v, "kind");
                 ensure!(!kind.is_empty(), "请先选择一个节点");
-                let id = coach::add(s, kind)?;
+                let id = edit::add(s, kind)?;
                 let cfg = &s.graph.draft.node(&id).unwrap().config;
                 if matches!(
                     kind,
@@ -639,6 +639,9 @@ impl Studio {
         }
         self.show(
             Form::new(format!("从「{}」连接", n.label), fields)
+                .with_role(forms::FormRole::Connect {
+                    source: n.node_id.clone(),
+                })
                 .detail("直连端口排在前面。连接后按 Ctrl+K 检查整个流程和其余输入。")
                 .commit("连接", move |s, v, w, cx| {
                     let index = field(&v, "pair")
@@ -671,7 +674,7 @@ impl Studio {
     ) {
         let g = &self.graph.draft;
         let proposed = (|| -> anyhow::Result<_> {
-            coach::editable(self)?;
+            edit::editable(self)?;
             let a = g.node(from).context("未找到上游节点")?;
             let b = g.node(to).context("未找到下游节点")?;
             let out = a
@@ -723,7 +726,7 @@ impl Studio {
         cx.notify();
     }
     fn commit_connection(&mut self, edge: &Edge, plan: &ConnectionRoute) -> anyhow::Result<()> {
-        coach::editable(self)?;
+        edit::editable(self)?;
         let pos = if *plan == ConnectionRoute::InsertTokenizer {
             self.graph.insertion_position()
         } else {
@@ -824,6 +827,7 @@ impl Studio {
                     ),
                 ],
             )
+            .with_role(forms::FormRole::WorkflowSettings)
             .commit("应用", |s, v, w, cx| {
                 let id = field(&v, "active");
                 let mut patch = json!({"id":s.pid(),"active_workflow_id":id});

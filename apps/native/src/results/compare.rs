@@ -3,6 +3,45 @@
 use super::*;
 use table::Changes;
 
+/// The picker, capture probe and live measurement all identify the same side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CompareSide {
+    Left,
+    Right,
+}
+
+impl CompareSide {
+    pub(crate) fn control(self) -> &'static str {
+        match self {
+            Self::Left => "table-left",
+            Self::Right => "table-right",
+        }
+    }
+
+    pub(crate) fn from_control(id: &str) -> Option<Self> {
+        [Self::Left, Self::Right]
+            .into_iter()
+            .find(|side| side.control() == id)
+    }
+
+    fn selection<'a>(
+        self,
+        left: &'a str,
+        right: &'a str,
+        picked: &'a str,
+    ) -> Option<(&'a str, &'a str)> {
+        match self {
+            Self::Left if picked != left => {
+                Some((picked, if picked == right { left } else { right }))
+            }
+            Self::Right if picked != right => {
+                Some((if picked == left { right } else { left }, picked))
+            }
+            _ => None,
+        }
+    }
+}
+
 pub struct View {
     pub data: Complete,
     pub meta: Value,
@@ -188,11 +227,11 @@ impl Studio {
         let left = field(&v.meta, "left");
         let right = field(&v.meta, "right");
         let keys = self.comparable_keys();
-        let source = |first: bool| {
-            let (id, side, current) = if first {
-                ("table-left", "左表", left)
-            } else {
-                ("table-right", "右表", right)
+        let source = |side: CompareSide| {
+            let id = side.control();
+            let (label, current) = match side {
+                CompareSide::Left => ("左表", left),
+                CompareSide::Right => ("右表", right),
             };
             let choices = keys
                 .iter()
@@ -213,25 +252,21 @@ impl Studio {
                     )
                 })
                 .collect();
-            Picker::new(
+            let picker = Picker::new(
                 id,
-                side,
+                label,
                 choices,
                 cx.listener(move |s, k: &String, w, cx| {
-                    if let Some(view) = &s.analysis.comparison {
-                        let l = field(&view.meta, "left").to_owned();
-                        let r = field(&view.meta, "right").to_owned();
-                        if first && *k != l {
-                            let b = if k == &r { l } else { r };
-                            s.load_pair(k.clone(), b, w, cx)
-                        } else if !first && *k != r {
-                            let a = if k == &l { r } else { l };
-                            s.load_pair(a, k.clone(), w, cx)
-                        }
+                    if let Some(view) = &s.analysis.comparison
+                        && let Some((left, right)) =
+                            side.selection(field(&view.meta, "left"), field(&view.meta, "right"), k)
+                    {
+                        s.load_pair(left.to_owned(), right.to_owned(), w, cx)
                     }
                 }),
             )
-            .probe(id)
+            .probe(id);
+            self.coach_frame(id, row().relative().child(picker), p)
         };
         let summary = &v.meta["summary"];
         let total = |scope: Changes| count(summary[scope.label()].as_u64().unwrap_or(0) as usize);
@@ -251,7 +286,7 @@ impl Studio {
             .when(wide, |d| {
                 d.child(heading(format!("{metric}对照"), p)).child(gap())
             })
-            .child(self.coach_frame("table-left", row().child(source(true)), p))
+            .child(source(CompareSide::Left))
             .child(
                 mini("swap-counts", Icon::ArrowRightLeft, "交换左右两张表", p)
                     .guided(self, p)
@@ -266,7 +301,7 @@ impl Studio {
                         }
                     })),
             )
-            .child(self.coach_frame("table-left", row().child(source(false)), p));
+            .child(source(CompareSide::Right));
         let options = row()
             .gap(px(10.))
             .flex_shrink_0()
@@ -376,5 +411,26 @@ impl Studio {
         body.child(self.orb_region(options.relative(), "compare-tools"))
             .child(self.grid_view(self.count_columns(),p,cx))
             .child(tiny(format!("{metric}差值 = 右表 − 左表。单侧缺失可能由筛选条件造成，差值留空。导出仅包含当前列表。"),p).flex_shrink_0())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CompareSide::{self, Left, Right};
+
+    #[test]
+    fn source_pickers_have_distinct_ids_and_swap_an_already_selected_source() {
+        assert_eq!(Left.control(), "table-left");
+        assert_eq!(Right.control(), "table-right");
+        assert_eq!(CompareSide::from_control("table-left"), Some(Left));
+        assert_eq!(CompareSide::from_control("table-right"), Some(Right));
+        assert_eq!(CompareSide::from_control("swap-counts"), None);
+        assert_eq!(Left.selection("a", "b", "a"), None);
+        assert_eq!(Right.selection("a", "b", "b"), None);
+        for (side, picked) in [(Left, "b"), (Right, "a")] {
+            assert_eq!(side.selection("a", "b", picked), Some(("b", "a")));
+        }
+        assert_eq!(Left.selection("a", "b", "c"), Some(("c", "b")));
+        assert_eq!(Right.selection("a", "b", "c"), Some(("a", "c")));
     }
 }

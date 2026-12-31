@@ -583,7 +583,7 @@ impl Step {
         if self == Export
             && s.editor
                 .as_ref()
-                .is_some_and(|e| e.form.title.starts_with("导出完成"))
+                .is_some_and(|e| e.form.has_role(super::FormRole::RunReceipt))
         {
             return Some(
                 if s.coach.personal.exported == s.coach.personal.run {
