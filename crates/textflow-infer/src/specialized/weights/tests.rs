@@ -234,3 +234,86 @@ fn reject_missing_duplicate_external_and_invalid_lengths() {
     graph.initializer[0].data_location = Some(rten_onnx::onnx::DataLocation::EXTERNAL);
     assert!(Graph::index(graph).is_err());
 }
+
+/// Exercise the same loader used for CPU packing and GPU slab offsets.
+#[test]
+fn encoder_layout_combines_kvq_and_separates_only_the_last_cls_query() {
+    use super::super::layout::{Layer, Profile};
+    let profile = Profile {
+        width: 1,
+        heads: 1,
+        depth: 2,
+        roberta: false,
+        cls: true,
+        scale_qk: false,
+        quantize: false,
+    };
+    let fixture = || {
+        let mut tensors = Vec::new();
+        let mut nodes = Vec::new();
+        for index in 0..2 {
+            let base = format!("encoder.layer.{index}");
+            for (path, input, output, v) in [
+                ("attention.self.key", 1, 1, 2f32),
+                ("attention.self.value", 1, 1, 3.),
+                ("attention.self.query", 1, 1, 4.),
+                ("attention.output.dense", 1, 1, 5.),
+                ("intermediate.dense", 1, 4, 6.),
+                ("output.dense", 4, 1, 7.),
+            ] {
+                let name = format!("{base}.{path}");
+                let key = format!("{name}.weight");
+                tensors.push(tensor(
+                    &key,
+                    DataType::FLOAT,
+                    &[input, output],
+                    v.to_le_bytes().repeat((input * output) as usize),
+                ));
+                tensors.push(tensor(
+                    &format!("{name}.bias"),
+                    DataType::FLOAT,
+                    &[output],
+                    (-v).to_le_bytes().repeat(output as usize),
+                ));
+                nodes.push(NodeProto {
+                    name: Some(format!("/{name}/MatMul")),
+                    op_type: Some("MatMul".into()),
+                    input: vec!["x".into(), key],
+                    ..Default::default()
+                });
+            }
+            for path in ["attention.output", "output"] {
+                for param in ["weight", "bias"] {
+                    tensors.push(tensor(
+                        &format!("{base}.{path}.LayerNorm.{param}"),
+                        DataType::FLOAT,
+                        &[1],
+                        1f32.to_le_bytes().to_vec(),
+                    ));
+                }
+            }
+        }
+        loader(tensors, nodes, false)
+    };
+    for cls in [true, false] {
+        let w = fixture();
+        for i in 0..profile.depth {
+            let layer = Layer::load(&w, Profile { cls, ..profile }, i, Ok).unwrap();
+            assert_eq!(layer.up.bias.len(), 4);
+            assert_eq!(layer.down.input, 4);
+            let Matrix::F32(kvq) = layer.projection.matrix else {
+                unreachable!()
+            };
+            if cls && i == 1 {
+                assert_eq!(kvq, [2., 3.]);
+                assert_eq!(layer.projection.bias, [-2., -3.]);
+                assert_eq!(layer.query.unwrap().bias, [-4.]);
+            } else {
+                assert_eq!(kvq, [2., 3., 4.]);
+                assert_eq!(layer.projection.bias, [-2., -3., -4.]);
+                assert!(layer.query.is_none());
+            }
+            assert!(Layer::load(&w, profile, i, Ok).is_err());
+        }
+    }
+}

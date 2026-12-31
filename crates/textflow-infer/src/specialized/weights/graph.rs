@@ -50,7 +50,7 @@ impl Graph {
         ensure!(
             audited_hash(&model.id) == Some(file.sha256.as_str())
                 && file.size == verified.len() as u64,
-            "专用 CPU 尚未适配该模型版本，请选择 RTen"
+            "专用引擎尚未适配该模型版本，请选择 RTen"
         );
         let graph = vocabulary::decode(verified)?;
         ensure!(
@@ -76,7 +76,7 @@ impl Graph {
                 tensor.external_data.is_empty()
                     && tensor.data_location.unwrap_or(DataLocation::DEFAULT)
                         == DataLocation::DEFAULT,
-                "专用 CPU 不接受外部权重文件"
+                "专用引擎不接受外部权重文件"
             );
             ensure!(tensors.insert(name, tensor).is_none(), "ONNX 参数名称重复");
         }
