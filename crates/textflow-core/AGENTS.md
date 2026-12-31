@@ -14,4 +14,4 @@
 
 - `cargo test --locked -p textflow-core --lib` 用独立夹具验证命令与组件。涉及节点和结果表增加 `cargo test --locked -p textflow-core --test table_contract --test composition --test target_planning`。
 - 检查旧项目用 `examples/archive_probe.rs`。将同一探针在基线与当前代码分别用 `cargo build --release --locked -p textflow-core --example archive_probe` 编译。指定 `TEXTFLOW_NATIVE_RESOURCES` 为本次校验过的资源目录，把旧探针的绝对路径作为唯一参数传给新探针。父进程只在临时目录创建项目。分别核对旧表、证据、重导出和新增运行后旧档内容。
-- 成本变化用 `examples/workflow_profile.rs`。输入、线程、构建模式、缓存状态和测量顺序保持可比。最终还要执行根目录工作区与工作流检查。涉及教学、图或窗口时加相应实机回放。
+- 成本变化用 `examples/workflow_profile.rs`。输入、线程、构建模式、缓存状态和测量顺序保持可比。用 `elapsed_ms` 比较整次运行，用 `io` 的输入、快照、导出、打包、落盘和复用计数追查原因。各阶段可能重叠，不能把分段耗时直接相加。最终还要执行根目录工作区与工作流检查。涉及教学、图或窗口时加相应实机回放。

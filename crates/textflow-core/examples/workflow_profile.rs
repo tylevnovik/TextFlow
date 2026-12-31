@@ -1,5 +1,6 @@
 //! Independent samples for paired release builds. Each invocation owns its
 //! temporary workspace. Evidence mode shows rows only from the bundled NTRS project.
+//! Keep IO counters alongside elapsed time. Some steps overlap, so don't sum them.
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -142,6 +143,7 @@ fn main() -> Result<()> {
         "{}",
         json!({"mode":mode,"nodes":g.nodes.len(),"elapsed_ms":elapsed,
         "compute_ms":r["execution_plan"]["total_compute_ms"],
+        "io":&r["execution_plan"]["io"],
         "analysis_hit":r["execution_plan"]["analysis_reuse_source"].is_string(),
         "whole_hit":r["execution_plan"]["result_reuse_source"].is_string(),
         "checkpoint_hits":r["execution_plan"]["checkpoint_hits"].as_object().map_or(0,|m|m.len()),
