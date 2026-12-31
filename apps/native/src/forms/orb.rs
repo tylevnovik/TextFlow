@@ -53,8 +53,10 @@ impl Form {
         {
             studio.orb_form_action(row)
         } else if self.has_role(FormRole::RunComparison)
-            && (self.fields[i].label == "产物记录数"
-                || self.fields[i].label.starts_with("节点与输入变化"))
+            && matches!(
+                self.fields[i].field_role,
+                FieldRole::ArtifactCounts | FieldRole::RunChanges
+            )
         {
             studio.orb_exclusion(row.relative())
         } else {
@@ -225,9 +227,8 @@ impl Form {
             );
         }
         let role = self.role();
-        let label = item.label.as_str();
         if matches!(item.kind, Kind::Info) {
-            return note_purpose(role, label);
+            return note_purpose(role, item.field_role);
         }
         Some(match (role, key) {
             (
@@ -285,20 +286,20 @@ impl Form {
             (FormRole::Mapping, "skip_empty") => {
                 "拼接多列时略过没有内容的字段。例如标题、摘要、关键词中只有摘要为空，勾选后标题与关键词之间只留一个分隔符。"
             }
-            (FormRole::Mapping, k) if k.starts_with("source-") => match label {
-                "年份" => {
+            (FormRole::Mapping, k) if k.starts_with("source-") => match item.field_role {
+                FieldRole::Year => {
                     "选择记录年份的列，供按年统计使用。先核对它指发表年、公布年还是其他年份。没有对应列时可选「不映射」。"
                 }
-                "标题" => {
+                FieldRole::Title => {
                     "选择文章标题所在的列，方便从结果找到原文。若还要让标题参与分词，请把它加入「正文列与拼接顺序」。"
                 }
-                "机构" => {
+                FieldRole::Institution => {
                     "选择记录作者单位、发布机关等机构名称的列，供机构与关键词、主题分析使用。预览时检查名称是否完整。"
                 }
-                "原始正文" => {
+                FieldRole::Body => {
                     "选择存放文章内容的原始列。若还要合并标题或摘要，请在「正文列与拼接顺序」里按行填写。"
                 }
-                "编号" | "文档编号" => {
+                FieldRole::DocumentId => {
                     "选择能对应到原始记录的编号列，方便从导入的文档追溯来源。留意预览中前导零是否完整。"
                 }
                 _ => {
@@ -335,13 +336,17 @@ impl Form {
             (FormRole::NewSheet, "name") => {
                 "可按来源或用途命名，例如「交通短语」，方便区分同类词表和单独停用。"
             }
-            (FormRole::AddEntry | FormRole::EditEntry, "source") if label == "正则表达式" => {
+            (FormRole::AddEntry | FormRole::EditEntry, "source")
+                if item.field_role == FieldRole::Regex =>
+            {
                 "填写要匹配的文本模式。例如 [0-9]+ 匹配一串数字。请先用少量样本检查匹配范围。"
             }
             (FormRole::AddEntry | FormRole::EditEntry, "source") => {
                 "填写原文中实际出现的词或短语。词表类型决定处理方式，例如把「机器学习」加入短语保护表可让它保留为一个词。"
             }
-            (FormRole::AddEntry | FormRole::EditEntry, "target") if label.starts_with("替换为") => {
+            (FormRole::AddEntry | FormRole::EditEntry, "target")
+                if item.field_role == FieldRole::Regex =>
+            {
                 "填写匹配成功后要换成的文字。留空会删除匹配到的内容。"
             }
             (FormRole::AddEntry | FormRole::EditEntry, "target") => {
@@ -456,64 +461,65 @@ fn quick_purpose(key: &str) -> Option<&'static str> {
     })
 }
 
-// Read-only rows have no field key. Their labels, unlike their contents,
-// identify the particular check or snapshot the user points at.
-fn note_purpose(role: &FormRole, label: &str) -> Option<&'static str> {
-    Some(match (role, label) {
-        (FormRole::Mapping, "识别到的原始列") => {
+// Read-only rows have no editor key. Match the semantic field within its form.
+fn note_purpose(role: &FormRole, field: FieldRole) -> Option<&'static str> {
+    Some(match (role, field) {
+        (FormRole::Mapping, FieldRole::SourceColumns) => {
             "这是从预览文件里读出的列名。填正文列时可照着写，若列名被挤在一起，请先检查「读取设置」里的列分隔符。"
         }
-        (FormRole::QuickDetails, "输入指纹 · SHA-256") => {
+        (FormRole::QuickDetails, FieldRole::InputFingerprint) => {
             "这串字符由本次计算的输入生成。即使文档相同，换了词表或统计参数，指纹也可能改变。两次结果有出入时，先核对这三项。"
         }
-        (FormRole::RunDetails, "运行编号") => {
+        (FormRole::RunDetails, FieldRole::RunId) => {
             "用于区分每一次执行。要复核结果，建议同时记录运行编号、工作流版本和词表版本。"
         }
-        (FormRole::RunDetails, "执行范围") => {
+        (FormRole::RunDetails, FieldRole::RunScope) => {
             "核对这次运行处理的范围。若两次统计差异很大，先确认输入的文档范围是否相同。"
         }
-        (FormRole::RunDetails, "工作流版本") => {
+        (FormRole::RunDetails, FieldRole::WorkflowVersion) => {
             "用来核对两次执行时的工作流配置。版本不同时，可检查参数快照确定哪些设置发生了变化。"
         }
-        (FormRole::RunDetails, "词表版本" | "词表内容校验值 · SHA-256") => {
+        (FormRole::RunDetails, FieldRole::DictionaryVersion) => {
             "对照两次运行采用的词表，排查词频变化是否与规则调整有关。"
         }
-        (FormRole::RunDetails, "独立复算文件") => {
+        (FormRole::RunDetails, FieldRole::RequestFile) => {
             "供 TextFlow Compute 复算，包含该次运行的语料和启用的规则。分享前请检查原文与词表内容。"
         }
-        (FormRole::RunDetails, "参数快照") => {
+        (FormRole::RunDetails, FieldRole::Parameters) => {
             "记录这次运行使用的参数。点「定位参数文件」查看当时的设置，方便与当前草稿对照。"
         }
-        (FormRole::RunDetails, "分阶段耗时") => {
+        (FormRole::RunDetails, FieldRole::Timings) => {
             "查看各个处理阶段花了多久，定位耗时较长的步骤。比较两次耗时前也要核对文档数量。"
         }
         (FormRole::WorkflowCheck { .. }, row) => return check_purpose(row),
-        (t, "文件夹") if t.is_receipt() => {
+        (t, FieldRole::ExportDirectory) if t.is_receipt() => {
             "这是本次导出的保存位置。可点「打开文件夹」查看实际生成的文件。"
         }
-        (t, "本次运行未生成") if t.is_receipt() => {
+        (t, FieldRole::MissingFormats) if t.is_receipt() => {
             "核对这次运行是否有可用的数据和输出节点。若缺少格式，可尝试从已保存的数据表重新生成。"
         }
         _ => return None,
     })
 }
 
-fn check_purpose(label: &str) -> Option<&'static str> {
-    Some(match label {
-        s if s.starts_with("输入语料") => {
+fn check_purpose(field: FieldRole) -> Option<&'static str> {
+    Some(match field {
+        FieldRole::ProjectInputs => {
             "比较输入节点选中的篇数与预期是否一致。后面的筛选或抽样还可能改变篇数。若为零，请检查语料和输入范围。"
         }
-        s if s.starts_with("内存预估") => {
+        FieldRole::MemoryEstimate => {
             "这里按输入范围和启用的词表估算冷启动所需内存。关闭窗口后按 Ctrl + Shift + M，可核对实时资源。"
         }
-        "本地模型与加速包" => {
+        FieldRole::ModelRequirements => {
             "检查这条流程会用到哪些本地模型。标有「内置」或「已就绪」的模型可以离线使用，异常时到模型中心校验。"
         }
-        "文件输出" => {
+        FieldRole::FileOutputs => {
             "核对哪些输出节点会生成文件。没有启用文件输出时，结果仍保存在项目中，可稍后从运行记录导出。"
         }
-        "已关闭" => "这些节点不参与本次执行。若缺少预期结果，请检查对应节点及其上游是否启用。",
-        "依赖顺序" => {
+        FieldRole::DisabledNodes => {
+            "这些节点不参与本次执行。若缺少预期结果，请检查对应节点及其上游是否启用。"
+        }
+        FieldRole::ExecutionOrder => {
             "按上游输入和下游输出列出处理顺序。可从前往后检查分析节点是否接到了预期的数据。"
         }
         _ => return None,
@@ -542,7 +548,7 @@ impl Item {
 
 #[cfg(test)]
 mod tests {
-    use super::{Form, FormRole, Item};
+    use super::{FieldRole, Form, FormRole, Item};
 
     #[test]
     fn trial_search_and_input_identity_have_distinct_guidance() {
@@ -575,7 +581,7 @@ mod tests {
                 .contains("搜索不会减少")
         );
         assert!(
-            super::note_purpose(&FormRole::QuickDetails, "输入指纹 · SHA-256")
+            super::note_purpose(&FormRole::QuickDetails, FieldRole::InputFingerprint)
                 .unwrap()
                 .contains("词表")
         );
@@ -644,9 +650,11 @@ mod tests {
             "字段映射与正文",
             vec![
                 Item::line("delimiter", "字段分隔符", "私密字符").hint("留空则直接拼接。"),
-                Item::pick("source-2", "年份", "私密列", vec![]),
+                Item::pick("source-2", "年份", "私密列", vec![])
+                    .with_field(FieldRole::column("year")),
                 Item::flag("required-2", "此列必填", false),
-                Item::pick("source-3", "机构", "私密列", vec![]),
+                Item::pick("source-3", "机构", "私密列", vec![])
+                    .with_field(FieldRole::column("institution")),
             ],
         )
         .with_role(FormRole::Mapping);
@@ -671,9 +679,70 @@ mod tests {
     }
 
     #[test]
+    fn caption_changes_and_same_named_rows_cannot_switch_the_kind_of_advice() {
+        let form = Form::new(
+            "mapping",
+            vec![
+                Item::pick("source-0", "年份", "", vec![]).with_field(FieldRole::Institution),
+                Item::pick("source-1", "年份", "", vec![]),
+            ],
+        )
+        .with_role(FormRole::Mapping);
+        assert!(
+            form.orb_description("source-0", None)
+                .unwrap()
+                .1
+                .contains("作者单位")
+        );
+        assert!(
+            !form
+                .orb_description("source-1", None)
+                .unwrap()
+                .1
+                .contains("发表年")
+        );
+        let form = Form::new(
+            "rule",
+            vec![
+                Item::line("source", "正则表达式", ""),
+                Item::line("target", "改写", "").with_field(FieldRole::Regex),
+            ],
+        )
+        .with_role(FormRole::EditEntry);
+        assert!(
+            !form
+                .orb_description("source", None)
+                .unwrap()
+                .1
+                .contains("文本模式")
+        );
+        assert!(
+            form.orb_description("target", None)
+                .unwrap()
+                .1
+                .contains("留空会删除")
+        );
+
+        let form = Form::new(
+            "run",
+            vec![
+                Item::note("参数快照", "私密路径"),
+                Item::fact(FieldRole::MemoryEstimate, "参数快照", "1"),
+            ],
+        )
+        .with_role(FormRole::RunDetails);
+        for item in &form.fields {
+            assert!(super::note_purpose(form.role(), item.field_role).is_none());
+        }
+    }
+
+    #[test]
     fn run_and_export_help_uses_the_owning_form_and_visible_metadata() {
-        let run = Form::new("运行信息", vec![Item::note("参数快照", "私密路径")])
-            .with_role(FormRole::RunDetails);
+        let run = Form::new(
+            "运行信息",
+            vec![Item::fact(FieldRole::Parameters, "快照文件", "私密路径")],
+        )
+        .with_role(FormRole::RunDetails);
         let (_, info) = run.orb_description(&run.orb_key(0), None).unwrap();
         assert!(info.contains("定位参数文件") && !info.contains("私密"));
         let fields = vec![Item::flag("csv", "独立数据表", true)];

@@ -1,4 +1,5 @@
 use super::*;
+use crate::forms::FieldRole;
 use anyhow::{Context as _, Result, ensure};
 mod diagnostics;
 pub(crate) use diagnostics::Repeat as QuickRepeat;
@@ -523,7 +524,11 @@ impl Studio {
                 },
             ),
             Item::note("机构计数", institution_summary(o)),
-            Item::note("输入指纹 · SHA-256", field(meta, "input_sha256")),
+            Item::fact(
+                FieldRole::InputFingerprint,
+                "输入指纹 · SHA-256",
+                field(meta, "input_sha256"),
+            ),
             Item::note(
                 "引擎",
                 format!(

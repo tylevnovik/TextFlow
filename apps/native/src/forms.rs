@@ -1,6 +1,8 @@
 use super::*;
 mod choices;
 mod comparison;
+mod field;
+pub(crate) use field::FieldRole;
 mod guide;
 mod library;
 mod node;
@@ -84,6 +86,7 @@ pub enum Kind {
 
 #[derive(Clone)]
 pub struct Item {
+    pub(crate) field_role: FieldRole,
     pub key: String,
     pub label: String,
     pub value: String,
@@ -106,6 +109,7 @@ impl Item {
     }
     pub fn line(key: &str, label: &str, value: impl Into<String>) -> Self {
         Self {
+            field_role: FieldRole::General,
             key: key.into(),
             label: label.into(),
             value: value.into(),
@@ -1372,7 +1376,8 @@ impl Studio {
                     if let Some(note) = results::frequency_note(v, key) {
                         return note;
                     }
-                    Item::note(
+                    Item::fact(
+                        FieldRole::column(key),
                         if key == "id" && v.get("doc_id").is_some() && v.get("raw_text").is_some() {
                             "原始编号（id）"
                         } else {

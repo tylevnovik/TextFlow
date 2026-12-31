@@ -1,4 +1,5 @@
 use super::*;
+use crate::forms::FieldRole;
 
 impl Studio {
     /// Explicit inspection is also available before migrating a legacy workflow.
@@ -242,7 +243,8 @@ impl Studio {
         } else if input.has_later_steps {
             coverage.push_str("\n此处只统计输入节点，后续筛选、合并或抽样可能改变入选数量。");
         }
-        let mut items = vec![Item::note(
+        let mut items = vec![Item::fact(
+            FieldRole::ProjectInputs,
             &format!("输入语料  ·  {}", input.label),
             coverage,
         )];
@@ -306,7 +308,7 @@ impl Studio {
                 Ok(budget) => {
                     let plan = forecast.decide(budget);
                     blocked = plan.mode == textflow_core::resources::Mode::Blocked;
-                    items.push(Item::note(
+                    items.push(Item::fact(FieldRole::MemoryEstimate,
                         &format!("内存预估 · {}", plan.label()),
                         format!(
                             "{}\n{}\n按输入范围和启用词表估算冷启动。关闭此窗口后按 Ctrl + Shift + M 查看实时资源。",
@@ -322,7 +324,8 @@ impl Studio {
             }
         }
         if !plan.models.is_empty() {
-            items.push(Item::note(
+            items.push(Item::fact(
+                FieldRole::ModelRequirements,
                 "本地模型与加速包",
                 self.semantic_model_list(&plan.models),
             ));
@@ -370,7 +373,8 @@ impl Studio {
             items.push(Item::note("共享一次词项扫描", groups.join("\n")));
         }
         if !plan.outputs.is_empty() {
-            items.push(Item::note(
+            items.push(Item::fact(
+                FieldRole::FileOutputs,
                 "文件输出",
                 plan.outputs
                     .iter()
@@ -379,15 +383,21 @@ impl Studio {
                     .join("\n"),
             ));
         } else {
-            items.push(Item::note(
+            items.push(Item::fact(
+                FieldRole::FileOutputs,
                 "文件输出",
                 "未启用文件输出节点，结果保存在项目中。",
             ));
         }
         if !plan.skipped.is_empty() {
-            items.push(Item::note("已关闭", plan.skipped.join("、")));
+            items.push(Item::fact(
+                FieldRole::DisabledNodes,
+                "已关闭",
+                plan.skipped.join("、"),
+            ));
         }
-        items.push(Item::note(
+        items.push(Item::fact(
+            FieldRole::ExecutionOrder,
             "依赖顺序",
             plan.levels
                 .iter()

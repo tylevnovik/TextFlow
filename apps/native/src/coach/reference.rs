@@ -1,6 +1,7 @@
 //! Read-only guidance for the three bundled projects. Observe the same
 //! controls and receipts as someone working with the assistant closed.
 use super::{orb::Card, *};
+use crate::forms::FieldRole;
 use overview::tutorial::{self, Focus, Lesson};
 use std::sync::{Arc, Weak};
 
@@ -172,11 +173,10 @@ impl Studio {
         };
         match form.role() {
             FormRole::DocumentDetails => {
-                self.reference_note().is_some()
-                    && item.label == crate::results::column_name("raw_text")
+                self.reference_note().is_some() && item.field_role == FieldRole::Body
             }
             FormRole::RunComparison => {
-                self.reference_note().is_some() && item.label.starts_with("节点与输入变化")
+                self.reference_note().is_some() && item.field_role == FieldRole::RunChanges
             }
             _ => tutorial::active(self).is_some_and(|lesson| {
                 form.node_kind() == Some(lesson.node) && item.key == lesson.parameter
@@ -253,29 +253,22 @@ impl Studio {
         }
         if let Some(editor) = &self.editor {
             if editor.form.has_role(FormRole::DocumentDetails) {
-                let value = |key| {
-                    editor
-                        .form
-                        .fields
-                        .iter()
-                        .find(|item| item.label == crate::results::column_name(key))
-                        .map(|item| item.value.as_str())
-                };
-                if let Some(id) = value("doc_id").filter(|id| !id.is_empty()) {
+                let value = |role| editor.form.document_value(role);
+                if let Some(id) = value(FieldRole::DocumentId).filter(|id| !id.is_empty()) {
                     if self.coach.reference.read != id {
                         self.coach.reference.read = id.to_owned();
                     }
                     // F2 can open this same form directly with its own excerpt.
                     if self.reference_note().is_none()
-                        && let Some(text) = value("raw_text")
+                        && let Some(text) = value(FieldRole::Body)
                     {
                         let note = original_note(
                             lesson,
                             id,
                             text,
-                            value("institution").unwrap_or_default(),
-                            value("year").unwrap_or_default(),
-                            value("extra_metadata").unwrap_or_default(),
+                            value(FieldRole::Institution).unwrap_or_default(),
+                            value(FieldRole::Year).unwrap_or_default(),
+                            value(FieldRole::ExtraMetadata).unwrap_or_default(),
                         );
                         self.attach_reference_note(note);
                     }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::forms::FieldRole;
 mod preview;
 mod targets;
 
@@ -209,6 +210,11 @@ impl Studio {
         let edit = item.is_some();
         let item = item.cloned().unwrap_or_default();
         let kind = self.dict.kind.clone();
+        let entry_kind = if kind == "regex_rules" {
+            FieldRole::Regex
+        } else {
+            FieldRole::General
+        };
         let mut fields = vec![
             Item::line(
                 "source",
@@ -219,6 +225,7 @@ impl Studio {
                 },
                 string(&item["source"]),
             )
+            .with_field(entry_kind)
             .required(),
         ];
         if needs_target(&kind)
@@ -235,7 +242,8 @@ impl Studio {
                     "目标词"
                 },
                 string(&item["target"]),
-            );
+            )
+            .with_field(entry_kind);
             fields.push(if needs_target(&kind) {
                 goal.required()
             } else {

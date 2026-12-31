@@ -1,4 +1,5 @@
 use super::*;
+use crate::forms::FieldRole;
 use textflow_core::result_base;
 mod classification;
 pub(crate) use classification::classification_pending;
@@ -1488,7 +1489,11 @@ impl Studio {
             .filter_map(|f| std::path::Path::new(field(f, "path")).file_name()?.to_str())
             .collect::<Vec<_>>();
         let mut fields = vec![
-            Item::note("文件夹", dir.display().to_string()),
+            Item::fact(
+                FieldRole::ExportDirectory,
+                "文件夹",
+                dir.display().to_string(),
+            ),
             Item::note(
                 "已导出",
                 if names.is_empty() {
@@ -1517,7 +1522,8 @@ impl Studio {
         if !rows(&export["missing_formats"]).is_empty() {
             fields.insert(
                 0,
-                Item::note(
+                Item::fact(
+                    FieldRole::MissingFormats,
                     "本次运行未生成",
                     format!(
                         "{}。{}",

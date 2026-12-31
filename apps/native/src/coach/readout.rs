@@ -719,12 +719,7 @@ pub(crate) fn difference(s: &Studio, course: usize) -> Option<String> {
         .editor
         .as_ref()
         .filter(|e| e.form.has_role(super::FormRole::RunComparison))
-        .and_then(|e| {
-            e.form
-                .fields
-                .iter()
-                .find_map(|f| f.label.strip_prefix("词频核对 · "))
-        });
+        .and_then(|_| s.coach.comparison.as_ref()?.example_term.as_deref());
     let mut summary = compare(
         book.baseline(s)?,
         current,

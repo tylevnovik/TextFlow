@@ -11,6 +11,7 @@ pub(super) struct Comparison {
     project: String,
     first: String,
     latest: String,
+    pub(super) example_term: Option<String>,
 }
 
 impl Bookmark {
@@ -54,6 +55,10 @@ impl Bookmark {
             project: project.to_owned(),
             first: self.first.clone(),
             latest: run.to_owned(),
+            example_term: receipt["frequency_comparison"]["example"]["term"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
         })
     }
 
@@ -352,8 +357,13 @@ mod tests {
             ..Default::default()
         };
         let mut fresh = book.clone();
-        let valid = json!({"project_id":"p", "left_run_id":"first", "right_run_id":"latest"});
+        let valid = json!({"project_id":"p", "left_run_id":"first", "right_run_id":"latest",
+             "frequency_comparison":{"example":{"term":"词频核对 · 高铁"}}});
         let current = book.observe_comparison("p", "latest", &valid);
+        assert_eq!(
+            current.as_ref().unwrap().example_term.as_deref(),
+            Some("词频核对 · 高铁")
+        );
         assert!(book.compared_run("p", "latest", Some(&form), current.as_ref()));
         assert!(!book.compared_run("other", "latest", Some(&form), current.as_ref()));
         assert!(!book.compared_run("p", "newer", Some(&form), current.as_ref()));

@@ -1,6 +1,7 @@
 //! Human-readable receipt for a verified pair of immutable runs.
 mod topics;
 use super::*;
+use crate::forms::FieldRole;
 
 fn words(data: &Value) -> String {
     let items = rows(data);
@@ -227,13 +228,14 @@ pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
         (Some(a), Some(b)) => format!("运行 #{a} → #{b}"),
         _ => "基准 → 对照".to_owned(),
     };
-    let mut fields = vec![Item::note(
+    let mut fields = vec![Item::fact(
+        FieldRole::RunChanges,
         &format!("节点与输入变化 · {pair}"),
         changes(ws, v),
     )];
     let (counts, unchanged) = artifact_counts(&v["artifact_diffs"]);
     if !counts.is_empty() {
-        fields.push(Item::note("产物记录数", counts));
+        fields.push(Item::fact(FieldRole::ArtifactCounts, "产物记录数", counts));
     }
     topics::append(&mut fields, &v["topic_comparison"]);
     let example_row = &v["frequency_comparison"]["example"];
@@ -304,7 +306,7 @@ pub(super) fn fields(ws: &Workspace, v: &Value) -> Vec<Item> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Workspace, example, fields, moves, summary};
+    use super::{FieldRole, Workspace, example, fields, moves, summary};
     use serde_json::{Value, json};
     #[test]
     fn the_same_word_explains_both_denominators_and_project_rank() {
@@ -348,6 +350,8 @@ mod tests {
             "cluster_count_diff":{"left_status":"未计算","right_status":"未计算"}
         });
         let items = fields(&Workspace::default(), &receipt);
+        assert_eq!(items[0].field_role, FieldRole::RunChanges);
+        assert_eq!(items[1].field_role, FieldRole::ArtifactCounts);
         assert_eq!(items[1].label, "产物记录数");
         assert!(items[1].value.starts_with("相似文档    30 → 0    (-30)"));
         assert!(items[1].value.ends_with("未生成 → 2"));

@@ -1,4 +1,5 @@
 use super::*;
+use crate::forms::FieldRole;
 use shell::Confirm;
 use std::time::{SystemTime, UNIX_EPOCH};
 use textflow_core::ingest::*;
@@ -191,7 +192,7 @@ impl Studio {
             .map(string)
             .collect::<std::collections::BTreeSet<_>>();
         let mut form = vec![
-            Item::note("识别到的原始列", available.iter().cloned().collect::<Vec<_>>().join("、")),
+            Item::fact(FieldRole::SourceColumns, "识别到的原始列", available.iter().cloned().collect::<Vec<_>>().join("、")),
             Item::line("body", "正文列与拼接顺序", field_list(draft))
                 .multi(98.)
                 .required()
@@ -237,7 +238,14 @@ impl Studio {
                 "extra_metadata" => "扩展元数据",
                 _ => results::column_name(target),
             };
-            let picker = Item::pick(&format!("source-{i}"), title, current, options).expandable();
+            let role = if target == "id" {
+                FieldRole::DocumentId
+            } else {
+                FieldRole::column(target)
+            };
+            let picker = Item::pick(&format!("source-{i}"), title, current, options)
+                .with_field(role)
+                .expandable();
             form.push(if target == "title" {
                 picker
                     .hint("不映射时用文件名显示。要从正文排除标题，还需从上方正文列表删掉标题列。")

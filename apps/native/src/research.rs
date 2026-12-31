@@ -1,4 +1,5 @@
 use super::*;
+use crate::forms::FieldRole;
 mod evidence;
 mod inspector;
 mod panels;
@@ -374,25 +375,41 @@ impl Studio {
             return;
         };
         let mut fields = vec![
-            Item::note("运行编号", field(r, "run_id")),
-            Item::note("执行范围", field(r, "run_scope_summary")),
+            Item::fact(FieldRole::RunId, "运行编号", field(r, "run_id")),
+            Item::fact(
+                FieldRole::RunScope,
+                "执行范围",
+                field(r, "run_scope_summary"),
+            ),
             Item::note(
                 "起止时间",
                 format!("{}\n{}", field(r, "started_at"), field(r, "ended_at")),
             ),
-            Item::note("工作流版本", string(&r["workflow_hash"])),
-            Item::note("词表版本", string(&r["dictionary_version"])),
+            Item::fact(
+                FieldRole::WorkflowVersion,
+                "工作流版本",
+                string(&r["workflow_hash"]),
+            ),
+            Item::fact(
+                FieldRole::DictionaryVersion,
+                "词表版本",
+                string(&r["dictionary_version"]),
+            ),
         ];
         inspector::resume_notes(&mut fields, r);
         if let Some(digest) = r["execution_plan"]["dictionary_hash"].as_str() {
-            fields.push(Item::note("词表内容校验值 · SHA-256", digest));
+            fields.push(Item::fact(
+                FieldRole::DictionaryVersion,
+                "词表内容校验值 · SHA-256",
+                digest,
+            ));
         }
         let trace = &r["execution_plan"];
         if let Some(request) = trace["request_path"].as_str() {
-            fields.push(Item::note("独立复算文件",format!("{request}\n包含本次语料和启用的规则，可用 TextFlow Compute 复算。分享前请检查原文与词表内容。")));
+            fields.push(Item::fact(FieldRole::RequestFile, "独立复算文件",format!("{request}\n包含本次语料和启用的规则，可用 TextFlow Compute 复算。分享前请检查原文与词表内容。")));
         }
         if let Some(times) = plan::timings(trace) {
-            fields.push(Item::note("分阶段耗时", times));
+            fields.push(Item::fact(FieldRole::Timings, "分阶段耗时", times));
         }
         for (k, label) in [
             ("warnings", "提醒"),
@@ -417,8 +434,11 @@ impl Studio {
         });
         let mut form = Form::new("运行信息", fields).with_role(forms::FormRole::RunDetails);
         if let Some(path) = snapshot {
-            form.fields
-                .push(Item::note("参数快照", path.display().to_string()));
+            form.fields.push(Item::fact(
+                FieldRole::Parameters,
+                "参数快照",
+                path.display().to_string(),
+            ));
             form = form.commit("定位参数文件", move |_, _, _, cx| {
                 cx.reveal_path(&path);
                 Ok(())
