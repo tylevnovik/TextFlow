@@ -19,7 +19,11 @@ struct Sizes {
 
 impl Sizes {
     fn new(m_pad: usize, b_pad: usize, d: usize, out_dim: usize, cls: bool, coop: bool) -> Self {
-        let activations = m_pad * d * 10 + b_pad * d * 2;
+        let activations = if coop {
+            m_pad * d * 2 + b_pad * d
+        } else {
+            m_pad * d * 10 + b_pad * d * 2
+        };
         let half = if coop {
             (m_pad * (d / 4) * 5 + b_pad * (d / 4)) * 8
         } else {
@@ -185,10 +189,14 @@ mod tests {
         let tiled = Sizes::new(64, 64, 512, 512, true, false);
         assert!(coop.act16 > tiled.act16);
         assert_eq!(tiled.act16, 64);
-        assert_eq!(coop.act32, tiled.act32);
+        assert_eq!(tiled.act32, (64 * 512 * 10 + 64 * 512 * 2) * 4);
+        assert_eq!(coop.act32, (64 * 512 * 2 + 64 * 512) * 4);
+        assert!(coop.act32 * 100 <= tiled.act32 * 60);
         assert_eq!(coop.out, 64 * 512 * 4);
         assert!(coop.check(coop.act32).is_ok());
         assert!(coop.check(coop.act32 - 1).is_err());
+        assert!(tiled.check(tiled.act32).is_ok());
+        assert!(tiled.check(tiled.act32 - 1).is_err());
         let mut unaligned = coop;
         unaligned.meta = coop.act32 + 1;
         assert!(unaligned.check(unaligned.meta).is_err());

@@ -47,6 +47,7 @@ const OP_FCONVERT: u32 = 115;
 const OP_BITCAST: u32 = 124;
 const OP_IADD: u32 = 128;
 const OP_FADD: u32 = 129;
+const OP_ISUB: u32 = 130;
 const OP_FSUB: u32 = 131;
 const OP_IMUL: u32 = 132;
 const OP_FMUL: u32 = 133;
@@ -67,6 +68,7 @@ const OP_BRANCH: u32 = 249;
 const OP_BRANCH_CONDITIONAL: u32 = 250;
 const OP_RETURN: u32 = 253;
 const OP_GROUP_NON_UNIFORM_FADD: u32 = 350;
+const OP_GROUP_NON_UNIFORM_FMAX: u32 = 358;
 const OP_TYPE_COOP_MAT_KHR: u32 = 4456;
 const OP_COOP_MAT_LOAD_KHR: u32 = 4457;
 const OP_COOP_MAT_STORE_KHR: u32 = 4458;
@@ -1780,7 +1782,6 @@ pub(super) fn emit_flash_attn_varlen(
     let c_11 = s.cu32(t_u32, 11);
     let c_12 = s.cu32(t_u32, 12);
     let c_32 = s.cu32(t_u32, 32);
-    let c_64 = s.cu32(t_u32, 64);
     let c_f0 = s.cf32(t_f32, 0.0);
     let c_f1 = s.cf32(t_f32, 1.0);
     let c_fneg = s.cf32(t_f32, -1e30);
@@ -1796,7 +1797,6 @@ pub(super) fn emit_flash_attn_varlen(
     let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, 14);
 
     let (v_red, t_pf32_wg) = s.wg_array(t_f32, c_32);
-    let (v_out_lds, _) = s.wg_array(t_f32, c_64);
 
     let t_pvu3_in = s.alloc();
     Spv::emit(&mut s.types, OP_TYPE_POINTER, &[t_pvu3_in, SC_INPUT, t_vu3]);
@@ -1886,172 +1886,142 @@ pub(super) fn emit_flash_attn_varlen(
     let s_len = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, li_i);
     let s_end = s.iadd(t_u32, s_start, s_len);
 
-    let lane_hi = s.iadd(t_u32, lane, c_32);
-    let has_lo = s.ult(t_bool, lane, r_h);
-    let has_hi = s.ult(t_bool, lane_hi, r_h);
-
-    let q_base = if cls_only {
-        let qd = s.imul(t_u32, q_idx, d);
-        let t0 = s.iadd(t_u32, r_off_qcls, qd);
-        s.iadd(t_u32, t0, head_off)
-    } else {
-        let two_d = s.shl(t_u32, d, c_1);
-        let qs = s.imul(t_u32, q_idx, r_stride);
-        let t0 = s.iadd(t_u32, qs, two_d);
-        let t1 = s.iadd(t_u32, r_off_proj, t0);
-        s.iadd(t_u32, t1, head_off)
-    };
-
-    let q0 = cond_load_f32(
-        &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_lo, q_base, lane, c_f0,
-    );
-    let q1 = cond_load_f32(
-        &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_hi, q_base, lane_hi, c_f0,
-    );
-
-    let lbl_pre = s.alloc();
-    let lbl_hdr = s.alloc();
-    let lbl_body = s.alloc();
-    let lbl_cont = s.alloc();
-    let lbl_fin = s.alloc();
-    s.op_f(OP_BRANCH, &[lbl_pre]);
-    s.op_f(OP_LABEL, &[lbl_pre]);
-    s.op_f(OP_BRANCH, &[lbl_hdr]);
-
-    s.op_f(OP_LABEL, &[lbl_hdr]);
-    let phi_k = s.alloc();
-    let phi_m = s.alloc();
-    let phi_l = s.alloc();
-    let phi_o0 = s.alloc();
-    let phi_o1 = s.alloc();
-    let k_next = s.alloc();
-    let m_next = s.alloc();
-    let l_next = s.alloc();
-    let o0_next = s.alloc();
-    let o1_next = s.alloc();
-
-    s.op_f(OP_PHI, &[t_u32, phi_k, s_start, lbl_pre, k_next, lbl_cont]);
-    s.op_f(OP_PHI, &[t_f32, phi_m, c_fneg, lbl_pre, m_next, lbl_cont]);
-    s.op_f(OP_PHI, &[t_f32, phi_l, c_f0, lbl_pre, l_next, lbl_cont]);
-    s.op_f(OP_PHI, &[t_f32, phi_o0, c_f0, lbl_pre, o0_next, lbl_cont]);
-    s.op_f(OP_PHI, &[t_f32, phi_o1, c_f0, lbl_pre, o1_next, lbl_cont]);
-    let cond = s.ult(t_bool, phi_k, s_end);
-    s.op_f(OP_LOOP_MERGE, &[lbl_fin, lbl_cont, 0]);
-    s.op_f(OP_BRANCH_CONDITIONAL, &[cond, lbl_body, lbl_fin]);
-
-    s.op_f(OP_LABEL, &[lbl_body]);
-    let ks = s.imul(t_u32, phi_k, r_stride);
-    let pks = s.iadd(t_u32, r_off_proj, ks);
-    let k_base = s.iadd(t_u32, pks, head_off);
-    let v_base = s.iadd(t_u32, k_base, d);
-    let k0 = cond_load_f32(
-        &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_lo, k_base, lane, c_f0,
-    );
-    let k1 = cond_load_f32(
-        &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_hi, k_base, lane_hi, c_f0,
-    );
-    let p0 = s.fmul(t_f32, q0, k0);
-    let p1 = s.fmul(t_f32, q1, k1);
-    let prod = s.fadd(t_f32, p0, p1);
-
-    let dot = if subgroup_reduce {
-        // Execution=Scope::Subgroup (c_3, <id>), GroupOperation=Reduce (0, literal).
-        s.res(OP_GROUP_NON_UNIFORM_FADD, t_f32, &[c_3, 0, prod])
-    } else {
-        s.st_wg(t_pf32_wg, v_red, lane, prod);
-        s.barrier_wg(t_u32);
-        for step in [16u32, 8, 4, 2, 1] {
-            let sc = s.cu32(t_u32, step);
-            let active = s.ult(t_bool, lane, sc);
-            let l_do = s.alloc();
-            let l_af = s.alloc();
-            s.op_f(OP_SELECTION_MERGE, &[l_af, 0]);
-            s.op_f(OP_BRANCH_CONDITIONAL, &[active, l_do, l_af]);
-            s.op_f(OP_LABEL, &[l_do]);
-            let va = s.ld_wg(t_f32, t_pf32_wg, v_red, lane);
-            let lb = s.iadd(t_u32, lane, sc);
-            let vb = s.ld_wg(t_f32, t_pf32_wg, v_red, lb);
-            let s_ab = s.fadd(t_f32, va, vb);
-            s.st_wg(t_pf32_wg, v_red, lane, s_ab);
-            s.op_f(OP_BRANCH, &[l_af]);
-            s.op_f(OP_LABEL, &[l_af]);
-            s.barrier_wg(t_u32);
-        }
-        let d0 = s.ld_wg(t_f32, t_pf32_wg, v_red, c_0);
-        s.barrier_wg(t_u32);
-        d0
-    };
-    let score = s.fmul(t_f32, dot, r_scale);
-    let mn = s.ext_f(glsl, t_f32, GLSL_FMAX, &[phi_m, score]);
-    let dm = s.fsub(t_f32, phi_m, mn);
-    let dml = s.fmul(t_f32, dm, c_log2e);
-    let alpha = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dml]);
-    let ds = s.fsub(t_f32, score, mn);
-    let dsl = s.fmul(t_f32, ds, c_log2e);
-    let p = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dsl]);
-    let v0 = cond_load_f32(
-        &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_lo, v_base, lane, c_f0,
-    );
-    let v1 = cond_load_f32(
-        &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_hi, v_base, lane_hi, c_f0,
-    );
-    let la = s.fmul(t_f32, phi_l, alpha);
-    s.op_f(OP_FADD, &[t_f32, l_next, la, p]);
-    let oa0 = s.fmul(t_f32, phi_o0, alpha);
-    let pv0 = s.fmul(t_f32, p, v0);
-    s.op_f(OP_FADD, &[t_f32, o0_next, oa0, pv0]);
-    let oa1 = s.fmul(t_f32, phi_o1, alpha);
-    let pv1 = s.fmul(t_f32, p, v1);
-    s.op_f(OP_FADD, &[t_f32, o1_next, oa1, pv1]);
-    s.op_f(OP_FADD, &[t_f32, m_next, mn, c_f0]);
-    s.op_f(OP_BRANCH, &[lbl_cont]);
-
-    s.op_f(OP_LABEL, &[lbl_cont]);
-    s.op_f(OP_IADD, &[t_u32, k_next, phi_k, c_1]);
-    s.op_f(OP_BRANCH, &[lbl_hdr]);
-
-    s.op_f(OP_LABEL, &[lbl_fin]);
-    let inv_l = s.fdiv(t_f32, c_f1, phi_l);
-    let out0 = s.fmul(t_f32, phi_o0, inv_l);
-    let out1 = s.fmul(t_f32, phi_o1, inv_l);
     if write_f16 {
-        let lbl_s0 = s.alloc();
-        let lbl_s0e = s.alloc();
-        s.op_f(OP_SELECTION_MERGE, &[lbl_s0e, 0]);
-        s.op_f(OP_BRANCH_CONDITIONAL, &[has_lo, lbl_s0, lbl_s0e]);
-        s.op_f(OP_LABEL, &[lbl_s0]);
-        s.st_wg(t_pf32_wg, v_out_lds, lane, out0);
-        s.op_f(OP_BRANCH, &[lbl_s0e]);
-        s.op_f(OP_LABEL, &[lbl_s0e]);
+        let h0 = s.res(OP_FCONVERT, t_f16, &[c_f0]);
+        let hv0 = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &[h0, h0, h0, h0]);
+        let r_stride4 = s.shr(t_u32, r_stride, c_2);
+        let two_d4 = s.shl(t_u32, d4, c_1);
+        let head_off4 = s.imul(t_u32, head, h4);
+        let has_v4 = s.ult(t_bool, lane, h4);
+        let q_base4 = if cls_only {
+            let qd4 = s.imul(t_u32, q_idx, d4);
+            let t0 = s.iadd(t_u32, r_off_qcls, qd4);
+            s.iadd(t_u32, t0, head_off4)
+        } else {
+            let qs4 = s.imul(t_u32, q_idx, r_stride4);
+            let t0 = s.iadd(t_u32, qs4, two_d4);
+            let t1 = s.iadd(t_u32, r_off_proj, t0);
+            s.iadd(t_u32, t1, head_off4)
+        };
+        let qv4 = cond_load_vf16_4(
+            &mut s, t_u32, t_vf16_4, t_pv4_sb, v_act16, c_0, has_v4, q_base4, lane, hv0,
+        );
+        let qf: [u32; 4] = std::array::from_fn(|k| {
+            let h = s.res(OP_COMPOSITE_EXTRACT, t_f16, &[qv4, k as u32]);
+            s.res(OP_FCONVERT, t_f32, &[h])
+        });
 
-        let lbl_s1 = s.alloc();
-        let lbl_s1e = s.alloc();
-        s.op_f(OP_SELECTION_MERGE, &[lbl_s1e, 0]);
-        s.op_f(OP_BRANCH_CONDITIONAL, &[has_hi, lbl_s1, lbl_s1e]);
-        s.op_f(OP_LABEL, &[lbl_s1]);
-        s.st_wg(t_pf32_wg, v_out_lds, lane_hi, out1);
-        s.op_f(OP_BRANCH, &[lbl_s1e]);
-        s.op_f(OP_LABEL, &[lbl_s1e]);
+        let lbl_pre = s.alloc();
+        let lbl_hdr = s.alloc();
+        let lbl_body = s.alloc();
+        let lbl_cont = s.alloc();
+        let lbl_fin = s.alloc();
+        s.op_f(OP_BRANCH, &[lbl_pre]);
+        s.op_f(OP_LABEL, &[lbl_pre]);
+        s.op_f(OP_BRANCH, &[lbl_hdr]);
 
-        s.barrier_wg(t_u32);
-        let in_h4 = s.ult(t_bool, lane, h4);
+        s.op_f(OP_LABEL, &[lbl_hdr]);
+        let phi_k = s.alloc();
+        let phi_m = s.alloc();
+        let phi_l = s.alloc();
+        let phi_o = [s.alloc(), s.alloc(), s.alloc(), s.alloc()];
+        let k_next = s.alloc();
+        let m_next = s.alloc();
+        let l_next = s.alloc();
+        let o_next = [s.alloc(), s.alloc(), s.alloc(), s.alloc()];
+
+        s.op_f(OP_PHI, &[t_u32, phi_k, s_start, lbl_pre, k_next, lbl_cont]);
+        s.op_f(OP_PHI, &[t_f32, phi_m, c_fneg, lbl_pre, m_next, lbl_cont]);
+        s.op_f(OP_PHI, &[t_f32, phi_l, c_f0, lbl_pre, l_next, lbl_cont]);
+        for i in 0..4 {
+            s.op_f(
+                OP_PHI,
+                &[t_f32, phi_o[i], c_f0, lbl_pre, o_next[i], lbl_cont],
+            );
+        }
+        let cond = s.ult(t_bool, phi_k, s_end);
+        s.op_f(OP_LOOP_MERGE, &[lbl_fin, lbl_cont, 0]);
+        s.op_f(OP_BRANCH_CONDITIONAL, &[cond, lbl_body, lbl_fin]);
+
+        s.op_f(OP_LABEL, &[lbl_body]);
+        let ks4 = s.imul(t_u32, phi_k, r_stride4);
+        let pks4 = s.iadd(t_u32, r_off_proj, ks4);
+        let k_base4 = s.iadd(t_u32, pks4, head_off4);
+        let v_base4 = s.iadd(t_u32, k_base4, d4);
+        let kv4 = cond_load_vf16_4(
+            &mut s, t_u32, t_vf16_4, t_pv4_sb, v_act16, c_0, has_v4, k_base4, lane, hv0,
+        );
+        let mut prod = c_f0;
+        for (k, &qfk) in qf.iter().enumerate() {
+            let kh = s.res(OP_COMPOSITE_EXTRACT, t_f16, &[kv4, k as u32]);
+            let kf = s.res(OP_FCONVERT, t_f32, &[kh]);
+            let pk = s.fmul(t_f32, qfk, kf);
+            prod = if k == 0 { pk } else { s.fadd(t_f32, prod, pk) };
+        }
+        let dot = if subgroup_reduce {
+            s.res(OP_GROUP_NON_UNIFORM_FADD, t_f32, &[c_3, 0, prod])
+        } else {
+            s.st_wg(t_pf32_wg, v_red, lane, prod);
+            s.barrier_wg(t_u32);
+            for step in [16u32, 8, 4, 2, 1] {
+                let sc = s.cu32(t_u32, step);
+                let active = s.ult(t_bool, lane, sc);
+                let l_do = s.alloc();
+                let l_af = s.alloc();
+                s.op_f(OP_SELECTION_MERGE, &[l_af, 0]);
+                s.op_f(OP_BRANCH_CONDITIONAL, &[active, l_do, l_af]);
+                s.op_f(OP_LABEL, &[l_do]);
+                let va = s.ld_wg(t_f32, t_pf32_wg, v_red, lane);
+                let lb = s.iadd(t_u32, lane, sc);
+                let vb = s.ld_wg(t_f32, t_pf32_wg, v_red, lb);
+                let s_ab = s.fadd(t_f32, va, vb);
+                s.st_wg(t_pf32_wg, v_red, lane, s_ab);
+                s.op_f(OP_BRANCH, &[l_af]);
+                s.op_f(OP_LABEL, &[l_af]);
+                s.barrier_wg(t_u32);
+            }
+            let d0 = s.ld_wg(t_f32, t_pf32_wg, v_red, c_0);
+            s.barrier_wg(t_u32);
+            d0
+        };
+        let score = s.fmul(t_f32, dot, r_scale);
+        let mn = s.ext_f(glsl, t_f32, GLSL_FMAX, &[phi_m, score]);
+        let dm = s.fsub(t_f32, phi_m, mn);
+        let dml = s.fmul(t_f32, dm, c_log2e);
+        let alpha = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dml]);
+        let ds = s.fsub(t_f32, score, mn);
+        let dsl = s.fmul(t_f32, ds, c_log2e);
+        let p = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dsl]);
+        let vv4 = cond_load_vf16_4(
+            &mut s, t_u32, t_vf16_4, t_pv4_sb, v_act16, c_0, has_v4, v_base4, lane, hv0,
+        );
+        let la = s.fmul(t_f32, phi_l, alpha);
+        s.op_f(OP_FADD, &[t_f32, l_next, la, p]);
+        for k in 0..4 {
+            let vh = s.res(OP_COMPOSITE_EXTRACT, t_f16, &[vv4, k as u32]);
+            let vf = s.res(OP_FCONVERT, t_f32, &[vh]);
+            let oa = s.fmul(t_f32, phi_o[k], alpha);
+            let pv = s.fmul(t_f32, p, vf);
+            s.op_f(OP_FADD, &[t_f32, o_next[k], oa, pv]);
+        }
+        s.op_f(OP_FADD, &[t_f32, m_next, mn, c_f0]);
+        s.op_f(OP_BRANCH, &[lbl_cont]);
+
+        s.op_f(OP_LABEL, &[lbl_cont]);
+        s.op_f(OP_IADD, &[t_u32, k_next, phi_k, c_1]);
+        s.op_f(OP_BRANCH, &[lbl_hdr]);
+
+        s.op_f(OP_LABEL, &[lbl_fin]);
+        let inv_l = s.fdiv(t_f32, c_f1, phi_l);
         let lbl_w = s.alloc();
         let lbl_we = s.alloc();
         s.op_f(OP_SELECTION_MERGE, &[lbl_we, 0]);
-        s.op_f(OP_BRANCH_CONDITIONAL, &[in_h4, lbl_w, lbl_we]);
+        s.op_f(OP_BRANCH_CONDITIONAL, &[has_v4, lbl_w, lbl_we]);
         s.op_f(OP_LABEL, &[lbl_w]);
-        let j0 = s.shl(t_u32, lane, c_2);
-        let mut hs = [0u32; 4];
-        for k in 0..4u32 {
-            let jk = if k == 0 {
-                j0
-            } else {
-                let kc = s.cu32(t_u32, k);
-                s.iadd(t_u32, j0, kc)
-            };
-            let f = s.ld_wg(t_f32, t_pf32_wg, v_out_lds, jk);
-            hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, f);
-        }
+        let hs: [u32; 4] = std::array::from_fn(|k| {
+            let f = s.fmul(t_f32, phi_o[k], inv_l);
+            s.f32_to_f16_clamped(glsl, t_f32, t_f16, f)
+        });
         let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
         let qd4 = s.imul(t_u32, q_idx, d4);
         let hh4 = s.imul(t_u32, head, h4);
@@ -2062,6 +2032,133 @@ pub(super) fn emit_flash_attn_varlen(
         s.op_f(OP_BRANCH, &[lbl_we]);
         s.op_f(OP_LABEL, &[lbl_we]);
     } else {
+        let lane_hi = s.iadd(t_u32, lane, c_32);
+        let has_lo = s.ult(t_bool, lane, r_h);
+        let has_hi = s.ult(t_bool, lane_hi, r_h);
+
+        let q_base = if cls_only {
+            let qd = s.imul(t_u32, q_idx, d);
+            let t0 = s.iadd(t_u32, r_off_qcls, qd);
+            s.iadd(t_u32, t0, head_off)
+        } else {
+            let two_d = s.shl(t_u32, d, c_1);
+            let qs = s.imul(t_u32, q_idx, r_stride);
+            let t0 = s.iadd(t_u32, qs, two_d);
+            let t1 = s.iadd(t_u32, r_off_proj, t0);
+            s.iadd(t_u32, t1, head_off)
+        };
+
+        let q0 = cond_load_f32(
+            &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_lo, q_base, lane, c_f0,
+        );
+        let q1 = cond_load_f32(
+            &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_hi, q_base, lane_hi, c_f0,
+        );
+
+        let lbl_pre = s.alloc();
+        let lbl_hdr = s.alloc();
+        let lbl_body = s.alloc();
+        let lbl_cont = s.alloc();
+        let lbl_fin = s.alloc();
+        s.op_f(OP_BRANCH, &[lbl_pre]);
+        s.op_f(OP_LABEL, &[lbl_pre]);
+        s.op_f(OP_BRANCH, &[lbl_hdr]);
+
+        s.op_f(OP_LABEL, &[lbl_hdr]);
+        let phi_k = s.alloc();
+        let phi_m = s.alloc();
+        let phi_l = s.alloc();
+        let phi_o0 = s.alloc();
+        let phi_o1 = s.alloc();
+        let k_next = s.alloc();
+        let m_next = s.alloc();
+        let l_next = s.alloc();
+        let o0_next = s.alloc();
+        let o1_next = s.alloc();
+
+        s.op_f(OP_PHI, &[t_u32, phi_k, s_start, lbl_pre, k_next, lbl_cont]);
+        s.op_f(OP_PHI, &[t_f32, phi_m, c_fneg, lbl_pre, m_next, lbl_cont]);
+        s.op_f(OP_PHI, &[t_f32, phi_l, c_f0, lbl_pre, l_next, lbl_cont]);
+        s.op_f(OP_PHI, &[t_f32, phi_o0, c_f0, lbl_pre, o0_next, lbl_cont]);
+        s.op_f(OP_PHI, &[t_f32, phi_o1, c_f0, lbl_pre, o1_next, lbl_cont]);
+        let cond = s.ult(t_bool, phi_k, s_end);
+        s.op_f(OP_LOOP_MERGE, &[lbl_fin, lbl_cont, 0]);
+        s.op_f(OP_BRANCH_CONDITIONAL, &[cond, lbl_body, lbl_fin]);
+
+        s.op_f(OP_LABEL, &[lbl_body]);
+        let ks = s.imul(t_u32, phi_k, r_stride);
+        let pks = s.iadd(t_u32, r_off_proj, ks);
+        let k_base = s.iadd(t_u32, pks, head_off);
+        let v_base = s.iadd(t_u32, k_base, d);
+        let k0 = cond_load_f32(
+            &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_lo, k_base, lane, c_f0,
+        );
+        let k1 = cond_load_f32(
+            &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_hi, k_base, lane_hi, c_f0,
+        );
+        let p0 = s.fmul(t_f32, q0, k0);
+        let p1 = s.fmul(t_f32, q1, k1);
+        let prod = s.fadd(t_f32, p0, p1);
+
+        let dot = if subgroup_reduce {
+            s.res(OP_GROUP_NON_UNIFORM_FADD, t_f32, &[c_3, 0, prod])
+        } else {
+            s.st_wg(t_pf32_wg, v_red, lane, prod);
+            s.barrier_wg(t_u32);
+            for step in [16u32, 8, 4, 2, 1] {
+                let sc = s.cu32(t_u32, step);
+                let active = s.ult(t_bool, lane, sc);
+                let l_do = s.alloc();
+                let l_af = s.alloc();
+                s.op_f(OP_SELECTION_MERGE, &[l_af, 0]);
+                s.op_f(OP_BRANCH_CONDITIONAL, &[active, l_do, l_af]);
+                s.op_f(OP_LABEL, &[l_do]);
+                let va = s.ld_wg(t_f32, t_pf32_wg, v_red, lane);
+                let lb = s.iadd(t_u32, lane, sc);
+                let vb = s.ld_wg(t_f32, t_pf32_wg, v_red, lb);
+                let s_ab = s.fadd(t_f32, va, vb);
+                s.st_wg(t_pf32_wg, v_red, lane, s_ab);
+                s.op_f(OP_BRANCH, &[l_af]);
+                s.op_f(OP_LABEL, &[l_af]);
+                s.barrier_wg(t_u32);
+            }
+            let d0 = s.ld_wg(t_f32, t_pf32_wg, v_red, c_0);
+            s.barrier_wg(t_u32);
+            d0
+        };
+        let score = s.fmul(t_f32, dot, r_scale);
+        let mn = s.ext_f(glsl, t_f32, GLSL_FMAX, &[phi_m, score]);
+        let dm = s.fsub(t_f32, phi_m, mn);
+        let dml = s.fmul(t_f32, dm, c_log2e);
+        let alpha = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dml]);
+        let ds = s.fsub(t_f32, score, mn);
+        let dsl = s.fmul(t_f32, ds, c_log2e);
+        let p = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dsl]);
+        let v0 = cond_load_f32(
+            &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_lo, v_base, lane, c_f0,
+        );
+        let v1 = cond_load_f32(
+            &mut s, t_u32, t_f32, t_bool, t_pf32_sb, v_act32, c_0, has_hi, v_base, lane_hi, c_f0,
+        );
+        let la = s.fmul(t_f32, phi_l, alpha);
+        s.op_f(OP_FADD, &[t_f32, l_next, la, p]);
+        let oa0 = s.fmul(t_f32, phi_o0, alpha);
+        let pv0 = s.fmul(t_f32, p, v0);
+        s.op_f(OP_FADD, &[t_f32, o0_next, oa0, pv0]);
+        let oa1 = s.fmul(t_f32, phi_o1, alpha);
+        let pv1 = s.fmul(t_f32, p, v1);
+        s.op_f(OP_FADD, &[t_f32, o1_next, oa1, pv1]);
+        s.op_f(OP_FADD, &[t_f32, m_next, mn, c_f0]);
+        s.op_f(OP_BRANCH, &[lbl_cont]);
+
+        s.op_f(OP_LABEL, &[lbl_cont]);
+        s.op_f(OP_IADD, &[t_u32, k_next, phi_k, c_1]);
+        s.op_f(OP_BRANCH, &[lbl_hdr]);
+
+        s.op_f(OP_LABEL, &[lbl_fin]);
+        let inv_l = s.fdiv(t_f32, c_f1, phi_l);
+        let out0 = s.fmul(t_f32, phi_o0, inv_l);
+        let out1 = s.fmul(t_f32, phi_o1, inv_l);
         let qd = s.imul(t_u32, q_idx, d);
         let t0 = s.iadd(t_u32, r_off_out32, qd);
         let base = s.iadd(t_u32, t0, head_off);
@@ -2451,6 +2548,33 @@ fn cond_load_f32(
     s.res(OP_PHI, t_f32, &[v, l_yes, fallback, l_no])
 }
 
+fn cond_load_vf16_4(
+    s: &mut Spv,
+    t_u32: u32,
+    t_vf16_4: u32,
+    t_pv4_sb: u32,
+    buf: u32,
+    c_0: u32,
+    cond: u32,
+    base: u32,
+    off: u32,
+    fallback: u32,
+) -> u32 {
+    let l_yes = s.alloc();
+    let l_no = s.alloc();
+    let l_m = s.alloc();
+    s.op_f(OP_SELECTION_MERGE, &[l_m, 0]);
+    s.op_f(OP_BRANCH_CONDITIONAL, &[cond, l_yes, l_no]);
+    s.op_f(OP_LABEL, &[l_yes]);
+    let idx = s.iadd(t_u32, base, off);
+    let v = s.ld_sb(t_vf16_4, t_pv4_sb, buf, c_0, idx);
+    s.op_f(OP_BRANCH, &[l_m]);
+    s.op_f(OP_LABEL, &[l_no]);
+    s.op_f(OP_BRANCH, &[l_m]);
+    s.op_f(OP_LABEL, &[l_m]);
+    s.res(OP_PHI, t_vf16_4, &[v, l_yes, fallback, l_no])
+}
+
 fn emit_for_step(
     s: &mut Spv,
     t_u32: u32,
@@ -2761,10 +2885,6 @@ pub(super) fn emit_flash_attn_tiled(write_f16: bool) -> Vec<u32> {
     let lbl_pre = s.alloc();
     let lbl_ohdr = s.alloc();
     let lbl_obody = s.alloc();
-    let lbl_ihdr = s.alloc();
-    let lbl_ibody = s.alloc();
-    let lbl_icont = s.alloc();
-    let lbl_iafter = s.alloc();
     let lbl_ocont = s.alloc();
     let lbl_fin = s.alloc();
     s.op_f(OP_BRANCH, &[lbl_pre]);
@@ -2778,25 +2898,16 @@ pub(super) fn emit_flash_attn_tiled(write_f16: bool) -> Vec<u32> {
     let phi_o0 = s.alloc();
     let phi_o1 = s.alloc();
     let kb_next = s.alloc();
-    let in_phi_m = s.alloc();
-    let in_phi_l = s.alloc();
-    let in_phi_o0 = s.alloc();
-    let in_phi_o1 = s.alloc();
+    let m_next = s.alloc();
+    let l_next = s.alloc();
+    let o0_next = s.alloc();
+    let o1_next = s.alloc();
 
     s.op_f(OP_PHI, &[t_u32, phi_kb, c_0, lbl_pre, kb_next, lbl_ocont]);
-    s.op_f(
-        OP_PHI,
-        &[t_f32, phi_m, c_fneg, lbl_pre, in_phi_m, lbl_ocont],
-    );
-    s.op_f(OP_PHI, &[t_f32, phi_l, c_f0, lbl_pre, in_phi_l, lbl_ocont]);
-    s.op_f(
-        OP_PHI,
-        &[t_f32, phi_o0, c_f0, lbl_pre, in_phi_o0, lbl_ocont],
-    );
-    s.op_f(
-        OP_PHI,
-        &[t_f32, phi_o1, c_f0, lbl_pre, in_phi_o1, lbl_ocont],
-    );
+    s.op_f(OP_PHI, &[t_f32, phi_m, c_fneg, lbl_pre, m_next, lbl_ocont]);
+    s.op_f(OP_PHI, &[t_f32, phi_l, c_f0, lbl_pre, l_next, lbl_ocont]);
+    s.op_f(OP_PHI, &[t_f32, phi_o0, c_f0, lbl_pre, o0_next, lbl_ocont]);
+    s.op_f(OP_PHI, &[t_f32, phi_o1, c_f0, lbl_pre, o1_next, lbl_ocont]);
     let o_cond = s.ult(t_bool, phi_kb, s_len);
     s.op_f(OP_LOOP_MERGE, &[lbl_fin, lbl_ocont, 0]);
     s.op_f(OP_BRANCH_CONDITIONAL, &[o_cond, lbl_obody, lbl_fin]);
@@ -2830,80 +2941,67 @@ pub(super) fn emit_flash_attn_tiled(write_f16: bool) -> Vec<u32> {
     }
     s.barrier_wg(t_u32);
 
-    let rem = s.bin(130, t_u32, s_len, phi_kb); // OpISub
+    let rem = s.bin(OP_ISUB, t_u32, s_len, phi_kb);
     let rem_lt16 = s.ult(t_bool, rem, c_16);
     let tile_len = s.res(OP_SELECT, t_u32, &[rem_lt16, rem, c_16]);
-    let lbl_ipre = s.alloc();
-    s.op_f(OP_BRANCH, &[lbl_ipre]);
-    s.op_f(OP_LABEL, &[lbl_ipre]);
-    s.op_f(OP_BRANCH, &[lbl_ihdr]);
 
-    s.op_f(OP_LABEL, &[lbl_ihdr]);
-    let phi_tk = s.alloc();
-    let tk_next = s.alloc();
-    let m_next = s.alloc();
-    let l_next = s.alloc();
-    let o0_next = s.alloc();
-    let o1_next = s.alloc();
+    // Bc = 16 block-max and single rescaling per tile.
+    let mut scores = [c_fneg; 16];
+    let mut m_blk = c_fneg;
+    for tk in 0..16u32 {
+        let tk_c = s.cu32(t_u32, tk);
+        let tk_64 = s.cu32(t_u32, tk * 64);
+        let idx_lo = s.iadd(t_u32, tk_64, lane);
+        let idx_hi = s.iadd(t_u32, tk_64, lane_hi);
+        let k0 = s.ld_wg(t_f32, t_pf32_wg, v_k_lds, idx_lo);
+        let k1 = s.ld_wg(t_f32, t_pf32_wg, v_k_lds, idx_hi);
+        let p0 = s.fmul(t_f32, q0, k0);
+        let p1 = s.fmul(t_f32, q1, k1);
+        let prod = s.fadd(t_f32, p0, p1);
+        let dot = s.res(OP_GROUP_NON_UNIFORM_FADD, t_f32, &[c_3, 0, prod]);
+        let raw_score = s.fmul(t_f32, dot, r_scale);
+        let tk_ok = s.ult(t_bool, tk_c, tile_len);
+        let sc = s.res(OP_SELECT, t_f32, &[tk_ok, raw_score, c_fneg]);
+        scores[tk as usize] = sc;
+        m_blk = if tk == 0 {
+            sc
+        } else {
+            s.ext_f(glsl, t_f32, GLSL_FMAX, &[m_blk, sc])
+        };
+    }
 
-    s.op_f(OP_PHI, &[t_u32, phi_tk, c_0, lbl_ipre, tk_next, lbl_icont]);
-    s.op_f(
-        OP_PHI,
-        &[t_f32, in_phi_m, phi_m, lbl_ipre, m_next, lbl_icont],
-    );
-    s.op_f(
-        OP_PHI,
-        &[t_f32, in_phi_l, phi_l, lbl_ipre, l_next, lbl_icont],
-    );
-    s.op_f(
-        OP_PHI,
-        &[t_f32, in_phi_o0, phi_o0, lbl_ipre, o0_next, lbl_icont],
-    );
-    s.op_f(
-        OP_PHI,
-        &[t_f32, in_phi_o1, phi_o1, lbl_ipre, o1_next, lbl_icont],
-    );
-    let i_cond = s.ult(t_bool, phi_tk, tile_len);
-    s.op_f(OP_LOOP_MERGE, &[lbl_iafter, lbl_icont, 0]);
-    s.op_f(OP_BRANCH_CONDITIONAL, &[i_cond, lbl_ibody, lbl_iafter]);
-
-    s.op_f(OP_LABEL, &[lbl_ibody]);
-    let tk_64 = s.imul(t_u32, phi_tk, c_64);
-    let idx_lo = s.iadd(t_u32, tk_64, lane);
-    let idx_hi = s.iadd(t_u32, tk_64, lane_hi);
-    let k0 = s.ld_wg(t_f32, t_pf32_wg, v_k_lds, idx_lo);
-    let k1 = s.ld_wg(t_f32, t_pf32_wg, v_k_lds, idx_hi);
-    let p0 = s.fmul(t_f32, q0, k0);
-    let p1 = s.fmul(t_f32, q1, k1);
-    let prod = s.fadd(t_f32, p0, p1);
-    let dot = s.res(OP_GROUP_NON_UNIFORM_FADD, t_f32, &[c_3, 0, prod]);
-    let score = s.fmul(t_f32, dot, r_scale);
-    let mn = s.ext_f(glsl, t_f32, GLSL_FMAX, &[in_phi_m, score]);
-    let dm = s.fsub(t_f32, in_phi_m, mn);
+    let mn = s.ext_f(glsl, t_f32, GLSL_FMAX, &[phi_m, m_blk]);
+    let dm = s.fsub(t_f32, phi_m, mn);
     let dml = s.fmul(t_f32, dm, c_log2e);
     let alpha = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dml]);
-    let ds = s.fsub(t_f32, score, mn);
-    let dsl = s.fmul(t_f32, ds, c_log2e);
-    let p = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dsl]);
-    let v0 = s.ld_wg(t_f32, t_pf32_wg, v_v_lds, idx_lo);
-    let v1 = s.ld_wg(t_f32, t_pf32_wg, v_v_lds, idx_hi);
-    let la = s.fmul(t_f32, in_phi_l, alpha);
-    s.op_f(OP_FADD, &[t_f32, l_next, la, p]);
-    let oa0 = s.fmul(t_f32, in_phi_o0, alpha);
-    let pv0 = s.fmul(t_f32, p, v0);
-    s.op_f(OP_FADD, &[t_f32, o0_next, oa0, pv0]);
-    let oa1 = s.fmul(t_f32, in_phi_o1, alpha);
-    let pv1 = s.fmul(t_f32, p, v1);
-    s.op_f(OP_FADD, &[t_f32, o1_next, oa1, pv1]);
-    s.op_f(OP_FADD, &[t_f32, m_next, mn, c_f0]);
-    s.op_f(OP_BRANCH, &[lbl_icont]);
+    let mut l_acc = s.fmul(t_f32, phi_l, alpha);
+    let mut o0_acc = s.fmul(t_f32, phi_o0, alpha);
+    let mut o1_acc = s.fmul(t_f32, phi_o1, alpha);
 
-    s.op_f(OP_LABEL, &[lbl_icont]);
-    s.op_f(OP_IADD, &[t_u32, tk_next, phi_tk, c_1]);
-    s.op_f(OP_BRANCH, &[lbl_ihdr]);
+    for tk in 0..16u32 {
+        let tk_c = s.cu32(t_u32, tk);
+        let tk_ok = s.ult(t_bool, tk_c, tile_len);
+        let ds = s.fsub(t_f32, scores[tk as usize], mn);
+        let dsl = s.fmul(t_f32, ds, c_log2e);
+        let p_raw = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dsl]);
+        let p = s.res(OP_SELECT, t_f32, &[tk_ok, p_raw, c_f0]);
+        let tk_64 = s.cu32(t_u32, tk * 64);
+        let idx_lo = s.iadd(t_u32, tk_64, lane);
+        let idx_hi = s.iadd(t_u32, tk_64, lane_hi);
+        let v0 = s.ld_wg(t_f32, t_pf32_wg, v_v_lds, idx_lo);
+        let v1 = s.ld_wg(t_f32, t_pf32_wg, v_v_lds, idx_hi);
+        let pv0 = s.fmul(t_f32, p, v0);
+        let pv1 = s.fmul(t_f32, p, v1);
+        l_acc = s.fadd(t_f32, l_acc, p);
+        o0_acc = s.fadd(t_f32, o0_acc, pv0);
+        o1_acc = s.fadd(t_f32, o1_acc, pv1);
+    }
 
-    s.op_f(OP_LABEL, &[lbl_iafter]);
     s.barrier_wg(t_u32);
+    s.op_f(OP_FADD, &[t_f32, m_next, mn, c_f0]);
+    s.op_f(OP_FADD, &[t_f32, l_next, l_acc, c_f0]);
+    s.op_f(OP_FADD, &[t_f32, o0_next, o0_acc, c_f0]);
+    s.op_f(OP_FADD, &[t_f32, o1_next, o1_acc, c_f0]);
     s.op_f(OP_BRANCH, &[lbl_ocont]);
 
     s.op_f(OP_LABEL, &[lbl_ocont]);
@@ -3006,6 +3104,577 @@ pub(super) fn emit_flash_attn_tiled(write_f16: bool) -> Vec<u32> {
         s.op_f(OP_LABEL, &[lbl_s1e]);
         s.op_f(OP_BRANCH, &[lbl_wve]);
         s.op_f(OP_LABEL, &[lbl_wve]);
+    }
+
+    s.op_f(OP_RETURN, &[]);
+    s.op_f(OP_FUNCTION_END, &[]);
+    s.build()
+}
+
+/// Cooperative-matrix (`VK_KHR_cooperative_matrix` 16×16×16 FP16×FP16+FP32→FP32)
+/// FlashAttention-2 (`Br = 32, Bc = 32`, workgroup `(64, 1, 1)` = 2 Wave32 subgroups).
+/// `hd_tiles = H.div_ceil(16)` in `1..=4` (supports H=32, 36, 64).
+/// Reads FP16 Q/K/V from `Act_f16` (binding 4) and writes FP16 output to `Act_f16`.
+/// Push constants (13 × u32):
+/// `[0]=num_tiles, [1]=num_spans, [2]=num_heads, [3]=H, [4]=qkv_stride, [5]=inv_sqrt_h_bits,
+///  [6]=off_proj16_v4, [7]=off_out32(unused), [8]=off_out16_v4,
+///  [9]=meta_span_starts, [10]=meta_span_lens, [11]=meta_tile_span, [12]=meta_tile_qoff`.
+pub(super) fn emit_flash_attn_coop_f16(hd_tiles: usize) -> Vec<u32> {
+    assert!((1..=4).contains(&hd_tiles));
+    let hd_cols4 = (hd_tiles * 4) as u32;
+    let hd_stride4 = hd_cols4 + 2; // +16 B bank-conflict padding
+
+    let mut s = Spv::new(0x0001_0600);
+    for c in [
+        CAP_SHADER,
+        CAP_FLOAT16,
+        CAP_STORAGE_BUFFER_16BIT,
+        CAP_STORAGE_UNIFORM_16,
+        CAP_GROUP_NON_UNIFORM,
+        CAP_GROUP_NON_UNIFORM_ARITHMETIC,
+        CAP_VULKAN_MEMORY_MODEL,
+        CAP_VULKAN_MEMORY_MODEL_DEV_SCOPE,
+        CAP_COOP_MAT_KHR,
+    ] {
+        s.cap(c);
+    }
+    s.ext("SPV_KHR_cooperative_matrix");
+    s.ext("SPV_KHR_16bit_storage");
+    s.ext("SPV_KHR_vulkan_memory_model");
+    let glsl = s.import_glsl();
+    s.mem_model(3); // Vulkan
+
+    let t_void = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_VOID, &[t_void]);
+    let t_fn = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_FUNCTION, &[t_fn, t_void]);
+    let t_bool = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_BOOL, &[t_bool]);
+    let t_u32 = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_INT, &[t_u32, 32, 0]);
+    let t_f16 = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_FLOAT, &[t_f16, 16]);
+    let t_f32 = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_FLOAT, &[t_f32, 32]);
+    let t_vu3 = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_VECTOR, &[t_vu3, t_u32, 3]);
+    let t_vf16_4 = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_VECTOR, &[t_vf16_4, t_f16, 4]);
+
+    let c_0 = s.cu32(t_u32, 0);
+    let c_1 = s.cu32(t_u32, 1);
+    let c_2 = s.cu32(t_u32, 2);
+    let c_3 = s.cu32(t_u32, 3);
+    let c_4 = s.cu32(t_u32, 4);
+    let c_5 = s.cu32(t_u32, 5);
+    let c_6 = s.cu32(t_u32, 6);
+    let c_7 = s.cu32(t_u32, 7);
+    let c_8 = s.cu32(t_u32, 8);
+    let c_9 = s.cu32(t_u32, 9);
+    let c_10 = s.cu32(t_u32, 10);
+    let c_11 = s.cu32(t_u32, 11);
+    let c_12 = s.cu32(t_u32, 12);
+    let c_15 = s.cu32(t_u32, 15);
+    let c_16 = s.cu32(t_u32, 16);
+    let c_31 = s.cu32(t_u32, 31);
+    let c_32 = s.cu32(t_u32, 32);
+    let c_512 = s.cu32(t_u32, 512);
+    let c_hd_cols4 = s.cu32(t_u32, hd_cols4);
+    let c_hd_stride4 = s.cu32(t_u32, hd_stride4);
+    let c_kv_lds_len = s.cu32(t_u32, 32 * hd_stride4);
+    let c_s_lds_len = s.cu32(t_u32, 2 * 16 * 32);
+    let c_p_lds_len = s.cu32(t_u32, 2 * 16 * 10);
+    let c_f0 = s.cf32(t_f32, 0.0);
+    let c_f1 = s.cf32(t_f32, 1.0);
+    let c_fneg = s.cf32(t_f32, -1e30);
+    let c_log2e = s.cf32(t_f32, std::f32::consts::LOG2_E);
+
+    let t_mat_a = s.alloc();
+    Spv::emit(
+        &mut s.types,
+        OP_TYPE_COOP_MAT_KHR,
+        &[t_mat_a, t_f16, c_3, c_16, c_16, c_0],
+    );
+    let t_mat_b = s.alloc();
+    Spv::emit(
+        &mut s.types,
+        OP_TYPE_COOP_MAT_KHR,
+        &[t_mat_b, t_f16, c_3, c_16, c_16, c_1],
+    );
+    let t_mat_c = s.alloc();
+    Spv::emit(
+        &mut s.types,
+        OP_TYPE_COOP_MAT_KHR,
+        &[t_mat_c, t_f32, c_3, c_16, c_16, c_2],
+    );
+    let c_mat_c0 = s.alloc();
+    Spv::emit(&mut s.types, OP_CONSTANT_NULL, &[t_mat_c, c_mat_c0]);
+    let c_vf16_0 = s.alloc();
+    Spv::emit(&mut s.types, OP_CONSTANT_NULL, &[t_vf16_4, c_vf16_0]);
+
+    let (v_act16, t_pv4_sb) = s.storage_buf(t_vf16_4, 8, 4);
+    let (v_meta, t_pu32_sb) = s.storage_buf(t_u32, 4, 5);
+    let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, 13);
+
+    let (v_k_lds, t_pv4_wg) = s.wg_array(t_vf16_4, c_kv_lds_len);
+    let (v_v_lds, _) = s.wg_array(t_vf16_4, c_kv_lds_len);
+    let (v_s_lds, t_pf32_wg) = s.wg_array(t_f32, c_s_lds_len);
+    let (v_p_lds, _) = s.wg_array(t_vf16_4, c_p_lds_len);
+
+    let t_pvu3_in = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_POINTER, &[t_pvu3_in, SC_INPUT, t_vu3]);
+    let t_pu32_in = s.alloc();
+    Spv::emit(&mut s.types, OP_TYPE_POINTER, &[t_pu32_in, SC_INPUT, t_u32]);
+    let v_wg = s.alloc();
+    Spv::emit(&mut s.types, OP_VARIABLE, &[t_pvu3_in, v_wg, SC_INPUT]);
+    s.deco(v_wg, DEC_BUILTIN, &[BI_WORKGROUP_ID]);
+    let v_li = s.alloc();
+    Spv::emit(&mut s.types, OP_VARIABLE, &[t_pu32_in, v_li, SC_INPUT]);
+    s.deco(v_li, DEC_BUILTIN, &[BI_LOCAL_INVOCATION_INDEX]);
+
+    let fn_id = s.alloc();
+    let mut ep = vec![5, fn_id];
+    ep.extend(Spv::enc_str("main"));
+    ep.extend_from_slice(&[v_wg, v_li]);
+    Spv::emit(&mut s.entry_points, OP_ENTRY_POINT, &ep);
+    Spv::emit(&mut s.exec_modes, OP_EXECUTION_MODE, &[fn_id, 17, 64, 1, 1]);
+
+    s.op_f(OP_FUNCTION, &[t_void, fn_id, 0, t_fn]);
+    let lbl_entry = s.alloc();
+    s.op_f(OP_LABEL, &[lbl_entry]);
+
+    let r_nheads = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_2);
+    let r_h = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_3);
+    let r_stride = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_4);
+    let scale_u = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_5);
+    let r_scale = s.res(OP_BITCAST, t_f32, &[scale_u]);
+    let r_off_proj = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_6);
+    let r_off_out16 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_8);
+    let r_mstarts = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_9);
+    let r_mlens = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_10);
+    let r_mtspan = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_11);
+    let r_mtqoff = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_12);
+
+    let wg = s.ld(t_vu3, v_wg);
+    let tile_id = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
+    let head = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 1]);
+    let tid = s.ld(t_u32, v_li);
+    let sg = s.shr(t_u32, tid, c_5);
+    let lane = s.band(t_u32, tid, c_31);
+
+    let d = s.imul(t_u32, r_nheads, r_h);
+    let d4 = s.shr(t_u32, d, c_2);
+    let two_d4 = s.shl(t_u32, d4, c_1);
+    let h4 = s.shr(t_u32, r_h, c_2);
+    let r_stride4 = s.shr(t_u32, r_stride, c_2);
+    let head_off4 = s.imul(t_u32, head, h4);
+
+    let ts_i = s.iadd(t_u32, r_mtspan, tile_id);
+    let span_id = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, ts_i);
+    let tq_i = s.iadd(t_u32, r_mtqoff, tile_id);
+    let tile_qoff = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, tq_i);
+    let ss_i = s.iadd(t_u32, r_mstarts, span_id);
+    let s_start = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, ss_i);
+    let sl_i = s.iadd(t_u32, r_mlens, span_id);
+    let s_len = s.ld_sb(t_u32, t_pu32_sb, v_meta, c_0, sl_i);
+
+    let ld_row0 = s.shr(t_u32, tid, c_4);
+    let ld_col4 = s.band(t_u32, tid, c_15);
+    let in_hd_cols = s.ult(t_bool, ld_col4, c_hd_cols4);
+    let in_h4 = s.ult(t_bool, ld_col4, h4);
+
+    // 1. Load Q[32, H] cooperatively into v_k_lds, then into Q_mat[0..hd_tiles].
+    let lbl_q_en = s.alloc();
+    let lbl_q_ex = s.alloc();
+    s.op_f(OP_SELECTION_MERGE, &[lbl_q_ex, 0]);
+    s.op_f(OP_BRANCH_CONDITIONAL, &[in_hd_cols, lbl_q_en, lbl_q_ex]);
+    s.op_f(OP_LABEL, &[lbl_q_en]);
+    for r in 0..8u32 {
+        let rc = s.cu32(t_u32, r * 4);
+        let row = s.iadd(t_u32, ld_row0, rc);
+        let q_local = s.iadd(t_u32, tile_qoff, row);
+        let q_ok = s.ult(t_bool, q_local, s_len);
+        let ld_ok = s.bin(OP_LOGICAL_AND, t_bool, q_ok, in_h4);
+        let q_idx = s.iadd(t_u32, s_start, q_local);
+        let qs4 = s.imul(t_u32, q_idx, r_stride4);
+        let qt0 = s.iadd(t_u32, qs4, two_d4);
+        let qt1 = s.iadd(t_u32, r_off_proj, qt0);
+        let q_base4 = s.iadd(t_u32, qt1, head_off4);
+        let qv4 = cond_load_vf16_4(
+            &mut s, t_u32, t_vf16_4, t_pv4_sb, v_act16, c_0, ld_ok, q_base4, ld_col4, c_vf16_0,
+        );
+        let lds_r = s.imul(t_u32, row, c_hd_stride4);
+        let lds_i = s.iadd(t_u32, lds_r, ld_col4);
+        s.st_wg(t_pv4_wg, v_k_lds, lds_i, qv4);
+    }
+    s.op_f(OP_BRANCH, &[lbl_q_ex]);
+    s.op_f(OP_LABEL, &[lbl_q_ex]);
+    s.barrier_wg(t_u32);
+
+    let sg_16 = s.imul(t_u32, sg, c_16);
+    let sg_q_lds = s.imul(t_u32, sg_16, c_hd_stride4);
+    let mut q_mats = [0u32; 4];
+    for (kt, q_mat) in q_mats.iter_mut().enumerate().take(hd_tiles) {
+        let off = if kt == 0 {
+            sg_q_lds
+        } else {
+            let kc4 = s.cu32(t_u32, (kt * 4) as u32);
+            s.iadd(t_u32, sg_q_lds, kc4)
+        };
+        let p = s.ac(t_pv4_wg, &[v_k_lds, off]);
+        *q_mat = s.res(OP_COOP_MAT_LOAD_KHR, t_mat_a, &[p, c_0, c_hd_stride4]);
+    }
+    s.barrier_wg(t_u32);
+
+    let sg_s_base = s.imul(t_u32, sg, c_512);
+    let sg_p_row0 = s.imul(t_u32, sg_16, c_10);
+
+    let lbl_pre = s.alloc();
+    let lbl_ohdr = s.alloc();
+    let lbl_obody = s.alloc();
+    let lbl_ocont = s.alloc();
+    let lbl_fin = s.alloc();
+    s.op_f(OP_BRANCH, &[lbl_pre]);
+    s.op_f(OP_LABEL, &[lbl_pre]);
+    s.op_f(OP_BRANCH, &[lbl_ohdr]);
+
+    s.op_f(OP_LABEL, &[lbl_ohdr]);
+    let phi_kb = s.alloc();
+    let kb_next = s.alloc();
+    let phi_m: [u32; 16] = std::array::from_fn(|_| s.alloc());
+    let phi_l: [u32; 16] = std::array::from_fn(|_| s.alloc());
+    let phi_o_lo: [u32; 16] = std::array::from_fn(|_| s.alloc());
+    let phi_o_hi: [u32; 16] = std::array::from_fn(|_| s.alloc());
+    let m_next: [u32; 16] = std::array::from_fn(|_| s.alloc());
+    let l_next: [u32; 16] = std::array::from_fn(|_| s.alloc());
+    let o_lo_next: [u32; 16] = std::array::from_fn(|_| s.alloc());
+    let o_hi_next: [u32; 16] = std::array::from_fn(|_| s.alloc());
+
+    s.op_f(OP_PHI, &[t_u32, phi_kb, c_0, lbl_pre, kb_next, lbl_ocont]);
+    for r in 0..16 {
+        s.op_f(
+            OP_PHI,
+            &[t_f32, phi_m[r], c_fneg, lbl_pre, m_next[r], lbl_ocont],
+        );
+        s.op_f(
+            OP_PHI,
+            &[t_f32, phi_l[r], c_f0, lbl_pre, l_next[r], lbl_ocont],
+        );
+        s.op_f(
+            OP_PHI,
+            &[t_f32, phi_o_lo[r], c_f0, lbl_pre, o_lo_next[r], lbl_ocont],
+        );
+        if hd_tiles > 2 {
+            s.op_f(
+                OP_PHI,
+                &[t_f32, phi_o_hi[r], c_f0, lbl_pre, o_hi_next[r], lbl_ocont],
+            );
+        }
+    }
+    let o_cond = s.ult(t_bool, phi_kb, s_len);
+    s.op_f(OP_LOOP_MERGE, &[lbl_fin, lbl_ocont, 0]);
+    s.op_f(OP_BRANCH_CONDITIONAL, &[o_cond, lbl_obody, lbl_fin]);
+
+    s.op_f(OP_LABEL, &[lbl_obody]);
+    // 2a. Cooperatively load K[32, H] and V[32, H] into v_k_lds / v_v_lds.
+    let lbl_kv_en = s.alloc();
+    let lbl_kv_ex = s.alloc();
+    s.op_f(OP_SELECTION_MERGE, &[lbl_kv_ex, 0]);
+    s.op_f(OP_BRANCH_CONDITIONAL, &[in_hd_cols, lbl_kv_en, lbl_kv_ex]);
+    s.op_f(OP_LABEL, &[lbl_kv_en]);
+    for r in 0..8u32 {
+        let rc = s.cu32(t_u32, r * 4);
+        let row = s.iadd(t_u32, ld_row0, rc);
+        let k_local = s.iadd(t_u32, phi_kb, row);
+        let k_ok = s.ult(t_bool, k_local, s_len);
+        let ld_ok = s.bin(OP_LOGICAL_AND, t_bool, k_ok, in_h4);
+        let k_tok = s.iadd(t_u32, s_start, k_local);
+        let ks4 = s.imul(t_u32, k_tok, r_stride4);
+        let pks4 = s.iadd(t_u32, r_off_proj, ks4);
+        let k_base4 = s.iadd(t_u32, pks4, head_off4);
+        let v_base4 = s.iadd(t_u32, k_base4, d4);
+        let kv4 = cond_load_vf16_4(
+            &mut s, t_u32, t_vf16_4, t_pv4_sb, v_act16, c_0, ld_ok, k_base4, ld_col4, c_vf16_0,
+        );
+        let vv4 = cond_load_vf16_4(
+            &mut s, t_u32, t_vf16_4, t_pv4_sb, v_act16, c_0, ld_ok, v_base4, ld_col4, c_vf16_0,
+        );
+        let lds_r = s.imul(t_u32, row, c_hd_stride4);
+        let lds_i = s.iadd(t_u32, lds_r, ld_col4);
+        s.st_wg(t_pv4_wg, v_k_lds, lds_i, kv4);
+        s.st_wg(t_pv4_wg, v_v_lds, lds_i, vv4);
+    }
+    s.op_f(OP_BRANCH, &[lbl_kv_ex]);
+    s.op_f(OP_LABEL, &[lbl_kv_ex]);
+    s.barrier_wg(t_u32);
+
+    // 2b. WMMA S[16, 32] = Q[16, H] * K[32, H]^T
+    for bc in 0..2u32 {
+        let mut s_acc = c_mat_c0;
+        let bc_row = s.cu32(t_u32, bc * 16 * hd_stride4);
+        for (kt, &q_mat) in q_mats.iter().enumerate().take(hd_tiles) {
+            let k_off = if kt == 0 {
+                bc_row
+            } else {
+                let kc4 = s.cu32(t_u32, (kt * 4) as u32);
+                s.iadd(t_u32, bc_row, kc4)
+            };
+            let p_k = s.ac(t_pv4_wg, &[v_k_lds, k_off]);
+            let k_mat = s.res(OP_COOP_MAT_LOAD_KHR, t_mat_b, &[p_k, c_1, c_hd_stride4]);
+            s_acc = s.res(OP_COOP_MAT_MUL_ADD_KHR, t_mat_c, &[q_mat, k_mat, s_acc]);
+        }
+        let s_off = if bc == 0 {
+            sg_s_base
+        } else {
+            s.iadd(t_u32, sg_s_base, c_16)
+        };
+        let p_s = s.ac(t_pf32_wg, &[v_s_lds, s_off]);
+        s.op_f(OP_COOP_MAT_STORE_KHR, &[p_s, s_acc, c_0, c_32]);
+    }
+    s.barrier_wg(t_u32);
+
+    // 2c. Row-wise online softmax over 32 columns (32 lanes = 1 lane per column).
+    let k_col = s.iadd(t_u32, phi_kb, lane);
+    let valid_k = s.ult(t_bool, k_col, s_len);
+    let mut alpha = [c_f0; 16];
+    let mut l_blk_arr = [c_f0; 16];
+    let mut l_scaled_arr = [c_f0; 16];
+    for r in 0..16usize {
+        let r32 = s.cu32(t_u32, (r * 32) as u32);
+        let s_row = s.iadd(t_u32, sg_s_base, r32);
+        let s_idx = s.iadd(t_u32, s_row, lane);
+        let s_raw = s.ld_wg(t_f32, t_pf32_wg, v_s_lds, s_idx);
+        let s_sc = s.fmul(t_f32, s_raw, r_scale);
+        let s_val = s.res(OP_SELECT, t_f32, &[valid_k, s_sc, c_fneg]);
+        let m_blk = s.res(OP_GROUP_NON_UNIFORM_FMAX, t_f32, &[c_3, 0, s_val]);
+        let m_new = s.ext_f(glsl, t_f32, GLSL_FMAX, &[phi_m[r], m_blk]);
+        s.op_f(OP_FADD, &[t_f32, m_next[r], m_new, c_f0]);
+        let dm = s.fsub(t_f32, phi_m[r], m_new);
+        let dml = s.fmul(t_f32, dm, c_log2e);
+        alpha[r] = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dml]);
+        let ds = s.fsub(t_f32, s_val, m_new);
+        let dsl = s.fmul(t_f32, ds, c_log2e);
+        let p_raw = s.ext_f(glsl, t_f32, GLSL_EXP2, &[dsl]);
+        let p_val = s.res(OP_SELECT, t_f32, &[valid_k, p_raw, c_f0]);
+        l_blk_arr[r] = s.res(OP_GROUP_NON_UNIFORM_FADD, t_f32, &[c_3, 0, p_val]);
+        l_scaled_arr[r] = s.fmul(t_f32, phi_l[r], alpha[r]);
+        s.op_f(OP_FADD, &[t_f32, l_next[r], l_scaled_arr[r], l_blk_arr[r]]);
+        s.st_wg(t_pf32_wg, v_s_lds, s_idx, p_val);
+    }
+    s.barrier_wg(t_u32);
+
+    // 2d. Pack P[16, 32] f32 -> vec4<f16> in v_p_lds (stride 10 vec4<f16>).
+    for it in 0..4u32 {
+        let idx4 = if it == 0 {
+            lane
+        } else {
+            let ic = s.cu32(t_u32, it * 32);
+            s.iadd(t_u32, lane, ic)
+        };
+        let pr = s.shr(t_u32, idx4, c_3);
+        let pc4 = s.band(t_u32, idx4, c_7);
+        let pr32 = s.shl(t_u32, pr, c_5);
+        let pc0 = s.shl(t_u32, pc4, c_2);
+        let s_r = s.iadd(t_u32, sg_s_base, pr32);
+        let s_b = s.iadd(t_u32, s_r, pc0);
+        let mut hs = [0u32; 4];
+        for k in 0..4u32 {
+            let sk = if k == 0 {
+                s_b
+            } else {
+                let kc = s.cu32(t_u32, k);
+                s.iadd(t_u32, s_b, kc)
+            };
+            let pv = s.ld_wg(t_f32, t_pf32_wg, v_s_lds, sk);
+            hs[k as usize] = s.res(OP_FCONVERT, t_f16, &[pv]);
+        }
+        let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
+        let pr10 = s.imul(t_u32, pr, c_10);
+        let p_r = s.iadd(t_u32, sg_p_row0, pr10);
+        let p_i = s.iadd(t_u32, p_r, pc4);
+        s.st_wg(t_pv4_wg, v_p_lds, p_i, hv);
+    }
+    s.barrier_wg(t_u32);
+
+    // 2e. WMMA dO[16, H] = P[16, 32] * V[32, H]
+    let p_p0 = s.ac(t_pv4_wg, &[v_p_lds, sg_p_row0]);
+    let p_mat0 = s.res(OP_COOP_MAT_LOAD_KHR, t_mat_a, &[p_p0, c_0, c_10]);
+    let sg_p_row4 = s.iadd(t_u32, sg_p_row0, c_4);
+    let p_p1 = s.ac(t_pv4_wg, &[v_p_lds, sg_p_row4]);
+    let p_mat1 = s.res(OP_COOP_MAT_LOAD_KHR, t_mat_a, &[p_p1, c_0, c_10]);
+
+    let mut do_mats = [0u32; 4];
+    let v_bc1_row = s.cu32(t_u32, 16 * hd_stride4);
+    for (dt, do_mat) in do_mats.iter_mut().enumerate().take(hd_tiles) {
+        let dt4 = s.cu32(t_u32, (dt * 4) as u32);
+        let p_v0 = s.ac(t_pv4_wg, &[v_v_lds, dt4]);
+        let v_mat0 = s.res(OP_COOP_MAT_LOAD_KHR, t_mat_b, &[p_v0, c_0, c_hd_stride4]);
+        let acc0 = s.res(
+            OP_COOP_MAT_MUL_ADD_KHR,
+            t_mat_c,
+            &[p_mat0, v_mat0, c_mat_c0],
+        );
+        let v1_off = s.iadd(t_u32, v_bc1_row, dt4);
+        let p_v1 = s.ac(t_pv4_wg, &[v_v_lds, v1_off]);
+        let v_mat1 = s.res(OP_COOP_MAT_LOAD_KHR, t_mat_b, &[p_v1, c_0, c_hd_stride4]);
+        *do_mat = s.res(OP_COOP_MAT_MUL_ADD_KHR, t_mat_c, &[p_mat1, v_mat1, acc0]);
+    }
+
+    // 2f. Rescale phi_o and add dO via v_s_lds (low 32 cols, then high 32 cols if hd_tiles > 2).
+    let p_do0 = s.ac(t_pf32_wg, &[v_s_lds, sg_s_base]);
+    s.op_f(OP_COOP_MAT_STORE_KHR, &[p_do0, do_mats[0], c_0, c_32]);
+    if hd_tiles >= 2 {
+        let sg_s_hi = s.iadd(t_u32, sg_s_base, c_16);
+        let p_do1 = s.ac(t_pf32_wg, &[v_s_lds, sg_s_hi]);
+        s.op_f(OP_COOP_MAT_STORE_KHR, &[p_do1, do_mats[1], c_0, c_32]);
+    }
+    s.barrier_wg(t_u32);
+    for r in 0..16usize {
+        let r32 = s.cu32(t_u32, (r * 32) as u32);
+        let s_row = s.iadd(t_u32, sg_s_base, r32);
+        let s_idx = s.iadd(t_u32, s_row, lane);
+        let dv = s.ld_wg(t_f32, t_pf32_wg, v_s_lds, s_idx);
+        let os = s.fmul(t_f32, phi_o_lo[r], alpha[r]);
+        s.op_f(OP_FADD, &[t_f32, o_lo_next[r], os, dv]);
+    }
+    s.barrier_wg(t_u32);
+
+    if hd_tiles > 2 {
+        let p_do2 = s.ac(t_pf32_wg, &[v_s_lds, sg_s_base]);
+        s.op_f(OP_COOP_MAT_STORE_KHR, &[p_do2, do_mats[2], c_0, c_32]);
+        if hd_tiles == 4 {
+            let sg_s_hi = s.iadd(t_u32, sg_s_base, c_16);
+            let p_do3 = s.ac(t_pf32_wg, &[v_s_lds, sg_s_hi]);
+            s.op_f(OP_COOP_MAT_STORE_KHR, &[p_do3, do_mats[3], c_0, c_32]);
+        }
+        s.barrier_wg(t_u32);
+        for r in 0..16usize {
+            let r32 = s.cu32(t_u32, (r * 32) as u32);
+            let s_row = s.iadd(t_u32, sg_s_base, r32);
+            let s_idx = s.iadd(t_u32, s_row, lane);
+            let dv = s.ld_wg(t_f32, t_pf32_wg, v_s_lds, s_idx);
+            let os = s.fmul(t_f32, phi_o_hi[r], alpha[r]);
+            s.op_f(OP_FADD, &[t_f32, o_hi_next[r], os, dv]);
+        }
+        s.barrier_wg(t_u32);
+    }
+
+    s.op_f(OP_BRANCH, &[lbl_ocont]);
+    s.op_f(OP_LABEL, &[lbl_ocont]);
+    s.op_f(OP_IADD, &[t_u32, kb_next, phi_kb, c_32]);
+    s.op_f(OP_BRANCH, &[lbl_ohdr]);
+
+    // 3. Finalize: O * (1 / l) -> vec4<f16> in Act_f16[off_out16_v4].
+    s.op_f(OP_LABEL, &[lbl_fin]);
+    let inv_l: [u32; 16] = std::array::from_fn(|r| s.fdiv(t_f32, c_f1, phi_l[r]));
+    for r in 0..16usize {
+        let r32 = s.cu32(t_u32, (r * 32) as u32);
+        let s_row = s.iadd(t_u32, sg_s_base, r32);
+        let s_idx = s.iadd(t_u32, s_row, lane);
+        let v = s.fmul(t_f32, phi_o_lo[r], inv_l[r]);
+        s.st_wg(t_pf32_wg, v_s_lds, s_idx, v);
+    }
+    s.barrier_wg(t_u32);
+
+    let sg_qoff = s.iadd(t_u32, tile_qoff, sg_16);
+    for it in 0..4u32 {
+        let idx4 = if it == 0 {
+            lane
+        } else {
+            let ic = s.cu32(t_u32, it * 32);
+            s.iadd(t_u32, lane, ic)
+        };
+        let pr = s.shr(t_u32, idx4, c_3);
+        let pc4 = s.band(t_u32, idx4, c_7);
+        let q_local = s.iadd(t_u32, sg_qoff, pr);
+        let q_ok = s.ult(t_bool, q_local, s_len);
+        let c_ok = s.ult(t_bool, pc4, h4);
+        let st_ok = s.bin(OP_LOGICAL_AND, t_bool, q_ok, c_ok);
+        let lbl_w = s.alloc();
+        let lbl_we = s.alloc();
+        s.op_f(OP_SELECTION_MERGE, &[lbl_we, 0]);
+        s.op_f(OP_BRANCH_CONDITIONAL, &[st_ok, lbl_w, lbl_we]);
+        s.op_f(OP_LABEL, &[lbl_w]);
+        let pr32 = s.shl(t_u32, pr, c_5);
+        let pc0 = s.shl(t_u32, pc4, c_2);
+        let s_r = s.iadd(t_u32, sg_s_base, pr32);
+        let s_b = s.iadd(t_u32, s_r, pc0);
+        let mut hs = [0u32; 4];
+        for k in 0..4u32 {
+            let sk = if k == 0 {
+                s_b
+            } else {
+                let kc = s.cu32(t_u32, k);
+                s.iadd(t_u32, s_b, kc)
+            };
+            let f = s.ld_wg(t_f32, t_pf32_wg, v_s_lds, sk);
+            hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, f);
+        }
+        let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
+        let q_idx = s.iadd(t_u32, s_start, q_local);
+        let qd4 = s.imul(t_u32, q_idx, d4);
+        let t0 = s.iadd(t_u32, r_off_out16, qd4);
+        let t1 = s.iadd(t_u32, t0, head_off4);
+        let off = s.iadd(t_u32, t1, pc4);
+        s.st_sb(t_pv4_sb, v_act16, c_0, off, hv);
+        s.op_f(OP_BRANCH, &[lbl_we]);
+        s.op_f(OP_LABEL, &[lbl_we]);
+    }
+
+    if hd_tiles > 2 {
+        s.barrier_wg(t_u32);
+        for r in 0..16usize {
+            let r32 = s.cu32(t_u32, (r * 32) as u32);
+            let s_row = s.iadd(t_u32, sg_s_base, r32);
+            let s_idx = s.iadd(t_u32, s_row, lane);
+            let v = s.fmul(t_f32, phi_o_hi[r], inv_l[r]);
+            s.st_wg(t_pf32_wg, v_s_lds, s_idx, v);
+        }
+        s.barrier_wg(t_u32);
+        for it in 0..4u32 {
+            let idx4 = if it == 0 {
+                lane
+            } else {
+                let ic = s.cu32(t_u32, it * 32);
+                s.iadd(t_u32, lane, ic)
+            };
+            let pr = s.shr(t_u32, idx4, c_3);
+            let pc4 = s.band(t_u32, idx4, c_7);
+            let col4 = s.iadd(t_u32, pc4, c_8);
+            let q_local = s.iadd(t_u32, sg_qoff, pr);
+            let q_ok = s.ult(t_bool, q_local, s_len);
+            let c_ok = s.ult(t_bool, col4, h4);
+            let st_ok = s.bin(OP_LOGICAL_AND, t_bool, q_ok, c_ok);
+            let lbl_w = s.alloc();
+            let lbl_we = s.alloc();
+            s.op_f(OP_SELECTION_MERGE, &[lbl_we, 0]);
+            s.op_f(OP_BRANCH_CONDITIONAL, &[st_ok, lbl_w, lbl_we]);
+            s.op_f(OP_LABEL, &[lbl_w]);
+            let pr32 = s.shl(t_u32, pr, c_5);
+            let pc0 = s.shl(t_u32, pc4, c_2);
+            let s_r = s.iadd(t_u32, sg_s_base, pr32);
+            let s_b = s.iadd(t_u32, s_r, pc0);
+            let mut hs = [0u32; 4];
+            for k in 0..4u32 {
+                let sk = if k == 0 {
+                    s_b
+                } else {
+                    let kc = s.cu32(t_u32, k);
+                    s.iadd(t_u32, s_b, kc)
+                };
+                let f = s.ld_wg(t_f32, t_pf32_wg, v_s_lds, sk);
+                hs[k as usize] = s.f32_to_f16_clamped(glsl, t_f32, t_f16, f);
+            }
+            let hv = s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &hs);
+            let q_idx = s.iadd(t_u32, s_start, q_local);
+            let qd4 = s.imul(t_u32, q_idx, d4);
+            let t0 = s.iadd(t_u32, r_off_out16, qd4);
+            let t1 = s.iadd(t_u32, t0, head_off4);
+            let off = s.iadd(t_u32, t1, col4);
+            s.st_sb(t_pv4_sb, v_act16, c_0, off, hv);
+            s.op_f(OP_BRANCH, &[lbl_we]);
+            s.op_f(OP_LABEL, &[lbl_we]);
+        }
     }
 
     s.op_f(OP_RETURN, &[]);

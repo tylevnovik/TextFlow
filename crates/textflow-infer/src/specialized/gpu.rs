@@ -104,6 +104,7 @@ struct PipelineNeeds {
     has_head: bool,
     has_head_dense: bool,
     pool_mean: bool,
+    head_dim: usize,
 }
 
 struct Pipelines {
@@ -112,6 +113,7 @@ struct Pipelines {
     gemm_f32_tanh: Option<Pipeline>,
     gemm_f32_out: Option<Pipeline>,
     gemm_coop: Option<Pipeline>,
+    gemm_coop_f16: Option<Pipeline>,
     gemm_coop_gelu_f16: Option<Pipeline>,
     gemm_f32_gelu: Option<Pipeline>,
     attn_all: Option<Pipeline>,
@@ -132,17 +134,22 @@ impl Pipelines {
             &spirv::emit_embed_layernorm(needs.quantized_word, coop, sg_reduce),
             sg_req,
         )?;
-        let (gemm_f32, gemm_f32_gelu, gemm_coop, gemm_coop_gelu_f16, res_ln_f16) = if coop {
-            let g0 = ctx.create_pipeline(&spirv::emit_gemm_coop_f16(false, false), Some(32))?;
-            let g1 = ctx.create_pipeline(&spirv::emit_gemm_coop_f16(true, true), Some(32))?;
-            let r1 =
-                ctx.create_pipeline(&spirv::emit_residual_layernorm(true, sg_reduce), sg_req)?;
-            (None, None, Some(g0), Some(g1), Some(r1))
-        } else {
-            let f0 = ctx.create_pipeline(&spirv::emit_gemm_f32_tiled(false, false, false), None)?;
-            let f1 = ctx.create_pipeline(&spirv::emit_gemm_f32_tiled(true, false, false), None)?;
-            (Some(f0), Some(f1), None, None, None)
-        };
+        let (gemm_f32, gemm_f32_gelu, gemm_coop, gemm_coop_f16, gemm_coop_gelu_f16, res_ln_f16) =
+            if coop {
+                let g0 = ctx.create_pipeline(&spirv::emit_gemm_coop_f16(false, false), Some(32))?;
+                let g_f16 =
+                    ctx.create_pipeline(&spirv::emit_gemm_coop_f16(false, true), Some(32))?;
+                let g1 = ctx.create_pipeline(&spirv::emit_gemm_coop_f16(true, true), Some(32))?;
+                let r1 =
+                    ctx.create_pipeline(&spirv::emit_residual_layernorm(true, sg_reduce), sg_req)?;
+                (None, None, Some(g0), Some(g_f16), Some(g1), Some(r1))
+            } else {
+                let f0 =
+                    ctx.create_pipeline(&spirv::emit_gemm_f32_tiled(false, false, false), None)?;
+                let f1 =
+                    ctx.create_pipeline(&spirv::emit_gemm_f32_tiled(true, false, false), None)?;
+                (Some(f0), Some(f1), None, None, None, None)
+            };
         let gemm_f32_tanh = if needs.has_head_dense {
             Some(ctx.create_pipeline(&spirv::emit_gemm_f32_tiled(false, true, false), None)?)
         } else {
@@ -153,10 +160,16 @@ impl Pipelines {
         } else {
             None
         };
-        let (attn_all, attn_all_tiled) = if sg_reduce {
+        let (attn_all, attn_all_tiled) = if coop && sg_reduce {
+            let hd_tiles = needs.head_dim.div_ceil(16);
             (
                 None,
-                Some(ctx.create_pipeline(&spirv::emit_flash_attn_tiled(coop), Some(32))?),
+                Some(ctx.create_pipeline(&spirv::emit_flash_attn_coop_f16(hd_tiles), Some(32))?),
+            )
+        } else if sg_reduce {
+            (
+                None,
+                Some(ctx.create_pipeline(&spirv::emit_flash_attn_tiled(false), Some(32))?),
             )
         } else {
             (
@@ -191,6 +204,7 @@ impl Pipelines {
             gemm_f32_tanh,
             gemm_f32_out,
             gemm_coop,
+            gemm_coop_f16,
             gemm_coop_gelu_f16,
             gemm_f32_gelu,
             attn_all,
@@ -505,6 +519,7 @@ impl GpuEncoder {
             has_head: head.is_some(),
             has_head_dense: head.as_ref().is_some_and(|h| h.dense.is_some()),
             pool_mean: model.task == Task::Embedding && model.pooling == "mean",
+            head_dim,
         };
         let pipes = Pipelines::compile(&ctx, needs)?;
 
@@ -634,10 +649,10 @@ impl GpuEncoder {
             16384usize
         };
         let d = self.profile.width as u64;
-        // act32 holds 10*m_pad*d f32 (~40*d B/tok); add headroom for b_pad*d*2.
-        let range_bytes_per_tok = (d * 42).max(1);
+        // coop act32 holds ~2*m_pad*d f32 (~8*d B/tok); tiled holds 10*m_pad*d f32 (~40*d B/tok).
+        let range_bytes_per_tok = (d * if self.ctx.coop_mat() { 12 } else { 42 }).max(1);
         let range_cap = (self.ctx.max_storage_buffer_range() / range_bytes_per_tok) as usize;
-        let vram_bytes_per_tok = (d * if self.ctx.coop_mat() { 52 } else { 42 }).max(1);
+        let vram_bytes_per_tok = (d * if self.ctx.coop_mat() { 20 } else { 42 }).max(1);
         let vram = self.ctx.device_local_bytes();
         let vram_cap = if vram > 0 {
             let budget = (vram / 4).saturating_sub(
@@ -675,8 +690,12 @@ impl GpuEncoder {
         let n_spans = indices.len();
         let total_tok: usize = indices.iter().map(|&i| rows[i].len()).sum();
         let use_tiled_attn = self.pipes.attn_all_tiled.is_some();
+        let attn_br = if coop && use_tiled_attn { 32 } else { 8 };
         let num_tiles: usize = if use_tiled_attn {
-            indices.iter().map(|&i| rows[i].len().div_ceil(8)).sum()
+            indices
+                .iter()
+                .map(|&i| rows[i].len().div_ceil(attn_br))
+                .sum()
         } else {
             0
         };
@@ -717,7 +736,7 @@ impl GpuEncoder {
                     self.meta_host[meta_tile_span_off as usize + tile_cursor] = si as u32;
                     self.meta_host[meta_tile_qoff_off as usize + tile_cursor] = qoff as u32;
                     tile_cursor += 1;
-                    qoff += 8;
+                    qoff += attn_br;
                 }
             }
             let ids = row.ids();
@@ -745,18 +764,30 @@ impl GpuEncoder {
         }
 
         // Activation slab layout in `Act_f32` (element offsets):
+        // In coop mode, remove the zero-R/W `off_heads`/`off_ff` dead zones and
+        // keep QKV/Q_cls in `Act_f16` (aliased with `off_ff16_v4`).
         let off_hidden = 0u32;
         let off_proj = (m_pad * d) as u32;
         let off_heads = (m_pad * d * 4) as u32;
-        let off_residual = (m_pad * d * 5) as u32;
+        let off_residual = if coop {
+            (m_pad * d) as u32
+        } else {
+            (m_pad * d * 5) as u32
+        };
         let off_ff = (m_pad * d * 6) as u32;
-        let off_cls = (m_pad * d * 10) as u32;
+        let off_cls = if coop {
+            (m_pad * d * 2) as u32
+        } else {
+            (m_pad * d * 10) as u32
+        };
         let off_qcls = (m_pad * d * 10 + b_pad * d) as u32;
 
         // Activation slab layout in `Act_f16` (vec4<f16> element offsets):
         let d4 = d / 4;
         let off_act16_v4 = 0u32;
         let off_ff16_v4 = (m_pad * d4) as u32;
+        let off_proj16_v4 = off_ff16_v4;
+        let off_qcls16_v4 = (m_pad * d4 * 3) as u32;
         let off_cls16_v4 = (m_pad * d4 * 5) as u32;
 
         self.ctx.begin_slot(slot)?;
@@ -811,8 +842,9 @@ impl GpuEncoder {
                     cur_x_off,
                     cur_x16_off,
                     off_proj,
-                    0,
+                    off_proj16_v4,
                     false,
+                    coop,
                 );
                 self.ctx.dispatch_slot(
                     slot,
@@ -839,8 +871,9 @@ impl GpuEncoder {
                     off_cls,
                     off_cls16_v4,
                     off_qcls,
-                    0,
+                    off_qcls16_v4,
                     false,
+                    coop,
                 );
                 self.ctx.compute_barrier_slot(slot);
                 self.ctx.dispatch_slot(
@@ -853,8 +886,8 @@ impl GpuEncoder {
                         head_dim as u32,
                         qkv_stride as u32,
                         inv_sqrt_h.to_bits(),
-                        off_proj,
-                        off_qcls,
+                        if coop { off_proj16_v4 } else { off_proj },
+                        if coop { off_qcls16_v4 } else { off_qcls },
                         off_heads,
                         off_act16_v4,
                         meta_t2s_off,
@@ -877,8 +910,9 @@ impl GpuEncoder {
                     cur_x_off,
                     cur_x16_off,
                     off_proj,
-                    0,
+                    off_proj16_v4,
                     false,
+                    coop,
                 );
                 self.ctx.compute_barrier_slot(slot);
                 if let Some(tiled) = &self.pipes.attn_all_tiled {
@@ -892,7 +926,7 @@ impl GpuEncoder {
                             head_dim as u32,
                             qkv_stride as u32,
                             inv_sqrt_h.to_bits(),
-                            off_proj,
+                            if coop { off_proj16_v4 } else { off_proj },
                             off_heads,
                             off_act16_v4,
                             meta_starts_off,
@@ -915,7 +949,7 @@ impl GpuEncoder {
                             head_dim as u32,
                             qkv_stride as u32,
                             inv_sqrt_h.to_bits(),
-                            off_proj,
+                            if coop { off_proj16_v4 } else { off_proj },
                             0,
                             off_heads,
                             off_act16_v4,
@@ -947,6 +981,7 @@ impl GpuEncoder {
                 off_act16_v4,
                 off_residual,
                 0,
+                false,
                 false,
             );
             self.ctx.compute_barrier_slot(slot);
@@ -987,6 +1022,7 @@ impl GpuEncoder {
                 off_ff,
                 off_ff16_v4,
                 true,
+                coop,
             );
             self.ctx.compute_barrier_slot(slot);
 
@@ -999,6 +1035,7 @@ impl GpuEncoder {
                 off_ff16_v4,
                 cur_x_off,
                 0,
+                false,
                 false,
             );
             self.ctx.compute_barrier_slot(slot);
@@ -1177,12 +1214,14 @@ impl GpuEncoder {
         off_out32: u32,
         off_out16_v4: u32,
         fuse_gelu: bool,
+        out_f16: bool,
     ) {
         if self.ctx.coop_mat() {
-            let pipe = if fuse_gelu {
-                self.pipes.gemm_coop_gelu_f16.as_ref().unwrap()
-            } else {
-                self.pipes.gemm_coop.as_ref().unwrap()
+            let pipe = match (fuse_gelu, out_f16) {
+                (true, true) => self.pipes.gemm_coop_gelu_f16.as_ref().unwrap(),
+                (false, true) => self.pipes.gemm_coop_f16.as_ref().unwrap(),
+                (false, false) => self.pipes.gemm_coop.as_ref().unwrap(),
+                (true, false) => unreachable!(),
             };
             let gy = m_pad.div_ceil(64) as u32;
             self.ctx.dispatch_slot(
@@ -1347,10 +1386,17 @@ mod tests {
                 .expect("compile fp32 tiled gemm");
         }
         if coop {
-            for (gelu, out_f16) in [(false, false), (true, true)] {
+            for (gelu, out_f16) in [(false, false), (false, true), (true, true)] {
                 let _ = ctx
                     .create_pipeline(&spirv::emit_gemm_coop_f16(gelu, out_f16), Some(32))
                     .expect("compile coop 64x64 gemm");
+            }
+            if sg_reduce {
+                for hd_tiles in 2..=4 {
+                    let _ = ctx
+                        .create_pipeline(&spirv::emit_flash_attn_coop_f16(hd_tiles), Some(32))
+                        .expect("compile coop flash attention");
+                }
             }
             let _ = ctx
                 .create_pipeline(&spirv::emit_residual_layernorm(true, sg_reduce), sg_req)
