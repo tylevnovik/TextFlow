@@ -808,30 +808,21 @@ impl Studio {
             .with_role(forms::FormRole::WorkflowSettings)
             .commit("应用", |s, v, w, cx| {
                 let id = field(&v, "active");
-                let mut patch = json!({"id":s.pid(),"active_workflow_id":id});
                 if id != s.graph.draft.workflow_id {
                     ensure!(!s.graph.dirty, "切换前请先保存当前工作流。");
                     ensure!(v["clone"] != true, "请先切换到要复制的流程。");
+                    let patch = json!({"id":s.pid(),"active_workflow_id":id});
                     s.graph.saving = true;
                     s.send(Op::SaveProject, patch, w, cx)
                 } else if v["clone"] == true {
-                    let project = s.project().unwrap();
-                    let mut next = project.workflow_definitions.clone();
                     let mut copy = s.graph.draft.clone();
                     copy.mark_native()?;
-                    copy.workflow_id = (1..)
-                        .map(|i| format!("wf-copy-{i}"))
-                        .find(|k| next.iter().all(|wf| &wf.workflow_id != k))
-                        .unwrap();
                     copy.name = if v["title"] == copy.name {
                         format!("{} 副本", copy.name)
                     } else {
                         string(&v["title"])
                     };
-                    patch["active_workflow_id"] = json!(copy.workflow_id);
-                    next.push(copy);
-                    patch["workflow_definitions"] = json!(next);
-                    s.graph.include_prior_drafts(&mut patch);
+                    let patch = s.graph.save_patch(s.pid(), Some(&copy));
                     s.graph.saving = true;
                     s.send(Op::SaveProject, patch, w, cx)
                 } else if v["title"] != s.graph.draft.name {

@@ -84,8 +84,7 @@ impl Host {
         self.update(cx, |s, w, cx| -> Result<()> {
             ensure!(!s.import.active && s.ws.corpus.len() == 1);
             let g = assemble(&s.ws)?;
-            s.graph.load(Some(&g), true);
-            s.graph.dirty = true;
+            s.graph.load_draft(&g, s.ws.workflow().unwrap());
             s.go(Page::Workflow, w, cx);
             w.focus(&s.focus, cx);
             Ok(())

@@ -155,17 +155,9 @@ fn wasm_plugins_round_trip_through_native_engine() -> Result<()> {
         .unwrap()
         .path;
     let id = &project.id;
-    let mut workflows = project.workflow_definitions.clone();
-    let flow = workflows
-        .iter_mut()
-        .find(|w| w.workflow_id == project.active_workflow_id)
-        .context("No active workflow")?;
-    let nodes = graph(&ws, flow, &kind)?;
-    call(
-        &mut session,
-        SaveProject,
-        json!({"id":id,"workflow_definitions":workflows}),
-    )?;
+    let mut flow = project.workflow().context("No active workflow")?.clone();
+    let nodes = graph(&ws, &mut flow, &kind)?;
+    call(&mut session, SaveProject, project.workflow_patch(&flow))?;
     call(
         &mut session,
         UpdateCorpusDocument,
@@ -268,16 +260,8 @@ fn wasm_plugins_round_trip_through_native_engine() -> Result<()> {
     );
     // Parameter edits must invalidate result reuse even though preparation
     // and the installed Wasm module are unchanged.
-    let active = workflows
-        .iter_mut()
-        .find(|w| w.workflow_id == project.active_workflow_id)
-        .unwrap();
-    active.node_mut(&nodes[1]).unwrap().config["min_tf"] = 1.into();
-    call(
-        &mut session,
-        SaveProject,
-        json!({"id":id,"workflow_definitions":workflows}),
-    )?;
+    flow.node_mut(&nodes[1]).unwrap().config["min_tf"] = 1.into();
+    call(&mut session, SaveProject, again.workflow_patch(&flow))?;
     let updated = call(&mut session, RunWorkflow, run("incremental"))?
         .workspace
         .unwrap()

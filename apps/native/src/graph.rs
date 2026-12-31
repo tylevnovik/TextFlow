@@ -292,6 +292,14 @@ impl Graph {
             self.tree.set_offset(point(px(0.), px(0.)));
         }
     }
+    /// A replay can stage a whole draft, but its base must still be the
+    /// persisted workflow that the normal editor would have loaded.
+    #[cfg(feature = "capture")]
+    pub(crate) fn load_draft(&mut self, draft: &Workflow, base: &Workflow) {
+        self.load(Some(draft), true);
+        self.saved = base.clone();
+        self.dirty = true;
+    }
     pub(crate) fn tree_width(&self) -> f32 {
         if self.tree_hidden {
             39.
@@ -767,8 +775,7 @@ impl Studio {
         }
         self.graph.cancel_gesture();
         if let Some(project) = self.project() {
-            let mut data = project.workflow_patch(&self.graph.draft);
-            self.graph.include_prior_drafts(&mut data);
+            let data = self.graph.save_patch(&project.id, None);
             self.graph.saving = true;
             self.send(Op::SaveProject, data, w, cx);
         }

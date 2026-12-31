@@ -17,13 +17,8 @@ fn request(c: &Case, path: &Continuation) -> Result<Value> {
         "resume":path.request,"resume_stamp":path.stamp()?,"canvas_hash":c.g.snapshot_hash()?}),
     )
 }
-fn save(c: &mut Case) -> Result<()> {
-    let payload = c.ws.current_project.as_ref().unwrap().workflow_patch(&c.g);
-    c.session.execute(SaveProject, &payload, |_| {})?;
-    Ok(())
-}
 fn execute(c: &mut Case, path: &Continuation) -> Result<()> {
-    save(c)?;
+    c.save()?;
     c.ws = c
         .session
         .execute(RunWorkflow, &request(c, path)?, |_| {})?
@@ -106,7 +101,7 @@ fn continue_from_a_historical_boundary_rebuilds_typed_inputs_without_live_text_o
     assert_eq!(trace["documents"], 110);
     assert_eq!(trace["steps"][3]["run_id"], first);
     c.g.node_mut(&cloud).unwrap().config["view_limit"] = 12.into();
-    save(&mut c)?;
+    c.save()?;
     // A stale preview with a newly supplied canvas hash still fails.
     assert!(
         c.session

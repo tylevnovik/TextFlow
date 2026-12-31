@@ -105,23 +105,26 @@ impl Graph {
         self.incremental = self.draft.native_profile();
         Ok(())
     }
-    pub(super) fn include_prior_drafts(&self, patch: &mut Value) {
-        let Some(flows) = patch["workflow_definitions"].as_array_mut() else {
-            return;
+    pub(super) fn save_patch(&self, project_id: &str, copy: Option<&Workflow>) -> Value {
+        // Other commands may refresh the workspace while the canvas stays dirty.
+        // Only the graph loaded into this editor is the base of its changes.
+        let edit = if let Some(draft) = copy {
+            model::WorkflowEdit::Copy { draft }
+        } else if self.saved.workflow_id == self.draft.workflow_id {
+            model::WorkflowEdit::Update {
+                base: &self.saved,
+                draft: &self.draft,
+            }
+        } else {
+            model::WorkflowEdit::Create { draft: &self.draft }
         };
+        let mut copies = Vec::new();
         let mut id = &self.draft.workflow_id;
         while let Some(prior) = self.prior_drafts.get(id) {
-            let mut copy = prior.clone();
-            if flows.iter().any(|f| f["workflow_id"] == copy.workflow_id) {
-                copy.workflow_id = (1..)
-                    .map(|i| format!("wf-draft-{i}"))
-                    .find(|k| flows.iter().all(|wf| wf["workflow_id"] != k.as_str()))
-                    .unwrap();
-                copy.name = format!("{} · 草稿副本", prior.name);
-            }
-            flows.push(json!(copy));
+            copies.push(prior);
             id = &prior.workflow_id;
         }
+        edit.patch(project_id, &copies)
     }
 }
 
@@ -321,7 +324,7 @@ impl Studio {
 mod tests {
     use super::super::commands::link_choices;
     use super::{
-        Graph, Position, Result, Value, Workflow, Workspace, json, parameter_changes, rows,
+        Graph, Position, Result, Value, Workflow, Workspace, json, parameter_changes,
         workflow_options,
     };
     use textflow_core::workflow::{ConnectionRoute, Edge};
@@ -393,6 +396,23 @@ mod tests {
     }
 
     #[test]
+    fn a_workspace_refresh_cannot_rebase_an_unsaved_canvas() -> Result<()> {
+        let mut ws = workspace()?;
+        let mut graph = Graph::default();
+        graph.load(ws.workflow(), true);
+        graph.start_edit();
+        graph.draft.name = "本地草稿".into();
+        let project = ws.current_project.as_mut().unwrap();
+        let original = project.workflow_patch(&graph.draft);
+        project.workflow_definitions[0].name = "另一窗口".into();
+        assert_ne!(original, project.workflow_patch(&graph.draft));
+        assert_eq!(graph.save_patch(&project.id, None), original);
+        project.workflow_definitions.clear();
+        assert_eq!(graph.save_patch(&project.id, None), original);
+        Ok(())
+    }
+
+    #[test]
     fn quick_graph_never_replaces_a_saved_or_unsaved_sibling() -> Result<()> {
         let ws = workspace()?;
         let project = ws.current_project.as_ref().unwrap();
@@ -409,31 +429,28 @@ mod tests {
         assert_ne!(draft.workflow_id, original.workflow_id);
         assert!(parameter_changes(&draft, &ws).contains("1 → 2"));
         graph.install_quick(draft)?;
-        let mut data = project.workflow_patch(&graph.draft);
-        graph.include_prior_drafts(&mut data);
-        let flows: Vec<Workflow> = serde_json::from_value(data["workflow_definitions"].clone())?;
-        assert_eq!(flows.len(), 3);
-        assert_eq!(&flows[0], original);
-        assert_eq!(flows[1], graph.draft);
-        assert_eq!(flows[2].nodes, prior.nodes);
-        assert_ne!(flows[2].workflow_id, prior.workflow_id);
-        assert_eq!(data["active_workflow_id"], graph.draft.workflow_id);
+        let data = graph.save_patch(&project.id, None);
+        assert!(data.get("workflow_definitions").is_none());
+        assert_eq!(data["workflow_edit"]["create"]["draft"], json!(graph.draft));
+        assert_eq!(data["prior_drafts"], json!([prior]));
         let converted = graph.draft.clone();
         graph.history(false);
         assert_eq!(graph.draft, prior);
-        let mut undone = project.workflow_patch(&graph.draft);
-        graph.include_prior_drafts(&mut undone);
-        assert_eq!(rows(&undone["workflow_definitions"]).len(), 1);
+        let undone = graph.save_patch(&project.id, None);
+        assert_eq!(undone, project.workflow_patch(&prior));
+        assert_eq!(undone["workflow_edit"]["update"]["base"], json!(original));
         graph.history(true);
         assert_eq!(graph.draft, converted);
         let mut repeated = converted.clone();
         repeated.workflow_id = "wf-quick-3".into();
         graph.install_quick(repeated)?;
         assert!(graph.reserved_draft_id(&converted.workflow_id));
-        assert!(graph.install_quick(converted).is_err());
-        let mut copies = project.workflow_patch(&graph.draft);
-        graph.include_prior_drafts(&mut copies);
-        assert_eq!(rows(&copies["workflow_definitions"]).len(), 4);
+        assert!(graph.install_quick(converted.clone()).is_err());
+        let copies = graph.save_patch(&project.id, None);
+        assert_eq!(copies["prior_drafts"], json!([converted, prior]));
+        let copy = graph.save_patch(&project.id, Some(&graph.draft));
+        assert_eq!(copy["prior_drafts"], copies["prior_drafts"]);
+        assert_eq!(copy["workflow_edit"]["copy"]["draft"], json!(graph.draft));
         Ok(())
     }
 

@@ -297,6 +297,22 @@ pub const RESULT_ORDER: &[&str] = &[
     "metadata_audit_table",
 ];
 
+/// A save carries only the edited graph and its original version. The editor
+/// can borrow both, while the worker deserializes owned workflows.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum WorkflowEdit<T> {
+    Update { base: T, draft: T },
+    Create { draft: T },
+    Copy { draft: T },
+}
+
+impl WorkflowEdit<&Workflow> {
+    pub fn patch(self, project_id: &str, prior_drafts: &[&Workflow]) -> Value {
+        json!({"id":project_id, "workflow_edit":self, "prior_drafts":prior_drafts})
+    }
+}
+
 impl Project {
     pub fn workflow(&self) -> Option<&Workflow> {
         self.workflow_definitions
@@ -306,26 +322,17 @@ impl Project {
     pub fn latest(&self) -> Option<&Value> {
         self.run_history.last()
     }
-    pub fn workflow_patch(&self, replacement: &Workflow) -> Value {
-        let mut workflows = self
+    /// Use the project snapshot from which the draft was made.
+    pub fn workflow_patch(&self, draft: &Workflow) -> Value {
+        let edit = match self
             .workflow_definitions
             .iter()
-            .map(|w| {
-                if w.workflow_id == replacement.workflow_id {
-                    replacement
-                } else {
-                    w
-                }
-            })
-            .collect::<Vec<_>>();
-        if !workflows
-            .iter()
-            .any(|w| w.workflow_id == replacement.workflow_id)
+            .find(|w| w.workflow_id == draft.workflow_id)
         {
-            workflows.push(replacement);
-        }
-        json!({"id": self.id, "workflow_definitions": workflows,
-               "active_workflow_id": replacement.workflow_id})
+            Some(base) => WorkflowEdit::Update { base, draft },
+            None => WorkflowEdit::Create { draft },
+        };
+        edit.patch(&self.id, &[])
     }
     pub fn result_keys(&self) -> Vec<&str> {
         let mut keys = self

@@ -21,7 +21,14 @@ impl Host {
             };
             let a = add(left, 100.)?;
             let b = add(right, 560.)?;
+            // Undoing the first connection must return to a clean pair. Save
+            // that starting point so Ctrl+S later checks a real stored graph.
+            let patch = s
+                .project()
+                .context("missing port project")?
+                .workflow_patch(&g);
             s.graph.load(Some(&g), true);
+            s.send(Op::SaveProject, patch, w, cx);
             s.graph.map_hidden = false;
             w.focus(&s.focus, cx);
             cx.notify();
@@ -495,8 +502,7 @@ impl Host {
             ] {
                 g.connect(a, out, b, input, &s.ws.port_compatibility)?;
             }
-            s.graph.load(Some(&g), true);
-            s.graph.dirty = true;
+            s.graph.load_draft(&g, s.ws.workflow().unwrap());
             s.graph.center(&src);
             w.focus(&s.focus, cx);
             cx.notify();

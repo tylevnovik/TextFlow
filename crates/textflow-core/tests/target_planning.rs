@@ -166,7 +166,10 @@ fn one_router_offers_alternatives_but_a_continuation_requests_every_terminal_por
         &ws.port_compatibility,
     )?;
     let patch = ws.current_project.as_ref().unwrap().workflow_patch(&g);
-    worker.execute(SaveProject, &patch, |_| {})?;
+    let ws = worker
+        .execute(SaveProject, &patch, |_| {})?
+        .workspace
+        .unwrap();
     let preview = ws
         .preview_targets(&g, &[source.node_id, route.clone()])
         .unwrap();

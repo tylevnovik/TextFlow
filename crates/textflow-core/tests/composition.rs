@@ -92,14 +92,22 @@ impl Case {
         let port = self.g.node(a).unwrap().outputs[0].port_id.clone();
         self.edge(a, &port, b, "table_in")
     }
-    fn run(&mut self) -> Result<()> {
+    fn save(&mut self) -> Result<()> {
         let patch = self
             .ws
             .current_project
             .as_ref()
             .unwrap()
             .workflow_patch(&self.g);
-        self.session.execute(SaveProject, &patch, |_| {})?;
+        self.ws = self
+            .session
+            .execute(SaveProject, &patch, |_| {})?
+            .workspace
+            .unwrap();
+        Ok(())
+    }
+    fn run(&mut self) -> Result<()> {
+        self.save()?;
         self.ws = self
             .session
             .execute(

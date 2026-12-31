@@ -192,7 +192,7 @@ fn repeated_methods_keep_owners_through_replay_and_historical_export() -> Result
     // Change the second output of each family, preserving the token stream.
     flow.node_mut(&nodes[1]).unwrap().config["keyword_method"] = "rake".into();
     flow.node_mut(&nodes[4]).unwrap().config["similarity_method"] = "cosine".into();
-    studio.execute(SaveProject, &project.workflow_patch(&flow), |_| {})?;
+    studio.execute(SaveProject, &saved.workflow_patch(&flow), |_| {})?;
     let current = run(&mut studio, "incremental")?;
     assert_eq!(
         current.latest().unwrap()["execution_plan"]["reused_documents"],
