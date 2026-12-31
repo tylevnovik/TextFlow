@@ -6,6 +6,7 @@
 //! per wave with zero external crates and zero runtime DLL downloads.
 
 mod queue;
+mod scratch;
 mod spirv;
 #[allow(unsafe_code)]
 mod vk;
@@ -16,7 +17,7 @@ use super::{
     weights::{Matrix, Weights},
 };
 use crate::{decode, encode::Encoded};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use rayon::prelude::*;
 use textflow_models::{Model, Task};
 use textflow_neural::{Backend, Input, Prediction};
@@ -311,12 +312,8 @@ pub(crate) struct GpuEncoder {
     params_buf: Buffer,
     word_buf: Buffer,
 
-    // Growable scratch & dual-slot IO buffers (overlapping CPU pack/decode with GPU execution)
-    act32_buf: Option<Buffer>,
-    act16_buf: Option<Buffer>,
-    meta_bufs: Option<[Buffer; 2]>,
-    out_buf: Option<Buffer>,
-    readback_bufs: Option<[Buffer; 2]>,
+    // Published only after all device buffers and both host slots exist.
+    scratch: Option<scratch::Scratch>,
 
     // Embedding metadata
     word_zero: u32,
@@ -457,6 +454,13 @@ impl GpuEncoder {
         let w16_bytes = w16_raw_bytes.max(64) as u64;
         let params_bytes = params_raw_bytes.max(64) as u64;
         let word_bytes = word_raw_bytes.next_multiple_of(4).max(64) as u64;
+        let max_range = ctx.max_storage_buffer_range();
+        ensure!(
+            [w16_bytes, params_bytes, word_bytes]
+                .into_iter()
+                .all(|n| n.next_multiple_of(16) <= max_range),
+            "模型权重超出设备 maxStorageBufferRange 上限 ({max_range} B)"
+        );
         let p_off = w16_raw_bytes.next_multiple_of(16);
         let w_off = (p_off + params_raw_bytes).next_multiple_of(16);
         let merged_bytes = (w_off + word_raw_bytes).next_multiple_of(16).max(64) as u64;
@@ -546,56 +550,7 @@ impl GpuEncoder {
                 .next_multiple_of(64),
         );
         let init_spans = 128usize;
-        let (act32_bytes, act16_bytes, meta_bytes, out_bytes) = scratch_sizes(
-            init_tokens,
-            init_spans,
-            d,
-            model.dimensions,
-            profile.cls,
-            ctx.coop_mat(),
-        );
-        let max_range = ctx.max_storage_buffer_range();
-        ensure!(
-            w16_buf.size <= max_range
-                && params_buf.size <= max_range
-                && word_buf.size <= max_range
-                && act32_bytes <= max_range
-                && act16_bytes <= max_range
-                && meta_bytes <= max_range
-                && out_bytes <= max_range,
-            "模型或工作缓冲超出设备 maxStorageBufferRange 上限 ({max_range} B)"
-        );
-        let act32_buf = ctx.alloc_device_buffer(act32_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
-        let act16_buf = ctx.alloc_device_buffer(act16_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?;
-        let meta_bufs = [
-            ctx.alloc_host_upload_buffer(meta_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
-            ctx.alloc_host_upload_buffer(meta_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
-        ];
-        let out_buf = ctx.alloc_device_buffer(
-            out_bytes,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-        )?;
-        let readback_bufs = [
-            ctx.alloc_host_readback_buffer(out_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?,
-            ctx.alloc_host_readback_buffer(out_bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?,
-        ];
-
-        for (slot, meta_buf) in meta_bufs.iter().enumerate() {
-            ctx.update_bindings_slot(
-                slot,
-                [
-                    &w16_buf,
-                    &params_buf,
-                    &word_buf,
-                    &act32_buf,
-                    &act16_buf,
-                    meta_buf,
-                    &out_buf,
-                ],
-            );
-        }
-
-        Ok(Self {
+        let mut encoder = Self {
             ctx,
             model,
             profile,
@@ -604,11 +559,7 @@ impl GpuEncoder {
             w16_buf,
             params_buf,
             word_buf,
-            act32_buf: Some(act32_buf),
-            act16_buf: Some(act16_buf),
-            meta_bufs: Some(meta_bufs),
-            out_buf: Some(out_buf),
-            readback_bufs: Some(readback_bufs),
+            scratch: None,
             word_zero,
             word_scale,
             pos_emb_off,
@@ -619,7 +570,9 @@ impl GpuEncoder {
             layers,
             head,
             meta_host: Vec::with_capacity(init_tokens * 6 + init_spans * 2),
-        })
+        };
+        encoder.ensure_scratch(init_tokens, init_spans, 0)?;
+        Ok(encoder)
     }
 
     pub(crate) fn name(&self) -> &str {
@@ -658,88 +611,6 @@ impl GpuEncoder {
     #[allow(dead_code)]
     pub(crate) fn device_name(&self) -> &str {
         self.ctx.device_name()
-    }
-
-    fn ensure_scratch(&mut self, m_pad: usize, b_pad: usize, max_meta_bytes: u64) -> Result<()> {
-        let (a32, a16, meta, out) = scratch_sizes(
-            m_pad,
-            b_pad,
-            self.profile.width,
-            self.model.dimensions,
-            self.profile.cls,
-            self.ctx.coop_mat(),
-        );
-        let meta = meta.max(max_meta_bytes.max(64));
-        let max_range = self.ctx.max_storage_buffer_range();
-        ensure!(
-            a32 <= max_range && a16 <= max_range && meta <= max_range && out <= max_range,
-            "波次临时缓冲超出设备 maxStorageBufferRange 上限 ({max_range} B)"
-        );
-        let mut dirty = false;
-        // Release each undersized buffer before allocating its replacement to avoid
-        // a 2x peak VRAM spike during wave growth.
-        if self.act32_buf.as_ref().is_none_or(|b| a32 > b.size) {
-            self.act32_buf = None;
-            self.act32_buf = Some(
-                self.ctx
-                    .alloc_device_buffer(a32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
-            );
-            dirty = true;
-        }
-        if self.act16_buf.as_ref().is_none_or(|b| a16 > b.size) {
-            self.act16_buf = None;
-            self.act16_buf = Some(
-                self.ctx
-                    .alloc_device_buffer(a16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
-            );
-            dirty = true;
-        }
-        if self.meta_bufs.as_ref().is_none_or(|b| meta > b[0].size) {
-            self.meta_bufs = None;
-            self.meta_bufs = Some([
-                self.ctx
-                    .alloc_host_upload_buffer(meta, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
-                self.ctx
-                    .alloc_host_upload_buffer(meta, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)?,
-            ]);
-            dirty = true;
-        }
-        if self.out_buf.as_ref().is_none_or(|b| out > b.size) {
-            self.out_buf = None;
-            self.readback_bufs = None;
-            self.out_buf = Some(self.ctx.alloc_device_buffer(
-                out,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
-            )?);
-            self.readback_bufs = Some([
-                self.ctx
-                    .alloc_host_readback_buffer(out, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?,
-                self.ctx
-                    .alloc_host_readback_buffer(out, VK_BUFFER_USAGE_TRANSFER_DST_BIT)?,
-            ]);
-            dirty = true;
-        }
-        if dirty {
-            let act32_buf = self.act32_buf.as_ref().expect("act32_buf allocated");
-            let act16_buf = self.act16_buf.as_ref().expect("act16_buf allocated");
-            let meta_bufs = self.meta_bufs.as_ref().expect("meta_bufs allocated");
-            let out_buf = self.out_buf.as_ref().expect("out_buf allocated");
-            for (slot, meta_buf) in meta_bufs.iter().enumerate() {
-                self.ctx.update_bindings_slot(
-                    slot,
-                    [
-                        &self.w16_buf,
-                        &self.params_buf,
-                        &self.word_buf,
-                        act32_buf,
-                        act16_buf,
-                        meta_buf,
-                        out_buf,
-                    ],
-                );
-            }
-        }
-        Ok(())
     }
 
     fn record_wave(
@@ -815,7 +686,12 @@ impl GpuEncoder {
             }
             cursor += len;
         }
-        let dst = self.meta_bufs.as_mut().expect("meta_bufs allocated")[slot].mapped_slice_mut();
+        let dst = self
+            .scratch
+            .as_mut()
+            .context("Vulkan 工作缓冲未准备好")?
+            .meta[slot]
+            .mapped_slice_mut();
         for (chunk, &v) in dst.as_chunks_mut::<4>().0.iter_mut().zip(&self.meta_host) {
             *chunk = v.to_le_bytes();
         }
@@ -1172,15 +1048,13 @@ impl GpuEncoder {
 
         // 4. Copy Out_f32 -> slot's cached host readback buffer.
         let copy_bytes = (out_rows * stride * 4) as u64;
+        let scratch = self.scratch.as_ref().context("Vulkan 工作缓冲未准备好")?;
         self.ctx.transfer_read_barrier_slot(slot);
         self.ctx.copy_buffer_slot(
             slot,
-            self.out_buf.as_ref().expect("out_buf allocated"),
+            &scratch.out,
             0,
-            &self
-                .readback_bufs
-                .as_ref()
-                .expect("readback_bufs allocated")[slot],
+            &scratch.readback[slot],
             0,
             copy_bytes,
         );
@@ -1197,11 +1071,8 @@ impl GpuEncoder {
         out: &mut [Prediction],
     ) -> Result<()> {
         let stride = self.model.dimensions;
-        let raw_bytes = &self
-            .readback_bufs
-            .as_ref()
-            .expect("readback_bufs allocated")[slot]
-            .mapped_slice()[..meta.copy_bytes as usize];
+        let scratch = self.scratch.as_ref().context("Vulkan 工作缓冲未准备好")?;
+        let raw_bytes = &scratch.readback[slot].mapped_slice()[..meta.copy_bytes as usize];
         let chunks = raw_bytes.as_chunks::<4>().0;
         if self.model.task == Task::Embedding {
             for (i, &idx) in indices.iter().enumerate() {
@@ -1315,31 +1186,6 @@ impl GpuEncoder {
 struct WaveMeta {
     copy_bytes: u64,
     spans: Vec<(usize, usize)>,
-}
-
-fn scratch_sizes(
-    m_pad: usize,
-    b_pad: usize,
-    d: usize,
-    out_dim: usize,
-    cls: bool,
-    coop: bool,
-) -> (u64, u64, u64, u64) {
-    let act32_elems = m_pad * d * 10 + b_pad * d * 2;
-    let act16_bytes = if coop {
-        let act16_v4_elems = m_pad * (d / 4) * 5 + b_pad * (d / 4);
-        (act16_v4_elems * 8).max(64) as u64
-    } else {
-        64
-    };
-    let meta_elems = m_pad * 6 + b_pad * 2;
-    let out_elems = if cls { b_pad } else { m_pad } * out_dim;
-    (
-        (act32_elems * 4).max(64) as u64,
-        act16_bytes,
-        (meta_elems * 4).max(64) as u64,
-        (out_elems * 4).max(64) as u64,
-    )
 }
 
 #[cfg(test)]

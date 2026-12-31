@@ -45,6 +45,7 @@ impl GpuEncoder {
         }
         self.run_waves(inputs, rows, &waves, output)
     }
+
     /// Execute one or more waves with dual-slot host/GPU pipelining:
     /// while wave `w` runs on the GPU, wave `w+1`'s metadata and command buffer
     /// are recorded in the alternate slot, and wave `w`'s readback is decoded
