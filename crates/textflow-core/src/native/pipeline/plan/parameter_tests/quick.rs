@@ -136,7 +136,50 @@ fn quick_draft_matches_tuned_tables_after_report_serialization() -> Result<()> {
             &serde_json::to_value(&quick.options)?,
         )?;
         let plan = Plan::compile(serde_json::from_value(serde_json::to_value(graph)?)?)?;
-        assert_eq!(plan.options.tuning, quick.options.tuning);
+        // Preserve dormant values when switching the method back, but do
+        // not ship them as active settings or let them invalidate a fit.
+        let authored = textflow_compute::AnalysisTuning::from_nodes(|k| plan.config(k))?;
+        assert_eq!(authored, quick.options.tuning);
+        let mut effective = serde_json::to_value(&authored)?;
+        let defaults = serde_json::to_value(textflow_compute::AnalysisTuning::default())?;
+        let mut dormant = Vec::new();
+        if unit != "window" {
+            dormant.push("cross_sentence");
+        }
+        if counting == "whole" {
+            dormant.extend([
+                "institution_keyword_aliases",
+                "institution_keyword_delimiters",
+                "institution_topic_aliases",
+                "institution_topic_delimiters",
+            ]);
+        }
+        if method != "positionrank" {
+            dormant.extend(["rank_iterations", "rank_window", "rank_damping"]);
+        }
+        if !matches!(method, "yake" | "auto") {
+            dormant.extend([
+                "yake_max_words",
+                "yake_include_title",
+                "yake_include_keywords",
+            ]);
+        }
+        if !matches!(method, "positionrank" | "nc_value") {
+            dormant.push("term_support");
+        }
+        if method != "nc_value" {
+            dormant.push("nc_context_weight");
+        } else {
+            dormant.push("project_scoring");
+        }
+        for k in dormant {
+            effective[k] = defaults[k].clone();
+        }
+        assert_eq!(
+            serde_json::to_value(&plan.options.tuning)?,
+            effective,
+            "{method}"
+        );
         assert_eq!(plan.options.keyword_method, quick.options.keyword_method);
         assert_eq!(plan.options.institution_topic_k, None);
         let actual = analyze(input(plan.options)?)?;

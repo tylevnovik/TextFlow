@@ -36,9 +36,15 @@ macro_rules! typed {
                         to.$field=std::mem::take(&mut self.$field);
                     }
                 )+
+                if !self.group_membership.is_empty() && take("institution_group_summary"){
+                    to.group_membership=std::mem::take(&mut self.group_membership);
+                }
                 to.extra.extend(self.extra.extract_if(..,|name,_|take(name)));
             }
             fn transfer(&mut self,src:&mut Self,key:&'static str)->Result<usize>{
+                if key=="institution_group_summary"{
+                    self.group_membership=std::mem::take(&mut src.group_membership);
+                }
                 Ok(match key{
                     $(stringify!($field)=>{
                         self.$field=std::mem::take(&mut src.$field);
@@ -73,6 +79,49 @@ typed!(
 );
 
 impl Tables {
+    /// Count private group indices in the same budgets as public rows.
+    pub fn group_index_bytes(&self) -> usize {
+        self.instances.values().fold(
+            std::mem::size_of_val(self.group_membership.as_ref()),
+            |size, i| size.saturating_add(i.rows.group_index_bytes()),
+        )
+    }
+    /// An archive may contain several independent projections of the same kind.
+    pub fn group_masks(&self, summary: &str) -> Option<&[u32]> {
+        let masks = if summary == "institution_group_summary" {
+            &self.group_membership
+        } else {
+            &self.instances.get(summary)?.rows.group_membership
+        };
+        (!masks.is_empty()).then_some(masks)
+    }
+    pub fn group_rows(&self, table: &str) -> Option<impl Iterator<Item = usize> + '_> {
+        let base = super::result_base(table);
+        let data = if table == base {
+            self
+        } else {
+            &self.instances.get(table)?.rows
+        };
+        let mut docs = None;
+        let mut topics = None;
+        match base {
+            "clustering_result" => docs = Some(data.clustering_result.iter().map(|m| m.cluster_id)),
+            "document_topic_table" => {
+                topics = Some(
+                    data.extra
+                        .get(base)?
+                        .iter()
+                        .map(|m| m["topic_id"].as_u64().map_or(usize::MAX, |id| id as usize)),
+                )
+            }
+            _ => return None,
+        }
+        Some(
+            docs.into_iter()
+                .flatten()
+                .chain(topics.into_iter().flatten()),
+        )
+    }
     /// Borrow the original typed rows without materializing a second JSON table.
     /// Used while packaging results, before the complete rows leave memory.
     pub fn document_coverage(&self, route: usize, members: &str) -> Option<serde_json::Value> {

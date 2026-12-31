@@ -283,6 +283,8 @@ pub const RESULT_ORDER: &[&str] = &[
     "institution_keyword_cooccurrence",
     "institution_topic_cooccurrence",
     "clustering_result",
+    "document_group_summary",
+    "institution_group_summary",
     "graph_node_table",
     "graph_edge_table",
     "graph_metric_table",

@@ -139,7 +139,11 @@ impl ProjectSource {
         for &key in crate::model::RESULT_ORDER {
             if !matches!(
                 key,
-                "topic_summary_table" | "topic_term_table" | "document_topic_table"
+                "topic_summary_table"
+                    | "topic_term_table"
+                    | "document_topic_table"
+                    | "document_group_summary"
+                    | "institution_group_summary"
             ) && counts.get(key).is_none()
             {
                 results[key] = json!([]);

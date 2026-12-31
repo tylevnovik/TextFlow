@@ -162,6 +162,11 @@ impl Walk<'_> {
                     self.proof.notes.insert(format!(
                         "「{key}」是插件输出。插件可筛选、重排或汇总输入，未提供可核对的贡献行，追溯到此为止。"
                     ));
+                } else if matches!(
+                    base,
+                    "institution_group_summary" | "document_group_summary" | "topic_summary_table"
+                ) {
+                    self.proof.notes.insert("当次未保存完整的分组成员索引，可能缺少对应的明细表或超过 40 万条成员关系。这里只能核对概览行。".into());
                 } else if base != "source_rows" {
                     self.proof.notes.insert(format!(
                         "「{key}」仅能确定到来源记录，没有可验证的逐篇贡献。"

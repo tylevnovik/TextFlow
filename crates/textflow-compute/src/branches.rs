@@ -82,7 +82,7 @@ impl Write for Sink<'_> {
 }
 impl Packed {
     fn capture(source: &mut Computed) -> Option<(Self, usize)> {
-        let mut budget = Budget(ENTRY);
+        let mut budget = Budget(ENTRY.checked_sub(source.tables.group_index_bytes())?);
         let mut extra = Vec::with_capacity(source.tables.extra.len());
         for (&name, rows) in &source.tables.extra {
             let mut sink = Sink {

@@ -177,6 +177,8 @@ pub fn chart_limit(key: &str) -> usize {
         | "frequency_table"
         | "cooccurrence_table"
         | "topic_summary_table"
+        | "document_group_summary"
+        | "institution_group_summary"
         | "clustering_result" => 1,
         base if base.starts_with("semantic_") || base.starts_with("research_") => 1,
         _ => 0,

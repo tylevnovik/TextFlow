@@ -17,6 +17,8 @@ mod library;
 mod plugin;
 #[path = "composition/resume.rs"]
 mod resume;
+#[path = "composition/summaries.rs"]
+mod summaries;
 
 struct Case {
     session: Session,

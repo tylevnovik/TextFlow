@@ -1,5 +1,6 @@
 //! One sparse TF-IDF matrix for feature ranking, keyword extraction and
 //! exact related-document search. Terms borrow the prepared token strings.
+mod affiliations;
 mod groups;
 mod keywords;
 mod rankers;
@@ -600,7 +601,9 @@ fn projections(
             evaluation = vectors;
         }
         tables.clustering_result = documents.1.clustering_result;
-        tables.topic_summary_table = documents.1.topic_summary_table;
+        // The isolated document branch produces its own named summaries.
+        tables.extra.extend(documents.1.extra);
+        tables.group_membership = documents.1.group_membership;
         tables.institution_topic_cooccurrence = documents.1.institution_topic_cooccurrence;
         return Ok(evaluation);
     }

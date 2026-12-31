@@ -1507,6 +1507,15 @@
           "png_chart_ids": [
             "document_clusters"
           ]
+        },
+        {
+          "port_id": "document_group_summary",
+          "port_type": "AnyTable",
+          "label": "文档组概览",
+          "result_bundle_key": "document_group_summary",
+          "png_chart_ids": [
+            "document_groups"
+          ]
         }
       ],
       "params": [
@@ -2728,6 +2737,15 @@
           "png_chart_ids": [
             "institution_topic_heatmap"
           ]
+        },
+        {
+          "port_id": "institution_group_summary",
+          "port_type": "AnyTable",
+          "label": "机构分组口径",
+          "result_bundle_key": "institution_group_summary",
+          "png_chart_ids": [
+            "institution_groups"
+          ]
         }
       ],
       "params": [
@@ -2775,6 +2793,27 @@
               "label": "LDA · 潜在狄利克雷分配"
             }
           ]
+        },
+        {
+          "param_id": "institution_topic_seed",
+          "label": "随机种子",
+          "kind": "number",
+          "default_value": 42,
+          "description": "仅用于本节点重新拟合。固定种子可重复同一组初始化。"
+        },
+        {
+          "param_id": "institution_nmf_iterations",
+          "label": "NMF 最大迭代轮数",
+          "kind": "number",
+          "default_value": 240,
+          "description": "仅用于本节点重新拟合。数值收敛时提前结束。"
+        },
+        {
+          "param_id": "institution_lda_iterations",
+          "label": "LDA 迭代轮数",
+          "kind": "number",
+          "default_value": 20,
+          "description": "仅用于本节点重新拟合。轮数越多越耗时。可用不同种子检查主题是否稳定。"
         },
         {
           "param_id": "institution_topic_by_year",
@@ -2870,6 +2909,30 @@
             "widget": "select",
             "config_key": "institution_topic_algorithm",
             "label": "建模方法"
+          },
+          {
+            "widget": "number",
+            "config_key": "institution_topic_seed",
+            "label": "随机种子",
+            "min": 0,
+            "step": 1,
+            "max": 4294967295
+          },
+          {
+            "widget": "number",
+            "config_key": "institution_nmf_iterations",
+            "label": "NMF 最大迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 2000
+          },
+          {
+            "widget": "number",
+            "config_key": "institution_lda_iterations",
+            "label": "LDA 迭代轮数",
+            "min": 1,
+            "step": 1,
+            "max": 500
           },
           {
             "widget": "switch",

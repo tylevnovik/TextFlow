@@ -178,6 +178,23 @@ fn institutional_model_keeps_its_own_defaults_when_a_sibling_changes() -> Result
             q.options.tuning.institution_topic_algorithm = algorithm;
             q
         };
+        let mut own_controls = configured();
+        let t = &mut own_controls.options.tuning;
+        t.institution_topic_seed = 19;
+        t.institution_nmf_iterations = 4;
+        t.institution_lda_iterations = 6;
+        let independent_fit = analyze(own_controls)?;
+        let settings = &independent_fit.operations["institution_topic_analysis"].details;
+        assert_eq!(settings["seed"], 19);
+        assert_eq!(
+            settings["iteration_limit"],
+            if algorithm == Algorithm::Nmf { 4 } else { 6 }
+        );
+        assert_eq!(settings["reused"], false);
+        assert_eq!(
+            independent_fit.operations["topic_modeling"].details["seed"],
+            42
+        );
         let mut only = configured();
         only.options.topic_model = None;
         let independent = analyze(only)?;

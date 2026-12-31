@@ -106,8 +106,21 @@ fn edit(graph: &Workflow, kind: &str, key: &str, value: Value) -> Result<Options
     if let Some(method) = method {
         node.config["keyword_method"] = json!(method);
     }
+    if key.starts_with("leiden_") {
+        node.config["community_method"] = json!("leiden");
+    }
     if key == "lda_iterations" {
         node.config["topic_algorithm"] = json!("lda");
+    } else if key == "institution_lda_iterations" {
+        node.config["institution_topic_algorithm"] = json!("lda");
+    }
+    if key.ends_with("_aliases") || key.ends_with("_delimiters") {
+        let owner = if kind == "institution_keyword_analysis" {
+            "institution_keyword_counting"
+        } else {
+            "institution_topic_counting"
+        };
+        node.config[owner] = json!("fractional");
     }
     node.config[key] = value;
     Ok(Plan::compile(graph)?.options)
@@ -200,6 +213,17 @@ fn every_tuning_parameter_survives_real_ports_boundaries_and_serialization() -> 
                 let options =
                     edit(&graph, kind, key, value).with_context(|| format!("{kind}.{key}={v}"))?;
                 let mut expected = defaults.clone();
+                if key == "institution_lda_iterations" {
+                    expected["institution_topic_algorithm"] = json!("lda");
+                }
+                if key.ends_with("_aliases") || key.ends_with("_delimiters") {
+                    let owner = if kind == "institution_keyword_analysis" {
+                        "institution_keyword_counting"
+                    } else {
+                        "institution_topic_counting"
+                    };
+                    expected[owner] = json!("fractional");
+                }
                 expected[key] = if defaults[key].is_f64() {
                     json!(v.as_f64().unwrap())
                 } else {

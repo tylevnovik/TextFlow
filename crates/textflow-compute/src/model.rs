@@ -643,6 +643,11 @@ pub struct Tables {
     pub keyword_cluster_result: Vec<KeywordCluster>,
     pub topic_summary_table: Vec<Topic>,
     pub institution_topic_cooccurrence: Vec<InstitutionTopic>,
+    /// Bits are group IDs (maximum 32), in this exact prepared document
+    /// stream's order. Private to archive creation, not a new public table.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub group_membership: Arc<[u32]>,
     pub audit_table: Vec<Audit>,
     pub filtered_documents: Vec<TokenRow>,
     #[serde(flatten)]
@@ -827,7 +832,7 @@ pub struct Topic {
     pub document_count: usize,
     pub average_topic_score: f64,
     pub top_terms: String,
-    /// Present on every row of a fitted NMF/LDA model, never on cluster summaries.
+    /// Quality diagnostics apply to the published topic model only.
     #[serde(flatten)]
     pub diagnostics: Option<TopicDiagnostics>,
 }

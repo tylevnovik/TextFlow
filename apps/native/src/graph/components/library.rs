@@ -35,7 +35,7 @@ impl Studio {
         for (i, key) in candidates.iter().enumerate() {
             let (node, def, param) = key.resolve(&original, &self.ws)?;
             let mut label = caption(&group, key, node, &param.label);
-            if !key.active(node, def) {
+            if !key.active(&original, node, def) {
                 label.push_str(" · 有前置条件");
             }
             choices.push((i.to_string(), label));
@@ -94,7 +94,7 @@ impl Studio {
             let (node, def, param) = key.resolve(&original, &self.ws)?;
             let current = node.config.get(&key.key).unwrap_or(&param.default_value);
             before.push(string(current));
-            if !key.active(node, def) {
+            if !key.active(&original, node, def) {
                 fields.push(Item::note(
                     &caption(&group, key, node, &param.label),
                     "当前未启用。请先调整前置选项，再打开组合参数。",

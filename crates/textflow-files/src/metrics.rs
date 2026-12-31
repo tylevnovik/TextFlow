@@ -66,6 +66,14 @@ catalog! {
     Distance("距所在组中心","余弦距离","等于 1 减去与本组中心的余弦相似度。二维图上的距离不能替代它。"),
     Coordinate("投影坐标","坐标值","当前投影中的位置。不同投影可能旋转或翻转，不能按坐标逐点直接比较。"),
     GroupSize("组内成员数","个对象","同组的每一行重复列出本组大小。汇总时每组只取一次。"),
+    AssignedDocuments("组内文档数","篇","每个文档按该组的成员关系计一次。按词簇汇总时，同篇可以属于不同组，各组不能相加。"),
+    CenterCosine("与组中心的平均余弦","无量纲","组内各文档与最终中心向量的余弦相似度的算术平均。计算使用原向量空间。"),
+    WithInstitution("有机构的篇数","篇","组内能分配到至少一个有效机构的文档数，每篇计一次。先计篇数，再按规则分摊和筛选。"),
+    WithoutInstitution("没有机构的篇数","篇","已分到该组却没有解析出任何机构的文档数。"),
+    PublishedCells("保留单元数","个","组内达到最低篇数的机构单元数。分年统计时，同机构不同年份分别计数。"),
+    ExcludedCells("被排除的单元数","个","组内至少有一篇但未达到最低篇数的机构单元。未观测到的组合不参加计算。"),
+    AvailableCredit("筛选前计入篇数","篇","全部机构单元的贡献合计。分摊时各机构合计为一篇，全额计算时可超过有机构的篇数。"),
+    PublishedCredit("筛选后计入篇数","篇","达到最低篇数的机构单元贡献合计。筛选依据是去重文档数，分摊不影响筛选。"),
     GroupSupport("参与文档数","篇","该组中出现本机构的不同文档数，分摊时仍按整篇计数。"),
     GroupCredit("计入篇数","篇","按所选机构统计方法分配给本机构的篇数。平均分摊时一篇文档的所有机构合计为 1。"),
     InstitutionTotal("机构计入总篇数","篇","本机构在统计期内所有分组的计入篇数总和，每组重复列出。"),
@@ -157,6 +165,16 @@ pub fn builtin(key: &str, column: &str) -> Option<Metric> {
         }
         ("matrix_members", "distance_to_medoid") => MedoidDistance,
         ("matrix_members" | "provided_members", "group_size") => GroupSize,
+        ("document_group_summary" | "institution_group_summary", "document_count") => {
+            AssignedDocuments
+        }
+        ("document_group_summary", "average_cosine") => CenterCosine,
+        ("institution_group_summary", "with_institution") => WithInstitution,
+        ("institution_group_summary", "without_institution") => WithoutInstitution,
+        ("institution_group_summary", "published_cells") => PublishedCells,
+        ("institution_group_summary", "excluded_cells") => ExcludedCells,
+        ("institution_group_summary", "total_credit") => AvailableCredit,
+        ("institution_group_summary", "published_credit") => PublishedCredit,
         ("institution_members", "document_count") => GroupSupport,
         ("institution_members", "credited_documents") => GroupCredit,
         ("institution_members", "institution_credit") => InstitutionTotal,

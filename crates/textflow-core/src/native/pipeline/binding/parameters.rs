@@ -164,6 +164,15 @@ impl NodeBinding {
             return;
         };
         let get = |k: &str| {
+            if kind == "institution_topic_analysis" && k == "institution_topic_basis" {
+                return if o.institution_topic_k.is_some() {
+                    "refit"
+                } else if o.institution_keyword_members {
+                    "keyword_members"
+                } else {
+                    "document_members"
+                };
+            }
             if kind == "focus_terms"
                 && k == "term_source"
                 && let Some(f) = &o.focus

@@ -383,6 +383,22 @@ fn render_sheet(
             "cooccurrence_count",
             1,
         ),
+        "document_group_summary" => (
+            "document_groups",
+            "文档组规模",
+            "各组文档数 · 篇",
+            "topic_label",
+            "document_count",
+            2,
+        ),
+        "institution_group_summary" => (
+            "institution_groups",
+            "各组有机构的文档",
+            "按组内去重篇数 · 未筛除低频单元",
+            "topic_label",
+            "with_institution",
+            2,
+        ),
         "topic_summary_table" => (
             "topics",
             "主题分布",

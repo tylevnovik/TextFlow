@@ -41,6 +41,9 @@ pub fn parameter_tier(kind: &str, key: &str) -> Tier {
             | "cloud_seed"
             | "show_brand"
             | "topic_seed"
+            | "institution_topic_seed"
+            | "institution_nmf_iterations"
+            | "institution_lda_iterations"
             | "evaluation_seed"
             | "leiden_seed"
             | "leiden_restarts"
@@ -189,6 +192,19 @@ pub enum ParameterState {
     NeedsInput(&'static str, &'static str),
 }
 
+/// These settings apply only to a fitted model. A connected document
+/// clustering supplies its own assignments regardless of dormant settings.
+pub fn institution_fit_control(key: &str) -> bool {
+    matches!(
+        key,
+        "topic_model_k"
+            | "institution_topic_algorithm"
+            | "institution_topic_seed"
+            | "institution_nmf_iterations"
+            | "institution_lda_iterations"
+    )
+}
+
 pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str) -> ParameterState {
     use ParameterState::*;
     let method = get("keyword_method");
@@ -234,8 +250,25 @@ pub fn parameter_state<'a>(kind: &str, key: &str, get: impl Fn(&str) -> &'a str)
                 "仅在需要重新拟合分组时，清空已有分组列。",
             )
         }
-        ("institution_topic_analysis", "topic_model_k" | "institution_topic_algorithm") => {
-            equals("institution_topic_basis", "refit")
+        ("institution_topic_analysis", k)
+            if get("institution_topic_basis") == "document_members"
+                && (k == "institution_topic_basis" || institution_fit_control(k)) =>
+        {
+            NeedsInput(
+                "document_cluster_table_in",
+                "当前按文档聚类汇总。分组与算法由上游文档聚类决定。",
+            )
+        }
+        ("institution_topic_analysis", k) if institution_fit_control(k) => {
+            if get("institution_topic_basis") != "refit" {
+                Requires("institution_topic_basis", "refit")
+            } else {
+                match k {
+                    "institution_nmf_iterations" => equals("institution_topic_algorithm", "nmf"),
+                    "institution_lda_iterations" => equals("institution_topic_algorithm", "lda"),
+                    _ => Shown,
+                }
+            }
         }
         ("class_scores", "id_field" | "score_columns" | "task_name") => {
             equals("score_source", "columns")

@@ -126,7 +126,17 @@ fn quick_options(report: &Report, key: &str) -> Value {
             options["feature_term_count"] = json!(o.feature_term_count);
             json!({"feature_ranking":t.feature_ranking})
         }
-        "clustering_result" | "topic_summary_table" => {
+        "topic_summary_table" => {
+            options["topic_model"] = json!(o.topic_model);
+            let mut typed = json!({"topic_seed":t.topic_seed,"topic_quality_terms":t.topic_quality_terms,"topic_stability_runs":t.topic_stability_runs});
+            if options["topic_model"]["topic_algorithm"] == "lda" {
+                typed["lda_iterations"] = t.lda_iterations.into();
+            } else {
+                typed["nmf_iterations"] = t.nmf_iterations.into();
+            }
+            typed
+        }
+        "clustering_result" | "document_group_summary" => {
             options["cluster_k"] = o.cluster_k.into();
             json!({"document_weight":t.document_weight,"document_iterations":t.document_iterations})
         }
@@ -139,11 +149,39 @@ fn quick_options(report: &Report, key: &str) -> Value {
             "institution_keyword_by_year":t.institution_keyword_by_year,
             "institution_keyword_min_count":t.institution_keyword_min_count
         }),
-        "institution_topic_cooccurrence" => json!({
-            "institution_topic_counting":t.institution_topic_counting,
-            "institution_topic_by_year":t.institution_topic_by_year,
-            "institution_topic_min_count":t.institution_topic_min_count
-        }),
+        "institution_topic_cooccurrence" | "institution_group_summary" => {
+            let mut typed = json!({
+                "institution_topic_counting":t.institution_topic_counting,
+                "institution_topic_by_year":t.institution_topic_by_year,
+                "institution_topic_min_count":t.institution_topic_min_count,
+            });
+            if let Some(k) = o.institution_topic_k {
+                typed["basis"] = "refit".into();
+                typed["institution_topic_k"] = k.into();
+                typed["institution_topic_seed"] = t.institution_topic_seed.into();
+                typed["institution_topic_algorithm"] = json!(t.institution_topic_algorithm);
+                if typed["institution_topic_algorithm"] == "lda" {
+                    typed["institution_lda_iterations"] = t.institution_lda_iterations.into();
+                } else {
+                    typed["institution_nmf_iterations"] = t.institution_nmf_iterations.into();
+                }
+            } else if o.institution_keyword_members {
+                typed["basis"] = "keyword_members".into();
+                typed["keyword_cluster_k"] = o
+                    .branches
+                    .as_ref()
+                    .map_or(o.cluster_k, |b| b.keyword_cluster_k)
+                    .into();
+                typed["keyword_weight"] = json!(t.keyword_weight);
+                typed["keyword_iterations"] = t.keyword_iterations.into();
+            } else {
+                typed["basis"] = "document_members".into();
+                typed["document_cluster_k"] = o.cluster_k.into();
+                typed["document_weight"] = json!(t.document_weight);
+                typed["document_iterations"] = t.document_iterations.into();
+            }
+            typed
+        }
         "keyword_result" => {
             options["top_k_project"] = o.top_k_project.into();
             json!({"keyword_min_chars":t.keyword_min_chars,"project_min_docs":t.project_min_docs,
@@ -221,6 +259,37 @@ fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chart_metadata_names_only_its_own_summary_controls() -> Result<()> {
+        let mut report = textflow_compute::analyze(serde_json::from_value(json!({
+            "stage":"filtered",
+            "documents":[{"doc_id":"a","filtered_tokens":["a","b"]},{"doc_id":"b","filtered_tokens":["c","d"]}],
+            "options":{"topic_model":{"topic_algorithm":"lda","topic_model_k":1},"cluster_k":2,"document_clusters":true,
+                "institution_topics":true,"tuning":{"institution_topic_aliases":"private=hidden","topic_seed":17}}
+        }))?)?;
+        let doc = quick_options(&report, "document_group_summary");
+        let model = quick_options(&report, "topic_summary_table");
+        let group = quick_options(&report, "institution_group_summary");
+        assert_eq!(doc["cluster_k"], 2);
+        assert!(doc.get("topic_model").is_none());
+        assert_eq!(model["topic_model"]["topic_model_k"], 1);
+        assert_eq!(model["tuning"]["topic_seed"], 17);
+        assert_eq!(model["tuning"]["lda_iterations"], 20);
+        assert!(
+            model.get("cluster_k").is_none() && model["tuning"].get("nmf_iterations").is_none()
+        );
+        assert_eq!(group["tuning"]["basis"], "document_members");
+        assert!(
+            !group.to_string().contains("private")
+                && group["tuning"].get("institution_topic_seed").is_none()
+        );
+        report.options.institution_topic_k = Some(3);
+        let fit = quick_options(&report, "institution_group_summary");
+        assert_eq!(fit["tuning"]["institution_topic_seed"], 42);
+        assert_eq!(fit["tuning"]["institution_nmf_iterations"], 240);
+        assert!(fit["tuning"].get("institution_lda_iterations").is_none());
+        Ok(())
+    }
     #[test]
     fn current_view_validates_its_run_and_table_before_publishing() -> Result<()> {
         let tmp = tempfile::tempdir()?;

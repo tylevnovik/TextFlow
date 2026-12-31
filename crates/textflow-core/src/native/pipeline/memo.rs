@@ -83,7 +83,7 @@ impl Analysis {
         // Move typed rows instead of making an extra live copy. The ordinary
         // reissue cache already owns any independently packed output bytes.
         let tables = std::mem::take(&mut report.tables);
-        let mut budget = Budget(8 << 20);
+        let mut budget = Budget((8usize << 20).checked_sub(tables.group_index_bytes())?);
         serde_json::to_writer(&mut budget, &tables.document_changes).ok()?;
         serde_json::to_writer(&mut budget, &tables).ok()?;
         serde_json::to_writer(&mut budget, &report).ok()?;

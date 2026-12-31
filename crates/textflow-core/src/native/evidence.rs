@@ -27,7 +27,7 @@ use textflow_compute::{
 
 mod forward;
 mod related;
-const MAX_LINKS: usize = 400_000;
+pub(super) const MAX_LINKS: usize = 400_000;
 const MAX_PIN: usize = 96 << 20;
 const MAX_ARCHIVE: usize = 256 << 20;
 type Ids = BTreeSet<usize>;
@@ -122,6 +122,9 @@ impl Walk<'_> {
                     "rows":ids,"total":a["row_count"],"exclusions":op["exclusions"]}),
                 );
                 if a["has_origins"] == true {
+                    if result_base(&key) == "institution_group_summary" {
+                        self.proof.notes.insert("回查的是分组内全部文档，包括缺少机构及未通过单元门槛的文档。每篇在该组内只计一次。".into());
+                    }
                     let (keys, map) = links(self.db, run, a)?;
                     let mut inputs = vec![Ids::new(); keys.len()];
                     let mut count = 0;

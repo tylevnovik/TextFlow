@@ -9,12 +9,9 @@ pub(crate) use quality::validate_labels;
 mod tests;
 
 use super::Matrix;
-use crate::institutions::{Affiliations, Contribution};
-use crate::{
-    AnalysisTuning, InstitutionTopic, Options, StageRun, Tables, Topic, prepare::Prepared,
-};
+use super::affiliations::Groups;
+use crate::{AnalysisTuning, Options, StageRun, Tables, Topic, prepare::Prepared};
 use anyhow::{Result, ensure};
-use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sparse::Csr;
@@ -273,42 +270,40 @@ impl Model {
     fn institutions(
         &self,
         docs: &[Prepared],
-        cfg: &AnalysisTuning,
-        mut affiliations: Affiliations,
-    ) -> Vec<InstitutionTopic> {
-        let mut totals = IndexMap::<(Arc<str>, usize, Option<i64>), Contribution>::new();
-        for (doc, &assignment) in docs.iter().zip(&self.assignment) {
-            if let (Some(org), Some(Assignment { id, .. })) = (&doc.institution, assignment)
-                && !org.trim().is_empty()
-            {
-                let year = if cfg.institution_topic_by_year {
-                    doc.year
-                } else {
-                    None
-                };
-                affiliations.credit(org, |name, credit| {
-                    totals.entry((name, id, year)).or_default().add(credit);
-                });
+        options: &Options,
+        tables: &mut Tables,
+    ) -> Result<()> {
+        let mut groups = Groups::new(
+            &options.tuning,
+            self.labels.len(),
+            if options.include_tokens {
+                docs.len()
+            } else {
+                0
+            },
+        )?;
+        for (row, (doc, &assignment)) in docs.iter().zip(&self.assignment).enumerate() {
+            if let Some(Assignment { id, .. }) = assignment {
+                groups.add(doc, row, id);
             }
         }
-        totals
-            .into_iter()
-            .filter(|(_, count)| count.documents >= cfg.institution_topic_min_count)
-            .map(|((institution, id, year), n)| InstitutionTopic {
-                institution,
-                topic_id: id,
-                topic_label: self.labels[id].clone(),
-                cooccurrence_count: n.documents,
-                contribution: n.credit,
-                counting: cfg.institution_topic_counting,
-                year,
-                representative_terms: self.terms[id]
-                    .iter()
-                    .take(3)
-                    .map(|(s, _)| s.clone())
-                    .collect(),
-            })
-            .collect()
+        groups.publish(
+            tables,
+            "refit",
+            self.spec.topic_algorithm.name(),
+            self.labels.iter().enumerate().map(|(id, label)| {
+                (
+                    id,
+                    label.clone(),
+                    self.terms[id]
+                        .iter()
+                        .take(self.spec.top_terms_per_topic)
+                        .map(|(s, _)| s.clone())
+                        .collect(),
+                )
+            }),
+        );
+        Ok(())
     }
 }
 
@@ -362,7 +357,13 @@ pub(super) fn analyze(
             topic_model_k: k,
             ..Default::default()
         };
-        let training = Training::new(spec.topic_algorithm, &AnalysisTuning::default());
+        let training = Training {
+            seed: options.tuning.institution_topic_seed,
+            iterations: match spec.topic_algorithm {
+                Algorithm::Nmf => options.tuning.institution_nmf_iterations,
+                Algorithm::Lda => options.tuning.institution_lda_iterations,
+            },
+        };
         let full = selected.as_ref().is_none_or(|terms| {
             terms.len() == matrix.terms.len()
                 && matrix.terms.iter().all(|&term| terms.contains(term))
@@ -378,16 +379,9 @@ pub(super) fn analyze(
             );
         }
         let model = fitted.as_ref().unwrap();
-        if options.topic_model.is_none() {
-            t.topic_summary_table = model.summary();
-        }
         let by_year = options.tuning.institution_topic_by_year;
         let min_count = options.tuning.institution_topic_min_count;
-        t.institution_topic_cooccurrence = model.institutions(
-            docs,
-            &options.tuning,
-            Affiliations::topics(&options.tuning)?,
-        );
+        model.institutions(docs, options, t)?;
         let mut info = StageRun::elapsed(
             start,
             match (spec.topic_algorithm, by_year) {
@@ -406,6 +400,8 @@ pub(super) fn analyze(
             "keyword_cluster_table_in"
         }
         .into();
+        info.details["basis"] = "refit".into();
+        info.details["refitted"] = (!shared).into();
         info.details["reused"] = shared.into();
         info.details["full_vocabulary"] = full.into();
         info.details["institution_topic_counting"] =

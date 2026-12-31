@@ -25,7 +25,7 @@ pub use targets::Target;
 mod wiring;
 pub use connections::ConnectionRoute;
 pub(crate) use connections::registry;
-pub use tiers::{ParameterState, Tier, parameter_state, parameter_tier};
+pub use tiers::{ParameterState, Tier, institution_fit_control, parameter_state, parameter_tier};
 pub use wiring::Wiring;
 pub(crate) use wiring::key;
 mod lineage;
@@ -241,6 +241,8 @@ impl Compatibility {
                 && matches!(
                     source.port_id.as_str(),
                     "topic_summary_table"
+                        | "document_group_summary"
+                        | "institution_group_summary"
                         | "cooccurrence_table"
                         | "keyword_cluster_table"
                         | "technology_classification_table"

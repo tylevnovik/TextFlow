@@ -55,7 +55,12 @@ impl ComponentField {
             && matches!(p.kind.as_str(), "boolean" | "enum" | "number")
             && !n.config[&p.param_id].is_array()
     }
-    pub fn active(&self, n: &Node, def: &CatalogEntry) -> bool {
+    pub fn active(&self, graph: &Workflow, n: &Node, def: &CatalogEntry) -> bool {
+        let grouped = def.kind == "institution_topic_analysis"
+            && graph
+                .edges
+                .iter()
+                .any(|e| e.to_node == n.node_id && e.to_port == "document_cluster_table_in");
         let args = def
             .params
             .iter()
@@ -67,6 +72,9 @@ impl ComponentField {
             })
             .collect::<HashMap<_, _>>();
         parameter_state(&def.kind, &self.key, |k| {
+            if grouped && k == "institution_topic_basis" {
+                return "document_members";
+            }
             args.get(k).map(String::as_str).unwrap_or("")
         }) == ParameterState::Shown
     }
@@ -255,7 +263,7 @@ impl Workflow {
         for p in changes {
             let (n, def, param) = p.resolve(&next, ws)?;
             ensure!(
-                p.active(n, def),
+                p.active(&next, n, def),
                 "「{} · {}」在当前选项下不生效。请核对本节点的前置设置。",
                 n.label,
                 param.label

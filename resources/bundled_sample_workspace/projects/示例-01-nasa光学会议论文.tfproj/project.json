@@ -1217,6 +1217,15 @@
               "png_chart_ids": [
                 "institution_topic_heatmap"
               ]
+            },
+            {
+              "port_id": "institution_group_summary",
+              "port_type": "AnyTable",
+              "label": "机构分组口径",
+              "result_bundle_key": "institution_group_summary",
+              "png_chart_ids": [
+                "institution_groups"
+              ]
             }
           ],
           "config": {
@@ -1259,6 +1268,15 @@
               "result_bundle_key": "clustering_result",
               "png_chart_ids": [
                 "document_clusters"
+              ]
+            },
+            {
+              "port_id": "document_group_summary",
+              "port_type": "AnyTable",
+              "label": "文档组概览",
+              "result_bundle_key": "document_group_summary",
+              "png_chart_ids": [
+                "document_groups"
               ]
             }
           ],

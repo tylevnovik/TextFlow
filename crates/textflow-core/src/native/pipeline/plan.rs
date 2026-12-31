@@ -400,13 +400,6 @@ impl Plan {
             }
         }
         if let Some(n) = self
-            .node("document_clustering")
-            .or_else(|| self.node("institution_topic_analysis"))
-        {
-            keys.entry("topic_summary_table".into())
-                .or_insert(self.indices[&n.node_id]);
-        }
-        if let Some(n) = self
             .node("filter_terms")
             .or_else(|| self.node("apply_dictionary_rules"))
             .or_else(|| self.node("tokenize"))
@@ -660,6 +653,41 @@ impl Plan {
         );
         Ok(())
     }
+    fn tuning(&self) -> Result<textflow_compute::AnalysisTuning> {
+        use crate::workflow::{ParameterState, parameter_state, registry};
+        let documents = self
+            .producer("institution_topic_analysis", "document_cluster_table_in")
+            .is_some();
+        let early = self
+            .node("institution_topic_analysis")
+            .is_some_and(Node::early_analysis_input);
+        textflow_compute::AnalysisTuning::from_active_nodes(
+            |kind| self.config(kind),
+            |kind, key| {
+                let get =
+                    |k: &str| {
+                        if kind == "institution_topic_analysis" && k == "institution_topic_basis" {
+                            if documents {
+                                return "document_members";
+                            }
+                            if early {
+                                return "refit";
+                            }
+                        }
+                        match self.config(kind).get(k).or_else(|| {
+                            registry().get(kind)?.parameter(k).map(|p| &p.default_value)
+                        }) {
+                            Some(Value::Bool(true)) => "true",
+                            Some(Value::Bool(false)) => "false",
+                            Some(Value::String(s)) => s.as_str(),
+                            _ => "",
+                        }
+                    };
+                parameter_state(kind, key, get) == ParameterState::Shown
+            },
+        )
+    }
+
     fn configure(&self) -> Result<Options> {
         fn limit(v: &Value) -> Result<Option<usize>> {
             if v.is_null() || v == "all" {
@@ -799,7 +827,7 @@ impl Plan {
             o.min_token_length = 1;
             o.min_term_frequency = 1;
         }
-        o.tuning = textflow_compute::AnalysisTuning::from_nodes(|kind| self.config(kind))?;
+        o.tuning = self.tuning()?;
         o.frequency = self.has("frequency_statistics");
         o.term_document = self.has("term_document_analysis");
         o.term_year = self.has("term_year_analysis");

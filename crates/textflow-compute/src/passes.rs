@@ -110,10 +110,10 @@ analyses! {
     "similarity_analysis"=>["similarity_table"] if |o| o.similarity;
     "feature_term_selection"=>["selected_feature_terms"] if |o| o.feature_terms;
     "keyword_extraction"=>["keyword_result"] if |o| o.keywords;
-    "document_clustering"=>["clustering_result"] if |o| o.document_clusters;
+    "document_clustering"=>["clustering_result","document_group_summary"] if |o| o.document_clusters;
     "keyword_clustering"=>["keyword_cluster_result"] if |o| o.keyword_clusters;
     "institution_keyword_analysis"=>["institution_keyword_cooccurrence"] if |o| o.institution_keywords;
-    "institution_topic_analysis"=>["institution_topic_cooccurrence"] if |o| o.institution_topics;
+    "institution_topic_analysis"=>["institution_topic_cooccurrence","institution_group_summary"] if |o| o.institution_topics;
     "topic_modeling"=>["topic_term_table","document_topic_table","topic_summary_table"] if |o| o.topic_model.is_some();
     "group_compare"=>["group_compare_table"] if |o| o.group_compare.is_some();
     "keyness_analysis"=>["keyness_table"] if |o| o.keyness.is_some();

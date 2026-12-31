@@ -222,6 +222,8 @@ pub fn table_label(key: &str) -> &str {
         "institution_keyword_cooccurrence" => "机构与关键词",
         "clustering_result" => "文档聚类",
         "keyword_cluster_result" => "关键词聚类",
+        "document_group_summary" => "文档组概览",
+        "institution_group_summary" => "机构分组口径",
         "topic_summary_table" => "主题概览",
         "institution_topic_cooccurrence" => "机构与主题",
         "audit_table" => "规则命中",

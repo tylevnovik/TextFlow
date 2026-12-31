@@ -46,14 +46,18 @@ fn axes_group_related_entities_and_report_their_own_labels() {
     assert_eq!(group("train"), group("station"));
     assert_eq!(group("water"), group("lake"));
     assert_ne!(group("water"), group("station"));
-    assert_eq!(t.topic_summary_table.len(), 2);
-    assert_eq!(
-        t.topic_summary_table
-            .iter()
-            .map(|r| r.document_count)
-            .sum::<usize>(),
-        5
-    );
+    assert!(t.topic_summary_table.is_empty());
+    for key in ["document_group_summary", "institution_group_summary"] {
+        let groups = &t.extra[key];
+        assert_eq!(groups.len(), 2);
+        assert_eq!(
+            groups
+                .iter()
+                .map(|r| r["document_count"].as_u64().unwrap())
+                .sum::<u64>(),
+            5
+        );
+    }
     let rel = &t.institution_topic_cooccurrence;
     assert_eq!(rel.len(), 3);
     assert_eq!(rel[0].cooccurrence_count, 2);
@@ -71,7 +75,7 @@ fn axes_group_related_entities_and_report_their_own_labels() {
         exchange::export(&r, &temp.path().join("out"))
             .unwrap()
             .len(),
-        5
+        6
     );
     assert_eq!(
         serde_json::to_value(&r.tables).unwrap(),

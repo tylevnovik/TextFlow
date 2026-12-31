@@ -12,6 +12,7 @@ use anyhow::Result;
 use flate2::{Compression, write::GzEncoder};
 mod algorithms;
 mod encoded;
+pub(super) mod groups;
 pub(super) use encoded::ArchiveCache;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};

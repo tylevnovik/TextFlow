@@ -1,15 +1,16 @@
 //! The document and term axes represent different questions. Cluster each
 //! on its own vectors. Institution counts can reuse either set of memberships.
+use super::affiliations::Groups;
 use super::{
     Matrix, decimal,
     spherical::{Row, Vectors},
 };
-use crate::institutions::{Affiliations, Contribution};
 use crate::{
-    ClusterInfo, DocumentCluster, InstitutionTopic, KeywordCluster, Options, Tables, Topic,
-    prepare::Prepared, tuning::VectorWeight,
+    ClusterInfo, DocumentCluster, KeywordCluster, Options, Tables, prepare::Prepared,
+    tuning::VectorWeight,
 };
 use indexmap::IndexMap;
+use serde_json::json;
 use std::sync::Arc;
 
 impl Matrix<'_> {
@@ -128,8 +129,21 @@ impl Matrix<'_> {
             terms.push(best);
         }
         let mut totals = vec![(0usize, 0.); groups.centers.len()];
-        let mut relations = IndexMap::<(Arc<str>, usize, Option<i64>), Contribution>::new();
-        let mut affiliations = Affiliations::topics(cfg).expect("validated affiliation settings");
+        let mut institutions = (options.institution_topics
+            && !options.institution_keyword_members
+            && options.institution_topic_k.is_none())
+        .then(|| {
+            Groups::new(
+                cfg,
+                groups.centers.len(),
+                if options.include_tokens {
+                    docs.len()
+                } else {
+                    0
+                },
+            )
+            .expect("validated affiliation settings")
+        });
         for (i, doc) in docs.iter().enumerate() {
             let Some(id) = groups.labels[i] else {
                 continue;
@@ -151,52 +165,30 @@ impl Matrix<'_> {
                     distance_to_centroid: decimal(1. - groups.cosine[i], 1e6),
                 });
             }
-            if options.institution_topics
-                && !options.institution_keyword_members
-                && options.institution_topic_k.is_none()
-                && let Some(name) = doc.institution.as_ref().filter(|s| !s.trim().is_empty())
-            {
-                let year = if cfg.institution_topic_by_year {
-                    doc.year
-                } else {
-                    None
-                };
-                affiliations.credit(name, |org, credit| {
-                    relations.entry((org, id, year)).or_default().add(credit);
-                });
+            if let Some(by_group) = &mut institutions {
+                by_group.add(doc, i, id);
             }
         }
-        tables.institution_topic_cooccurrence = relations
-            .into_iter()
-            .filter(|(_, count)| count.documents >= cfg.institution_topic_min_count)
-            .map(|((institution, id, year), count)| InstitutionTopic {
-                institution,
-                topic_id: id,
-                topic_label: labels[id].clone(),
-                cooccurrence_count: count.documents,
-                contribution: count.credit,
-                counting: cfg.institution_topic_counting,
-                representative_terms: terms[id].iter().take(3).cloned().collect(),
-                year,
-            })
-            .collect();
-        tables.topic_summary_table = totals
-            .into_iter()
-            .enumerate()
-            .map(|(id, (count, total))| Topic {
-                topic_id: id,
-                topic_label: labels[id].clone(),
-                topic_algorithm: groups.info.method,
-                document_count: count,
-                average_topic_score: decimal(total / count as f64, 1e6),
-                diagnostics: None,
-                top_terms: terms[id]
-                    .iter()
-                    .map(AsRef::as_ref)
-                    .collect::<Vec<&str>>()
-                    .join(" / "),
-            })
-            .collect();
+        if options.document_clusters {
+            let rows=totals.into_iter().enumerate().map(|(id,(count,total))| json!({
+                "cluster_id":id, "topic_label":labels[id], "group_algorithm":groups.info.method,
+                "document_count":count, "average_cosine":(count>0).then(|| decimal(total / count as f64, 1e6)),
+                "top_terms":terms[id].iter().map(AsRef::as_ref).collect::<Vec<&str>>().join(" / ")
+            })).collect();
+            tables.extra.insert("document_group_summary", rows);
+        }
+        if let Some(by_group) = institutions {
+            by_group.publish(
+                tables,
+                "document_members",
+                groups.info.method,
+                labels
+                    .into_iter()
+                    .zip(terms)
+                    .enumerate()
+                    .map(|(id, (name, words))| (id, name, words)),
+            );
+        }
         (groups.info, options.cluster_evaluation.then_some(data))
     }
 
@@ -277,8 +269,6 @@ impl Matrix<'_> {
         tables: &mut Tables,
     ) -> anyhow::Result<()> {
         let cfg = &options.tuning;
-        let mut names = Affiliations::topics(cfg)?;
-        let mut relations = IndexMap::<(Arc<str>, usize, Option<i64>), Contribution>::new();
         let mut groups = IndexMap::<usize, (Arc<str>, Vec<Arc<str>>)>::new();
         let index = tables
             .keyword_cluster_result
@@ -301,42 +291,36 @@ impl Matrix<'_> {
         // Sparse document rows contain a term only once. Several terms may
         // be in one cluster, so stamp by document before distributing credit.
         let mut seen = vec![usize::MAX; groups.keys().max().map_or(0, |n| n + 1)];
+        let mut memberships = Groups::new(
+            cfg,
+            seen.len(),
+            if options.include_tokens {
+                docs.len()
+            } else {
+                0
+            },
+        )?;
         for (row, doc) in docs.iter().enumerate() {
             if row % 1024 == 0 {
                 self.control.check()?;
             }
-            let Some(raw) = doc.institution.as_ref().filter(|n| !n.trim().is_empty()) else {
-                continue;
-            };
-            let year = cfg.institution_topic_by_year.then_some(doc.year).flatten();
             for &column in &self.indices[self.offsets[row]..self.offsets[row + 1]] {
                 let Some(id) = columns[column] else { continue };
                 if seen[id] == row {
                     continue;
                 }
                 seen[id] = row;
-                names.credit(raw, |org, credit| {
-                    relations.entry((org, id, year)).or_default().add(credit);
-                });
+                memberships.add(doc, row, id);
             }
         }
-        tables.institution_topic_cooccurrence = relations
-            .into_iter()
-            .filter(|(_, c)| c.documents >= cfg.institution_topic_min_count)
-            .map(|((institution, topic_id, year), count)| {
-                let (topic_label, representative_terms) = groups[&topic_id].clone();
-                InstitutionTopic {
-                    institution,
-                    topic_id,
-                    year,
-                    topic_label,
-                    representative_terms,
-                    counting: cfg.institution_topic_counting,
-                    cooccurrence_count: count.documents,
-                    contribution: count.credit,
-                }
-            })
-            .collect();
+        memberships.publish(
+            tables,
+            "keyword_members",
+            super::spherical::CenterRule::Mean.name(),
+            groups
+                .into_iter()
+                .map(|(id, (label, words))| (id, label, words)),
+        );
         Ok(())
     }
 }

@@ -262,6 +262,7 @@ impl Job<'_> {
         let (mut tables, exports) = (packed?, written?);
         evaluated.attach(&mut tables)?;
         scopes.attach(&report.tables, &mut tables)?;
+        history::groups::attach(target.plan, &report.tables, &mut tables, target.control)?;
         // Keep the exact method/convergence notes even after the memo drops
         // the full tables. A later engine version may explain them differently.
         let report_notes = std::mem::take(&mut files.notes);

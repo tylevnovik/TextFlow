@@ -384,10 +384,8 @@ impl Studio {
             }
             if grouped {
                 items.retain(|item| {
-                    !matches!(
-                        item.key.as_str(),
-                        "topic_model_k" | "institution_topic_algorithm" | "institution_topic_basis"
-                    )
+                    item.key != "institution_topic_basis"
+                        && !textflow_core::workflow::institution_fit_control(&item.key)
                 });
             }
             items

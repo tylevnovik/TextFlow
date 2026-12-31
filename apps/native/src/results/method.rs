@@ -18,7 +18,10 @@ fn stage(base: &str) -> Option<&'static str> {
         "graph_metric_table" => "graph_metrics",
         "community_table" => "community_detection",
         "institution_keyword_cooccurrence" => "institution_keyword_analysis",
-        "institution_topic_cooccurrence" => "institution_topic_analysis",
+        "document_group_summary" => "document_clustering",
+        "institution_topic_cooccurrence" | "institution_group_summary" => {
+            "institution_topic_analysis"
+        }
         _ => return None,
     })
 }

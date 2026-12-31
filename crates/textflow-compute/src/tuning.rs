@@ -120,11 +120,16 @@ macro_rules! controls {
 
         impl AnalysisTuning {
             pub fn from_nodes<'a>(read: impl Fn(&str)->&'a Value) -> Result<Self> {
+                Self::from_active_nodes(read,|_,_|true)
+            }
+            // Dormant settings belong to the editor, not the request. In
+            // particular they do not invalidate unrelated analysis caches.
+            pub fn from_active_nodes<'a>(read: impl Fn(&str)->&'a Value, enabled:impl Fn(&str,&str)->bool) -> Result<Self> {
                 let mut result=Self::default();
                 $(
                     let config=read($node);
                     $(
-                        if let Some(value)=config.get(stringify!($key)){
+                        if let Some(value)=config.get(stringify!($key)) && enabled($node,stringify!($key)){
                             result.$key=serde_json::from_value(value.clone())
                                 .with_context(||concat!($node,".",stringify!($key)," 参数无效"))?;
                         }
@@ -196,6 +201,9 @@ controls! {
     }
     "institution_topic_analysis" {
         institution_topic_algorithm: Algorithm = Algorithm::Nmf,
+        institution_topic_seed: u32 = 42,
+        institution_nmf_iterations: usize = 240,
+        institution_lda_iterations: usize = 20,
         institution_topic_counting: InstitutionCounting = InstitutionCounting::Whole,
         institution_topic_delimiters: String = ";；|、".into(),
         institution_topic_aliases: String = String::new(),
@@ -348,6 +356,14 @@ impl AnalysisTuning {
             "主题稳定性复算次数应为 0 至 20"
         );
         crate::features::topics::validate_labels(&self.topic_label_rules)?;
+        ensure!(
+            (1..=2000).contains(&self.institution_nmf_iterations),
+            "机构主题的 NMF 迭代上限须在 1 至 2000 之间"
+        );
+        ensure!(
+            (1..=500).contains(&self.institution_lda_iterations),
+            "机构主题的 LDA 迭代轮数须在 1 至 500 之间"
+        );
         ensure!(self.institution_topic_min_count > 0, "最少关联篇数须为正数");
         ensure!(
             self.institution_keyword_min_count > 0,

@@ -326,6 +326,8 @@ fn fields(k: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "keyness_table" => ("term", "comparison_term_count", "比较组中的词频"),
         "term_document_table" => ("term", "term_count_in_doc", "出现次数"),
         "audit_table" => ("rule_type", "occurrences", "规则命中"),
+        "document_group_summary" => ("topic_label", "document_count", "各组文档数"),
+        "institution_group_summary" => ("topic_label", "with_institution", "各组有机构的文档数"),
         "topic_summary_table" => ("topic_label", "document_count", "各主题文档数"),
         "document_topic_table" => ("topic_label", "", "各主题文档数"),
         "graph_node_table" | "graph_metric_table" => ("term", "degree", "网络节点度数"),
@@ -1413,7 +1415,11 @@ impl Studio {
             "selected_feature_terms" => {
                 format!("得分 {}   ·   第 {} 位", display(&r["score"]), r["rank"])
             }
-            "topic_summary_table" => {
+            "institution_group_summary" => format!(
+                "有机构 {} / {} 篇   ·   过滤 {} 个单元",
+                r["with_institution"], r["document_count"], r["excluded_cells"]
+            ),
+            "document_group_summary" | "topic_summary_table" => {
                 format!("{} 篇   ·   {}", r["document_count"], field(r, "top_terms"))
             }
             "semantic_keywords" if r["mmr_score"].is_number() => {
