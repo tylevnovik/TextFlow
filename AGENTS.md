@@ -5,6 +5,13 @@ Build TextFlow Studio, a native Rust desktop workbench for reproducible text pre
 The first shipping target is Windows, but the architecture must remain portable to macOS.
 The product must be install-and-run without manual configuration of language runtimes or system dependencies.
 
+## Starting a change
+- Use the [maintainer map](docs/architecture.md) to find the owner, then read the local AGENTS.md files along the edited paths. Consult [data contracts](docs/architecture/contracts.md) when crossing a boundary.
+- Confirm the local branch, commit, worktrees, staged, unstaged and untracked work. A new worktree only inherits commits. Keep other tasks intact and never include their pending files in your commit.
+- For parallel tasks follow the [handoff guide](docs/architecture/parallel.md). Agree on one base, a testable contract and one writer per shared symbol, manifest, lock or generated file. Use separate build targets, temporary projects and writable caches. Schedule hardware measurements serially.
+- Check semantics after integration, especially row order, units, numeric precision, cancellation, partial publication, cache identity and archived results. Report the tested revision, fixtures, commands, failures and untested paths. Run the applicable workspace checks below on the integrated revision.
+- Keep the owning module's notes current. After changing workspace dependencies run `cargo xtask architecture`. Review any intended boundary change before regenerating the [direct graph](docs/architecture/dependencies.md) with `cargo xtask architecture --write`. Follow the [node contract guide](docs/node-catalog-schema.md) for node changes.
+
 ## Product Priorities
 1. Stable shipping quality over flashy features
 2. Project-based organization of data, workflows, dictionaries, and outputs

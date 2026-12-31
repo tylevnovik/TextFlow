@@ -53,7 +53,9 @@
 - [产品范围](product-scope.md) · 桌面操作与对应的验证入口
 - [首次使用设计](first-use-design.md) · 从认识软件、看懂工作台到自己分析新资料，逐步核对教学和实际操作
 - [从按钮到结果](technical-overview.md) · 沿一条具体操作理解模块分工
-- [系统架构](architecture.md) · GPUI、Rust 工作区、项目和本机推理
+- [架构与维护入口](architecture.md) · 从用户操作找到模块、调用路径和本地验证
+- [并行开发与交接](architecture/parallel.md) · 分工、独立工作区和集成
+- [数据契约与失效规则](architecture/contracts.md) · 工作流、缓存、推理、历史和文件
 - [练习资料与参考项目](sample-projects.md) · 核对原始出处、首次加载和完整性校验
 - [节点目录](node-catalog-schema.md) · 端口、参数、界面字段和注册
 - [工作流运行时](workflow-runtime.md) · 执行计划、复用与运行记录
