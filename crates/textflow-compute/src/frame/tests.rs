@@ -62,6 +62,50 @@ fn sparse_schema_and_empty_frames_keep_names() {
 }
 
 #[test]
+fn large_integers_filter_sort_and_keep_only_true_ties() {
+    let base = 1_u64 << 53;
+    let a = frame(json!([
+        {"n":base + 2}, {"n":base + 1}, {"n":base}, {"n":null},
+        {"n":"09007199254740993"}, {"n":base as f64}, {"n":-0.5}
+    ]));
+    let filtered = run(
+        "filter_rows",
+        json!({"field":"n","operator":"gt","values_text":base.to_string()}),
+        &a,
+    );
+    assert_eq!(filtered.rows, [0, 1, 4].map(|i| a.rows[i].clone()));
+    assert_eq!(filtered.audit["missing_count"], 1);
+    let sorted = run(
+        "sort_rows",
+        json!({"field":"n","order_type":"numeric","direction":"asc","limit":0}),
+        &a,
+    );
+    assert_eq!(
+        sorted.rows,
+        [6, 2, 5, 1, 4, 0, 3].map(|i| a.rows[i].clone())
+    );
+    let top = run(
+        "sort_rows",
+        json!({"field":"n","order_type":"numeric","direction":"desc","limit":2,"keep_ties":true}),
+        &a,
+    );
+    assert_eq!(top.rows, filtered.rows);
+    let ids = frame(json!([{"n":"1"},{"n":"001"},{"n":null}]));
+    let exact = run(
+        "filter_rows",
+        json!({"field":"n","operator":"eq","values_text":"1"}),
+        &ids,
+    );
+    assert_eq!(exact.rows, [json!({"n":"1"})]);
+    let text = run(
+        "sort_rows",
+        json!({"field":"n","order_type":"text","direction":"asc","limit":0}),
+        &ids,
+    );
+    assert_eq!(text.rows, [1, 0, 2].map(|i| ids.rows[i].clone()));
+}
+
+#[test]
 fn distinguish_zero_bad_values_and_missing() {
     let a = frame(
         json!([{"year":"2024-12-02","v":"0"},{"year":"2021","v":""},{"year":"2022","v":"x"},{"year":"2023","v":"4"}]),

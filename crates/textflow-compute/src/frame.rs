@@ -307,7 +307,7 @@ fn filter(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
     };
     if matches!(op, "gt" | "gte" | "lt" | "lte") {
         ensure!(
-            value.parse::<f64>().is_ok_and(f64::is_finite),
+            crate::numeric::Numeric::parse(value).is_some(),
             "数值筛选需要一个有限数字"
         );
     }
@@ -333,6 +333,13 @@ fn filter(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
 }
 
 fn sort(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
+    use crate::numeric::Numeric;
+    #[derive(Eq, PartialEq, Ord, PartialOrd)]
+    enum Key {
+        Number(Numeric),
+        Text(String),
+    }
+
     let field = text(cfg, "field");
     input.require(field)?;
     let numeric = match text(cfg, "order_type") {
@@ -360,12 +367,11 @@ fn sort(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
             Ok(if missing(x) {
                 None
             } else if numeric {
-                Some((
-                    number(x).with_context(|| format!("第 {} 行「{field}」不是数值", i + 1))?,
-                    String::new(),
-                ))
+                Some(Key::Number(Numeric::read(x).with_context(|| {
+                    format!("第 {} 行「{field}」不是数值", i + 1)
+                })?))
             } else {
-                Some((0., scalar(x)?))
+                Some(Key::Text(scalar(x)?))
             })
         })
         .collect::<Result<Vec<_>>>()?;
@@ -374,7 +380,7 @@ fn sort(input: &Frame, cfg: &Value, control: &RunControl) -> Result<Frame> {
         (None, _) => Ordering::Greater,
         (_, None) => Ordering::Less,
         (Some(a), Some(b)) => {
-            let ord = a.partial_cmp(b).unwrap_or(Ordering::Equal);
+            let ord = a.cmp(b);
             if desc { ord.reverse() } else { ord }
         }
     });

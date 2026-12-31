@@ -43,6 +43,8 @@ mod snapshot;
 mod stability;
 pub use snapshot::{Snapshot, SnapshotCache, fingerprint};
 mod model;
+mod numeric;
+pub use numeric::compare_numbers;
 pub mod tuning;
 pub use incremental::{Reuse, RowCache};
 pub use tuning::AnalysisTuning;

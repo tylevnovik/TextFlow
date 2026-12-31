@@ -1,3 +1,4 @@
+use crate::numeric::Numeric;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -16,13 +17,11 @@ pub(super) fn field<'a>(row: &'a Value, name: &str) -> &'a Value {
     }
     next
 }
-fn number(v: &Value) -> Option<f64> {
+fn number(v: &Value) -> Option<Numeric> {
     match v {
-        Value::String(s) => s.trim().parse().ok(),
-        Value::Bool(b) => Some(f64::from(*b)),
-        _ => v.as_f64(),
+        Value::Bool(b) => Some(Numeric::Integer(i128::from(*b))),
+        _ => Numeric::read(v),
     }
-    .filter(|x| x.is_finite())
 }
 fn text(v: &Value) -> String {
     match v {
@@ -49,38 +48,13 @@ pub enum Operator {
 
 // The result gate receives a numeric threshold from Studio. JSON preserves
 // 0 and 0.0 as different spellings, but they denote the same measurement.
-// Keep integer precision for counts above f64's exact range.
-#[derive(PartialEq)]
-enum MetricNumber {
-    Integer(i128),
-    Decimal(f64),
-}
-fn metric_number(value: &Value) -> Option<MetricNumber> {
-    if !value.is_number() && !value.is_string() {
-        return None;
-    }
-    let integer = value
-        .as_i64()
-        .map(i128::from)
-        .or_else(|| value.as_u64().map(i128::from))
-        .or_else(|| value.as_str()?.trim().parse::<i128>().ok());
-    if let Some(n) = integer {
-        return Some(MetricNumber::Integer(n));
-    }
-    let n = number(value)?;
-    Some(if n.fract() == 0. && n.abs() <= u64::MAX as f64 {
-        MetricNumber::Integer(n as i128)
-    } else {
-        MetricNumber::Decimal(n)
-    })
-}
 impl Operator {
     pub(super) fn accepts_metric(&self, observed: &Value, threshold: &Value) -> bool {
         if observed.is_null() {
             return false;
         }
         if threshold.is_number() && matches!(self, Self::Eq | Self::Neq) {
-            let Some((x, y)) = metric_number(observed).zip(metric_number(threshold)) else {
+            let Some((x, y)) = Numeric::read(observed).zip(Numeric::read(threshold)) else {
                 return false;
             };
             return (x == y) == matches!(self, Self::Eq);
@@ -106,7 +80,7 @@ pub(crate) struct Predicate<'a> {
     op: &'a Operator,
     labels: Vec<String>,
     members: HashSet<String>,
-    rhs: Option<f64>,
+    rhs: Option<Numeric>,
 }
 impl Condition {
     pub(crate) fn compile(&self) -> Result<Predicate<'_>> {
@@ -186,5 +160,84 @@ impl<'a> Predicate<'a> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{CorpusProgram, TableStep, Tables};
+
+    #[test]
+    fn large_integers_in_corpus_filter_and_both_router_outputs() -> Result<()> {
+        let base = 1_u64 << 53;
+        let input = json!([
+            {"doc_id":"a","metadata":{"n":base}},
+            {"doc_id":"b","metadata":{"n":base + 1}},
+            {"doc_id":"c","metadata":{"n":base + 2}},
+            {"doc_id":"missing"}
+        ]);
+        let cfg = json!({"field":"n","operator":"gt","values_text":base.to_string()});
+        for (action, unmatched, expected) in [
+            (
+                json!({"step":"process","config":{"step":"filter_by_metadata","config":cfg}}),
+                false,
+                ["b", "c"],
+            ),
+            (
+                json!({"step":"conditional_router","config":cfg}),
+                false,
+                ["b", "c"],
+            ),
+            (
+                json!({"step":"conditional_router","config":cfg}),
+                true,
+                ["a", "missing"],
+            ),
+        ] {
+            let graph: CorpusProgram = serde_json::from_value(json!({
+                "root":"input", "stages":[{"id":"test","inputs":[{"node":"input"}],"action":action}],
+                "output":{"node":"test","unmatched":unmatched}
+            }))?;
+            let mut docs = serde_json::from_value(input.clone())?;
+            graph.run(
+                &mut docs,
+                &mut Tables::default(),
+                &mut Default::default(),
+                true,
+                &Default::default(),
+            )?;
+            assert_eq!(
+                docs.iter().map(|d| d.doc_id.as_str()).collect::<Vec<_>>(),
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn large_integers_in_table_router_and_metric_gate() -> Result<()> {
+        let base = -(1_i64 << 53);
+        let mut tables = Tables::default();
+        let hit = json!({"n":(base - 1).to_string()});
+        let miss = json!({"n":base});
+        tables
+            .extra
+            .insert("records", vec![hit.clone(), miss.clone(), json!({})]);
+        let step: TableStep = serde_json::from_value(json!({
+            "inputs":{"table_in":"records"},
+            "action":{"step":"conditional_router","config":{"field":"n","operator":"lt","value":base}}
+        }))?;
+        step.run(
+            &mut tables,
+            &mut Default::default(),
+            true,
+            &Default::default(),
+        )?;
+        assert_eq!(tables.extra["matched_table"], [hit]);
+        assert_eq!(tables.extra["unmatched_table"], [miss, json!({})]);
+        assert!(Operator::Gt.accepts_metric(&json!(u64::MAX), &json!(u64::MAX - 1)));
+        assert!(!Operator::Gte.accepts_metric(&json!(i64::MIN), &json!(i64::MIN + 1)));
+        Ok(())
     }
 }
