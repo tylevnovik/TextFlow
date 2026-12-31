@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::{Action::*, Config, Session};
 use flate2::{Compression, write::GzEncoder};
 use rusqlite::{Connection, params};
 
@@ -6,6 +7,260 @@ fn compressed(value: &Value) -> Result<Vec<u8>> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     serde_json::to_writer(&mut encoder, value)?;
     Ok(encoder.finish()?)
+}
+
+#[test]
+fn reopened_originals_are_checked_before_publishing_any_copy() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let workspace = temp.path().join("workspace");
+    let mut session = Session::new(Config::for_workspace(&workspace)?);
+    session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    let ws = session
+        .execute(
+            CreateProject,
+            &json!({"name":"输出核验","empty":true}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap();
+    let project = ws.current_project.as_ref().unwrap();
+    let root = &ws.active_summary().unwrap().path;
+    let mut graph = ws.workflow().unwrap().clone();
+    let input = graph.add(ws.definition("table_input").unwrap(), Default::default());
+    graph.node_mut(&input).unwrap().config["table_text"] = json!("item,n\nalpha,3\nbeta,5");
+    let port = graph.node(&input).unwrap().outputs[0].port_id.clone();
+    for delimiter in ["comma", "tab"] {
+        let sink = graph.add(ws.definition("save_csv").unwrap(), Default::default());
+        let config = &mut graph.node_mut(&sink).unwrap().config;
+        config["file_prefix"] = json!("同名");
+        config["csv_delimiter"] = json!(delimiter);
+        graph.connect(&input, &port, &sink, "table_in", &ws.port_compatibility)?;
+    }
+    session.execute(SaveProject, &project.workflow_patch(&graph), |_| {})?;
+    let req = json!({"project_id":project.id,"execution_mode":"rust","run_mode":"full"});
+    let previous = session.call(RunWorkflow, &req, |_| {})?;
+    let run_id = session.call(RunWorkflow, &req, |_| {})?["run_id"].clone();
+    drop(session);
+    let mut session = Session::new(Config::for_workspace(&workspace)?);
+    let reopened = session
+        .execute(OpenProject, &req, |_| {})?
+        .workspace
+        .unwrap();
+    let latest = reopened.current_project.as_ref().unwrap();
+    let paths = rows(&latest.results["report_files"])
+        .iter()
+        .map(|v| root.join(v.as_str().unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths[0].file_name(), paths[1].file_name());
+    let original = paths
+        .iter()
+        .map(fs::read)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    assert_ne!(original[0], original[1]);
+    let request = |scope: &str| json!({"scope":scope,"formats":["csv"],"run_id":run_id,"project_id":project.id});
+    let export_count = || fs::read_dir(root.join("exports")).unwrap().count();
+    let copy = session.call(ExportProject, &request("original"), |_| {})?;
+    assert_eq!(rows(&copy["files"]).len(), 2);
+    for (file, bytes) in rows(&copy["files"]).iter().zip(&original) {
+        assert_eq!(file["verified"], true);
+        assert_eq!(&fs::read(field(file, "path"))?, bytes);
+    }
+    let before = export_count();
+    let second = &paths[1];
+    let mtime = second.metadata()?.modified()?;
+    let mut changed = original[1].clone();
+    changed[0] ^= 1;
+    fs::write(second, &changed)?;
+    fs::File::options()
+        .write(true)
+        .open(second)?
+        .set_modified(mtime)?;
+    assert_eq!(second.metadata()?.modified()?, mtime);
+    for scope in ["original", "include"] {
+        let error = session
+            .call(ExportProject, &request(scope), |_| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("重新生成"), "{error:#}");
+        assert_eq!(export_count(), before);
+    }
+    let rebuilt = session.call(ExportProject, &request("rebuild"), |_| {})?;
+    assert_eq!(rebuilt["from_snapshot"], true);
+    assert!(fs::read_to_string(field(&rebuilt["files"][0], "path"))?.contains("alpha"));
+    assert_eq!(fs::read(second)?, changed);
+    fs::write(second, &changed[..1])?;
+    assert!(
+        session
+            .call(ExportProject, &request("original"), |_| {})
+            .is_err()
+    );
+    fs::rename(second, root.join("moved.csv"))?;
+    assert!(
+        session
+            .call(ExportProject, &request("original"), |_| {})
+            .is_err()
+    );
+    fs::write(second, &original[1])?;
+    let control = RunControl::watched();
+    let stopped =
+        session.execute_watched(ExportProject, &request("original"), control.clone(), |p| {
+            if p.message.contains("2 / 2") {
+                assert!(control.request_stop());
+            }
+        })?;
+    assert_eq!(stopped.value["stopped"], true);
+    assert_eq!(export_count(), before + 1);
+
+    // Even a valid file from the same run cannot replace another CSV in
+    // the latest index. A damaged binding must not fall back to old mode.
+    let index = latest.results["report_files"].clone();
+    let db = Connection::open(root.join("project.db"))?;
+    let replace = |list: &Value| -> Result<()> {
+        db.execute(
+            "UPDATE result_tables SET payload_json_gz=?1 WHERE result_key='report_files'",
+            [compressed(list)?],
+        )?;
+        Ok(())
+    };
+    let previous_path = index[1].as_str().unwrap().replacen(
+        run_id.as_str().unwrap(),
+        field(&previous, "run_id"),
+        1,
+    );
+    assert_eq!(fs::read(root.join(&previous_path))?, original[1]);
+    for wrong in [
+        json!([index[1], index[0]]),
+        json!([index[0], previous_path]),
+    ] {
+        replace(&wrong)?;
+        assert!(
+            session
+                .call(ExportProject, &request("original"), |_| {})
+                .is_err()
+        );
+        assert_eq!(export_count(), before + 1);
+    }
+    replace(&index)?;
+    let manifest = root.join("project.json");
+    let saved: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    for damage in ["run_id", "output_checksums", "output_binding_sha256"] {
+        let mut changed = saved.clone();
+        let run = changed["run_history"]
+            .as_array_mut()
+            .unwrap()
+            .last_mut()
+            .unwrap();
+        let artifact = run["artifacts"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|a| a["kind"] == "export")
+            .unwrap();
+        match damage {
+            "run_id" => artifact["run_id"] = json!("other-run"),
+            "output_checksums" => {
+                artifact.as_object_mut().unwrap().remove(damage);
+            }
+            _ => {
+                run.as_object_mut().unwrap().remove(damage);
+            }
+        }
+        fs::write(&manifest, serde_json::to_vec(&changed)?)?;
+        assert!(
+            session
+                .call(ExportProject, &request("include"), |_| {})
+                .is_err(),
+            "{damage}"
+        );
+        assert_eq!(export_count(), before + 1);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Runs the bundled NTRS reference workflow twice"]
+fn cached_files_are_bound_to_the_new_run_including_its_html_header() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir()?;
+    let mut session = Session::new(Config::for_workspace(temp.path().join("workspace"))?);
+    session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    let id = "project-open-papers-01";
+    let mut request = json!({"project_id":id,"execution_mode":"rust","run_mode":"full"});
+    session.execute(OpenProject, &request, |_| {})?;
+    let first = session.call(RunWorkflow, &request, |_| {})?;
+    request["run_mode"] = json!("incremental");
+    let ws = session
+        .execute(RunWorkflow, &request, |_| {})?
+        .workspace
+        .unwrap();
+    let project = ws.current_project.as_ref().unwrap();
+    let run = project.latest().unwrap();
+    assert_eq!(
+        run["execution_plan"]["result_reuse_source"],
+        first["run_id"]
+    );
+    let root = &ws.active_summary().unwrap().path;
+    let copy = session.call(
+        ExportProject,
+        &json!({"project_id":id,"run_id":run["run_id"],"scope":"original",
+                "formats":["csv","xlsx","html","png","svg"]}),
+        |_| {},
+    )?;
+    let mut copied = rows(&copy["files"]).iter();
+    let mut html = false;
+    for sink in rows(&run["artifacts"])
+        .iter()
+        .filter(|a| a["kind"] == "export")
+    {
+        assert_eq!(
+            rows(&sink["output_files"]).len(),
+            rows(&sink["output_checksums"]).len()
+        );
+        for (name, item) in rows(&sink["output_files"])
+            .iter()
+            .zip(rows(&sink["output_checksums"]))
+        {
+            let path = name.as_str().unwrap();
+            assert!(path.starts_with(&format!("runs/{}/", field(run, "run_id"))));
+            let bytes = fs::read(root.join(path))?;
+            assert_eq!(item["size_bytes"], bytes.len());
+            assert_eq!(
+                item["sha256"],
+                crate::archive::hex(Sha256::digest(&bytes).into())
+            );
+            let file = copied.next().unwrap();
+            assert_eq!(file["verified"], true);
+            assert_eq!(bytes, fs::read(field(file, "path"))?);
+            if path.ends_with(".html") {
+                html = true;
+                assert!(std::str::from_utf8(&bytes)?.contains(field(run, "run_id")));
+            }
+        }
+    }
+    assert!(html && copied.next().is_none());
+    Ok(())
+}
+
+#[test]
+fn cancellation_interrupts_a_single_large_copy_between_writes() -> Result<()> {
+    struct StopAfterWrite<'a>(&'a RunControl);
+    impl Write for StopAfterWrite<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(self.0.request_stop());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let temp = tempfile::tempdir()?;
+    let file = temp.path().join("large.csv");
+    fs::write(&file, vec![1; 256 * 1024])?;
+    let control = RunControl::watched();
+    control.start();
+    let result = transfer(&file, StopAfterWrite(&control), &control, None);
+    assert!(result.is_err_and(|err| err.is::<textflow_compute::Stopped>()));
+    Ok(())
 }
 
 #[test]
@@ -160,6 +415,7 @@ fn a_disconnected_stance_table_is_exported_by_default_and_original_files_stay_im
     assert!(save("current", "unknown", vec!["csv"]).is_err());
     assert!(save("current", "", vec!["csv"]).is_err());
     let original_copy = save("original", key, vec!["csv", "xlsx"])?;
+    assert_eq!(original_copy["files"][0]["verified"], false);
     assert_eq!(original_copy["from_snapshot"], false);
     assert_eq!(original_copy["missing_formats"], json!(["xlsx"]));
     assert_eq!(
@@ -174,6 +430,9 @@ fn a_disconnected_stance_table_is_exported_by_default_and_original_files_stay_im
     assert!(save("original", key, vec!["xlsx"]).is_err());
     let covered = save("include", "frequency_table", vec!["csv"])?;
     assert_eq!(covered["from_snapshot"], false);
+    assert_eq!(covered["files"][0]["verified"], false);
+    let unchanged: Value = serde_json::from_slice(&fs::read(root.join("project.json"))?)?;
+    assert_eq!(unchanged["run_history"][0], run);
 
     // The same historical tables may predate the note and sink manifests.
     run["execution_plan"] = json!({"input_sha256":"abcd",

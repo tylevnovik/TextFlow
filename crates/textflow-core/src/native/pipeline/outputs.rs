@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     fs,
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     time::Instant,
 };
@@ -27,11 +28,85 @@ use textflow_kernels::runtime;
 pub struct Export {
     pub node: String,
     pub files: Vec<String>,
+    pub(super) checksums: Vec<FileChecksum>,
     pub table_keys: Vec<String>,
     pub reused: usize,
     pub elapsed: f64,
     pub format: &'static str,
     tickets: Vec<textflow_files::ExportTicket>,
+}
+
+#[derive(serde::Serialize, PartialEq, Eq)]
+pub(super) struct FileChecksum {
+    size_bytes: u64,
+    sha256: String,
+}
+
+// For publication read the closed, final file into a sink. For a copy hash
+// exactly what the staging writer accepts, without reopening the source.
+fn transfer(
+    source: &Path,
+    dest: impl Write,
+    control: &RunControl,
+    expected: Option<&FileChecksum>,
+) -> Result<FileChecksum> {
+    let mut input = fs::File::open(source)?;
+    let mut output = store::DigestIo::new(dest);
+    let mut buffer = [0u8; 64 * 1024];
+    let mut size_bytes = 0;
+    loop {
+        control.check()?;
+        let n = match input.read(&mut buffer) {
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if n == 0 {
+            break;
+        }
+        size_bytes += n as u64;
+        ensure!(
+            expected.is_none_or(|file| size_bytes <= file.size_bytes),
+            "原输出文件变长"
+        );
+        output.write_all(&buffer[..n])?;
+    }
+    output.flush()?;
+    let actual = FileChecksum {
+        size_bytes,
+        sha256: crate::archive::hex(output.finish()),
+    };
+    ensure!(
+        expected.is_none_or(|file| file == &actual),
+        "原输出文件大小或摘要不符"
+    );
+    Ok(actual)
+}
+
+// A separate binding makes a lost checksum distinguishable from a legacy
+// run. Use explicit fields so reformatting project.json is harmless.
+pub(super) fn output_binding(run: &Value) -> Result<String> {
+    let mut digest = store::DigestIo::new(io::sink());
+    serde_json::to_writer(&mut digest, &("textflow-outputs-v1", &run["run_id"]))?;
+    for a in rows(&run["artifacts"])
+        .iter()
+        .filter(|a| a["kind"] == "export")
+    {
+        serde_json::to_writer(
+            &mut digest,
+            &(
+                &a["run_id"],
+                &a["artifact_id"],
+                &a["node_id"],
+                &a["output_format"],
+                &a["output_keys"],
+                &a["output_files"],
+            ),
+        )?;
+        for item in rows(&a["output_checksums"]) {
+            serde_json::to_writer(&mut digest, &(&item["size_bytes"], &item["sha256"]))?;
+        }
+    }
+    Ok(crate::archive::hex(digest.finish()))
 }
 
 fn sink(node: &Node) -> (&'static str, &'static str, &'static str, Formats) {
@@ -336,6 +411,7 @@ pub(super) fn write<'a>(
         let prefix = field(&node.config, "file_prefix").trim();
         let rename = !prefix.is_empty() && prefix != default;
         let mut files = vec![];
+        let mut checksums = vec![];
         let mut tickets = vec![];
         let available = || Ok(delivery.control.memory_budget()?.usable_bytes);
         let check = || delivery.control.check();
@@ -408,12 +484,19 @@ pub(super) fn write<'a>(
                 ensure!(!dest.try_exists()?, "输出文件名冲突");
                 fs::rename(path, dest)?;
             }
+            checksums.push(transfer(
+                &target.join(&file),
+                io::sink(),
+                delivery.control,
+                None,
+            )?);
             files.push(format!("runs/{run_id}/{folder}/{file}"));
         }
         Ok(Export {
             node: node.node_id.clone(),
             table_keys,
             files,
+            checksums,
             tickets,
             reused,
             elapsed: start.elapsed().as_secs_f64() * 1000.,
@@ -523,6 +606,74 @@ fn safe_member(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
+fn published_paths(src: &ProjectSource) -> Result<Vec<String>> {
+    let db = src.db()?;
+    let mut published = db.prepare(
+        "SELECT row_count,payload_json_gz FROM result_tables WHERE result_key='report_files'",
+    )?;
+    let mut list = published.query([])?;
+    let Some(row) = list.next()? else {
+        return Ok(vec![]);
+    };
+    let blob: Vec<u8> = row.get(1)?;
+    let files: Vec<String> =
+        serde_json::from_reader(flate2::read::GzDecoder::new(blob.as_slice()))?;
+    ensure!(
+        files.len() as i64 == row.get::<_, i64>(0)? && list.next()?.is_none(),
+        "发布文件数量不符"
+    );
+    Ok(files)
+}
+
+/// The latest SQLite index is only a projection. Never pair its paths with
+/// the checksums of other files, even when all counts and extensions match.
+fn original_checksums(run: &Value, paths: &[String]) -> Result<Option<Vec<FileChecksum>>> {
+    let binding = crate::archive::checksum(run, "output_binding_sha256")?;
+    let mut files = Vec::new();
+    let mut checksums = Vec::new();
+    for a in rows(&run["artifacts"])
+        .iter()
+        .filter(|a| a["kind"] == "export")
+    {
+        ensure!(
+            a.get("run_id").is_none_or(|id| *id == run["run_id"]),
+            "导出记录属于其他运行"
+        );
+        let names = rows(&a["output_files"]);
+        for name in names {
+            files.push(name.as_str().context("原文件路径无效")?);
+        }
+        if binding.is_none() {
+            ensure!(a.get("output_checksums").is_none(), "缺少文件清单摘要");
+            continue;
+        }
+        let items = a["output_checksums"].as_array().context("缺少原文件摘要")?;
+        ensure!(items.len() == names.len(), "原文件摘要数量不符");
+        for item in items {
+            checksums.push(FileChecksum {
+                size_bytes: item["size_bytes"].as_u64().context("原文件大小无效")?,
+                sha256: crate::archive::checksum(item, "sha256")?.context("缺少原文件摘要")?,
+            });
+        }
+    }
+    if let Some(binding) = binding {
+        ensure!(
+            files == paths && binding == output_binding(run)?,
+            "原文件清单与运行记录不符"
+        );
+        Ok(Some(checksums))
+    } else {
+        // Some old projects only have report_files. Check the paths that
+        // were recorded without deriving any historical digest from disk.
+        let known: HashSet<_> = paths.iter().map(String::as_str).collect();
+        ensure!(
+            files.iter().all(|name| known.contains(name)),
+            "旧文件清单与运行记录不符"
+        );
+        Ok(None)
+    }
+}
+
 pub(in crate::native) fn export(
     src: &ProjectSource,
     p: &Value,
@@ -569,7 +720,8 @@ pub(in crate::native) fn export(
             run_id.is_empty() || latest["run_id"] == run_id,
             "最近一次运行已经变化，请刷新后重新选择"
         );
-        latest
+        crate::archive::lookup_run(&manifest, field(latest, "run_id"))?
+            .context("最近一次运行没有有效编号")?
     };
     let formats = crate::export::parse_formats(p, false)?;
     let preview = p.get("panel_preview");
@@ -652,23 +804,9 @@ pub(in crate::native) fn export(
             task.commit("核对输出文件", "保存导出目录")?;
             return Ok(files);
         }
-        let db = src.db()?;
-        let mut published = db.prepare(
-            "SELECT row_count,payload_json_gz FROM result_tables WHERE result_key='report_files'",
-        )?;
-        let mut list = published.query([])?;
-        let paths = if let Some(row) = list.next()? {
-            let blob: Vec<u8> = row.get(1)?;
-            let files: Vec<String> =
-                serde_json::from_reader(flate2::read::GzDecoder::new(blob.as_slice()))?;
-            ensure!(
-                files.len() as i64 == row.get::<_, i64>(0)?,
-                "发布文件数量不符"
-            );
-            files
-        } else {
-            vec![]
-        };
+        const REBUILD: &str = "原文件清单无法核验，请从已保存的数据表重新生成。";
+        let paths = published_paths(src).context(REBUILD)?;
+        let checksums = original_checksums(run, &paths).context(REBUILD)?;
         for (i, rel) in paths.iter().map(String::as_str).enumerate() {
             let fmt = Path::new(rel)
                 .extension()
@@ -677,14 +815,14 @@ pub(in crate::native) fn export(
             if !formats.contains(&fmt) {
                 continue;
             }
-            let source = safe_member(root, rel)?;
+            let source = safe_member(root, rel).context(REBUILD)?;
             ensure!(
                 Path::new(rel).starts_with(Path::new("runs").join(field(run, "run_id"))),
-                "结果文件不属于当前运行"
+                "结果文件不属于当前运行，请从已保存的数据表重新生成。"
             );
             if !source.is_file() {
                 ensure!(
-                    legacy,
+                    legacy && checksums.is_none(),
                     "原输出文件已移动或删除。请从已保存的数据表重新生成。"
                 );
                 continue;
@@ -713,9 +851,19 @@ pub(in crate::native) fn export(
                 0.04 + until * (i as f32 / paths.len() as f32),
                 format!("复制文件  {} / {}", i + 1, paths.len()),
             )?;
-            fs::copy(&source, &path)?;
+            let expected = checksums.as_ref().map(|all| &all[i]);
+            transfer(&source, fs::File::create_new(&path)?, control, expected).with_context(
+                || {
+                    format!(
+                        "无法完整复制或核验「{}」，请从已保存的数据表重新生成。",
+                        name.to_string_lossy()
+                    )
+                },
+            )?;
             found.insert(fmt.to_owned());
-            files.push(json!({"path":dest.join(&filename),"format":fmt}));
+            files.push(
+                json!({"path":dest.join(&filename),"format":fmt,"verified":expected.is_some()}),
+            );
         }
         if legacy && formats.contains(&"xlsx") && !found.contains("xlsx") {
             archive::current_workbook(src, run, stage, &mut task)?;

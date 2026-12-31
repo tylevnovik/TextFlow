@@ -270,6 +270,7 @@ pub fn persist(
         };
         let record = archive.artifact(&e.node, "export", &t)?;
         record["output_files"] = json!(e.files);
+        record["output_checksums"] = json!(e.checksums);
         record["output_format"] = json!(e.format);
         record["output_keys"] = json!(e.table_keys);
         files.extend(e.files.iter().cloned());
@@ -302,6 +303,7 @@ pub fn persist(
         }
     }
     run["artifacts"] = Value::Array(records);
+    run["output_binding_sha256"] = super::outputs::output_binding(run)?.into();
     run["execution_plan"]["io"]["unchanged_tables"] = unchanged.into();
     Ok(())
 }

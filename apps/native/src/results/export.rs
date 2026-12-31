@@ -309,6 +309,11 @@ impl ProjectPreview {
             );
         }
         let mut lines = vec![self.run.clone()];
+        if !self.inventory.has_output_checksums {
+            lines.push(
+                "旧记录没有文件摘要，无法核验原件内容。建议从已保存的数据表重新生成。".into(),
+            );
+        }
         if self
             .inventory
             .tables
@@ -703,7 +708,7 @@ pub(super) fn receipt(export: &Value, filtered: bool) -> Option<Item> {
     }
     let copied = export["published"].as_object()?;
     let active = field(export, "current_table");
-    let output = copied
+    let mut output = copied
         .iter()
         .map(|(ext, tables)| {
             let description = if !tables.is_array() {
@@ -716,6 +721,12 @@ pub(super) fn receipt(export: &Value, filtered: bool) -> Option<Item> {
             format!("{} · {description}", ext.to_uppercase())
         })
         .collect::<Vec<_>>();
+    let files = rows(&export["files"]);
+    if files.iter().any(|file| file["verified"] == false) {
+        output.push("旧记录没有文件摘要，无法核验原件内容。".into());
+    } else if !files.is_empty() && files.iter().all(|file| file["verified"] == true) {
+        output.push("已核验所有副本的文件大小和 SHA-256 摘要。".into());
+    }
     (!output.is_empty()).then(|| Item::note("已复制原流程输出", output.join("\n")))
 }
 
@@ -829,6 +840,23 @@ mod tests {
     }
 
     #[test]
+    fn original_receipts_only_claim_verification_for_checked_bytes() {
+        let mut copy =
+            json!({"published":{"csv":null},"files":[{"format":"csv","verified":false}]});
+        let note = receipt(&copy, false).unwrap().value;
+        assert!(note.contains("无法核验原件内容") && note.contains("无法核对表清单"));
+        copy["files"][0]["verified"] = true.into();
+        assert!(
+            receipt(&copy, false)
+                .unwrap()
+                .value
+                .contains("已核验所有副本")
+        );
+        copy["files"][0] = json!({"format":"csv"});
+        assert!(!receipt(&copy, false).unwrap().value.contains("已核验"));
+    }
+
+    #[test]
     fn current_project_preview_distinguishes_an_extra_csv_from_the_original_workbook() {
         let run = json!({"run_id":"r","artifacts":[
             {"kind":"table","result_key":"frequency_table","row_count":8},
@@ -858,7 +886,22 @@ mod tests {
         set(&mut form, "scope", "include");
         set(&mut form, "xlsx", "false");
         assert!(form.detail.contains("复制 2 个文件"));
+        assert!(
+            form.fields
+                .last()
+                .unwrap()
+                .value
+                .contains("无法核验原件内容")
+        );
         set(&mut form, "scope", "current");
+        assert!(
+            !form
+                .fields
+                .last()
+                .unwrap()
+                .value
+                .contains("无法核验原件内容")
+        );
         assert!(form.detail.contains("预计 1 个文件") && form.detail.contains("仅当前表"));
         assert!(
             form.fields
