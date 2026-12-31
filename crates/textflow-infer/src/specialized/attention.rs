@@ -8,6 +8,7 @@ use rten_gemm::{GemmExecutor as Gemm, GemmInputA as A, GemmInputB as B, GemmOpti
 use rten_simd::SimdOp;
 use rten_tensor::Matrix;
 use rten_vecmath::Softmax;
+use std::{cell::RefCell, thread::LocalKey};
 
 #[cfg(target_arch = "x86_64")]
 pub(super) use super::attention_avx512::AttnScratch;
@@ -26,8 +27,7 @@ struct PortableScratch {
 }
 
 thread_local! {
-    static PORTABLE_SCRATCH: std::cell::RefCell<PortableScratch> =
-        std::cell::RefCell::new(PortableScratch::default());
+    static PORTABLE_SCRATCH: RefCell<PortableScratch> = RefCell::new(PortableScratch::default());
 }
 
 const TILE: usize = 128;
@@ -35,8 +35,19 @@ const DIRECT_LIMIT: usize = 16;
 
 #[cfg(target_arch = "x86_64")]
 thread_local! {
-    static HEAD_SCRATCH: std::cell::RefCell<AttnScratch> =
-        std::cell::RefCell::new(AttnScratch::default());
+    static HEAD_SCRATCH: RefCell<AttnScratch> = RefCell::new(AttnScratch::default());
+}
+
+// While waiting for the serial GEMM pool, Rayon can run another sentence
+// or head on this same worker. Leave the slot available to that nested call.
+fn with_scratch<T: Default + 'static, R>(
+    slot: &'static LocalKey<RefCell<T>>,
+    run: impl FnOnce(&mut T) -> R,
+) -> R {
+    let mut scratch = slot.take();
+    let result = run(&mut scratch);
+    slot.set(scratch);
+    result
 }
 
 pub(super) struct Attention {
@@ -135,10 +146,7 @@ impl Attention {
             #[cfg(target_arch = "x86_64")]
             {
                 return jobs.into_par_iter().try_for_each(|(src, q, dst, n)| {
-                    HEAD_SCRATCH.with(|cell| {
-                        let mut sc = cell.borrow_mut();
-                        self.sentence(src, q, dst, n, &mut sc, false)
-                    })
+                    with_scratch(&HEAD_SCRATCH, |sc| self.sentence(src, q, dst, n, sc, false))
                 });
             }
             #[cfg(not(target_arch = "x86_64"))]
@@ -301,8 +309,7 @@ impl Attention {
                 .into_par_iter()
                 .map(|hi| {
                     let mut buf = vec![0.0f32; queries * h];
-                    PORTABLE_SCRATCH.with(|cell| {
-                        let mut sc = cell.borrow_mut();
+                    with_scratch(&PORTABLE_SCRATCH, |sc| {
                         self.run_head_portable(
                             src,
                             cls,
@@ -313,7 +320,7 @@ impl Attention {
                             queries,
                             stride,
                             hi * h,
-                            &mut sc,
+                            sc,
                             false,
                         )
                     })?;
@@ -328,8 +335,7 @@ impl Attention {
             }
             return Ok(());
         }
-        PORTABLE_SCRATCH.with(|cell| {
-            let mut sc = cell.borrow_mut();
+        with_scratch(&PORTABLE_SCRATCH, |sc| {
             for hi in 0..self.heads {
                 self.run_head_portable(
                     src,
@@ -341,7 +347,7 @@ impl Attention {
                     queries,
                     stride,
                     hi * h,
-                    &mut sc,
+                    sc,
                     parallel,
                 )?;
             }
@@ -569,6 +575,46 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn portable_attention_handles_more_sentences_and_heads_than_workers() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .build()
+            .unwrap();
+        let d = 48 * 4; // Force the portable kernel even on AVX-512 machines.
+        let attn = Attention::new(Profile {
+            width: d,
+            heads: 4,
+            depth: 1,
+            roberta: false,
+            scale_qk: false,
+            cls: false,
+            quantize: false,
+        });
+        let n = 64;
+        let data: Vec<_> = (0..n * 3 * d)
+            .map(|i| ((i * 19 % 113) as f32 - 56.) / 70.)
+            .collect();
+        // Several sentences use worker-local head scratch. A single long
+        // sentence splits by head and uses worker-local portable scratch.
+        for spans in [&[(0, 7), (7, 18), (25, 17), (42, 22)][..], &[(0, n)]] {
+            let serial = attn.run(spans, &data, None, n * d).unwrap();
+            let mut parallel = vec![f32::NAN; n * d];
+            pool.install(|| {
+                attn.run_into(
+                    spans,
+                    &data,
+                    None,
+                    &mut parallel,
+                    &mut AttnScratch::default(),
+                    true,
+                )
+            })
+            .unwrap();
+            assert_eq!(serial, parallel);
         }
     }
 
