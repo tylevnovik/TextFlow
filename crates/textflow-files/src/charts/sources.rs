@@ -103,6 +103,108 @@ fn receipts_follow_rendered_images_across_instances_cache_and_archive() -> Resul
 }
 
 #[test]
+fn same_title_cooccurrences_keep_units_rows_and_empty_columns_on_reselection() -> Result<()> {
+    let pair = |term: &str, unit: &str, count: u64, total: u64| {
+        json!({"term_a":term, "term_b":"Beta", "count_unit":unit,
+               "cooccurrence_count":count, "total_units":total, "document_support":2})
+    };
+    let docs = [pair("Alpha", "document", 2, 7)];
+    let sentences = [
+        pair("Old", "sentence", 9, 12),
+        pair("New", "sentence", 5, 12),
+    ];
+    let by_doc = Sheet::json("cooccurrence_table", "共现", &docs)?
+        .with_declared_columns(&["term_a".into(), "document_only".into()]);
+    let by_sentence = Sheet::json("cooccurrence_table__3", "共现", &sentences)?
+        .with_declared_columns(&["term_a".into(), "sentence_only".into()]);
+    let mut report = Report {
+        title: "共现核对",
+        summary: vec![],
+        notes: vec![],
+        sheets: vec![by_doc.clone(), by_sentence.clone().select_rows(&[0])?],
+    };
+    let mut cache = ExportCache::default();
+    cache.begin("project", false);
+    let first = tempfile::tempdir()?;
+    report.write_prepared(first.path(), Formats::all(), 96, Some(&cache))?;
+    assert!(fs::read_to_string(first.path().join("cooccurrence__3.svg"))?.contains("Old · Beta"));
+
+    // Keep the same row count and titles, change the selection and swap display order.
+    cache.begin("project", true);
+    report.sheets = vec![by_sentence.select_rows(&[1])?, by_doc];
+    let next = tempfile::tempdir()?;
+    let dir = next.path();
+    let (files, hits) = report.write_prepared(dir, Formats::all(), 96, Some(&cache))?;
+    assert_eq!(hits, 3); // Only the document CSV, SVG and PNG are unchanged.
+    let html = fs::read_to_string(dir.join("report.html"))?;
+    assert!(!html.contains("Old"));
+    let mut sections = html.split("<section id=\"data-").skip(1);
+    for (suffix, tab, term, unit, caption, count, total) in [
+        ("__3", "共现", "New", "sentence", "同句共现 · 句", 5, 12),
+        ("", "共现 2", "Alpha", "document", "同篇共现 · 篇", 2, 7),
+    ] {
+        let empty = format!("{unit}_only");
+        let key = format!("cooccurrence_table{suffix}");
+        let stem = format!("cooccurrence{suffix}");
+        for ext in ["svg", "png"] {
+            let path = dir.join(format!("{stem}.{ext}"));
+            let image = files.iter().find(|file| file.path == path).unwrap();
+            assert_eq!(image.chart_table.as_deref(), Some(key.as_str()));
+        }
+        let svg = fs::read_to_string(dir.join(format!("{stem}.svg")))?;
+        assert!(svg.contains(caption) && svg.contains(&format!("{term} · Beta")));
+        assert!(svg.contains(&format!(">{count}</text>")));
+        assert_eq!(svg.matches("<title>").count(), 1);
+        assert!(html.contains(&svg));
+
+        let fields = [
+            "term_a",
+            &empty,
+            "term_b",
+            "count_unit",
+            "cooccurrence_count",
+            "total_units",
+            "document_support",
+        ];
+        let mut csv = csv::Reader::from_path(dir.join(format!("{key}.csv")))?;
+        assert!(csv.headers()?.iter().eq(fields));
+        let rows = csv.records().collect::<std::result::Result<Vec<_>, _>>()?;
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].iter().eq([
+            term,
+            "",
+            "Beta",
+            unit,
+            &count.to_string(),
+            &total.to_string(),
+            "2"
+        ]));
+        let mut reader = crate::FileReader::default();
+        reader.options.worksheet = Some(tab.into());
+        let sheet = reader.read(&dir.join("tables.xlsx"), 10)?;
+        assert_eq!(sheet.fields, fields);
+        assert_eq!(
+            json!(sheet.rows),
+            json!([[term, null, "Beta", unit, count, total, 2]])
+        );
+        let section = sections.next().unwrap();
+        assert!(section.contains(&format!("<th>term_a</th><th>{empty}</th>")));
+        assert!(section.contains(&format!(
+            "<td>{term}</td><td></td><td>Beta</td><td>{unit}</td><td>{count}</td><td>{total}</td><td>2</td>"
+        )));
+        if unit == "sentence" {
+            for field in ["cooccurrence_count", "total_units", "document_support"] {
+                let marker = format!("<dt>{field}</dt><dd>");
+                let (_, detail) = section.split_once(&marker).unwrap();
+                let (meaning, _) = detail.split_once("</dd>").unwrap();
+                assert!(meaning.contains("句子"), "{field}: {meaning}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn only_canonical_instances_inherit_scene_columns_and_measures() {
     use crate::ReportPanel;
     use crate::metrics::{self, Metric};
