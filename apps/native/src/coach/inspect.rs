@@ -105,10 +105,12 @@ impl Targets {
             target: target.map(|b| b.dilate(px(placement::HIGHLIGHT_PADDING))),
             ..Default::default()
         };
-        // When a hint recommends switching pages, keep the other page
-        // choices reachable too. Score the live rail once, so a long rail
-        // never outweighs several independent actions in a small window.
-        if matches!(selected, Some(Subject::Page(_)))
+        // Keep page choices reachable while guiding navigation or inspecting
+        // a table. Even a toolbar hint can crowd the rail when a long title
+        // forces a second row. Score the rail once, regardless of its length.
+        let keep_rail = matches!(selected, Some(Subject::Page(_)))
+            || (selected.is_some() && hits.iter().any(|h| h.what == Subject::Number));
+        if keep_rail
             && let Some(rail) = hits
                 .iter()
                 .filter(|hit| matches!(hit.what, Subject::Page(_)))
@@ -769,21 +771,24 @@ mod tests {
             area(16., 460., 44., 30.),
         );
         let tools = area(435., 91., 265., 29.);
-        hits.record(Subject::Action, false, tools);
+        let reader = Subject::Control("read-evidence".into());
+        hits.record(reader.clone(), false, tools);
         hits.record(Subject::Number, false, area(285., 193., 344., 298.));
-        let avoid = hits.obstacles(Some(&workflow), None, false, None);
-        assert_eq!(avoid.actions.len(), 2);
         assert_eq!(hits.obstacles(None, None, false, None).actions, [tools]);
-        for parked in [placement::orb(view, None), point(px(260.), px(138.))] {
-            let (ball, card) = placement::place(view, parked, panel, &avoid);
-            for b in [
-                Bounds::new(ball, size(px(placement::ORB), px(placement::ORB))),
-                Bounds::new(card, panel),
-            ] {
-                assert!(
-                    !b.intersects(&overview) && !b.intersects(&target) && !b.intersects(&tools),
-                    "{b:?}"
-                );
+        for subject in [&workflow, &reader] {
+            let avoid = hits.obstacles(Some(subject), None, false, None);
+            assert_eq!(avoid.actions.len(), 2);
+            for parked in [placement::orb(view, None), point(px(260.), px(138.))] {
+                let (ball, card) = placement::place(view, parked, panel, &avoid);
+                for b in [
+                    Bounds::new(ball, size(px(placement::ORB), px(placement::ORB))),
+                    Bounds::new(card, panel),
+                ] {
+                    assert!(
+                        !b.intersects(&overview) && !b.intersects(&target) && !b.intersects(&tools),
+                        "{subject:?} {b:?}"
+                    );
+                }
             }
         }
     }

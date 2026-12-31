@@ -891,6 +891,15 @@ impl Host {
                         "selected boxes must reach exactly the sampled points in their groups"
                     );
                     self.frame(&format!("{prefix}-linked-scatter"), cx).await?;
+                    let search = self.visible_target("grid-tools", 0, cx)?;
+                    let count = self.visible_target("grid-tools", 1, cx)?;
+                    let promote = self.visible_target("promote-chart", 0, cx)?;
+                    ensure!(
+                        search.size.width >= px(40.)
+                            && !search.intersects(&count)
+                            && !count.dilate(px(1.)).intersects(&promote),
+                        "search {search:?}, marked count {count:?} and reuse {promote:?} must be separate"
+                    );
                     self.check_marked_export(prefix, cx).await?;
                 }
                 if key == "value_plot" {

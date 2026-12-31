@@ -541,7 +541,7 @@ impl Studio {
         let input = input.on_children_prepainted(|bounds, _, cx| {
             gpui_liquid_glass::capture::record("grid-search", &bounds, cx);
         });
-        row()
+        let bar = row()
             .flex_1()
             .gap(px(9.))
             .child(self.coach_frame("grid-search", input, p))
@@ -562,7 +562,12 @@ impl Studio {
                     p,
                 )
                 .flex_shrink_0(),
-            )
+            );
+        #[cfg(feature = "capture")]
+        let bar = bar.on_children_prepainted(|bounds, _, cx| {
+            gpui_liquid_glass::capture::record("grid-tools", &bounds, cx);
+        });
+        bar
     }
 
     pub fn grid_view(&self, cols: Columns, p: Palette, cx: &Context<Self>) -> Div {

@@ -1151,15 +1151,10 @@ impl Studio {
             options,
             cx.listener(|s, key: &String, w, cx| s.choose_result(key.clone(), w, cx)),
         );
-        let bar = row()
-            .gap(px(if wide { 11. } else { 6. }))
+        let toolbar_gap = px(if wide { 11. } else { 6. });
+        let actions = row()
+            .gap(toolbar_gap)
             .flex_shrink_0()
-            .child(self.coach_frame(
-                "result-picker",
-                overview::tutorial::probe("result-picker", selector),
-                p,
-            ))
-            .child(self.search_row(p))
             .when(subset && self.analysis.loading.is_some(), |d| {
                 d.child(tiny(format!("读取 {} 行", count(total)), p))
             })
@@ -1273,6 +1268,21 @@ impl Studio {
                     .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.activate_row(w, cx))),
             );
+        // Keep enough room for the search field and the selection count.
+        // Wrap the actions together when a long table name leaves too little
+        // space. Brushing a chart must not change the height of this bar.
+        let bar = row()
+            .flex_wrap()
+            .justify_end()
+            .gap(toolbar_gap)
+            .flex_shrink_0()
+            .child(self.coach_frame(
+                "result-picker",
+                overview::tutorial::probe("result-picker", selector),
+                p,
+            ))
+            .child(self.search_row(p).min_w(px(196.)))
+            .child(actions);
         let mut body = col()
             .flex_1()
             .min_h_0()
