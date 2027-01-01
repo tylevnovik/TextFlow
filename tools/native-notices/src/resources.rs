@@ -58,6 +58,46 @@ fn hex(s: &str, n: usize) -> bool {
 
 fn render_model(model: &Download, lines: &mut Vec<String>) -> Result<()> {
     let origin = (model.repository.as_str(), model.revision.as_str());
+    if model.id == "kokoro-zh" {
+        const ARCHIVE: &str = "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62";
+        ensure!(
+            origin
+                == (
+                    "hexgrad/Kokoro-82M-v1.1-zh",
+                    "01e7505bd6a7a2ac4975463114c3a7650a9f7218"
+                )
+                && model.license == "Apache-2.0"
+                && model.precision == "w8-fp32"
+                && model.files.len() == 5,
+            "Review Kokoro model origin and license"
+        );
+        lines.push(format!(
+            "{}   Original model card license: {}",
+            model.id, model.license
+        ));
+        lines.push(format!(
+            "  https://huggingface.co/{}/tree/{}",
+            origin.0, origin.1
+        ));
+        lines.push(format!("  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2 SHA-256 {ARCHIVE}"));
+        lines.push("  TextFlow W8 conversion. Selected zf_028, zm_011, af_maple, af_sol. Repacked US lexicon. See model-licenses/MODEL-NOTICES.txt.".into());
+        for (file, expected) in model.files.iter().zip([
+            "kokoro.tfk",
+            "voices.bin",
+            "tokens.txt",
+            "lexicon-zh.txt",
+            "lexicon-us-en.tfe",
+        ]) {
+            ensure!(
+                file.name == expected
+                    && file.source() == ("k2-fsa/sherpa-onnx", ARCHIVE)
+                    && file.remote == "kokoro-multi-lang-v1_1.tar.bz2",
+                "Unreviewed Kokoro input"
+            );
+            lines.push(file.describe()?);
+        }
+        return Ok(());
+    }
     let speech = model.id == "lvdou-tts";
     let (host, required) = if speech {
         ensure!(

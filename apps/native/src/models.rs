@@ -138,6 +138,21 @@ fn source_urls(m: &Model) -> String {
         m.url(),
         m.fingerprint()
     );
+    if m.offline_only() {
+        let source = &m.files[0];
+        text.push_str(&format!(
+            "\n转换前的归档\n{}\nSHA-256  {}\n\n离线导入文件\n",
+            source.url(),
+            source.revision
+        ));
+        for file in &m.files {
+            text.push_str(&format!(
+                "{}  ({} bytes)\nSHA-256  {}\n",
+                file.name, file.size, file.sha256
+            ));
+        }
+        return text;
+    }
     for file in m.downloads() {
         text.push_str(&format!(
             "\n{}  ({} bytes)\n{}\nSHA-256  {}\n",
@@ -205,6 +220,9 @@ fn location_note(status: &Status, state: State) -> Item {
 }
 
 fn contract(m: &Model) -> String {
+    if m.id == textflow_models::KOKORO_ID {
+        return "中英 · Kokoro 1.1 · 四音色 · 24 kHz 单声道".into();
+    }
     if m.task == ModelTask::Speech {
         return "中文 · 绿豆 LVD2 · 拼音转换 · 24 kHz 单声道".into();
     }
@@ -723,6 +741,8 @@ impl Studio {
                 #[cfg(feature = "capture")]
                 if m.id == SMALL {
                     gpui_liquid_glass::capture::record("model-actions", &_bounds, _cx)
+                } else if m.id == textflow_models::KOKORO_ID {
+                    gpui_liquid_glass::capture::record("kokoro-actions", &_bounds, _cx)
                 } else if m.id == textflow_models::SPEECH_ID {
                     gpui_liquid_glass::capture::record("speech-model-actions", &_bounds, _cx)
                 }
@@ -787,17 +807,21 @@ impl Studio {
                                 )
                             })),
                     ))
-                    .child(mark(
-                        ModelButton::Download,
-                        button(
-                            m.id.as_str(),
-                            Icon::Download,
-                            if present { "修复" } else { "下载" },
-                            m.id == SMALL,
-                            cx,
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| s.review_model(m, None, w, cx))),
-                    ));
+                    .when(!m.offline_only(), |d| {
+                        d.child(mark(
+                            ModelButton::Download,
+                            button(
+                                m.id.as_str(),
+                                Icon::Download,
+                                if present { "修复" } else { "下载" },
+                                m.id == SMALL,
+                                cx,
+                            )
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.review_model(m, None, w, cx)),
+                            ),
+                        ))
+                    });
             }
         }
         row()
@@ -836,12 +860,21 @@ impl Studio {
         ));
         fields.push(Item::note("版本", format!("{}  ·  {}", m.id, m.revision)));
         if !m.labels.is_empty() {
-            fields.push(Item::note("输出标签", m.labels.join(" / ")));
+            fields.push(Item::note(
+                if m.task == ModelTask::Speech {
+                    "音色"
+                } else {
+                    "输出标签"
+                },
+                m.labels.join(" / "),
+            ));
         }
         if !bundled && state != State::Ready {
             fields.push(Item::note(
                 "离线导入",
-                if m.task == ModelTask::Acceleration {
+                if m.offline_only() {
+                    "从同版本程序的 bundled-models/kokoro-zh 目录选择 tokens.txt。原始模型需转换后才能使用。".to_owned()
+                }else if m.task == ModelTask::Acceleration {
                     format!("{}。点击「离线导入」并选择下列原始 NuGet 包。下载清单含固定版本链接和 SHA-256。", volume(m))
                 } else {
                     format!("{}。将下列文件放在同一目录，点击「离线导入」后任选其中一个文件。下载清单含固定版本链接和 SHA-256。", volume(m))
@@ -851,13 +884,17 @@ impl Studio {
         for file in m.downloads() {
             fields.push(Item::note(
                 &format!("{}  ·  {}", file.name, mb(file.size)),
-                format!("{}  ·  {}\n{}", file.repository, file.revision, file.remote),
+                if m.offline_only() {
+                    format!("SHA-256  {}", file.sha256)
+                } else {
+                    format!("{}  ·  {}\n{}", file.repository, file.revision, file.remote)
+                },
             ));
         }
         let urls = source_urls(m);
         self.show(
             Form::new(&m.name, fields).detail(&m.description).commit(
-                if bundled {
+                if bundled || m.offline_only() {
                     "复制来源清单"
                 } else {
                     "复制下载清单"

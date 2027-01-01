@@ -19,7 +19,8 @@ const NOTICES: [(&str, &[u8]); 4] = [
 ];
 
 // A new entry must be reviewed for redistribution before it can ship.
-const APPROVED: [&str; 9] = [
+const APPROVED: [&str; 10] = [
+    textflow_models::KOKORO_ID,
     textflow_models::SPEECH_ID,
     "bge-small-zh-v1.5",
     "bge-small-zh-v1.5-int8",
@@ -100,7 +101,13 @@ pub(crate) fn stage(work: &Path, studio: &Path, compute: Option<&Path>) -> Resul
         }
     }
     for m in approved()? {
-        let local = source.as_ref().map(|root| root.join(&m.id));
+        let local = source.as_ref().map(|root| root.join(&m.id)).or_else(|| {
+            (m.id == textflow_models::KOKORO_ID).then(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../models")
+                    .join(&m.id)
+            })
+        });
         println!(
             "{} {} ({} bytes)",
             if local.is_some() {
@@ -197,16 +204,25 @@ mod tests {
     fn reviewed_models_only_and_no_local_paths() -> Result<()> {
         let manifest: Value = serde_json::from_slice(&manifest_bytes()?)?;
         let models = manifest["models"].as_array().unwrap();
-        assert_eq!(models.len(), 9);
+        assert_eq!(models.len(), 10);
         let text = std::str::from_utf8(NOTICES[0].1)?;
         for model in models {
             let id = model["id"].as_str().unwrap();
             assert!(APPROVED.contains(&id) && text.contains(id));
             let files = model["files"].as_array().unwrap();
-            assert_eq!(files.len(), 3);
+            assert_eq!(
+                files.len(),
+                if id == textflow_models::KOKORO_ID {
+                    5
+                } else {
+                    3
+                }
+            );
             for f in files {
                 assert!(f["url"].as_str().unwrap().starts_with(
-                    if id == textflow_models::SPEECH_ID {
+                    if id == textflow_models::KOKORO_ID {
+                        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
+                    } else if id == textflow_models::SPEECH_ID {
                         "https://raw.githubusercontent.com/di404/lvdou-tts/"
                     } else {
                         "https://huggingface.co/"

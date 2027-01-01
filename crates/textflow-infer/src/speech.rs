@@ -9,6 +9,7 @@ use textflow_models::{ModelStore, SPEECH_ID};
 use textflow_neural::speech::*;
 use wasmi::{Engine, Instance, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
 
+mod kokoro;
 struct Pronouncer {
     store: Store<StoreLimits>,
     instance: Instance,
@@ -192,6 +193,9 @@ fn synthesize() -> Result<()> {
     ensure!(input.len() <= MAX_REQUEST, "语音请求过长");
     let req: Request = serde_json::from_slice(&input)?;
     ensure!(req.valid(), "语音文本或语速无效");
+    if !req.voice.legacy() {
+        return kokoro::synthesize(&req);
+    }
     let files = ModelStore::new(textflow_models::default_root()?)
         .load_verified(SPEECH_ID)
         .context("请在模型中心安装或校验绿豆 TTS")?;
@@ -227,8 +231,12 @@ fn synthesize() -> Result<()> {
     out.write_all(&0u32.to_le_bytes())?;
     Ok(())
 }
-pub(super) fn run() -> ExitCode {
-    match synthesize() {
+pub(super) fn run(live: bool) -> ExitCode {
+    match if live {
+        kokoro::session()
+    } else {
+        synthesize()
+    } {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e:#}");

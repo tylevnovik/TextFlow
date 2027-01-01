@@ -470,5 +470,77 @@
         "revision": "385eb2d0e4ef8729466e5b89a149e0821aef1f89"
       }
     ]
+  },
+  {
+    "id": "kokoro-zh",
+    "name": "Kokoro 中英语音",
+    "task": "speech",
+    "repository": "hexgrad/Kokoro-82M-v1.1-zh",
+    "revision": "01e7505bd6a7a2ac4975463114c3a7650a9f7218",
+    "license": "Apache-2.0",
+    "languages": "中文、英语",
+    "description": "中文女声、男声和美式英语 Maple、Sol。支持中英混排。随程序预置，可从同版本程序目录离线导入。",
+    "architecture": "kokoro-v1.1-zh",
+    "format": "tfk1",
+    "precision": "w8-fp32",
+    "dimensions": 1,
+    "max_tokens": 510,
+    "pooling": "",
+    "query_prefix": "",
+    "document_prefix": "",
+    "inputs": [
+      "text",
+      "speed",
+      "voice"
+    ],
+    "output": "pcm_s16le_24000",
+    "labels": [
+      "zf_028",
+      "zm_011",
+      "af_maple",
+      "af_sol"
+    ],
+    "files": [
+      {
+        "name": "kokoro.tfk",
+        "remote": "kokoro-multi-lang-v1_1.tar.bz2",
+        "size": 82516422,
+        "sha256": "509cfc22ee741a6605748f56c8cbe989149a572be3cf7bd198d0e18c973c318d",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62"
+      },
+      {
+        "name": "voices.bin",
+        "remote": "kokoro-multi-lang-v1_1.tar.bz2",
+        "size": 2088960,
+        "sha256": "a599d9f81215aee518044e54b967739c26b88d0e9a7a1c1d014b8a8f43880b53",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62"
+      },
+      {
+        "name": "tokens.txt",
+        "remote": "kokoro-multi-lang-v1_1.tar.bz2",
+        "size": 1111,
+        "sha256": "931ab2df2400cd65d580a22402024c2347ced8ae9ea300e545144b1aacc48e14",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62"
+      },
+      {
+        "name": "lexicon-zh.txt",
+        "remote": "kokoro-multi-lang-v1_1.tar.bz2",
+        "size": 2122145,
+        "sha256": "b8a5355d282c26b2e6b739c79dcf9a899f92abd7af3361f4039684b384da9486",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62"
+      },
+      {
+        "name": "lexicon-us-en.tfe",
+        "remote": "kokoro-multi-lang-v1_1.tar.bz2",
+        "size": 4132483,
+        "sha256": "5b888c580a4bcb159ecabf67b49f27fcd20ba95ccf282b7769f3076791e1270b",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62"
+      }
+    ]
   }
 ]

@@ -448,7 +448,9 @@ mod tests {
         let origin = "huggingface.co";
         for model in crate::catalog() {
             for f in model.downloads() {
-                assert!(approved(&f.url(), origin).is_ok());
+                // The URL for a converted offline file is a provenance
+                // link only. The downloader must continue to reject it.
+                assert_eq!(approved(&f.url(), origin).is_ok(), !model.offline_only());
             }
         }
         assert_eq!(

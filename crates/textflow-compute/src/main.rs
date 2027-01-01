@@ -28,7 +28,7 @@ const USAGE:&str="TextFlow Compute  ·  原生 Rust 文本统计
   --reports 在 CSV、JSON 之外生成 Excel 工作簿、离线 HTML 报告和 PNG 图表
   --plugin <插件.wasm> 允许本次计算或 --stdio 使用指定的表格插件，可多次指定
   --plugin-info <插件.wasm> 读取节点说明、参数与 SHA-256
-  --speech 输入.txt 输出.wav [语速倍数]  使用本机绿豆 TTS 合成中文语音
+  --speech 输入.txt 输出.wav [语速倍数] [lvdou|kokoro_female|kokoro_male|kokoro_maple|kokoro_sol]  离线合成中文或英语 WAV
   --models 列出模型、版本、大小、状态、是否内置和实际路径
   --model-install <ID> 显式下载，--model-import <ID> <目录> 离线导入
   --model-verify <ID> 核验本机内容，--model-remove <ID> 移除用户安装的副本
@@ -234,6 +234,13 @@ fn run() -> Result<()> {
             .map(|s| s.to_string_lossy().parse::<f64>())
             .transpose()?
             .unwrap_or(1.);
+        let voice = textflow_compute::speech::parse_voice(
+            args.next()
+                .as_deref()
+                .unwrap_or(std::ffi::OsStr::new("lvdou"))
+                .to_str()
+                .context("无效音色名称")?,
+        )?;
         ensure!(
             args.next().is_none()
                 && path
@@ -246,7 +253,13 @@ fn run() -> Result<()> {
         std::fs::File::open(input)?
             .take(65537)
             .read_to_string(&mut text)?;
-        let data = textflow_compute::speech::save(text, speed, &path, &RunControl::default())?;
+        let data = textflow_compute::speech::save_voice(
+            text,
+            speed,
+            voice,
+            &path,
+            &RunControl::default(),
+        )?;
         println!("{data}");
         return Ok(());
     }

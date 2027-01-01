@@ -6,6 +6,50 @@ use std::path::Path;
 use textflow_files::{Sheet, audio};
 use textflow_language::speech::{self, MAX_TEXT, RATE};
 
+pub use textflow_language::speech::Voice;
+pub fn parse_voice(name: &str) -> Result<Voice> {
+    match name {
+        "lvdou" => Ok(Voice::Lvdou),
+        "kokoro_female" => Ok(Voice::KokoroFemale),
+        "kokoro_male" => Ok(Voice::KokoroMale),
+        "kokoro_maple" => Ok(Voice::KokoroMaple),
+        "kokoro_sol" => Ok(Voice::KokoroSol),
+        _ => anyhow::bail!("未知语音音色，请选择绿豆、Kokoro 中文女声、男声、英语 Maple 或 Sol"),
+    }
+}
+pub fn stream(
+    text: String,
+    speed: f64,
+    voice: Voice,
+    control: &RunControl,
+    mut play: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    if voice.legacy() {
+        return play(&render(
+            speech::Request {
+                text,
+                speed,
+                voice,
+                narration: true,
+            },
+            control,
+        )?);
+    }
+    speech::synthesize(
+        speech::Request {
+            text,
+            speed,
+            voice,
+            narration: true,
+        },
+        control.model_root(),
+        || control.check(),
+        |frame| {
+            control.check()?;
+            play(&audio::wave(RATE, frame)?)
+        },
+    )
+}
 pub fn check_wave(wav: &[u8]) -> Result<()> {
     ensure!(wav.len() <= speech::MAX_PCM + 44, "音频超过播放上限");
     audio::check_wave(RATE, wav)
@@ -15,6 +59,7 @@ pub fn preview(text: String, speed: f64, control: &RunControl) -> Result<Vec<u8>
         speech::Request {
             text,
             speed,
+            voice: Voice::Lvdou,
             narration: false,
         },
         control,
@@ -27,6 +72,7 @@ pub fn narrate(text: String, speed: f64, control: &RunControl) -> Result<Vec<u8>
         speech::Request {
             text,
             speed,
+            voice: Voice::Lvdou,
             narration: true,
         },
         control,
@@ -52,13 +98,23 @@ fn render(request: speech::Request, control: &RunControl) -> Result<Vec<u8>> {
 }
 
 pub fn save(text: String, speed: f64, path: &Path, control: &RunControl) -> Result<Value> {
-    let model = textflow_language::models::SPEECH_ID;
-    let fingerprint = speech::fingerprint()?;
+    save_voice(text, speed, Voice::Lvdou, path, control)
+}
+pub fn save_voice(
+    text: String,
+    speed: f64,
+    voice: Voice,
+    path: &Path,
+    control: &RunControl,
+) -> Result<Value> {
+    let model = speech::model_id(voice);
+    let fingerprint = speech::fingerprint_for(voice)?;
     let samples = audio::save(path, RATE, |out| {
         speech::synthesize(
             speech::Request {
                 text,
                 speed,
+                voice,
                 narration: false,
             },
             control.model_root(),
@@ -66,12 +122,30 @@ pub fn save(text: String, speed: f64, path: &Path, control: &RunControl) -> Resu
             |data| Ok(out.write_all(data)?),
         )
     })?;
-    Ok(
-        json!({"model":model,"model_sha256":fingerprint,"engine":"lvdou-v1","sample_rate_hz":RATE,"samples":samples,"speed":speed}),
-    )
+    let mut receipt = json!({"model":model,"model_sha256":fingerprint,"engine":"lvdou-v1","sample_rate_hz":RATE,"samples":samples,"speed":speed});
+    if let Some(index) = voice.kokoro_index() {
+        receipt["engine"] = json!("kokoro-tfk1-v1");
+        receipt["voice"] = json!(voice);
+        let kernel = speech::kokoro_kernel();
+        receipt["kernel"] = json!(kernel);
+        receipt["precision"] = json!(if kernel == "avx512vnni" {
+            "W8-F32+vocoder-W8A8"
+        } else {
+            "W8-F32"
+        });
+        receipt["speaker"] = json!(speech::speaker(index)?);
+    }
+    Ok(receipt)
 }
 
+fn configured_voice(config: &Value) -> Result<Voice> {
+    match config.get("speech_voice") {
+        Some(v) => parse_voice(v.as_str().context("请选择音色")?),
+        None => Ok(Voice::Lvdou),
+    }
+}
 pub fn options(config: &Value) -> Result<(&str, f64)> {
+    configured_voice(config)?;
     let column = config["speech_column"]
         .as_str()
         .filter(|s| !s.trim().is_empty())
@@ -120,7 +194,7 @@ pub fn export(
         indices.push(i + 1);
     }
     ensure!(!text.is_empty(), "「{column}」列没有可朗读的内容");
-    let mut receipt = save(text, speed, path, control)?;
+    let mut receipt = save_voice(text, speed, configured_voice(config)?, path, control)?;
     receipt["table"] = json!(sheet.key);
     receipt["column"] = json!(column);
     receipt["source_rows"] = json!(indices);

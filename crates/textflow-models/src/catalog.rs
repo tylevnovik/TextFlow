@@ -33,6 +33,12 @@ pub struct ModelFile {
 
 impl ModelFile {
     pub fn url(&self) -> String {
+        if self.repository == "k2-fsa/sherpa-onnx" {
+            return format!(
+                "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{}",
+                self.remote
+            );
+        }
         if self.repository == "di404/lvdou-tts" {
             return format!(
                 "https://raw.githubusercontent.com/{}/{}/{}",
@@ -84,7 +90,7 @@ pub struct Model {
 
 impl Model {
     pub fn url(&self) -> String {
-        if self.task == Task::Speech {
+        if self.id == crate::SPEECH_ID {
             return format!(
                 "https://github.com/{}/tree/{}",
                 self.repository, self.revision
@@ -106,6 +112,13 @@ impl Model {
         self.files.iter().map(|f| f.size).sum()
     }
 
+    /// Some installation inputs are local derivatives of a source archive.
+    /// Their provenance links must never be used as direct file downloads.
+    pub fn offline_only(&self) -> bool {
+        self.id == crate::KOKORO_ID
+    }
+
+    /// Files required for staging, including a verified offline import.
     pub fn downloads(&self) -> &[ModelFile] {
         if self.archives.is_empty() {
             &self.files
@@ -207,7 +220,13 @@ mod tests {
                 assert_eq!(f.sha256.len(), 64);
                 assert!(f.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
                 assert!((1..=1024 * 1024 * 1024).contains(&f.size));
-                if model.task == Task::Acceleration {
+                if model.id == crate::KOKORO_ID {
+                    assert_eq!(f.revision.len(), 64);
+                    assert!(
+                        f.url()
+                            .ends_with("/tts-models/kokoro-multi-lang-v1_1.tar.bz2")
+                    );
+                } else if model.task == Task::Acceleration {
                     assert!(
                         f.url()
                             .starts_with("https://api.nuget.org/v3-flatcontainer/")
@@ -243,6 +262,12 @@ mod tests {
         for m in catalog().iter().filter(|m| m.task != Task::Acceleration) {
             assert!(m.archives.is_empty());
             if m.task == Task::Speech {
+                if m.id == crate::KOKORO_ID {
+                    assert_eq!(m.labels, ["zf_028", "zm_011", "af_maple", "af_sol"]);
+                    assert_eq!(m.files.len(), 5);
+                    assert_eq!(m.bytes(), 90861121);
+                    continue;
+                }
                 assert_eq!(m.id, crate::SPEECH_ID);
                 assert_eq!(
                     m.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),

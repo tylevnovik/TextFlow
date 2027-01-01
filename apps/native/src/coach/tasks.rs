@@ -416,7 +416,7 @@ tasks! {
         VerifyOtherModel("选择需要校验的本机模型", "SHA256 校验完整性 内置 加速库 重新校验",
             "在模型中心选择已有的模型或加速包，点「校验」，核对文件是否与内置清单的固定摘要一致。");
         OfflineModel("从本地目录离线恢复模型", "断网 无法下载 离线导入 缺少权重 用户库修复 config.json",
-            "点「离线导入」，进入完整模型目录。语义模型选 config.json，绿豆 TTS 选 lvdou.lvd。");
+            "离线导入时，语义选 config.json，绿豆选 lvdou.lvd，Kokoro 选 tokens.txt。");
         RemoveUserModel("确认是否移除用户库模型副本", "清理空间 卸载 删除用户模型 恢复内置版本",
             "在用户库副本旁点「移除用户库副本」，核对名称和影响后再决定。内置模型无法从这里删除。");
         ModelFolder("更改用户模型库位置", "模型存储空间 路径 更换目录 其他盘 磁盘",
@@ -2319,7 +2319,7 @@ impl Task {
                     ),
                     OfflineModel => (
                         "选择文件",
-                        "选择缺失或需要修复的模型。下一步进入完整模型目录，语义模型选 config.json，绿豆 TTS 选 lvdou.lvd。",
+                        "选择缺失或需要修复的模型。下一步进入完整模型目录，语义模型选 config.json，绿豆选 lvdou.lvd，Kokoro 选 tokens.txt。",
                     ),
                     RepairModel => (
                         "核对下载信息",

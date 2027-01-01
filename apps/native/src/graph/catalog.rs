@@ -368,9 +368,9 @@ catalog! {
          "词频表 → 用逗号分隔各列的文本文件",
          "上游表格", "CSV 文件", "保存 CSV 导出CSV 下载表格 TSV 分隔符 BOM 逗号"),
         ("save_wav", Activity, "语音合成",
-         "选择一列中文文本，按行合成为可试听的 WAV 音频",
+         "选择一列中文或英文，按行合成为可试听的 WAV 音频",
          "文章标题 → 逐条朗读的语音文件",
-         "上游表格", "WAV 音频", "绿豆 TTS lvdou 配音 朗读 语速 文本转语音 导出音频"),
+         "上游表格", "WAV 音频", "Kokoro 中文 英语 Maple Sol 女声 男声 绿豆 TTS lvdou 配音 朗读 语速 文本转语音 导出音频"),
         ("save_xlsx", FileSpreadsheet, "导出 Excel",
          "生成可编辑的工作簿，可冻结表头、首列或开启筛选",
          "词频表 → 带筛选按钮的 Excel 表格",
@@ -558,6 +558,7 @@ mod tests {
             ("kEyBeRt", "semantic_keywords", "semantic"),
             ("复核状态", "manual_review_gate", "flow"),
             ("绿豆 tts", "save_wav", "export"),
+            ("Kokoro", "save_wav", "export"),
             ("excel 冻结", "save_xlsx", "export"),
         ] {
             let hits: Vec<_> = ENTRIES

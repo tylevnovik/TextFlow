@@ -44,6 +44,21 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo xtask test-desktop
 
+      - name: Prepare the pinned Kokoro CPU assets
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'kokoro-multi-lang-v1_1.tar.bz2'
+          curl.exe --fail --location --retry 3 --output $archive 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2'
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62') { throw 'Unexpected Kokoro archive.' }
+          tar.exe -xjf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw 'Kokoro extraction failed.' }
+          python -m venv "$env:RUNNER_TEMP\kokoro-tools"
+          if ($LASTEXITCODE) { throw 'Model tooling environment failed.' }
+          $python = Join-Path $env:RUNNER_TEMP 'kokoro-tools\Scripts\python.exe'
+          & $python -m pip install --only-binary=:all: numpy==2.6.0 onnx==1.24.0
+          if ($LASTEXITCODE) { throw 'Model tooling installation failed.' }
+          & $python tools/kokoro/pack.py "$env:RUNNER_TEMP\kokoro-multi-lang-v1_1" models/kokoro-zh
+
       - name: Build portable Studio
         run: cargo xtask build
 

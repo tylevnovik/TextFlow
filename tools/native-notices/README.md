@@ -16,3 +16,5 @@ cargo test --locked --manifest-path tools/native-notices/Cargo.toml
 - `crates/textflow-models/src/{catalog,acceleration}.json` 决定按需下载项。报告列出固定版本、文件大小、SHA-256、模型转换来源、加速库随附的许可及声明。原作者模型卡的许可字段仅描述原始模型。
 - 绿豆 TTS 的 GitHub 修订、非商业模型条款和三个文件单独核对。更新时同步检查上游 MODEL_LICENSE.md、拼音资源和分发目录内的 LVDOU.txt。
 - 语义模型逐个核对 7 个原始模型仓库的固定版本与模型卡。另有 3 个转换仓库，`Xenova/bge-m3` 在该版本标注 MIT，`Xenova/bge-small-zh-v1.5` 和 `onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX` 的模型卡未单列 license 字段。更新来源时，请用 Hugging Face 的 `/api/models/{repository}/revision/{revision}` 元数据检查 `sha`、`cardData.license` 和 `cardData.base_model`，并复核相关仓库条款。
+
+Kokoro 中英四音色在发行包内提供。检查原始版本、sherpa-onnx 归档哈希、五个转换后文件及 MODEL-NOTICES.txt 中的量化与音色选择说明。

@@ -205,8 +205,9 @@ fn serve(input: &mut impl BufRead, output: &mut impl Write, mut worker: Worker) 
 fn run(output: &mut impl Write) -> Result<()> {
     let options = Options::parse(std::env::args().skip(1))?;
     ensure!(
-        options.model_id != textflow_models::SPEECH_ID,
-        "请用语音合成接口调用绿豆 TTS"
+        options.model_id != textflow_models::SPEECH_ID
+            && options.model_id != textflow_models::KOKORO_ID,
+        "请用语音合成接口调用语音模型"
     );
     let mut input = io::stdin().lock();
     let gpu = (options.defer_gpu_weights && options.backend.specialized_gpu())
@@ -252,7 +253,13 @@ fn main() -> std::process::ExitCode {
         .skip(1)
         .eq([std::ffi::OsStr::new("--speech-v1")])
     {
-        return speech::run();
+        return speech::run(false);
+    }
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("--speech-live-v1")])
+    {
+        return speech::run(true);
     }
     let mut output = io::stdout().lock();
     match run(&mut output) {

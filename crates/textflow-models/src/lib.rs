@@ -14,3 +14,4 @@ pub use location::{
 pub use store::{BUNDLED_DIR, ModelStore, Progress, State, Status};
 
 pub const SPEECH_ID: &str = "lvdou-tts";
+pub const KOKORO_ID: &str = "kokoro-zh";

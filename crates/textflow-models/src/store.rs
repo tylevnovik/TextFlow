@@ -196,6 +196,10 @@ impl ModelStore {
     ) -> Result<PathBuf> {
         check_cancel(cancel)?;
         let _lock = self.lock()?;
+        ensure!(
+            !m.offline_only() || source.is_some(),
+            "Kokoro 已随包提供，请从同版程序的 bundled-models/kokoro-zh 离线导入。"
+        );
         check_space(m, self.free_bytes())?;
         let dest = self.root.join(&m.id);
         let repair = if let Some(meta) = entry(&dest)? {

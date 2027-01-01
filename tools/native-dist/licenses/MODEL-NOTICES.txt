@@ -1,13 +1,13 @@
 TextFlow 随包模型声明 / Bundled model notices
 
 本发行包实际包含的模型、上游版本、文件地址和 SHA-256 见 bundled-models.json。
-以下按模型编号列出来源与许可，仅适用于清单中随包提供的模型。TextFlow 直接
-使用上游已转换或已量化的文件，只统一了目录和文件名，未改动文件内容。
+以下按模型编号列出来源与许可，仅适用于清单中随包提供的模型。语义模型只统一了目录和文件名。
+Kokoro 权重由 TextFlow 转换，变更和原始归档列于下方。
 MIT.txt 与 Apache-2.0.txt 随附英文许可全文。再次分发请保留相关声明与许可。
 
 See bundled-models.json for the models in this package, their upstream
 revisions, source files and SHA-256 digests. Only entries present in that
-manifest apply to this package. ONNX conversion and any quantization were
+manifest apply to this package. For semantic models, ONNX conversion and quantization were
 performed upstream. TextFlow normalizes paths and filenames only. It
 redistributes the model, tokenizer and configuration files byte for byte.
 
@@ -71,3 +71,17 @@ the full license from https://www.apache.org/licenses/LICENSE-2.0.txt
   are subject to the model terms in LVDOU.txt, including the BZNSYP
   attribution and third-party rights. The source code is MIT licensed.
   https://github.com/di404/lvdou-tts/blob/385eb2d0e4ef8729466e5b89a149e0821aef1f89/MODEL_LICENSE.md
+
+kokoro-zh (Kokoro 82M v1.1-zh, Apache License 2.0)
+-------------------------------------------------
+  https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/tree/01e7505bd6a7a2ac4975463114c3a7650a9f7218
+  Model by hexgrad. Chinese voice data provided by LongMaoData.
+  Conversion and lexicon from the Apache-2.0 sherpa-onnx release by k2-fsa
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2
+  Archive SHA-256 6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62
+  TextFlow changes model.onnx to kokoro.tfk (fixed network weights,
+  per-output signed eight-bit quantization), and selects four rows of
+  voices.bin (zf_028, zm_011, af_maple, af_sol). The US English lexicon
+  is repacked as lexicon-us-en.tfe. tokens.txt and lexicon-zh.txt are
+  unchanged. See Apache-2.0.txt for the license. No runtime, pronunciation
+  executables or training data are bundled from this archive.

@@ -18,7 +18,7 @@
 | [表变换](../crates/textflow-compute/src/frame/steps.rs) | 14 | `Step` 提供稳定标识、名称、输入槽位、输出键和列推断方式。 |
 | [工作区插件](../crates/textflow-core/src/native/plugins.rs) | 随工作区变化 | 追加已启用且登记过的 Wasm 表格插件。 |
 
-[程序校验的清单](node-audit/current/README.md) 共 117 项内置定义，含 136 个输入、143 个输出和 662 个参数。去除编排用的 `group`、`note` 后有 115 种可执行节点。导入配置 `profiles` 和用户安装的插件单独计数。清单按工作台的 10 个用途分区展示，同一分区可以包含多个来源的节点。
+[程序校验的清单](node-audit/current/README.md) 共 117 项内置定义，含 136 个输入、143 个输出和 663 个参数。去除编排用的 `group`、`note` 后有 115 种可执行节点。导入配置 `profiles` 和用户安装的插件单独计数。清单按工作台的 10 个用途分区展示，同一分区可以包含多个来源的节点。
 
 静态目录顶层包含 `schema_version`、`product_version`、`builtin_samples_revision`、`node_definitions`、`port_compatibility`、`profiles` 和 `plugin_errors`。加载时检查模式版本 `1.0`、包版本、非空节点和配置列表。注册时移除旧复核门的 `on_missing` 参数，合并动态定义、标注参数层级并检查类型名非空且唯一。教学模板的 `builtin_samples_revision` 必须与目录匹配。资源位置和工作区初始化见[原生工作流运行时](workflow-runtime.md)。
 

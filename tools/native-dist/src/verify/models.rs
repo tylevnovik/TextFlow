@@ -118,8 +118,8 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
         .filter(|m| m.task != Task::Acceleration)
         .count();
     ensure!(
-        count == 9 && catalog().len() == 10,
-        "Expected eight semantic models, speech and optional acceleration"
+        count == 10 && catalog().len() == 11,
+        "Expected eight semantic models, two speech models and optional acceleration"
     );
     let input = env.scratch.join("speech-input.txt");
     let wav = env.scratch.join("speech-output.wav");
@@ -141,7 +141,45 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
             && audio[44..].iter().any(|&x| x != 0),
         "Packaged speech unavailable"
     );
-    fs::remove_file(wav)?;
+    fs::remove_file(&wav)?;
+    let mut kokoro = vec![];
+    let mut seen = std::collections::HashSet::new();
+    for (speaker, label) in [
+        ("kokoro_female", "zf_028"),
+        ("kokoro_male", "zm_011"),
+        ("kokoro_maple", "af_maple"),
+        ("kokoro_sol", "af_sol"),
+    ] {
+        if label.starts_with("af_") {
+            fs::write(&input, "Welcome to TextFlow. Compare the two reports.")?;
+        }
+        let report = env.query(
+            &[
+                "--speech",
+                input.to_str().context("speech input")?,
+                wav.to_str().context("speech output")?,
+                "1.2",
+                speaker,
+            ],
+            &[],
+        )?;
+        let data = fs::read(&wav)?;
+        ensure!(
+            report["model"] == textflow_models::KOKORO_ID
+                && report["voice"] == speaker
+                && report["model_sha256"]
+                    == textflow_models::model(textflow_models::KOKORO_ID)?.fingerprint()
+                && report["sample_rate_hz"] == 24000
+                && data.starts_with(b"RIFF")
+                && data.len() > 4800
+                && data[44..].iter().any(|x| *x != 0)
+                && report["speaker"] == label
+                && seen.insert(data),
+            "Kokoro voice missing or duplicated"
+        );
+        kokoro.push(report);
+        fs::remove_file(&wav)?;
+    }
     fs::remove_file(input)?;
     let query = json!({"documents":[
         {"doc_id":"metro","raw_text":"地铁站缩短换乘步行距离，乘客通勤时间明显减少。"},
@@ -158,7 +196,7 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
     let top = &example["tables"]["semantic_search"][0]["doc_id"];
     empty(&env.models())?;
     Ok(json!({
-        "speech":voice,"bundled_models": count, "user_models_empty": true,
+        "speech":voice,"kokoro":kokoro,"bundled_models": count, "user_models_empty": true,
         "model": DEFAULT, "backend": "rten", "dimensions": 512,
         "top": output["tables"]["semantic_search"][0]["doc_id"],
         "example_top": top

@@ -9,7 +9,9 @@ use std::sync::{
     atomic::{AtomicU8, Ordering},
 };
 pub(crate) const SPEEDS: [u8; 4] = [90, 100, 120, 135];
-use std::{cell::RefCell, time::Duration};
+use std::cell::RefCell;
+#[cfg(target_os = "macos")]
+use std::time::Duration;
 
 #[derive(Default)]
 pub(crate) struct Playback {
@@ -92,13 +94,18 @@ impl Studio {
         let Some(text) = self.speech.shown.clone() else {
             return;
         };
-        // The product name otherwise becomes fourteen isolated letter names.
-        let text = text
-            .replace("TextFlow Studio", "文本工作台")
-            .replace("TextFlow", "文本流");
+        let voice = self.prefs.voice.speaker;
+        let text = if voice.english() {
+            text
+        } else {
+            text.replace("TextFlow Studio", "文本工作台")
+                .replace("TextFlow", "文本流")
+        };
         let speed = f64::from(self.prefs.voice.speed) / 100.;
-        self.play_audio(None, cx, move |control| {
-            textflow_core::speech::narrate(text, speed, control)
+        self.play_audio(None, cx, move |control, volume| {
+            textflow_core::speech::stream(text, speed, voice, control, |wav| {
+                play(wav, control, volume)
+            })
         });
     }
     pub(crate) fn change_narration(&mut self, once: bool, cx: &mut Context<Self>) {
@@ -143,6 +150,52 @@ impl Studio {
         )
         .width(if inline { 154. } else { 192. })
         .step(0.05);
+        use textflow_core::speech::Voice;
+        let english = voice.speaker.english();
+        let language = Tabs::labels(
+            if inline {
+                "guide-voice-language"
+            } else {
+                "settings-voice-language"
+            },
+            p,
+            [
+                ("绿豆", voice.speaker.legacy(), Voice::Lvdou),
+                (
+                    "Kokoro 中",
+                    !voice.speaker.legacy() && !english,
+                    Voice::KokoroFemale,
+                ),
+                ("Kokoro 英", english, Voice::KokoroMaple),
+            ],
+            false,
+            cx.listener(|s, v: &Voice, _, cx| {
+                s.prefs.voice.speaker = *v;
+                s.save_preferences(cx)
+            }),
+        );
+        let speaker = Tabs::labels(
+            if inline {
+                "guide-voice"
+            } else {
+                "settings-voice"
+            },
+            p,
+            (if english {
+                [("Maple", Voice::KokoroMaple), ("Sol", Voice::KokoroSol)]
+            } else {
+                [
+                    ("中文女声", Voice::KokoroFemale),
+                    ("中文男声", Voice::KokoroMale),
+                ]
+            })
+            .map(|(label, v)| (label, v == voice.speaker, v)),
+            false,
+            cx.listener(|s, v: &Voice, _, cx| {
+                s.prefs.voice.speaker = *v;
+                s.save_preferences(cx)
+            }),
+        );
         let speed = Tabs::labels(
             if inline {
                 "guide-speed"
@@ -172,6 +225,8 @@ impl Studio {
         );
         col()
             .gap(px(10.))
+            .child(language)
+            .when(!voice.speaker.legacy(), |d| d.child(speaker))
             .child(
                 row()
                     .justify_between()
@@ -188,7 +243,7 @@ impl Studio {
             .child(
                 row()
                     .justify_between()
-                    .child(text("引导语速", 14., ink(p)))
+                    .child(text("语速", 14., ink(p)))
                     .child(speed),
             )
             .child(
@@ -271,7 +326,7 @@ impl Studio {
                         if volume == 0 {
                             "当前已静音，调高音量后可播放。"
                         } else {
-                            "语速从下一段生效，不改变导出文件。"
+                            "音色与语速从下次播放生效。"
                         },
                         p,
                     ));
@@ -292,7 +347,7 @@ impl Studio {
         &mut self,
         run: Option<String>,
         cx: &mut Context<Self>,
-        make: impl FnOnce(&RunControl) -> Result<Vec<u8>> + Send + 'static,
+        make: impl FnOnce(&RunControl, &AtomicU8) -> Result<()> + Send + 'static,
     ) {
         self.speech.stop();
         let volume = self.speech.volume.clone();
@@ -314,13 +369,8 @@ impl Studio {
         cx.spawn(async move |this, cx| {
             let done = cx
                 .background_spawn(async move {
-                    if !listen {
-                        std::thread::sleep(Duration::from_millis(125));
-                    }
                     control.check()?;
-                    let audio = make(&control)?;
-                    control.check()?;
-                    play(&audio, &control, &volume)
+                    make(&control, &volume)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -387,8 +437,15 @@ impl Studio {
                     choices.push((
                         name.to_owned(),
                         format!(
-                            "{} · {} · {:.1} 倍",
+                            "{} · {} · {} · {:.1} 倍",
                             file,
+                            match a["speech"]["voice"].as_str() {
+                                Some("kokoro_maple") => "Kokoro 英语 Maple",
+                                Some("kokoro_sol") => "Kokoro 英语 Sol",
+                                Some("kokoro_male") => "Kokoro 中文男声",
+                                Some("kokoro_female") => "Kokoro 中文女声",
+                                _ => "绿豆 TTS",
+                            },
                             field(&a["speech"], "column"),
                             a["speech"]["speed"].as_f64().unwrap_or(1.)
                         ),
@@ -413,7 +470,7 @@ impl Studio {
                         ],
                     ),
                     Item::note(
-                        "绿豆 TTS · 仅限非商业用途",
+                        "原始音频 · 绿豆 TTS 仅限非商业用途",
                         "只使用本次运行保存的原件。试听时再次点击语音按钮可停止。",
                     ),
                 ],
@@ -436,8 +493,10 @@ impl Studio {
                             .path
                             .clone();
                     let run = run.clone();
-                    s.play_audio(Some(run_id.clone()), cx, move |control| {
-                        textflow_core::preview_voice(&root, &run, &name, control)
+                    s.play_audio(Some(run_id.clone()), cx, move |control, volume| {
+                        let wav = textflow_core::preview_voice(&root, &run, &name, control)?;
+                        control.check()?;
+                        play(&wav, control, volume)
                     });
                 }
                 Ok(())
@@ -515,6 +574,13 @@ mod tests {
         let wav = textflow_core::speech::preview("欢迎。".into(), 1., &control)?;
         let volume = super::AtomicU8::new(25);
         super::play(&wav, &control, &volume)?;
+        textflow_core::speech::stream(
+            "你好。再见。".into(),
+            1.2,
+            textflow_core::speech::Voice::KokoroFemale,
+            &control,
+            |frame| super::play(frame, &control, &volume),
+        )?;
         std::thread::scope(|scope| {
             scope.spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(100));

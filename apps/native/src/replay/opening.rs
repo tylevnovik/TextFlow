@@ -124,6 +124,27 @@ impl Host {
             capture::checked_click(self.h, "speech-buttons", 1, (12., 12.), cx)?;
             self.frame(&format!("{prefix}speech-level"), cx).await?;
             ensure!(self.update(cx, |s, _, _| s.speech.panel)?);
+            use textflow_core::speech::Voice;
+            for (rail, index, expected) in [
+                ("guide-voice-language", 2, Voice::KokoroMaple),
+                ("guide-voice", 1, Voice::KokoroSol),
+                ("guide-voice-language", 0, Voice::Lvdou),
+                ("guide-voice-language", 1, Voice::KokoroFemale),
+                ("guide-voice", 1, Voice::KokoroMale),
+                ("guide-voice", 0, Voice::KokoroFemale),
+            ] {
+                capture::checked_click(self.h, rail, index, (14., 12.), cx)?;
+                self.ready(cx).await?;
+                ensure!(
+                    self.update(cx, |s, _, _| s.prefs.voice.speaker == expected
+                        && crate::preferences::load().voice.speaker == expected
+                        && s.speech.idle())?,
+                    "voice selection did not persist {expected:?}"
+                );
+                if expected == Voice::KokoroSol {
+                    self.frame(&format!("{prefix}speech-english"), cx).await?;
+                }
+            }
             capture::checked_click(self.h, "voice-rail", 0, (77., 14.), cx)?;
             self.ready(cx).await?;
             ensure!(

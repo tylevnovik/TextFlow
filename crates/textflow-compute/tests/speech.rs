@@ -23,6 +23,8 @@ fn invalid_or_cancelled_speech_never_publishes() -> Result<()> {
     for invalid in [
         json!({}),
         json!({"speech_column":"missing"}),
+        json!({"speech_column":"text","speech_voice":"fake"}),
+        json!({"speech_column":"text","speech_voice":false}),
         json!({"speech_column":"text","speech_speed":0.49}),
         json!({"speech_column":"text","speech_speed":2.01}),
         json!({"speech_column":"text","speech_speed":"1"}),

@@ -123,7 +123,7 @@ projects/
 
 ## 构建与扩展
 
-- `textflow.config.json` 是版本来源。`cargo xtask build` 默认在 `dist/native/` 生成 Windows x64 Studio 便携 ZIP 和 `SHA256SUMS`。安装程序和独立 Compute ZIP 分别按明确请求生成。Studio 自带 Compute。每个包都提供推理程序、校验过的 9 个模型、`bundled-models.json` 和 `model-licenses/`。模型权重不入源码库。可选加速库由用户另行安装。
+- `textflow.config.json` 是版本来源。`cargo xtask build` 默认在 `dist/native/` 生成 Windows x64 Studio 便携 ZIP 和 `SHA256SUMS`。安装程序和独立 Compute ZIP 分别按明确请求生成。Studio 自带 Compute。每个包都提供推理程序、校验过的 10 个模型、`bundled-models.json` 和 `model-licenses/`。模型权重不入源码库。可选加速库由用户另行安装。
 - `graph/catalog.rs` 按用途组织节点。`forms/library.rs` 维护搜索、分组和当前选择，展示节点用途、输入输出和内置示例。浏览不改动草稿，点“添加到画布”或按 Enter、Ctrl+Enter 才会添加节点。新建语义方案和独立模型节点读取“设置 → 本机计算 → 推理引擎”的偏好，已有节点保留原配置。
 - `native_index::register_nodes` 合并静态目录、语义节点、文档节点和视图。经过分层参数和重复标识检查后，工作区再加入启用的 Wasm 插件。内置数量和逐项覆盖看[生成清单](node-audit/current/README.md)，修改方式看[节点目录](node-catalog-schema.md)和[工作流运行时](workflow-runtime.md)。
 - 运行 `cargo xtask test-workflows` 检查工作流。用 `cargo xtask smoke` 验证窗口操作与真实项目读写。安装验证和运行环境见[开发说明](development.md)。

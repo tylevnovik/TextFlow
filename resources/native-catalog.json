@@ -4863,7 +4863,7 @@
       "type": "save_wav",
       "title": "语音合成",
       "category": "output",
-      "description": "使用本机绿豆 TTS，按原行序把一列中文文本朗读成 WAV，跳过空值。",
+      "description": "使用本机 Kokoro 或绿豆 TTS，按原行序把一列文本朗读成 WAV，跳过空值。",
       "inputs": [
         {
           "port_id": "table_in",
@@ -4886,7 +4886,36 @@
           "label": "文本列",
           "kind": "string",
           "default_value": "text",
-          "description": "选择一列中文文本，按行朗读，跳过空白和缺失值。合计不超过 64 KiB。"
+          "description": "选择一列中文或英文，按行朗读，跳过空白和缺失值。合计不超过 64 KiB。"
+        },
+        {
+          "param_id": "speech_voice",
+          "label": "模型与音色",
+          "kind": "enum",
+          "default_value": "lvdou",
+          "description": "Kokoro 支持中文男女声和英语女声 Maple、Sol，可读中英混排。绿豆 TTS 仅限非商业用途。旧工作流沿用绿豆。",
+          "options": [
+            {
+              "value": "lvdou",
+              "label": "绿豆 TTS"
+            },
+            {
+              "value": "kokoro_female",
+              "label": "Kokoro 中文女声"
+            },
+            {
+              "value": "kokoro_male",
+              "label": "Kokoro 中文男声"
+            },
+            {
+              "value": "kokoro_maple",
+              "label": "Kokoro 英语 Maple"
+            },
+            {
+              "value": "kokoro_sol",
+              "label": "Kokoro 英语 Sol"
+            }
+          ]
         },
         {
           "param_id": "speech_speed",
@@ -4932,6 +4961,11 @@
             "label": "文本列"
           },
           {
+            "widget": "select",
+            "config_key": "speech_voice",
+            "label": "模型与音色"
+          },
+          {
             "widget": "number",
             "config_key": "speech_speed",
             "label": "语速倍数"
@@ -4942,7 +4976,7 @@
             "label": "文件名前缀"
           }
         ],
-        "summary_template": "WAV · {speech_column} · {speech_speed} 倍"
+        "summary_template": "WAV · {speech_column} · {speech_voice} · {speech_speed} 倍"
       }
     },
     {

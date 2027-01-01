@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use textflow_core::engine::{Action::*, Config, Session};
 
 #[test]
-#[ignore = "requires the verified lvdou-tts model and TEXTFLOW_INFER_BIN"]
+#[ignore = "requires verified lvdou-tts and kokoro-zh plus TEXTFLOW_INFER_BIN"]
 fn speech_archive_roundtrip() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut session = Session::new(Config::for_workspace(temp.path().join("workspace"))?);
@@ -109,6 +109,7 @@ fn speech_archive_roundtrip() -> Result<()> {
         .is_err()
     );
     graph.node_mut(&x).unwrap().config["speech_speed"] = json!(1.25);
+    graph.node_mut(&y).unwrap().config["speech_voice"] = json!("kokoro_male");
     execute(
         &mut session,
         reopened.current_project.as_ref().unwrap(),
@@ -126,6 +127,27 @@ fn speech_archive_roundtrip() -> Result<()> {
         .find(|item| item["node_id"] == x && item["output_format"] == "wav")
         .unwrap();
     assert_eq!(changed["speech"]["speed"], 1.25);
+    let kokoro = next["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["node_id"] == y && r["output_format"] == "wav")
+        .unwrap();
+    assert_eq!(kokoro["speech"]["model"], "kokoro-zh");
+    assert_eq!(kokoro["speech"]["speaker"], "zm_011");
+    assert_eq!(kokoro["speech"]["source_rows"], json!([1, 3]));
+    assert_ne!(
+        sounds[1]["speech"]["model_sha256"],
+        kokoro["speech"]["model_sha256"]
+    );
+    let stored = textflow_core::preview_voice(
+        &root,
+        next,
+        kokoro["output_files"][0].as_str().unwrap(),
+        &Default::default(),
+    )?;
+    assert!(stored != sound(1)?);
+    textflow_core::speech::check_wave(&stored)?;
     assert!(
         changed["speech"]["samples"].as_u64().unwrap()
             < sounds[0]["speech"]["samples"].as_u64().unwrap()
@@ -185,5 +207,51 @@ fn speech_incomplete_and_cancelled() -> Result<()> {
     cancel.join().unwrap();
     assert!(output.is_err());
     assert_eq!(tmp.path().read_dir()?.count(), 1);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires packaged Kokoro and TEXTFLOW_INFER_BIN"]
+fn kokoro_stream_switch_cancel_and_reuse() -> Result<()> {
+    use textflow_core::speech::{Voice, check_wave, stream};
+    let text = "欢迎使用。现在可以创建项目。";
+    let sample = |voice: Voice| -> Result<Vec<Vec<u8>>> {
+        let mut frames = vec![];
+        stream(
+            if voice.english() {
+                "Welcome to TextFlow. Try it now!".into()
+            } else {
+                text.into()
+            },
+            1.2,
+            voice,
+            &Default::default(),
+            |wav| {
+                check_wave(wav)?;
+                frames.push(wav.to_vec());
+                Ok(())
+            },
+        )?;
+        assert_eq!(frames.len(), 2);
+        Ok(frames)
+    };
+    let a = sample(Voice::KokoroFemale)?;
+    assert_ne!(a, sample(Voice::KokoroMale)?);
+    assert_ne!(sample(Voice::KokoroMaple)?, sample(Voice::KokoroSol)?);
+    let mut calls = 0;
+    let err = stream(
+        text.into(),
+        1.2,
+        Voice::KokoroMale,
+        &Default::default(),
+        |_| {
+            calls += 1;
+            anyhow::bail!("stop after first phrase")
+        },
+    )
+    .unwrap_err();
+    assert_eq!(calls, 1);
+    assert!(err.to_string().contains("stop after first phrase"));
+    assert!(sample(Voice::KokoroFemale)? == a);
     Ok(())
 }

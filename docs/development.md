@@ -164,9 +164,11 @@ try {
 
 ## Windows 分发
 
-语音合成使用工作进程内的绿豆原生内核，构建机需支持 C++20 的工具链，Windows 使用与 Rust MSVC 相同的构建工具。无需为用户安装编译器。语音资源的文件名和许可见[语音说明](tts.md)。在已导入绿豆模型的隔离用户库中设置 `TEXTFLOW_MODEL_DIR`，并将 `TEXTFLOW_INFER_BIN` 设为本次构建的推理程序绝对路径，运行 `cargo test --locked -p textflow-core --test speech -- --ignored` 校验双实例和历史原件。
+Kokoro 是 `textflow-infer` 内的专用 Rust CPU 实现。发布工作流会在打包前自动准备这套文件。手动构建时从 [sherpa-onnx 的 tts-models 归档](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2) 取得 `kokoro-multi-lang-v1_1.tar.bz2`，先核对 SHA-256 为 `6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62`，再解压。仅转换时使用隔离的 Python 环境、NumPy 2.6 和 ONNX 1.24，在仓库根目录运行 `python tools/kokoro/pack.py <解压后的模型目录> models/kokoro-zh`。工具核对输入，提取固定网络参数，对大矩阵逐输出通道量化，保留四种音色，建立英语词典索引。对照模型目录登记的五个哈希。不要提交权重。已有同版本完整模型目录时可跳过转换。
 
-默认只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包自带 Compute、推理程序和 9 个本地模型，无需安装 NSIS。模型、分词器及配置合计约 1.54 GB。构建机默认按固定修订从模型仓库获取并校验，用户首次使用无需联网。若已准备好本地文件，可在打包前设置 `$env:TEXTFLOW_BUNDLE_SOURCE = 'D:\TextFlowModels'`。指定绝对路径，下面按模型编号分目录存放三个文件，可直接使用已安装的模型库或完整发行包的 `bundled-models`。显式指定时缺失或校验失败会终止构建，绝不回退到联网下载。构建机要为应用目录、压缩包、临时副本和验证解压预留空间。
+绿豆使用工作进程内的原生内核，构建机需支持 C++20 的工具链，Windows 使用与 Rust MSVC 相同的构建工具。无需为用户安装编译器。语音资源的文件名和许可见[语音说明](tts.md)。在已导入绿豆和 Kokoro 模型的隔离用户库中设置 `TEXTFLOW_MODEL_DIR`，并将 `TEXTFLOW_INFER_BIN` 设为本次构建的推理程序绝对路径，运行 `cargo test --locked -p textflow-core --test speech -- --ignored --test-threads=1` 校验双实例和历史原件。
+
+默认只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包自带 Compute、推理程序和 10 个本地模型，无需安装 NSIS。模型、分词器及配置合计约 1.63 GB。构建机默认读取本地转换的 Kokoro，其他模型按固定修订从模型仓库获取并校验，用户首次使用无需联网。若已准备好本地文件，可在打包前设置 `$env:TEXTFLOW_BUNDLE_SOURCE = 'D:\TextFlowModels'`。指定绝对路径，下面按模型编号分目录存放该模型的所有文件，可直接使用已安装的模型库或完整发行包的 `bundled-models`。显式指定时缺失或校验失败会终止构建，绝不回退到联网下载。构建机要为应用目录、压缩包、临时副本和验证解压预留空间。
 
 ```powershell
 cargo xtask build

@@ -60,6 +60,7 @@ pub(crate) fn backend_note(engine: Backend) -> &'static str {
 #[serde(default)]
 pub struct VoicePreferences {
     pub automatic: bool,
+    pub speaker: textflow_core::speech::Voice,
     pub volume: u8,
     pub speed: u8,
 }
@@ -67,6 +68,7 @@ impl Default for VoicePreferences {
     fn default() -> Self {
         Self {
             automatic: false,
+            speaker: textflow_core::speech::Voice::KokoroFemale,
             volume: 25,
             speed: 120,
         }
@@ -525,6 +527,7 @@ mod tests {
         ] {
             let voice = serde_json::from_str::<Preferences>(source).unwrap().voice;
             assert!(!voice.automatic);
+            assert_eq!(voice.speaker, textflow_core::speech::Voice::KokoroFemale);
             assert_eq!((voice.volume, voice.speed), (25, 120));
         }
         let mut prefs: Preferences = serde_json::from_str(

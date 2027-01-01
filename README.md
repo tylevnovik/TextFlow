@@ -10,7 +10,7 @@ TextFlow Studio 是一款在本机运行的文本分析工作台。导入论文�
 
 > 从 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 升级时，请先备份项目。打开原生版的“全部项目”，选择“迁移旧项目”，再核对[迁移报告](docs/migration.md)。
 
-> **开始使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 9 个模型已随包提供。升级后想看新导览，点精灵球里的“开屏导览”。隐藏了精灵球可以按 **F2** 找回。
+> **开始使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 10 个模型已随包提供。升级后想看新导览，点精灵球里的“开屏导览”。隐藏了精灵球可以按 **F2** 找回。
 
 ## 选择使用方式
 
@@ -20,7 +20,7 @@ TextFlow Studio 是一款在本机运行的文本分析工作台。导入论文�
 | 批量处理文件、复算历史结果 | **Compute** 已随 Studio 提供，可直接在解压目录运行。它与桌面端共用 Rust 分析库，能读取保存的 `request.json.gz`。[试算轨道交通条文](docs/compute.md#先试一份轨道交通文件) |
 | 使用旧版项目 | 先备份，在“全部项目”中选择“迁移旧项目”。检查副本和[迁移报告](docs/migration.md)。旧 Python 插件需要换用内置节点或改写为 [Rust/Wasm 表格插件](docs/wasm.md) |
 
-便携版无需另装 Python、Node.js 或 Rust。完整离线包中的模型、分词器和配置合计约 1.54 GB，直接从程序目录读取。换到无法联网的电脑时，带上完整压缩包即可。需要单独补齐文件时，见[模型中心](docs/model-center.md)。
+便携版无需另装 Python、Node.js 或 Rust。完整离线包中的模型、分词器和配置合计约 1.63 GB，直接从程序目录读取。换到无法联网的电脑时，带上完整压缩包即可。需要单独补齐文件时，见[模型中心](docs/model-center.md)。
 
 ## 先完成一次分析
 
@@ -136,7 +136,7 @@ cargo xtask build
 cargo xtask test-package
 ```
 
-`cargo xtask build` 默认在 `dist/native` 只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包包含 Compute、推理程序和 9 个校验过的模型。只有明确需要时才用 `--installer` 加打 Windows 安装版或用 `--standalone-compute` 加打独立 Compute ZIP，详见[Windows 分发](docs/development.md#windows-分发)。模型权重不进入源码库，加速包、个人工作区和开发用归档目录不进入发行物。仅编译命令行和推理程序用 `cargo xtask build-compute`。直接开发运行或只编译时，可从模型中心离线导入所需模型。
+`cargo xtask build` 默认在 `dist/native` 只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包包含 Compute、推理程序和 10 个校验过的模型。只有明确需要时才用 `--installer` 加打 Windows 安装版或用 `--standalone-compute` 加打独立 Compute ZIP，详见[Windows 分发](docs/development.md#windows-分发)。模型权重不进入源码库，加速包、个人工作区和开发用归档目录不进入发行物。仅编译命令行和推理程序用 `cargo xtask build-compute`。直接开发运行或只编译时，可从模型中心离线导入所需模型。
 
 版本由 [textflow.config.json](textflow.config.json) 管理。旧前端、Python 引擎和历史文档保存在 [deprecated/](deprecated/README.md)，已退出构建、测试和发行流程。
 

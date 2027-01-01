@@ -157,6 +157,7 @@ pub(super) fn check(env: &Sandbox<'_>, source: Option<&Path>, installed: bool) -
         notice.contains("Apache License")
             && notice.contains("rten ")
             && notice.contains("model-licenses/LVDOU.txt")
+            && notice.contains("kokoro-multi-lang-v1_1.tar.bz2")
             && notice.contains("https://github.com/di404/lvdou-tts/tree/")
             && notice.contains("ORT-LICENSE.txt")
             && notice.contains("ORT-ThirdPartyNotices.txt")

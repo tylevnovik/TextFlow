@@ -1,25 +1,50 @@
-//! A bounded, single-use speech worker. Closing an overlay or cancelling a
+//! Single-use exports and a bounded, reusable interactive speech worker. Closing an overlay or cancelling a
 //! run kills the worker even while it is in a native synthesis call.
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    io::Read,
+    io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{Mutex, mpsc},
     time::{Duration, Instant},
 };
 use textflow_models::{SPEECH_ID, model};
 use textflow_neural::speech::*;
-pub use textflow_neural::speech::{MAX_PCM, MAX_TEXT, RATE, Request};
+pub use textflow_neural::speech::{MAX_PCM, MAX_TEXT, RATE, Request, Voice, kokoro_kernel};
 
+pub fn model_id(voice: Voice) -> &'static str {
+    if voice.legacy() {
+        SPEECH_ID
+    } else {
+        textflow_models::KOKORO_ID
+    }
+}
+pub fn speaker(index: usize) -> Result<&'static str> {
+    model(textflow_models::KOKORO_ID)?
+        .labels
+        .get(index)
+        .map(String::as_str)
+        .context("未注册的 Kokoro 音色")
+}
+pub fn fingerprint_for(voice: Voice) -> Result<String> {
+    Ok(model(model_id(voice))?.fingerprint())
+}
 pub fn fingerprint() -> Result<String> {
-    Ok(model(SPEECH_ID)?.fingerprint())
+    fingerprint_for(Voice::Lvdou)
 }
 
-fn receive(mut stream: impl Read, mut emit: impl FnMut(Vec<u8>) -> Result<()>) -> Result<()> {
+fn receive(
+    voice: Voice,
+    live: bool,
+    mut stream: impl Read,
+    mut emit: impl FnMut(Vec<u8>) -> Result<()>,
+) -> Result<()> {
     let mut id = [0u8; 64];
     stream.read_exact(&mut id)?;
-    ensure!(id == fingerprint()?.as_bytes(), "语音模型指纹不一致");
+    ensure!(
+        id == fingerprint_for(voice)?.as_bytes(),
+        "语音模型指纹不一致"
+    );
     let mut total = 0usize;
     loop {
         let mut size = [0; 4];
@@ -38,7 +63,7 @@ fn receive(mut stream: impl Read, mut emit: impl FnMut(Vec<u8>) -> Result<()>) -
         total += len;
     }
     ensure!(
-        total > 0 && stream.read(&mut [0])? == 0,
+        total > 0 && (live || stream.read(&mut [0])? == 0),
         "语音输出为空或未正常结束"
     );
     Ok(())
@@ -55,42 +80,45 @@ pub fn synthesize(
         req.valid(),
         "请输入 1 至 65536 字节的有效文本，语速为 0.5 至 2 倍"
     );
-    let mut cmd = Command::new(super::runtime::program()?);
-    cmd.arg("--speech-v1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(path) = root {
-        cmd.env("TEXTFLOW_MODEL_DIR", path);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
-    let mut child = cmd.spawn().context("无法启动语音推理")?;
-    let mut input = child.stdin.take().unwrap();
-    let output = child.stdout.take().unwrap();
-    let errors = child.stderr.take().unwrap();
-    // Drain diagnostics independently so a full stderr pipe cannot stall exit.
-    let diagnostics = std::thread::spawn(move || {
-        let mut buf = [0u8; 4096];
-        let mut errors = errors;
-        let mut used = 0;
-        while let Ok(n) = errors.read(&mut buf[used..]) {
-            if n == 0 {
-                break;
-            }
-            used += n;
+    let live = req.narration && !req.voice.legacy();
+    let key = if live {
+        Some(Identity::read(root)?)
+    } else {
+        None
+    };
+    let worker = if live {
+        IDLE.lock()
+            .unwrap()
+            .take()
+            .filter(|p| p.key == key && p.since.elapsed() < TTL)
+    } else {
+        None
+    };
+    let mut worker = if let Some(mut p) = worker {
+        if p.child.try_wait()?.is_none() {
+            p
+        } else {
+            spawn(root, key)?
         }
-        let _ = std::io::copy(&mut errors, &mut std::io::sink());
-        String::from_utf8_lossy(&buf[..used]).into_owned()
-    });
+    } else {
+        spawn(root, key)?
+    };
+    let mut input = worker.child.stdin.take().unwrap();
+    let mut output = worker.child.stdout.take().unwrap();
+    let voice = req.voice;
     let (send, rx) = mpsc::sync_channel(2);
-    let reader = std::thread::spawn(move || -> Result<()> {
-        serde_json::to_writer(&mut input, &req)?;
-        drop(input);
-        receive(output, |bytes| send.send(bytes).context("停止接收语音"))
+    let reader = std::thread::spawn(move || -> Result<_> {
+        let bytes = serde_json::to_vec(&req)?;
+        if live {
+            input.write_all(&(bytes.len() as u32).to_le_bytes())?;
+        }
+        input.write_all(&bytes)?;
+        input.flush()?;
+        let input = live.then_some(input);
+        receive(voice, live, &mut output, |bytes| {
+            send.send(bytes).context("停止接收语音")
+        })?;
+        Ok((input, output))
     });
     let result = (|| {
         let mut last = Instant::now();
@@ -110,15 +138,133 @@ pub fn synthesize(
     })();
     drop(rx);
     if result.is_err() {
-        let _ = child.kill();
+        let _ = worker.child.kill();
     }
     let read = reader.join();
-    let status = child.wait()?;
-    let msg = diagnostics.join().unwrap_or_default();
     result?;
-    ensure!(status.success(), "绿豆 TTS 未完成合成。{}", msg.trim());
-    read.map_err(|_| anyhow::anyhow!("语音接收线程中止"))??;
-    check()
+    let response = read.map_err(|_| anyhow::anyhow!("语音接收线程中止"))?;
+    if !live || response.is_err() {
+        if response.is_err() {
+            let _ = worker.child.kill();
+        }
+        let status = worker.child.wait()?;
+        let message = worker
+            .diagnostics
+            .take()
+            .unwrap()
+            .join()
+            .unwrap_or_default();
+        ensure!(
+            status.success(),
+            "{} 未完成合成。{}",
+            model(model_id(voice))?.name,
+            message.trim()
+        );
+    }
+    let (input, output) = response?;
+    check()?;
+    if live {
+        worker.child.stdin = input;
+        worker.child.stdout = Some(output);
+        worker.since = Instant::now();
+        let since = worker.since;
+        *IDLE.lock().unwrap() = Some(worker);
+        std::thread::spawn(move || {
+            std::thread::sleep(TTL);
+            let mut slot = IDLE.lock().unwrap();
+            if slot.as_ref().is_some_and(|w| w.since == since) {
+                slot.take();
+            }
+        });
+    }
+    Ok(())
+}
+
+const TTL: Duration = Duration::from_secs(35);
+static IDLE: Mutex<Option<Worker>> = Mutex::new(None);
+#[derive(PartialEq)]
+struct Identity {
+    root: std::path::PathBuf,
+    source: std::path::PathBuf,
+    files: Vec<Option<(u64, std::time::SystemTime)>>,
+}
+impl Identity {
+    fn read(root: Option<&Path>) -> Result<Self> {
+        let root = match root {
+            Some(p) => p.to_owned(),
+            None => textflow_models::default_root()?,
+        };
+        let source = textflow_models::ModelStore::new(&root).path(textflow_models::KOKORO_ID)?;
+        let files = model(textflow_models::KOKORO_ID)?
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .chain(["textflow-model.json"])
+            .map(|name| {
+                let meta = source.join(name).symlink_metadata().ok()?;
+                Some((meta.len(), meta.modified().ok()?))
+            })
+            .collect();
+        Ok(Self {
+            root,
+            source,
+            files,
+        })
+    }
+}
+struct Worker {
+    child: std::process::Child,
+    key: Option<Identity>,
+    since: Instant,
+    diagnostics: Option<std::thread::JoinHandle<String>>,
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+fn spawn(root: Option<&Path>, key: Option<Identity>) -> Result<Worker> {
+    let live = key.is_some();
+    let mut cmd = Command::new(super::runtime::program()?);
+    cmd.arg(if live {
+        "--speech-live-v1"
+    } else {
+        "--speech-v1"
+    })
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    if let Some(path) = root {
+        cmd.env("TEXTFLOW_MODEL_DIR", path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd.spawn().context("无法启动语音推理")?;
+    let errors = child.stderr.take().unwrap();
+    // Drain diagnostics independently so a full stderr pipe cannot stall exit.
+    let diagnostics = std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        let mut errors = errors;
+        let mut used = 0;
+        while let Ok(n) = errors.read(&mut buf[used..]) {
+            if n == 0 {
+                break;
+            }
+            used += n;
+        }
+        let _ = std::io::copy(&mut errors, &mut std::io::sink());
+        String::from_utf8_lossy(&buf[..used]).into_owned()
+    });
+    Ok(Worker {
+        child,
+        key,
+        since: Instant::now(),
+        diagnostics: Some(diagnostics),
+    })
 }
 #[test]
 fn rejects_truncated_or_invalid_audio() -> Result<()> {
@@ -126,7 +272,7 @@ fn rejects_truncated_or_invalid_audio() -> Result<()> {
     for size in [0, 3, 4, u32::MAX] {
         let mut data = id.clone().into_bytes();
         data.extend(size.to_le_bytes());
-        assert!(receive(&data[..], |_| Ok(())).is_err());
+        assert!(receive(Voice::Lvdou, false, &data[..], |_| Ok(())).is_err());
     }
     Ok(())
 }
