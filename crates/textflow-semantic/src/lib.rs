@@ -1,6 +1,6 @@
 //! Deterministic semantic analysis of already embedded documents.
 //! No model, filesystem, network, desktop or inference runtime dependencies.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod boundaries;
 pub use boundaries::{TokenBoundaries, token_boundaries};
@@ -11,6 +11,8 @@ mod content;
 mod index;
 mod keywords;
 mod matrix;
+#[cfg(test)]
+mod profile;
 mod project;
 mod rank;
 pub mod research;

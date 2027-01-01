@@ -139,76 +139,66 @@ fn seeds(matrix: &[Unit<'_>], k: usize, check: &Check<'_>) -> Result<(usize, Vec
     let mut seed = 0;
     while count < k {
         let pivot = matrix[seed];
-        let next = if n >= 1024 && rayon::current_num_threads() > 1 {
-            let candidates: Vec<Option<(usize, f32)>> = labels
+        let update = |base: usize,
+                      labels: &mut [usize],
+                      distances: &mut [f32],
+                      rows: &[Unit<'_>]|
+         -> Result<Option<(usize, f32)>> {
+            check()?;
+            let mut best = None;
+            let mut worst = 1. - 1e-6;
+            let mut visit = |i: usize, score: f32| {
+                if score > distances[i] {
+                    labels[i] = count;
+                    distances[i] = score;
+                }
+                if distances[i] < worst {
+                    worst = distances[i];
+                    best = Some((base + i, worst));
+                }
+            };
+            let (quads, rem) = rows.as_chunks::<4>();
+            for (i, &quad) in quads.iter().enumerate() {
+                for (j, score) in pivot.similarity_4(quad).into_iter().enumerate() {
+                    visit(i * 4 + j, score);
+                }
+            }
+            for (j, &row) in rem.iter().enumerate() {
+                visit(quads.len() * 4 + j, row.similarity(pivot));
+            }
+            Ok(best)
+        };
+        let mut worst = 1. - 1e-6;
+        let mut next = None;
+        let mut choose = |candidate: Option<(usize, f32)>| {
+            if let Some((i, score)) = candidate
+                && score < worst
+            {
+                worst = score;
+                next = Some(i);
+            }
+        };
+        if n >= 1024 && rayon::current_num_threads() > 1 {
+            let candidates: Vec<_> = labels
                 .par_chunks_mut(512)
                 .zip(distance.par_chunks_mut(512))
                 .zip(matrix.par_chunks(512))
                 .enumerate()
-                .map(|(bi, ((l_chunk, d_chunk), m_chunk))| -> Result<_> {
-                    check()?;
-                    let mut best: Option<(usize, f32)> = None;
-                    let base = bi * 512;
-                    let (m_pairs, m_rem) = m_chunk.as_chunks::<2>();
-                    for (pi, &[ra, rb]) in m_pairs.iter().enumerate() {
-                        let (sa, sb) = pivot.similarity_2(ra, rb);
-                        for (sub, score) in [(0, sa), (1, sb)] {
-                            let j = pi * 2 + sub;
-                            let d = &mut d_chunk[j];
-                            if score > *d {
-                                l_chunk[j] = count;
-                                *d = score;
-                            }
-                            let limit = best.map_or(1. - 1e-6, |(_, w)| w);
-                            if *d < limit {
-                                best = Some((base + j, *d));
-                            }
-                        }
-                    }
-                    if let Some(&row) = m_rem.first() {
-                        let j = m_pairs.len() * 2;
-                        let score = row.similarity(pivot);
-                        let d = &mut d_chunk[j];
-                        if score > *d {
-                            l_chunk[j] = count;
-                            *d = score;
-                        }
-                        let limit = best.map_or(1. - 1e-6, |(_, w)| w);
-                        if *d < limit {
-                            best = Some((base + j, *d));
-                        }
-                    }
-                    Ok(best)
-                })
+                .map(|(i, ((l, d), rows))| update(i * 512, l, d, rows))
                 .collect::<Result<_>>()?;
-            let mut worst = 1. - 1e-6;
-            let mut chosen = None;
-            for cand in candidates.into_iter().flatten() {
-                if cand.1 < worst {
-                    worst = cand.1;
-                    chosen = Some(cand.0);
-                }
+            for cand in candidates {
+                choose(cand);
             }
-            chosen
         } else {
-            let mut worst = 1. - 1e-6;
-            let mut next = None;
-            for (i, &row) in matrix.iter().enumerate() {
-                if i % 512 == 0 {
-                    check()?;
-                }
-                let score = row.similarity(pivot);
-                if score > distance[i] {
-                    labels[i] = count;
-                    distance[i] = score;
-                }
-                if distance[i] < worst {
-                    next = Some(i);
-                    worst = distance[i];
-                }
+            for (i, ((l, d), rows)) in labels
+                .chunks_mut(512)
+                .zip(distance.chunks_mut(512))
+                .zip(matrix.chunks(512))
+                .enumerate()
+            {
+                choose(update(i * 512, l, d, rows)?);
             }
-            next
-        };
+        }
         count += 1;
         if let Some(x) = next {
             seed = x;
@@ -217,6 +207,64 @@ fn seeds(matrix: &[Unit<'_>], k: usize, check: &Check<'_>) -> Result<(usize, Vec
         }
     }
     Ok((count, labels))
+}
+
+fn upper(score: f32) -> f32 {
+    (2.0 * (1.0 - score) + 4e-6).max(0.).sqrt()
+}
+
+#[derive(Clone, Copy)]
+struct Nearest {
+    id: usize,
+    best: f32,
+    second: f32,
+}
+
+impl Nearest {
+    fn new() -> Self {
+        Self {
+            id: 0,
+            best: f32::NEG_INFINITY,
+            second: f32::NEG_INFINITY,
+        }
+    }
+    fn offer(&mut self, id: usize, score: f32) {
+        if score > self.best {
+            self.second = self.best;
+            self.best = score;
+            self.id = id;
+        } else if score > self.second {
+            self.second = score;
+        }
+    }
+
+    fn bounds(self) -> (usize, f32, f32) {
+        (
+            self.id,
+            upper(self.best),
+            (2.0 * (1.0 - self.second) - 4e-6).max(0.).sqrt(),
+        )
+    }
+}
+
+// Visit centers in ascending order for both points. The first wins ties.
+#[inline]
+fn nearest_pair(a: Unit<'_>, b: Unit<'_>, dirs: &[Unit<'_>]) -> [Nearest; 2] {
+    let mut nearest = [Nearest::new(); 2];
+    let (quads, rem) = dirs.as_chunks::<4>();
+    for (i, &quad) in quads.iter().enumerate() {
+        for (row, scores) in nearest.iter_mut().zip(a.tile(b, quad)) {
+            for (j, s) in scores.into_iter().enumerate() {
+                row.offer(4 * i + j, s);
+            }
+        }
+    }
+    for (j, &dir) in rem.iter().enumerate() {
+        let (sa, sb) = dir.similarity_2(a, b);
+        nearest[0].offer(4 * quads.len() + j, sa);
+        nearest[1].offer(4 * quads.len() + j, sb);
+    }
+    nearest
 }
 
 pub(super) fn fit(
@@ -276,6 +324,7 @@ pub(super) fn fit(
                         })
                         .sum::<f64>()
                         .sqrt() as f32;
+                    let dr = if dr > 0. { dr + 2e-7 } else { dr };
                     if dr >= d1 {
                         d2 = d1;
                         d1 = dr;
@@ -293,52 +342,56 @@ pub(super) fn fit(
                 upper_d.fill(f32::INFINITY);
                 lower_d.fill(0.0);
             }
-            let (d_quads, d_rem) = dirs.as_chunks::<4>();
+            let mut separation = vec![0f32; count];
+            if can_prune && count <= 64 && n >= count * 16 {
+                separation.fill(f32::INFINITY);
+                for (i, &a) in dirs.iter().enumerate() {
+                    for (j, &b) in dirs[..i].iter().enumerate() {
+                        let half = 0.5 * (2.0 * (1.0 - a.similarity(b)) - 4e-6).max(0.0).sqrt();
+                        separation[i] = separation[i].min(half);
+                        separation[j] = separation[j].min(half);
+                    }
+                }
+            }
             type AssignSlice<'a> = (&'a mut [usize], (&'a mut [f32], &'a mut [f32]));
             let assign_block = |(block, (rows, (up, lo))): (usize, AssignSlice<'_>)| -> Result<()> {
                 check()?;
                 let base_i = block * 64;
-                for (off, ((slot, u), l)) in rows.iter_mut().zip(up).zip(lo).enumerate() {
+                let mut pending = None;
+                for off in 0..rows.len() {
                     let i = base_i + off;
-                    if can_prune && *u + 1e-5 < *l {
-                        *slot = labels[i];
-                        continue;
-                    }
-                    let row = &matrix[i];
-                    let mut best = f32::NEG_INFINITY;
-                    let mut second = f32::NEG_INFINITY;
-                    let mut best_id = 0usize;
-                    for (qi, quad) in d_quads.iter().enumerate() {
-                        let sims = row.similarity_4(*quad);
-                        let base = qi * 4;
-                        for (t, &sim) in sims.iter().enumerate() {
-                            if sim > best {
-                                second = best;
-                                best = sim;
-                                best_id = base + t;
-                            } else if sim > second {
-                                second = sim;
-                            }
+                    if can_prune {
+                        let own = labels[i];
+                        // A point inside half the closest inter-center distance
+                        // cannot switch centers. If the drift bound only just
+                        // misses, tighten it with the actual current score.
+                        let bound = lo[off].max(separation[own]);
+                        if up[off] + 1e-5 >= bound && up[off] < bound + 0.125 {
+                            up[off] = upper(matrix[i].similarity(dirs[own]));
+                        }
+                        if up[off] + 1e-5 < bound {
+                            rows[off] = own;
+                            continue;
                         }
                     }
-                    let rem_base = d_quads.len() * 4;
-                    for (t, &dir) in d_rem.iter().enumerate() {
-                        let sim = row.similarity(dir);
-                        if sim > best {
-                            second = best;
-                            best = sim;
-                            best_id = rem_base + t;
-                        } else if sim > second {
-                            second = sim;
+                    if let Some(prev) = pending.take() {
+                        let a = matrix[base_i + prev];
+                        let b = matrix[i];
+                        let [first, second] = nearest_pair(a, b, &dirs);
+                        for (out, best) in [(prev, first), (off, second)] {
+                            (rows[out], up[out], lo[out]) = best.bounds();
                         }
-                    }
-                    *slot = best_id;
-                    *u = (2.0 * (1.0 - best) + 4e-6).max(0.0).sqrt();
-                    *l = if second.is_finite() {
-                        (2.0 * (1.0 - second) - 4e-6).max(0.0).sqrt()
                     } else {
-                        f32::INFINITY
-                    };
+                        pending = Some(off);
+                    }
+                }
+                if let Some(off) = pending {
+                    let mut best = Nearest::new();
+                    let row = matrix[base_i + off];
+                    for (j, &dir) in dirs.iter().enumerate() {
+                        best.offer(j, row.similarity(dir));
+                    }
+                    (rows[off], up[off], lo[off]) = best.bounds();
                 }
                 Ok(())
             };
@@ -697,5 +750,41 @@ mod tests {
         let got_l4 = run_with_threads(&large_units, 6, DEFAULT_ITERATIONS, 4);
         assert_assignment_eq(&got_l1, &want_large, &large_units, "1200x32 k=6 1T");
         assert_assignment_eq(&got_l4, &want_large, &large_units, "1200x32 k=6 4T");
+    }
+
+    #[test]
+    fn identical_and_nearly_coincident_points_keep_exact_assignments() -> Result<()> {
+        let mut rng = Sequence::new(3321);
+        let near: Vec<Vec<_>> = (0..197)
+            .map(|i| {
+                (0..65)
+                    .map(|j| {
+                        if j == i % 3 {
+                            1.
+                        } else {
+                            (rng.uniform() as f32 - 0.5) * 1e-4
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        for data in [
+            near,
+            vec![vec![1.; 65]; 197],
+            clustered_vectors(321, 129, 6, 0.75, 7191),
+        ] {
+            let units: Vec<_> = data
+                .iter()
+                .map(|v| Unit::new(v, "point"))
+                .collect::<Result<_>>()?;
+            for steps in [1, 2, DEFAULT_ITERATIONS] {
+                let want = fit_unpruned(&units, 7, steps)?;
+                for threads in [1, 4] {
+                    let got = run_with_threads(&units, 7, steps, threads);
+                    assert_assignment_eq(&got, &want, &units, "odd batch");
+                }
+            }
+        }
+        Ok(())
     }
 }

@@ -10,7 +10,7 @@ pub(super) struct Unit<'a> {
 
 /// Independent lanes permit SIMD vectorization without fast-math. Every
 /// architecture and every thread reduces lanes in the same order.
-#[inline]
+#[inline(always)]
 fn dot(a: &[f32], b: &[f32]) -> f64 {
     debug_assert_eq!(a.len(), b.len());
     let (a, tail_a) = a.as_chunks::<16>();
@@ -27,7 +27,100 @@ fn dot(a: &[f32], b: &[f32]) -> f64 {
     lanes.into_iter().map(f64::from).sum()
 }
 
+// Rust's ordinary multiply and add keep the existing lane order and rounding.
+// These entry points specialize the same bounds-checked kernel on x86-64.
+macro_rules! dispatch {
+    ($name:ident, $portable:ident, $avx:ident, $wide:ident, ($($arg:ident: $ty:ty),*) -> $ret:ty) => {
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx2")]
+        fn $avx(self, $($arg:$ty),*) -> $ret {
+            self.$portable($($arg),*)
+        }
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = "avx512f")]
+        fn $wide(self, $($arg:$ty),*) -> $ret {
+            self.$portable($($arg),*)
+        }
+
+        #[inline]
+        pub fn $name(self, $($arg:$ty),*) -> $ret {
+            #[cfg(target_arch = "x86_64")]
+            if self.row.len() >= 64 {
+                // SAFETY: the runtime feature checks match the functions above.
+                #[allow(unsafe_code)]
+                unsafe {
+                    if is_x86_feature_detected!("avx512f") {
+                        return self.$wide($($arg),*);
+                    }
+                    if is_x86_feature_detected!("avx2") {
+                        return self.$avx($($arg),*);
+                    }
+                }
+            }
+            self.$portable($($arg),*)
+        }
+    };
+}
+
 impl<'a> Unit<'a> {
+    dispatch!(similarity, similarity_portable, pair_avx2, pair_avx512, (other: Self) -> f32);
+    dispatch!(similarity_2, similarity_2_portable, two_avx2, two_avx512, (a:Self, b:Self) -> (f32,f32));
+    dispatch!(similarity_4, similarity_4_portable, four_avx2, four_avx512, (targets:[Self;4]) -> [f32;4]);
+    // Complete off-diagonal blocks have even height. Share all four target
+    // loads between two queries while keeping each row's reduction independent.
+    dispatch!(tile, tile_portable, tile_avx2, tile_avx512, (second:Self, targets:[Self;4]) -> [[f32;4];2]);
+
+    #[inline(always)]
+    fn tile_portable(self, second: Self, targets: [Self; 4]) -> [[f32; 4]; 2] {
+        let (a, tail) = self.row.as_chunks::<16>();
+        if !tail.is_empty() || self.row.len() < 64 {
+            return [
+                self.similarity_4_portable(targets),
+                second.similarity_4_portable(targets),
+            ];
+        }
+        let b = second.row.as_chunks::<16>().0;
+        let [x, y, z, w] = targets.map(|t| t.row.as_chunks::<16>().0);
+        let mut ax = [0f32; 16];
+        let mut ay = ax;
+        let mut az = ax;
+        let mut aw = ax;
+        let mut bx = ax;
+        let mut by = ax;
+        let mut bz = ax;
+        let mut bw = ax;
+        for (((((a, b), x), y), z), w) in a.iter().zip(b).zip(x).zip(y).zip(z).zip(w) {
+            for i in 0..16 {
+                ax[i] += a[i] * x[i];
+                ay[i] += a[i] * y[i];
+                az[i] += a[i] * z[i];
+                aw[i] += a[i] * w[i];
+                bx[i] += b[i] * x[i];
+                by[i] += b[i] * y[i];
+                bz[i] += b[i] * z[i];
+                bw[i] += b[i] * w[i];
+            }
+        }
+        let finish = |lanes: [f32; 16], scale: f64| {
+            (lanes.into_iter().map(f64::from).sum::<f64>() * scale).clamp(-1., 1.) as f32
+        };
+        let [s, t, u, v] = targets.map(|t| t.scale);
+        [
+            [
+                finish(ax, self.scale * s),
+                finish(ay, self.scale * t),
+                finish(az, self.scale * u),
+                finish(aw, self.scale * v),
+            ],
+            [
+                finish(bx, second.scale * s),
+                finish(by, second.scale * t),
+                finish(bz, second.scale * u),
+                finish(bw, second.scale * v),
+            ],
+        ]
+    }
+
     pub fn new(row: &'a [f32], id: &str) -> Result<Self> {
         let mut norm2 = dot(row, row);
         if norm2 == 0.0 || !norm2.is_finite() {
@@ -43,8 +136,8 @@ impl<'a> Unit<'a> {
         })
     }
 
-    #[inline]
-    pub fn similarity(self, other: Self) -> f32 {
+    #[inline(always)]
+    fn similarity_portable(self, other: Self) -> f32 {
         let s = dot(self.row, other.row) * (self.scale * other.scale);
         s.clamp(-1., 1.) as f32
     }
@@ -52,8 +145,8 @@ impl<'a> Unit<'a> {
     /// Compare one query against two targets in a single pass over `self.row`
     /// (fits comfortably in 8 XMM registers on baseline x86_64 SSE2), preserving
     /// the exact 16-lane reduction order of `dot()`.
-    #[inline]
-    pub fn similarity_2(self, a: Self, b: Self) -> (f32, f32) {
+    #[inline(always)]
+    fn similarity_2_portable(self, a: Self, b: Self) -> (f32, f32) {
         let q = self.row;
         let (qc, qt) = q.as_chunks::<16>();
         let (ac, at) = a.row.as_chunks::<16>();
@@ -78,8 +171,8 @@ impl<'a> Unit<'a> {
 
     /// Compare one query against four targets in a single pass over `self.row`,
     /// preserving the exact 16-lane reduction order of `dot()`.
-    #[inline]
-    pub fn similarity_4(self, targets: [Self; 4]) -> [f32; 4] {
+    #[inline(always)]
+    fn similarity_4_portable(self, targets: [Self; 4]) -> [f32; 4] {
         let a = self.row;
         let (a_chunks, a_tail) = a.as_chunks::<16>();
         let (t0, t0_tail) = targets[0].row.as_chunks::<16>();
@@ -159,5 +252,64 @@ impl Sequence {
     }
     pub fn uniform(&mut self) -> f64 {
         (self.next() >> 11) as f64 / ((1u64 << 53) as f64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_dispatches_reproduce_ordered_scalar_products() -> Result<()> {
+        let mut rng = Sequence::new(8080);
+        for dim in [
+            1, 2, 3, 15, 16, 17, 31, 32, 33, 63, 64, 65, 96, 384, 512, 513, 768, 1024,
+        ] {
+            let vectors: Vec<Vec<_>> = (0..6)
+                .map(|id| {
+                    (0..dim)
+                        .map(|j| match (id, j) {
+                            (0, _) => 1.,
+                            (1, i) if i % 2 == 0 => -1.,
+                            (1, _) => 1.,
+                            (_, 1) => -0.,
+                            _ => (rng.uniform() - 0.5) as f32,
+                        })
+                        .collect()
+                })
+                .collect();
+            let units: Vec<_> = vectors
+                .iter()
+                .map(|v| Unit::new(v, "test"))
+                .collect::<Result<_>>()?;
+            let a = units[0];
+            let b = units[2];
+            let target = [units[1], units[3], units[4], units[5]];
+            let expected = [a, b].map(|q| target.map(|t| q.similarity_portable(t).to_bits()));
+            let bits = |v: [[f32; 4]; 2]| v.map(|r| r.map(f32::to_bits));
+            assert_eq!(bits(a.tile(b, target)), expected);
+            assert_eq!(a.similarity_4(target).map(f32::to_bits), expected[0]);
+            #[cfg(target_arch = "x86_64")]
+            {
+                macro_rules! verify {
+                    ($feature:tt,$one:ident,$two:ident,$four:ident,$tile:ident) => {
+                        if is_x86_feature_detected!($feature) {
+                            // SAFETY: only execute the matching locally supported variant.
+                            #[allow(unsafe_code)]
+                            unsafe {
+                                assert_eq!(a.$one(target[0]).to_bits(), expected[0][0]);
+                                let (x, y) = a.$two(target[0], target[1]);
+                                assert_eq!([x.to_bits(), y.to_bits()], expected[0][..2]);
+                                assert_eq!(a.$four(target).map(f32::to_bits), expected[0]);
+                                assert_eq!(bits(a.$tile(b, target)), expected);
+                            }
+                        }
+                    };
+                }
+                verify!("avx2", pair_avx2, two_avx2, four_avx2, tile_avx2);
+                verify!("avx512f", pair_avx512, two_avx512, four_avx512, tile_avx512);
+            }
+        }
+        Ok(())
     }
 }

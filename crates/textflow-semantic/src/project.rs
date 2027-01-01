@@ -96,6 +96,7 @@ fn pca(
     let mut random = Sequence::new(SEED);
     let n_blocks = n.div_ceil(1024);
     let mut scratch_pool: Vec<Vec<f64>> = (0..n_blocks).map(|_| vec![0.; dim]).collect();
+    let mut next = vec![0.; dim];
     for axis in 0..2.min(dim) {
         let mut vector: Vec<_> = variance
             .iter()
@@ -163,7 +164,7 @@ fn pca(
                     Ok(sum_w)
                 })
                 .collect::<Result<_>>()?;
-            let mut next = vec![0.; dim];
+            next.fill(0.);
             let mut total_w = 0.0f64;
             for (buffer, sw) in scratch_pool.iter().zip(w_sums) {
                 total_w += sw;
@@ -179,7 +180,7 @@ fn pca(
                 break;
             }
             let change = inner(&vector, &next).abs();
-            vector = next;
+            std::mem::swap(&mut vector, &mut next);
             if change > 1. - 1e-9 {
                 break;
             }
@@ -425,6 +426,10 @@ pub(super) fn embed(
     for x in points.iter_mut().flatten() {
         *x = (*x / range) * 6. + (rng.uniform() - 0.5) * 0.001;
     }
+    const MINI: usize = 512;
+    type EdgeDelta = (usize, usize, [f64; 2], [[f64; 2]; NEGATIVE]);
+    let mut deltas: Vec<EdgeDelta> = Vec::new();
+    let mut active: Vec<(usize, u32, u32)> = Vec::new();
     for epoch in 0..epochs {
         check()?;
         let elapsed = epoch as f32 / epochs as f32;
@@ -433,7 +438,7 @@ pub(super) fn embed(
         }
         let alpha = 1. - elapsed as f64;
         // Gather active edges for this epoch in deterministic order.
-        let mut active: Vec<(usize, u32, u32)> = Vec::new();
+        active.clear();
         for (idx, edge) in edges.iter_mut().enumerate() {
             edge.credit += edge.weight;
             if edge.credit >= 1. {
@@ -454,7 +459,6 @@ pub(super) fn embed(
             v ^ (v >> 31)
         };
         if active.len() >= 1024 {
-            const MINI: usize = 512;
             let use_par = rayon::current_num_threads() > 1;
             let calc_delta = |pts: &[Point], i: usize, j: usize, attract: bool| -> [f64; 2] {
                 let x = pts[i][0] - pts[j][0];
@@ -475,7 +479,6 @@ pub(super) fn embed(
                     alpha * (coeff * y).clamp(-4., 4.),
                 ]
             };
-            type EdgeDelta = (usize, usize, [f64; 2], [[f64; 2]; NEGATIVE]);
             let eval_edge = |pts: &[Point], &(edge_idx, ea, eb): &(usize, u32, u32)| -> EdgeDelta {
                 let flip = hash_edge(edge_idx, 0) & 1 == 0;
                 let (a, b) = if flip {
@@ -494,7 +497,6 @@ pub(super) fn embed(
                 }
                 (a, b, attr, rep)
             };
-            let mut deltas: Vec<EdgeDelta> = Vec::with_capacity(MINI);
             for chunk in active.chunks(MINI) {
                 check()?;
                 let pts: &[Point] = &points;
@@ -519,7 +521,7 @@ pub(super) fn embed(
                 }
             }
         } else {
-            for (i, (edge_idx, ea, eb)) in active.into_iter().enumerate() {
+            for (i, (edge_idx, ea, eb)) in active.iter().copied().enumerate() {
                 if i % 1024 == 0 {
                     check()?;
                 }
