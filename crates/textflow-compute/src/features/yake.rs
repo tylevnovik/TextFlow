@@ -951,11 +951,14 @@ pub(super) fn extract(
     let mut empty = 0;
     let cfg = &options.tuning;
     // Limit scratch results to a small number of documents per worker.
-    for chunk in docs.chunks((workers * 16).clamp(16, 256)) {
+    // Keep one reusable vocabulary per run of documents. Splitting down
+    // to individual rows otherwise rebuilds every map for short articles.
+    for chunk in docs.chunks((workers * 32).clamp(16, 256)) {
         let rows: Vec<Selection> = if chunk.len() >= 4 && workers > 1 {
             runtime::install(|| {
                 chunk
                     .par_iter()
+                    .with_min_len(8)
                     .map_init(DocumentModel::default, |model, doc| {
                         rank_document(doc, options, control, model)
                     })

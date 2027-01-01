@@ -83,7 +83,10 @@ pub fn top_pairs_until(
 }
 
 const COSINE_TILE: usize = 2048;
+// Dense posting runs should use the contiguous count scan even when the
+// entire matrix fits one tile. Avoid a per-hit branch and usize touch list.
 const SET_TILE: usize = 4096;
+const SET_SCAN_MIN: usize = 2048;
 
 #[inline]
 fn gallop_upper(docs: &[u32], lo: usize, hi: usize, target: u32) -> usize {
@@ -158,12 +161,12 @@ pub fn top_pairs_by(
         postings.products
     };
     let use_cos_tile = metric == Metric::Cosine && size > COSINE_TILE && minimum > 0.;
-    let use_set_tile = metric != Metric::Cosine && size > SET_TILE && minimum > 0.;
+    let use_set_tile = metric != Metric::Cosine && size >= SET_SCAN_MIN && minimum > 0.;
     // Bounded worker memory even for requests retaining the entire triangle.
     let scratch_bytes = if use_cos_tile {
         COSINE_TILE * (8 + 2) + 4096
     } else if use_set_tile {
-        SET_TILE * (4 + 2) + 4096
+        SET_TILE.min(size) * (4 + 2) + 4096
     } else if metric == Metric::Cosine {
         size.saturating_mul(16)
     } else {
@@ -189,7 +192,14 @@ pub fn top_pairs_by(
         let mut counts = if metric == Metric::Cosine {
             Vec::new()
         } else {
-            vec![0u32; if use_set_tile { SET_TILE } else { size }]
+            vec![
+                0u32;
+                if use_set_tile {
+                    SET_TILE.min(size)
+                } else {
+                    size
+                }
+            ]
         };
         let mut touched_u16 = if use_cos_tile || use_set_tile {
             Vec::with_capacity(256)

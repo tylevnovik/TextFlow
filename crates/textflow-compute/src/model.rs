@@ -26,11 +26,22 @@ pub struct Document {
     pub raw_text: Option<Arc<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_filtered_tokens"
+    )]
     pub filtered_tokens: Option<Vec<String>>,
     /// Optional additional fields used by corpus filters, aliases and deduplication.
     #[serde(skip_serializing_if = "serde_json::Value::is_null")]
     pub metadata: serde_json::Value,
+}
+
+// Filtered input is immutable during analysis. Discard geometric growth
+// slack before materializing the next document, keeping the public Vec API.
+fn read_filtered_tokens<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Ok(Option::<Box<[String]>>::deserialize(input)?.map(Vec::from))
 }
 
 /// A display label generated at import is never an analytical title. Older

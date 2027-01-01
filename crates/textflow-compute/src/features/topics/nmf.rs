@@ -128,6 +128,64 @@ fn update_row_const<const K: usize>(
     residual
 }
 
+/// Four independent documents share each Gram row load. Vectorize across
+/// documents, never across the ordered sum or successive coordinate updates.
+fn update_four<const K: usize>(
+    x: &Csr,
+    first: usize,
+    rhs: &[[f64; K]],
+    gram: &[[f64; K]],
+    inverse: &[f64],
+    output: &mut [[f64; K]],
+    violations: &mut [f64],
+) {
+    let mut right = [[0.; 4]; K];
+    let mut weights = [[0.; 4]; K];
+    let mut residual = [0.; 4];
+    for lane in 0..4 {
+        let i = first + lane;
+        let span = x.ends[i]..x.ends[i + 1];
+        if span.is_empty() {
+            continue;
+        }
+        let mut sum = [0.; K];
+        for (&col, &value) in x.cols[span.clone()].iter().zip(&x.values[span]) {
+            let row = &rhs[col as usize];
+            for t in 0..K {
+                sum[t] += value * row[t];
+            }
+        }
+        for t in 0..K {
+            right[t][lane] = sum[t];
+            weights[t][lane] = output[lane][t];
+        }
+    }
+    for a in 0..K {
+        if inverse[a] == 0. {
+            weights[a].fill(0.);
+            continue;
+        }
+        let mut gradient = right[a].map(|x| -x);
+        for (w, &g) in weights.iter().zip(&gram[a]) {
+            for lane in 0..4 {
+                gradient[lane] += w[lane] * g;
+            }
+        }
+        for lane in 0..4 {
+            let g = gradient[lane];
+            let old = weights[a][lane];
+            residual[lane] += if old > 0. || g < 0. { g.abs() } else { 0. };
+            weights[a][lane] = (old - g * inverse[a]).max(0.);
+        }
+    }
+    for lane in 0..4 {
+        for t in 0..K {
+            output[lane][t] = weights[t][lane];
+        }
+        violations[lane] = residual[lane];
+    }
+}
+
 fn update_row_generic(
     x: &Csr,
     i: usize,
@@ -203,6 +261,37 @@ fn update(
         }
         dispatch!(2, 3, 4, 5, 6, 8, 10, 12, 16)
     };
+    let block = |start: usize, out: &mut [f64], residual: &mut [f64]| {
+        let mut offset = 0;
+        // Keep the scalar path for tails and small problems.
+        if k == 8 && residual.len() >= 16 {
+            let rows = out.as_chunks_mut::<8>().0;
+            for (chunk, v) in rows
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(residual.as_chunks_mut::<4>().0)
+            {
+                update_four(
+                    x,
+                    start + offset,
+                    rhs.as_chunks::<8>().0,
+                    g.as_chunks::<8>().0,
+                    &inv_diag,
+                    chunk,
+                    v,
+                );
+                offset += 4;
+            }
+        }
+        for (i, (row, v)) in out[offset * k..]
+            .chunks_mut(k)
+            .zip(&mut residual[offset..])
+            .enumerate()
+        {
+            *v = work(start + offset + i, row);
+        }
+    };
     if !ranges.is_empty() {
         let mut slices = Vec::with_capacity(ranges.len());
         let mut rest_out = output;
@@ -215,15 +304,11 @@ fn update(
             rest_out = to;
             rest_v = tv;
         }
-        slices.into_par_iter().for_each(|(r0, chunk_out, chunk_v)| {
-            for (off, (row, v)) in chunk_out.chunks_mut(k).zip(chunk_v).enumerate() {
-                *v = work(r0 + off, row);
-            }
-        });
+        slices
+            .into_par_iter()
+            .for_each(|(r0, chunk_out, chunk_v)| block(r0, chunk_out, chunk_v));
     } else {
-        for (i, row) in output.chunks_mut(k).enumerate() {
-            violations[i] = work(i, row);
-        }
+        block(0, output, violations);
     }
 }
 
@@ -356,6 +441,43 @@ mod tests {
         }
         assert!(fit.converged == Some(true) && residual < 1e-5, "{residual}");
         assert!(fit.h.iter().chain(&fit.w).all(|&v| v >= 0.));
+    }
+
+    #[test]
+    fn four_rows_match_the_ordered_scalar_path_including_empty_rows() {
+        let x = Csr {
+            width: 3,
+            ends: vec![0, 2, 2, 3, 6],
+            cols: vec![0, 1, 2, 0, 1, 2],
+            values: vec![0.6, 0.8, 1., 0.6, 0.8, 0.2],
+        };
+        let rhs = initial(3 * 8, 10);
+        let g = initial(8 * 8, 11);
+        let mut inv = initial(8, 12);
+        inv[2] = 0.;
+        let mut rows = initial(4 * 8, 13);
+        let mut expected = rows.clone();
+        let mut v = [0.; 4];
+        update_four(
+            &x,
+            0,
+            rhs.as_chunks::<8>().0,
+            g.as_chunks::<8>().0,
+            &inv,
+            rows.as_chunks_mut::<8>().0,
+            &mut v,
+        );
+        for (i, row) in expected.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            assert_eq!(
+                v[i].to_bits(),
+                update_row_generic(&x, i, 8, &rhs, &g, &inv, row).to_bits()
+            );
+        }
+        assert!(
+            rows.iter()
+                .zip(expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 
     #[test]
