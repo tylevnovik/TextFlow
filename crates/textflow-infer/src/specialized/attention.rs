@@ -605,7 +605,8 @@ mod tests {
                     let sum: f32 = exps.iter().map(|s| (s - mx).exp()).sum();
                     let mut acc = 0.0f32;
                     for t in 0..n {
-                        acc += ((exps[t] - mx).exp() / sum) * data[t * 3 * d + d + hoff + (j - hoff)];
+                        acc +=
+                            ((exps[t] - mx).exp() / sum) * data[t * 3 * d + d + hoff + (j - hoff)];
                     }
                     out[j] = acc;
                 }

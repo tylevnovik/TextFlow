@@ -191,7 +191,8 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                         let kv1: __m512bh =
                             std::mem::transmute(_mm512_loadu_si512(kp1.add(c * 32).cast()));
                         for u in 0..6 {
-                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            let qv: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
                             acc0[u] = _mm512_dpbf16_ps(acc0[u], qv, kv0);
                             acc1[u] = _mm512_dpbf16_ps(acc1[u], qv, kv1);
                         }
@@ -210,7 +211,8 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                         let kv: __m512bh =
                             std::mem::transmute(_mm512_loadu_si512(kp.add(c * 32).cast()));
                         for u in 0..6 {
-                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            let qv: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
                             acc[u] = _mm512_dpbf16_ps(acc[u], qv, kv);
                         }
                     }
@@ -230,7 +232,8 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                     let max_v = _mm512_set1_ps(_mm512_reduce_max_ps(mx));
                     let mut sum_v = _mm512_setzero_ps();
                     for j in (0..n_pad16).step_by(16) {
-                        let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
+                        let e =
+                            exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
                         _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
                         sum_v = _mm512_add_ps(sum_v, e);
                     }
@@ -266,8 +269,7 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                             std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
                         });
                         for u in 0..6 {
-                            let a: __m512bh =
-                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            let a: __m512bh = std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
                             for j in 0..V_BLOCKS {
                                 o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
                             }
@@ -279,8 +281,7 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                             std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
                         });
                         for u in 0..mr {
-                            let a: __m512bh =
-                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            let a: __m512bh = std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
                             for j in 0..V_BLOCKS {
                                 o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
                             }
@@ -337,7 +338,8 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                         let kv1: __m512bh =
                             std::mem::transmute(_mm512_loadu_si512(kp1.add(c * 32).cast()));
                         for u in 0..6 {
-                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            let qv: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
                             acc0[u] = _mm512_dpbf16_ps(acc0[u], qv, kv0);
                             acc1[u] = _mm512_dpbf16_ps(acc1[u], qv, kv1);
                         }
@@ -356,7 +358,8 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                         let kv: __m512bh =
                             std::mem::transmute(_mm512_loadu_si512(kp.add(c * 32).cast()));
                         for u in 0..6 {
-                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            let qv: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
                             acc[u] = _mm512_dpbf16_ps(acc[u], qv, kv);
                         }
                     }
@@ -391,8 +394,14 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                     let pdst = tile_p_bf16.as_mut_ptr().add(u * BC);
                     let mut j = 0;
                     while j + 32 <= bc_pad16 {
-                        let e0 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), m_new_v));
-                        let e1 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j + 16)), m_new_v));
+                        let e0 = exp512_ps(_mm512_sub_ps(
+                            _mm512_loadu_ps(srow.as_ptr().add(j)),
+                            m_new_v,
+                        ));
+                        let e1 = exp512_ps(_mm512_sub_ps(
+                            _mm512_loadu_ps(srow.as_ptr().add(j + 16)),
+                            m_new_v,
+                        ));
                         sum_v = _mm512_add_ps(sum_v, _mm512_add_ps(e0, e1));
                         _mm512_storeu_si512(
                             pdst.add(j).cast(),
@@ -401,7 +410,10 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                         j += 32;
                     }
                     if j < bc_pad16 {
-                        let e0 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), m_new_v));
+                        let e0 = exp512_ps(_mm512_sub_ps(
+                            _mm512_loadu_ps(srow.as_ptr().add(j)),
+                            m_new_v,
+                        ));
                         sum_v = _mm512_add_ps(sum_v, e0);
                         let b: __m256i = std::mem::transmute(_mm512_cvtneps_pbh(e0));
                         _mm256_storeu_si256(pdst.add(j).cast(), b);
@@ -424,8 +436,7 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                             std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
                         });
                         for u in 0..6 {
-                            let a: __m512bh =
-                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            let a: __m512bh = std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
                             for j in 0..V_BLOCKS {
                                 o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
                             }
@@ -437,8 +448,7 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
                             std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
                         });
                         for u in 0..mr {
-                            let a: __m512bh =
-                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            let a: __m512bh = std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
                             for j in 0..V_BLOCKS {
                                 o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
                             }
@@ -620,7 +630,8 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
                     let max_v = _mm512_set1_ps(_mm512_reduce_max_ps(mx));
                     let mut sum_v = _mm512_setzero_ps();
                     for j in (0..n_pad16).step_by(16) {
-                        let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
+                        let e =
+                            exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
                         _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
                         sum_v = _mm512_add_ps(sum_v, e);
                     }
@@ -753,7 +764,10 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
                     let m_new_v = _mm512_set1_ps(m_new);
                     let mut sum_v = _mm512_setzero_ps();
                     for j in (0..bc_pad16).step_by(16) {
-                        let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), m_new_v));
+                        let e = exp512_ps(_mm512_sub_ps(
+                            _mm512_loadu_ps(srow.as_ptr().add(j)),
+                            m_new_v,
+                        ));
                         _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
                         sum_v = _mm512_add_ps(sum_v, e);
                     }

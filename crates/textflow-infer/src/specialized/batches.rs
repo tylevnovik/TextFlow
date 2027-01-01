@@ -298,7 +298,10 @@ mod tests {
         let (buckets, intra) = lpt_buckets(&rows, &indices, 6, 1024);
         assert!(!intra);
         assert!(buckets.len() >= 2 && buckets.len() <= rows.len());
-        let mut seen: Vec<usize> = buckets.iter().flat_map(|b| b.indices.iter().copied()).collect();
+        let mut seen: Vec<usize> = buckets
+            .iter()
+            .flat_map(|b| b.indices.iter().copied())
+            .collect();
         seen.sort_unstable();
         assert_eq!(seen, indices);
 

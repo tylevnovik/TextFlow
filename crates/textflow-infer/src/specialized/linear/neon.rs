@@ -103,7 +103,8 @@ impl PackedF32 {
                             let w2 = vld1q_f32(p.add(d * COLS + 8));
                             let w3 = vld1q_f32(p.add(d * COLS + 12));
                             for u in 0..rm {
-                                let av = vdupq_n_f32(*x.as_ptr().add((start + r + u) * self.input + d));
+                                let av =
+                                    vdupq_n_f32(*x.as_ptr().add((start + r + u) * self.input + d));
                                 acc[u][0] = vfmaq_f32(acc[u][0], av, w0);
                                 acc[u][1] = vfmaq_f32(acc[u][1], av, w1);
                                 acc[u][2] = vfmaq_f32(acc[u][2], av, w2);
@@ -131,7 +132,9 @@ impl PackedF32 {
             }
         };
         if parallel && m >= 2 * ROWS && rayon::current_num_threads() > 1 {
-            let rows = m.div_ceil(rayon::current_num_threads()).next_multiple_of(ROWS);
+            let rows = m
+                .div_ceil(rayon::current_num_threads())
+                .next_multiple_of(ROWS);
             out.par_chunks_mut(rows * n)
                 .enumerate()
                 .for_each(|(i, dst)| work((i * rows, dst)));
@@ -273,7 +276,8 @@ impl PackedI8 {
                         let wp = unsafe { p.add(g * COLS * 4) };
                         let mut a_arr = [0u8; 8];
                         a_arr[0..4].copy_from_slice(&row[g * 4..g * 4 + 4]);
-                        let au = unsafe { vreinterpretq_s16_u16(vmovl_u8(vld1_u8(a_arr.as_ptr()))) };
+                        let au =
+                            unsafe { vreinterpretq_s16_u16(vmovl_u8(vld1_u8(a_arr.as_ptr()))) };
                         for j in 0..COLS {
                             let w0 = unsafe { *wp.add(j * 4) };
                             let w1 = unsafe { *wp.add(j * 4 + 1) };
@@ -281,7 +285,8 @@ impl PackedI8 {
                             let w3 = unsafe { *wp.add(j * 4 + 3) };
                             let w_arr = [w0, w1, w2, w3, 0, 0, 0, 0];
                             let ws = unsafe { vmovl_s8(vld1_s8(w_arr.as_ptr())) };
-                            let prod = vmlal_s16(vdupq_n_s32(0), vget_low_s16(au), vget_low_s16(ws));
+                            let prod =
+                                vmlal_s16(vdupq_n_s32(0), vget_low_s16(au), vget_low_s16(ws));
                             acc[j] += vaddvq_s32(prod);
                         }
                     }
@@ -295,7 +300,9 @@ impl PackedI8 {
             }
         };
         if parallel && m >= 2 * ROWS && rayon::current_num_threads() > 1 {
-            let rows = m.div_ceil(rayon::current_num_threads()).next_multiple_of(ROWS);
+            let rows = m
+                .div_ceil(rayon::current_num_threads())
+                .next_multiple_of(ROWS);
             out.par_chunks_mut(rows * n)
                 .enumerate()
                 .for_each(|(i, dst)| work((i * rows, dst)));

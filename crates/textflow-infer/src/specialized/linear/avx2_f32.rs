@@ -54,7 +54,10 @@ unsafe fn exp256_ps(x_orig: __m256) -> __m256 {
     let p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0));
     let p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0));
     let zi = _mm256_cvtps_epi32(z);
-    let pow2 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(zi, _mm256_set1_epi32(127)), 23));
+    let pow2 = _mm256_castsi256_ps(_mm256_slli_epi32(
+        _mm256_add_epi32(zi, _mm256_set1_epi32(127)),
+        23,
+    ));
     let res = _mm256_mul_ps(p, pow2);
     let active = _mm256_cmp_ps::<_CMP_GE_OQ>(x_orig, lo);
     _mm256_and_ps(res, active)

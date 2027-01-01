@@ -561,9 +561,7 @@ impl Kernel {
         }
         #[cfg(target_arch = "x86_64")]
         if avx2_i8::PackedAvx2::supported(input, scales.len()) {
-            return Ok(Self::Avx2I8(avx2_i8::PackedAvx2::new(
-                input, codes, scales,
-            )));
+            return Ok(Self::Avx2I8(avx2_i8::PackedAvx2::new(input, codes, scales)));
         }
         #[cfg(target_arch = "aarch64")]
         if neon::PackedI8::supported(input, scales.len()) {
