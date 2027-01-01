@@ -10,6 +10,8 @@
 - CPU 在 `src/specialized/batches.rs` 分桶和复用线程工作区。在 `block.rs`、`linear.rs`、`attention.rs` 修改算子。保留可移植路径、硬件检测、尾块和标量参考对照。
 - Vulkan 在 `src/specialized/gpu/waves.rs` 分波，`scratch.rs` 分配整组工作缓冲并更新两个槽的绑定，`queue.rs` 管理提交和等待。共用激活与输出缓冲，只有主机读回、元数据和命令槽轮换。提交后出错必须排空队列，未能排空时禁止重用。着色器在 `spirv.rs`，设备探测和不安全调用集中在 `vk.rs`。
 
+- Vulkan 冷启动时，设备建立和权重校验完成后即可装包，发出 `ready` 前仍须等分词器和网络都成功。协作矩阵按 K 维每次预读 32 个值，最后一次预读取首块。调整时保留工作组同步，检查所有线程的读写边界，并逐帧对照分波前后的向量字节和原始行序。
+
 ## 验证
 
 在仓库根运行 `cargo test --locked -p textflow-infer`。常规测试覆盖无设备故障注入。实机按[开发文档](../../docs/development.md)准备已核验的只读模型库，设置 `TEXTFLOW_MODEL_DIR` 和 `TEXTFLOW_TEST_VULKAN=1`。依次将 `TEXTFLOW_GPU_FORCE_TILED` 设为 `0`、`1`，每次单独运行以下命令。

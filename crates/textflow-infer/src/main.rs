@@ -107,6 +107,10 @@ impl Worker {
                     .transpose()?;
                 let mut weight_files =
                     store.load_verified_matching(&model.id, |f| f == "model.onnx")?;
+                let dev = device_init
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("Vulkan 设备初始化线程异常退出"))??;
+                let engine = network(&mut weight_files, Some(dev));
                 let encoder = match parser {
                     Some(handle) => handle
                         .join()
@@ -117,11 +121,7 @@ impl Worker {
                         tokenizer(&mut tok_files)?
                     }
                 };
-                let dev = device_init
-                    .join()
-                    .map_err(|_| anyhow::anyhow!("Vulkan 设备初始化线程异常退出"))??;
-                let engine = network(&mut weight_files, Some(dev))?;
-                Ok((encoder, engine))
+                Ok((encoder, engine?))
             })?
         } else if options.backend.grouped() && options.threads > 1 {
             // Large multilingual tokenizers can be as expensive as verifying

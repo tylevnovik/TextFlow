@@ -532,3 +532,29 @@ fn bundle_rejects_links_at_every_level() -> Result<()> {
     assert!(s.verify().is_err());
     Ok(())
 }
+
+#[test]
+fn verified_read() -> Result<()> {
+    let src = tempfile::tempdir()?;
+    let path = src.path().join("weights");
+    let data = vec![42; BUFFER_SIZE * 9 + 11];
+    let mut spec = model("bge-small-zh-v1.5-int8")?.files[0].clone();
+    spec.size = data.len() as u64;
+    spec.sha256 = crate::catalog::hex(&Sha256::digest(&data));
+    fs::write(&path, &data)?;
+    let mut events = vec![];
+    let loaded = verified_bytes(
+        &spec,
+        &mut File::open(&path)?,
+        &mut |v| events.push(v),
+        &|| false,
+    )?;
+    assert_eq!(data, loaded);
+    assert_eq!(events, [1 << 20, spec.size]);
+    assert!(verified_bytes(&spec, &mut File::open(&path)?, &mut |_| {}, &|| true).is_err());
+    for n in [data.len() - 1, data.len(), data.len() + 1] {
+        fs::write(&path, vec![if n == data.len() { 43 } else { 42 }; n])?;
+        assert!(verified_bytes(&spec, &mut File::open(&path)?, &mut |_| {}, &|| false).is_err());
+    }
+    Ok(())
+}

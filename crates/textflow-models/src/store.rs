@@ -340,11 +340,7 @@ impl ModelStore {
                 })
             };
             if let Some(files) = keep.as_mut() {
-                let mut bytes = Vec::new();
-                bytes
-                    .try_reserve_exact(usize::try_from(file.size)?)
-                    .context("内存不足，无法载入模型")?;
-                transfer(file, &mut input, &mut bytes, &mut progress, cancel)?;
+                let bytes = verified_bytes(file, &mut input, &mut progress, cancel)?;
                 files.insert(file.name.clone(), bytes);
             } else {
                 transfer(
@@ -379,6 +375,62 @@ impl ModelStore {
         }
         remove_known(&dir, m)
     }
+}
+
+/// Keep a single immutable copy of the exact bytes that passed verification.
+/// Read directly into its final allocation. The extra byte lets a concurrent
+/// append be detected without growing the entire model buffer.
+fn verified_bytes(
+    file: &ModelFile,
+    input: &mut File,
+    emit: &mut dyn FnMut(u64),
+    cancel: &dyn Fn() -> bool,
+) -> Result<Vec<u8>> {
+    let size = usize::try_from(file.size)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size.checked_add(1).context("模型大小无效")?)
+        .context("内存不足，无法载入模型")?;
+    let mut hash = Sha256::new();
+    let mut last = 0;
+    loop {
+        check_cancel(cancel)?;
+        let begin = bytes.len();
+        let limit = (size + 1 - begin).min(BUFFER_SIZE);
+        let read = input
+            .take(limit as u64)
+            .read_to_end(&mut bytes)
+            .context("无法读取完整模型文件")?;
+        ensure!(
+            bytes.len() <= size,
+            "{} 大于模型清单指定的 {} 字节",
+            file.name,
+            file.size
+        );
+        if read == 0 {
+            break;
+        }
+        hash.update(&bytes[begin..]);
+        if bytes.len() < size && bytes.len() - last >= 1024 * 1024 {
+            last = bytes.len();
+            emit(last as u64);
+        }
+    }
+    ensure!(
+        bytes.len() == size,
+        "{} 不完整，需要 {} 字节，实际收到 {} 字节",
+        file.name,
+        file.size,
+        bytes.len()
+    );
+    ensure!(
+        crate::catalog::hex(&hash.finalize()) == file.sha256,
+        "{} 的 SHA-256 校验失败，请重新下载或使用正确版本的离线文件。",
+        file.name
+    );
+    emit(file.size);
+    check_cancel(cancel)?;
+    Ok(bytes)
 }
 
 pub(crate) fn transfer(

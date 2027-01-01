@@ -36,6 +36,7 @@ const OP_FUNCTION: u32 = 54;
 const OP_FUNCTION_END: u32 = 56;
 const OP_VARIABLE: u32 = 59;
 const OP_LOAD: u32 = 61;
+const OP_COPY_OBJECT: u32 = 83;
 const OP_STORE: u32 = 62;
 const OP_ACCESS_CHAIN: u32 = 65;
 const OP_DECORATE: u32 = 71;
@@ -659,7 +660,37 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     let row0 = s.shr(t_u32, tid, c_3);
     let col4 = s.band(t_u32, tid, c_7);
 
-    // Clean single-body K-loop (phi_k4 = 0, step 8): load directly into As/Bs.
+    // K is a positive multiple of 32. Prime one tile, then carry the next
+    // panel in registers while the subgroups multiply the current one.
+    // All offsets below count groups of four halves, not bytes.
+    let load = |s: &mut Spv, k4| {
+        let mut panel = [(0, 0, 0); 4];
+        for (r, item) in panel.iter_mut().enumerate() {
+            let rc = s.cu32(t_u32, (r as u32) * 16);
+            let rr = s.iadd(t_u32, row0, rc);
+            let l0 = s.imul(t_u32, rr, c_10);
+            let lds_off = s.iadd(t_u32, l0, col4);
+            let gm = s.iadd(t_u32, tile_m, rr);
+            let ga0 = s.imul(t_u32, gm, r_k4);
+            let ga1 = s.iadd(t_u32, ga0, k4);
+            let ga2 = s.iadd(t_u32, ga1, col4);
+            let ga_idx = s.iadd(t_u32, ga2, r_off_a);
+            let val_a = s.ld_sb(t_vf16_4, t_pv4_sb, v_act16, c_0, ga_idx);
+
+            let gn = s.iadd(t_u32, tile_n, rr);
+            let gb0 = s.imul(t_u32, gn, r_k4);
+            let gb1 = s.iadd(t_u32, gb0, k4);
+            let gb2 = s.iadd(t_u32, gb1, col4);
+            let gb_idx = s.iadd(t_u32, gb2, r_off_b);
+            let val_b = s.ld_sb(t_vf16_4, t_pv4_sb, v_w, c_0, gb_idx);
+            *item = (lds_off, val_a, val_b);
+        }
+        panel
+    };
+    let first = load(&mut s, c_0);
+    let regs = std::array::from_fn::<_, 4, _>(|_| [s.alloc(), s.alloc()]);
+    let next_regs = std::array::from_fn::<_, 4, _>(|_| [s.alloc(), s.alloc()]);
+
     let lbl_hdr = s.alloc();
     let lbl_body = s.alloc();
     let lbl_cont = s.alloc();
@@ -687,33 +718,41 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
             );
         }
     }
+    for r in 0..4 {
+        for (i, v) in [first[r].1, first[r].2].into_iter().enumerate() {
+            s.op_f(
+                OP_PHI,
+                &[
+                    t_vf16_4,
+                    regs[r][i],
+                    v,
+                    lbl_entry,
+                    next_regs[r][i],
+                    lbl_cont,
+                ],
+            );
+        }
+    }
     let cond = s.ult(t_bool, phi_k4, r_k4);
     s.op_f(OP_LOOP_MERGE, &[lbl_end, lbl_cont, 0]);
     s.op_f(OP_BRANCH_CONDITIONAL, &[cond, lbl_body, lbl_end]);
 
     s.op_f(OP_LABEL, &[lbl_body]);
-    for r in 0..4 {
-        let rc = s.cu32(t_u32, (r as u32) * 16);
-        let rr = s.iadd(t_u32, row0, rc);
-        let l0 = s.imul(t_u32, rr, c_10);
-        let lds_off = s.iadd(t_u32, l0, col4);
-        let gm = s.iadd(t_u32, tile_m, rr);
-        let ga0 = s.imul(t_u32, gm, r_k4);
-        let ga1 = s.iadd(t_u32, ga0, phi_k4);
-        let ga2 = s.iadd(t_u32, ga1, col4);
-        let ga_idx = s.iadd(t_u32, ga2, r_off_a);
-        let val_a = s.ld_sb(t_vf16_4, t_pv4_sb, v_act16, c_0, ga_idx);
-        s.st_wg(t_pv4_wg, v_as, lds_off, val_a);
-        let gn = s.iadd(t_u32, tile_n, rr);
-        let gb0 = s.imul(t_u32, gn, r_k4);
-        let gb1 = s.iadd(t_u32, gb0, phi_k4);
-        let gb2 = s.iadd(t_u32, gb1, col4);
-        let gb_idx = s.iadd(t_u32, gb2, r_off_b);
-        let val_b = s.ld_sb(t_vf16_4, t_pv4_sb, v_w, c_0, gb_idx);
-        s.st_wg(t_pv4_wg, v_bs, lds_off, val_b);
+    for (r, [av, bv]) in regs.into_iter().enumerate() {
+        let off = first[r].0;
+        s.st_wg(t_pv4_wg, v_as, off, av);
+        s.st_wg(t_pv4_wg, v_bs, off, bv);
     }
     s.barrier_wg(t_u32);
-
+    // The unused prefetch on the last iteration must also be in bounds.
+    // Redirect it to tile zero so every lane can follow the same path.
+    let next = s.iadd(t_u32, phi_k4, c_8);
+    let valid = s.ult(t_bool, next, r_k4);
+    let safe = s.res(OP_SELECT, t_u32, &[valid, next, c_0]);
+    for (r, (_, a, b)) in load(&mut s, safe).into_iter().enumerate() {
+        s.op_f(OP_COPY_OBJECT, &[t_vf16_4, next_regs[r][0], a]);
+        s.op_f(OP_COPY_OBJECT, &[t_vf16_4, next_regs[r][1], b]);
+    }
     let mut cur_c = phi_c;
     for ki in 0..2 {
         let mut ma = [0u32; 2];
@@ -740,6 +779,11 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
             let p = s.ac(t_pv4_wg, &[v_bs, b_off]);
             *dst = s.res(OP_COOP_MAT_LOAD_KHR, t_mat_b, &[p, c_1, c_10]);
         }
+        // The final pair is in registers; no later instruction reads these
+        // shared panels. Allow the next stores as soon as that holds on all subgroups.
+        if ki == 1 {
+            s.barrier_wg(t_u32);
+        }
         let nxt = if ki == 1 {
             c_next
         } else {
@@ -755,7 +799,6 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
         }
         cur_c = nxt;
     }
-    s.barrier_wg(t_u32);
     s.op_f(OP_BRANCH, &[lbl_cont]);
 
     s.op_f(OP_LABEL, &[lbl_cont]);
