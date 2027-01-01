@@ -43,7 +43,9 @@ fn setup() -> Result<(tempfile::TempDir, Config, Session, Box<Workspace>)> {
         .unwrap();
     assert_eq!(
         ws.node_definitions.len(),
-        64 + textflow_core::workflow::DOCUMENT_NODES.len() + textflow_core::views::NODES.len()
+        51 + textflow_core::semantic::NODES.len()
+            + textflow_core::workflow::DOCUMENT_NODES.len()
+            + textflow_core::views::NODES.len()
     );
     assert_eq!(ws.model_root, config.workspace.join("models"));
     Ok((dir, config, s, ws))

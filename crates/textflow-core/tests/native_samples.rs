@@ -218,7 +218,10 @@ fn catalog_connected_graph() -> Result<()> {
         .map(|n| n.node_type.clone())
         .collect::<HashSet<_>>();
     for spec in ws.node_definitions.iter() {
+        // This fixture runs without a model library. The speech sink is
+        // exercised with a verified worker by tests/speech.rs.
         if !kinds.contains(&spec.kind)
+            && spec.kind != "save_wav"
             && !textflow_core::views::is_view(&spec.kind)
             && !textflow_core::workflow::DOCUMENT_NODES
                 .iter()
@@ -235,8 +238,10 @@ fn catalog_connected_graph() -> Result<()> {
         .iter()
         .map(|n| (n.node_type.clone(), n.node_id.clone()))
         .collect::<HashMap<_, _>>();
+    assert!(ws.definition("save_wav").is_some());
     assert_eq!(
         keys.len()
+            + 1 // local speech model
             + textflow_core::workflow::DOCUMENT_NODES.len()
             + textflow_core::semantic::NODES.len()
             + textflow_core::views::NODES.len(),
