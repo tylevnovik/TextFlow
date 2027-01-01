@@ -9,6 +9,36 @@ use textflow_compute::{
     semantic::{self, Context, Input, Plan, Prediction, Runtime, models::Model},
 };
 
+#[test]
+fn retired_requests_and_combined_package_locks_require_migration() -> Result<()> {
+    let mut request = data();
+    request["options"]["semantic"] = json!({"embedding": {}, "backend":"directml"});
+    let error = serde_json::from_value::<Query>(request.clone())
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        error.contains("退役") && error.contains("specialized_gpu"),
+        "{error}"
+    );
+    for backend in ["ort", "rten", "specialized_gpu"] {
+        let plan = &mut request["options"]["semantic"];
+        plan["backend"] = json!(backend);
+        plan["model_versions"] = json!({"ort-directml-x64":"original"});
+        let mut q: Query = serde_json::from_value(request.clone())?;
+        let error = q.options.bind_models().unwrap_err().to_string();
+        assert!(
+            error.contains("ort-cpu-x64") && error.contains("model_versions"),
+            "{error}"
+        );
+        assert_eq!(
+            q.options.semantic.unwrap().model_versions["ort-directml-x64"],
+            "original"
+        );
+    }
+    Ok(())
+}
+
 struct Fixture;
 
 impl Runtime for Fixture {

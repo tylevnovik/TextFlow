@@ -32,7 +32,7 @@ const USAGE:&str="TextFlow Compute  ·  原生 Rust 文本统计
   --model-install <ID> 显式下载，--model-import <ID> <目录> 离线导入
   --model-verify <ID> 核验本机内容，--model-remove <ID> 移除用户安装的副本
   --embed <模型ID> 按文档计算向量，可加 --search <检索文本>
-  --backend <引擎> 与 --embed 同用，默认 rten，可选 rten_parallel、specialized、specialized_q8、specialized_gpu、ort、directml
+  --backend <引擎> 与 --embed 同用，默认 rten，可选 rten_parallel、specialized、specialized_q8、specialized_gpu、ort（另装 ort-cpu-x64）
   specialized_gpu 使用 Windows x64 上的 Vulkan 驱动，自动选择 FP16 协作矩阵或 FP32 分块
   specialized_q8 把 BGE Small 和 MiniLM 的 FP32 编码器临时量化为 INT8，可能改变结果
   --vector-cache <目录> 按模型、引擎和输入复用向量，默认不写缓存
@@ -300,11 +300,11 @@ fn run() -> Result<()> {
             }
             "--backend" => {
                 ensure!(backend.is_none(), "--backend 不可重复指定");
-                backend = Some(
-                    args.next()
-                        .and_then(|v| semantic::Backend::parse(v.to_str()?))
-                        .context("请指定有效的推理引擎，使用 --help 查看")?,
-                );
+                let value = args
+                    .next()
+                    .and_then(|v| v.into_string().ok())
+                    .context("请指定有效的推理引擎，使用 --help 查看")?;
+                backend = Some(semantic::Backend::requested(&value).map_err(anyhow::Error::msg)?);
             }
             "--search" => {
                 search = Some(

@@ -8,7 +8,7 @@
 
 - **内置** 表示直接读取程序目录中的只读文件。更换用户库、移除用户副本、导出项目都不会移动或删除内置模型。
 - **用户库** 表示使用本机另外安装的副本。同名副本优先。若该副本有异常，请先校验，再修复或移除它。程序会报告异常，避免悄悄换用其他来源。
-- **可选加速包** 仅在 Windows x64 选择 ONNX Runtime 或 DirectML 时需要。默认 CPU 推理无需此包。
+- **可选加速包** 仅在 Windows x64 选择 ONNX Runtime CPU 时需要。默认 CPU 推理无需此包。
 
 ## 按任务选择模型
 
@@ -57,11 +57,19 @@ INT8 量化会影响相似度、排序和分类边界。即使两个模型维数
 
 从 v0.4.2 起，Windows x64 用户还可以在语义分析的“推理引擎”选 [Vulkan GPU](semantic.md#vulkan-gpu)。它和 RTen 共用同一份模型，只需要兼容的显卡驱动。
 
-本机需使用 ONNX Runtime CPU 或 DirectML 时，可安装 `ort-directml-x64`。DirectML 需要支持 DirectX 12 的显卡和驱动。速度与硬件、批次、文本长度和模型有关，建议先比较同一任务的运行记录。
+要运行 ONNX Runtime CPU，请在模型中心的“加速包”中下载 `ort-cpu-x64`，或执行 `textflow-compute.exe --model-install ort-cpu-x64`。下载来源是微软 [Microsoft.ML.OnnxRuntime 1.24.4](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime/1.24.4)。仅需这一个包，下载约 125.2 MB，解包保留约 14.6 MB，安装时建议预留 160 MB 以上。
 
-下载来自微软发布的 [ONNX Runtime DirectML 1.24.4](https://www.nuget.org/packages/Microsoft.ML.OnnxRuntime.DirectML/1.24.4) 和 [DirectML 1.15.4](https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4)。下载约 214.8 MB，解包后保留约 36.2 MB 的库与许可文件，安装时建议预留至少 260 MB。离线安装请按下载清单取得两个原始 `.nupkg` 包，放在一起，选择其中一个。只复制 DLL 无法导入。
+离线安装请保留原始文件名 `microsoft.ml.onnxruntime.1.24.4.nupkg`。点击“离线导入”选中该文件，或执行 `textflow-compute.exe --model-import ort-cpu-x64 D:\离线包`，将路径替换为包所在目录。再运行 `textflow-compute.exe --model-verify ort-cpu-x64` 核验。只复制 DLL 无法导入。
 
-安装过程校验两个包的大小、摘要与每个保留文件的摘要。加载时再次检查文件并持有只读句柄。安装目录内含 Microsoft DirectML 许可条款、ONNX Runtime 许可文件和第三方声明。TextFlow 初始化 ONNX Runtime 时关闭其遥测。使用前请查阅 Microsoft DirectML 软件许可条款中的数据收集说明，安装后可在加速包目录打开 `DirectML-LICENSE.txt`。
+程序校验 NuGet 包及提取文件的大小和 SHA-256。只安装两个 x64 库、ORT 许可与第三方声明，并生成安装记录。推理前再次校验并锁定文件，从核验过的绝对路径加载 `onnxruntime.dll`，关闭 ORT 遥测。
+
+### 旧引擎和版本锁迁移
+
+DirectML 已退役。旧安装目录、流程与运行记录保留。新版本不会使用 `ort-directml-x64` 中的 DLL，也不会用别的引擎代跑。需要严格复现旧结果时请保留原程序、模型、运行库和快照。
+
+1. 旧默认引擎为 DirectML 时，先在“设置 → 本机计算 → 推理引擎”明确选择新默认值。已有流程请另存副本，双击每个受影响的模型节点，展开专家参数，修改“推理引擎”后保存。GPU 选 Vulkan（`specialized_gpu`），CPU 可选 RTen（`rten`）或独立安装后的 ORT（`ort`）。
+2. 旧流程已选 `ort` 时可保留该选择，仍需安装新包。旧包和新包的 ORT 同为 1.24.4，库文件不同。新引擎标识为 `ort/1.24.4+cpu`，首次运行重新计算向量。
+3. 对已保存的 Compute 请求，只改副本。逐个核对语义方案中的 `backend` 和 `model_versions`。切换到内置引擎时移除旧包这一项，保留权重锁。选用 `ort` 时把旧包一项替换为 `ort-cpu-x64` 与新包核验输出中的 `model_sha256`，不能沿用原摘要。也可为新实验省略整个版本表，让程序重新绑定，再逐一核对输出摘要。用相同输入对照行序、相似度、排名和标签后再决定是否采用新结果。
 
 ## 复核模型版本
 

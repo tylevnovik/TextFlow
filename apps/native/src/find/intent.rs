@@ -53,7 +53,7 @@ pub(super) fn backend_setting(text: &str) -> bool {
     ) {
         return false;
     }
-    let engines = "引擎 运算引擎 计算引擎 推理引擎 推理后端 计算后端 运算后端 gpu vulkan vulkangpu 显卡 rten 专用cpu directml specialized_gpu onnxruntime";
+    let engines = "引擎 运算引擎 计算引擎 推理引擎 推理后端 计算后端 运算后端 gpu vulkan vulkangpu 显卡 rten 专用cpu ort specialized_gpu onnxruntime";
     engines.split_ascii_whitespace().any(|name| q == name)
         || (has(engines) && has("切换 换成 更换 选择 默认 设置 在哪 哪里 哪儿 如何 怎么 怎样"))
 }

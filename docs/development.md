@@ -132,6 +132,8 @@ cargo xtask smoke
 
 若要复核语义节点里的阈值、候选数和聚类迭代，按[在本机复核语义参数](workflow-parameters.md#在本机复核语义参数)运行 `cargo xtask verify-node-semantic`。它使用已经下载并校验的模型，对照独立复算的余弦与排序，并检查重复运行的结果。
 
+在 Windows x64 上可用独立测试库验证 ORT CPU。将 `TEXTFLOW_TEST_MODEL_SOURCE` 指向 BGE Small 中文 INT8 模型目录，`TEXTFLOW_TEST_ORT_SOURCE` 指向 `microsoft.ml.onnxruntime.1.24.4.nupkg`，运行 `cargo xtask test-workflows`，检查离线安装、保存的引擎切换、七篇文档的缓存隔离和查询重算。另可在已安装 `ort-cpu-x64` 的测试库执行 `cargo xtask verify-semantic-release` 并加 `--accelerated`，对照 RTen、ORT CPU 和热缓存。
+
 对随包程序做八模型验收时，可将 `--model-dir` 指向新建的空目录，核对报告里的 `bundled` 字段。独立计时程序和源码推理测试仍需单独准备用户模型库，参阅[推理评测](benchmark-inference.md#复现)。性能对照见[计算引擎基准](benchmark.md)。[中英文关键词评测](benchmark-keywords.md)说明如何准备两个固定测试集、复算 F1 和去重指标、比较 1 与 6 线程的结果表和冷暖缓存。评测语料留在仓库外。两种分发包仅附带评测汇总 `tools/inference-bench/results/keywords-windows-x64.csv`。更新时先复核列名、测试集指纹、统计值和隐私字段，再按 LF 换行计算 SHA-256，更新 `tools/native-dist/src/package.rs` 的允许值并跑打包验收。
 
 ### 验证 Vulkan 两条计算路径

@@ -365,7 +365,7 @@ impl Studio {
         items.push(backend_field(
             preset,
             existing,
-            self.prefs.inference_backend,
+            self.prefs.inference_backend.selected()?,
         ));
         match preset {
             Preset::Phrases => {

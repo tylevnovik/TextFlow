@@ -1,10 +1,10 @@
 # 本地神经网络推理实测
 
-本文保留 v0.3.0 及其发布前的测试条件和结果。新增的并行 RTen、专用 CPU、逐词元量化和质量差异见[本地 CPU 推理引擎](cpu-inference.md)。
+本文保留 v0.3.0 及其发布前的测试条件和结果。文中 DirectML 数据仅供历史对照。当前 GPU 使用 Vulkan，ORT CPU 已改用[独立安装包](model-center.md)。新增的并行 RTen、专用 CPU、逐词元量化和质量差异见[本地 CPU 推理引擎](cpu-inference.md)。
 
 2026-12-26，在一台 Windows 11 Pro x64（26200）电脑上测试。CPU 为 Ryzen 7 7800X3D，8 核 16 线程，内存 96 GB，GPU 为 Radeon RX 7900 XTX，Rust 1.101.0。这组数字只适用于本次机器、模型、输入和批次。电源策略、驱动、后台任务、批次中的最长文本都会影响结果。
 
-**默认使用 [RTen](https://github.com/robertknight/rten) 运行 Rust CPU 推理。** 在批量为 16 的中文 FP32 测试中，它在四个 CPU 引擎中吞吐最高，且可直接运行全部八个内置模型。用户只需下载所选模型。可选的 Windows x64 加速包提供 ONNX Runtime（ORT）CPU 和 [DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)。本机较长的段落优先考虑 DirectML，量化短句优先考虑 ORT CPU。一次只查少量短句时，先考虑模型加载成本。使用方法见[模型中心](model-center.md)和[语义分析](semantic.md)。
+**默认使用 [RTen](https://github.com/robertknight/rten) 运行 Rust CPU 推理。** 在批量为 16 的中文 FP32 测试中，它在四个 CPU 引擎中吞吐最高，且可直接运行全部八个内置模型。当时可选的 Windows x64 加速包提供 ONNX Runtime（ORT）CPU 和 [DirectML](https://onnxruntime.ai/docs/execution-providers/DirectML-ExecutionProvider.html)。该轮较长的段落以 DirectML 较快，量化短句以 ORT CPU 较快。一次只查少量短句时，先考虑模型加载成本。使用方法见[模型中心](model-center.md)和[语义分析](semantic.md)。
 
 ## 发行工作进程复测
 
@@ -138,7 +138,7 @@
 
 - **全文集**共 342 条，255 个机构名称，57 个学科或 CPC 标签。多语言 E5 以 448 字符为窗口上限，结合精确近邻、混合检索、聚类、主题、PCA 和研究分析。九个研究表都有输出，包括 430 条论文与专利关联候选、36 行年度漂移和 342 行新颖度。检查匹配文献早于目标年份。
 - **中文摘要子集**按正文实际含汉字筛出 13 篇。OpenAlex 标记 31 条记录语言为中文，部分只有英文摘要。该子集同时启用 14 个语义节点，覆盖 HNSW、UMAP、BM25 融合检索、重排、去重、主题与关键词、中文情感、实体、零样本分类、立场等。验证了 12 个实体的原文 UTF-8 偏移、分类概率、候选集合和重排次序。18 份非空语义与研究 CSV 与 JSON 的行数和关键列相符，XLSX 含 22 个工作表，另有 HTML 和 20 张 PNG。检查文件结构和内容字段，图表美观度另需目检。
-- **模型与接口**覆盖 `--models`、`--model-verify`、`--model-import`、`--model-remove`、`--embed`、`--search`、`--output`、`--export --reports`、`--vector-cache` 和 `--stdio` 错误恢复。BGE M3 用于分句，另测标题加正文分段及过滤后词项输入。默认 RTen 运行全部八个模型，开启 `--accelerated` 时额外比较 BGE FP32 在另外两个后端上的向量与 CPU 基线。
+- **模型与接口**覆盖 `--models`、`--model-verify`、`--model-import`、`--model-remove`、`--embed`、`--search`、`--output`、`--export --reports`、`--vector-cache` 和 `--stdio` 错误恢复。BGE M3 用于分句，另测标题加正文分段及过滤后词项输入。默认 RTen 运行全部八个模型，历史版本的 `--accelerated` 另测两个后端，现行命令只对照 ORT CPU 与 RTen 的 BGE FP32 向量。
 - **另设十条手写用例**，单独检查酒店评论情感方向、立场三类、两种候选主题和包含英文、表情的实体。跨分窗的多字节文本按 UTF-8 字节偏移回查原文。通过这些回归检查只说明数据衔接与已测用例符合预期。中文实体模型在中英混排中可能只识别英文姓名的一部分，例如将“Jack Smith”只标出“Jack”。
 
 | E5 全集一次执行 | 进程往返秒 | 命中输入数 | 实际推理输入数 |
@@ -159,7 +159,7 @@
 
 ## 复现
 
-[独立计时工具](../tools/inference-bench/README.md)直接启动原生推理程序。该开发工具会额外核对用户库中的安装记录。先指定单独的测试用户库，使用模型中心或 Compute 的 `--model-import` 离线导入待测模型。若用完整包，可直接从程序旁的 `bundled-models/<模型编号>/` 导入。日常运行 Studio 或 Compute 无需此步骤。准备 UTF-8 文本文件，每行一份不超过模型上限的文本。定长和长短混排语料请分开记录。在相同的输入、线程、批量与工作进程版本下比较后端。安装选装加速包后可将 `rten` 换成 `ort` 或 `directml`。
+[独立计时工具](../tools/inference-bench/README.md)直接启动原生推理程序。该开发工具会额外核对用户库中的安装记录。先指定单独的测试用户库，使用模型中心或 Compute 的 `--model-import` 离线导入待测模型。若用完整包，可直接从程序旁的 `bundled-models/<模型编号>/` 导入。日常运行 Studio 或 Compute 无需此步骤。准备 UTF-8 文本文件，每行一份不超过模型上限的文本。定长和长短混排语料请分开记录。在相同的输入、线程、批量与工作进程版本下比较后端。测试 Vulkan GPU 时把 `rten` 换成 `specialized_gpu`。安装 `ort-cpu-x64` 后可改成 `ort`。
 
 ```powershell
 $bin = 'D:\TextFlow\Compute'
@@ -191,6 +191,6 @@ $env:TEXTFLOW_INFER_TEST_BACKEND = 'rten'
 cargo test --locked -p textflow-infer --release --test verified_models -- --ignored
 ```
 
-有加速包时为验收脚本添加 `--accelerated`，并按需单独设置 `TEXTFLOW_INFER_TEST_BACKEND`。Cargo 测试对八个模型逐一比对官方分词器生成的词元数，包括检索前缀、成对文本、特殊标记、截断与右填充。另检查中英 NLI 类别顺序、文本对重排、组合字符、重复实体、表情偏移和拒绝超长或缺失终止符的请求。
+装好 `ort-cpu-x64` 后为验收脚本添加 `--accelerated`，并按需单独设置 `TEXTFLOW_INFER_TEST_BACKEND`。Cargo 测试对八个模型逐一比对官方分词器生成的词元数，包括检索前缀、成对文本、特殊标记、截断与右填充。另检查中英 NLI 类别顺序、文本对重排、组合字符、重复实体、表情偏移和拒绝超长或缺失终止符的请求。
 
 OpenAlex 引用次数随时间改变。复跑同一语料要保留原始响应、来源说明和 `query.json`。首轮输入 SHA-256 为 `36e8000807d9d370246d756e684f598099c1cb0e32060d588942b0e1e6341bc3`。新工具对任意语料报告吞吐量和校验信息。历史标注集上的 AUC、XNLI 准确率以及不同引擎的权重对齐数据保留在原始记录中。

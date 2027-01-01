@@ -290,7 +290,7 @@ mod tests {
             match d.kind.as_str() {
                 "semantic_search" => config["query"] = json!("绿色交通"),
                 "semantic_stance" => config["claim"] = json!("城市需要公共交通"),
-                "semantic_embedding" => config["backend"] = json!("directml"),
+                "semantic_embedding" => config["backend"] = json!("ort"),
                 _ => {}
             }
         }
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(binding.operator, "semantic_keywords");
         assert_eq!(binding.ordinal, 2);
         let second = pass.options.semantic.as_ref().unwrap();
-        assert_eq!(second.model_versions.len(), 2); // embedding plus DirectML runtime
+        assert_eq!(second.model_versions.len(), 2); // embedding plus ORT CPU runtime
         assert_eq!(
             second.embedding.as_ref().unwrap().model,
             first.embedding.as_ref().unwrap().model
@@ -558,7 +558,7 @@ mod tests {
         assert_eq!(runs.len(), 3);
         let run_for = |kind| *runs.iter().find(|s| s.enabled(kind)).unwrap();
         let vectors = run_for("semantic_embedding");
-        assert_eq!(vectors.backend, semantic::Backend::Directml);
+        assert_eq!(vectors.backend, semantic::Backend::Ort);
         assert!(vectors.rerank && vectors.analysis.keywords);
         let read = run_for("semantic_ner");
         assert_eq!(read.backend, semantic::Backend::Specialized);
@@ -566,7 +566,7 @@ mod tests {
         let classify = run_for("semantic_zero_shot");
         assert_eq!(classify.backend, semantic::Backend::RtenParallel);
         for run in [read, classify] {
-            assert!(!run.required().contains(&"ort-directml-x64"));
+            assert!(!run.required().contains(&textflow_models::acceleration::ID));
         }
         let invalid = g
             .nodes
@@ -578,6 +578,38 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn retired_backend_requires_an_explicit_edit_before_compilation() {
+        let mut old = graph();
+        let embedding = old
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_type == "semantic_embedding")
+            .unwrap();
+        embedding.config["backend"] = json!("directml");
+        let saved = serde_json::to_vec(&old).unwrap();
+        let mut reopened: Workflow = serde_json::from_slice(&saved).unwrap();
+        let error = format!("{:#}", Plan::compile(reopened.clone()).unwrap_err());
+        assert!(
+            error.contains("DirectML") && error.contains("specialized_gpu"),
+            "{error}"
+        );
+        let node = reopened
+            .nodes
+            .iter_mut()
+            .find(|n| n.node_type == "semantic_embedding")
+            .unwrap();
+        assert_eq!(node.config["backend"], "directml");
+        node.config["backend"] = json!("rten");
+        let plan = Plan::compile(reopened).unwrap();
+        assert!(
+            !plan
+                .options
+                .required_models()
+                .contains(textflow_models::acceleration::ID)
+        );
+    }
+
+    #[test]
     fn share_one_embedding_and_pin_every_required_model() -> Result<()> {
         let g = graph();
         let p = Plan::compile(g.clone())?;
@@ -585,7 +617,15 @@ mod tests {
         assert!(semantic::NODES.iter().all(|&(id, _)| s.enabled(id)));
         assert_eq!(s.model_versions.len(), 6);
         assert_eq!(s.required().len(), 6);
-        assert_eq!(s.backend, semantic::Backend::Directml);
+        assert!(
+            s.model_versions
+                .contains_key(textflow_models::acceleration::ID)
+        );
+        assert!(
+            !p.unavailable_models(&[textflow_models::acceleration::ID.to_owned()].into())
+                .is_empty()
+        );
+        assert_eq!(s.backend, semantic::Backend::Ort);
         assert_eq!(s.analysis.projection, Projection::Umap);
         assert!(s.analysis.hybrid);
         assert_eq!(s.labels.len(), 4);

@@ -77,7 +77,10 @@ impl Backend {
                     .load_file(model)?;
                 Ok(Self::Rten(Box::new(loaded)))
             }
-            "ort" | "dml" => {
+            "dml" | "directml" => bail!(
+                "DirectML 已退役，请改用 ort 或 rten 测量 CPU，Vulkan 请使用 worker 的 specialized_gpu"
+            ),
+            "ort" => {
                 let env =
                     ort::init_from(env::var_os("ORT_DYLIB_PATH").context("Set ORT_DYLIB_PATH")?)?
                         .with_telemetry(false)
@@ -89,15 +92,6 @@ impl Backend {
                     .map_err(ort::Error::<()>::from)?
                     .with_parallel_execution(false)
                     .map_err(ort::Error::<()>::from)?;
-                if base == "dml" {
-                    builder = builder
-                        .with_memory_pattern(false)
-                        .map_err(ort::Error::<()>::from)?
-                        .with_execution_providers([ort::ep::DirectML::default()
-                            .build()
-                            .error_on_failure()])
-                        .map_err(ort::Error::<()>::from)?;
-                }
                 Ok(Self::Ort(Box::new(builder.commit_from_file(model)?)))
             }
             #[cfg(feature = "tract")]

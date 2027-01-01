@@ -204,34 +204,57 @@ pub(super) fn chinese(app: &mut Release<'_>, docs: &[Value]) -> Result<()> {
     )?;
     if app.args.accelerated {
         let reference = &rows(&tables, "semantic_embedding")?[..2];
-        for backend in ["ort", "directml"] {
-            let scenario = app.run(
-                backend,
-                pairs,
-                &json!({"embedding":{"model":BGE},"backend":backend}),
-                Some("accelerated"),
-                Mode::Input,
-            )?;
+        let backend = "ort";
+        app.run(
+            "rten_reference",
+            pairs,
+            &json!({"embedding":{"model":BGE}}),
+            Some("accelerated"),
+            Mode::Input,
+        )?;
+        let scenario = app.run(
+            backend,
+            pairs,
+            &json!({"embedding":{"model":BGE},"backend":backend}),
+            Some("accelerated"),
+            Mode::Input,
+        )?;
+        ensure!(
+            app.runs[backend]["batches"]["cache_hits"] == 0,
+            "cross-backend cache reuse"
+        );
+        let embeddings = rows(&scenario.tables, "semantic_embedding")?;
+        ensure!(
+            embeddings.len() == reference.len(),
+            "accelerated embedding count"
+        );
+        let mut min = 1_f64;
+        for (row, expected) in embeddings.iter().zip(reference) {
             ensure!(
-                app.runs[backend]["batches"]["cache_hits"] == 0,
-                "cross-backend cache reuse"
+                row["doc_id"] == expected["doc_id"],
+                "accelerated embedding order"
             );
-            let embeddings = rows(&scenario.tables, "semantic_embedding")?;
-            ensure!(
-                embeddings.len() == reference.len(),
-                "accelerated embedding count"
-            );
-            let mut min = 1_f64;
-            for (row, expected) in embeddings.iter().zip(reference) {
-                ensure!(
-                    row["doc_id"] == expected["doc_id"],
-                    "accelerated embedding order"
-                );
-                min = min.min(cosine(&vector(row)?, &vector(expected)?)?);
-            }
-            ensure!(min > 0.9999, "{backend} CPU/GPU disagreement");
-            app.runs[backend]["min_cosine_rten"] = ((min * 1e7).round() / 1e7).into();
+            min = min.min(cosine(&vector(row)?, &vector(expected)?)?);
         }
+        ensure!(min > 0.9999, "ORT CPU and RTen disagreement");
+        app.runs[backend]["min_cosine_rten"] = ((min * 1e7).round() / 1e7).into();
+        let warm = app.run(
+            "ort_warm",
+            pairs,
+            &json!({"embedding":{"model":BGE},"backend":backend}),
+            Some("accelerated"),
+            Mode::Input,
+        )?;
+        ensure!(
+            warm.tables == scenario.tables
+                && app.runs["ort_warm"]["batches"]["inferred"] == 0
+                && app.runs["ort_warm"]["batches"]["cache_hits"]
+                    == app.runs[backend]["batches"]["inferred"]
+                && app.runs[backend]["batches"]["inferred"]
+                    .as_u64()
+                    .is_some_and(|n| n > 0),
+            "ORT CPU warm cache"
+        );
     }
     Ok(())
 }

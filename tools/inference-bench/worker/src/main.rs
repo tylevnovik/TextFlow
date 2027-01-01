@@ -12,7 +12,7 @@ use textflow_neural::{Backend, MAX_BATCH, MAX_GROUP_BATCHES, MAX_GROUP_ROWS};
 
 const USAGE: &str =
     "textflow-worker-bench --worker <exe> --model-dir <directory> --corpus <UTF-8 file or - for stdin>
- [--model bge-small-zh-v1.5] [--backend rten|rten_parallel|specialized|specialized_q8|specialized_gpu|ort|directml]
+ [--model bge-small-zh-v1.5] [--backend rten|rten_parallel|specialized|specialized_q8|specialized_gpu|ort]
  [--threads 6] [--batch 16] [--group 1] [--plain] [--repeats 3] [--output <new-file.json>]
  Use one plain text per line, or one JSON object with text and pair for XNLI and reranking.
  Group 1..8 batches (at most 128 rows) with rten_parallel, specialized, specialized_q8 or specialized_gpu.
@@ -102,8 +102,7 @@ impl Options {
         };
         let id = option("--model", "bge-small-zh-v1.5")?;
         let backend = option("--backend", "rten")?;
-        let backend =
-            Backend::parse(&backend).with_context(|| format!("Invalid backend {backend}"))?;
+        let backend = Backend::requested(&backend).map_err(anyhow::Error::msg)?;
         let mut number = |name: &str, default: &str, max: usize| -> Result<usize> {
             let n = option(name, default)?
                 .parse()

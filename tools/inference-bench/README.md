@@ -4,7 +4,7 @@
 
 ## 开始测量
 
-1. 在 Studio 模型中心或 Compute 中安装需要的模型。运行 `textflow-compute.exe --models` 可以查看模型库路径和状态。RTen 和专用 CPU 可直接使用。Windows x64 还可使用 [Vulkan GPU](../../docs/semantic.md#vulkan-gpu)，Windows x64 上的 `ort` 和 `directml` 另需安装加速包。
+1. 在 Studio 模型中心或 Compute 中安装需要的模型。运行 `textflow-compute.exe --models` 可以查看模型库路径和状态。RTen 和专用 CPU 可直接使用。Windows x64 还可使用 [Vulkan GPU](../../docs/semantic.md#vulkan-gpu)，仅 `ort` 需安装独立的 `ort-cpu-x64` 包。
 2. 向量、情感、实体识别使用 UTF-8 文本文件，每行一条文档。XNLI 和重排使用含 `text` 和 `pair` 的 JSONL。支持 BOM、LF、CRLF，跳过空白行，保留其他行的空格、顺序和重复项。整个文件上限 128 MiB，每个文本字段上限 256 KiB。请选取模型能完整处理的文本。
 3. 在仓库根目录打开 PowerShell，替换下列三个本地路径后运行。程序只向标准输出写一份 JSON。可加 `--output D:\bench\rten.json` 另存到新文件，父目录须存在，已存在的报告不会被覆盖。
 

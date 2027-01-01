@@ -25,6 +25,6 @@ TextFlow 在本机完成文本预处理、统计挖掘和语义分析。Windows 
 
 - Rust 本机计算支持内置节点和单表输入、单表输出的 Wasm 节点，连接方式见[当前状态](current-status.md)。旧项目保留历史元数据与产物。旧 Python 插件无法执行，需在副本中替换为内置节点或改写为 Wasm 表格插件。
 - 提供面向文本分析的工作流画布。通用可视化编程、托管计算、云同步、多用户协作和移动客户端不在本版范围。
-- 安装包、便携版和独立 Compute 默认使用本机 CPU，ONNX Runtime 和 DirectML 需[单独安装加速包](model-center.md)。macOS 仍需要单独适配和验收。
+- 安装包、便携版和独立 Compute 默认使用本机 CPU，Windows x64 可选 Vulkan GPU，仅 ONNX Runtime CPU 需[单独安装加速包](model-center.md)。macOS 仍需要单独适配和验收。
 
 [操作入门](native-start.md) · [开发与验证](development.md) · [性能数据](benchmark.md) · [工作流运行时](workflow-runtime.md)

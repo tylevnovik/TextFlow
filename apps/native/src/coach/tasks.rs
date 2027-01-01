@@ -7,7 +7,7 @@ use crate::{
 use textflow_models::{State, model};
 
 pub(crate) const BGE: &str = "bge-small-zh-v1.5";
-pub(crate) const ACCELERATOR: &str = "ort-directml-x64";
+pub(crate) const ACCELERATOR: &str = textflow_models::acceleration::ID;
 
 // Keep the search index, the manual steps and the exhaustive dispatcher tied
 // to the same discriminants. No translated label is ever used as a command.
@@ -423,10 +423,10 @@ tasks! {
             "点「更改位置」，选择本机文件夹并核对路径，点「确认切换」。原文件不会移动或删除。");
         ResetModelFolder("恢复默认用户模型库", "切回 模型目录 还原 默认路径",
             "在用户库路径旁点「恢复默认」，核对当前和目标目录后确认，重新使用工作区下的模型库。");
-        Accelerator("安装可选推理加速包", "ONNX Runtime GPU DirectML 显卡 ORT 下载 修复",
-            "在模型中心找到 ONNX Runtime + DirectML，点「下载」或「修复」，核对来源和空间后再确认安装。");
-        OfflineAccelerator("离线导入推理加速包", "NuGet nupkg DirectML 无网络 手动安装 ORT",
-            "把所需的两个 NuGet 包放在同一目录，点加速包的「离线导入」，任选一个文件，核对后确认导入。");
+        Accelerator("安装可选推理加速包", "ONNX Runtime CPU ORT 下载 修复",
+            "在模型中心找到 ONNX Runtime CPU，点「下载」或「修复」，核对来源和空间后再确认安装。");
+        OfflineAccelerator("离线导入推理加速包", "NuGet nupkg ONNX Runtime CPU 无网络 手动安装 ORT",
+            "点 ONNX Runtime CPU 的「离线导入」，选择下载清单中的微软 NuGet 包，核对后确认导入。");
         FilterModels("按类别筛选模型", "筛选模型 本机已有 文本向量 分析模型 加速包 全部",
             "在模型中心点「文本向量」「分析模型」或「本机已有」查看对应条目，点「全部」恢复。");
         RepairModel("联网补齐或修复用户库模型", "下载模型 修复模型 缺少文件 损坏 下载并安装",
@@ -443,7 +443,7 @@ tasks! {
             "按 Ctrl+B 调整侧栏，收起时保留图标，为正文留出空间。窗口较窄时侧栏会自动收起。");
         Threads("设置本机计算线程数", "性能 核心 并行 CPU 线程限制 自动 TEXTFLOW_THREADS",
             "在设置的「本机计算」里选择自动或指定线程上限。重启软件后生效，小任务仍可能串行执行。");
-        InferenceBackend("切换默认推理引擎", "运算引擎 计算引擎 切换引擎 推理后端 计算后端 运算后端 默认引擎 GPU Vulkan 显卡 CPU RTen DirectML ONNX Runtime 专用 CPU specialized_gpu",
+        InferenceBackend("切换默认推理引擎", "运算引擎 计算引擎 切换引擎 推理后端 计算后端 运算后端 默认引擎 GPU Vulkan 显卡 CPU RTen ONNX Runtime 专用 CPU specialized_gpu",
             "在「设置 → 本机计算 → 推理引擎」手动选择。只影响新建的模型推理任务，清洗和词频统计不调用模型。");
         RunMode("切换完整复算或增量运行", "运行方式 缓存 复用 更新 性能 增量模式",
             "在设置的「本机计算」选择增量运行，查看哪些结果可沿用。想从头计算可选完整复算。切换不会立即运行。");

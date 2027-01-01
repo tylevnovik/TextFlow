@@ -43,7 +43,7 @@ impl Options {
                     threads = Some(count);
                 }
                 "--backend" if backend.is_none() => {
-                    backend = Some(Backend::parse(&value).context("不支持的推理后端")?);
+                    backend = Some(Backend::requested(&value).map_err(anyhow::Error::msg)?);
                 }
                 _ => bail!("无效或重复的推理参数"),
             }
@@ -161,7 +161,6 @@ impl Worker {
             &mut self.engine,
             self.model,
             &self.encoder,
-            self.provider,
             request.into_group(),
         )?;
         if compact {
@@ -309,5 +308,12 @@ mod tests {
         assert!(parse("--model x --backend /path/to/dll").is_err());
         assert!(parse("--model x --library untrusted").is_err());
         assert!(parse("--backend rten").is_err());
+        assert!(
+            parse("--model x --backend directml")
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("退役")
+        );
     }
 }

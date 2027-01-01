@@ -7,12 +7,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const ID: &str = "ort-directml-x64";
+pub const ID: &str = "ort-cpu-x64";
+pub const RETIRED_ID: &str = "ort-directml-x64";
+pub const MIGRATION: &str = "旧包 ort-directml-x64 已退役。使用 ORT CPU 请在模型中心单独安装 ort-cpu-x64，或运行 textflow-compute --model-install ort-cpu-x64。";
 
 #[derive(Debug)]
 pub struct RuntimeFiles {
     pub onnxruntime: PathBuf,
-    pub directml: PathBuf,
     // These handles deny writes and renames from verification through DLL load.
     _held: Vec<File>,
 }
@@ -103,7 +104,9 @@ mod win {
     /// This function does not load code. Use the returned absolute paths only.
     pub fn verified_runtime(store: &ModelStore) -> Result<RuntimeFiles> {
         let spec = crate::model(ID)?;
-        let path = store.installed(spec)?;
+        let path = store
+            .installed(spec)
+            .context("请先在模型中心安装或修复 ort-cpu-x64，旧版合用包不能替代它。")?;
         let mut held = vec![hold_dir(store.root())?, hold_dir(&path)?];
         let path = path.canonicalize()?;
         ensure!(
@@ -129,7 +132,6 @@ mod win {
         }
         Ok(RuntimeFiles {
             onnxruntime: path.join("onnxruntime.dll"),
-            directml: path.join("DirectML.dll"),
             _held: held,
         })
     }

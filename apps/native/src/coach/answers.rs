@@ -121,7 +121,7 @@ fn question(text: &str) -> Option<Question> {
         } else if has("导出 导不出 导不了") {
             Export
         } else if has(
-            "vulkan gpu 显卡 推理引擎 运算引擎 计算引擎 推理后端 计算后端 运算后端 specialized directml rten 专用cpu",
+            "vulkan gpu 显卡 推理引擎 运算引擎 计算引擎 推理后端 计算后端 运算后端 specialized ort rten 专用cpu",
         ) && !has("命令行 textflowcompute cli")
         {
             if has("实际 验证 生效 看出 怎么看 在跑 用上 命中") {
@@ -348,7 +348,7 @@ pub(crate) fn answer(s: &Studio, query: &str) -> Option<Answer> {
         Inference => Answer::new(
             Task::InferenceBackend.title(),
             format!(
-                "在「设置 → 本机计算 → 推理引擎」手动选择，当前默认是「{}」。清洗和词频统计不调用模型，不受影响。默认值用于新建的语义方案和支持切换引擎的新增节点。在「工作流 → 语义分析」可单独选引擎，已有流程请双击模型节点修改。RTen 用 CPU。Windows x64 上的 Vulkan GPU 需兼容驱动，免装加速包。DirectML 和 ONNX Runtime 需加速包。",
+                "在「设置 → 本机计算 → 推理引擎」手动选择，当前默认是「{}」。清洗和词频统计不调用模型，不受影响。默认值用于新建的语义方案和支持切换引擎的新增节点。在「工作流 → 语义分析」可单独选引擎，已有流程请双击模型节点修改。RTen 用 CPU。Windows x64 上的 Vulkan GPU 需兼容驱动，免装加速包。只有 ONNX Runtime CPU 需要另装 ort-cpu-x64。",
                 textflow_core::semantic::backend_label(s.prefs.inference_backend.name())
             ),
         ).suggest(s, Task::InferenceBackend),

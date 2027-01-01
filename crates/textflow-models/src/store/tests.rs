@@ -116,6 +116,14 @@ fn acceleration_checks_archives_and_extracted_bytes_and_keeps_only_licensed_asse
     let source = tmp.path().join("packages");
     fs::create_dir(&source)?;
     let mut spec = model(crate::acceleration::ID)?.clone();
+    assert_eq!(spec.archives.len(), 1);
+    assert_eq!(spec.archives[0].repository, "Microsoft.ML.OnnxRuntime");
+    assert!(
+        model(crate::acceleration::RETIRED_ID)
+            .unwrap_err()
+            .to_string()
+            .contains(crate::acceleration::ID)
+    );
     for pkg in &mut spec.archives {
         let archive = source.join(&pkg.name);
         let mut writer = ZipWriter::new(File::create_new(&archive)?);
@@ -152,7 +160,8 @@ fn acceleration_checks_archives_and_extracted_bytes_and_keeps_only_licensed_asse
     }
     // A self-consistent fixture must never be accepted as the real DLL pair.
     assert!(crate::acceleration::verified_runtime(&store).is_err());
-    assert!(dest.join("DirectML-LICENSE.txt").is_file());
+    assert!(dest.join("ORT-LICENSE.txt").is_file());
+    assert!(!dest.join("DirectML.dll").exists());
     assert!(!dest.join("unrequested.dll").exists());
     Ok(())
 }

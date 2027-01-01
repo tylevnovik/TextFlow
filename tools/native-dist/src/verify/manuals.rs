@@ -154,7 +154,10 @@ pub(super) fn check(env: &Sandbox<'_>, source: Option<&Path>, installed: bool) -
     ensure!(
         notice.contains("Apache License")
             && notice.contains("rten ")
-            && notice.contains("DirectML-LICENSE.txt")
+            && notice.contains("ORT-LICENSE.txt")
+            && notice.contains("ORT-ThirdPartyNotices.txt")
+            && notice.contains(textflow_models::acceleration::ID)
+            && !notice.contains("DirectML-LICENSE.txt")
             && !notice.contains("CPython 3.")
             && !notice.contains("pyo3 0."),
         "Invalid native third-party inventory"

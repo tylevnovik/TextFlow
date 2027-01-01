@@ -74,7 +74,7 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{DIRECTML_ENGINE, ORT_ENGINE, RTEN_ENGINE, RTEN_PARALLEL_ENGINE};
+    use crate::{ORT_ENGINE, RTEN_ENGINE, RTEN_PARALLEL_ENGINE};
 
     fn ready(engine: &str, protocol: u32) -> Reply {
         Reply::Ready {
@@ -93,12 +93,8 @@ mod tests {
                 RTEN_PARALLEL_ENGINE,
                 "rten_parallel/0.28.0",
             ),
-            (Backend::Ort, ORT_ENGINE, "ort/1.23.0"),
-            (
-                Backend::Directml,
-                DIRECTML_ENGINE,
-                "directml/1.15.4+ort/1.23.0",
-            ),
+            (Backend::Ort, ORT_ENGINE, "ort/1.24.4"),
+            (Backend::Ort, ORT_ENGINE, "directml/1.15.4+ort/1.24.4"),
         ] {
             let check = |reply: Reply| {
                 reply.into_handshake(

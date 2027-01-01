@@ -17,11 +17,11 @@
 | 专用 CPU · 实验 | `specialized` | 八个固定模型的 Rust 编码器。FP32 权重保持浮点计算。已有 INT8 模型保留量化权重，改为逐词元量化激活 |
 | 专用 CPU · Q8（实验） | `specialized_q8` | 对中文 BGE Small FP32 和 MiniLM XNLI 的编码器线性层临时按输出通道量化。嵌入表及分类头保留浮点。已有 INT8 模型沿用上一行的算法 |
 
-以上四项均在本机 CPU 上执行，随 Studio 与 Compute 提供，共用[模型中心](model-center.md)列出的内置文件或用户库副本。校验后才加载，临时量化不修改磁盘权重。没有专用适配的新模型版本会返回明确错误，此时请选择 RTen。可选 Windows 加速包的 `ort`、`directml` 设置保持可用。
+以上四项均在本机 CPU 上执行，随 Studio 与 Compute 提供，共用[模型中心](model-center.md)列出的内置文件或用户库副本。校验后才加载，临时量化不修改磁盘权重。没有专用适配的新模型版本会返回明确错误，此时请选择 RTen。Windows x64 上另可安装独立的 `ort-cpu-x64` 兼容包，使用 `ort`。
 
 ### 在 Compute 中运行
 
-以下示例使用完整包内置的 BGE Small 中文（FP32）。输入为普通数据时，`--backend` 和 `--embed` 配合使用。已有语义任务的 JSON 请求可设置 `options.semantic.backend`。四种纯 CPU 引擎之间切换时，若模型依赖不变，保留 `model_versions`。从 ORT 或 DirectML 切换到这里的纯 CPU 引擎时，若已锁定版本，请移除加速包对应的版本项，保留所用模型的版本。
+以下示例使用完整包内置的 BGE Small 中文（FP32）。输入为普通数据时，`--backend` 和 `--embed` 配合使用。已有语义任务的 JSON 请求可设置 `options.semantic.backend`。四种纯 CPU 引擎之间切换时，若模型依赖不变，保留 `model_versions`。从旧加速包切换时，请在请求副本里[迁移版本锁](model-center.md#旧引擎和版本锁迁移)，保留所用模型的版本。
 
 ```powershell
 .\textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5 --backend specialized --threads 6 --export cpu-fp

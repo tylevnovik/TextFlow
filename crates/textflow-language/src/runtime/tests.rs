@@ -40,9 +40,9 @@ fn broken_replies_have_distinct_errors() {
 #[test]
 fn handshake_rejects_silent_backend_changes() {
     assert!(Backend::Rten.accepts("rten/0.28.0"));
-    assert!(Backend::Directml.accepts("directml/1.15.4+ort/1.24.4"));
+    assert!(Backend::Ort.accepts(textflow_neural::ORT_ENGINE));
     assert!(!Backend::Ort.accepts("directml/1.15.4+ort/1.24.4"));
-    assert!(!Backend::Directml.accepts("ort/1.24.4"));
+    assert!(!Backend::Ort.accepts("ort/1.24.4"));
     assert!(!Backend::Rten.accepts("rten/"));
 }
 

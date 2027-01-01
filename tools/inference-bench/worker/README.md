@@ -39,7 +39,7 @@ cargo run --release --locked --manifest-path $manifest -- @common --backend spec
 
 ## 分组和报告
 
-- `--batch` 控制每个逻辑批的记录数，范围 1 到 64。`--group` 控制一帧最多包含几个批次，范围 1 到 8，两者的乘积最多为 128。默认每帧一批。只有 `rten_parallel`、`specialized`、`specialized_q8` 和 `specialized_gpu` 接受多批请求。`rten`、`ort` 和 `directml` 只接受单批。
+- `--batch` 控制每个逻辑批的记录数，范围 1 到 64。`--group` 控制一帧最多包含几个批次，范围 1 到 8，两者的乘积最多为 128。默认每帧一批。只有 `rten_parallel`、`specialized`、`specialized_q8` 和 `specialized_gpu` 接受多批请求。`rten` 和 `ort` 只接受单批。使用 `ort` 时在测试模型库安装 `ort-cpu-x64`。
 - 工具保留逻辑批边界。请求帧超过 16 MiB 会报错，此时请调小 `--group` 或 `--batch`。每帧收到完整回复后才发送下一帧。
 - 支持分组的后端对向量任务默认使用紧凑回复，单批和末批也一样。`reply_format` 为 `f32_le_base64` 时，每帧把向量的原始小端 FP32 字节合并为一个 Base64 字符串。词元数和截断标志按行保留，不改变数值精度。加上无值开关 `--plain` 可改用 JSON 数字数组，对照测量传输与解析的开销。其他任务或后端始终使用 `json`。
 - `batches_per_pass`、`frames_per_pass`、`last_batch` 分别表示每轮逻辑批数、请求帧数和最后一批记录数。以 33 条输入、`--batch 16`、`--group 2` 为例，每轮共 3 批，先发 32 条，再发 1 条，合计 2 帧。

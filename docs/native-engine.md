@@ -43,7 +43,7 @@ Studio 的项目工作流、快速统计和 Compute 都使用 Rust 本机计算�
 
 Studio 的“设置 → 本机计算 → 推理引擎”只设置新建语义方案和独立模型节点的默认值。修改已有流程时，双击画布上的模型节点。普通清洗、分词和词频统计自动优化，无需选择推理引擎。
 
-默认由同目录的 `textflow-infer.exe` 在本机 CPU 上执行 RTen。还可以选[并行 RTen 或实验性专用 CPU](cpu-inference.md)。在[模型中心](model-center.md)显式安装加速包后，可选 Windows x64 的 ORT CPU 或 DirectML。
+默认由同目录的 `textflow-infer.exe` 在本机 CPU 上执行 RTen。还可以选[并行 RTen 或实验性专用 CPU](cpu-inference.md)。Windows x64 的 GPU 推理使用 Vulkan。选择 ORT CPU 需在[模型中心](model-center.md)安装独立的 `ort-cpu-x64`。
 
 向量缓存全部命中时无需启动模型进程。缓存按输入、推理协议、模型、处理方式及后端隔离。ONNX 动态量化 INT8 还要匹配所在批次，避免邻项变化影响数值。专用 CPU 的 INT8 激活逐词元量化，缓存按单条向量复用，并区分实现版本与 CPU 指令集。完整复算跳过先前的向量缓存。分类、实体和重排结果不写入向量缓存。
 

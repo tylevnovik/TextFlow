@@ -3,12 +3,46 @@ use gpui_liquid_glass::Form as GlassForm;
 use serde::{Deserialize, Serialize};
 use textflow_core::semantic::{Backend, backend_label};
 
-// A preference from a newer build must not invalidate the rest of this file.
-fn read_backend<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Backend, D::Error> {
-    Ok(Value::deserialize(d)?
-        .as_str()
-        .and_then(Backend::parse)
-        .unwrap_or_default())
+/// Keep a retired choice across unrelated saves. Only an explicit selection
+/// in Settings can make it a default for newly created inference nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "Value")]
+pub enum BackendPreference {
+    #[serde(rename = "directml")]
+    Retired,
+    #[serde(untagged)]
+    Selected(Backend),
+}
+impl Default for BackendPreference {
+    fn default() -> Self {
+        Self::Selected(Backend::default())
+    }
+}
+impl From<Value> for BackendPreference {
+    fn from(value: Value) -> Self {
+        let name = value.as_str().unwrap_or_default();
+        if Backend::is_retired(name) {
+            return Self::Retired;
+        }
+        // A future preference must not invalidate unrelated settings.
+        Self::Selected(Backend::parse(name).unwrap_or_default())
+    }
+}
+impl BackendPreference {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Retired => "directml",
+            Self::Selected(value) => value.name(),
+        }
+    }
+    pub fn selected(self) -> anyhow::Result<Backend> {
+        match self {
+            Self::Retired => anyhow::bail!(
+                "默认引擎 DirectML 已退役。请先到「设置 → 本机计算 → 推理引擎」选择 Vulkan GPU、RTen CPU 或其他可用引擎。"
+            ),
+            Self::Selected(value) => Ok(value),
+        }
+    }
 }
 
 pub(crate) fn backend_note(engine: Backend) -> &'static str {
@@ -18,7 +52,7 @@ pub(crate) fn backend_note(engine: Backend) -> &'static str {
         Backend::Specialized => "专用 CPU 引擎仍在实验阶段，建议先用少量文档对比。",
         Backend::SpecializedQ8 => "Q8 会额外量化部分模型，可能改变排序或分类结果。",
         Backend::SpecializedGpu => "Vulkan 需 Windows x64 和兼容驱动，结果可能与 CPU 不同。",
-        Backend::Ort | Backend::Directml => "需要对应的加速包，请在模型中心检查是否就绪。",
+        Backend::Ort => "请在模型中心安装独立的 ONNX Runtime CPU 包（ort-cpu-x64）。",
     }
 }
 
@@ -58,8 +92,7 @@ pub struct Preferences {
     retired_mode: Value,
     #[serde(alias = "reference", skip_serializing_if = "std::ops::Not::not")]
     pending_upgrade: bool,
-    #[serde(default, deserialize_with = "read_backend")]
-    pub inference_backend: Backend,
+    pub inference_backend: BackendPreference,
     pub threads: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reserve_mib: Option<u64>,
@@ -162,7 +195,7 @@ impl Studio {
     }
 
     pub(crate) fn set_inference_backend(&mut self, value: Backend, cx: &mut Context<Self>) {
-        self.prefs.inference_backend = value;
+        self.prefs.inference_backend = BackendPreference::Selected(value);
         self.save_preferences(cx);
     }
 
@@ -259,13 +292,19 @@ impl Studio {
                     }),
                 ))
             });
-        let engine = self.prefs.inference_backend;
+        let engine = self.prefs.inference_backend.selected();
         let picker = Picker::new(
             "inference-backend",
             "",
             Backend::ALL
                 .into_iter()
-                .map(|v| Choice::new(backend_label(v.name()), v == engine, v))
+                .map(|v| {
+                    Choice::new(
+                        backend_label(v.name()),
+                        engine.as_ref().is_ok_and(|e| *e == v),
+                        v,
+                    )
+                })
                 .collect(),
             cx.listener(|s, value: &Backend, _, cx| s.set_inference_backend(*value, cx)),
         )
@@ -328,7 +367,7 @@ impl Studio {
             .child(hairline(p))
             .child(self.setting_control("inference-backend", engine_line, p))
             .child(form.hint("仅设置新建语义方案和模型节点的默认推理引擎。已有流程请在画布上双击模型节点修改。复用向量时沿用原节点设置。"))
-            .child(form.hint(format!("{}清洗、分词和统计的优化自动生效。", backend_note(engine))))
+            .child(form.hint(format!("{}清洗、分词和统计的优化自动生效。", engine.map_or_else(|e| e.to_string(), |e| backend_note(e).to_owned()))))
             .child(hairline(p))
             .child(self.setting_control("thread-limit", thread_line, p))
             .child(form.hint(thread_text))
@@ -443,16 +482,19 @@ mod tests {
 
     #[test]
     fn engine_preferences_use_stable_ids_and_ignore_unknown_values_locally() {
-        assert_eq!(Preferences::default().inference_backend, Backend::Rten);
+        assert_eq!(
+            Preferences::default().inference_backend.selected().unwrap(),
+            Backend::Rten
+        );
         for engine in Backend::ALL {
             let prefs = Preferences {
-                inference_backend: engine,
+                inference_backend: super::BackendPreference::Selected(engine),
                 ..Default::default()
             };
             let saved = serde_json::to_value(&prefs).unwrap();
             assert_eq!(saved["inference_backend"], engine.name());
             let restored: Preferences = serde_json::from_value(saved).unwrap();
-            assert_eq!(restored.inference_backend, engine);
+            assert_eq!(restored.inference_backend.selected().unwrap(), engine);
         }
         for raw in [
             r#"{"threads":6}"#,
@@ -460,9 +502,27 @@ mod tests {
             r#"{"threads":6,"inference_backend":17}"#,
         ] {
             let prefs: Preferences = serde_json::from_str(raw).unwrap();
-            assert_eq!(prefs.inference_backend, Backend::Rten);
+            assert_eq!(prefs.inference_backend.selected().unwrap(), Backend::Rten);
             assert_eq!(prefs.threads, 6);
         }
+    }
+    #[test]
+    fn retired_preference_blocks_new_defaults_until_reselected() {
+        let prefs: Preferences =
+            serde_json::from_str(r#"{"threads":6,"inference_backend":"directml"}"#).unwrap();
+        assert_eq!(prefs.threads, 6);
+        assert!(
+            prefs
+                .inference_backend
+                .selected()
+                .unwrap_err()
+                .to_string()
+                .contains("设置")
+        );
+        assert_eq!(
+            serde_json::to_value(&prefs).unwrap()["inference_backend"],
+            "directml"
+        );
     }
     #[test]
     fn example_progress_requires_explicit_track_and_workflow() -> anyhow::Result<()> {

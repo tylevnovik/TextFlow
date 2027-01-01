@@ -38,7 +38,7 @@ pub fn backend_label(name: &str) -> &str {
         Some(Backend::SpecializedQ8) => "专用 CPU · Q8（实验）",
         Some(Backend::SpecializedGpu) => "Vulkan GPU · 实验",
         Some(Backend::Ort) => "ONNX Runtime CPU",
-        Some(Backend::Directml) => "DirectML GPU",
+        None if name == "directml" => "DirectML GPU（已退役）",
         None => name,
     }
 }
@@ -51,7 +51,7 @@ pub fn backend_choices(allow_q8: bool) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-pub const BACKEND_HELP: &str = "默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime 和 DirectML 需加速包。切换引擎可能改变结果。";
+pub const BACKEND_HELP: &str = "默认 RTen CPU。Vulkan GPU 需 Windows x64 和兼容驱动。仅 ONNX Runtime CPU 需单独安装 ort-cpu-x64。切换引擎可能改变结果。";
 
 /// Interpret only the metadata recorded with the result. Older runs do not
 /// have enough information to infer the activation scaling policy.
@@ -420,6 +420,13 @@ impl Plan {
         validate_entity_types(&self.entity_types)
     }
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self
+                .model_versions
+                .contains_key(textflow_models::acceleration::RETIRED_ID),
+            "{} 请保留原快照，在新流程中重新选择引擎并保存。请在 JSON 副本的 model_versions 中移除旧包项，保留模型摘要。使用 ort 时，另填入 ort-cpu-x64 及其 --model-verify 返回的 model_sha256。",
+            textflow_models::acceleration::MIGRATION
+        );
         self.validate_output_filters()?;
         ensure!(
             NODES.iter().any(|(key, _)| self.enabled(key)),

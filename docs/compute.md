@@ -42,7 +42,7 @@
 .\textflow-compute.exe --model-verify bge-small-zh-v1.5-int8
 ```
 
-第一条列出本机状态。全新用户库中，完整包有 8 个模型的 `state` 为 `ready`、`bundled` 为 `true`，`path` 指向各自的内置目录。可选的 `ort-directml-x64` 加速包可以保持 `missing`。第二条核对实际文件的 SHA-256。旧版或直接编译的程序若缺少模型，可执行 `.\textflow-compute.exe --model-import bge-small-zh-v1.5-int8 "D:\离线模型\bge-small-zh-v1.5-int8"`，将目录替换成实际位置。
+第一条列出本机状态。全新用户库中，完整包有 8 个模型的 `state` 为 `ready`、`bundled` 为 `true`，`path` 指向各自的内置目录。可选的 `ort-cpu-x64` 加速包可以保持 `missing`。第二条核对实际文件的 SHA-256。旧版或直接编译的程序若缺少模型，可执行 `.\textflow-compute.exe --model-import bge-small-zh-v1.5-int8 "D:\离线模型\bge-small-zh-v1.5-int8"`，将目录替换成实际位置。
 
 校验通过后，连续运行两次同一份请求，观察哪些向量可以复用。
 
@@ -62,10 +62,11 @@
 .\textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5 --backend specialized --threads 6 --export cpu-vectors
 ```
 
-- `--backend` 配合 `--embed` 使用。默认 `rten`，也可选 `rten_parallel`、`specialized`、`specialized_q8`、`specialized_gpu`、`ort` 或 `directml`。已有请求直接设置 `options.semantic.backend`。[Vulkan GPU](semantic.md#vulkan-gpu) 需兼容的 Windows x64 驱动。专用 CPU 和 GPU 采用不同的计算和量化方式，建议在同一批材料上[比较速度与结果](cpu-inference.md)。
+- `--backend` 配合 `--embed` 使用。默认 `rten`，也可选 `rten_parallel`、`specialized`、`specialized_q8`、`specialized_gpu` 或 `ort`。已有请求直接设置 `options.semantic.backend`。[Vulkan GPU](semantic.md#vulkan-gpu) 需兼容的 Windows x64 驱动。专用 CPU 和 GPU 采用不同的计算和量化方式，建议在同一批材料上[比较速度与结果](cpu-inference.md)。
 - `--all` 不会选择或下载模型。模型管理命令单独执行。`--model-import <ID> <文件夹>` 离线导入，`--model-install <ID>` 联网下载，均写入用户库。用户库中的同名副本优先，`--model-remove <ID>` 只移除该副本，移除后恢复使用同名内置模型。`TEXTFLOW_MODEL_DIR` 只指定用户库的绝对路径。安装来源和加速包见[模型中心](model-center.md)。
 - `--vector-cache <目录>` 仅与一次性语义查询同用，首次运行会建立 `textflow-vectors-v1.sqlite`。目录请按数据权限隔离。默认每个缓存数据库最多 1,024 MiB，可用 `TEXTFLOW_VECTOR_CACHE_MIB` 更改上限或设为 0 停用。省略 `--vector-cache` 后不使用该磁盘缓存。常驻 `--stdio` 可在 `query.options.semantic` 中声明模型，无需将整个模型数据放入请求。
 - 复算已保存的请求时保留 `model_versions`。它固定文件内容和处理约定。新建配置时可省略，程序在编译时绑定。已有 `options.semantic` 的请求请直接修改副本，不能再叠加 `--embed`。
+- DirectML 已退役。请在请求副本中手动改选引擎。旧 `ort-directml-x64` 版本锁会触发错误，使用 ORT CPU 请先安装 `ort-cpu-x64` 并按[迁移步骤](model-center.md#旧引擎和版本锁迁移)核对新摘要。示例为 `textflow-compute.exe --input example.csv --embed bge-small-zh-v1.5 --backend ort --export ort-study`。
 
 ### 配置语义操作
 
@@ -89,7 +90,7 @@
 | `query`、`rerank` | 开启 `search` 时提供 1 至 384 字的查询，`rerank: true` 还需要本地重排模型 |
 | `research` | 指定 `kind_field`、`discipline_field` 和 `options`。需要文档向量。参照[研究趋势与关联](semantic-research.md)准备元数据 |
 | `sentiment`、`ner`、`labels`、`stance` | 前两项分别为情感和实体开关。`labels` 为 2 到 32 个互不重复的类别，各不超过 60 字。`stance` 为不超过 160 字的陈述。以上任务可独立于 `embedding` 使用 |
-| `backend`、`batch_size` | 默认 `rten`，可选 `rten_parallel`、`specialized`、`specialized_q8`、`specialized_gpu`、`ort`、`directml`。每批上限为 1 至 64 条，默认 16 条，实际批量还受输入长度影响 |
+| `backend`、`batch_size` | 默认 `rten`，可选 `rten_parallel`、`specialized`、`specialized_q8`、`specialized_gpu`、`ort`。每批上限为 1 至 64 条，默认 16 条，实际批量还受输入长度影响 |
 
 ## 从 Studio 复算
 

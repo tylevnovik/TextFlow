@@ -108,10 +108,7 @@ fn render_acceleration(pack: &Download, lines: &mut Vec<String>) -> Result<()> {
     lines.extend([
         String::new(),
         format!("{}   {}", pack.id, pack.license),
-        "The optional Windows acceleration package carries separate Microsoft terms. Read the"
-            .into(),
-        "DirectML software license, including the data collection section in 2(a), before use."
-            .into(),
+        "The optional Windows x64 CPU runtime is installed separately from Microsoft NuGet.".into(),
         "The following files accompany the libraries in the installed acceleration directory."
             .into(),
     ]);
@@ -132,26 +129,26 @@ fn render_acceleration(pack: &Download, lines: &mut Vec<String>) -> Result<()> {
             );
             lines.push(asset.describe()?);
         }
-        let required: &[&str] = match repo {
-            "Microsoft.ML.OnnxRuntime.DirectML" => &[
-                "ORT-LICENSE.txt",
-                "ORT-ThirdPartyNotices.txt",
-                "onnxruntime.dll",
-            ],
-            "Microsoft.AI.DirectML" => &[
-                "DirectML-LICENSE.txt",
-                "DirectML-LICENSE-CODE.txt",
-                "DirectML-ThirdPartyNotices.txt",
-                "DirectML.dll",
-            ],
-            _ => bail!("Review acceleration archive {repo} {rev}"),
-        };
-        for &name in required {
+        ensure!(
+            repo == "Microsoft.ML.OnnxRuntime",
+            "Review acceleration archive {repo} {rev}"
+        );
+        let required = [
+            "ORT-LICENSE.txt",
+            "ORT-ThirdPartyNotices.txt",
+            "onnxruntime.dll",
+            "onnxruntime_providers_shared.dll",
+        ];
+        ensure!(
+            names.len() == required.len(),
+            "Unexpected ORT CPU package files"
+        );
+        for name in required {
             ensure!(names.contains(name), "Missing {name} in {repo} {rev}");
         }
     }
     ensure!(
-        sources.len() == 2 && pack.files.iter().all(|f| sources.contains(&f.source())),
+        sources.len() == 1 && pack.files.iter().all(|f| sources.contains(&f.source())),
         "Unmatched acceleration files"
     );
     lines.push(String::new());
@@ -262,7 +259,7 @@ mod tests {
     #[test]
     fn rejects_missing_or_wrong_revision_notices() {
         let original = include_str!("../../../crates/textflow-models/src/acceleration.json");
-        for name in ["DirectML-LICENSE-CODE.txt", "ORT-ThirdPartyNotices.txt"] {
+        for name in ["ORT-LICENSE.txt", "ORT-ThirdPartyNotices.txt"] {
             let mut pack: Download = serde_json::from_str(original).unwrap();
             pack.files.retain(|p| p.name != name);
             assert!(render_acceleration(&pack, &mut vec![]).is_err());

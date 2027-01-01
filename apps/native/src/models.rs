@@ -111,7 +111,7 @@ fn mb(bytes: u64) -> String {
 
 fn license(m: &Model) -> String {
     if m.task == ModelTask::Acceleration {
-        return format!("{}。DirectML 软件许可条款含数据收集说明。", m.license);
+        return format!("{} · 安装目录中附有 ORT 许可文件与第三方声明。", m.license);
     }
     let name = match m.license.as_str() {
         "mit" => "MIT",
@@ -828,7 +828,11 @@ impl Studio {
         if !bundled && state != State::Ready {
             fields.push(Item::note(
                 "离线导入",
-                format!("{}。将下列文件放在同一目录，点击「离线导入」后任选其中一个文件。下载清单含固定版本链接和 SHA-256。", volume(m)),
+                if m.task == ModelTask::Acceleration {
+                    format!("{}。点击「离线导入」并选择下列原始 NuGet 包。下载清单含固定版本链接和 SHA-256。", volume(m))
+                } else {
+                    format!("{}。将下列文件放在同一目录，点击「离线导入」后任选其中一个文件。下载清单含固定版本链接和 SHA-256。", volume(m))
+                },
             ));
         }
         for file in m.downloads() {

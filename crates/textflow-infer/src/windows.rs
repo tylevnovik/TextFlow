@@ -12,7 +12,6 @@ use textflow_models::{
 pub struct Accelerated {
     session: Session,
     model: &'static Model,
-    gpu: bool,
     scratch: Vec<Vec<i64>>,
     // The read-only handles outlive the session.
     _files: RuntimeFiles,
@@ -35,23 +34,20 @@ fn load_verified(files: &RuntimeFiles) -> Result<()> {
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         return Err(std::io::Error::last_os_error()).context("无法限制系统动态库搜索目录");
     }
-    for path in [&files.directml, &files.onnxruntime] {
-        let name = wide(path)?;
-        // SAFETY: only paths from verified_runtime, which retains the
-        // read-only file handles. NUL-terminated UTF-16 lives across the call.
-        // Keep modules resident until process exit, as ort caches function
-        // pointers globally. Dependencies may only use loaded/system DLLs.
-        let module = unsafe {
-            LoadLibraryExW(
-                name.as_ptr(),
-                std::ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if module.is_null() {
-            return Err(std::io::Error::last_os_error())
-                .context("无法载入校验通过的 Windows 加速库");
-        }
+    let name = wide(&files.onnxruntime)?;
+    // SAFETY: only paths from verified_runtime, which retains the
+    // read-only file handles. NUL-terminated UTF-16 lives across the call.
+    // Keep modules resident until process exit, as ort caches function
+    // pointers globally. Dependencies may only use loaded/system DLLs.
+    let module = unsafe {
+        LoadLibraryExW(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            LOAD_LIBRARY_SEARCH_SYSTEM32,
+        )
+    };
+    if module.is_null() {
+        return Err(std::io::Error::last_os_error()).context("无法载入校验通过的 Windows 加速库");
     }
     Ok(())
 }
@@ -68,7 +64,6 @@ impl Accelerated {
         let env = ort::init_from(&files.onnxruntime)?
             .with_telemetry(false)
             .build()?;
-        let gpu = options.backend == textflow_neural::Backend::Directml;
         let mut builder = Session::builder(&env)?
             .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
             .map_err(ort::Error::<()>::from)?
@@ -78,19 +73,6 @@ impl Accelerated {
             .map_err(ort::Error::<()>::from)?
             .with_parallel_execution(false)
             .map_err(ort::Error::<()>::from)?;
-        if gpu {
-            builder = builder
-                .with_memory_pattern(false)
-                .map_err(ort::Error::<()>::from)?
-                .with_execution_providers([ort::ep::DirectML::default()
-                    .with_performance_preference(
-                        ort::ep::directml::PerformancePreference::HighPerformance,
-                    )
-                    .build()
-                    .error_on_failure()])
-                .map_err(ort::Error::<()>::from)
-                .context("无法创建 DirectML 推理设备，请检查驱动或手动选择 CPU")?;
-        }
         let session = builder.commit_from_memory(&weights)?;
         let names: Vec<_> = session.inputs().iter().map(|i| i.name()).collect();
         input_names(model, &names)?;
@@ -102,7 +84,6 @@ impl Accelerated {
         Ok(Self {
             session,
             model,
-            gpu,
             scratch,
             _files: files,
         })
@@ -111,11 +92,7 @@ impl Accelerated {
 
 impl Accelerated {
     pub(crate) fn name(&self) -> &'static str {
-        if self.gpu {
-            textflow_neural::DIRECTML_ENGINE
-        } else {
-            textflow_neural::ORT_ENGINE
-        }
+        textflow_neural::ORT_ENGINE
     }
 
     pub(crate) fn forward(&mut self, batch: &Padded) -> Result<Vec<f32>> {

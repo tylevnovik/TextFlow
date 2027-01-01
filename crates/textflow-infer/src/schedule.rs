@@ -9,7 +9,7 @@ use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use std::ops::Range;
 use textflow_models::Model;
-use textflow_neural::{Backend, BatchGroup, Input, Prediction};
+use textflow_neural::{BatchGroup, Input, Prediction};
 
 #[derive(Debug)]
 struct Job {
@@ -68,17 +68,8 @@ impl Frame<'_> {
         job: &Job,
         f: impl FnOnce(&Padded) -> Result<Vec<f32>>,
     ) -> Result<Vec<Prediction>> {
-        self.graph_aligned(job, 1, f)
-    }
-
-    fn graph_aligned(
-        &self,
-        job: &Job,
-        align: usize,
-        f: impl FnOnce(&Padded) -> Result<Vec<f32>>,
-    ) -> Result<Vec<Prediction>> {
         let rows = &self.rows[job.range.clone()];
-        let padded = self.encoder.pad_aligned(rows, align, self.model.max_tokens);
+        let padded = self.encoder.pad(rows);
         let values = f(&padded)?;
         let stride = padded.output_width(self.model);
         ensure!(
@@ -128,7 +119,6 @@ pub fn predict(
     engine: &mut Engine,
     model: &'static Model,
     encoder: &Encoder,
-    _backend: Backend,
     group: BatchGroup,
 ) -> Result<Vec<Prediction>> {
     let mut items = Vec::new();
@@ -169,9 +159,8 @@ pub fn predict(
         }
         #[cfg(all(windows, target_arch = "x86_64"))]
         Network::Windows(w) => {
-            let align = if _backend == Backend::Directml { 16 } else { 1 };
             for job in jobs(&frame.rows, &batches) {
-                let rows = frame.graph_aligned(&job, align, |batch| w.forward(batch))?;
+                let rows = frame.graph(&job, |batch| w.forward(batch))?;
                 for (dst, row) in output[job.range].iter_mut().zip(rows) {
                     *dst = row;
                 }

@@ -214,6 +214,20 @@ impl ModelStore {
             false
         };
 
+        if m.id == crate::acceleration::ID
+            && let Some(path) = source
+            && path.is_file()
+            && let Some(name) = path.file_name().and_then(|s| s.to_str())
+        {
+            ensure!(
+                m.archives
+                    .iter()
+                    .any(|a| name.eq_ignore_ascii_case(&a.name)
+                        || name.eq_ignore_ascii_case(&a.remote)),
+                "请选择独立 CPU 包 {}。旧版 DirectML 安装文件不适用。",
+                m.archives[0].name
+            );
+        }
         let local = source.map(source_root).transpose()?;
         let scratch = tempfile::Builder::new()
             .prefix(".textflow-stage-")

@@ -60,11 +60,18 @@ fn new_node_backend(def: &CatalogEntry, preferred: Backend) -> Option<Backend> {
 pub(crate) fn add(s: &mut Studio, kind: &str) -> Result<String> {
     editable(s)?;
     let def = s.ws.definition(kind).context("节点定义不可用")?;
+    let preferred =
+        if def.runtime["executor"] == "rust.semantic" && def.parameter("backend").is_some() {
+            Some(s.prefs.inference_backend.selected()?)
+        } else {
+            None
+        };
     let id = insert(&mut s.graph, &s.ws, &[def]);
     // Only this entry point creates a fresh node without an explicit config.
     // Copies, saved graphs and templates retain their own engine choices.
-    let preferred = s.prefs.inference_backend;
-    if let Some(engine) = new_node_backend(def, preferred) {
+    if let Some(preferred) = preferred
+        && let Some(engine) = new_node_backend(def, preferred)
+    {
         let node = s.graph.draft.node_mut(&id).expect("just inserted");
         node.config["backend"] = engine.name().into();
         if engine != preferred {

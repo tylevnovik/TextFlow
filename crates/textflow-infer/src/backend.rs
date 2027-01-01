@@ -41,7 +41,7 @@ fn lanes(threads: usize, backend: Backend) -> usize {
     match backend {
         Backend::Rten | Backend::RtenParallel => 1,
         Backend::Specialized | Backend::SpecializedQ8 | Backend::SpecializedGpu => threads,
-        Backend::Ort | Backend::Directml => threads.min(4),
+        Backend::Ort => threads.min(4),
     }
 }
 
@@ -77,11 +77,11 @@ pub(crate) fn open(
             dispatch.as_ref(),
         )?)),
         #[cfg(all(windows, target_arch = "x86_64"))]
-        Backend::Ort | Backend::Directml => Network::Windows(Box::new(
-            crate::windows::Accelerated::new(_store, model, weights, options)?,
-        )),
+        Backend::Ort => Network::Windows(Box::new(crate::windows::Accelerated::new(
+            _store, model, weights, options,
+        )?)),
         #[cfg(not(all(windows, target_arch = "x86_64")))]
-        Backend::Ort | Backend::Directml => anyhow::bail!("该系统不支持所选加速后端，请选择 RTen"),
+        Backend::Ort => anyhow::bail!("该系统不支持所选加速后端，请选择 RTen"),
     };
     Ok(Engine { network, dispatch })
 }
@@ -217,6 +217,5 @@ mod tests {
             assert_eq!(lanes(16, backend), 16);
         }
         assert_eq!(lanes(16, Backend::Ort), 4);
-        assert_eq!(lanes(16, Backend::Directml), 4);
     }
 }

@@ -76,7 +76,7 @@ pub struct Args {
     report: PathBuf,
     #[arg(long, default_value_t = 6, value_parser = clap::value_parser!(u64).range(1..=9_007_199_254_740_991))]
     threads: u64,
-    /// Also exercise the preinstalled ORT and DirectML pack.
+    /// Also exercise the standalone ORT CPU pack (ort-cpu-x64).
     #[arg(long)]
     accelerated: bool,
 }

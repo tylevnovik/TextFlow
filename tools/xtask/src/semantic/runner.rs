@@ -17,7 +17,7 @@ use std::{
 };
 
 const LIMIT: Duration = Duration::from_secs(600);
-const PACK: &str = "ort-directml-x64";
+const PACK: &str = "ort-cpu-x64";
 
 pub(super) enum Mode<'a> {
     Input,
@@ -208,6 +208,14 @@ impl<'a> Release<'a> {
                 json!("stale"),
                 json!({"embedding":{"model":BGE},"model_versions":{(BGE):"0".repeat(64)}}),
             ),
+            frame(
+                json!("retired"),
+                json!({"embedding":{"model":BGE},"backend":"directml"}),
+            ),
+            frame(
+                json!("old_pack"),
+                json!({"embedding":{"model":BGE},"backend":"ort","model_versions":{"ort-directml-x64":"0".repeat(64)}}),
+            ),
             json!({"id":1,"query":query}),
         ];
         let input: String = frames.iter().map(|item| canonical(item) + "\n").collect();
@@ -217,7 +225,7 @@ impl<'a> Release<'a> {
             .lines()
             .map(|line| parse_json(line.as_bytes()))
             .collect::<Result<Vec<_>>>()?;
-        let [first, stale, mut second]: [Value; 3] = lines
+        let [first, stale, retired, old_pack, mut second]: [Value; 5] = lines
             .try_into()
             .ok()
             .context("wrong number of stdio replies")?;
@@ -232,6 +240,17 @@ impl<'a> Release<'a> {
             stale["error"].as_str().is_some_and(|s| !s.is_empty()) && stale["id"] == "stale",
             "model fingerprint mismatch accepted"
         );
+        for (reply, id, hint) in [
+            (retired, "retired", "specialized_gpu"),
+            (old_pack, "old_pack", "ort-cpu-x64"),
+        ] {
+            ensure!(
+                reply["id"] == id
+                    && reply["error"].as_str().is_some_and(|s| s.contains(hint))
+                    && reply.get("result").is_none(),
+                "missing migration advice for {id}"
+            );
+        }
         Ok(second["result"].take())
     }
 
@@ -326,6 +345,10 @@ impl<'a> Release<'a> {
         let models = options["model_versions"]
             .as_object()
             .context("missing model versions")?;
+        ensure!(
+            models.contains_key(PACK) == (backend == "ort"),
+            "wrong CPU package binding"
+        );
         for (id, fingerprint) in models {
             ensure!(
                 fingerprint.is_string()
@@ -404,7 +427,8 @@ fn audit_batches(
         if batch["inferred"] != 0 {
             let engine = batch["engine"].as_str().context("missing engine")?;
             ensure!(
-                engine.split('/').next() == Some(backend),
+                engine.split('/').next() == Some(backend)
+                    && (backend != "ort" || engine == "ort/1.24.4+cpu"),
                 "wrong inference engine"
             );
             used.insert(model.to_owned());

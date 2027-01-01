@@ -158,6 +158,9 @@ pub fn catalog() -> &'static [Model] {
 }
 
 pub fn model(id: &str) -> Result<&'static Model> {
+    if id == crate::acceleration::RETIRED_ID {
+        anyhow::bail!(crate::acceleration::MIGRATION);
+    }
     catalog()
         .iter()
         .find(|m| m.id == id)

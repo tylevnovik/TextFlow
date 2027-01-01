@@ -806,6 +806,27 @@ fn saved_engine_switch_does_not_reuse_another_engines_vectors() -> Result<()> {
     assert_eq!(warm["batches"][0]["groups"], 0);
     assert_eq!(warm["batches"][1]["inferred"], 1);
 
+    if let Some(source) = env::var_os("TEXTFLOW_TEST_ORT_SOURCE").filter(|v| !v.is_empty()) {
+        let pack = textflow_models::model(textflow_models::acceleration::ID)?;
+        call(
+            &mut engine,
+            InstallModel,
+            json!({"source":"offline","model_id":pack.id,"path":std::path::PathBuf::from(source),"fingerprint":pack.fingerprint(),"root":ws.model_root}),
+        )?;
+        graph.node_mut(&vectors).unwrap().config["backend"] = json!("ort");
+        let cold = run(&mut engine, &graph)?;
+        assert_eq!(cold["models"][&pack.id], pack.fingerprint());
+        assert_eq!(cold["batches"][0]["cache_hits"], 0);
+        assert_eq!(cold["batches"][0]["inferred"], 7);
+        assert_eq!(
+            cold["batches"][0]["engine"],
+            semantic::Backend::Ort.cache_namespace()
+        );
+        graph.node_mut(&edit.focus).unwrap().config["query"] = json!("换乘站点");
+        let hit = run(&mut engine, &graph)?;
+        assert_eq!(hit["batches"][0]["cache_hits"], 7);
+        assert_eq!(hit["batches"][1]["inferred"], 1);
+    }
     if env::var("TEXTFLOW_TEST_VULKAN").as_deref() == Ok("1") {
         let gpu = semantic::Backend::SpecializedGpu;
         graph.node_mut(&vectors).unwrap().config["backend"] = json!(gpu);

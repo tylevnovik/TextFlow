@@ -610,21 +610,13 @@ impl Encoder {
         }
     }
 
-    #[allow(dead_code)]
     pub fn pad(&self, rows: &[Encoded]) -> Padded {
-        pad(rows, self.pad, 1, usize::MAX)
-    }
-
-    pub fn pad_aligned(&self, rows: &[Encoded], align: usize, max_tokens: usize) -> Padded {
-        pad(rows, self.pad, align, max_tokens)
+        pad(rows, self.pad)
     }
 }
 
-fn pad(rows: &[Encoded], pad: i32, align: usize, max_tokens: usize) -> Padded {
-    let mut t = rows.iter().map(|r| r.len()).max().unwrap_or_default();
-    if align > 1 && t > 0 {
-        t = t.next_multiple_of(align).min(max_tokens.max(t));
-    }
+fn pad(rows: &[Encoded], pad: i32) -> Padded {
+    let t = rows.iter().map(|r| r.len()).max().unwrap_or_default();
     let size = rows.len() * t;
     let mut ids = vec![pad; size];
     let mut segments = vec![0; size];
@@ -673,7 +665,7 @@ mod tests {
 
     #[test]
     fn padding_is_model_specific_and_not_counted() {
-        let m = pad(&[row(2), row(1)], 1, 1, usize::MAX);
+        let m = pad(&[row(2), row(1)], 1);
         assert_eq!(m.shape, [2, 2]);
         assert_eq!(m.ids, [42, 42, 42, 1]);
         assert_eq!(m.mask, [1, 1, 1, 0]);
@@ -681,14 +673,11 @@ mod tests {
     }
 
     #[test]
-    fn pad_aligned_rounds_up_within_max_tokens() {
-        let m = pad(&[row(17), row(5)], 0, 16, 512);
-        assert_eq!(m.shape, [2, 32]);
+    fn padding_stops_at_the_longest_real_input() {
+        let m = pad(&[row(17), row(5)], 0);
+        assert_eq!(m.shape, [2, 17]);
         assert_eq!(m.mask[16], 1);
-        assert_eq!(m.mask[17], 0);
-        assert_eq!(m.ids[31], 0);
-        let capped = pad(&[row(509), row(1)], 0, 16, 512);
-        assert_eq!(capped.shape, [2, 512]);
+        assert_eq!(m.mask[17 + 5], 0);
     }
 
     #[test]

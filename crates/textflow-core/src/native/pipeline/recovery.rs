@@ -59,7 +59,9 @@ impl Plan {
             };
             let names = [
                 Some(model),
-                p.backend.needs_acceleration().then_some("ort-directml-x64"),
+                p.backend
+                    .needs_acceleration()
+                    .then_some(textflow_models::acceleration::ID),
             ]
             .into_iter()
             .flatten()

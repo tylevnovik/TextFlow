@@ -47,7 +47,8 @@ impl Host {
     async fn library_map(&self, engine: Backend, cx: &mut AsyncApp) -> Result<Workflow> {
         let id = engine.name();
         ensure!(
-            self.update(cx, |s, _, _| s.prefs.inference_backend == engine
+            self.update(cx, |s, _, _| s.prefs.inference_backend.selected().ok()
+                == Some(engine)
                 && s.graph.draft.nodes.is_empty())?,
             "expected {id} and a blank graph"
         );
@@ -165,16 +166,17 @@ impl Host {
         self.library_frame(&format!("{prefix}library-engine-menu"), cx)
             .await?;
         ensure!(
-            self.update(cx, |s, _, _| s.prefs.inference_backend == old)?,
+            self.update(cx, |s, _, _| s.prefs.inference_backend.selected().ok()
+                == Some(old))?,
             "moving the menu highlight changed the preference"
         );
         self.library_key("enter", cx).await?;
         self.library_frame(&format!("{prefix}library-engine-selected"), cx)
             .await?;
         ensure!(
-            preferences::load().inference_backend == new
+            preferences::load().inference_backend.selected().ok() == Some(new)
                 && self.update(cx, |s, _, _| s.page == Page::Settings
-                    && s.prefs.inference_backend == new
+                    && s.prefs.inference_backend.selected().ok() == Some(new)
                     && s.project().is_some_and(|p| p.run_history.is_empty()))?,
             "choosing {new:?} was not persisted or caused an analysis"
         );

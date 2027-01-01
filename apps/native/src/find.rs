@@ -97,7 +97,7 @@ fn index(s: &Studio) -> Vec<Entry> {
             Page::Reviews => "reviews 人工 审核",
             Page::Experiments => "experiments 复算 参数 矩阵",
             Page::Models => {
-                "models embedding BGE E5 下载 离线 模型 向量 本地 加速 ONNX DirectML 情感 实体"
+                "models embedding BGE E5 下载 离线 模型 向量 本地 加速 ONNX ORT CPU 情感 实体"
             }
             Page::Settings => "settings 偏好 主题 颜色 快捷键 线程 引擎 外观 插件 wasm",
         };

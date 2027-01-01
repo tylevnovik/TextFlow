@@ -1,5 +1,9 @@
 # TextFlow Studio 更新记录
 
+## 尚未发布
+
+- 退役 DirectML。默认仍为 RTen CPU，Windows x64 的 GPU 推理使用 Vulkan。可选 ONNX Runtime CPU 改用独立的 `ort-cpu-x64` 包。原有安装和历史记录保留，旧流程需[手动迁移](docs/model-center.md#旧引擎和版本锁迁移)。
+
 ## [v0.4.6](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.6) · 跟着精灵做第一次文本分析
 
 - [开屏导览](docs/native-start.md#第一次做分析)先介绍 TextFlow Studio 能处理哪些文字、分析能帮你做什么，再指出工作台上存放原文、编辑步骤和查看结果的位置。可以逐段读、显示全文、回看或跳过。升级后点精灵球里的“开屏导览”重看。

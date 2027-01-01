@@ -204,9 +204,8 @@ impl Form {
                 "specialized" => {
                     "按模型选择专用 CPU 算子。INT8 逐词元量化可能影响排序或实体范围，建议先用少量文档复核。"
                 }
-                "directml" | "ort" => {
-                    "可在模型中心准备 ONNX Runtime 和 DirectML 加速包。没有加速包时，可直接选 RTen。"
-                }
+                "directml" => textflow_core::semantic::Backend::RETIRED_MESSAGE,
+                "ort" => "请在模型中心安装 ONNX Runtime CPU 加速包 ort-cpu-x64。",
                 "inherit" => "沿用同一组文本向量的推理引擎。没有可沿用的值时使用 RTen CPU。",
                 _ => {
                     "第一次运行可以保留默认值。用同一批文档对照结果，再决定是否换用专用 CPU 或 Vulkan GPU。"
@@ -588,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn assistant_explains_vulkan_and_directml_separately() {
+    fn assistant_distinguishes_vulkan_ort_and_retired_selections() {
         let choices = textflow_core::semantic::backend_choices(true)
             .into_iter()
             .map(|(value, label)| (value.into(), label.into()))
@@ -607,7 +606,10 @@ mod tests {
         assert!(gpu.contains("FP16") && gpu.contains("FP32") && gpu.contains("运行记录"));
         form.fields[0].value = "directml".into();
         let (_, dml) = form.orb_description("backend", None).unwrap();
-        assert!(dml.contains("加速包") && !dml.contains("协作矩阵"));
+        assert!(dml.contains("退役"));
+        form.fields[0].value = "ort".into();
+        let (_, ort) = form.orb_description("backend", None).unwrap();
+        assert!(ort.contains("ort-cpu-x64") && !ort.contains("协作矩阵"));
     }
 
     #[test]

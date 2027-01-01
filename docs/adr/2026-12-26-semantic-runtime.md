@@ -12,7 +12,7 @@
 
 在 Ryzen 7 7800X3D 上以 6 线程、每批 16 条运行相同的 BGE Small 中文 FP32 权重和 512 条 ATEC、LCQMC 短句。相同输入张量的每秒处理量约为 RTen 835、ORT CPU 641、tract 406、Candle 290。RTen 可运行八个入选模型，作为随附的 Rust CPU 后端。开发用的 Candle、tract 和其他测试依赖留在独立工作区。
 
-首轮工作进程的计时另含分词、池化及本机进程通信。相同批量下，FP32 在 RTen 上每秒处理约 854 条短句或 132 篇 T2Retrieval 段落，RX 7900 XTX 上的 DirectML 约 1,124 条或 657 篇。INT8 短句则以 ORT CPU 最快，约 1,762 条，DirectML 约 442 条。硬件、输入、精度与启动开销都会改变选择。Windows x64 用户可显式安装加速包，选择 ORT CPU 或 DirectML，初始化失败会报告原因。发布时使用第 2 版推理协议复测，准入判断保持一致。详见[方法、版本和逐轮结果](../benchmark-inference.md)。
+首轮工作进程的计时另含分词、池化及本机进程通信。相同批量下，FP32 在 RTen 上每秒处理约 854 条短句或 132 篇 T2Retrieval 段落，RX 7900 XTX 上的 DirectML 约 1,124 条或 657 篇。INT8 短句则以 ORT CPU 最快，约 1,762 条，DirectML 约 442 条。硬件、输入、精度与启动开销都会改变选择。当时 Windows x64 可选 ORT CPU 或 DirectML。后续已退役 DirectML，GPU 使用 Vulkan，ORT CPU 改为[独立安装](../model-center.md)。发布时使用第 2 版推理协议复测，准入判断保持一致。详见[方法、版本和逐轮结果](../benchmark-inference.md)。
 
 分类和立场的 XNLI 路径固定使用 FP32。中文测试集 5,010 对前提与假设，六线程、批量 16 时，原候选 INT8 的三分类准确率约 53.3%，FP32 约 72.1%。较大的权重仅由需要该功能的用户下载。XNLI 准确率无法替代各领域立场标注评测。
 

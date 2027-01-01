@@ -47,7 +47,8 @@ fn main() -> Result<()> {
             }
             if id == acceleration::ID {
                 let runtime = acceleration::verified_runtime(&store)?;
-                for library in [&runtime.directml, &runtime.onnxruntime] {
+                for asset in &model(id)?.files {
+                    let library = runtime.onnxruntime.with_file_name(&asset.name);
                     ensure!(library.is_absolute() && library.is_file());
                     ensure!(
                         File::options().write(true).open(library).is_err(),

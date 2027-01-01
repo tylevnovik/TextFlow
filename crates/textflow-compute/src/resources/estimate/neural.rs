@@ -25,7 +25,6 @@ fn worker(plan: &Plan, spec: &Model, items: u64, chars: u64, cjk: bool, lanes: u
         Backend::Specialized | Backend::SpecializedQ8 => (150, 115, 16),
         Backend::SpecializedGpu => (210, 40, 24),
         Backend::Ort => (200, 130, 76),
-        Backend::Directml => (200, 130, 104),
     };
     let fixed = sum([base * MIB, tokenizer.saturating_mul(6)]);
     // Keep the widest valid group for admission. The host can submit fewer

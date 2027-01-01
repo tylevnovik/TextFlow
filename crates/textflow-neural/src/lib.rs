@@ -28,8 +28,8 @@ const SPECIALIZED_GPU_REVISION: &str = "2";
 // Keep the original cache namespaces stable while rejecting unrelated workers.
 pub const RTEN_ENGINE: &str = "rten/0.28.0";
 pub const RTEN_PARALLEL_ENGINE: &str = "rten_parallel/0.28.0+pack";
-pub const ORT_ENGINE: &str = "ort/1.24.4";
-pub const DIRECTML_ENGINE: &str = "directml/1.15.4+ort/1.24.4";
+// The former combined package also reported 1.24.4 but shipped different DLLs.
+pub const ORT_ENGINE: &str = "ort/1.24.4+cpu";
 
 /// Local feature class for the vector cache. The host needs to compute this
 /// before launching a worker, including on machines with no installed models.
@@ -69,7 +69,7 @@ fn cpu_class() -> &'static str {
 /// Shared by Studio, Compute, the worker and the independent benchmark.
 /// Choosing an engine is persistent. Runtime CPU features are not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Backend {
     #[default]
     Rten,
@@ -78,18 +78,36 @@ pub enum Backend {
     SpecializedQ8,
     SpecializedGpu,
     Ort,
-    Directml,
+}
+
+impl TryFrom<String> for Backend {
+    type Error = &'static str;
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::requested(&value)
+    }
 }
 
 impl Backend {
-    pub const ALL: [Self; 7] = [
+    pub const RETIRED_MESSAGE: &str = "DirectML 已退役。请手动修改节点的推理引擎或 backend 参数，选用 Vulkan GPU（specialized_gpu）、RTen CPU（rten）或单独安装 ort-cpu-x64 后选 ort。请另存新流程并重新绑定模型版本。";
+
+    pub fn is_retired(value: &str) -> bool {
+        value.eq_ignore_ascii_case("directml") || value.eq_ignore_ascii_case("dml")
+    }
+
+    pub fn requested(value: &str) -> Result<Self, &'static str> {
+        if Self::is_retired(value) {
+            return Err(Self::RETIRED_MESSAGE);
+        }
+        Self::parse(value).ok_or("请指定有效的推理引擎，检查 backend 参数")
+    }
+
+    pub const ALL: [Self; 6] = [
         Self::Rten,
         Self::RtenParallel,
         Self::Specialized,
         Self::SpecializedQ8,
         Self::SpecializedGpu,
         Self::Ort,
-        Self::Directml,
     ];
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -104,7 +122,6 @@ impl Backend {
             Self::SpecializedQ8 => "specialized_q8",
             Self::SpecializedGpu => "specialized_gpu",
             Self::Ort => "ort",
-            Self::Directml => "directml",
         }
     }
 
@@ -113,7 +130,6 @@ impl Backend {
             Self::Rten => engine == RTEN_ENGINE,
             Self::RtenParallel => engine == RTEN_PARALLEL_ENGINE,
             Self::Ort => engine == ORT_ENGINE,
-            Self::Directml => engine == DIRECTML_ENGINE,
             Self::SpecializedGpu => self.gpu_precision(engine).is_some(),
             Self::Specialized | Self::SpecializedQ8 => engine
                 .strip_prefix(&self.cache_namespace())
@@ -157,8 +173,9 @@ impl Backend {
             format!("{}/{SPECIALIZED_GPU_REVISION}", self.name())
         } else if self == Self::RtenParallel {
             format!("{RTEN_PARALLEL_ENGINE}+{}", cpu_class())
+        } else if self == Self::Ort {
+            ORT_ENGINE.to_owned()
         } else {
-            // Preserve vector cache keys for the original engines.
             self.name().to_owned()
         }
     }
@@ -207,7 +224,7 @@ impl Backend {
     }
 
     pub fn needs_acceleration(self) -> bool {
-        matches!(self, Self::Ort | Self::Directml)
+        matches!(self, Self::Ort)
     }
 }
 
@@ -408,7 +425,13 @@ mod tests {
             "bge-small-zh-v1.5",
             "fp32"
         ));
-        assert!(!Backend::Directml.accepts(&format!("{gns}+fp16+vk-coop")));
+        assert!(!Backend::Ort.accepts(&format!("{gns}+fp16+vk-coop")));
+        assert_eq!(
+            Backend::requested("directml"),
+            Err(Backend::RETIRED_MESSAGE)
+        );
+        assert_eq!(Backend::Ort.cache_namespace(), ORT_ENGINE);
+        assert_ne!(Backend::Ort.cache_namespace(), "ort");
         assert!(!Backend::Specialized.accepts(&format!("{gns}+fp16+vk-coop")));
         assert_eq!(
             Backend::SpecializedGpu.precision("bge-small-zh-v1.5", "fp32"),

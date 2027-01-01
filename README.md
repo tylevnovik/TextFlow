@@ -63,7 +63,7 @@ TextFlow Studio 是一款在本机运行的文本分析工作台。导入论文�
 
 要换推理引擎，打开 **设置 → 本机计算 → 推理引擎**，或按 F2 搜“切换默认推理引擎”。新设置只影响新建的语义方案和独立模型节点。已有流程请在画布上双击对应的模型节点。清洗、分词和词频统计会自动优化。
 
-同一份向量还可用于检索、查重和提取短语。批量处理可选[并行 RTen 或实验性专用 CPU 引擎](docs/cpu-inference.md)，均随程序提供。当前源码也支持在 Windows x64 试用 [Vulkan GPU](docs/semantic.md#vulkan-gpu)。默认使用 RTen CPU，只有 ONNX Runtime 和 DirectML 需要另装加速包。
+同一份向量还可用于检索、查重和提取短语。批量处理可选[并行 RTen 或实验性专用 CPU 引擎](docs/cpu-inference.md)，均随程序提供。当前源码也支持在 Windows x64 试用 [Vulkan GPU](docs/semantic.md#vulkan-gpu)。默认使用 RTen CPU，仅 ONNX Runtime CPU 需要[单独安装 ort-cpu-x64](docs/model-center.md)。
 
 [九种任务和操作步骤](docs/semantic.md) · [研究指标与解释边界](docs/semantic-research.md) · [真实模型与语料测试](docs/benchmark-inference.md)
 
