@@ -76,7 +76,7 @@ impl Host {
                 self.update(cx, |s, _, _| s.model_state(voice) == State::Ready
                     && s.bundled_model(voice))?
             );
-            self.click("model-actions", 1, cx)?;
+            capture::checked_click(self.h, "speech-model-actions", 1, (12., 12.), cx)?;
             self.ready(cx).await?;
             ensure!(
                 self.update(cx, |s, _, _| s.models.verified(voice))?,

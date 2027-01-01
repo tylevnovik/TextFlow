@@ -723,6 +723,8 @@ impl Studio {
                 #[cfg(feature = "capture")]
                 if m.id == SMALL {
                     gpui_liquid_glass::capture::record("model-actions", &_bounds, _cx)
+                } else if m.id == textflow_models::SPEECH_ID {
+                    gpui_liquid_glass::capture::record("speech-model-actions", &_bounds, _cx)
                 }
             })
             .child(mark(
