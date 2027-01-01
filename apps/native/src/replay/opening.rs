@@ -131,7 +131,12 @@ impl Host {
                     && s.speech.idle())?,
                 "volume rail did not change the local gain"
             );
-            capture::checked_click(self.h, "voice-rail", 0, (10., 14.), cx)?;
+            let rail = self.visible_target("voice-rail", 0, cx)?;
+            self.gesture(
+                rail.center(),
+                point(rail.left() + px(2.), rail.center().y),
+                cx,
+            )?;
             self.ready(cx).await?;
             ensure!(self.update(cx, |s, _, _| s.prefs.voice.volume == 0 && s.speech.idle())?);
             self.key("r", cx)?;
