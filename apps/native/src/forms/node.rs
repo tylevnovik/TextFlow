@@ -147,12 +147,15 @@ impl Form {
                     && panel.level(i, &self.fields[i]) <= panel.tier
             })
     }
-#[cfg(test)]
+    #[cfg(test)]
     pub(crate) fn test_control_visibility(&mut self, tier: Tier) -> Vec<(String, bool, bool)> {
         if let Some(panel) = self.node.as_mut() {
             panel.tier = tier;
         }
-        let end = self.node.as_ref().map_or(self.fields.len(), |panel| panel.end);
+        let end = self
+            .node
+            .as_ref()
+            .map_or(self.fields.len(), |panel| panel.end);
         (0..end)
             .map(|i| (self.fields[i].key.clone(), self.active(i), self.visible(i)))
             .collect()

@@ -307,14 +307,18 @@ enum DefaultCondition {
     Requires(&'static str, &'static str),
 }
 
-fn expected_table_declarations() -> Vec<(
-    Step,
-    Vec<(&'static str, serde_json::Value, textflow_core::workflow::Tier, DefaultCondition)>,
-)> {
+type ExpectedParameter = (
+    &'static str,
+    Value,
+    textflow_core::workflow::Tier,
+    DefaultCondition,
+);
+
+fn expected_table_declarations() -> Vec<(Step, Vec<ExpectedParameter>)> {
     use DefaultCondition::{Requires, Shown};
+    use Step::*;
     use serde_json::json;
     use textflow_core::workflow::Tier::{Advanced, Basic};
-    use Step::*;
     vec![
         (SelectColumns, vec![("columns", json!(""), Basic, Shown)]),
         (
@@ -332,8 +336,18 @@ fn expected_table_declarations() -> Vec<(
                 ("field", json!(""), Basic, Shown),
                 ("missing_mode", json!("flag"), Basic, Shown),
                 ("new_field", json!("缺失"), Basic, Shown),
-                ("replacement", json!("0"), Basic, Requires("missing_mode", "fill")),
-                ("data_type", json!("number"), Basic, Requires("missing_mode", "fill")),
+                (
+                    "replacement",
+                    json!("0"),
+                    Basic,
+                    Requires("missing_mode", "fill"),
+                ),
+                (
+                    "data_type",
+                    json!("number"),
+                    Basic,
+                    Requires("missing_mode", "fill"),
+                ),
             ],
         ),
         (
@@ -368,7 +382,12 @@ fn expected_table_declarations() -> Vec<(
                 ("calculation", json!("add"), Basic, Shown),
                 ("other_field", json!(""), Basic, Shown),
                 ("constant", json!(""), Basic, Shown),
-                ("concat_separator", json!(""), Basic, Requires("calculation", "concat")),
+                (
+                    "concat_separator",
+                    json!(""),
+                    Basic,
+                    Requires("calculation", "concat"),
+                ),
                 ("new_field", json!("计算值"), Basic, Shown),
                 ("invalid", json!("error"), Advanced, Shown),
             ],
@@ -387,7 +406,12 @@ fn expected_table_declarations() -> Vec<(
             AggregateRows,
             vec![
                 ("group_by", json!(""), Basic, Shown),
-                ("value_field", json!(""), Basic, Requires("aggregation", "sum")),
+                (
+                    "value_field",
+                    json!(""),
+                    Basic,
+                    Requires("aggregation", "sum"),
+                ),
                 ("aggregation", json!("count"), Basic, Shown),
                 ("new_field", json!("汇总值"), Basic, Shown),
             ],
@@ -404,7 +428,12 @@ fn expected_table_declarations() -> Vec<(
             vec![
                 ("group_by", json!(""), Basic, Shown),
                 ("pivot_field", json!(""), Basic, Shown),
-                ("value_field", json!(""), Basic, Requires("aggregation", "sum")),
+                (
+                    "value_field",
+                    json!(""),
+                    Basic,
+                    Requires("aggregation", "sum"),
+                ),
                 ("aggregation", json!("count"), Basic, Shown),
             ],
         ),
@@ -498,12 +527,9 @@ fn audited_table_declarations_match_catalog_defaults_tiers_conditions_and_output
             };
             let state = parameter_state(&def.kind, &param.param_id, get);
             match condition {
-                DefaultCondition::Shown => assert_eq!(
-                    state,
-                    ParameterState::Shown,
-                    "{}: {key}",
-                    spec.kind
-                ),
+                DefaultCondition::Shown => {
+                    assert_eq!(state, ParameterState::Shown, "{}: {key}", spec.kind)
+                }
                 DefaultCondition::Requires(trigger, value) => assert_eq!(
                     state,
                     ParameterState::Requires(trigger, value),
@@ -516,12 +542,14 @@ fn audited_table_declarations_match_catalog_defaults_tiers_conditions_and_output
     Ok(())
 }
 
-fn table_audit_states() -> Vec<(
+type AuditState = (
     &'static str,
     &'static str,
-    serde_json::Value,
-    Vec<(&'static str, serde_json::Value)>,
-)> {
+    Value,
+    Vec<(&'static str, Value)>,
+);
+
+fn table_audit_states() -> Vec<AuditState> {
     use serde_json::json;
     vec![
         (
@@ -588,7 +616,10 @@ fn table_audit_states() -> Vec<(
             vec![
                 ("other_field", json!("bad")),
                 ("constant", json!("not a number")),
-                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+                (
+                    "concat_separator",
+                    json!("0123456789012345678901234567890123456789"),
+                ),
             ],
         ),
         (
@@ -598,7 +629,10 @@ fn table_audit_states() -> Vec<(
             vec![
                 ("other_field", json!("bad")),
                 ("constant", json!("not a number")),
-                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+                (
+                    "concat_separator",
+                    json!("0123456789012345678901234567890123456789"),
+                ),
             ],
         ),
         (
@@ -608,7 +642,10 @@ fn table_audit_states() -> Vec<(
             vec![
                 ("other_field", json!("bad")),
                 ("constant", json!("not a number")),
-                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+                (
+                    "concat_separator",
+                    json!("0123456789012345678901234567890123456789"),
+                ),
             ],
         ),
         (
@@ -618,7 +655,10 @@ fn table_audit_states() -> Vec<(
             vec![
                 ("other_field", json!("bad")),
                 ("constant", json!("not a number")),
-                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+                (
+                    "concat_separator",
+                    json!("0123456789012345678901234567890123456789"),
+                ),
             ],
         ),
         (
@@ -627,7 +667,10 @@ fn table_audit_states() -> Vec<(
             json!({"field":"tf","calculation":"add","other_field":"lo","constant":"5","concat_separator":"-","new_field":"n","invalid":"error"}),
             vec![
                 ("constant", json!("not a number")),
-                ("concat_separator", json!("0123456789012345678901234567890123456789")),
+                (
+                    "concat_separator",
+                    json!("0123456789012345678901234567890123456789"),
+                ),
             ],
         ),
         (
@@ -702,7 +745,10 @@ fn every_inactive_table_parameter_is_inert_in_the_kernel_including_empty_input()
                 state(&cfg, key)
             );
             let actual = serde_json::to_value(run(&cfg, &input)?)?;
-            assert_eq!(actual, baseline, "{name}/{key} changed rows, origins or audit");
+            assert_eq!(
+                actual, baseline,
+                "{name}/{key} changed rows, origins or audit"
+            );
             if let Some(expected_empty) = &empty_baseline {
                 let actual_empty = serde_json::to_value(run(&cfg, &empty)?)?;
                 assert_eq!(
@@ -784,11 +830,19 @@ fn active_table_parameters_stay_shown_and_still_change_results() -> Result<()> {
                 cfg.get(k).and_then(Value::as_str).unwrap_or("")
             })
         };
-        assert_eq!(state(&base), ParameterState::Shown, "{name}/{key} inactive before");
+        assert_eq!(
+            state(&base),
+            ParameterState::Shown,
+            "{name}/{key} inactive before"
+        );
         let before = transform(kind, &base, &input, None, &Default::default())?;
         let mut changed = base;
         changed[key] = alt;
-        assert_eq!(state(&changed), ParameterState::Shown, "{name}/{key} inactive after");
+        assert_eq!(
+            state(&changed),
+            ParameterState::Shown,
+            "{name}/{key} inactive after"
+        );
         let after = transform(kind, &changed, &input, None, &Default::default())?;
         assert_ne!(
             serde_json::to_value(&after)?,
@@ -863,11 +917,19 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
         )?;
         nodes.insert(kind, id);
     }
-    ws.inspect_workflow(&graph).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+    ws.inspect_workflow(&graph)
+        .map_err(|e| anyhow::anyhow!("{}", e.message))?;
     let project_snapshot = ws.current_project.as_ref().unwrap();
-    session.execute(SaveProject, &project_snapshot.workflow_patch(&graph), |_| {})?;
+    session.execute(
+        SaveProject,
+        &project_snapshot.workflow_patch(&graph),
+        |_| {},
+    )?;
     let request = json!({"project_id":project,"run_mode":"full","execution_mode":"rust"});
-    ws = session.execute(RunWorkflow, &request, |_| {})?.workspace.unwrap();
+    ws = session
+        .execute(RunWorkflow, &request, |_| {})?
+        .workspace
+        .unwrap();
 
     let workflow_states = [
         "fill_flag",
@@ -896,7 +958,8 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
             .spec()
             .out;
         // Reset every node to a valid baseline config before selecting this state.
-        let reset_and_set = |graph: &mut textflow_core::workflow::Workflow, config: &serde_json::Value| {
+        let reset_and_set = |graph: &mut textflow_core::workflow::Workflow,
+                             config: &serde_json::Value| {
             for (other, other_id) in &nodes {
                 graph.node_mut(other_id).unwrap().config = defaults[other].clone();
             }
@@ -904,7 +967,9 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
         };
         let mut graph = ws.workflow().unwrap().clone();
         reset_and_set(&mut graph, base);
-        let before_inspect = ws.inspect_workflow(&graph).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let before_inspect = ws
+            .inspect_workflow(&graph)
+            .map_err(|e| anyhow::anyhow!("{}", e.message))?;
         let before_binding = &before_inspect.bindings.nodes[&id];
         assert!(before_binding.notices.is_empty(), "{name}");
         let before_active: BTreeMap<String, bool> = before_binding
@@ -916,14 +981,20 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
         let before_inputs = serde_json::to_value(&before_binding.inputs)?;
         let snapshot = ws.current_project.as_ref().unwrap();
         session.execute(SaveProject, &snapshot.workflow_patch(&graph), |_| {})?;
-        ws = session.execute(RunWorkflow, &request, |_| {})?.workspace.unwrap();
+        ws = session
+            .execute(RunWorkflow, &request, |_| {})?
+            .workspace
+            .unwrap();
         assert_eq!(
             ws.current_project.as_ref().unwrap().latest().unwrap()["status"],
             "completed",
             "{name} baseline run"
         );
-        let baseline_value =
-            session.call(LoadResult, &json!({"project_id":project,"key":result_key}), |_| {})?;
+        let baseline_value = session.call(
+            LoadResult,
+            &json!({"project_id":project,"key":result_key}),
+            |_| {},
+        )?;
         let baseline_rows = baseline_value["rows"].clone();
 
         for (key, alt) in variants {
@@ -932,7 +1003,9 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
             reset_and_set(&mut graph, base);
             graph.node_mut(&id).unwrap().config[*key] = alt.clone();
             let cfg = graph.node(&id).unwrap().config.clone();
-            let inspect = ws.inspect_workflow(&graph).map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            let inspect = ws
+                .inspect_workflow(&graph)
+                .map_err(|e| anyhow::anyhow!("{}", e.message))?;
             let binding = &inspect.bindings.nodes[&id];
             assert!(binding.notices.is_empty(), "{name}/{key}");
             for p in &binding.parameters {
@@ -961,7 +1034,10 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
                 .iter()
                 .map(|p| (p.key.clone(), p.active))
                 .collect();
-            assert_eq!(after_active, before_active, "{name}/{key} plan active flags changed");
+            assert_eq!(
+                after_active, before_active,
+                "{name}/{key} plan active flags changed"
+            );
             assert_eq!(
                 serde_json::to_value(&binding.outputs)?,
                 before_outputs,
@@ -974,27 +1050,51 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
             );
             let snapshot = ws.current_project.as_ref().unwrap();
             session.execute(SaveProject, &snapshot.workflow_patch(&graph), |_| {})?;
-            ws = session.execute(RunWorkflow, &request, |_| {})?.workspace.unwrap();
+            ws = session
+                .execute(RunWorkflow, &request, |_| {})?
+                .workspace
+                .unwrap();
             assert_eq!(
                 ws.current_project.as_ref().unwrap().latest().unwrap()["status"],
                 "completed",
                 "{name}/{key} run"
             );
-            let actual_value =
-                session.call(LoadResult, &json!({"project_id":project,"key":result_key}), |_| {})?;
+            let actual_value = session.call(
+                LoadResult,
+                &json!({"project_id":project,"key":result_key}),
+                |_| {},
+            )?;
             let actual_rows = actual_value["rows"].clone();
-            assert_eq!(actual_rows, baseline_rows, "{name}/{key} changed workflow result table");
+            assert_eq!(
+                actual_rows, baseline_rows,
+                "{name}/{key} changed workflow result table"
+            );
         }
     }
-    assert!(checks >= 18, "expected all inactive parameter checks, got {checks}");
+    assert!(
+        checks >= 18,
+        "expected all inactive parameter checks, got {checks}"
+    );
     let reopened = session
         .execute(OpenProject, &json!({"project_id":project}), |_| {})?
         .workspace
         .context("reopen failed")?;
-    let latest = reopened.current_project.as_ref().unwrap().latest().context("missing latest run")?;
+    let latest = reopened
+        .current_project
+        .as_ref()
+        .unwrap()
+        .latest()
+        .context("missing latest run")?;
     assert_eq!(latest["status"], "completed");
     assert_eq!(
-        reopened.current_project.as_ref().unwrap().workflow().unwrap().nodes.len(),
+        reopened
+            .current_project
+            .as_ref()
+            .unwrap()
+            .workflow()
+            .unwrap()
+            .nodes
+            .len(),
         nodes.len() + 1
     );
     Ok(())

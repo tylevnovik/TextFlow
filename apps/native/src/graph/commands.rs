@@ -1144,11 +1144,12 @@ mod tests {
         );
     }
 
-#[test]
-    fn table_transform_editor_matches_plan_active_tiers_defaults_and_values() -> anyhow::Result<()> {
+    #[test]
+    fn table_transform_editor_matches_plan_active_tiers_defaults_and_values() -> anyhow::Result<()>
+    {
         use super::{CatalogEntry, fields};
-        use anyhow::Context;
         use crate::forms::{Form, Item};
+        use anyhow::Context;
         use serde_json::{Value, json};
         use textflow_core::engine::{Action::*, Config, Session};
         use textflow_core::views::TableTransform as Step;
@@ -1263,7 +1264,10 @@ mod tests {
             let mut items = fields::items(def, cfg, None);
             let keys: Vec<&str> = items.iter().map(|item| item.key.as_str()).collect();
             let params: Vec<&str> = def.params.iter().map(|p| p.param_id.as_str()).collect();
-            assert_eq!(keys, params, "{name} editor controls differ from catalog params");
+            assert_eq!(
+                keys, params,
+                "{name} editor controls differ from catalog params"
+            );
             controls.append(&mut items);
             let end = controls.len();
             let mut form = Form::new("", controls).node(def.kind.as_str(), false, end, vec![]);
@@ -1319,7 +1323,10 @@ mod tests {
                         .iter()
                         .find(|p| p.key == *key)
                         .with_context(|| format!("{name}/{key} missing plan parameter"))?;
-                    assert_eq!(planned.active, *active, "{name}/{key} plan active vs editor");
+                    assert_eq!(
+                        planned.active, *active,
+                        "{name}/{key} plan active vs editor"
+                    );
                     assert_eq!(planned.level, tier.label(), "{name}/{key} plan level");
                     assert_eq!(
                         planned.condition.is_empty(),
@@ -1361,9 +1368,9 @@ mod tests {
                 &ws.port_compatibility,
             )?;
             let cfg = graph.node(&id).unwrap().config.clone();
-            let inspected = ws
-                .inspect_workflow(&graph)
-                .map_err(|error| anyhow::anyhow!("{name}: {} at {:?}", error.message, error.node_id))?;
+            let inspected = ws.inspect_workflow(&graph).map_err(|error| {
+                anyhow::anyhow!("{name}: {} at {:?}", error.message, error.node_id)
+            })?;
             let binding = &inspected.bindings.nodes[&id];
             check(def, &cfg, Some(binding), &name)?;
         }
