@@ -38,7 +38,7 @@ fn hex(bytes: &[u8]) -> String {
 
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     if sorted.is_empty() {
-        return 0.
+        return 0.;
     }
     let rank = ((sorted.len() as f64 - 1.) * p).round() as usize;
     sorted[rank.min(sorted.len() - 1)]
@@ -83,7 +83,10 @@ fn project_dir(workspace: &Path, project_id: &str) -> Result<PathBuf> {
             }
         }
     }
-    anyhow::bail!("project {project_id} not found under {}", projects.display())
+    anyhow::bail!(
+        "project {project_id} not found under {}",
+        projects.display()
+    )
 }
 
 fn read_manifest(dir: &Path) -> Result<(Vec<u8>, Value)> {
@@ -148,14 +151,22 @@ fn build(workspace: &Path, runs: usize) -> Result<Value> {
         .context("bundled mixed project unavailable")?
         .id
         .clone();
-    session.execute(Action::OpenProject, &json!({"project_id":project_id}), |_| {})?;
+    session.execute(
+        Action::OpenProject,
+        &json!({"project_id":project_id}),
+        |_| {},
+    )?;
     let request = json!({"project_id":project_id,"run_mode":"incremental","execution_mode":"rust"});
     let mut ws = session
         .execute(Action::RunWorkflow, &request, |_| {})?
         .workspace
         .context("first run did not return workspace")?;
     ensure!(
-        ws.current_project.as_ref().unwrap().latest().context("missing run")?["status"]
+        ws.current_project
+            .as_ref()
+            .unwrap()
+            .latest()
+            .context("missing run")?["status"]
             == "completed",
         "first run incomplete"
     );
@@ -178,7 +189,11 @@ fn build(workspace: &Path, runs: usize) -> Result<Value> {
             .context("run did not return workspace")?;
         let current = ws.current_project.as_ref().context("missing project")?;
         let run = current.latest().context("missing latest run")?;
-        ensure!(run["status"] == "completed", "run {index} incomplete: {:?}", run["error"]);
+        ensure!(
+            run["status"] == "completed",
+            "run {index} incomplete: {:?}",
+            run["error"]
+        );
         ensure!(
             current.run_history.len() == index + 1,
             "unexpected run history length {} after run {index}",
@@ -221,10 +236,7 @@ fn stats(workspace: &Path, project_id: &str) -> Result<Value> {
         .iter()
         .filter(|a| a.get("origins_binding_sha256").is_some())
         .count();
-    let db = Connection::open_with_flags(
-        dir.join("project.db"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
+    let db = Connection::open_with_flags(dir.join("project.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let payload_bytes: i64 = db.query_row(
         "SELECT coalesce(sum(length(payload_json_gz)),0) FROM artifacts",
         [],
@@ -236,7 +248,8 @@ fn stats(workspace: &Path, project_id: &str) -> Result<Value> {
         [],
         |r| r.get(0),
     )?;
-    let corpus_docs: i64 = db.query_row("SELECT count(*) FROM corpus_documents", [], |r| r.get(0))?;
+    let corpus_docs: i64 =
+        db.query_row("SELECT count(*) FROM corpus_documents", [], |r| r.get(0))?;
     Ok(json!({
         "project_id": project_id,
         "documents": corpus_docs,
@@ -259,7 +272,9 @@ fn measure_manifest(workspace: &Path, project_id: &str, iterations: usize) -> Re
     let path = dir.join("project.json");
     let bytes = fs::read(&path)?;
     let digest = Sha256::digest(&bytes);
+    let first_start = Instant::now();
     let first_parse = serde_json::from_slice::<Value>(&bytes)?;
+    let first_parse_ms = millis(first_start);
     let manifest_bytes = bytes.len();
     drop(bytes);
     let mut reads = Vec::with_capacity(iterations);
@@ -281,7 +296,7 @@ fn measure_manifest(workspace: &Path, project_id: &str, iterations: usize) -> Re
         "project_id": project_id,
         "manifest_bytes": manifest_bytes,
         "manifest_sha256": hex(&digest),
-        "manifest_parse_only_ms": 0.0,
+        "manifest_parse_only_ms": first_parse_ms,
         "runs": rows(&first_parse["run_history"]).len(),
         "artifacts": artifact_records(&first_parse).len(),
         "read_ms": summary(reads),
@@ -299,8 +314,13 @@ fn open_project(workspace: &Path, project_id: &str, iterations: usize) -> Result
         |_| {},
     )?;
     let first_ms = millis(start);
-    let first_ws = first.workspace.context("OpenProject did not return workspace")?;
-    let first_project = first_ws.current_project.as_ref().context("missing project")?;
+    let first_ws = first
+        .workspace
+        .context("OpenProject did not return workspace")?;
+    let first_project = first_ws
+        .current_project
+        .as_ref()
+        .context("missing project")?;
     ensure!(first_project.id == project_id, "opened another project");
     let mut warm = Vec::with_capacity(iterations);
     let mut scripts = Vec::with_capacity(iterations);
@@ -312,8 +332,13 @@ fn open_project(workspace: &Path, project_id: &str, iterations: usize) -> Result
             |_| {},
         )?;
         scripts.push(millis(start));
-        let ws = reply.workspace.context("OpenProject did not return workspace")?;
-        ensure!(ws.current_project.as_ref().map(|p| p.id.as_str()) == Some(project_id), "wrong project");
+        let ws = reply
+            .workspace
+            .context("OpenProject did not return workspace")?;
+        ensure!(
+            ws.current_project.as_ref().map(|p| p.id.as_str()) == Some(project_id),
+            "wrong project"
+        );
         warm.push(millis(start));
     }
     Ok(json!({
@@ -333,7 +358,11 @@ fn load_typed(workspace: &Path, project_id: &str, iterations: usize) -> Result<V
         .context("LoadWorkspace returned no workspace")?;
     let cold_ms = millis(start);
     let project = ws.current_project.as_ref().context("no current project")?;
-    ensure!(project.id == project_id, "current project mismatch: {}", project.id);
+    ensure!(
+        project.id == project_id,
+        "current project mismatch: {}",
+        project.id
+    );
     let corpus_docs = ws.corpus.len();
     let runs = project.run_history.len();
     let results = project.result_counts.len();
@@ -344,7 +373,10 @@ fn load_typed(workspace: &Path, project_id: &str, iterations: usize) -> Result<V
             .execute(Action::LoadWorkspace, &json!({}), |_| {})?
             .workspace
             .context("LoadWorkspace returned no workspace")?;
-        ensure!(ws.current_project.as_ref().map(|p| p.id.as_str()) == Some(project_id), "wrong project");
+        ensure!(
+            ws.current_project.as_ref().map(|p| p.id.as_str()) == Some(project_id),
+            "wrong project"
+        );
         black_box(ws);
         warm.push(millis(start));
     }
@@ -361,7 +393,10 @@ fn load_json(workspace: &Path, project_id: &str, iterations: usize) -> Result<Va
     let start = Instant::now();
     let value = session.call(Action::LoadWorkspace, &json!({}), |_| {})?;
     let cold_ms = millis(start);
-    ensure!(value["current_project"]["id"] == project_id, "current project mismatch");
+    ensure!(
+        value["current_project"]["id"] == project_id,
+        "current project mismatch"
+    );
     let bytes = serde_json::to_vec(&value)?.len();
     black_box(&value);
     drop(value);
@@ -399,11 +434,7 @@ fn digest_of(source: &[u8], record: &Value, blob: &[u8]) -> String {
     hex(hash.finalize().as_slice())
 }
 
-fn verify_archive(
-    workspace: &Path,
-    project_id: &str,
-    iterations: usize,
-) -> Result<Value> {
+fn verify_archive(workspace: &Path, project_id: &str, iterations: usize) -> Result<Value> {
     let dir = project_dir(workspace, project_id)?;
     let (_, manifest) = read_manifest(&dir)?;
     let artifacts = artifact_records(&manifest);
@@ -452,9 +483,15 @@ fn verify_archive(
             let payload: Vec<u8> = row.get(5)?;
             let preview: String = row.get(6)?;
             ensure!(run_id == field(record, "run_id"), "run mismatch for {aid}");
-            ensure!(node_id.unwrap_or_default() == field(record, "node_id"), "node mismatch for {aid}");
+            ensure!(
+                node_id.unwrap_or_default() == field(record, "node_id"),
+                "node mismatch for {aid}"
+            );
             ensure!(kind == "table", "kind mismatch for {aid}");
-            ensure!(count == record["row_count"].as_i64().unwrap_or_default(), "count mismatch for {aid}");
+            ensure!(
+                count == record["row_count"].as_i64().unwrap_or_default(),
+                "count mismatch for {aid}"
+            );
             let actual = digest_of(b"table", record, &payload);
             ensure!(
                 actual == field(record, "table_binding_sha256"),
@@ -473,10 +510,10 @@ fn verify_archive(
                 pass_previews += 1;
             }
             if let Some(expected) = record.get("origins_binding_sha256").and_then(Value::as_str) {
-                let bytes: Vec<u8> = origins_query.query_row(
-                    rusqlite::params![&aid, field(record, "run_id")],
-                    |r| r.get(0),
-                )?;
+                let bytes: Vec<u8> = origins_query
+                    .query_row(rusqlite::params![&aid, field(record, "run_id")], |r| {
+                        r.get(0)
+                    })?;
                 let actual = digest_of(b"origins", record, &bytes);
                 ensure!(actual == expected, "origins digest mismatch for {aid}");
                 pass_origin += bytes.len() as u64;
@@ -592,7 +629,10 @@ fn pick_targets(manifest: &Value) -> Result<Vec<Value>> {
         })
         .collect();
     records.sort_by_key(|a| a["row_count"].as_u64().unwrap_or(u64::MAX));
-    ensure!(records.len() >= 4, "need at least four bound table artifacts");
+    ensure!(
+        records.len() >= 4,
+        "need at least four bound table artifacts"
+    );
     Ok(records.into_iter().take(4).collect())
 }
 
@@ -619,7 +659,11 @@ fn preview_load(session: &mut Session, project_id: &str, artifact: &str) -> (boo
 }
 
 fn tamper(workspace: &Path, project_id: &str, copy: &Path) -> Result<Value> {
-    ensure!(!copy.exists(), "copy path must not exist: {}", copy.display());
+    ensure!(
+        !copy.exists(),
+        "copy path must not exist: {}",
+        copy.display()
+    );
     if let Some(parent) = copy.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -635,8 +679,10 @@ fn tamper(workspace: &Path, project_id: &str, copy: &Path) -> Result<Value> {
 
     let mut baseline_session = Session::new(workspace_config(copy)?);
     baseline_session.execute(Action::LoadWorkspace, &json!({}), |_| {})?;
-    let (baseline_payload, baseline_error) = payload_load(&mut baseline_session, project_id, &payload_target);
-    let (baseline_preview, baseline_preview_error) = preview_load(&mut baseline_session, project_id, &preview_target);
+    let (baseline_payload, baseline_error) =
+        payload_load(&mut baseline_session, project_id, &payload_target);
+    let (baseline_preview, baseline_preview_error) =
+        preview_load(&mut baseline_session, project_id, &preview_target);
     ensure!(
         baseline_payload && baseline_preview,
         "untampered copy failed: {baseline_error} / {baseline_preview_error}"
@@ -662,8 +708,14 @@ fn tamper(workspace: &Path, project_id: &str, copy: &Path) -> Result<Value> {
     session.execute(Action::LoadWorkspace, &json!({}), |_| {})?;
     let (ok, error) = payload_load(&mut session, project_id, &payload_target);
     let (control_ok, control_error) = preview_load(&mut session, project_id, &control_target);
-    ensure!(!ok && error.contains("校验失败"), "payload tamper was not rejected: {error}");
-    ensure!(control_ok, "unrelated control artifact failed: {control_error}");
+    ensure!(
+        !ok && error.contains("校验失败"),
+        "payload tamper was not rejected: {error}"
+    );
+    ensure!(
+        control_ok,
+        "unrelated control artifact failed: {control_error}"
+    );
     drop(session);
 
     // 2. Change preview bytes without touching payload bytes.
@@ -682,7 +734,10 @@ fn tamper(workspace: &Path, project_id: &str, copy: &Path) -> Result<Value> {
         !ok_preview && preview_error.contains("预览内容校验失败"),
         "preview tamper was not rejected: {preview_error}"
     );
-    ensure!(ok_payload, "payload of preview-tampered artifact should still load: {payload_error}");
+    ensure!(
+        ok_payload,
+        "payload of preview-tampered artifact should still load: {payload_error}"
+    );
     drop(session);
 
     // 3. Rewrite one manifest binding digest (wrong binding).
@@ -740,41 +795,65 @@ fn main() -> Result<()> {
     match mode.as_str() {
         "build" => {
             let runs = parse_count(&mut args, 40)?;
-            println!("{}", serde_json::to_string_pretty(&build(&workspace, runs)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&build(&workspace, runs)?)?
+            );
         }
         "stats" => {
             let id = args.next().context("missing project id")?;
-            println!("{}", serde_json::to_string_pretty(&stats(&workspace, &id)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&stats(&workspace, &id)?)?
+            );
         }
         "manifest" => {
             let id = args.next().context("missing project id")?;
             let iterations = parse_count(&mut args, 20)?;
-            println!("{}", serde_json::to_string_pretty(&measure_manifest(&workspace, &id, iterations)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&measure_manifest(&workspace, &id, iterations)?)?
+            );
         }
         "open" => {
             let id = args.next().context("missing project id")?;
             let iterations = parse_count(&mut args, 10)?;
-            println!("{}", serde_json::to_string_pretty(&open_project(&workspace, &id, iterations)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&open_project(&workspace, &id, iterations)?)?
+            );
         }
         "typed" => {
             let id = args.next().context("missing project id")?;
             let iterations = parse_count(&mut args, 10)?;
-            println!("{}", serde_json::to_string_pretty(&load_typed(&workspace, &id, iterations)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&load_typed(&workspace, &id, iterations)?)?
+            );
         }
         "json" => {
             let id = args.next().context("missing project id")?;
             let iterations = parse_count(&mut args, 10)?;
-            println!("{}", serde_json::to_string_pretty(&load_json(&workspace, &id, iterations)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&load_json(&workspace, &id, iterations)?)?
+            );
         }
         "verify" => {
             let id = args.next().context("missing project id")?;
             let iterations = parse_count(&mut args, 2)?;
-            println!("{}", serde_json::to_string_pretty(&verify_archive(&workspace, &id, iterations)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&verify_archive(&workspace, &id, iterations)?)?
+            );
         }
         "tamper" => {
             let id = args.next().context("missing project id")?;
             let copy = PathBuf::from(args.next().context("missing copied workspace")?);
-            println!("{}", serde_json::to_string_pretty(&tamper(&workspace, &id, &copy)?)?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&tamper(&workspace, &id, &copy)?)?
+            );
         }
         _ => anyhow::bail!("unknown mode {mode}"),
     }
