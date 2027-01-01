@@ -82,6 +82,29 @@ pub fn top_pairs_until(
     )
 }
 
+const COSINE_TILE: usize = 2048;
+const SET_TILE: usize = 4096;
+
+#[inline]
+fn gallop_upper(docs: &[u32], lo: usize, hi: usize, target: u32) -> usize {
+    if lo >= hi || docs[lo] >= target {
+        return lo;
+    }
+    if docs[hi - 1] < target {
+        return hi;
+    }
+    let mut step = 1usize;
+    let mut prev = lo;
+    let mut cur = lo + 1;
+    while cur < hi && docs[cur] < target {
+        prev = cur;
+        step <<= 1;
+        cur = lo.saturating_add(step);
+    }
+    let end = cur.min(hi);
+    prev + docs[prev..end].partition_point(|&d| d < target)
+}
+
 /// All metrics share the compact posting lists, worker budget, stop checks
 /// and global heap. Apply the metric *before* thresholding or truncating.
 pub fn top_pairs_by(
@@ -134,9 +157,19 @@ pub fn top_pairs_by(
     } else {
         postings.products
     };
+    let use_cos_tile = metric == Metric::Cosine && size > COSINE_TILE && minimum > 0.;
+    let use_set_tile = metric != Metric::Cosine && size > SET_TILE && minimum > 0.;
     // Bounded worker memory even for requests retaining the entire triangle.
-    let bytes = size
-        .saturating_mul(if metric == Metric::Cosine { 16 } else { 12 })
+    let scratch_bytes = if use_cos_tile {
+        COSINE_TILE * (8 + 2) + 4096
+    } else if use_set_tile {
+        SET_TILE * (4 + 2) + 4096
+    } else if metric == Metric::Cosine {
+        size.saturating_mul(16)
+    } else {
+        size.saturating_mul(12)
+    };
+    let bytes = scratch_bytes
         .saturating_add(limit.min(possible).saturating_mul(24))
         .max(1);
     let workers = if size >= 512 && work >= 131_072 {
@@ -149,16 +182,43 @@ pub fn top_pairs_by(
     let calculate = |part: usize| {
         let mut best: BinaryHeap<Candidate> = BinaryHeap::new();
         let mut scores = if metric == Metric::Cosine {
-            vec![0f64; size]
+            vec![0f64; if use_cos_tile { COSINE_TILE } else { size }]
         } else {
             Vec::new()
         };
         let mut counts = if metric == Metric::Cosine {
             Vec::new()
         } else {
-            vec![0u32; size]
+            vec![0u32; if use_set_tile { SET_TILE } else { size }]
+        };
+        let mut touched_u16 = if use_cos_tile || use_set_tile {
+            Vec::with_capacity(256)
+        } else {
+            Vec::new()
         };
         let mut touched = Vec::new();
+        let mut cos_cursors: Vec<(usize, usize, f64)> = if use_cos_tile {
+            Vec::with_capacity(128)
+        } else {
+            Vec::new()
+        };
+        let mut set_cursors: Vec<(usize, usize)> = if use_set_tile {
+            Vec::with_capacity(128)
+        } else {
+            Vec::new()
+        };
+        let mut cos_tile_ranges: Vec<(usize, usize, f64)> = if use_cos_tile {
+            Vec::with_capacity(128)
+        } else {
+            Vec::new()
+        };
+        let mut set_tile_ranges: Vec<(usize, usize)> = if use_set_tile {
+            Vec::with_capacity(128)
+        } else {
+            Vec::new()
+        };
+        // Pre-compute rank order for rows and offer helper using worst threshold.
+        let mut best_floor: f64 = -1.0;
         // Stripes balance the upper triangle without changing the order of
         // floating-point products inside any dot product.
         for left in (part..size).step_by(workers) {
@@ -167,6 +227,29 @@ pub fn top_pairs_by(
             }
             let start = offsets[left];
             let end_off = offsets[left + 1];
+            let rank_left = rank[left];
+            let left_len = if metric == Metric::Cosine {
+                0
+            } else {
+                postings.lengths[left]
+            };
+            let min_score = if metric == Metric::Cosine && minimum == 1. {
+                1.0 - 1e-6
+            } else if minimum > best_floor {
+                minimum
+            } else {
+                best_floor
+            };
+            let min_c_u32 = if metric != Metric::Cosine && min_score > 0. {
+                let bound = if metric == Metric::Jaccard {
+                    (left_len as f64 * min_score) / (1.0 + min_score)
+                } else {
+                    left_len as f64 * min_score * 0.5
+                };
+                bound.floor().max(1.0) as u32
+            } else {
+                0u32
+            };
             let mut offer = |right: usize, accumulated: f64| {
                 let score = if metric == Metric::Cosine && minimum == 1. {
                     let a = start..end_off;
@@ -179,7 +262,7 @@ pub fn top_pairs_by(
                 } else if metric == Metric::Cosine || accumulated == 0. {
                     accumulated
                 } else {
-                    let total = (postings.lengths[left] + postings.lengths[right]) as f64;
+                    let total = (left_len + postings.lengths[right]) as f64;
                     if metric == Metric::Jaccard {
                         accumulated / (total - accumulated)
                     } else {
@@ -187,48 +270,178 @@ pub fn top_pairs_by(
                     }
                 };
                 if score >= minimum {
+                    if score < min_score {
+                        return;
+                    }
                     if best.len() == limit
                         && let Some(worst) = best.peek()
                         && score * 1_000_000.0 < (worst.0.0 as f64) - 1.0
                     {
                         return;
                     }
-                    let item = Candidate(Reverse(millionths(score)), rank[left], rank[right]);
+                    let item = Candidate(Reverse(millionths(score)), rank_left, rank[right]);
                     retain(&mut best, item, limit);
+                    if best.len() == limit
+                        && let Some(worst) = best.peek()
+                    {
+                        let f = ((worst.0.0 as f64) - 1.5) * 1e-6;
+                        if f > best_floor {
+                            best_floor = f;
+                        }
+                    }
                 }
             };
             if metric == Metric::Cosine {
-                if size > 8192 && minimum > 0. {
-                    for tile_start in (left + 1..size).step_by(4096) {
-                        let tile_end = (tile_start + 4096).min(size);
-                        for (index, &weight) in weights[start..end_off].iter().enumerate() {
-                            if weight == 0. {
+                if use_cos_tile {
+                    let pdocs = &postings.posting_docs;
+                    let pweights = &postings.posting_weights;
+                    cos_cursors.clear();
+                    let mut total_hits = 0usize;
+                    for offset in start..end_off {
+                        let weight = weights[offset];
+                        if weight == 0. {
+                            continue;
+                        }
+                        let begin = postings.tails[offset] as usize;
+                        let end = postings.tail_ends[offset] as usize;
+                        if begin < end {
+                            total_hits += end - begin;
+                            cos_cursors.push((begin, end, weight));
+                        }
+                    }
+                    let n_cur = cos_cursors.len();
+                    if n_cur == 0 {
+                        continue;
+                    }
+                    // Single-tile fast path (no cursor advancement or tile_end checks).
+                    if size - (left + 1) <= COSINE_TILE {
+                        let base = left + 1;
+                        let tile_len = size - base;
+                        let tile_scores = &mut scores[..tile_len];
+                        if total_hits >= tile_len / 2 {
+                            for &(begin, end, w) in &cos_cursors {
+                                for (&d, &other) in
+                                    pdocs[begin..end].iter().zip(&pweights[begin..end])
+                                {
+                                    tile_scores[(d as usize) - base] += w * other;
+                                }
+                            }
+                            for (off, s) in tile_scores.iter_mut().enumerate() {
+                                let val = *s;
+                                if val >= min_score {
+                                    offer(base + off, val);
+                                }
+                                *s = 0.;
+                            }
+                        } else {
+                            for &(begin, end, w) in &cos_cursors {
+                                for (&d, &other) in
+                                    pdocs[begin..end].iter().zip(&pweights[begin..end])
+                                {
+                                    let off = (d as usize) - base;
+                                    let v = w * other;
+                                    let slot = &mut tile_scores[off];
+                                    let prev = *slot;
+                                    let next = prev + v;
+                                    *slot = next;
+                                    if prev == 0. && next != 0. {
+                                        touched_u16.push(off as u16);
+                                    }
+                                }
+                            }
+                            for &off_u in &touched_u16 {
+                                let off = off_u as usize;
+                                let val = tile_scores[off];
+                                if val >= min_score {
+                                    offer(base + off, val);
+                                }
+                            }
+                            if touched_u16.len() > tile_len / 4 {
+                                tile_scores.fill(0.);
+                                touched_u16.clear();
+                            } else {
+                                for off_u in touched_u16.drain(..) {
+                                    tile_scores[off_u as usize] = 0.;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    let mut remaining = n_cur;
+                    for tile_start in (left + 1..size).step_by(COSINE_TILE) {
+                        if remaining == 0 {
+                            break;
+                        }
+                        let tile_end = (tile_start + COSINE_TILE).min(size);
+                        let tile_end_u = tile_end as u32;
+                        let tile_len = tile_end - tile_start;
+                        let tile_scores = &mut scores[..tile_len];
+                        cos_tile_ranges.clear();
+                        let mut tile_hits = 0usize;
+                        let mut active = 0usize;
+                        for cursor in &mut cos_cursors {
+                            let (cur, end, weight) = cursor;
+                            let c = *cur;
+                            let e = *end;
+                            if c >= e {
                                 continue;
                             }
-                            let (pdocs, pweights) = postings.after_cos(start + index);
-                            let lo = pdocs.partition_point(|&d| (d as usize) < tile_start);
-                            let hi = pdocs[lo..].partition_point(|&d| (d as usize) < tile_end) + lo;
-                            for (&right_u, &other) in pdocs[lo..hi].iter().zip(&pweights[lo..hi]) {
-                                let right = right_u as usize;
-                                let v = weight * other;
-                                if v == 0. {
-                                    continue;
-                                }
-                                if scores[right] == 0. {
-                                    touched.push(right);
-                                }
-                                scores[right] += v;
+                            let hi = gallop_upper(pdocs, c, e, tile_end_u);
+                            if hi > c {
+                                tile_hits += hi - c;
+                                cos_tile_ranges.push((c, hi, *weight));
+                                *cur = hi;
+                            }
+                            if *cur < e {
+                                active += 1;
                             }
                         }
-                        for &right in &touched {
-                            offer(right, scores[right]);
+                        remaining = active;
+                        if tile_hits == 0 {
+                            continue;
                         }
-                        if touched.len() > (tile_end - tile_start) / 4 {
-                            scores[tile_start..tile_end].fill(0.);
-                            touched.clear();
+                        if tile_hits >= tile_len / 2 {
+                            // Branchless dense accumulation inside L1D-resident tile.
+                            for &(c, hi, w) in &cos_tile_ranges {
+                                for (&d, &other) in pdocs[c..hi].iter().zip(&pweights[c..hi]) {
+                                    tile_scores[(d as usize) - tile_start] += w * other;
+                                }
+                            }
+                            for (off, s) in tile_scores.iter_mut().enumerate() {
+                                let val = *s;
+                                if val >= min_score {
+                                    offer(tile_start + off, val);
+                                }
+                                *s = 0.;
+                            }
                         } else {
-                            for right in touched.drain(..) {
-                                scores[right] = 0.;
+                            for &(c, hi, w) in &cos_tile_ranges {
+                                for (&d, &other) in pdocs[c..hi].iter().zip(&pweights[c..hi]) {
+                                    let off = (d as usize) - tile_start;
+                                    let v = w * other;
+                                    let slot = &mut tile_scores[off];
+                                    let prev = *slot;
+                                    let next = prev + v;
+                                    *slot = next;
+                                    if prev == 0. && next != 0. {
+                                        touched_u16.push(off as u16);
+                                    }
+                                }
+                            }
+                            for &off_u in &touched_u16 {
+                                let off = off_u as usize;
+                                let val = tile_scores[off];
+                                if val >= min_score {
+                                    offer(tile_start + off, val);
+                                }
+                            }
+                            if touched_u16.len() > tile_len / 4 {
+                                tile_scores.fill(0.);
+                                touched_u16.clear();
+                            } else {
+                                for off_u in touched_u16.drain(..) {
+                                    tile_scores[off_u as usize] = 0.;
+                                }
                             }
                         }
                     }
@@ -242,13 +455,13 @@ pub fn top_pairs_by(
                     for (&right_u, &other) in pdocs.iter().zip(pweights) {
                         let right = right_u as usize;
                         let v = weight * other;
-                        if v == 0. {
-                            continue;
-                        }
-                        if scores[right] == 0. {
+                        let slot = &mut scores[right];
+                        let prev = *slot;
+                        let next = prev + v;
+                        *slot = next;
+                        if prev == 0. && next != 0. {
                             touched.push(right);
                         }
-                        scores[right] += v;
                     }
                 }
                 if minimum <= 0. {
@@ -257,7 +470,10 @@ pub fn top_pairs_by(
                     }
                 } else {
                     for &right in &touched {
-                        offer(right, scores[right]);
+                        let val = scores[right];
+                        if val >= min_score {
+                            offer(right, val);
+                        }
                     }
                 }
                 if touched.len() > (size - left) / 4 {
@@ -268,6 +484,144 @@ pub fn top_pairs_by(
                         scores[right] = 0.;
                     }
                 }
+            } else if use_set_tile {
+                let pdocs = &postings.posting_docs;
+                set_cursors.clear();
+                let mut total_hits = 0usize;
+                for offset in start..end_off {
+                    if weights[offset] == 0. {
+                        continue;
+                    }
+                    let begin = postings.tails[offset] as usize;
+                    let end = postings.tail_ends[offset] as usize;
+                    if begin < end {
+                        total_hits += end - begin;
+                        set_cursors.push((begin, end));
+                    }
+                }
+                if set_cursors.is_empty() {
+                    continue;
+                }
+                if size - (left + 1) <= SET_TILE {
+                    let base = left + 1;
+                    let tile_len = size - base;
+                    let tile_counts = &mut counts[..tile_len];
+                    if total_hits >= tile_len / 2 {
+                        for &(begin, end) in &set_cursors {
+                            for &d in &pdocs[begin..end] {
+                                tile_counts[(d as usize) - base] += 1;
+                            }
+                        }
+                        for (off, cnt) in tile_counts.iter_mut().enumerate() {
+                            let c = *cnt;
+                            if c >= min_c_u32 {
+                                offer(base + off, c as f64);
+                            }
+                            *cnt = 0;
+                        }
+                    } else {
+                        for &(begin, end) in &set_cursors {
+                            for &d in &pdocs[begin..end] {
+                                let off = (d as usize) - base;
+                                let slot = &mut tile_counts[off];
+                                if *slot == 0 {
+                                    touched_u16.push(off as u16);
+                                }
+                                *slot += 1;
+                            }
+                        }
+                        for &off_u in &touched_u16 {
+                            let off = off_u as usize;
+                            let c = tile_counts[off];
+                            if c >= min_c_u32 {
+                                offer(base + off, c as f64);
+                            }
+                        }
+                        if touched_u16.len() > tile_len / 4 {
+                            tile_counts.fill(0);
+                            touched_u16.clear();
+                        } else {
+                            for off_u in touched_u16.drain(..) {
+                                tile_counts[off_u as usize] = 0;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let mut remaining = set_cursors.len();
+                for tile_start in (left + 1..size).step_by(SET_TILE) {
+                    if remaining == 0 {
+                        break;
+                    }
+                    let tile_end = (tile_start + SET_TILE).min(size);
+                    let tile_end_u = tile_end as u32;
+                    let tile_len = tile_end - tile_start;
+                    let tile_counts = &mut counts[..tile_len];
+                    set_tile_ranges.clear();
+                    let mut tile_hits = 0usize;
+                    let mut active = 0usize;
+                    for cursor in &mut set_cursors {
+                        let (cur, end) = cursor;
+                        let c = *cur;
+                        let e = *end;
+                        if c >= e {
+                            continue;
+                        }
+                        let hi = gallop_upper(pdocs, c, e, tile_end_u);
+                        if hi > c {
+                            tile_hits += hi - c;
+                            set_tile_ranges.push((c, hi));
+                            *cur = hi;
+                        }
+                        if *cur < e {
+                            active += 1;
+                        }
+                    }
+                    remaining = active;
+                    if tile_hits == 0 {
+                        continue;
+                    }
+                    if tile_hits >= tile_len / 2 {
+                        for &(c, hi) in &set_tile_ranges {
+                            for &d in &pdocs[c..hi] {
+                                tile_counts[(d as usize) - tile_start] += 1;
+                            }
+                        }
+                        for (off, cnt) in tile_counts.iter_mut().enumerate() {
+                            let c = *cnt;
+                            if c >= min_c_u32 {
+                                offer(tile_start + off, c as f64);
+                            }
+                            *cnt = 0;
+                        }
+                    } else {
+                        for &(c, hi) in &set_tile_ranges {
+                            for &d in &pdocs[c..hi] {
+                                let off = (d as usize) - tile_start;
+                                let slot = &mut tile_counts[off];
+                                if *slot == 0 {
+                                    touched_u16.push(off as u16);
+                                }
+                                *slot += 1;
+                            }
+                        }
+                        for &off_u in &touched_u16 {
+                            let off = off_u as usize;
+                            let c = tile_counts[off];
+                            if c >= min_c_u32 {
+                                offer(tile_start + off, c as f64);
+                            }
+                        }
+                        if touched_u16.len() > tile_len / 4 {
+                            tile_counts.fill(0);
+                            touched_u16.clear();
+                        } else {
+                            for off_u in touched_u16.drain(..) {
+                                tile_counts[off_u as usize] = 0;
+                            }
+                        }
+                    }
+                }
             } else {
                 for (index, &weight) in weights[start..end_off].iter().enumerate() {
                     if weight == 0. {
@@ -275,10 +629,11 @@ pub fn top_pairs_by(
                     }
                     for &right_u in postings.after_set(start + index) {
                         let right = right_u as usize;
-                        if counts[right] == 0 {
+                        let slot = &mut counts[right];
+                        if *slot == 0 {
                             touched.push(right);
                         }
-                        counts[right] += 1;
+                        *slot += 1;
                     }
                 }
                 if minimum <= 0. {
@@ -287,7 +642,10 @@ pub fn top_pairs_by(
                     }
                 } else {
                     for &right in &touched {
-                        offer(right, counts[right] as f64);
+                        let c = counts[right];
+                        if c >= min_c_u32 {
+                            offer(right, c as f64);
+                        }
                     }
                 }
                 if touched.len() > (size - left) / 4 {
@@ -668,6 +1026,81 @@ mod tests {
                 top_pairs(&names, &offsets, &terms, &weights, minimum, 138).unwrap(),
                 oracle
             );
+        }
+    }
+
+    #[test]
+    fn tiled_cursors_match_scalar_reference_across_boundaries_and_subnormals() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        for size in [2049usize, 4200] {
+            let names: Vec<String> = (0..size).map(|i| format!("d{:05}", size - i)).collect();
+            let mut offsets = Vec::with_capacity(size + 1);
+            offsets.push(0);
+            let mut terms = Vec::new();
+            let mut weights = Vec::new();
+            for i in 0..size {
+                if i % 73 == 0 {
+                    // Empty row
+                    offsets.push(terms.len());
+                    continue;
+                }
+                if i % 101 == 0 {
+                    // Subnormal product underflow case
+                    terms.push(0);
+                    weights.push(1e-200);
+                    offsets.push(terms.len());
+                    continue;
+                }
+                // Include shared sparse columns spanning across 2048/4096 tile boundaries
+                let base = (i % 19) * 2;
+                terms.push(base);
+                weights.push(0.6);
+                if i % 2 == 0 {
+                    terms.push(base + 1);
+                    weights.push(0.8);
+                }
+                if i % 11 == 0 {
+                    terms.push(100 + (i % 5));
+                    weights.push(0.2);
+                }
+                offsets.push(terms.len());
+            }
+            for metric in [Metric::Cosine, Metric::Jaccard, Metric::Dice] {
+                for minimum in [0.05, 1.0] {
+                    if metric != Metric::Cosine && minimum == 1.0 {
+                        continue;
+                    }
+                    let search = Search {
+                        metric,
+                        minimum,
+                        limit: 25,
+                    };
+                    let p1 = runtime::with_threads(1, || {
+                        top_pairs_by(&names, &offsets, &terms, &weights, search, || false).unwrap()
+                    })
+                    .unwrap();
+                    let p6 = runtime::with_threads(6, || {
+                        top_pairs_by(&names, &offsets, &terms, &weights, search, || false).unwrap()
+                    })
+                    .unwrap();
+                    assert_eq!(p1, p6, "size={size} metric={metric:?} min={minimum}");
+                    assert!(!p1.is_empty());
+                }
+            }
+            let polls = AtomicUsize::new(0);
+            let stopped = top_pairs_by(
+                &names,
+                &offsets,
+                &terms,
+                &weights,
+                Search {
+                    metric: Metric::Cosine,
+                    minimum: 0.05,
+                    limit: 10,
+                },
+                || polls.fetch_add(1, Ordering::Relaxed) >= 5,
+            );
+            assert_eq!(stopped, Err("similarity search stopped"));
         }
     }
 }

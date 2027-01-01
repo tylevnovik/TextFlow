@@ -5,75 +5,186 @@ use super::{
     Fit, Training,
     sparse::{Csr, initial},
 };
+use rayon::prelude::*;
+use std::ops::Range;
+use textflow_kernels::runtime;
 
-fn gram(matrix: &[f64], k: usize, scratch: &mut [f64]) -> Vec<f64> {
-    let mut result = vec![0.; k * k];
-    let rows = matrix.len() / k;
-    let kk = k * k;
-    if rows >= 1024 {
-        let block = 512 * k;
-        let n_blocks = rows.div_ceil(512);
-        let used = &mut scratch[..n_blocks * kk];
-        let accumulate = |(chunk, local): (&[f64], &mut [f64])| {
-            local.fill(0.0);
-            for row in chunk.chunks_exact(k) {
-                for i in 0..k {
-                    let ri = row[i];
-                    let out = &mut local[i * k + i..i * k + k];
-                    for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
-                        *dst += ri * rj;
+#[inline]
+fn gram_accumulate_const<const K: usize>(chunk: &[f64], local: &mut [f64]) {
+    local.fill(0.0);
+    for row in chunk.as_chunks::<K>().0.iter() {
+        for i in 0..K {
+            let ri = row[i];
+            let out = &mut local[i * K + i..i * K + K];
+            for (dst, &rj) in out.iter_mut().zip(&row[i..K]) {
+                *dst += ri * rj;
+            }
+        }
+    }
+}
+
+fn gram_accumulate(chunk: &[f64], k: usize, local: &mut [f64]) {
+    macro_rules! dispatch {
+        ($($n:literal),+) => {
+            match k {
+                $($n => gram_accumulate_const::<$n>(chunk, local),)+
+                _ => {
+                    local.fill(0.0);
+                    for row in chunk.chunks_exact(k) {
+                        for i in 0..k {
+                            let ri = row[i];
+                            let out = &mut local[i * k + i..i * k + k];
+                            for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
+                                *dst += ri * rj;
+                            }
+                        }
                     }
                 }
             }
         };
-        if textflow_kernels::runtime::threads() > 1 {
-            use rayon::prelude::*;
-            textflow_kernels::runtime::install(|| {
-                matrix
-                    .par_chunks(block)
-                    .zip(used.par_chunks_exact_mut(kk))
-                    .for_each(accumulate);
-            });
+    }
+    dispatch!(2, 3, 4, 5, 6, 8, 10, 12, 16);
+}
+
+fn gram(matrix: &[f64], k: usize, scratch: &mut [f64], result: &mut [f64], allow_par: bool) {
+    let kk = k * k;
+    let out = &mut result[..kk];
+    out.fill(0.0);
+    let rows = matrix.len() / k;
+    if rows >= 1024 {
+        let block = 512 * k;
+        let n_blocks = rows.div_ceil(512);
+        let used = &mut scratch[..n_blocks * kk];
+        // Parallelize Gram accumulation only when work outweighs Rayon sync overhead.
+        if allow_par && rows * kk >= 262_144 {
+            matrix
+                .par_chunks(block)
+                .zip(used.par_chunks_exact_mut(kk))
+                .for_each(|(chunk, local)| gram_accumulate(chunk, k, local));
         } else {
             matrix
                 .chunks(block)
                 .zip(used.chunks_exact_mut(kk))
-                .for_each(accumulate);
+                .for_each(|(chunk, local)| gram_accumulate(chunk, k, local));
         }
         // Reduce in fixed block order so 1T and NT produce bit-identical results.
         for part in used.chunks_exact(kk) {
-            for (dst, &v) in result.iter_mut().zip(part) {
+            for (dst, &v) in out.iter_mut().zip(part) {
                 *dst += v;
             }
         }
     } else {
-        for row in matrix.chunks_exact(k) {
-            for i in 0..k {
-                let ri = row[i];
-                let out = &mut result[i * k + i..i * k + k];
-                for (dst, &rj) in out.iter_mut().zip(&row[i..k]) {
-                    *dst += ri * rj;
-                }
-            }
-        }
+        gram_accumulate(matrix, k, out);
     }
     for i in 0..k {
         for j in 0..i {
-            result[i * k + j] = result[j * k + i]
+            out[i * k + j] = out[j * k + i];
         }
     }
-    result
 }
 
+#[inline]
+fn update_row_const<const K: usize>(
+    x: &Csr,
+    i: usize,
+    rhs_rows: &[[f64; K]],
+    g_rows: &[[f64; K]],
+    inv_diag: &[f64],
+    row: &mut [f64],
+) -> f64 {
+    let start = x.ends[i];
+    let end = x.ends[i + 1];
+    if start == end {
+        row.fill(0.);
+        return 0.;
+    }
+    let mut right = [0.0f64; K];
+    for (&col, &value) in x.cols[start..end].iter().zip(&x.values[start..end]) {
+        let w = &rhs_rows[col as usize];
+        for t in 0..K {
+            right[t] += value * w[t];
+        }
+    }
+    let mut w_row = [0.0f64; K];
+    w_row.copy_from_slice(&row[..K]);
+    let mut residual = 0.;
+    for a in 0..K {
+        let inv = inv_diag[a];
+        if inv == 0. {
+            w_row[a] = 0.;
+            continue;
+        }
+        let g_row = &g_rows[a];
+        let mut gradient = -right[a];
+        for t in 0..K {
+            gradient += w_row[t] * g_row[t];
+        }
+        if w_row[a] > 0. || gradient < 0. {
+            residual += gradient.abs();
+        }
+        w_row[a] = (w_row[a] - gradient * inv).max(0.);
+    }
+    row.copy_from_slice(&w_row);
+    residual
+}
+
+fn update_row_generic(
+    x: &Csr,
+    i: usize,
+    k: usize,
+    rhs: &[f64],
+    g: &[f64],
+    inv_diag: &[f64],
+    row: &mut [f64],
+) -> f64 {
+    let start = x.ends[i];
+    let end = x.ends[i + 1];
+    if start == end {
+        row.fill(0.);
+        return 0.;
+    }
+    let mut right = [0.; 32];
+    for (&col, &value) in x.cols[start..end].iter().zip(&x.values[start..end]) {
+        let off = col as usize * k;
+        let w = &rhs[off..off + k];
+        for t in 0..k {
+            right[t] += value * w[t];
+        }
+    }
+    let mut residual = 0.;
+    for a in 0..k {
+        let inv = inv_diag[a];
+        if inv == 0. {
+            row[a] = 0.;
+            continue;
+        }
+        let g_row = &g[a * k..a * k + k];
+        let mut gradient = -right[a];
+        for t in 0..k {
+            gradient += row[t] * g_row[t];
+        }
+        if row[a] > 0. || gradient < 0. {
+            residual += gradient.abs();
+        }
+        row[a] = (row[a] - gradient * inv).max(0.);
+    }
+    residual
+}
+
+#[allow(clippy::too_many_arguments)]
 fn update(
     x: &Csr,
+    ranges: &[Range<usize>],
     k: usize,
     rhs: &[f64],
     output: &mut [f64],
     violations: &mut [f64],
     gram_scratch: &mut [f64],
+    g_buf: &mut [f64],
+    allow_par: bool,
 ) {
-    let g = gram(rhs, k, gram_scratch);
+    gram(rhs, k, gram_scratch, g_buf, allow_par);
+    let g = &g_buf[..k * k];
     let mut inv_diag = [0.0f64; 32];
     for a in 0..k {
         let diag = g[a * k + a];
@@ -82,54 +193,21 @@ fn update(
         }
     }
     let work = |i: usize, row: &mut [f64]| -> f64 {
-        if x.ends[i] == x.ends[i + 1] {
-            row.fill(0.);
-            return 0.;
+        macro_rules! dispatch {
+            ($($n:literal),+) => {
+                match k {
+                    $($n => update_row_const::<$n>(x, i, rhs.as_chunks::<$n>().0, g.as_chunks::<$n>().0, &inv_diag, row),)+
+                    _ => update_row_generic(x, i, k, rhs, g, &inv_diag, row),
+                }
+            };
         }
-        let mut right = [0.; 32];
-        for (col, value) in x.row(i) {
-            for (cell, &weight) in right[..k].iter_mut().zip(&rhs[col * k..col * k + k]) {
-                *cell += value * weight;
-            }
-        }
-        let mut residual = 0.;
-        for a in 0..k {
-            let inv = inv_diag[a];
-            if inv == 0. {
-                row[a] = 0.;
-                continue;
-            }
-            let gradient = row
-                .iter()
-                .zip(&g[a * k..a * k + k])
-                .fold(-right[a], |t, (v, s)| t + v * s);
-            if row[a] > 0. || gradient < 0. {
-                residual += gradient.abs();
-            }
-            row[a] = (row[a] - gradient * inv).max(0.);
-        }
-        residual
+        dispatch!(2, 3, 4, 5, 6, 8, 10, 12, 16)
     };
-    if x.values.len() * k >= 48_000 && textflow_kernels::runtime::threads() > 1 {
-        use rayon::prelude::*;
-        let nnz = x.values.len();
-        let target_chunks = (textflow_kernels::runtime::threads() * 4).min(x.len().max(1));
-        let target_nnz = nnz.div_ceil(target_chunks).max(1);
-        let mut ranges = Vec::with_capacity(target_chunks);
-        let mut start = 0usize;
-        let mut start_nnz = 0usize;
-        for i in 1..=x.len() {
-            let cur_nnz = x.ends[i];
-            if i == x.len() || cur_nnz - start_nnz >= target_nnz {
-                ranges.push(start..i);
-                start = i;
-                start_nnz = cur_nnz;
-            }
-        }
+    if !ranges.is_empty() {
         let mut slices = Vec::with_capacity(ranges.len());
         let mut rest_out = output;
         let mut rest_v = violations;
-        for range in &ranges {
+        for range in ranges {
             let rows_n = range.end - range.start;
             let (ho, to) = rest_out.split_at_mut(rows_n * k);
             let (hv, tv) = rest_v.split_at_mut(rows_n);
@@ -137,12 +215,10 @@ fn update(
             rest_out = to;
             rest_v = tv;
         }
-        textflow_kernels::runtime::install(|| {
-            slices.into_par_iter().for_each(|(r0, chunk_out, chunk_v)| {
-                for (off, (row, v)) in chunk_out.chunks_mut(k).zip(chunk_v).enumerate() {
-                    *v = work(r0 + off, row);
-                }
-            });
+        slices.into_par_iter().for_each(|(r0, chunk_out, chunk_v)| {
+            for (off, (row, v)) in chunk_out.chunks_mut(k).zip(chunk_v).enumerate() {
+                *v = work(r0 + off, row);
+            }
         });
     } else {
         for (i, row) in output.chunks_mut(k).enumerate() {
@@ -150,6 +226,7 @@ fn update(
         }
     }
 }
+
 pub(super) fn fit(
     x: &Csr,
     k: usize,
@@ -163,32 +240,57 @@ pub(super) fn fit(
         *v = (*v + 0.05) / scale
     }
     let transposed = x.transpose();
+    let row_ranges = x.balanced_ranges(k);
+    let col_ranges = transposed.balanced_ranges(k);
+    let use_par = runtime::threads() > 1 && (!row_ranges.is_empty() || !col_ranges.is_empty());
     let mut v = vec![0.; x.len() + x.width];
     let max_blocks = x.len().max(x.width).div_ceil(512);
     let mut gram_scratch = vec![0.; max_blocks * k * k];
+    let mut g_buf = [0.0f64; 32 * 32];
     let mut initial = 0.;
     let mut iterations = 0;
     let mut converged = false;
-    for i in 1..=training.iterations {
-        control.check()?;
-        update(x, k, &h, &mut w, &mut v[..x.len()], &mut gram_scratch);
-        update(
-            &transposed,
-            k,
-            &w,
-            &mut h,
-            &mut v[x.len()..],
-            &mut gram_scratch,
-        );
-        let error = v.iter().sum::<f64>();
-        if i == 1 {
-            initial = error;
+    let mut run_loop = || -> anyhow::Result<()> {
+        for i in 1..=training.iterations {
+            control.check()?;
+            update(
+                x,
+                &row_ranges,
+                k,
+                &h,
+                &mut w,
+                &mut v[..x.len()],
+                &mut gram_scratch,
+                &mut g_buf,
+                use_par,
+            );
+            update(
+                &transposed,
+                &col_ranges,
+                k,
+                &w,
+                &mut h,
+                &mut v[x.len()..],
+                &mut gram_scratch,
+                &mut g_buf,
+                use_par,
+            );
+            let error = v.iter().sum::<f64>();
+            if i == 1 {
+                initial = error;
+            }
+            iterations = i;
+            if error <= initial * 1e-4 {
+                converged = true;
+                break;
+            }
         }
-        iterations = i;
-        if error <= initial * 1e-4 {
-            converged = true;
-            break;
-        }
+        Ok(())
+    };
+    if use_par {
+        runtime::install(run_loop)?;
+    } else {
+        run_loop()?;
     }
     // Remove scale ambiguity before choosing a document's dominant topic.
     // Row-major passes avoid strided column accesses.
@@ -282,23 +384,27 @@ mod tests {
             values,
         };
         let training = Training::new(crate::Algorithm::Nmf, &Default::default());
-        let run = |t| {
-            textflow_kernels::runtime::with_threads(t, || {
-                fit(&x, 6, training, &Default::default()).unwrap()
-            })
-            .unwrap()
-        };
-        let f1 = run(1);
-        let f6 = run(6);
-        assert_eq!(f1.iterations, f6.iterations);
-        assert_eq!(f1.converged, f6.converged);
-        assert_eq!(
-            f1.w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            f6.w.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
-        );
-        assert_eq!(
-            f1.h.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
-            f6.h.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
-        );
+        for k in [4usize, 6, 8, 13] {
+            let run = |t| {
+                textflow_kernels::runtime::with_threads(t, || {
+                    fit(&x, k, training, &Default::default()).unwrap()
+                })
+                .unwrap()
+            };
+            let f1 = run(1);
+            let f6 = run(6);
+            assert_eq!(f1.iterations, f6.iterations, "iterations mismatch k={k}");
+            assert_eq!(f1.converged, f6.converged, "converged mismatch k={k}");
+            assert_eq!(
+                f1.w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                f6.w.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                "w mismatch k={k}"
+            );
+            assert_eq!(
+                f1.h.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                f6.h.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+                "h mismatch k={k}"
+            );
+        }
     }
 }

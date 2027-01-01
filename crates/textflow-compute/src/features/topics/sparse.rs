@@ -1,5 +1,4 @@
 use super::super::{Matrix, normalize};
-use rayon::prelude::*;
 use textflow_kernels::runtime;
 
 /// CSR storage is O(nnz). No dense document by vocabulary allocation.
@@ -89,20 +88,11 @@ impl Csr {
     }
     /// Partition rows into balanced non-zero ranges so power-law columns
     /// don't stall a single Rayon worker.
-    pub fn apply_balanced(
-        &self,
-        rows: &mut [f64],
-        k: usize,
-        work: impl Fn(usize, &mut [f64]) + Sync + Send,
-    ) {
-        debug_assert_eq!(rows.len(), k * self.len());
+    pub fn balanced_ranges(&self, k: usize) -> Vec<std::ops::Range<usize>> {
         let nnz = self.values.len();
         let threads = runtime::threads();
         if nnz * k < 48_000 || threads <= 1 || self.len() < 2 {
-            for (i, row) in rows.chunks_mut(k).enumerate() {
-                work(i, row);
-            }
-            return;
+            return Vec::new();
         }
         let target_chunks = (threads * 4).min(self.len());
         let target_nnz = nnz.div_ceil(target_chunks).max(1);
@@ -117,21 +107,7 @@ impl Csr {
                 start_nnz = cur_nnz;
             }
         }
-        let mut slices = Vec::with_capacity(ranges.len());
-        let mut rest = rows;
-        for range in &ranges {
-            let len = (range.end - range.start) * k;
-            let (head, tail) = rest.split_at_mut(len);
-            slices.push((range.start, head));
-            rest = tail;
-        }
-        runtime::install(|| {
-            slices.into_par_iter().for_each(|(r0, chunk)| {
-                for (off, row) in chunk.chunks_mut(k).enumerate() {
-                    work(r0 + off, row);
-                }
-            });
-        });
+        ranges
     }
 }
 

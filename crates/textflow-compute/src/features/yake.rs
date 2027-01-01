@@ -143,6 +143,30 @@ fn attached_period(tail: &str) -> bool {
         }
 }
 
+fn attached_period_in_run(tail: &str, rest: &[String]) -> bool {
+    let Some(after) = tail.strip_prefix('.') else {
+        return false;
+    };
+    let mut parts = after.split_whitespace();
+    let (next, has_more) = if let Some(first) = parts.next() {
+        let more =
+            parts.next().is_some() || rest.iter().any(|t| t.split_whitespace().next().is_some());
+        (first, more)
+    } else {
+        let mut rest_words = rest.iter().flat_map(|t| t.split_whitespace());
+        let Some(first) = rest_words.next() else {
+            return false;
+        };
+        (first, rest_words.next().is_some())
+    };
+    next.starts_with(char::is_lowercase)
+        && if has_more {
+            next.ends_with('.')
+        } else {
+            next.chars().all(char::is_alphabetic)
+        }
+}
+
 /// Reconstruct one YAKE metadata field for a concordance. Keep punctuation
 /// tokens as barriers, except for periods consumed as part of a word.
 pub fn yake_field_tokens(text: &str) -> Vec<String> {
@@ -182,16 +206,59 @@ struct Word {
     count: usize,
     uppercase: usize,
     initial: usize,
-    sentences: Vec<usize>,
+    sentences_inline: [u32; 2],
+    sentences_len: u32,
+    sentences_extra: Vec<u32>,
     left: Context,
     right: Context,
     cost: f64,
 }
 impl Word {
+    #[inline]
+    fn reset(&mut self, excluded: bool) {
+        self.excluded = excluded;
+        self.count = 0;
+        self.uppercase = 0;
+        self.initial = 0;
+        self.sentences_len = 0;
+        self.sentences_extra.clear();
+        self.left = Context::default();
+        self.right = Context::default();
+        self.cost = 0.;
+    }
+    #[inline]
+    fn last_sentence(&self) -> Option<usize> {
+        let len = self.sentences_len as usize;
+        if len == 0 {
+            None
+        } else if len <= 2 {
+            Some(self.sentences_inline[len - 1] as usize)
+        } else {
+            self.sentences_extra.last().map(|&v| v as usize)
+        }
+    }
+    #[inline]
+    fn sentence_at(&self, idx: usize) -> usize {
+        if idx < 2 {
+            self.sentences_inline[idx] as usize
+        } else {
+            self.sentences_extra[idx - 2] as usize
+        }
+    }
+    #[inline]
+    fn push_sentence(&mut self, sentence: usize) {
+        let len = self.sentences_len as usize;
+        if len < 2 {
+            self.sentences_inline[len] = sentence as u32;
+        } else {
+            self.sentences_extra.push(sentence as u32);
+        }
+        self.sentences_len += 1;
+    }
     fn update(&mut self, raw: &str, sentence: usize, head: bool) {
         self.count += 1;
-        if self.sentences.last().copied() != Some(sentence) {
-            self.sentences.push(sentence);
+        if self.last_sentence() != Some(sentence) {
+            self.push_sentence(sentence);
         }
         if raw.chars().next().is_some_and(char::is_uppercase) {
             if !raw.chars().any(char::is_lowercase) {
@@ -204,8 +271,8 @@ impl Word {
     fn measure(&mut self, peak: f64, scale: f64, total: usize) {
         let tf = self.count as f64;
         let casing = self.initial.max(self.uppercase) as f64 / (1. + tf.ln());
-        let k = self.sentences.len();
-        let middle = (self.sentences[(k - 1) / 2] as f64 + self.sentences[k / 2] as f64) * 0.5;
+        let k = self.sentences_len as usize;
+        let middle = (self.sentence_at((k - 1) / 2) as f64 + self.sentence_at(k / 2) as f64) * 0.5;
         let position = (3. + middle).ln().ln();
         let coverage = k as f64 / total as f64;
         let frequency = tf / scale;
@@ -221,86 +288,305 @@ struct Occurrences {
 }
 
 #[derive(Default)]
-struct DocumentModel {
+struct DocumentModel<'a> {
     // Keep the displayed spellings distinct even when singular and plural
     // share the same term statistics.
-    forms: FIndexMap<Arc<str>, usize>,
-    words: FIndexMap<Arc<str>, Word>,
+    forms: FIndexMap<std::borrow::Cow<'a, str>, usize>,
+    words: FIndexMap<std::borrow::Cow<'a, str>, Word>,
     links: HashMap<(usize, usize), usize>,
     candidates: FIndexMap<Phrase, Occurrences>,
     sentences: usize,
     lower_buf: String,
+    scores_buf: Vec<(f64, usize)>,
+    accepted_buf: HashMap<Signature, usize>,
+    seen_buf: HashSet<Arc<str>>,
+    phrase_buf: String,
 }
-impl DocumentModel {
-    fn intern(&mut self, token: &str, stops: &HashSet<&str>) -> (usize, usize) {
-        let lower: &str = if token.bytes().any(|b| b.is_ascii_uppercase())
-            || !token.is_ascii()
+
+#[inline]
+fn is_simple_yake_token(tok: &str) -> (bool, usize, usize) {
+    if tok.is_empty() {
+        return (false, 0, 0);
+    }
+    let bytes = tok.as_bytes();
+    if bytes[0].is_ascii() {
+        if !bytes[0].is_ascii_alphanumeric() {
+            return (false, 0, 0);
+        }
+        let mut latin = 0usize;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b.is_ascii_alphanumeric() {
+                if b.is_ascii_alphabetic() {
+                    latin += 1;
+                }
+                i += 1;
+            } else if matches!(b, b'-' | b'\'')
+                && i + 1 < bytes.len()
+                && bytes[i + 1].is_ascii_alphanumeric()
+            {
+                i += 1;
+            } else {
+                return (false, 0, 0);
+            }
+        }
+        return (latin > 0, latin, 0);
+    }
+    let mut han = 0usize;
+    for ch in tok.chars() {
+        if ('\u{4E00}'..='\u{9FFF}').contains(&ch) {
+            han += 1;
+        } else {
+            return (false, 0, 0);
+        }
+    }
+    (true, 0, han)
+}
+
+impl<'a> DocumentModel<'a> {
+    fn reset(&mut self) {
+        self.forms.clear();
+        self.words.clear();
+        self.links.clear();
+        self.candidates.clear();
+        self.sentences = 0;
+        self.lower_buf.clear();
+        self.scores_buf.clear();
+        self.accepted_buf.clear();
+        self.seen_buf.clear();
+        self.phrase_buf.clear();
+    }
+
+    #[inline]
+    fn intern_with_lower(
+        &mut self,
+        token: &'a str,
+        stops: &HashSet<&str>,
+    ) -> (usize, usize) {
+        let needs_lower = token.bytes().any(|b| b.is_ascii_uppercase())
+            || (!token.is_ascii()
                 && token
                     .chars()
-                    .any(|c| !('\u{4E00}'..='\u{9FFF}').contains(&c) && c.is_uppercase())
-        {
+                    .any(|c| !('\u{4E00}'..='\u{9FFF}').contains(&c) && c.is_uppercase()));
+        let (lower_ref, owned_lower): (&str, Option<String>) = if needs_lower {
             self.lower_buf.clear();
             for c in token.chars() {
                 for lc in c.to_lowercase() {
                     self.lower_buf.push(lc);
                 }
             }
-            self.lower_buf.as_str()
+            (self.lower_buf.as_str(), None)
         } else {
-            token
+            (token, None)
         };
-        if let Some((form, _, &term)) = self.forms.get_full(lower) {
+        let _ = owned_lower;
+        if let Some((form, _, &term)) = self.forms.get_full(lower_ref) {
             return (form, term);
         }
-        let name = if let Some(existing) = self.words.get_index_of(lower) {
-            self.words.get_index(existing).unwrap().0.clone()
+        let name: std::borrow::Cow<'a, str> = if needs_lower {
+            std::borrow::Cow::Owned(lower_ref.to_owned())
         } else {
-            Arc::<str>::from(lower)
+            std::borrow::Cow::Borrowed(token)
         };
-        let stem_str = lower
+        let stem_str = lower_ref
             .strip_suffix('s')
             .filter(|base| base.chars().take(3).count() == 3);
         let term = if let Some(s) = stem_str {
             if let Some(id) = self.words.get_index_of(s) {
                 id
             } else {
-                let key = Arc::<str>::from(s);
-                let excluded = key.chars().count() <= 2
-                    || stops.contains(key.as_ref())
+                let excluded = s.chars().count() <= 2
+                    || stops.contains(s)
                     || stops.contains(name.as_ref());
-                self.words
-                    .insert_full(
-                        key,
-                        Word {
-                            excluded,
-                            ..Default::default()
-                        },
-                    )
-                    .0
+                let key: std::borrow::Cow<'a, str> = if needs_lower {
+                    std::borrow::Cow::Owned(s.to_owned())
+                } else {
+                    std::borrow::Cow::Borrowed(&token[..token.len() - 1])
+                };
+                let mut w = Word::default();
+                w.reset(excluded);
+                self.words.insert_full(key, w).0
             }
         } else if let Some(id) = self.words.get_index_of(name.as_ref()) {
             id
         } else {
             let excluded = name.chars().count() <= 2 || stops.contains(name.as_ref());
-            self.words
-                .insert_full(
-                    name.clone(),
-                    Word {
-                        excluded,
-                        ..Default::default()
-                    },
-                )
-                .0
+            let mut w = Word::default();
+            w.reset(excluded);
+            self.words.insert_full(name.clone(), w).0
         };
         let (form, _) = self.forms.insert_full(name, term);
         (form, term)
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    fn record_word_token(
+        &mut self,
+        token: &str,
+        c: usize,
+        term: usize,
+        head: &mut bool,
+        a: &mut usize,
+        b: &mut usize,
+        source: KeywordFields,
+        max_words: usize,
+    ) {
+        if *head {
+            self.sentences += 1;
+        }
+        self.words[term].update(token, self.sentences - 1, *head);
+        *head = false;
+        if *b != GAP {
+            let prev = self.forms[*b];
+            let count = self.links.entry((prev, term)).or_default();
+            self.words[prev].right.count += 1;
+            self.words[term].left.count += 1;
+            if *count == 0 {
+                self.words[prev].right.unique += 1;
+                self.words[term].left.unique += 1;
+            }
+            *count += 1;
+        }
+        if !self.words[term].excluded {
+            for (st, key) in [(c, [c, GAP, GAP]), (*b, [*b, c, GAP]), (*a, [*a, *b, c])]
+                .into_iter()
+                .take(max_words)
+            {
+                if st != GAP && !self.words[self.forms[st]].excluded {
+                    let hits = self.candidates.entry(key).or_default();
+                    hits.count += 1;
+                    hits.sources.include(source);
+                }
+            }
+        }
+        (*a, *b) = (*b, c);
+    }
+
+    fn add_tokens(
+        &mut self,
+        run: &'a [String],
+        source: KeywordFields,
+        max_words: usize,
+        control: &RunControl,
+    ) -> Result<()> {
+        let mut latin = 0usize;
+        let mut han = 0usize;
+        for tok in run {
+            let (simple, l, h) = is_simple_yake_token(tok);
+            if simple {
+                latin += l;
+                han += h;
+                continue;
+            }
+            for c in tok.chars() {
+                if c.is_ascii() {
+                    if c.is_ascii_alphabetic() {
+                        latin += 1;
+                    }
+                } else if ('\u{4E00}'..='\u{9FFF}').contains(&c) {
+                    han += 1;
+                }
+            }
+        }
+        let stops = if han >= latin { &*ZH } else { &*EN };
+        let mut head = true;
+        let (mut a, mut b) = (GAP, GAP);
+        let mut tok_idx = 0usize;
+        for (i, tok) in run.iter().enumerate() {
+            let s: &'a str = tok.as_str();
+            let (simple, _, _) = is_simple_yake_token(s);
+            if simple {
+                if tok_idx.is_multiple_of(512) {
+                    control.check()?;
+                }
+                tok_idx += 1;
+                let (c, term) = self.intern_with_lower(s, stops);
+                self.record_word_token(s, c, term, &mut head, &mut a, &mut b, source, max_words);
+                continue;
+            }
+            let fast_ok = s.chars().all(|c| {
+                c.is_ascii()
+                    || ('\u{4E00}'..='\u{9FFF}').contains(&c)
+                    || matches!(
+                        c,
+                        '，' | '。'
+                            | '；'
+                            | '、'
+                            | '：'
+                            | '！'
+                            | '？'
+                            | '（'
+                            | '）'
+                            | '“'
+                            | '”'
+                            | '‘'
+                            | '’'
+                            | '【'
+                            | '】'
+                            | '《'
+                            | '》'
+                            | '—'
+                            | '…'
+                            | '–'
+                            | '°'
+                            | '±'
+                            | '×'
+                            | '\u{3000}'
+                            | '·'
+                            | '「'
+                            | '」'
+                            | '『'
+                            | '』'
+                    )
+            });
+            let rest = &run[i + 1..];
+            let mut consumed = 0usize;
+            let mut visit = |start: usize, end: usize| -> Result<()> {
+                if tok_idx.is_multiple_of(512) {
+                    control.check()?;
+                }
+                tok_idx += 1;
+                if start < consumed {
+                    return Ok(());
+                }
+                let token = &s[start..end];
+                if !token.chars().any(char::is_alphabetic) {
+                    if matches!(token, "." | "!" | "?" | "。" | "！" | "？") {
+                        head = true;
+                    }
+                    (a, b) = (GAP, GAP);
+                    return Ok(());
+                }
+                let token = if attached_period_in_run(&s[end..], rest) {
+                    consumed = end + 1;
+                    &s[start..consumed]
+                } else {
+                    token
+                };
+                let (c, term) = self.intern_with_lower(token, stops);
+                self.record_word_token(
+                    token, c, term, &mut head, &mut a, &mut b, source, max_words,
+                );
+                Ok(())
+            };
+            if fast_ok {
+                scan_fast(s, &mut |_, st, ed| visit(st, ed))?;
+            } else {
+                for m in PARTS.find_iter(s) {
+                    visit(m.start(), m.end())?;
+                }
+            }
+        }
+        Ok(())
     }
 
     // Only word statistics and complete candidates accumulate across fields.
     // The sentence head, n-gram prefix and context links always start afresh.
     fn add_field(
         &mut self,
-        text: &str,
+        text: &'a str,
         source: KeywordFields,
         max_words: usize,
         control: &RunControl,
@@ -368,42 +654,16 @@ impl DocumentModel {
                 (a, b) = (GAP, GAP);
                 return Ok(());
             }
-            if head {
-                model.sentences += 1;
-            }
             let token = if attached_period(&text[end..]) {
                 consumed = end + 1;
                 &text[start..consumed]
             } else {
                 token
             };
-            let (c, term) = model.intern(token, stops);
-            model.words[term].update(token, model.sentences - 1, head);
-            head = false;
-            if b != GAP {
-                let prev = model.forms[b];
-                let count = model.links.entry((prev, term)).or_default();
-                model.words[prev].right.count += 1;
-                model.words[term].left.count += 1;
-                if *count == 0 {
-                    model.words[prev].right.unique += 1;
-                    model.words[term].left.unique += 1;
-                }
-                *count += 1;
-            }
-            if !model.words[term].excluded {
-                for (st, key) in [(c, [c, GAP, GAP]), (b, [b, c, GAP]), (a, [a, b, c])]
-                    .into_iter()
-                    .take(max_words)
-                {
-                    if st != GAP && !model.words[model.forms[st]].excluded {
-                        let hits = model.candidates.entry(key).or_default();
-                        hits.count += 1;
-                        hits.sources.include(source);
-                    }
-                }
-            }
-            (a, b) = (b, c);
+            let (c, term) = model.intern_with_lower(token, stops);
+            model.record_word_token(
+                token, c, term, &mut head, &mut a, &mut b, source, max_words,
+            );
             Ok(())
         };
         if fast_ok {
@@ -460,7 +720,7 @@ impl DocumentModel {
     }
 
     fn ranked(
-        mut self,
+        &mut self,
         limit: usize,
         cfg: &AnalysisTuning,
         control: &RunControl,
@@ -470,20 +730,31 @@ impl DocumentModel {
         }
         self.measure();
         control.check()?;
-        let mut scores = Vec::with_capacity(self.candidates.len());
+        let mut scores = std::mem::take(&mut self.scores_buf);
+        scores.clear();
+        if scores.capacity() < self.candidates.len() {
+            scores.reserve(self.candidates.len() - scores.len());
+        }
         for (index, (&key, hits)) in self.candidates.iter().enumerate() {
             if index.is_multiple_of(4096) {
                 control.check()?
             }
             scores.push((self.cost(key, hits.count), index));
         }
-        let mut accepted = HashMap::<Signature, usize>::default();
+        let mut accepted = std::mem::take(&mut self.accepted_buf);
+        accepted.clear();
+        let mut seen = std::mem::take(&mut self.seen_buf);
+        seen.clear();
+        let mut phrase = std::mem::take(&mut self.phrase_buf);
         let mut ranked = Vec::new();
         let mut candidates = scores.as_mut_slice();
-        let mut seen = HashSet::default();
         let mut batch = limit.saturating_mul(3).max(32);
-        while !candidates.is_empty() {
-            control.check()?;
+        let mut err_out = None;
+        'outer: while !candidates.is_empty() {
+            if let Err(e) = control.check() {
+                err_out = Some(e);
+                break;
+            }
             let cmp = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
             // Most words can fall below a custom length threshold. Expand
             // the sorted prefix instead of repeatedly partitioning by k.
@@ -495,16 +766,19 @@ impl DocumentModel {
             let (best, rest) = candidates.split_at_mut(count);
             best.sort_unstable_by(cmp);
             for (offset, &(cost, index)) in best.iter().enumerate() {
-                if offset.is_multiple_of(4096) {
-                    control.check()?;
+                if offset.is_multiple_of(4096)
+                    && let Err(e) = control.check()
+                {
+                    err_out = Some(e);
+                    break 'outer;
                 }
                 let (&key, hits) = self.candidates.get_index(index).unwrap();
-                let mut phrase = String::new();
+                phrase.clear();
                 for id in key.into_iter().take_while(|&id| id != GAP) {
                     if !phrase.is_empty() {
                         phrase.push(' ');
                     }
-                    phrase.push_str(self.forms.get_index(id).unwrap().0);
+                    phrase.push_str(self.forms.get_index(id).unwrap().0.as_ref());
                 }
                 let normalized = candidate(&phrase);
                 if cfg.keyword_min_chars > 1
@@ -531,13 +805,20 @@ impl DocumentModel {
                         hits.sources,
                     ));
                     if ranked.len() >= limit {
-                        return Ok(ranked);
+                        break 'outer;
                     }
                 }
             }
             candidates = rest;
         }
-        Ok(ranked)
+        self.scores_buf = scores;
+        self.accepted_buf = accepted;
+        self.seen_buf = seen;
+        self.phrase_buf = phrase;
+        match err_out {
+            Some(e) => Err(e),
+            None => Ok(ranked),
+        }
     }
     fn signature(&self, [a, b, c]: Phrase) -> (Signature, usize) {
         let length = 1 + usize::from(b != GAP) + usize::from(c != GAP);
@@ -585,11 +866,16 @@ fn keywords<'a>(doc: &'a Prepared, cfg: &AnalysisTuning) -> Option<&'a str> {
         .filter(|v| cfg.yake_include_keywords && !v.trim().is_empty())
 }
 
-fn rank_document(doc: &Prepared, options: &Options, control: &RunControl) -> Result<Selection> {
+fn rank_document<'a>(
+    doc: &'a Prepared,
+    options: &Options,
+    control: &RunControl,
+    model: &mut DocumentModel<'a>,
+) -> Result<Selection> {
     control.check()?;
     let cfg = &options.tuning;
     let limit = options.top_k_per_doc;
-    let mut model = DocumentModel::default();
+    model.reset();
     if let Some(text) = title(doc, cfg) {
         model.add_field(text, KeywordFields::TITLE, cfg.yake_max_words, control)?;
     }
@@ -607,12 +893,7 @@ fn rank_document(doc: &Prepared, options: &Options, control: &RunControl) -> Res
             if let [token] = run {
                 model.add_field(token, KeywordFields::BODY, cfg.yake_max_words, control)?;
             } else {
-                model.add_field(
-                    &run.join(" "),
-                    KeywordFields::BODY,
-                    cfg.yake_max_words,
-                    control,
-                )?;
+                model.add_tokens(run, KeywordFields::BODY, cfg.yake_max_words, control)?;
             }
             start = end;
         }
@@ -676,13 +957,23 @@ pub(super) fn extract(
     let mut fallback = 0;
     let mut empty = 0;
     let cfg = &options.tuning;
-    let rank = |doc: &Prepared| rank_document(doc, options, control);
     // Limit scratch results to a small number of documents per worker.
     for chunk in docs.chunks((workers * 16).clamp(16, 256)) {
         let rows: Vec<Selection> = if chunk.len() >= 4 && workers > 1 {
-            runtime::install(|| chunk.par_iter().map(rank).collect::<Result<Vec<_>>>())?
+            runtime::install(|| {
+                chunk
+                    .par_iter()
+                    .map_init(DocumentModel::default, |model, doc| {
+                        rank_document(doc, options, control, model)
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })?
         } else {
-            chunk.iter().map(rank).collect::<Result<Vec<_>>>()?
+            let mut model = DocumentModel::default();
+            chunk
+                .iter()
+                .map(|doc| rank_document(doc, options, control, &mut model))
+                .collect::<Result<Vec<_>>>()?
         };
         for (doc, ranked) in chunk.iter().zip(rows) {
             fallback += usize::from(ranked.fallback);
@@ -837,5 +1128,66 @@ mod tests {
             .unwrap();
             assert_eq!(got, expected, "mismatch on: {s:?}");
         }
+    }
+
+    #[test]
+    fn add_tokens_matches_add_field_on_edge_cases_and_threads() -> Result<()> {
+        let docs = vec![
+            json!({"doc_id":"a","title":"Energy Storage","filtered_tokens":["Battery","batteries","lithium","solar","high-rate","don't","e.g.","next"]}),
+            json!({"doc_id":"b","title":"新能源","filtered_tokens":["新能源","动力电池","储能系统","缓存局部性","稀疏矩阵","关键词提取"]}),
+            json!({"doc_id":"c","title":"Mixed","filtered_tokens":["foo.","bar","baz","a-b","GPU’s","123","。","machine learning","alpha"]}),
+            json!({"doc_id":"d","title":"Gaps","filtered_tokens":["foo.","bar","token","value"],"gap_before":[false,false,true,false]}),
+        ];
+        for keep_order in [true, false] {
+            let input = json!({
+                "stage":"filtered",
+                "documents":docs,
+                "options":{"keywords":true,"keyword_method":"yake","top_k_per_doc":15,"keep_original_order":keep_order}
+            });
+            let r1 = textflow_kernels::runtime::with_threads(1, || {
+                analyze(serde_json::from_value(input.clone()).unwrap())
+            })
+            .unwrap()?;
+            let r6 = textflow_kernels::runtime::with_threads(6, || {
+                analyze(serde_json::from_value(input).unwrap())
+            })
+            .unwrap()?;
+            assert_eq!(json!(r1.tables.keyword_result), json!(r6.tables.keyword_result));
+        }
+
+        // Direct model comparison: add_tokens vs add_field(&run.join(" "))
+        let runs: &[&[&str]] = &[
+            &["Battery", "batteries", "lithium", "solar"],
+            &["新能源", "动力电池", "储能系统", "缓存局部性"],
+            &["high-rate", "don't", "solid-state", "voltage"],
+            &["foo.", "bar"],
+            &["foo.", "bar", "baz"],
+            &["e.g."],
+            &["Voltage", "e.g.", "语义检索", "Cycle"],
+            &["Cathode", "don't", "e.g.", "next"],
+            &["e.g.", "Voltage", "e.g.", "next"],
+            &["machine learning", "vector", "cache"],
+            &["GPU’s", "CUDA", "kernel", "。"],
+            &["Mix", "中文", "English", "a-b", "2026"],
+        ];
+        let cfg = crate::AnalysisTuning::default();
+        let ctrl = crate::RunControl::default();
+        for run in runs {
+            let owned: Vec<String> = run.iter().map(|s| (*s).to_owned()).collect();
+            let joined = owned.join(" ");
+            let mut m_tok = super::DocumentModel::default();
+            m_tok.add_tokens(&owned, super::KeywordFields::BODY, cfg.yake_max_words, &ctrl)?;
+            let r_tok = m_tok.ranked(10, &cfg, &ctrl)?;
+            let mut m_fld = super::DocumentModel::default();
+            m_fld.add_field(&joined, super::KeywordFields::BODY, cfg.yake_max_words, &ctrl)?;
+            let r_fld = m_fld.ranked(10, &cfg, &ctrl)?;
+            let project = |rows: super::Ranked| -> Vec<(String, u64)> {
+                rows.into_iter()
+                    .map(|(w, s, _)| (w.to_string(), s.to_bits()))
+                    .collect()
+            };
+            assert_eq!(project(r_tok), project(r_fld), "mismatch for run={run:?}");
+        }
+        Ok(())
     }
 }
