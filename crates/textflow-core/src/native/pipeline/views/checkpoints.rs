@@ -26,10 +26,34 @@ pub(super) struct Identity {
 
 pub(in crate::native::pipeline) struct Checkpoints {
     db: Option<Connection>,
+    usage: Option<Usage>,
     pub(super) incremental: bool,
     run: String,
     // Scope is a single DAG evaluation. Keys are unique by port and instance.
     fingerprints: HashMap<String, String>,
+}
+
+#[derive(Clone, Copy)]
+struct Usage {
+    version: i64,
+    items: i64,
+    bytes: i64,
+}
+
+impl Usage {
+    fn measure(db: &Connection, version: i64) -> Result<Self> {
+        Ok(db.query_row(
+            "SELECT count(*),coalesce(sum(length(payload)),0) FROM frames",
+            [],
+            |r| {
+                Ok(Self {
+                    version,
+                    items: r.get(0)?,
+                    bytes: r.get(1)?,
+                })
+            },
+        )?)
+    }
 }
 
 fn open(root: &Path) -> Result<Connection> {
@@ -120,6 +144,7 @@ impl Checkpoints {
     ) -> Self {
         Self {
             db: enabled.then(|| open(root).ok()).flatten(),
+            usage: None,
             incremental,
             run: run.into(),
             fingerprints: HashMap::new(),
@@ -188,27 +213,55 @@ impl Checkpoints {
         let data = Frame::read_checkpoint(&bytes, &lengths, control).ok()?;
         Some((source, data))
     }
-    pub(super) fn save(&mut self, key: &str, data: &Frame) -> Result<()> {
+    pub(super) fn save(&mut self, key: &str, output: &str, data: &Frame) -> Result<()> {
         let Some(db) = &mut self.db else {
             return Ok(());
         };
         let mut out = Limited(Vec::new());
-        data.write_checkpoint(&mut out)?;
+        let digest = data.write_checkpoint_digest(&mut out)?;
         let bytes = out.0;
         let checksum = seal(key, &self.run, &bytes);
+        // The transaction binds the reservation to this exact database
+        // snapshot. Recount only after another connection has written.
+        use rusqlite::OptionalExtension;
         let tx = db.transaction()?;
+        let version: i64 = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let mut usage = match self.usage.filter(|u| u.version == version) {
+            Some(u) => u,
+            None => Usage::measure(&tx, version)?,
+        };
+        let previous: Option<i64> = tx
+            .query_row(
+                "SELECT length(payload) FROM frames WHERE identity=?1",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?;
+        usage.items += i64::from(previous.is_none());
+        usage.bytes = usage
+            .bytes
+            .checked_sub(previous.unwrap_or(0))
+            .and_then(|n| n.checked_add(bytes.len() as i64))
+            .ok_or_else(|| anyhow::anyhow!("检查点大小无效"))?;
         tx.execute(
             "INSERT OR REPLACE INTO frames(identity,source,checksum,payload) VALUES(?,?,?,?)",
             params![key, &self.run, &checksum[..], &bytes],
         )?;
-        tx.execute(
-            "DELETE FROM frames WHERE rowid IN (SELECT seq FROM (
+        if usage.items > MAX_ITEMS as i64 || usage.bytes > TOTAL as i64 {
+            // Leave room for a batch of inserts while enforcing both hard
+            // caps at every commit, including after replacing an existing key.
+            tx.execute(
+                "DELETE FROM frames WHERE rowid IN (SELECT seq FROM (
             SELECT rowid AS seq, row_number() OVER (ORDER BY rowid DESC) AS position,
             sum(length(payload)) OVER (ORDER BY rowid DESC) AS bytes FROM frames
         ) WHERE position>?1 OR bytes>?2)",
-            params![MAX_ITEMS as i64, TOTAL as i64],
-        )?;
+                params![(MAX_ITEMS * 7 / 8) as i64, (TOTAL * 7 / 8) as i64],
+            )?;
+            usage = Usage::measure(&tx, version)?;
+        }
         tx.commit()?;
+        self.usage = Some(usage);
+        self.fingerprints.insert(output.to_owned(), digest);
         Ok(())
     }
 }
@@ -233,6 +286,31 @@ impl Write for Limited {
         Ok(buf.len())
     }
     fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn replacement_and_external_writes_keep_eviction_batched_and_bounded() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut cache = Checkpoints::new(temp.path(), "run-one", true, true);
+        let frame = Frame::from_rows(vec![serde_json::json!({"value": 42})])?;
+        let mut second = Checkpoints::new(temp.path(), "run-two", true, true);
+        cache.save(&format!("{:064x}", 0), "a", &frame)?;
+        second.save(&format!("{:064x}", 1), "b", &frame)?;
+        for i in 1..MAX_ITEMS {
+            cache.save(&format!("{i:064x}"), "c", &frame)?;
+        }
+        assert_eq!(cache.usage.unwrap().items, MAX_ITEMS as i64);
+        cache.save(&format!("{MAX_ITEMS:064x}"), "last", &frame)?;
+        assert_eq!(cache.usage.unwrap().items, (MAX_ITEMS * 7 / 8) as i64);
+        assert_eq!(
+            Checkpoints::inventory(temp.path())?["run-one"],
+            MAX_ITEMS * 7 / 8
+        );
         Ok(())
     }
 }

@@ -32,3 +32,9 @@ cargo clippy --locked -p textflow-core -p textflow-studio --all-targets -- -D wa
 ## 开工前核对
 
 追踪画布目标、编译计划、Compute 请求和结果实例键。用 `target_planning` 与 `composition` 对照预览、部分失败、恢复和缓存失效。
+
+## 表格分支与检查点
+
+- `views/evaluation.rs` 按已检查的拓扑批处理纯表变换，每批最多四个，使用原任务线程池。批准、项目、插件、检查点与结果发布由调用线程按原顺序处理。按真实端口的最后一个读者释放活动输入配额。历史归档与导出仍持有各自需要的结果，运行时内存保护持续生效。
+- `views/checkpoints.rs` 复用写入时计算的 Frame 摘要。单项上限 8 MiB、总量 96 MiB、最多 1024 项，超限后按写入顺序批量收缩到上限的 7/8。另一连接写入后重新统计。失败恢复继续复核来源、权限与工作流，纯分析沿用 Compute 分支缓存，不把未经验证的中间表发布为历史。
+- 使用 `TEXTFLOW_THREADS=6` 和 `cargo test --locked --release -p textflow-core --lib independent_views_probe -- --ignored --nocapture --test-threads=1` 对照同图的顺序与并行执行。计时不含摘要验证，回归另测检查点复用和局部失败。

@@ -167,6 +167,85 @@ impl Evaluation {
     }
 }
 
+struct Requested {
+    start: Instant,
+    inputs: Vec<String>,
+    args: Vec<Arc<Frame>>,
+    identity: Option<super::checkpoints::Identity>,
+    prior: Option<(String, Frame)>,
+}
+
+fn input_keys(plan: &Plan, n: &Node) -> Result<Vec<String>> {
+    let kind = n.node_type.as_str();
+    let step = plan.after.get(&n.node_id);
+    let ports: &[&str] = if let Some(step) = step {
+        step.frame_ports()
+    } else if kind == "table_input" {
+        &[]
+    } else if matches!(kind, "word_cloud" | "ranking_chart") {
+        &["terms_in"]
+    } else {
+        super::frame_ports(plan, n)
+    };
+    Ok(if kind == "compose_report" {
+        plan.inputs(n)
+            .map(|(s, k, _)| plan.result_key(s, k))
+            .collect::<Vec<_>>()
+    } else {
+        ports
+            .iter()
+            .map(|port| {
+                if let Some(s) = step {
+                    s.input_key(port)
+                        .map(str::to_owned)
+                        .with_context(|| format!("缺少输入 {port}"))
+                } else {
+                    let (src, key, _) = plan
+                        .inputs(n)
+                        .find(|v| v.2 == *port)
+                        .with_context(|| format!("缺少输入 {port}"))?;
+                    Ok(plan.result_key(src, key))
+                }
+            })
+            .collect::<Result<Vec<String>>>()?
+    })
+}
+
+const CELL_LIMIT: usize = 16_000_000;
+
+/// The active input budget counts a port until its last reader. Archive
+/// owners retain their own Arc for provenance, covered by the live RAM guard.
+#[derive(Default)]
+struct Readers {
+    remaining: HashMap<String, usize>,
+    cells: HashMap<String, usize>,
+    active: usize,
+}
+impl Readers {
+    fn count(plan: &Plan) -> Self {
+        let mut result = Self::default();
+        for n in plan.ordered().filter(|n| plan.post(n)) {
+            if let Ok(keys) = input_keys(plan, n) {
+                for key in keys {
+                    *result.remaining.entry(key).or_default() += 1;
+                }
+            }
+        }
+        result
+    }
+    fn release(&mut self, keys: &[String], available: &mut HashMap<String, Arc<Frame>>) {
+        for key in keys {
+            if let Some(left) = self.remaining.get_mut(key) {
+                *left -= 1;
+                if *left == 0 {
+                    available.remove(key);
+                    self.active -= self.cells.remove(key).unwrap_or_default();
+                }
+            }
+        }
+    }
+}
+
 struct Flow<'a> {
     checkpoints: Checkpoints,
     plan: &'a Plan,
@@ -197,47 +276,110 @@ impl Flow<'_> {
         self.available.insert(key.into(), f.clone());
         Ok(f)
     }
-    fn apply(&mut self, n: &Node) -> Result<Vec<View>> {
+    fn prepare(&mut self, n: &Node) -> Result<Requested> {
         let start = Instant::now();
-        let c = &n.config;
-        let kind = n.node_type.as_str();
-        let plan = self.plan;
-        let step = plan.after.get(&n.node_id);
-        let ports: &[&str] = if let Some(step) = step {
-            step.frame_ports()
-        } else if kind == "table_input" {
-            &[]
-        } else if matches!(kind, "word_cloud" | "ranking_chart") {
-            &["terms_in"]
-        } else {
-            super::frame_ports(plan, n)
-        };
-        let inputs = if kind == "compose_report" {
-            plan.inputs(n)
-                .map(|(s, k, _)| plan.result_key(s, k))
-                .collect::<Vec<_>>()
-        } else {
-            ports
-                .iter()
-                .map(|port| {
-                    if let Some(s) = step {
-                        s.input_key(port)
-                            .map(str::to_owned)
-                            .with_context(|| format!("缺少输入 {port}"))
-                    } else {
-                        let (src, key, _) = plan
-                            .inputs(n)
-                            .find(|v| v.2 == *port)
-                            .with_context(|| format!("缺少输入 {port}"))?;
-                        Ok(plan.result_key(src, key))
-                    }
-                })
-                .collect::<Result<Vec<String>>>()?
-        };
+        let inputs = input_keys(self.plan, n)?;
         let args = inputs
             .iter()
             .map(|key| self.read(key))
             .collect::<Result<Vec<_>>>()?;
+        let identity = self.checkpoints.identity(n, &inputs, &args);
+        let prior = identity
+            .as_ref()
+            .and_then(|id| self.checkpoints.read(&id.key, &args, self.control));
+        Ok(Requested {
+            start,
+            inputs,
+            args,
+            identity,
+            prior,
+        })
+    }
+
+    fn apply(&mut self, n: &Node) -> Result<Vec<View>> {
+        let request = self.prepare(n)?;
+        self.finish(n, request, None)
+    }
+
+    /// Only send pure transforms and immutable inputs to workers. SQLite,
+    /// plugins, review gates and publication stay on the coordinator.
+    fn parallel(
+        &mut self,
+        nodes: &[&Node],
+        problems: &Problems,
+    ) -> HashMap<String, Result<(Requested, Option<Frame>)>> {
+        use rayon::prelude::*;
+        let control = self.control;
+        let mut seen = std::collections::HashSet::new();
+        let mut jobs = Vec::new();
+        for &n in nodes {
+            if frame::Step::from_kind(&n.node_type).is_none()
+                || self.plan.after.contains_key(&n.node_id)
+                || self
+                    .plan
+                    .prerequisites
+                    .materialized
+                    .contains_key(&n.node_id)
+                || self
+                    .plan
+                    .inputs(n)
+                    .any(|(s, _, _)| problems.contains(&s.node_id))
+            {
+                continue;
+            }
+            let request = self.prepare(n);
+            // A second identical identity can hit a checkpoint inserted earlier
+            // in this same wave. Resolve that case at its publication position.
+            if let Ok(r) = &request
+                && let Some(id) = &r.identity
+                && !seen.insert(id.key.clone())
+            {
+                continue;
+            }
+            jobs.push((n, request));
+        }
+        let calculate = |(n, request): (&Node, Result<Requested>)| {
+            let result = request.and_then(|r| {
+                control.check_memory_now()?;
+                let frame = if r.prior.is_none() {
+                    Some(frame::transform(
+                        &n.node_type,
+                        &n.config,
+                        &r.args[0],
+                        r.args.get(1).map(Arc::as_ref),
+                        control,
+                    )?)
+                } else {
+                    None
+                };
+                Ok((r, frame))
+            });
+            (n.node_id.clone(), result)
+        };
+        if jobs.len() < 2 {
+            jobs.into_iter().map(calculate).collect()
+        } else {
+            textflow_kernels::runtime::install(|| jobs.into_par_iter().map(calculate).collect())
+        }
+    }
+
+    fn finish(
+        &mut self,
+        n: &Node,
+        request: Requested,
+        calculated: Option<Frame>,
+    ) -> Result<Vec<View>> {
+        let Requested {
+            start,
+            inputs,
+            args,
+            identity,
+            prior,
+        } = request;
+        let c = &n.config;
+        let kind = n.node_type.as_str();
+        let plan = self.plan;
+        let step = plan.after.get(&n.node_id);
         let input_count = args.iter().map(|f| f.rows.len()).sum::<usize>();
         let title = field(c, "view_title").trim();
         let label = if title.is_empty() { &n.label } else { title };
@@ -254,10 +396,6 @@ impl Flow<'_> {
                 _ => "Wasm · 表格插件",
             });
         let second = args.get(1).map(Arc::as_ref);
-        let identity = self.checkpoints.identity(n, &inputs, &args);
-        let prior = identity
-            .as_ref()
-            .and_then(|id| self.checkpoints.read(&id.key, &args, control));
         let mut source = None;
         let mut decision = "";
         control.check()?;
@@ -268,6 +406,8 @@ impl Flow<'_> {
                 "reused"
             };
             source = Some(run);
+            vec![(n.outputs[0].port_id.as_str(), frame)]
+        } else if let Some(frame) = calculated {
             vec![(n.outputs[0].port_id.as_str(), frame)]
         } else if let Some(step) = step {
             step.apply_frames(&args[0], second, control)?
@@ -364,7 +504,7 @@ impl Flow<'_> {
             {
                 control.check()?;
                 // A checkpoint write failure must not fail the operation.
-                decision = if self.checkpoints.save(&id.key, &frame).is_err() {
+                decision = if self.checkpoints.save(&id.key, &key, &frame).is_err() {
                     "transient"
                 } else if self.checkpoints.incremental {
                     "computed"
@@ -412,58 +552,88 @@ pub(in crate::native::pipeline) fn evaluate(
         out.problems = partial.problems.clone();
     }
     let mut success = false;
-    let mut retained_cells = 0usize;
-    for n in plan.ordered().filter(|n| plan.post(n)) {
-        control.check_memory_now()?;
-        if let Some((s, _, _)) = plan
-            .inputs(n)
-            .find(|(s, _, _)| out.problems.contains(&s.node_id))
-        {
-            out.problems.mark(
-                n,
-                "blocked",
-                format!("依赖的「{}」未完成，未执行这一步。", s.label),
-            );
-            continue;
-        }
-        let prepared = plan.prerequisites.materialized.get(&n.node_id);
-        let attempted = prepared
-            .map_or_else(|| flow.apply(n), |v| Ok(v.clone()))
-            .and_then(|list| {
-                let cells = list
-                    .iter()
-                    .map(|v| v.frame.rows.len() * v.frame.columns.len())
-                    .sum::<usize>();
-                ensure!(
-                    retained_cells.saturating_add(cells) <= 16_000_000,
-                    "本次中间表累计超过 1600 万格，请先选列或按目标运行"
-                );
-                retained_cells += cells;
-                Ok(list)
-            });
-        match attempted {
-            Ok(views) => {
-                for view in views {
-                    flow.available.insert(view.key.clone(), view.frame.clone());
-                    out.views.push(view);
-                }
-                success |= n.node_type != "table_input"
-                    || !plan.graph.edges.iter().any(|e| e.from_node == n.node_id)
-                    || plan.ordered().any(|s| {
-                        SINKS.contains(&s.node_type.as_str())
-                            && outputs::enabled(s)
-                            && plan
-                                .inputs(s)
-                                .any(|(source, _, _)| source.node_id == n.node_id)
-                    });
-            }
-            Err(e) => {
-                // Stops and memory pressure concern the whole run.
+    let mut readers = Readers::count(plan);
+    let width = textflow_kernels::runtime::threads().clamp(1, 4);
+    for batch in &plan.batches {
+        let nodes = batch
+            .iter()
+            .map(|&i| &plan.graph.nodes[i])
+            .filter(|n| plan.post(n))
+            .collect::<Vec<_>>();
+        for chunk in nodes.chunks(width) {
+            control.check_memory_now()?;
+            let mut results = if chunk.len() > 1 {
+                flow.parallel(chunk, &out.problems)
+            } else {
+                HashMap::new()
+            };
+            for &n in chunk {
+                let keys = input_keys(plan, n).unwrap_or_default();
                 control.check_memory_now()?;
-                out.problems.mark(n, "failed", format!("{e:#}"));
+                if let Some((s, _, _)) = plan
+                    .inputs(n)
+                    .find(|(s, _, _)| out.problems.contains(&s.node_id))
+                {
+                    out.problems.mark(
+                        n,
+                        "blocked",
+                        format!("依赖的「{}」未完成，未执行这一步。", s.label),
+                    );
+                    readers.release(&keys, &mut flow.available);
+                    continue;
+                }
+                let prepared = plan.prerequisites.materialized.get(&n.node_id);
+                let attempted = prepared
+                    .map_or_else(
+                        || match results.remove(&n.node_id) {
+                            Some(job) => job.and_then(|(r, frame)| flow.finish(n, r, frame)),
+                            None => flow.apply(n),
+                        },
+                        |v| Ok(v.clone()),
+                    )
+                    .and_then(|list| {
+                        let cells = list
+                            .iter()
+                            .map(|v| v.frame.rows.len() * v.frame.columns.len())
+                            .sum::<usize>();
+                        ensure!(
+                            readers.active.saturating_add(cells) <= CELL_LIMIT,
+                            "本次中间表累计超过 1600 万格，请先选列或按目标运行"
+                        );
+                        Ok(list)
+                    });
+                readers.release(&keys, &mut flow.available);
+                match attempted {
+                    Ok(views) => {
+                        for view in views {
+                            if readers.remaining.get(&view.key).is_some_and(|&n| n > 0) {
+                                let cells = view.frame.rows.len() * view.frame.columns.len();
+                                readers.active += cells;
+                                readers.cells.insert(view.key.clone(), cells);
+                                flow.available.insert(view.key.clone(), view.frame.clone());
+                            }
+                            out.views.push(view);
+                        }
+                        success |= n.node_type != "table_input"
+                            || !plan.graph.edges.iter().any(|e| e.from_node == n.node_id)
+                            || plan.ordered().any(|s| {
+                                SINKS.contains(&s.node_type.as_str())
+                                    && outputs::enabled(s)
+                                    && plan
+                                        .inputs(s)
+                                        .any(|(source, _, _)| source.node_id == n.node_id)
+                            });
+                    }
+                    Err(e) => {
+                        // Stops and memory pressure concern the whole run.
+                        control.check_memory_now()?;
+                        out.problems.mark(n, "failed", format!("{e:#}"));
+                    }
+                }
             }
         }
     }
+    debug_assert_eq!(readers.active, 0);
     if !out.problems.is_empty() {
         if tables.is_none() && !success {
             let (id, (_, why)) = out
@@ -496,3 +666,6 @@ pub(in crate::native::pipeline) fn evaluate(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests;

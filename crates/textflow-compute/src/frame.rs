@@ -77,6 +77,17 @@ impl Frame {
         Ok(())
     }
 
+    /// Emit exactly the existing [frame, matrix] tuple and hash its first
+    /// element as it is written. Matrix internals stay out of the input key.
+    pub fn write_checkpoint_digest(&self, mut sink: impl std::io::Write) -> Result<String> {
+        sink.write_all(b"[")?;
+        let digest = crate::snapshot::record(self, &mut sink)?;
+        sink.write_all(b",")?;
+        serde_json::to_writer(&mut sink, &self.matrix)?;
+        sink.write_all(b"]")?;
+        Ok(digest)
+    }
+
     pub fn read_checkpoint(bytes: &[u8], lengths: &[usize], control: &RunControl) -> Result<Self> {
         let (mut out, matrix): (Self, Option<Box<object::matrix::Data>>) =
             serde_json::from_slice(bytes)?;
