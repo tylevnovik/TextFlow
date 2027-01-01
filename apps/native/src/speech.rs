@@ -3,8 +3,12 @@
 use super::*;
 use anyhow::{Context as _, Result, ensure};
 use engine::RunControl;
-#[cfg(windows)]
-use std::time::Instant;
+use gpui_liquid_glass::Slider;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
+pub(crate) const SPEEDS: [u8; 4] = [90, 100, 120, 135];
 use std::{cell::RefCell, time::Duration};
 
 #[derive(Default)]
@@ -16,6 +20,9 @@ pub(crate) struct Playback {
     generation: u64,
     error: Option<String>,
     listening: Option<(Page, String)>,
+    volume: Arc<AtomicU8>,
+    pub(crate) panel: bool,
+    anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 impl Playback {
     pub fn describe(&self, title: &str, body: &str) {
@@ -23,6 +30,10 @@ impl Playback {
     }
     pub fn has_caption(&self) -> bool {
         self.caption.borrow().is_some()
+    }
+    #[cfg(feature = "capture")]
+    pub(crate) fn idle(&self) -> bool {
+        self.control.is_none() && self.error.is_none()
     }
     #[cfg(feature = "capture")]
     pub(crate) fn rendered(&self) -> Result<bool> {
@@ -48,6 +59,7 @@ impl Playback {
         if self.project == project && self.shown == caption {
             return false;
         }
+        self.panel = false;
         self.project = project;
         self.shown = caption;
         self.stop();
@@ -71,7 +83,8 @@ impl Studio {
             self.speech.stop();
         }
         let project = self.project().map(|pr| pr.id.clone());
-        if self.speech.changed(project) && !self.prefs.narration_muted {
+        if self.speech.changed(project) && self.prefs.voice.automatic && self.prefs.voice.volume > 0
+        {
             self.narrate(cx);
         }
     }
@@ -83,50 +96,197 @@ impl Studio {
         let text = text
             .replace("TextFlow Studio", "文本工作台")
             .replace("TextFlow", "文本流");
+        let speed = f64::from(self.prefs.voice.speed) / 100.;
         self.play_audio(None, cx, move |control| {
-            textflow_core::speech::preview(text, 1., control)
+            textflow_core::speech::narrate(text, speed, control)
         });
     }
-    pub(crate) fn change_narration(&mut self, replay: bool, cx: &mut Context<Self>) {
+    pub(crate) fn change_narration(&mut self, once: bool, cx: &mut Context<Self>) {
+        let playing = self.speech.control.is_some() && self.speech.listening.is_none();
         self.speech.stop();
-        if !replay {
-            self.prefs.narration_muted = !self.prefs.narration_muted;
+        if !once {
+            self.prefs.voice.automatic = !self.prefs.voice.automatic;
             self.save_preferences(cx);
         }
-        if replay || !self.prefs.narration_muted {
-            self.narrate(cx);
+        if (once && !playing) || (!once && self.prefs.voice.automatic) {
+            if self.prefs.voice.volume > 0 {
+                self.narrate(cx);
+            } else if once {
+                self.speech.panel = true;
+            }
         }
         cx.notify();
     }
-    pub(crate) fn narration_tools(&self, p: Palette, cx: &Context<Self>) -> Div {
-        let muted = self.prefs.narration_muted;
-        let tip = if muted {
-            "开启自动朗读"
-        } else {
-            "关闭自动朗读"
-        };
-        let (glyph, label) = if let Some(error) = &self.speech.error {
-            (Icon::Info, format!("朗读不可用，点击重试。{error}"))
-        } else {
-            (Icon::RotateCcw, "重播当前讲解".to_owned())
-        };
-        row()
-            .flex_shrink_0()
+    pub(crate) fn set_volume(&mut self, value: u8, cx: &mut Context<Self>) {
+        let value = value.min(100);
+        if self.prefs.voice.volume == value {
+            return;
+        }
+        self.prefs.voice.volume = value;
+        self.speech.volume.store(value, Ordering::Relaxed);
+        if value == 0 {
+            self.speech.stop();
+        }
+        self.save_preferences(cx);
+    }
+    pub(crate) fn voice_controls(&self, inline: bool, p: Palette, cx: &Context<Self>) -> Div {
+        let voice = self.prefs.voice;
+        let volume = Slider::new(
+            if inline {
+                "guide-volume"
+            } else {
+                "settings-volume"
+            },
+            format!("播放音量 {}%", voice.volume),
+            f32::from(voice.volume) / 100.,
+            cx.listener(|s, v: &f32, _, cx| s.set_volume((v * 100.).round() as u8, cx)),
+        )
+        .width(if inline { 154. } else { 192. })
+        .step(0.05);
+        let speed = Tabs::labels(
+            if inline {
+                "guide-speed"
+            } else {
+                "settings-speed"
+            },
+            p,
+            SPEEDS
+                .into_iter()
+                .zip(["0.9×", "1×", "1.2×", "1.35×"])
+                .map(|(v, label)| (label, v == voice.speed, v)),
+            false,
+            cx.listener(|s, v: &u8, _, cx| {
+                s.prefs.voice.speed = *v;
+                s.save_preferences(cx)
+            }),
+        );
+        let automatic = Switch::new(
+            if inline {
+                "guide-auto"
+            } else {
+                "settings-auto"
+            },
+            "自动朗读新讲解",
+            voice.automatic,
+            cx.listener(|s, _, _, cx| s.change_narration(false, cx)),
+        );
+        col()
+            .gap(px(10.))
             .child(
-                mini(
-                    "speech-toggle",
-                    if muted { Icon::VolumeX } else { Icon::Volume2 },
-                    tip,
-                    p,
-                )
-                .size(px(25.))
-                .on_click(cx.listener(|s, _, _, cx| s.change_narration(false, cx))),
+                row()
+                    .justify_between()
+                    .child(text(format!("音量  {}%", voice.volume), 14., ink(p)))
+                    .child(
+                        div()
+                            .on_children_prepainted(|_bounds, _, _cx| {
+                                #[cfg(feature = "capture")]
+                                gpui_liquid_glass::capture::record("voice-rail", &_bounds, _cx);
+                            })
+                            .child(volume),
+                    ),
             )
             .child(
-                mini("speech-replay", glyph, label, p)
+                row()
+                    .justify_between()
+                    .child(text("引导语速", 14., ink(p)))
+                    .child(speed),
+            )
+            .child(
+                row()
+                    .justify_between()
+                    .child(text("自动朗读新讲解", 14., ink(p)))
+                    .child(automatic.accessory()),
+            )
+    }
+    pub(crate) fn narration_tools(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let volume = self.prefs.voice.volume;
+        let (glyph, label) = if let Some(error) = &self.speech.error {
+            (Icon::Info, format!("朗读不可用，点击重试。{error}"))
+        } else if self.speech.control.is_some() && self.speech.listening.is_none() {
+            (Icon::Pause, "停止朗读".to_owned())
+        } else {
+            (Icon::Play, "只朗读当前讲解".to_owned())
+        };
+        let anchor = self.speech.anchor.clone();
+        row()
+            .flex_shrink_0()
+            .relative()
+            .on_children_prepainted(move |_bounds, _, _cx| {
+                if let Some(bounds) = _bounds.get(1) {
+                    anchor.set(*bounds);
+                }
+                #[cfg(feature = "capture")]
+                gpui_liquid_glass::capture::record("speech-buttons", &_bounds, _cx);
+            })
+            .child(
+                mini("speech-play", glyph, label, p)
                     .size(px(25.))
                     .on_click(cx.listener(|s, _, _, cx| s.change_narration(true, cx))),
             )
+            .child(
+                mini(
+                    "speech-options",
+                    if volume == 0 {
+                        Icon::VolumeX
+                    } else {
+                        Icon::Volume2
+                    },
+                    format!("音量 {volume}% · 语速与自动朗读"),
+                    p,
+                )
+                .size(px(25.))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.speech.panel = !s.speech.panel;
+                    cx.notify();
+                })),
+            )
+            .when(self.speech.panel, |d| {
+                let content = paper(p)
+                    .w(px(318.))
+                    .p(px(14.))
+                    .shadow_lg()
+                    .gap(px(10.))
+                    .occlude()
+                    .on_mouse_down_out(cx.listener(|s, e: &MouseDownEvent, _, cx| {
+                        if !s.speech.anchor.get().contains(&e.position) {
+                            s.speech.panel = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        row()
+                            .justify_between()
+                            .child(bold("语音与朗读", 15., ink(p)))
+                            .child(
+                                mini("voice-close", Icon::X, "关闭语音设置", p)
+                                    .size(px(24.))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.speech.panel = false;
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(self.voice_controls(true, p, cx))
+                    .child(tiny(
+                        if volume == 0 {
+                            "当前已静音，调高音量后可播放。"
+                        } else {
+                            "语速从下一段生效，不改变导出文件。"
+                        },
+                        p,
+                    ));
+                d.child(
+                    deferred(
+                        anchored()
+                            .anchor(Anchor::TopRight)
+                            .attach(self.speech.anchor.get(), Anchor::BottomRight)
+                            .offset(point(px(0.), px(6.)))
+                            .snap_to_window_with_margin(px(10.))
+                            .child(content),
+                    )
+                    .with_priority(gpui_liquid_glass::gpui::base::TOP_PRIORITY + 3),
+                )
+            })
     }
     fn play_audio(
         &mut self,
@@ -135,6 +295,16 @@ impl Studio {
         make: impl FnOnce(&RunControl) -> Result<Vec<u8>> + Send + 'static,
     ) {
         self.speech.stop();
+        let volume = self.speech.volume.clone();
+        volume.store(self.prefs.voice.volume, Ordering::Relaxed);
+        if self.prefs.voice.volume == 0 {
+            if run.is_some() {
+                self.notice
+                    .error("音量为 0，请到设置的「语音与朗读」调高音量".to_string());
+            }
+            cx.notify();
+            return;
+        }
         let serial = self.speech.generation;
         let control = RunControl::watched().with_model_store(self.model_root(), false);
         control.start();
@@ -150,7 +320,7 @@ impl Studio {
                     control.check()?;
                     let audio = make(&control)?;
                     control.check()?;
-                    play(&audio, &control)
+                    play(&audio, &control, &volume)
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
@@ -277,7 +447,7 @@ impl Studio {
     }
 }
 
-fn play(wav: &[u8], control: &RunControl) -> Result<()> {
+fn play(wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
     // The platform player only sees the canonical, bounded PCM layout.
     textflow_core::speech::check_wave(wav)?;
     #[cfg(feature = "capture")]
@@ -285,46 +455,21 @@ fn play(wav: &[u8], control: &RunControl) -> Result<()> {
         // Replays run unattended. Exercise real synthesis without filling the room.
         return control.check();
     }
-    output(wav, control)
+    output(wav, control, volume)
 }
 
 #[cfg(windows)]
-fn output(wav: &[u8], control: &RunControl) -> Result<()> {
-    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-    // PlaySound has one process-wide channel. A cancelled job must stop and
-    // release its buffer before any newer job can claim it.
-    static DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _lock = DEVICE
-        .lock()
-        .map_err(|_| anyhow::anyhow!("音频通道不可用"))?;
-    control.check()?;
-    let duration =
-        Duration::from_secs_f64((wav.len() - 44) as f64 / 48000.) + Duration::from_millis(180);
-    // SAFETY: the validated PCM buffer remains live until PlaySound is stopped.
-    let ok = unsafe {
-        PlaySoundW(
-            wav.as_ptr().cast(),
-            std::ptr::null_mut(),
-            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-        )
-    };
-    ensure!(ok != 0, "无法播放，请检查默认音频设备");
-    let start = Instant::now();
-    while start.elapsed() < duration && !control.is_stopping() {
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    // SAFETY: a null sound pointer stops the asynchronous sound before return.
-    unsafe {
-        PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0);
-    }
-    Ok(())
-}
+mod windows;
+#[cfg(windows)]
+use windows::output;
 #[cfg(target_os = "macos")]
-fn output(wav: &[u8], control: &RunControl) -> Result<()> {
+fn output(wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
     use std::io::Write;
     let mut file = tempfile::Builder::new().suffix(".wav").tempfile()?;
     file.write_all(wav)?;
     let mut child = std::process::Command::new("/usr/bin/afplay")
+        .arg("-v")
+        .arg((f32::from(volume.load(Ordering::Relaxed)) / 100.).to_string())
         .arg(file.path())
         .spawn()?;
     while child.try_wait()?.is_none() {
@@ -338,7 +483,7 @@ fn output(wav: &[u8], control: &RunControl) -> Result<()> {
     Ok(())
 }
 #[cfg(not(any(windows, target_os = "macos")))]
-fn output(_wav: &[u8], _control: &RunControl) -> Result<()> {
+fn output(_wav: &[u8], _control: &RunControl, _volume: &AtomicU8) -> Result<()> {
     anyhow::bail!("当前系统不支持本机播放")
 }
 #[cfg(test)]
@@ -368,6 +513,18 @@ mod tests {
         let control = RunControl::watched();
         control.start();
         let wav = textflow_core::speech::preview("欢迎。".into(), 1., &control)?;
-        super::play(&wav, &control)
+        let volume = super::AtomicU8::new(25);
+        super::play(&wav, &control, &volume)?;
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                volume.store(10, super::Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(120));
+                control.request_stop();
+            });
+            super::play(&wav, &control, &volume)
+        })?;
+        assert!(control.is_stopping());
+        Ok(())
     }
 }

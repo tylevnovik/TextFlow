@@ -118,16 +118,52 @@ impl Host {
         {
             capture::resize(self.h, view, cx).await?;
             self.ready(cx).await?;
-            self.key("m", cx)?;
+            ensure!(self.update(cx, |s, _, _| !s.prefs.voice.automatic
+                && s.prefs.voice.volume == 25
+                && s.speech.idle())?);
+            capture::checked_click(self.h, "speech-buttons", 1, (12., 12.), cx)?;
+            self.frame(&format!("{prefix}speech-level"), cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.speech.panel)?);
+            capture::checked_click(self.h, "voice-rail", 0, (77., 14.), cx)?;
             self.ready(cx).await?;
-            ensure!(self.update(cx, |s, _, _| s.prefs.narration_muted
-                && crate::preferences::load().narration_muted)?);
+            ensure!(
+                self.update(cx, |s, _, _| (48..=52).contains(&s.prefs.voice.volume)
+                    && s.speech.idle())?,
+                "volume rail did not change the local gain"
+            );
+            capture::checked_click(self.h, "voice-rail", 0, (10., 14.), cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.prefs.voice.volume == 0 && s.speech.idle())?);
             self.key("r", cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.speech.panel && s.speech.idle())?,
+                "zero volume must not start synthesis"
+            );
+            self.update(cx, |s, _, cx| s.set_volume(25, cx))?;
+            self.key("escape", cx)?;
+            self.ready(cx).await?;
+            self.key("-", cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.prefs.voice.volume == 20
+                && crate::preferences::load().voice.volume == 20
+                && !s.speech.panel
+                && s.speech.idle())?);
+            self.key("=", cx)?;
+            self.ready(cx).await?;
+            capture::checked_click(self.h, "speech-buttons", 0, (12., 12.), cx)?;
+            ensure!(self.update(cx, |s, _, _| !s.prefs.voice.automatic && !s.speech.idle())?);
             self.packaged_narration(cx).await?;
             self.key("m", cx)?;
             self.ready(cx).await?;
-            ensure!(self.update(cx, |s, _, _| !s.prefs.narration_muted
-                && !crate::preferences::load().narration_muted
+            ensure!(self.update(cx, |s, _, _| s.prefs.voice.automatic
+                && crate::preferences::load().voice.automatic)?);
+            self.key("m", cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| !s.prefs.voice.automatic
+                && !crate::preferences::load().voice.automatic
+                && s.speech.idle()
+                && s.prefs.voice.volume == 25
                 && s.opening_snapshot().is_some_and(|(_, n, _, _)| n == 0))?);
             self.key("ctrl-n", cx)?;
             self.key("f5", cx)?;
@@ -236,6 +272,15 @@ impl Host {
             self.ready(cx).await?;
         }
         self.visit_frame("00-create", None, cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.speech.idle() && !s.prefs.voice.automatic)?);
+        capture::checked_click(self.h, "speech-buttons", 1, (12., 12.), cx)?;
+        self.frame("orb-speech-level", cx).await?;
+        ensure!(self.update(cx, |s, _, _| s.speech.panel && s.speech.idle())?);
+        capture::checked_click(self.h, "speech-buttons", 1, (12., 12.), cx)?;
+        self.ready(cx).await?;
+        ensure!(self.update(cx, |s, _, _| !s.speech.panel)?);
+        capture::checked_click(self.h, "speech-buttons", 0, (12., 12.), cx)?;
+        ensure!(self.update(cx, |s, _, _| !s.speech.idle())?);
         self.packaged_narration(cx).await?;
         self.click_project_entry(cx).await?;
         self.first_visit_case(before.1, cx).await

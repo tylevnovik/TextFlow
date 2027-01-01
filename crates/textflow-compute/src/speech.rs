@@ -11,10 +11,32 @@ pub fn check_wave(wav: &[u8]) -> Result<()> {
     audio::check_wave(RATE, wav)
 }
 pub fn preview(text: String, speed: f64, control: &RunControl) -> Result<Vec<u8>> {
+    render(
+        speech::Request {
+            text,
+            speed,
+            narration: false,
+        },
+        control,
+    )
+}
+
+/// Guide playback only. Never changes archived audio or CLI output.
+pub fn narrate(text: String, speed: f64, control: &RunControl) -> Result<Vec<u8>> {
+    render(
+        speech::Request {
+            text,
+            speed,
+            narration: true,
+        },
+        control,
+    )
+}
+
+fn render(request: speech::Request, control: &RunControl) -> Result<Vec<u8>> {
     let mut samples = Vec::new();
     speech::synthesize(
-        text,
-        speed,
+        request,
         control.model_root(),
         || control.check(),
         |frame| {
@@ -34,8 +56,11 @@ pub fn save(text: String, speed: f64, path: &Path, control: &RunControl) -> Resu
     let fingerprint = speech::fingerprint()?;
     let samples = audio::save(path, RATE, |out| {
         speech::synthesize(
-            text,
-            speed,
+            speech::Request {
+                text,
+                speed,
+                narration: false,
+            },
             control.model_root(),
             || control.check(),
             |data| Ok(out.write_all(data)?),

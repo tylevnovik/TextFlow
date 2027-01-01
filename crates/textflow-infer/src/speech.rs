@@ -107,6 +107,7 @@ mod kernel {
         fn lv_say(
             reading: *const std::ffi::c_char,
             speed: f32,
+            narration: bool,
             pcm: *mut f32,
             capacity: i32,
         ) -> i32;
@@ -122,7 +123,12 @@ mod kernel {
             );
             Ok(Self(Vec::new(), std::marker::PhantomData))
         }
-        pub(super) fn render(&mut self, reading: &str, speed: f32) -> Result<&[f32]> {
+        pub(super) fn render(
+            &mut self,
+            reading: &str,
+            speed: f32,
+            narration: bool,
+        ) -> Result<&[f32]> {
             let input = CString::new(reading)?;
             self.0.resize(MAX_FRAME / 2, 0.);
             // SAFETY: same worker thread, NUL-terminated bounded reading, validated speed.
@@ -131,6 +137,7 @@ mod kernel {
                 lv_say(
                     input.as_ptr(),
                     speed,
+                    narration,
                     self.0.as_mut_ptr(),
                     self.0.len() as i32,
                 )
@@ -164,6 +171,18 @@ fn pcm(samples: &[f32]) -> Result<Vec<u8>> {
         .collect())
 }
 
+// The network already includes a phrase boundary. Add only the remaining
+// breath, and avoid treating a forced split inside a clause as a full stop.
+fn pause_ms(sentence: &str, speed: f64) -> usize {
+    let ms = match sentence.chars().last() {
+        Some('？' | '?' | '！' | '!') => 155.,
+        Some('。' | '\n') => 120.,
+        Some('，' | ',' | '；' | ';') => 60.,
+        _ => 15.,
+    };
+    (ms / speed).round() as usize
+}
+
 fn synthesize() -> Result<()> {
     let mut input = Vec::new();
     io::stdin()
@@ -181,16 +200,18 @@ fn synthesize() -> Result<()> {
     let mut out = io::stdout().lock();
     out.write_all(textflow_models::model(SPEECH_ID)?.fingerprint().as_bytes())?;
     let mut written = 0;
+    let mut pause = 0;
     for sentence in sentences(&req.text) {
         let reading = g2p.reading(&sentence)?;
         if !reading.bytes().any(|c| c.is_ascii_alphabetic()) {
             continue;
         }
-        let audio = pcm(voice.render(&reading, req.speed as f32)?)?;
-        let gap = if written == 0 {
-            0
+        let audio = pcm(voice.render(&reading, req.speed as f32, req.narration)?)?;
+        let gap = RATE as usize * pause / 1000 * 2;
+        pause = if req.narration {
+            pause_ms(&sentence, req.speed)
         } else {
-            RATE as usize * 18 / 100 * 2
+            180
         };
         written += gap + audio.len();
         ensure!(written <= MAX_PCM, "语音超过 256 MiB，请分批合成");
@@ -218,6 +239,9 @@ pub(super) fn run() -> ExitCode {
 #[test]
 fn chunk_and_mix() {
     assert_eq!(sentences("你好！好的。").len(), 2);
+    assert!(pause_ms("举例，", 1.2) < pause_ms("继续。", 1.2));
+    assert!(pause_ms("继续。", 1.2) < pause_ms("继续？", 1.2));
+    assert!(pause_ms("继续。", 1.2) < pause_ms("继续。", 1.));
     assert_eq!(sentences(&"好".repeat(150)).len(), 3);
     assert!(pcm(&[0.; 256]).is_err());
     assert_eq!(pcm(&[0.1; 256]).unwrap().len(), 512);

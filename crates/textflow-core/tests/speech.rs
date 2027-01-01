@@ -85,6 +85,13 @@ fn speech_archive_roundtrip() -> Result<()> {
     )?;
     assert_eq!(preview.len(), first.len());
     assert!(preview == first);
+    let line = "银行门口的行人。\n今天读了十二篇文章。";
+    let narration = |speed| textflow_core::speech::narrate(line.into(), speed, &Default::default());
+    let natural = narration(1.2)?;
+    assert!(natural.len() < first.len() * 9 / 10);
+    assert!(natural == narration(1.2)?);
+    assert!(narration(1.)? != first);
+    textflow_core::speech::check_wave(&natural)?;
     let mut edited = run.clone();
     edited["artifacts"]
         .as_array_mut()

@@ -362,6 +362,27 @@ impl Studio {
             handle.set_offset(point(px(0.), y.clamp(-max, px(0.))));
             cx.notify();
         } else if !e.is_held && !mods.control && !mods.platform && !mods.alt {
+            if key == "escape" && self.speech.panel {
+                self.speech.panel = false;
+                cx.notify();
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
+            if matches!(key, "-" | "=" | "+") {
+                let volume = self.prefs.voice.volume;
+                self.set_volume(
+                    if key == "-" {
+                        volume.saturating_sub(5)
+                    } else {
+                        volume.saturating_add(5)
+                    },
+                    cx,
+                );
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             if matches!(key, "m" | "r") {
                 self.change_narration(key == "r", cx);
                 cx.stop_propagation();

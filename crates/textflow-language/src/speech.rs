@@ -10,7 +10,7 @@ use std::{
 };
 use textflow_models::{SPEECH_ID, model};
 use textflow_neural::speech::*;
-pub use textflow_neural::speech::{MAX_PCM, MAX_TEXT, RATE};
+pub use textflow_neural::speech::{MAX_PCM, MAX_TEXT, RATE, Request};
 
 pub fn fingerprint() -> Result<String> {
     Ok(model(SPEECH_ID)?.fingerprint())
@@ -45,14 +45,12 @@ fn receive(mut stream: impl Read, mut emit: impl FnMut(Vec<u8>) -> Result<()>) -
 }
 
 pub fn synthesize(
-    text: String,
-    speed: f64,
+    req: Request,
     root: Option<&Path>,
     check: impl Fn() -> Result<()>,
     mut emit: impl FnMut(&[u8]) -> Result<()>,
 ) -> Result<()> {
     check()?;
-    let req = Request { text, speed };
     ensure!(
         req.valid(),
         "请输入 1 至 65536 字节的有效文本，语速为 0.5 至 2 倍"
@@ -131,4 +129,15 @@ fn rejects_truncated_or_invalid_audio() -> Result<()> {
         assert!(receive(&data[..], |_| Ok(())).is_err());
     }
     Ok(())
+}
+
+#[test]
+fn legacy_speech_stays_neutral() {
+    let legacy = r#"{"text":"继续","speed":1.0}"#;
+    let req: Request = serde_json::from_str(legacy).unwrap();
+    assert!(req.valid() && !req.narration);
+    assert_eq!(serde_json::to_string(&req).unwrap(), legacy);
+    assert!(
+        serde_json::from_str::<Request>(r#"{"text":"继续","speed":1,"narration":"yes"}"#).is_err()
+    );
 }

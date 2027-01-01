@@ -12,6 +12,10 @@ pub const MAX_PCM: usize = 256 * 1024 * 1024;
 pub struct Request {
     pub text: String,
     pub speed: f64,
+    /// Only interactive guidance uses expressive timing. Omit this field
+    /// for the original wire format used by the CLI and saved workflows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub narration: bool,
 }
 impl Request {
     pub fn valid(&self) -> bool {

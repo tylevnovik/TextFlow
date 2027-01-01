@@ -56,6 +56,23 @@ pub(crate) fn backend_note(engine: Backend) -> &'static str {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
+pub struct VoicePreferences {
+    pub automatic: bool,
+    pub volume: u8,
+    pub speed: u8,
+}
+impl Default for VoicePreferences {
+    fn default() -> Self {
+        Self {
+            automatic: false,
+            volume: 25,
+            speed: 120,
+        }
+    }
+}
+
 #[derive(Default, Debug, Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Preferences {
@@ -65,7 +82,9 @@ pub struct Preferences {
     pub compact: bool,
     pub nav_width: f32,
     pub welcome_seen: bool,
-    pub narration_muted: bool,
+    // The old narration_muted=false was saved even if the user never
+    // touched the switch. Only an explicit opt-in to this preference counts.
+    pub voice: VoicePreferences,
     /// This preference never goes in a project. Only stable interface IDs
     /// are recorded, without field values, project IDs or imported text.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
@@ -111,6 +130,13 @@ impl Preferences {
     }
 
     fn normalize(&mut self) {
+        let default_voice = VoicePreferences::default();
+        if self.voice.volume > 100 {
+            self.voice.volume = default_voice.volume;
+        }
+        if !super::speech::SPEEDS.contains(&self.voice.speed) {
+            self.voice.speed = default_voice.speed;
+        }
         let old = self.retired_mode.take();
         self.pending_upgrade |= matches!(old.as_u64(), Some(2 | 3))
             || matches!(old.as_str(), Some("compatibility" | "reference"));
@@ -394,6 +420,15 @@ impl Studio {
             .gap(px(16.))
             .child(appearance.child(hairline(p)).child(form.hint(info)))
             .child(compute)
+            .child(
+                form.card()
+                    .gap(px(12.))
+                    .child(form.section("语音与朗读"))
+                    .child(self.voice_controls(false, p, cx))
+                    .child(form.hint(
+                        "音量只影响本机朗读和试听。引导语速从下一段生效，不改变节点导出的 WAV。",
+                    )),
+            )
             .child(self.plugin_card(p, cx))
             .child(self.model_card(p, cx))
             .child(
@@ -480,6 +515,32 @@ impl Studio {
 #[cfg(test)]
 mod tests {
     use super::{Backend, Preferences};
+
+    #[test]
+    fn voice_is_explicitly_opt_in_across_upgrades() {
+        for source in [
+            r#"{}"#,
+            r#"{"narration_muted":false}"#,
+            r#"{"narration_muted":true}"#,
+        ] {
+            let voice = serde_json::from_str::<Preferences>(source).unwrap().voice;
+            assert!(!voice.automatic);
+            assert_eq!((voice.volume, voice.speed), (25, 120));
+        }
+        let mut prefs: Preferences = serde_json::from_str(
+            r#"{"voice":{"volume":0,"automatic":true,"speed":135},"welcome_seen":true}"#,
+        )
+        .unwrap();
+        prefs.normalize();
+        let loaded: Preferences =
+            serde_json::from_value(serde_json::to_value(&prefs).unwrap()).unwrap();
+        assert!(loaded.voice.automatic && loaded.welcome_seen);
+        assert_eq!((loaded.voice.volume, loaded.voice.speed), (0, 135));
+        prefs.voice.volume = 255;
+        prefs.voice.speed = 0;
+        prefs.normalize();
+        assert_eq!((prefs.voice.volume, prefs.voice.speed), (25, 120));
+    }
 
     #[test]
     fn engine_preferences_use_stable_ids_and_ignore_unknown_values_locally() {

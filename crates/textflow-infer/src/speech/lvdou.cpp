@@ -338,10 +338,26 @@ static bool plan(const Model& M, Job& J, Arena& A, const char* text) {
     return true;
 }
 // 用 plan 算出的长度除以语速，取整成帧数
-static void set_speed(Job& J, float speed) {
+// A clause starts slightly slower, moves along in the middle and lets
+// its final syllable settle. Preserve the predicted relative phone lengths.
+static void set_speed(Job& J, float speed, bool narration) {
     double acc = 0; int last = 0;
+    int start = 0, end = 0;
     for (int i = 0; i < J.L; i++) {
-        double v = (double)J.len[i] / speed; acc += v < 1 ? 1 : v;
+        double v = (double)J.len[i] / speed;
+        if (narration) {
+            if (J.ids[i] == ID_PAU) v *= 0.78;
+            else {
+                if (i >= end) {
+                    start = i;
+                    end = i + 1;
+                    while (end < J.L && J.ids[end] != ID_PAU) ++end;
+                }
+                double phase = (i - start + 0.5) / (end - start);
+                v *= 1.04 - 0.11 * std::sin(PI * phase) + 0.07 * phase * phase;
+            }
+        }
+        acc += v < 1 ? 1 : v;
         int e = (int)std::floor(acc + 0.5); J.dur[i] = e - last; last = e;
     }
 }
@@ -362,6 +378,17 @@ static bool pitch(const Model& M, Job& J, Arena& A) {
     for (int t = 0; t < T; t++) { J.lf0[t] = J.net[t] = dot(M.p_out, u + t * dp, dp) + M.p_b[0]; J.tract[t] = 1; }
     return true;
 }
+// Shape pitch in log-frequency, keeping the network's lexical tone contour
+// and timbre input intact. No resampling and no random modulation.
+static void phrasing(Job& job) {
+    const bool question = job.L >= 2 && job.ids[job.L-2] == ID_Q;
+    for (int t = 0; t < job.T; ++t) {
+        const double phase = (t + 0.5) / job.T;
+        const double inflection = question ? 0.09 * std::pow(phase, 5) : -0.055 * phase;
+        const double spread = 0.09 * job.net[t];
+        job.lf0[t] += (float)std::fmax(-0.10, std::fmin(0.10, spread + 0.032 + inflection));
+    }
+}
 static bool render(const Model& M, Job& J, Arena& A, const float* noise, uint32_t seed) {
     int d = M.d, T = J.T, K = M.kh + M.kn + M.kp;
     float *y = A.get<float>(T * d), *tm = A.get<float>(T * d), *hid = A.get<float>(M.h);
@@ -379,13 +406,14 @@ extern "C" bool lv_load(const uint8_t* data, int len) noexcept {
 }
 
 // Copy the mixed waveform out before the per-sentence arena goes away.
-extern "C" int lv_say(const char* reading, float speed, float* pcm, int capacity) noexcept {
+extern "C" int lv_say(const char* reading, float speed, bool narration, float* pcm, int capacity) noexcept {
     try {
         Arena arena;
         Job job;
         if (!plan(voice, job, arena, reading)) return 0;
-        set_speed(job, speed);
+        set_speed(job, speed, narration);
         if (!pitch(voice, job, arena) || job.T * HOP > capacity) return 0;
+        if (narration) phrasing(job);
         if (!render(voice, job, arena, nullptr, 1)) return 0;
         for (int i = 0; i < job.T * HOP; ++i) pcm[i] = job.h[i] + job.n[i];
         return job.T * HOP;
