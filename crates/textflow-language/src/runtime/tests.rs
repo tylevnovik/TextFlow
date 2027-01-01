@@ -283,10 +283,19 @@ fn main() {
     let mut stdin = io::stdin().lock();
     let mut line = String::new();
     let mut req_idx = 0usize;
+    let mut saved = String::new();
     loop {
         line.clear();
-        if stdin.read_line(&mut line).unwrap() == 0 {
-            break;
+        if !saved.is_empty() {
+            std::mem::swap(&mut line,&mut saved);
+        } else {
+            if stdin.read_line(&mut line).unwrap() == 0 {
+                break;
+            }
+            // Force the sender to submit the second request before any reply.
+            if mode == "require_pair" && stdin.read_line(&mut saved).unwrap() == 0 {
+                break;
+            }
         }
         req_idx += 1;
         if delay_ms > 0 {
@@ -336,7 +345,8 @@ fn main() {
                 let mut v = vec![0.0f32; dims];
                 v[usize::from(t.contains('水') && dims > 1)] = 1.0;
                 let vals = v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
-                let tokens = t.chars().count().max(1) + 2;
+                // NUL padding expands in JSON but is discarded during normalization.
+                let tokens = if mode=="oversized" { 2 } else { t.chars().count().max(1) + 2 };
                 rows.push(format!("{{\"values\":[{vals}],\"tokens\":{tokens},\"truncated\":false}}"));
             }
             writeln!(out, "{{\"event\":\"predictions\",\"rows\":[{}]}}", rows.join(",")).unwrap();
@@ -1189,6 +1199,14 @@ impl Runtime for MeasuredLocal {
     fn predict_group(&mut self, group: BatchGroup, check: &Check<'_>) -> Result<Vec<Prediction>> {
         self.inner.predict_group(group, check)
     }
+    fn predict_series(
+        &mut self,
+        groups: &mut dyn Iterator<Item = BatchGroup>,
+        accept: &mut dyn FnMut(Vec<Prediction>) -> Result<()>,
+        check: &Check<'_>,
+    ) -> Result<()> {
+        self.inner.predict_series(groups, accept, check)
+    }
     fn finish(&mut self) {
         self.inner.finish();
     }
@@ -1342,5 +1360,184 @@ fn real_model_warm_slot_startup_overhead_under_50ms() -> Result<()> {
     }
     release_warm_worker();
     assert!(active_worker_pids().is_empty());
+    Ok(())
+}
+
+// Real worker, already loaded, with a new empty SQLite cache for each trial.
+// Keep partitioning and output validation inside the timed request.
+#[test]
+#[ignore = "requires a release worker, Vulkan and verified BGE-Small weights"]
+fn vulkan_group_cache_misses() -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let _guard = GLOBAL_POOL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let model = sample_model("bge-small-zh-v1.5");
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("vectors.db");
+    let backend = Backend::SpecializedGpu;
+    let mut runtime = Local::new(6, backend);
+    runtime.set_idle_timeout(Duration::ZERO);
+    let inputs: Vec<_> = (0..2048)
+        .map(|i| {
+            sample_item(&format!(
+                "城市轨道交通与绿色低碳出行的通勤效率分析第{i:04}号"
+            ))
+        })
+        .collect();
+    let mut session = crate::batch::Batches {
+        cache_namespace: runtime.cache_namespace(backend)?,
+        runtime: &mut runtime,
+        cache: None,
+        active: None,
+        engine: None,
+        audit: vec![],
+        backend,
+        batch_size: 16,
+        check: &|| Ok(()),
+        full_recompute: false,
+        completed: false,
+    };
+    session.run(model, &inputs[..96], &mut |_, _| {})?;
+    session.cache = Some(crate::cache::VectorCache::open(&db, None)?);
+    let start = Instant::now();
+    let result = session.run(model, &inputs, &mut |_, _| {})?;
+    let ms = start.elapsed().as_secs_f64() * 1000.;
+    let details = &session.audit[1];
+    assert!(details["cache_warning"].is_null());
+    assert_eq!(details["cache_hits"], 0);
+    assert_eq!(details["inferred"], 2048);
+    assert!(details["groups"].as_u64().unwrap() >= 2);
+    let mut digest = Sha256::new();
+    for row in &result {
+        digest.update((row.tokens as u64).to_le_bytes());
+        for x in &row.values {
+            digest.update(x.to_le_bytes());
+        }
+    }
+    println!(
+        "VULKAN {ms} {} {:02x?} {} {}",
+        details["groups"],
+        &digest.finalize()[..],
+        details["engine"],
+        details["gpu_profile"]
+    );
+    session.cache = None;
+    session.cache = Some(crate::cache::VectorCache::open(&db, None)?);
+    let hits = session.run(model, &inputs, &mut |_, _| {})?;
+    assert_eq!(session.audit[2]["cache_hits"], 2048);
+    assert!(
+        result
+            .iter()
+            .zip(hits)
+            .all(|(a, b)| a.tokens == b.tokens && a.values == b.values)
+    );
+    Ok(())
+}
+
+fn sample_group(text: &str, n: usize) -> BatchGroup {
+    BatchGroup {
+        batches: vec![Batch {
+            items: vec![sample_item(text); n],
+        }],
+    }
+}
+
+#[test]
+fn duplex_series_orders_large_frames_and_drops_bad_or_cancelled_sessions() -> Result<()> {
+    let pool = Arc::new(WarmPool::new(
+        Duration::from_millis(20),
+        Box::new(|_| false),
+    ));
+    let spec = sample_model("bge-small-zh-v1.5");
+    for mode in [
+        "require_pair",
+        "normal",
+        "malformed_on_second_req",
+        "error_on_second_req",
+        "crash_on_second_req_always",
+        "cancel",
+    ] {
+        let env = MockEnv::new()?;
+        let mut local = env.make_local(
+            &pool,
+            Backend::SpecializedGpu,
+            6,
+            Duration::from_secs(5),
+            mode,
+            (0, 0),
+        );
+        local.start(spec, &|| Ok(()))?;
+        let pid = local.worker.as_ref().unwrap().child.id();
+        let big = "水".repeat(1024);
+        let inputs = [sample_group(&big, 64), sample_group(&"a".repeat(3072), 64)];
+        let mut seen = Vec::new();
+        let stop = AtomicBool::new(false);
+        let now = Instant::now();
+        let result = local.predict_series(
+            &mut inputs.into_iter(),
+            &mut |rows| {
+                assert_eq!(rows.len(), 64);
+                seen.push(rows[0].values[1]);
+                if mode == "cancel" {
+                    stop.store(true, Ordering::SeqCst);
+                }
+                Ok(())
+            },
+            &|| {
+                ensure!(!stop.load(Ordering::SeqCst), "cancelled");
+                ensure!(now.elapsed() < Duration::from_secs(10), "IPC deadline");
+                Ok(())
+            },
+        );
+        if matches!(mode, "normal" | "require_pair") {
+            result?;
+            assert_eq!(seen, [1., 0.]);
+            local.discard();
+        } else {
+            let err = result.unwrap_err();
+            if mode == "cancel" {
+                assert!(err.to_string().contains("cancelled"));
+            }
+            assert!(local.worker.is_none());
+        }
+        assert!(!active_worker_pids().contains(&pid));
+    }
+    Ok(())
+}
+
+#[test]
+fn series_drains_compact_replies_before_oversized_group_fallback() -> Result<()> {
+    let env = MockEnv::new()?;
+    let pool = Arc::new(WarmPool::new(
+        Duration::from_millis(20),
+        Box::new(|_| false),
+    ));
+    let mut local = env.make_local(
+        &pool,
+        Backend::SpecializedGpu,
+        6,
+        Duration::ZERO,
+        "oversized",
+        (0, 0),
+    );
+    local.start(sample_model("bge-small-zh-v1.5"), &|| Ok(()))?;
+    let big = sample_group(&"\0".repeat(256 * 1024), 6);
+    let mut input = [
+        sample_group("水", 1),
+        BatchGroup {
+            batches: vec![big.batches[0].clone(); 2],
+        },
+        sample_group("a", 2),
+    ]
+    .into_iter();
+    let mut counts = vec![];
+    local.predict_series(
+        &mut input,
+        &mut |rows| {
+            counts.push(rows.len());
+            Ok(())
+        },
+        &|| Ok(()),
+    )?;
+    assert_eq!(counts, [1, 12, 2]);
     Ok(())
 }

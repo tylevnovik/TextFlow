@@ -54,6 +54,70 @@ pub(super) fn key(fingerprint: &str, input: &Input) -> [u8; 32] {
     h.finalize().into()
 }
 
+type CacheRow = ([u8; 32], Arc<Prediction>);
+
+/// Lend the existing SQLite connection to a single writer after lookups.
+/// At most one extra Arc per inferred row is retained, never a vector copy.
+/// Busy writers coalesce pending groups; only the final flush may wait for IO.
+pub(super) fn with_writer(
+    cache: Option<&mut VectorCache>,
+    run: impl FnOnce(&mut dyn FnMut(Vec<CacheRow>)) -> Result<()>,
+) -> Result<Option<String>> {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{TrySendError, sync_channel},
+    };
+    let Some(cache) = cache.filter(|c| c.paused.is_none()) else {
+        return run(&mut |_| {}).map(|()| None);
+    };
+    let cancelled = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let (send, receive) = sync_channel::<Vec<CacheRow>>(2);
+        let abort = &cancelled;
+        let writer = std::thread::Builder::new()
+            .name("vector-cache-writer".into())
+            .spawn_scoped(scope, move || -> Result<()> {
+                while let Ok(rows) = receive.recv() {
+                    // A slow disk may have merged several queue entries.
+                    // Keep transactions no larger than the original four groups.
+                    for chunk in rows.chunks(4 * textflow_neural::MAX_GROUP_ROWS) {
+                        if abort.load(Ordering::Acquire) || cache.paused.is_some() {
+                            return Ok(());
+                        }
+                        cache.save(chunk.iter().map(|(key, row)| (key, row.as_ref())))?;
+                    }
+                }
+                Ok(())
+            });
+        let writer = match writer {
+            Ok(handle) => handle,
+            Err(error) => return run(&mut |_| {}).map(|()| Some(error.to_string())),
+        };
+        let mut waiting = Vec::new();
+        let result = run(&mut |rows| {
+            if waiting.is_empty() {
+                waiting = rows;
+            } else {
+                waiting.extend(rows);
+            }
+            if let Err(TrySendError::Full(rows)) = send.try_send(std::mem::take(&mut waiting)) {
+                waiting = rows;
+            }
+        });
+        if result.is_err() {
+            cancelled.store(true, Ordering::Release);
+        } else if !waiting.is_empty() {
+            let _ = send.send(waiting);
+        }
+        drop(send);
+        let saved = writer
+            .join()
+            .unwrap_or_else(|_| anyhow::bail!("向量缓存写入线程异常退出"));
+        result?;
+        Ok(saved.err().map(|e| e.to_string()))
+    })
+}
+
 impl VectorCache {
     pub fn open(path: &Path, fresh: Option<FreshVectors>) -> Result<Self> {
         let raw = std::env::var_os(VARIABLE);
@@ -406,6 +470,114 @@ mod tests {
         let mut writable = VectorCache::bounded(&path, None, 8 * MIB, None)?;
         writable.save(std::iter::once((&extra, &prediction)))?;
         assert!(writable.get(&extra, 512)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn background_cache_reports_io_errors_and_publishes_only_committed_keys() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("vectors.db");
+        let scope = FreshVectors::default();
+        let mut cache = VectorCache::open(&path, Some(scope.clone()))?;
+        let row = Arc::new(Prediction {
+            tokens: 3,
+            values: vec![1., 0.],
+            ..Default::default()
+        });
+        let ok = with_writer(Some(&mut cache), |save| {
+            save(vec![([11; 32], row.clone())]);
+            Ok(())
+        })?;
+        assert_eq!(ok, None);
+        assert!(cache.get(&[11; 32], 2)?.is_some());
+        cache.db.pragma_update(None, "query_only", true)?;
+        let warning = with_writer(Some(&mut cache), |save| {
+            save(vec![([12; 32], row.clone())]);
+            Ok(())
+        })?;
+        assert!(warning.is_some());
+        assert!(!scope.keys()?.contains(&[12; 32]));
+        drop(cache);
+        let current = VectorCache::open(&path, Some(scope))?;
+        assert!(current.get(&[11; 32], 2)?.is_some());
+        assert!(current.get(&[12; 32], 2)?.is_none());
+        let other = VectorCache::open(&path, Some(FreshVectors::default()))?;
+        assert!(other.get(&[11; 32], 2)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn asynchronous_full_disk_preserves_prior_transactions() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let path = folder.path().join("bounded.db");
+        let mut cache = VectorCache::bounded(&path, None, MIB, None)?;
+        let row = Arc::new(Prediction {
+            tokens: 3,
+            values: vec![0.5; 512],
+            ..Default::default()
+        });
+        let first = [1; 32];
+        cache.save(std::iter::once((&first, row.as_ref())))?;
+        let warning = with_writer(Some(&mut cache), |save| {
+            for batch in 0..16u32 {
+                save(
+                    (0..64u32)
+                        .map(|i| {
+                            (
+                                Sha256::digest((batch * 64 + i).to_le_bytes()).into(),
+                                row.clone(),
+                            )
+                        })
+                        .collect(),
+                );
+            }
+            Ok(())
+        })?;
+        assert_eq!(warning, None);
+        assert_eq!(cache.paused, Some(PAUSED));
+        assert!(path.metadata()?.len() <= MIB);
+        assert!(cache.get(&first, 512)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn slow_writer_never_stops_inference_and_joins_before_return() -> Result<()> {
+        use std::sync::mpsc::sync_channel;
+        let dir = tempfile::tempdir()?;
+        let scope = FreshVectors::default();
+        let mut cache = VectorCache::open(&dir.path().join("slow.db"), Some(scope.clone()))?;
+        let row = Arc::new(Prediction {
+            tokens: 3,
+            values: vec![1., 0.],
+            ..Default::default()
+        });
+        // Block visibility of the first transaction until the producer has
+        // submitted more groups than fit in the two-slot channel.
+        let (locked, ready) = sync_channel(1);
+        let (resume, complete) = sync_channel(1);
+        std::thread::scope(|threads| -> Result<()> {
+            let lock = &scope;
+            let guard = threads.spawn(move || -> Result<()> {
+                let _guard = lock.keys()?;
+                locked.send(())?;
+                complete.recv_timeout(Duration::from_secs(5))?;
+                Ok(())
+            });
+            ready.recv_timeout(Duration::from_secs(5))?;
+            let warning = with_writer(Some(&mut cache), |save| {
+                for i in 0..12 {
+                    save(vec![([i; 32], row.clone())]);
+                }
+                resume.send(())?;
+                Ok(())
+            })?;
+            guard.join().unwrap()?;
+            assert!(warning.is_none());
+            Ok(())
+        })?;
+        for i in 0..12 {
+            assert!(cache.get(&[i; 32], 2)?.is_some());
+        }
         Ok(())
     }
 }

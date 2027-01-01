@@ -240,94 +240,134 @@ impl Batches<'_> {
         todo.sort_by_key(|(_, _, len)| *len);
         let mut batches = 0;
         let lanes = self.backend.group_capacity(self.runtime.group_size());
-        let mut groups = 0;
         let mut begin = 0;
+        // Preflight cache lookups, including entire dynamic-INT8 batches,
+        // before the SQLite connection is lent to the writer. Keep only
+        // ranges here: the runtime materializes at most two groups of text.
+        struct Group {
+            ranges: Vec<std::ops::Range<usize>>,
+            len: usize,
+            end: usize,
+        }
+        let mut planned = Vec::new();
         let mut truncated = 0;
-        let mut pending_save: Vec<(usize, [u8; 32])> = Vec::new();
-        let mut pending_groups = 0usize;
         while begin < todo.len() {
-            (self.check)()?;
-            let start = begin;
             let mut limit = lanes;
-            let mut group = BatchGroup {
-                batches: Vec::new(),
-            };
-            let mut queued = Vec::new();
-            while begin < todo.len() && group.batches.len() < limit {
+            let mut ranges = Vec::new();
+            let mut len = 0;
+            while begin < todo.len() && ranges.len() < limit {
                 (self.check)()?;
                 let end = batch_end(&todo, begin, self.batch_size, spec.max_tokens);
-                if group.batches.is_empty() {
+                if ranges.is_empty() {
                     limit = self.backend.group_limit(lanes, end - begin);
                 }
-                if queued.len() + end - begin > MAX_GROUP_ROWS {
+                if len + end - begin > MAX_GROUP_ROWS {
                     break;
                 }
-                let range = &mut todo[begin..end];
+                let range = begin..end;
                 begin = end;
                 if embedding
                     && batch_cache
                     && let Some(cache) = &self.cache
-                    && reuse_batch(cache, range, &mut output, items, spec, &mut cache_warning)
+                    && reuse_batch(
+                        cache,
+                        &mut todo[range.clone()],
+                        &mut output,
+                        items,
+                        spec,
+                        &mut cache_warning,
+                    )
                 {
                     hits += range.len();
-                    // Keep progress responsive even for a long series of hits.
-                    if group.batches.is_empty() {
+                    if ranges.is_empty() {
                         break;
                     }
                 } else {
-                    group.batches.push(Batch {
-                        items: range.iter().map(|(i, ..)| items[*i].clone()).collect(),
-                    });
-                    queued.extend_from_slice(range);
+                    len += range.len();
+                    ranges.push(range);
                 }
             }
-            if group.batches.is_empty() {
-                progress(begin as f32 / todo.len() as f32, "复用已核验的向量批次");
+            if ranges.is_empty() {
+                if planned.is_empty() {
+                    progress(begin as f32 / todo.len() as f32, "复用已核验的向量批次");
+                }
                 continue;
             }
+            batches += ranges.len();
+            planned.push(Group {
+                ranges,
+                len,
+                end: begin,
+            });
+        }
+        let groups = planned.len();
+        if let Some(first) = planned.first() {
             if self.active.as_ref() != Some(&spec.id) {
-                progress(start as f32 / todo.len() as f32, "核验并载入本机模型");
+                progress(
+                    first.ranges[0].start as f32 / todo.len() as f32,
+                    "核验并载入本机模型",
+                );
                 self.ensure_active(spec)?;
             }
-            batches += group.batches.len();
-            groups += 1;
-            let values = self.runtime.predict_group(group, self.check)?;
-            ensure!(values.len() == queued.len(), "模型返回的记录数量不符");
-            for ((i, ..), row) in queued.iter().zip(values) {
-                validate(&row, &items[*i], spec)?;
-                truncated += usize::from(row.truncated);
-                output[*i] = Some(Arc::new(row));
-            }
-            if embedding && self.cache.is_some() {
-                pending_save.extend(queued.iter().map(|(i, key, _)| (*i, *key)));
-                pending_groups += 1;
-                if pending_groups >= 4 || begin >= todo.len() {
-                    if let Some(cache) = self.cache.as_mut()
-                        && let Err(e) = cache.save(
-                            pending_save
-                                .iter()
-                                .map(|(i, key)| (key, output[*i].as_deref().unwrap())),
-                        )
-                    {
-                        self.cache = None;
-                        cache_warning = Some(e.to_string());
-                    }
-                    pending_save.clear();
-                    pending_groups = 0;
-                }
-            }
-            progress(begin as f32 / todo.len() as f32, "分批推理并恢复文档顺序");
-        }
-        if !pending_save.is_empty()
-            && let Some(cache) = self.cache.as_mut()
-            && let Err(e) = cache.save(
-                pending_save
+            let mut requests = planned.iter().map(|group| BatchGroup {
+                batches: group
+                    .ranges
                     .iter()
-                    .map(|(i, key)| (key, output[*i].as_deref().unwrap())),
-            )
-        {
-            self.cache = None;
-            cache_warning = Some(e.to_string());
+                    .map(|r| Batch {
+                        items: todo[r.clone()]
+                            .iter()
+                            .map(|(i, ..)| items[*i].clone())
+                            .collect(),
+                    })
+                    .collect(),
+            });
+            let runtime = &mut self.runtime;
+            let check = self.check;
+            let writing = embedding && self.cache.is_some();
+            let target = self.cache.as_mut().filter(|_| writing);
+            let warning = cache::with_writer(target, |save| {
+                let mut done = 0;
+                let mut pending = Vec::new();
+                runtime.predict_series(
+                    &mut requests,
+                    &mut |values| {
+                        let group = planned.get(done).context("模型返回了额外的批次组")?;
+                        ensure!(values.len() == group.len, "模型返回的记录数量不符");
+                        let indices = group.ranges.iter().flat_map(|r| &todo[r.clone()]);
+                        for (&(i, key, _), row) in indices.zip(values) {
+                            validate(&row, &items[i], spec)?;
+                            truncated += usize::from(row.truncated);
+                            let row = Arc::new(row);
+                            if writing {
+                                pending.push((key, Arc::clone(&row)));
+                            }
+                            output[i] = Some(row);
+                        }
+                        done += 1;
+                        progress(
+                            if done == groups {
+                                1.
+                            } else {
+                                group.end as f32 / todo.len() as f32
+                            },
+                            "分批推理并恢复文档顺序",
+                        );
+                        check()?;
+                        if writing && (done.is_multiple_of(4) || done == groups) {
+                            save(std::mem::take(&mut pending));
+                        }
+                        Ok(())
+                    },
+                    check,
+                )?;
+                ensure!(done == groups, "模型返回的批次组不足");
+                check()
+            })?;
+            if let Some(warning) = warning {
+                self.cache = None;
+                cache_warning = Some(warning);
+            }
+            check()?;
         }
         if batches == 0 {
             progress(1., "已复用向量缓存");

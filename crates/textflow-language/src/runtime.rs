@@ -63,6 +63,20 @@ pub trait Runtime {
         }
         Ok(output)
     }
+    /// Consume lazily, preserving the order (and exact logical boundaries)
+    /// of both requests and results. External runtimes remain synchronous.
+    fn predict_series(
+        &mut self,
+        groups: &mut dyn Iterator<Item = BatchGroup>,
+        accept: &mut dyn FnMut(Vec<Prediction>) -> Result<()>,
+        check: &Check<'_>,
+    ) -> Result<()> {
+        for group in groups {
+            check()?;
+            accept(self.predict_group(group, check)?)?;
+        }
+        Ok(())
+    }
     fn finish(&mut self);
     /// Immediately terminate the active worker and discard any warm slot.
     fn discard(&mut self) {
@@ -560,7 +574,7 @@ impl Worker {
         let mut child = cmd.spawn().context("未能启动本机推理程序")?;
         let mut stdin = child.stdin.take().context("推理输入不可用")?;
         let mut stdout = BufReader::new(child.stdout.take().context("推理输出不可用")?);
-        let (input, requests) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (input, requests) = mpsc::sync_channel::<Vec<u8>>(2);
         let (tx, output) = mpsc::sync_channel(1);
         let worker = Self {
             _registration: Registration::new(child.id()),
@@ -578,23 +592,29 @@ impl Worker {
             input,
             output,
         };
-        // A worker can stall before reading a large batch. Keep both directions
-        // off the coordinator so its cancellation and timeout cover pipe writes.
+        // A second request may exceed the OS pipe capacity while the worker
+        // writes the first response. Neither direction may block the other.
+        let failures = tx.clone();
         std::thread::Builder::new()
-            .name("model-io".into())
+            .name("model-tx".into())
+            .spawn(move || {
+                while let Ok(request) = requests.recv() {
+                    if let Err(error) = stdin.write_all(&request).and_then(|_| stdin.flush()) {
+                        let _ = failures.send(Err(IoFailure::TransportDead(
+                            anyhow::Error::new(error).context("发送本机推理请求失败"),
+                        )));
+                        break;
+                    }
+                }
+            })?;
+        std::thread::Builder::new()
+            .name("model-rx".into())
             .spawn(move || {
                 let mut buf = Vec::new();
                 loop {
                     let result = read_reply(&mut stdout, &mut buf);
                     let ended = result.is_err();
                     if tx.send(result).is_err() || ended {
-                        break;
-                    }
-                    let Ok(request) = requests.recv() else { break };
-                    if let Err(error) = stdin.write_all(&request).and_then(|_| stdin.flush()) {
-                        let _ = tx.send(Err(IoFailure::TransportDead(
-                            anyhow::Error::new(error).context("发送本机推理请求失败"),
-                        )));
                         break;
                     }
                 }
@@ -642,12 +662,30 @@ impl Worker {
         format: ReplyFormat,
         check: &Check<'_>,
     ) -> std::result::Result<Vec<Prediction>, ExchangeError> {
+        self.send_checked(buf, check)?;
+        self.receive_batch(expected, format, check)
+    }
+
+    fn send_checked(
+        &self,
+        buf: Vec<u8>,
+        check: &Check<'_>,
+    ) -> std::result::Result<(), ExchangeError> {
         check().map_err(ExchangeError::Fatal)?;
         if self.input.try_send(buf).is_err() {
             return Err(ExchangeError::TransportDead(anyhow::anyhow!(
                 "推理程序未就绪或已停止"
             )));
         }
+        Ok(())
+    }
+
+    fn receive_batch(
+        &self,
+        expected: usize,
+        format: ReplyFormat,
+        check: &Check<'_>,
+    ) -> std::result::Result<Vec<Prediction>, ExchangeError> {
         let reply = self.receive_checked(check)?;
         let rows = format
             .decode(reply)
@@ -902,6 +940,69 @@ impl Local {
         }
     }
 
+    // At most two requests are outstanding, both for this same worker and
+    // reply format. Only a verified session can have a second request in flight.
+    fn series(
+        &mut self,
+        groups: &mut dyn Iterator<Item = BatchGroup>,
+        accept: &mut dyn FnMut(Vec<Prediction>) -> Result<()>,
+        check: &Check<'_>,
+    ) -> Result<()> {
+        let format = self.worker.as_ref().context("尚未加载模型")?.group_format;
+        let mut pending = None;
+        for group in groups {
+            check()?;
+            if self.meta.as_ref().is_some_and(|m| m.reused_unverified) {
+                // request() can retry a dead warm worker exactly once,
+                // validating engine and GPU profile before returning.
+                accept(self.predict_group(group, check)?)?;
+                continue;
+            }
+            ensure!(
+                group.valid() && group.batches.len() <= self.group_size(),
+                "无效的推理批次组"
+            );
+            let expected = group.batches.iter().map(|b| b.items.len()).sum();
+            let request = Request::for_group(group, format);
+            let worker = self.worker.as_ref().context("尚未加载模型")?;
+            if let Some(buf) = encode_request(&request)? {
+                worker
+                    .send_checked(buf, check)
+                    .map_err(ExchangeError::into_error)?;
+                if let Some(n) = pending.replace(expected) {
+                    accept(
+                        worker
+                            .receive_batch(n, format, check)
+                            .map_err(ExchangeError::into_error)?,
+                    )?;
+                }
+            } else {
+                // Drain before switching from compact vectors to plain replies.
+                if let Some(n) = pending.take() {
+                    accept(
+                        worker
+                            .receive_batch(n, format, check)
+                            .map_err(ExchangeError::into_error)?,
+                    )?;
+                }
+                let mut rows = Vec::with_capacity(expected);
+                for batch in request.into_group().batches {
+                    rows.extend(self.single(batch, check)?);
+                }
+                accept(rows)?;
+            }
+        }
+        if let Some(n) = pending {
+            let worker = self.worker.as_ref().context("尚未加载模型")?;
+            accept(
+                worker
+                    .receive_batch(n, format, check)
+                    .map_err(ExchangeError::into_error)?,
+            )?;
+        }
+        check()
+    }
+
     fn single(&mut self, batch: Batch, check: &Check<'_>) -> Result<Vec<Prediction>> {
         let expected = batch.items.len();
         let buf =
@@ -1017,6 +1118,15 @@ impl Runtime for Local {
         Ok(output)
     }
 
+    fn predict_series(
+        &mut self,
+        groups: &mut dyn Iterator<Item = BatchGroup>,
+        accept: &mut dyn FnMut(Vec<Prediction>) -> Result<()>,
+        check: &Check<'_>,
+    ) -> Result<()> {
+        self.series(groups, accept, check)
+            .inspect_err(|_| self.discard())
+    }
     fn finish(&mut self) {
         self.park_active();
     }
