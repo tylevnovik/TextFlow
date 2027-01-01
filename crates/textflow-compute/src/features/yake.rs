@@ -359,11 +359,7 @@ impl<'a> DocumentModel<'a> {
     }
 
     #[inline]
-    fn intern_with_lower(
-        &mut self,
-        token: &'a str,
-        stops: &HashSet<&str>,
-    ) -> (usize, usize) {
+    fn intern_with_lower(&mut self, token: &'a str, stops: &HashSet<&str>) -> (usize, usize) {
         let needs_lower = token.bytes().any(|b| b.is_ascii_uppercase())
             || (!token.is_ascii()
                 && token
@@ -396,9 +392,8 @@ impl<'a> DocumentModel<'a> {
             if let Some(id) = self.words.get_index_of(s) {
                 id
             } else {
-                let excluded = s.chars().count() <= 2
-                    || stops.contains(s)
-                    || stops.contains(name.as_ref());
+                let excluded =
+                    s.chars().count() <= 2 || stops.contains(s) || stops.contains(name.as_ref());
                 let key: std::borrow::Cow<'a, str> = if needs_lower {
                     std::borrow::Cow::Owned(s.to_owned())
                 } else {
@@ -661,9 +656,7 @@ impl<'a> DocumentModel<'a> {
                 token
             };
             let (c, term) = model.intern_with_lower(token, stops);
-            model.record_word_token(
-                token, c, term, &mut head, &mut a, &mut b, source, max_words,
-            );
+            model.record_word_token(token, c, term, &mut head, &mut a, &mut b, source, max_words);
             Ok(())
         };
         if fast_ok {
@@ -1152,7 +1145,10 @@ mod tests {
                 analyze(serde_json::from_value(input).unwrap())
             })
             .unwrap()?;
-            assert_eq!(json!(r1.tables.keyword_result), json!(r6.tables.keyword_result));
+            assert_eq!(
+                json!(r1.tables.keyword_result),
+                json!(r6.tables.keyword_result)
+            );
         }
 
         // Direct model comparison: add_tokens vs add_field(&run.join(" "))
@@ -1176,10 +1172,20 @@ mod tests {
             let owned: Vec<String> = run.iter().map(|s| (*s).to_owned()).collect();
             let joined = owned.join(" ");
             let mut m_tok = super::DocumentModel::default();
-            m_tok.add_tokens(&owned, super::KeywordFields::BODY, cfg.yake_max_words, &ctrl)?;
+            m_tok.add_tokens(
+                &owned,
+                super::KeywordFields::BODY,
+                cfg.yake_max_words,
+                &ctrl,
+            )?;
             let r_tok = m_tok.ranked(10, &cfg, &ctrl)?;
             let mut m_fld = super::DocumentModel::default();
-            m_fld.add_field(&joined, super::KeywordFields::BODY, cfg.yake_max_words, &ctrl)?;
+            m_fld.add_field(
+                &joined,
+                super::KeywordFields::BODY,
+                cfg.yake_max_words,
+                &ctrl,
+            )?;
             let r_fld = m_fld.ranked(10, &cfg, &ctrl)?;
             let project = |rows: super::Ranked| -> Vec<(String, u64)> {
                 rows.into_iter()
