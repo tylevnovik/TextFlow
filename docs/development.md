@@ -108,6 +108,10 @@ cargo xtask smoke --coach-index-only
 
 **核对圆角和材质**
 
+Windows 的 `cargo xtask dev`、`cargo xtask smoke` 和 `cargo xtask build` 从 Cargo 锁定的 D3D11 源码生成着色器。工具在构建目录应用 [G3 转角](../tools/xtask/src/build/corners.hlsl)，调用 Windows SDK 的 FXC 编译并通过 `GPUI_SHADERS_DIR` 传给渲染器。缓存键含编译器与修改后的源码摘要。此过程不改 Cargo 源码缓存。直接用 Cargo 启动 Studio 会使用依赖自己的默认着色器，视觉验收请走上述入口。组件库与渲染器升级时需核对替换位置和生成的轮廓。
+
+矩形直边与转角交界处的切向、曲率和曲率变化率连续。留足空间时延长过渡区，使对角线处的留白接近旧值。胶囊按短边限制过渡区。正圆保持原样。检查实体底色、边框、图片遮罩、玻璃轮廓和高光，尤其注意浅色窗口的语音浮层及展开的长音色菜单。
+
 - 在 `--opening-only` 里对照同一页“文档频次”的小窗截图。先看浅色主题下的流动玻璃 `compact-reading-21-documents.png`，再看 `compact-reading-documents-dark.png`（深色玻璃）、`compact-reading-documents-solid.png`（浅色主题、纯色材质）和 `compact-reading-documents-restored.png`（恢复浅色玻璃）。切换时卡片、精灵球和高亮列的位置应保持不变。三张补充截图都对应第 21 段，`reading.json` 分别记录两个窗口的 34 段讲解。
 - 对照 `--assistant-layers-only` 的 `layers-editor`、`layers-finder`、`layers-guide`、`layers-resources` 和带 `compact-` 前缀的小窗截图。再抽查 `--node-library-only` 的 `compact-node-library-dark` 和 `node-library-common-added`（检查画布与主工作区相接的右下角）、`--nodes-only` 的 `controls-years`、`--files-only` 的 `files-open`，以及 `--modals-only` 中主工作区与项目概览的卡片。
 - 先按原尺寸观察，再放大四角，尤其检查 175% 显示缩放下的画面。直边接入转角时应平顺，高光与描边没有断点、亮缝、重影或露底。对照短提示和换行后的长提示，检查转角是否因卡片高度变化而变形。
@@ -164,11 +168,18 @@ try {
 
 ## Windows 分发
 
-Kokoro 是 `textflow-infer` 内的专用 Rust CPU 实现。发布工作流会在打包前自动准备这套文件。手动构建时从 [sherpa-onnx 的 tts-models 归档](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2) 取得 `kokoro-multi-lang-v1_1.tar.bz2`，先核对 SHA-256 为 `6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62`，再解压。仅转换时使用隔离的 Python 环境、NumPy 2.6 和 ONNX 1.24，在仓库根目录运行 `python tools/kokoro/pack.py <解压后的模型目录> models/kokoro-zh`。工具核对输入，提取固定网络参数，对大矩阵逐输出通道量化，保留四种音色，建立英语词典索引。对照模型目录登记的五个哈希。不要提交权重。已有同版本完整模型目录时可跳过转换。
+两版 Kokoro 共用 `textflow-infer` 内的 Rust CPU 实现，各自使用独立的 W8 权重。发布工作流在打包前准备两版文件。手动构建时下载以下两个 sherpa-onnx 归档，核对 SHA-256 后分别解压。
 
-绿豆使用工作进程内的原生内核，构建机需支持 C++20 的工具链，Windows 使用与 Rust MSVC 相同的构建工具。无需为用户安装编译器。语音资源的文件名和许可见[语音说明](tts.md)。在已导入绿豆和 Kokoro 模型的隔离用户库中设置 `TEXTFLOW_MODEL_DIR`，并将 `TEXTFLOW_INFER_BIN` 设为本次构建的推理程序绝对路径，运行 `cargo test --locked -p textflow-core --test speech -- --ignored --test-threads=1` 校验双实例和历史原件。
+| 归档 | SHA-256 |
+| --- | --- |
+| [kokoro-multi-lang-v1_1.tar.bz2](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2) | `6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62` |
+| [kokoro-multi-lang-v1_0.tar.bz2](https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2) | `554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c` |
 
-默认只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包自带 Compute、推理程序和 10 个本地模型，无需安装 NSIS。模型、分词器及配置合计约 1.63 GB。构建机默认读取本地转换的 Kokoro，其他模型按固定修订从模型仓库获取并校验，用户首次使用无需联网。若已准备好本地文件，可在打包前设置 `$env:TEXTFLOW_BUNDLE_SOURCE = 'D:\TextFlowModels'`。指定绝对路径，下面按模型编号分目录存放该模型的所有文件，可直接使用已安装的模型库或完整发行包的 `bundled-models`。显式指定时缺失或校验失败会终止构建，绝不回退到联网下载。构建机要为应用目录、压缩包、临时副本和验证解压预留空间。
+仅转换时使用隔离的 Python 环境、NumPy 2.6 和 ONNX 1.24。在仓库根目录运行 `python tools/kokoro/pack.py <1.1解压目录> <1.0解压目录> models`。工具校验输入、逐输出通道量化大矩阵、提取中英音色并建立英语词典索引。1.1 的 Michael、Fenrir 从 1.0 归档提取，对应单独发布的同名音色。按模型目录校验 `models/kokoro-zh` 的七个文件与 `models/kokoro-v1` 的六个文件。不要提交权重。已有同版完整目录时可跳过转换。
+
+绿豆使用工作进程内的原生内核，构建机需支持 C++20 的工具链，Windows 使用与 Rust MSVC 相同的构建工具。无需为用户安装编译器。语音资源的文件名和许可见[语音说明](tts.md)。在已导入绿豆和两版 Kokoro 模型的隔离用户库中设置 `TEXTFLOW_MODEL_DIR`，并将 `TEXTFLOW_INFER_BIN` 设为本次构建的推理程序绝对路径，运行 `cargo test --locked -p textflow-core --test speech -- --ignored --test-threads=1` 校验双实例和历史原件。
+
+默认只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包自带 Compute、推理程序和 11 个本地模型，无需安装 NSIS。模型、分词器及配置合计约 1.74 GB。构建机默认读取本地转换的 Kokoro，其他模型按固定修订从模型仓库获取并校验，用户首次使用无需联网。若已准备好本地文件，可在打包前设置 `$env:TEXTFLOW_BUNDLE_SOURCE = 'D:\TextFlowModels'`。指定绝对路径，下面按模型编号分目录存放该模型的所有文件，可直接使用已安装的模型库或完整发行包的 `bundled-models`。显式指定时缺失或校验失败会终止构建，绝不回退到联网下载。构建机要为应用目录、压缩包、临时副本和验证解压预留空间。
 
 ```powershell
 cargo xtask build

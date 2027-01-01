@@ -448,9 +448,13 @@ mod tests {
         let origin = "huggingface.co";
         for model in crate::catalog() {
             for f in model.downloads() {
-                // The URL for a converted offline file is a provenance
-                // link only. The downloader must continue to reject it.
-                assert_eq!(approved(&f.url(), origin).is_ok(), !model.offline_only());
+                // The converted files point to a source archive. The two
+                // unmodified voices use pinned, direct Hugging Face URLs.
+                if f.repository == "k2-fsa/sherpa-onnx" {
+                    assert!(model.offline_only() && approved(&f.url(), origin).is_err());
+                } else {
+                    assert!(approved(&f.url(), origin).is_ok());
+                }
             }
         }
         assert_eq!(

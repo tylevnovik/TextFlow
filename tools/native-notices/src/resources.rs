@@ -58,17 +58,42 @@ fn hex(s: &str, n: usize) -> bool {
 
 fn render_model(model: &Download, lines: &mut Vec<String>) -> Result<()> {
     let origin = (model.repository.as_str(), model.revision.as_str());
-    if model.id == "kokoro-zh" {
-        const ARCHIVE: &str = "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62";
-        ensure!(
-            origin
-                == (
+    if matches!(model.id.as_str(), "kokoro-zh" | "kokoro-v1") {
+        let mut required = vec![
+            "kokoro.tfk",
+            "voices.bin",
+            "tokens.txt",
+            "lexicon-zh.txt",
+            "lexicon-us-en.tfe",
+        ];
+        let (source, archive, hash, changes) = if model.id == "kokoro-zh" {
+            required.extend(["am_michael.bin", "am_fenrir.bin"]);
+            (
+                (
                     "hexgrad/Kokoro-82M-v1.1-zh",
-                    "01e7505bd6a7a2ac4975463114c3a7650a9f7218"
-                )
+                    "01e7505bd6a7a2ac4975463114c3a7650a9f7218",
+                ),
+                "kokoro-multi-lang-v1_1.tar.bz2",
+                "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62",
+                "Selected zf_028, zm_011, af_maple, af_sol and two English male voices from v1.0. Repacked US lexicon.",
+            )
+        } else {
+            required.push("lexicon-gb-en.tfe");
+            (
+                (
+                    "hexgrad/Kokoro-82M",
+                    "f3ff3571791e39611d31c381e3a41a3af07b4987",
+                ),
+                "kokoro-multi-lang-v1_0.tar.bz2",
+                "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c",
+                "Selected 28 English and 8 Mandarin voices. Repacked US and UK lexicons.",
+            )
+        };
+        ensure!(
+            origin == source
                 && model.license == "Apache-2.0"
                 && model.precision == "w8-fp32"
-                && model.files.len() == 5,
+                && model.files.len() == required.len(),
             "Review Kokoro model origin and license"
         );
         lines.push(format!(
@@ -79,21 +104,32 @@ fn render_model(model: &Download, lines: &mut Vec<String>) -> Result<()> {
             "  https://huggingface.co/{}/tree/{}",
             origin.0, origin.1
         ));
-        lines.push(format!("  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_1.tar.bz2 SHA-256 {ARCHIVE}"));
-        lines.push("  TextFlow W8 conversion. Selected zf_028, zm_011, af_maple, af_sol. Repacked US lexicon. See model-licenses/MODEL-NOTICES.txt.".into());
-        for (file, expected) in model.files.iter().zip([
-            "kokoro.tfk",
-            "voices.bin",
-            "tokens.txt",
-            "lexicon-zh.txt",
-            "lexicon-us-en.tfe",
-        ]) {
-            ensure!(
-                file.name == expected
-                    && file.source() == ("k2-fsa/sherpa-onnx", ARCHIVE)
-                    && file.remote == "kokoro-multi-lang-v1_1.tar.bz2",
-                "Unreviewed Kokoro input"
-            );
+        lines.push(format!("  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/{archive} SHA-256 {hash}"));
+        lines.push(format!(
+            "  TextFlow W8 conversion. {changes} See model-licenses/MODEL-NOTICES.txt."
+        ));
+        for (file, expected) in model.files.iter().zip(required) {
+            ensure!(file.name == expected, "Unexpected Kokoro asset");
+            if matches!(expected, "am_michael.bin" | "am_fenrir.bin") {
+                ensure!(
+                    file.source()
+                        == (
+                            "onnx-community/Kokoro-82M-v1.0-ONNX",
+                            "1939ad2a8e416c0acfeecc08a694d14ef25f2231"
+                        )
+                        && file.remote == format!("voices/{expected}"),
+                    "Unreviewed Kokoro voice"
+                );
+                lines.push(format!(
+                    "  https://huggingface.co/{}/resolve/{}/{}",
+                    file.repository, file.revision, file.remote
+                ));
+            } else {
+                ensure!(
+                    file.source() == ("k2-fsa/sherpa-onnx", hash) && file.remote == archive,
+                    "Unreviewed Kokoro input"
+                );
+            }
             lines.push(file.describe()?);
         }
         return Ok(());

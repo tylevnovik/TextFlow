@@ -286,6 +286,7 @@ pub fn smoke(args: Smoke) -> Result<()> {
     };
     let mut build = cargo();
     prepare(&mut build);
+    build::studio_shaders(&mut build)?;
     build.args([
         "build",
         "--locked",

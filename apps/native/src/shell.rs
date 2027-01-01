@@ -1484,7 +1484,14 @@ impl Render for Studio {
             // A picker can defer a second overlay of its own. Queue the assistant
             // last in that round too. Only the actual card and ball occlude input.
             .when_some(orb, |root, layer| {
-                let priority = gpui_liquid_glass::gpui::base::TOP_PRIORITY + 2;
+                use gpui_liquid_glass::gpui::base::{POPUP_PRIORITY, TOP_PRIORITY};
+                // GPUI paints nested deferred draws in global priority order.
+                // The voice menu must sit above both the tour and its panel.
+                let priority = if self.speech.panel {
+                    POPUP_PRIORITY - 2
+                } else {
+                    TOP_PRIORITY + 2
+                };
                 root.child(
                     deferred(deferred(layer).with_priority(priority)).with_priority(priority),
                 )

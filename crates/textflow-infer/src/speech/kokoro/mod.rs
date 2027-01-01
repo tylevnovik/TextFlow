@@ -1,4 +1,4 @@
-//! Native CPU implementation of the pinned Kokoro v1.1-zh network.
+//! Native CPU implementation of the pinned Kokoro 1.0 and 1.1-zh networks.
 mod decoder;
 mod encoder;
 mod matrix;
@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use matrix::{Mat, Weights};
 use std::io::{self, Write};
 use text::Lexicon;
-use textflow_models::{KOKORO_ID, ModelStore};
+use textflow_models::{KOKORO_ID, KOKORO_V1_ID, ModelStore};
 use textflow_neural::speech::{MAX_FRAME, MAX_PCM, Request};
 
 fn pool() -> Result<rayon::ThreadPool> {
@@ -19,8 +19,16 @@ fn pool() -> Result<rayon::ThreadPool> {
         .build()?)
 }
 
+fn model_id(req: &Request) -> &'static str {
+    if req.voice.original() {
+        KOKORO_V1_ID
+    } else {
+        KOKORO_ID
+    }
+}
+
 pub(super) fn synthesize(req: &Request) -> Result<()> {
-    pool()?.install(|| Engine::load()?.render(req))
+    pool()?.install(|| Engine::load(model_id(req))?.render(req))
 }
 
 // The interactive worker remains private to a single model directory.
@@ -49,36 +57,74 @@ pub(super) fn session() -> Result<()> {
             "无效的 Kokoro 引导请求"
         );
         if engine.is_none() {
-            engine = Some(pool.install(Engine::load)?);
+            engine = Some(pool.install(|| Engine::load(model_id(&req)))?);
         }
         pool.install(|| engine.as_ref().unwrap().render(&req))?;
     }
 }
 struct Engine {
+    id: &'static str,
+    british: Option<Lexicon>,
     w: Weights,
     lex: Lexicon,
     styles: Vec<f32>,
 }
 impl Engine {
-    fn load() -> Result<Self> {
+    fn load(id: &'static str) -> Result<Self> {
         let mut files = ModelStore::new(textflow_models::default_root()?)
-            .load_verified(KOKORO_ID)
-            .context("请在模型中心校验 Kokoro 中英语音")?;
+            .load_verified(id)
+            .with_context(|| format!("请在模型中心校验 {id}"))?;
         let (model, lex) = rayon::join(
             || Weights::read(&files["kokoro.tfk"]),
             || Lexicon::new(&files["tokens.txt"], &files["lexicon-zh.txt"]),
         );
         let w = model?;
         let lex = lex?.with_english(files.remove("lexicon-us-en.tfe").context("缺少英语词典")?)?;
-        let styles = matrix::floats(&files["voices.bin"]);
-        Ok(Self { w, lex, styles })
+        // Preserve the original four indices. v1.0 English styles have
+        // the same 510 length-dependent rows, split into two 128-vectors.
+        let labels = &textflow_models::model(id)?.labels;
+        let british = if id == KOKORO_V1_ID {
+            Some(
+                lex.with_other_english(files.remove("lexicon-gb-en.tfe").context("缺少英式词典")?)?,
+            )
+        } else {
+            None
+        };
+        let mut styles = matrix::floats(&files["voices.bin"]);
+        for label in labels.iter().skip(styles.len() / (510 * 256)) {
+            let bytes = files
+                .get(&format!("{label}.bin"))
+                .context("缺少 Kokoro 英语音色")?;
+            ensure!(bytes.len() == 510 * 256 * 4, "Kokoro 音色长度异常");
+            styles.extend(matrix::floats(bytes));
+        }
+        ensure!(
+            styles.len() == labels.len() * 510 * 256,
+            "Kokoro 音色与模型清单不一致"
+        );
+        Ok(Self {
+            id,
+            w,
+            lex,
+            british,
+            styles,
+        })
     }
     fn render(&self, req: &Request) -> Result<()> {
-        let Self { w, lex, styles } = self;
+        ensure!(
+            self.id == model_id(req),
+            "请为另一版 Kokoro 启动独立语音会话"
+        );
+        let Self { w, lex, styles, .. } = self;
+        let lex = if req.voice.british() {
+            self.british.as_ref().context("缺少英式词典")?
+        } else {
+            lex
+        };
         let index = req.voice.kokoro_index().context("无效的 Kokoro 音色")?;
         let tokens = lex.tokenize(&req.text, req.voice.english())?;
         let mut out = io::stdout().lock();
-        out.write_all(textflow_models::model(KOKORO_ID)?.fingerprint().as_bytes())?;
+        out.write_all(textflow_models::model(self.id)?.fingerprint().as_bytes())?;
         let mut written = 0;
         for ids in tokens {
             let offset = (index * 510 + ids.len() - 2) * 256;

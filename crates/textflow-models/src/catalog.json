@@ -473,13 +473,13 @@
   },
   {
     "id": "kokoro-zh",
-    "name": "Kokoro 中英语音",
+    "name": "Kokoro 1.1 中英语音",
     "task": "speech",
     "repository": "hexgrad/Kokoro-82M-v1.1-zh",
     "revision": "01e7505bd6a7a2ac4975463114c3a7650a9f7218",
     "license": "Apache-2.0",
     "languages": "中文、英语",
-    "description": "中文女声、男声和美式英语 Maple、Sol。支持中英混排。随程序预置，可从同版本程序目录离线导入。",
+    "description": "中文女声、男声，美式英语女声 Maple、Sol 和男声 Michael、Fenrir。支持中英混排。可从同版本程序目录离线导入。",
     "architecture": "kokoro-v1.1-zh",
     "format": "tfk1",
     "precision": "w8-fp32",
@@ -498,7 +498,9 @@
       "zf_028",
       "zm_011",
       "af_maple",
-      "af_sol"
+      "af_sol",
+      "am_michael",
+      "am_fenrir"
     ],
     "files": [
       {
@@ -540,6 +542,134 @@
         "sha256": "5b888c580a4bcb159ecabf67b49f27fcd20ba95ccf282b7769f3076791e1270b",
         "repository": "k2-fsa/sherpa-onnx",
         "revision": "6875844c082121da6e448dcb1e7f22f579042589e48611907a7d4913e88bed62"
+      },
+      {
+        "name": "am_michael.bin",
+        "remote": "voices/am_michael.bin",
+        "size": 522240,
+        "sha256": "1d1f21dd8da39c30705cd4c75d039d265e9bc4a2a93ed09bc9e1b1225eb95ba1",
+        "repository": "onnx-community/Kokoro-82M-v1.0-ONNX",
+        "revision": "1939ad2a8e416c0acfeecc08a694d14ef25f2231"
+      },
+      {
+        "name": "am_fenrir.bin",
+        "remote": "voices/am_fenrir.bin",
+        "size": 522240,
+        "sha256": "c27989f741f7ee34d273a39d8a595cc0837d35f5ced9a29b7cc162614616df43",
+        "repository": "onnx-community/Kokoro-82M-v1.0-ONNX",
+        "revision": "1939ad2a8e416c0acfeecc08a694d14ef25f2231"
+      }
+    ]
+  },
+  {
+    "id": "kokoro-v1",
+    "name": "Kokoro 1.0 中英语音",
+    "task": "speech",
+    "repository": "hexgrad/Kokoro-82M",
+    "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
+    "license": "Apache-2.0",
+    "languages": "中文、英语",
+    "description": "原版 1.0 权重，20 种美式英语、8 种英式英语和 8 种中文音色。随程序预置，可离线导入。",
+    "architecture": "kokoro-v1.0",
+    "format": "tfk1",
+    "precision": "w8-fp32",
+    "dimensions": 1,
+    "max_tokens": 510,
+    "pooling": "",
+    "query_prefix": "",
+    "document_prefix": "",
+    "inputs": [
+      "text",
+      "speed",
+      "voice"
+    ],
+    "output": "pcm_s16le_24000",
+    "labels": [
+      "af_alloy",
+      "af_aoede",
+      "af_bella",
+      "af_heart",
+      "af_jessica",
+      "af_kore",
+      "af_nicole",
+      "af_nova",
+      "af_river",
+      "af_sarah",
+      "af_sky",
+      "am_adam",
+      "am_echo",
+      "am_eric",
+      "am_fenrir",
+      "am_liam",
+      "am_michael",
+      "am_onyx",
+      "am_puck",
+      "am_santa",
+      "bf_alice",
+      "bf_emma",
+      "bf_isabella",
+      "bf_lily",
+      "bm_daniel",
+      "bm_fable",
+      "bm_george",
+      "bm_lewis",
+      "zf_xiaobei",
+      "zf_xiaoni",
+      "zf_xiaoxiao",
+      "zf_xiaoyi",
+      "zm_yunjian",
+      "zm_yunxi",
+      "zm_yunxia",
+      "zm_yunyang"
+    ],
+    "files": [
+      {
+        "name": "kokoro.tfk",
+        "remote": "kokoro-multi-lang-v1_0.tar.bz2",
+        "size": 82516422,
+        "sha256": "cff350dfb81cfd3891717b92ff615cfc70589c68bc6e5efd23121608a1d9074c",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c"
+      },
+      {
+        "name": "voices.bin",
+        "remote": "kokoro-multi-lang-v1_0.tar.bz2",
+        "size": 18800640,
+        "sha256": "95ccf00034c246646b12d3c3c8fcceb5e4a7f482996d96b59584c4a21e45e678",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c"
+      },
+      {
+        "name": "tokens.txt",
+        "remote": "kokoro-multi-lang-v1_0.tar.bz2",
+        "size": 687,
+        "sha256": "6ebb6bb288f20f3ae8d004d3c2ca27697da27c037d75e81a60e2a6a663f95425",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c"
+      },
+      {
+        "name": "lexicon-zh.txt",
+        "remote": "kokoro-multi-lang-v1_0.tar.bz2",
+        "size": 2367843,
+        "sha256": "5d099518aaa253253f4d65ea4a7d09cda204102fa2a44f929babc2ec3da3725c",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c"
+      },
+      {
+        "name": "lexicon-us-en.tfe",
+        "remote": "kokoro-multi-lang-v1_0.tar.bz2",
+        "size": 4132483,
+        "sha256": "5b888c580a4bcb159ecabf67b49f27fcd20ba95ccf282b7769f3076791e1270b",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c"
+      },
+      {
+        "name": "lexicon-gb-en.tfe",
+        "remote": "kokoro-multi-lang-v1_0.tar.bz2",
+        "size": 4457153,
+        "sha256": "d95a3c03824ed05b38827daf2bad383354fea699370e95d601793aca59afa448",
+        "repository": "k2-fsa/sherpa-onnx",
+        "revision": "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c"
       }
     ]
   }

@@ -146,6 +146,9 @@ fn source_urls(m: &Model) -> String {
             source.revision
         ));
         for file in &m.files {
+            if file.url() != source.url() {
+                text.push_str(&format!("{}\n", file.url()));
+            }
             text.push_str(&format!(
                 "{}  ({} bytes)\nSHA-256  {}\n",
                 file.name, file.size, file.sha256
@@ -221,7 +224,10 @@ fn location_note(status: &Status, state: State) -> Item {
 
 fn contract(m: &Model) -> String {
     if m.id == textflow_models::KOKORO_ID {
-        return "中英 · Kokoro 1.1 · 四音色 · 24 kHz 单声道".into();
+        return "中英 · Kokoro 1.1 · 6 音色 · 24 kHz 单声道".into();
+    }
+    if m.id == textflow_models::KOKORO_V1_ID {
+        return "中英 · Kokoro 1.0 · 36 音色 · 24 kHz 单声道".into();
     }
     if m.task == ModelTask::Speech {
         return "中文 · 绿豆 LVD2 · 拼音转换 · 24 kHz 单声道".into();
@@ -743,6 +749,8 @@ impl Studio {
                     gpui_liquid_glass::capture::record("model-actions", &_bounds, _cx)
                 } else if m.id == textflow_models::KOKORO_ID {
                     gpui_liquid_glass::capture::record("kokoro-actions", &_bounds, _cx)
+                } else if m.id == textflow_models::KOKORO_V1_ID {
+                    gpui_liquid_glass::capture::record("kokoro-v1-actions", &_bounds, _cx)
                 } else if m.id == textflow_models::SPEECH_ID {
                     gpui_liquid_glass::capture::record("speech-model-actions", &_bounds, _cx)
                 }
@@ -873,7 +881,7 @@ impl Studio {
             fields.push(Item::note(
                 "离线导入",
                 if m.offline_only() {
-                    "从同版本程序的 bundled-models/kokoro-zh 目录选择 tokens.txt。原始模型需转换后才能使用。".to_owned()
+                    format!("从同版本程序的 bundled-models/{} 目录选择 tokens.txt。原始模型需转换后才能使用。", m.id)
                 }else if m.task == ModelTask::Acceleration {
                     format!("{}。点击「离线导入」并选择下列原始 NuGet 包。下载清单含固定版本链接和 SHA-256。", volume(m))
                 } else {

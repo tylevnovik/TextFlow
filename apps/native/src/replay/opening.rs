@@ -125,18 +125,45 @@ impl Host {
             self.frame(&format!("{prefix}speech-level"), cx).await?;
             ensure!(self.update(cx, |s, _, _| s.speech.panel)?);
             use textflow_core::speech::Voice;
-            for (rail, index, expected) in [
-                ("guide-voice-language", 2, Voice::KokoroMaple),
-                ("guide-voice", 1, Voice::KokoroSol),
-                ("guide-voice-language", 0, Voice::Lvdou),
-                ("guide-voice-language", 1, Voice::KokoroFemale),
-                ("guide-voice", 1, Voice::KokoroMale),
-                ("guide-voice", 0, Voice::KokoroFemale),
+            for (model, index, expected) in [
+                (2, Some(0), Voice::parse("kokoro_v1_zf_xiaobei").unwrap()),
+                (2, Some(35), Voice::parse("kokoro_v1_bm_lewis").unwrap()),
+                (0, None, Voice::Lvdou),
+                (1, Some(4), Voice::KokoroMichael),
+                (1, Some(3), Voice::KokoroSol),
+                (1, Some(1), Voice::KokoroMale),
+                (1, Some(0), Voice::KokoroFemale),
             ] {
-                capture::checked_click(self.h, rail, index, (14., 12.), cx)?;
+                capture::checked_click(self.h, "guide-voice-model", model, (14., 12.), cx)?;
                 self.ready(cx).await?;
+                if let Some(index) = index {
+                    self.click("guide-voice", 0, cx)?;
+                    self.ready(cx).await?;
+                    if index == 35 {
+                        self.key("end", cx)?;
+                        for _ in 0..12 {
+                            self.ready(cx).await?;
+                        }
+                        self.frame(&format!("{prefix}speech-original"), cx).await?;
+                    } else {
+                        self.key("home", cx)?;
+                        for _ in 0..index {
+                            self.key("down", cx)?;
+                        }
+                    }
+                    if index == 35 {
+                        let option = self.visible_target("sheet-options", index, cx)?;
+                        let menu = self.visible_target("sheet-menu", 0, cx)?;
+                        ensure!(menu.contains(&option.center()), "last voice outside menu");
+                        self.click("sheet-options", index, cx)?;
+                    } else {
+                        self.key("enter", cx)?;
+                    }
+                    self.ready(cx).await?;
+                }
                 ensure!(
-                    self.update(cx, |s, _, _| s.prefs.voice.speaker == expected
+                    self.update(cx, |s, _, _| s.speech.panel
+                        && s.prefs.voice.speaker == expected
                         && crate::preferences::load().voice.speaker == expected
                         && s.speech.idle())?,
                     "voice selection did not persist {expected:?}"

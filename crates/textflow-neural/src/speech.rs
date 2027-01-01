@@ -8,7 +8,7 @@ pub const MAX_FRAME: usize = 4 * 1024 * 1024;
 pub const MAX_REQUEST: usize = MAX_TEXT * 6 + 1024;
 pub const MAX_PCM: usize = 256 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum Voice {
     #[default]
     Lvdou,
@@ -16,15 +16,99 @@ pub enum Voice {
     KokoroMale,
     KokoroMaple,
     KokoroSol,
+    KokoroMichael,
+    KokoroFenrir,
+    KokoroV1(OriginalVoice),
+}
+
+/// Only registered names can construct an original-model voice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OriginalVoice(usize);
+const V1_NAMES: [&str; 36] = [
+    "kokoro_v1_af_alloy",
+    "kokoro_v1_af_aoede",
+    "kokoro_v1_af_bella",
+    "kokoro_v1_af_heart",
+    "kokoro_v1_af_jessica",
+    "kokoro_v1_af_kore",
+    "kokoro_v1_af_nicole",
+    "kokoro_v1_af_nova",
+    "kokoro_v1_af_river",
+    "kokoro_v1_af_sarah",
+    "kokoro_v1_af_sky",
+    "kokoro_v1_am_adam",
+    "kokoro_v1_am_echo",
+    "kokoro_v1_am_eric",
+    "kokoro_v1_am_fenrir",
+    "kokoro_v1_am_liam",
+    "kokoro_v1_am_michael",
+    "kokoro_v1_am_onyx",
+    "kokoro_v1_am_puck",
+    "kokoro_v1_am_santa",
+    "kokoro_v1_bf_alice",
+    "kokoro_v1_bf_emma",
+    "kokoro_v1_bf_isabella",
+    "kokoro_v1_bf_lily",
+    "kokoro_v1_bm_daniel",
+    "kokoro_v1_bm_fable",
+    "kokoro_v1_bm_george",
+    "kokoro_v1_bm_lewis",
+    "kokoro_v1_zf_xiaobei",
+    "kokoro_v1_zf_xiaoni",
+    "kokoro_v1_zf_xiaoxiao",
+    "kokoro_v1_zf_xiaoyi",
+    "kokoro_v1_zm_yunjian",
+    "kokoro_v1_zm_yunxi",
+    "kokoro_v1_zm_yunxia",
+    "kokoro_v1_zm_yunyang",
+];
+
+impl TryFrom<String> for Voice {
+    type Error = &'static str;
+    fn try_from(s: String) -> Result<Self, Self::Error> {
+        Self::parse(&s).ok_or("未知语音音色")
+    }
+}
+impl From<Voice> for String {
+    fn from(voice: Voice) -> Self {
+        voice.name().to_owned()
+    }
 }
 impl Voice {
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Lvdou,
+            Self::KokoroFemale,
+            Self::KokoroMale,
+            Self::KokoroMaple,
+            Self::KokoroSol,
+            Self::KokoroMichael,
+            Self::KokoroFenrir,
+        ]
+        .into_iter()
+        .find(|v| v.name() == name)
+        .or_else(|| {
+            V1_NAMES
+                .iter()
+                .position(|n| *n == name)
+                .map(|index| Self::KokoroV1(OriginalVoice(index)))
+        })
+    }
+    pub fn original(self) -> bool {
+        matches!(self, Self::KokoroV1(_))
+    }
+    pub fn british(self) -> bool {
+        self.name().starts_with("kokoro_v1_b")
+    }
     pub fn legacy(&self) -> bool {
         *self == Self::Lvdou
     }
     pub fn english(self) -> bool {
-        matches!(self, Self::KokoroMaple | Self::KokoroSol)
+        !self.legacy()
+            && !matches!(self, Self::KokoroFemale | Self::KokoroMale)
+            && !self.name().starts_with("kokoro_v1_z")
     }
-    /// Ordered as in the pinned voices.bin and catalog labels.
+    /// Catalog order within each model. Only v1.1 has two extra voice files.
     pub fn kokoro_index(self) -> Option<usize> {
         Some(match self {
             Self::Lvdou => return None,
@@ -32,6 +116,9 @@ impl Voice {
             Self::KokoroMale => 1,
             Self::KokoroMaple => 2,
             Self::KokoroSol => 3,
+            Self::KokoroMichael => 4,
+            Self::KokoroFenrir => 5,
+            Self::KokoroV1(OriginalVoice(i)) => i,
         })
     }
     pub fn name(self) -> &'static str {
@@ -41,6 +128,9 @@ impl Voice {
             Self::KokoroMale => "kokoro_male",
             Self::KokoroMaple => "kokoro_maple",
             Self::KokoroSol => "kokoro_sol",
+            Self::KokoroMichael => "kokoro_michael",
+            Self::KokoroFenrir => "kokoro_fenrir",
+            Self::KokoroV1(OriginalVoice(i)) => V1_NAMES[i],
         }
     }
 }

@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use textflow_core::engine::{Action::*, Config, Session};
 
 #[test]
-#[ignore = "requires verified lvdou-tts and kokoro-zh plus TEXTFLOW_INFER_BIN"]
+#[ignore = "requires verified lvdou-tts, kokoro-zh and kokoro-v1 plus TEXTFLOW_INFER_BIN"]
 fn speech_archive_roundtrip() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut session = Session::new(Config::for_workspace(temp.path().join("workspace"))?);
@@ -152,6 +152,38 @@ fn speech_archive_roundtrip() -> Result<()> {
         changed["speech"]["samples"].as_u64().unwrap()
             < sounds[0]["speech"]["samples"].as_u64().unwrap()
     );
+    graph.node_mut(&y).unwrap().config["speech_voice"] = json!("kokoro_v1_zf_xiaobei");
+    execute(
+        &mut session,
+        latest.current_project.as_ref().unwrap(),
+        &graph,
+    )?;
+    let saved = session
+        .execute(OpenProject, &json!({"project_id":project.id}), |_| {})?
+        .workspace
+        .unwrap();
+    let original = saved.current_project.as_ref().unwrap().latest().unwrap();
+    let item = original["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["node_id"] == y && a["output_format"] == "wav")
+        .unwrap();
+    assert_eq!(item["speech"]["model"], "kokoro-v1");
+    assert_eq!(item["speech"]["speaker"], "zf_xiaobei");
+    assert_eq!(item["speech"]["source_rows"], json!([1, 3]));
+    assert_ne!(
+        item["speech"]["model_sha256"],
+        kokoro["speech"]["model_sha256"]
+    );
+    let wav = textflow_core::preview_voice(
+        &root,
+        original,
+        item["output_files"][0].as_str().unwrap(),
+        &Default::default(),
+    )?;
+    textflow_core::speech::check_wave(&wav)?;
+    assert!(wav != stored);
     let request =
         json!({"scope":"speech","formats":["wav"],"run_id":run["run_id"],"project_id":project.id});
     let copy = session.call(ExportProject, &request, |_| {})?;
@@ -237,7 +269,27 @@ fn kokoro_stream_switch_cancel_and_reuse() -> Result<()> {
     };
     let a = sample(Voice::KokoroFemale)?;
     assert_ne!(a, sample(Voice::KokoroMale)?);
-    assert_ne!(sample(Voice::KokoroMaple)?, sample(Voice::KokoroSol)?);
+    let mut english = std::collections::HashSet::new();
+    for voice in [
+        Voice::KokoroMaple,
+        Voice::KokoroSol,
+        Voice::KokoroMichael,
+        Voice::KokoroFenrir,
+    ] {
+        assert!(voice.english());
+        let audio = sample(voice)?;
+        assert!(english.insert(audio));
+    }
+    let michael = sample(Voice::KokoroMichael)?;
+    assert!(english.contains(&michael));
+    for name in [
+        "kokoro_v1_am_michael",
+        "kokoro_v1_bf_emma",
+        "kokoro_v1_zf_xiaoxiao",
+    ] {
+        assert!(english.insert(sample(Voice::parse(name).unwrap())?));
+    }
+    assert!(michael == sample(Voice::KokoroMichael)?);
     let mut calls = 0;
     let err = stream(
         text.into(),

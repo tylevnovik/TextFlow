@@ -116,6 +116,7 @@ fn generate(root: &Path, edition: Edition, target: &str) -> Result<String> {
         lines.extend([
             "Desktop rendering / 桌面渲染".into(),LINE.into(),
             "TextFlow Studio uses GPUI Liquid Glass with a modified GPUI Direct3D 11 renderer.".into(),
+            "TextFlow modifies rounded rectangles, inner borders, masks and glass normals in the Windows shaders for continuous corners.".into(),
             "See the pinned revision, patch description, upstream license and Lucide/Feather icon notices below.".into(),
             "References in upstream notices to demo artwork or a Web view also cover other library targets.".into(),
             String::new()

@@ -15,12 +15,15 @@ pub use textflow_neural::speech::{MAX_PCM, MAX_TEXT, RATE, Request, Voice, kokor
 pub fn model_id(voice: Voice) -> &'static str {
     if voice.legacy() {
         SPEECH_ID
+    } else if voice.original() {
+        textflow_models::KOKORO_V1_ID
     } else {
         textflow_models::KOKORO_ID
     }
 }
-pub fn speaker(index: usize) -> Result<&'static str> {
-    model(textflow_models::KOKORO_ID)?
+pub fn speaker(voice: Voice) -> Result<&'static str> {
+    let index = voice.kokoro_index().context("未指定 Kokoro 音色")?;
+    model(model_id(voice))?
         .labels
         .get(index)
         .map(String::as_str)
@@ -82,7 +85,7 @@ pub fn synthesize(
     );
     let live = req.narration && !req.voice.legacy();
     let key = if live {
-        Some(Identity::read(root)?)
+        Some(Identity::read(root, req.voice)?)
     } else {
         None
     };
@@ -184,18 +187,20 @@ const TTL: Duration = Duration::from_secs(35);
 static IDLE: Mutex<Option<Worker>> = Mutex::new(None);
 #[derive(PartialEq)]
 struct Identity {
+    id: &'static str,
     root: std::path::PathBuf,
     source: std::path::PathBuf,
     files: Vec<Option<(u64, std::time::SystemTime)>>,
 }
 impl Identity {
-    fn read(root: Option<&Path>) -> Result<Self> {
+    fn read(root: Option<&Path>, voice: Voice) -> Result<Self> {
+        let id = model_id(voice);
         let root = match root {
             Some(p) => p.to_owned(),
             None => textflow_models::default_root()?,
         };
-        let source = textflow_models::ModelStore::new(&root).path(textflow_models::KOKORO_ID)?;
-        let files = model(textflow_models::KOKORO_ID)?
+        let source = textflow_models::ModelStore::new(&root).path(id)?;
+        let files = model(id)?
             .files
             .iter()
             .map(|f| f.name.as_str())
@@ -206,6 +211,7 @@ impl Identity {
             })
             .collect();
         Ok(Self {
+            id,
             root,
             source,
             files,
@@ -286,4 +292,32 @@ fn legacy_speech_stays_neutral() {
     assert!(
         serde_json::from_str::<Request>(r#"{"text":"继续","speed":1,"narration":"yes"}"#).is_err()
     );
+}
+
+#[test]
+fn speech_voice_ids_follow_catalog_order() -> Result<()> {
+    for (index, label) in model(textflow_models::KOKORO_V1_ID)?
+        .labels
+        .iter()
+        .enumerate()
+    {
+        let key = format!("kokoro_v1_{label}");
+        let voice = Voice::parse(&key).unwrap();
+        assert!(voice.original());
+        assert_eq!(voice.name(), key);
+        assert_eq!(voice.kokoro_index(), Some(index));
+        assert_eq!(speaker(voice)?, label);
+        assert_eq!(voice.british(), label.starts_with('b'));
+        assert_eq!(voice.english(), !label.starts_with('z'));
+        assert_eq!(
+            serde_json::from_value::<Voice>(serde_json::json!(voice))?,
+            voice
+        );
+    }
+    assert!(Voice::parse("kokoro_v1_am_missing").is_none());
+    assert_ne!(
+        fingerprint_for(Voice::KokoroMichael)?,
+        fingerprint_for(Voice::parse("kokoro_v1_am_michael").unwrap())?
+    );
+    Ok(())
 }

@@ -24,11 +24,15 @@ pub(crate) struct Playback {
     listening: Option<(Page, String)>,
     volume: Arc<AtomicU8>,
     pub(crate) panel: bool,
+    picker: std::cell::OnceCell<FocusHandle>,
     anchor: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
 }
 impl Playback {
     pub fn describe(&self, title: &str, body: &str) {
         self.caption.replace(Some(format!("{title}。\n{body}")));
+    }
+    pub(crate) fn picker_focused(&self, w: &Window, cx: &App) -> bool {
+        self.panel && self.picker.get().is_some_and(|f| f.contains_focused(w, cx))
     }
     pub fn has_caption(&self) -> bool {
         self.caption.borrow().is_some()
@@ -136,6 +140,12 @@ impl Studio {
         }
         self.save_preferences(cx);
     }
+    fn speech_options(&self) -> &[Value] {
+        self.ws
+            .definition("save_wav")
+            .and_then(|entry| entry.parameter("speech_voice"))
+            .map_or(&[], |param| &param.options)
+    }
     pub(crate) fn voice_controls(&self, inline: bool, p: Palette, cx: &Context<Self>) -> Div {
         let voice = self.prefs.voice;
         let volume = Slider::new(
@@ -151,51 +161,87 @@ impl Studio {
         .width(if inline { 154. } else { 192. })
         .step(0.05);
         use textflow_core::speech::Voice;
-        let english = voice.speaker.english();
-        let language = Tabs::labels(
+        let models = Tabs::labels(
             if inline {
-                "guide-voice-language"
+                "guide-voice-model"
             } else {
-                "settings-voice-language"
+                "settings-voice-model"
             },
             p,
             [
                 ("绿豆", voice.speaker.legacy(), Voice::Lvdou),
                 (
-                    "Kokoro 中",
-                    !voice.speaker.legacy() && !english,
+                    "Kokoro 1.1",
+                    !voice.speaker.legacy() && !voice.speaker.original(),
                     Voice::KokoroFemale,
                 ),
-                ("Kokoro 英", english, Voice::KokoroMaple),
+                (
+                    "Kokoro 1.0",
+                    voice.speaker.original(),
+                    Voice::parse("kokoro_v1_zf_xiaobei").unwrap(),
+                ),
             ],
             false,
             cx.listener(|s, v: &Voice, _, cx| {
-                s.prefs.voice.speaker = *v;
-                s.save_preferences(cx)
+                if s.prefs.voice.speaker.legacy() != v.legacy()
+                    || s.prefs.voice.speaker.original() != v.original()
+                {
+                    s.prefs.voice.speaker = *v;
+                    s.save_preferences(cx)
+                }
             }),
         );
-        let speaker = Tabs::labels(
-            if inline {
+        let speaker = |d: Div| {
+            let id = if inline {
                 "guide-voice"
             } else {
                 "settings-voice"
-            },
-            p,
-            (if english {
-                [("Maple", Voice::KokoroMaple), ("Sol", Voice::KokoroSol)]
+            };
+            let options = self
+                .speech_options()
+                .iter()
+                .filter_map(|item| {
+                    let v = Voice::parse(item["value"].as_str()?)?;
+                    if v.legacy() || v.original() != voice.speaker.original() {
+                        return None;
+                    }
+                    let label = item["label"].as_str()?.splitn(3, ' ').nth(2)?;
+                    Some(Choice::new(label, v == voice.speaker, v))
+                })
+                .collect();
+            let picker = Picker::new(
+                id,
+                "",
+                options,
+                cx.listener(|s, v: &Voice, _, cx| {
+                    s.prefs.voice.speaker = *v;
+                    s.save_preferences(cx)
+                }),
+            )
+            .style(PickerStyle::End)
+            .probe(id);
+            let picker = if inline {
+                picker
             } else {
-                [
-                    ("中文女声", Voice::KokoroFemale),
-                    ("中文男声", Voice::KokoroMale),
-                ]
-            })
-            .map(|(label, v)| (label, v == voice.speaker, v)),
-            false,
-            cx.listener(|s, v: &Voice, _, cx| {
-                s.prefs.voice.speaker = *v;
-                s.save_preferences(cx)
-            }),
-        );
+                picker.track_scroll(&self.scroll)
+            };
+            d.child(
+                row()
+                    .justify_between()
+                    .child(text("音色", 14., ink(p)))
+                    .child(
+                        div()
+                            .when(inline, |d| {
+                                d.track_focus(
+                                    self.speech
+                                        .picker
+                                        .get_or_init(|| cx.focus_handle().tab_stop(false)),
+                                )
+                            })
+                            .child(picker),
+                    ),
+            )
+        };
         let speed = Tabs::labels(
             if inline {
                 "guide-speed"
@@ -225,8 +271,8 @@ impl Studio {
         );
         col()
             .gap(px(10.))
-            .child(language)
-            .when(!voice.speaker.legacy(), |d| d.child(speaker))
+            .child(models)
+            .when(!voice.speaker.legacy(), speaker)
             .child(
                 row()
                     .justify_between()
@@ -296,14 +342,15 @@ impl Studio {
                 })),
             )
             .when(self.speech.panel, |d| {
-                let content = paper(p)
+                let content = gpui_liquid_glass::surfaces::panel(p)
                     .w(px(318.))
                     .p(px(14.))
-                    .shadow_lg()
                     .gap(px(10.))
                     .occlude()
-                    .on_mouse_down_out(cx.listener(|s, e: &MouseDownEvent, _, cx| {
-                        if !s.speech.anchor.get().contains(&e.position) {
+                    .on_mouse_down_out(cx.listener(|s, e: &MouseDownEvent, w, cx| {
+                        if !s.speech.picker_focused(w, cx)
+                            && !s.speech.anchor.get().contains(&e.position)
+                        {
                             s.speech.panel = false;
                             cx.notify();
                         }
@@ -339,7 +386,7 @@ impl Studio {
                             .snap_to_window_with_margin(px(10.))
                             .child(content),
                     )
-                    .with_priority(gpui_liquid_glass::gpui::base::TOP_PRIORITY + 3),
+                    .with_priority(gpui_liquid_glass::gpui::base::POPUP_PRIORITY - 1),
                 )
             })
     }
@@ -439,13 +486,13 @@ impl Studio {
                         format!(
                             "{} · {} · {} · {:.1} 倍",
                             file,
-                            match a["speech"]["voice"].as_str() {
-                                Some("kokoro_maple") => "Kokoro 英语 Maple",
-                                Some("kokoro_sol") => "Kokoro 英语 Sol",
-                                Some("kokoro_male") => "Kokoro 中文男声",
-                                Some("kokoro_female") => "Kokoro 中文女声",
-                                _ => "绿豆 TTS",
-                            },
+                            s.speech_options()
+                                .iter()
+                                .find(|v| v["value"] == a["speech"]["voice"])
+                                .and_then(|v| v["label"].as_str())
+                                .unwrap_or_else(|| a["speech"]["voice"]
+                                    .as_str()
+                                    .unwrap_or("绿豆 TTS")),
                             field(&a["speech"], "column"),
                             a["speech"]["speed"].as_f64().unwrap_or(1.)
                         ),

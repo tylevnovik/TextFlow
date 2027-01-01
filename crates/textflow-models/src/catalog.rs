@@ -115,7 +115,7 @@ impl Model {
     /// Some installation inputs are local derivatives of a source archive.
     /// Their provenance links must never be used as direct file downloads.
     pub fn offline_only(&self) -> bool {
-        self.id == crate::KOKORO_ID
+        matches!(self.id.as_str(), crate::KOKORO_ID | crate::KOKORO_V1_ID)
     }
 
     /// Files required for staging, including a verified offline import.
@@ -220,7 +220,24 @@ mod tests {
                 assert_eq!(f.sha256.len(), 64);
                 assert!(f.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
                 assert!((1..=1024 * 1024 * 1024).contains(&f.size));
-                if model.id == crate::KOKORO_ID {
+                if model.id == crate::KOKORO_ID
+                    && matches!(f.name.as_str(), "am_michael.bin" | "am_fenrir.bin")
+                {
+                    assert_eq!(f.repository, "onnx-community/Kokoro-82M-v1.0-ONNX");
+                    assert_eq!(f.revision, "1939ad2a8e416c0acfeecc08a694d14ef25f2231");
+                    assert_eq!(f.remote, format!("voices/{}", f.name));
+                    assert_eq!(f.size, 510 * 256 * 4);
+                    assert!(f.url().starts_with("https://huggingface.co/"));
+                } else if model.id == crate::KOKORO_V1_ID {
+                    assert_eq!(
+                        f.revision,
+                        "554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c"
+                    );
+                    assert!(
+                        f.url()
+                            .ends_with("/tts-models/kokoro-multi-lang-v1_0.tar.bz2")
+                    );
+                } else if model.id == crate::KOKORO_ID {
                     assert_eq!(f.revision.len(), 64);
                     assert!(
                         f.url()
@@ -262,10 +279,26 @@ mod tests {
         for m in catalog().iter().filter(|m| m.task != Task::Acceleration) {
             assert!(m.archives.is_empty());
             if m.task == Task::Speech {
+                if m.id == crate::KOKORO_V1_ID {
+                    assert_eq!(m.labels.len(), 36);
+                    assert_eq!(m.files.len(), 6);
+                    assert_eq!(m.bytes(), 112_275_228);
+                    continue;
+                }
                 if m.id == crate::KOKORO_ID {
-                    assert_eq!(m.labels, ["zf_028", "zm_011", "af_maple", "af_sol"]);
-                    assert_eq!(m.files.len(), 5);
-                    assert_eq!(m.bytes(), 90861121);
+                    assert_eq!(
+                        m.labels,
+                        [
+                            "zf_028",
+                            "zm_011",
+                            "af_maple",
+                            "af_sol",
+                            "am_michael",
+                            "am_fenrir"
+                        ]
+                    );
+                    assert_eq!(m.files.len(), 7);
+                    assert_eq!(m.bytes(), 91_905_601);
                     continue;
                 }
                 assert_eq!(m.id, crate::SPEECH_ID);

@@ -85,3 +85,19 @@ kokoro-zh (Kokoro 82M v1.1-zh, Apache License 2.0)
   is repacked as lexicon-us-en.tfe. tokens.txt and lexicon-zh.txt are
   unchanged. See Apache-2.0.txt for the license. No runtime, pronunciation
   executables or training data are bundled from this archive.
+  Two additional, unmodified v1.0 styles (am_michael and am_fenrir)
+  are taken from the v1.0 archive listed below. Their bytes match
+  https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/tree/1939ad2a8e416c0acfeecc08a694d14ef25f2231/voices
+  See bundled-models.json for the two individual file hashes.
+
+kokoro-v1 (Kokoro 82M v1.0, Apache License 2.0)
+----------------------------------------------
+  https://huggingface.co/hexgrad/Kokoro-82M/tree/f3ff3571791e39611d31c381e3a41a3af07b4987
+  Model by hexgrad. Conversion and lexicons from the Apache-2.0
+  sherpa-onnx release by k2-fsa
+  https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2
+  Archive SHA-256 554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c
+  TextFlow converts the v1.0 model.onnx to kokoro.tfk (per-output
+  signed eight-bit quantization), selects the 28 English and 8 Mandarin
+  styles from voices.bin and indexes the US and GB English lexicons.
+  tokens.txt and lexicon-zh.txt are unchanged. See Apache-2.0.txt.

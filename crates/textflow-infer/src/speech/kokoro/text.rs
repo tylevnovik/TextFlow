@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 pub struct Lexicon {
     english: Vec<u8>,
-    words: HashMap<String, Vec<usize>>,
+    words: std::sync::Arc<HashMap<String, Vec<usize>>>,
 }
 impl Lexicon {
     pub fn new(tokens: &[u8], lex: &[u8]) -> Result<Self> {
@@ -25,9 +25,16 @@ impl Lexicon {
             }
         }
         Ok(Self {
-            words,
+            words: words.into(),
             english: vec![],
         })
+    }
+    pub fn with_other_english(&self, data: Vec<u8>) -> Result<Self> {
+        Self {
+            words: self.words.clone(),
+            english: Vec::new(),
+        }
+        .with_english(data)
     }
     pub fn with_english(mut self, data: Vec<u8>) -> Result<Self> {
         ensure!(
@@ -42,7 +49,7 @@ impl Lexicon {
         self.english = data;
         Ok(self)
     }
-    /// Binary search the catalog-verified US lexicon without rebuilding its index.
+    /// Binary search the catalog-verified English lexicon without rebuilding its index.
     fn lookup(&self, key: &str) -> Option<&[u8]> {
         if self.english.is_empty() {
             return None;
@@ -62,7 +69,7 @@ impl Lexicon {
         }
         None
     }
-    // The US lexicon includes many inflected forms but lacks common ones
+    // The lexicons include many inflected forms but lack common ones
     // such as "reports". Prefer exact entries, then apply regular suffixes.
     fn inflected(&self, word: &str) -> Option<Vec<u8>> {
         for ending in ["'s", "s", "es", "ies", "ed", "ing"] {

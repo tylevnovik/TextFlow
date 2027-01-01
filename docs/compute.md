@@ -4,7 +4,7 @@
 
 ## 朗读 UTF-8 文本
 
-使用[本地语音合成](tts.md)将最多 64 KiB 的 UTF-8 文本保存到未占用的 WAV 路径。语速 0.5 到 2 倍，默认 1。可在语速后选用 Kokoro 的中文女声 `kokoro_female`、中文男声 `kokoro_male`、英语 `kokoro_maple` 或 `kokoro_sol`。省略时使用 `lvdou`（绿豆，仅限非商业用途）。成功后返回模型指纹、采样率和采样数。
+使用[本地语音合成](tts.md)将最多 64 KiB 的 UTF-8 文本保存到未占用的 WAV 路径。语速 0.5 到 2 倍，默认 1。在语速后填写[音色标识](tts.md)。1.1 沿用 `kokoro_female`、`kokoro_male`、`kokoro_maple`、`kokoro_sol`，另有男声 `kokoro_michael`、`kokoro_fenrir`。1.0 用 `kokoro_v1_` 加上原版音色名，如 `kokoro_v1_am_michael`。省略时使用 `lvdou`（绿豆，仅限非商业用途）。成功后返回模型指纹、采样率和采样数。
 
 ```powershell
 .\textflow-compute.exe --model-verify lvdou-tts
@@ -12,6 +12,9 @@
 .\textflow-compute.exe --model-verify kokoro-zh
 .\textflow-compute.exe --speech .\文章.txt .\女声.wav 1.2 kokoro_female
 .\textflow-compute.exe --speech .\report.txt .\report.wav 1 kokoro_maple
+.\textflow-compute.exe --model-verify kokoro-v1
+.\textflow-compute.exe --speech .\report.txt .\british.wav 1 kokoro_v1_bf_emma
+.\textflow-compute.exe --speech .\report.txt .\michael.wav 1 kokoro_v1_am_michael
 ```
 
 ## 先试一份轨道交通文件
@@ -54,7 +57,7 @@
 .\textflow-compute.exe --model-verify bge-small-zh-v1.5-int8
 ```
 
-第一条列出本机状态。全新用户库中，完整包有 10 个模型的 `state` 为 `ready`、`bundled` 为 `true`，`path` 指向各自的内置目录。可选的 `ort-cpu-x64` 加速包可以保持 `missing`。第二条核对实际文件的 SHA-256。旧版或直接编译的程序若缺少模型，可执行 `.\textflow-compute.exe --model-import bge-small-zh-v1.5-int8 "D:\离线模型\bge-small-zh-v1.5-int8"`，将目录替换成实际位置。
+第一条列出本机状态。全新用户库中，完整包有 11 个模型的 `state` 为 `ready`、`bundled` 为 `true`，`path` 指向各自的内置目录。可选的 `ort-cpu-x64` 加速包可以保持 `missing`。第二条核对实际文件的 SHA-256。旧版或直接编译的程序若缺少模型，可执行 `.\textflow-compute.exe --model-import bge-small-zh-v1.5-int8 "D:\离线模型\bge-small-zh-v1.5-int8"`，将目录替换成实际位置。
 
 校验通过后，连续运行两次同一份请求，观察哪些向量可以复用。
 

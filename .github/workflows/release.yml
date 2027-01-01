@@ -57,7 +57,12 @@ jobs:
           $python = Join-Path $env:RUNNER_TEMP 'kokoro-tools\Scripts\python.exe'
           & $python -m pip install --only-binary=:all: numpy==2.6.0 onnx==1.24.0
           if ($LASTEXITCODE) { throw 'Model tooling installation failed.' }
-          & $python tools/kokoro/pack.py "$env:RUNNER_TEMP\kokoro-multi-lang-v1_1" models/kokoro-zh
+          $archive = Join-Path $env:RUNNER_TEMP 'kokoro-multi-lang-v1_0.tar.bz2'
+          curl.exe --fail --location --retry 3 --output $archive 'https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-multi-lang-v1_0.tar.bz2'
+          if ($LASTEXITCODE -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne '554078e536e7f426be00f3bda601307dbc26b3baa3607af962abe61fe167c25c') { throw 'Unexpected Kokoro 1.0 archive.' }
+          tar.exe -xjf $archive -C $env:RUNNER_TEMP
+          if ($LASTEXITCODE) { throw 'Kokoro 1.0 extraction failed.' }
+          & $python tools/kokoro/pack.py "$env:RUNNER_TEMP\kokoro-multi-lang-v1_1" "$env:RUNNER_TEMP\kokoro-multi-lang-v1_0" models
 
       - name: Build portable Studio
         run: cargo xtask build

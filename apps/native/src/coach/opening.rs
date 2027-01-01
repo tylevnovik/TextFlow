@@ -258,6 +258,9 @@ impl Studio {
     // Tab and Shift+Tab are bound by GPUI's root. Put focus in the same
     // native trap as a regular modal so they cannot reach the obscured page.
     pub(super) fn opening_focus(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.speech.picker_focused(w, cx) {
+            return;
+        }
         let buttons = self
             .coach
             .opening_buttons
@@ -344,6 +347,12 @@ impl Studio {
             return;
         };
         let key = e.keystroke.key.as_str();
+        // The tour captures key events before the child picker can confirm a voice.
+        if matches!(key, "up" | "down" | "home" | "end" | "enter" | "space")
+            && self.speech.picker_focused(w, cx)
+        {
+            return;
+        }
         let mods = e.keystroke.modifiers;
         if !mods.control
             && !mods.platform

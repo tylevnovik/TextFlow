@@ -28,7 +28,8 @@ const USAGE:&str="TextFlow Compute  ·  原生 Rust 文本统计
   --reports 在 CSV、JSON 之外生成 Excel 工作簿、离线 HTML 报告和 PNG 图表
   --plugin <插件.wasm> 允许本次计算或 --stdio 使用指定的表格插件，可多次指定
   --plugin-info <插件.wasm> 读取节点说明、参数与 SHA-256
-  --speech 输入.txt 输出.wav [语速倍数] [lvdou|kokoro_female|kokoro_male|kokoro_maple|kokoro_sol]  离线合成中文或英语 WAV
+  --speech 输入.txt 输出.wav [语速倍数] [lvdou|kokoro_female|kokoro_male|kokoro_maple|kokoro_sol|kokoro_michael|kokoro_fenrir|kokoro_v1_<音色>]  离线合成中文或英语 WAV
+  Kokoro 1.0 使用原始音色名，例如 kokoro_v1_am_michael、kokoro_v1_bf_emma。
   --models 列出模型、版本、大小、状态、是否内置和实际路径
   --model-install <ID> 显式下载，--model-import <ID> <目录> 离线导入
   --model-verify <ID> 核验本机内容，--model-remove <ID> 移除用户安装的副本

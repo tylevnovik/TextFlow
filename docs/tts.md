@@ -6,12 +6,12 @@
 
 点播放按钮旁的扬声器，或打开“设置 → 语音与朗读”。设置只保存在这台电脑。
 
-- **音色**默认选用 Kokoro 中文女声，另有中文男声、英语 Maple 和 Sol 两种美式女声，以及绿豆中文。先选语言和模型，再选音色。切换后点播放试听，翻页无需重新选择。
+- **音色**默认选用 Kokoro 1.1 中文女声。先选模型，再点音色名展开列表。Kokoro 1.0 提供原版中文、美式和英式英语音色，1.1 提供中文和美式英语音色。也可选择绿豆中文。切换后点播放试听，翻页无需重新选择。
 - **音量**默认 25%，范围 0 到 100%。调到 0 会停止播放。音量只影响引导与本机试听，不调整系统音量，不改变导出的 WAV。
 - **引导语速**默认 1.2 倍，可选 0.9、1、1.2、1.35 倍。语速从下一次播放生效。Kokoro 根据文本和音色预测时长与音高，按短句边合成边播放。绿豆在引导时会按标点调整停顿、语速和音高。节点和命令行有各自的参数。
 - **自动朗读新讲解**需要主动开启。关闭它仍可随时单独播放当前段。开屏时按 R 播放或停止，按 M 切换自动朗读，按减号或加号调节音量。
 
-声音缺失时可继续看文字。先查看音量和播放位置的提示，检查默认音频输出设备，并在[模型中心](model-center.md)选择“语音”，校验所选的“Kokoro 中英语音”或“绿豆 TTS”。阅读和合成都不需要联网。
+声音缺失时可继续看文字。先查看音量和播放位置的提示，检查默认音频输出设备，并在[模型中心](model-center.md)选择“语音”，校验所选版本的 Kokoro 或绿豆 TTS。阅读和合成都不需要联网。
 
 ## 从表格生成 WAV
 
@@ -24,9 +24,9 @@
 
 ## 来源与使用范围
 
-### Kokoro 中英语音
+### Kokoro 1.1
 
-[hexgrad/Kokoro-82M-v1.1-zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/tree/01e7505bd6a7a2ac4975463114c3a7650a9f7218) 采用 Apache-2.0 许可。模型编号 `kokoro-zh` 沿用上游版本名称。四种音色共用 82,516,422 字节的权重，加上音色、符号和两份词典共 90,861,121 字节。转换来源和变更见包内 `model-licenses/MODEL-NOTICES.txt`。
+[hexgrad/Kokoro-82M-v1.1-zh](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh/tree/01e7505bd6a7a2ac4975463114c3a7650a9f7218) 采用 Apache-2.0 许可。模型编号为 `kokoro-zh`。六种音色共用 82,516,422 字节的权重，加上音色、符号和两份词典共 91,905,601 字节。Michael 和 Fenrir 来自 1.0，选择下表标识会用 1.1 权重合成。转换来源和变更见包内 `model-licenses/MODEL-NOTICES.txt`。
 
 | 音色 | Compute 和工作流标识 | 上游名称 |
 | --- | --- | --- |
@@ -34,6 +34,23 @@
 | 中文男声 | `kokoro_male` | `zm_011` |
 | 英语 Maple | `kokoro_maple` | `af_maple` |
 | 英语 Sol | `kokoro_sol` | `af_sol` |
+| 英语 Michael | `kokoro_michael` | `am_michael` |
+| 英语 Fenrir | `kokoro_fenrir` | `am_fenrir` |
+
+### Kokoro 1.0
+
+[hexgrad/Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M/tree/f3ff3571791e39611d31c381e3a41a3af07b4987) 采用 Apache-2.0 许可。模型编号为 `kokoro-v1`。独立的 1.0 权重为 82,516,422 字节，加上 36 种原版音色、符号和中、美、英三份词典共 112,275,228 字节。在下表的原名之前加 `kokoro_v1_` 得到 Compute 和工作流标识。例如 `kokoro_v1_am_michael` 使用 1.0 权重。
+
+| 音色 | 上游名称 |
+| --- | --- |
+| 中文女声 | `zf_xiaobei`、`zf_xiaoni`、`zf_xiaoxiao`、`zf_xiaoyi` |
+| 中文男声 | `zm_yunjian`、`zm_yunxi`、`zm_yunxia`、`zm_yunyang` |
+| 美式女声 | `af_alloy`、`af_aoede`、`af_bella`、`af_heart`、`af_jessica`、`af_kore`、`af_nicole`、`af_nova`、`af_river`、`af_sarah`、`af_sky` |
+| 美式男声 | `am_adam`、`am_echo`、`am_eric`、`am_fenrir`、`am_liam`、`am_michael`、`am_onyx`、`am_puck`、`am_santa` |
+| 英式女声 | `bf_alice`、`bf_emma`、`bf_isabella`、`bf_lily` |
+| 英式男声 | `bm_daniel`、`bm_fable`、`bm_george`、`bm_lewis` |
+
+### 两版的合成记录
 
 Kokoro 的合成记录还包含音色、CPU 内核和计算精度。在支持 AVX-512 VNNI 的机器上，声码器的部分卷积采用动态八位计算。其他机器使用浮点计算。不同内核可能产生细微音色差异，精确重听时请用历史原件。
 

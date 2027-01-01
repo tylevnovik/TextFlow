@@ -916,6 +916,7 @@ dependencies = [
  "clap",
  "crc32fast",
  "csv",
+ "find-msvc-tools",
  "flate2",
  "percent-encoding",
  "regex",

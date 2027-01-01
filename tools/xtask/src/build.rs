@@ -7,6 +7,15 @@ use std::{
     process::Command,
 };
 
+#[cfg(windows)]
+mod corners;
+
+pub(crate) fn studio_shaders(_command: &mut Command) -> Result<()> {
+    #[cfg(windows)]
+    corners::configure(_command)?;
+    Ok(())
+}
+
 const WINDOWS: &str = "x86_64-pc-windows-msvc";
 const WASM: &str = "wasm32-unknown-unknown";
 
@@ -76,7 +85,11 @@ pub fn dev() -> Result<()> {
         ["build", "--locked", "-p", "textflow-infer"],
         ["run", "--locked", "-p", "textflow-studio"],
     ] {
-        checked(cargo().args(args).env("TEXTFLOW_NATIVE_RESOURCES", &data))?;
+        let mut cmd = cargo();
+        if args[1..].contains(&"textflow-studio") {
+            studio_shaders(&mut cmd)?;
+        }
+        checked(cmd.args(args).env("TEXTFLOW_NATIVE_RESOURCES", &data))?;
     }
     Ok(())
 }
@@ -134,7 +147,11 @@ fn native_build(studio: bool, wasm: &Path) -> Command {
 }
 
 fn binaries(studio: bool, wasm: &Path) -> Result<PathBuf> {
-    checked(&mut native_build(studio, wasm))?;
+    let mut cmd = native_build(studio, wasm);
+    if studio {
+        studio_shaders(&mut cmd)?;
+    }
+    checked(&mut cmd)?;
     let bin = target_dir().join(WINDOWS).join("release");
     println!("Native release binaries are in {}", bin.display());
     Ok(bin)

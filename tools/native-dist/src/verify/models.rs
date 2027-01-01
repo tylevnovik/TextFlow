@@ -118,8 +118,8 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
         .filter(|m| m.task != Task::Acceleration)
         .count();
     ensure!(
-        count == 10 && catalog().len() == 11,
-        "Expected eight semantic models, two speech models and optional acceleration"
+        count == 11 && catalog().len() == 12,
+        "Expected eight semantic models, three speech models and optional acceleration"
     );
     let input = env.scratch.join("speech-input.txt");
     let wav = env.scratch.join("speech-output.wav");
@@ -149,10 +149,26 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
         ("kokoro_male", "zm_011"),
         ("kokoro_maple", "af_maple"),
         ("kokoro_sol", "af_sol"),
+        ("kokoro_michael", "am_michael"),
+        ("kokoro_fenrir", "am_fenrir"),
+        ("kokoro_v1_am_michael", "am_michael"),
+        ("kokoro_v1_am_fenrir", "am_fenrir"),
+        ("kokoro_v1_bf_emma", "bf_emma"),
+        ("kokoro_v1_zf_xiaoxiao", "zf_xiaoxiao"),
     ] {
-        if label.starts_with("af_") {
-            fs::write(&input, "Welcome to TextFlow. Compare the two reports.")?;
-        }
+        let id = if speaker.starts_with("kokoro_v1_") {
+            textflow_models::KOKORO_V1_ID
+        } else {
+            textflow_models::KOKORO_ID
+        };
+        fs::write(
+            &input,
+            if label.starts_with('z') {
+                "你好，欢迎使用文本工作台。"
+            } else {
+                "Welcome to TextFlow. Compare the two reports."
+            },
+        )?;
         let report = env.query(
             &[
                 "--speech",
@@ -165,17 +181,16 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
         )?;
         let data = fs::read(&wav)?;
         ensure!(
-            report["model"] == textflow_models::KOKORO_ID
+            report["model"] == id
                 && report["voice"] == speaker
-                && report["model_sha256"]
-                    == textflow_models::model(textflow_models::KOKORO_ID)?.fingerprint()
+                && report["model_sha256"] == textflow_models::model(id)?.fingerprint()
                 && report["sample_rate_hz"] == 24000
                 && data.starts_with(b"RIFF")
                 && data.len() > 4800
                 && data[44..].iter().any(|x| *x != 0)
                 && report["speaker"] == label
                 && seen.insert(data),
-            "Kokoro voice missing or duplicated"
+            "Kokoro voice missing or duplicated at {speaker}"
         );
         kokoro.push(report);
         fs::remove_file(&wav)?;

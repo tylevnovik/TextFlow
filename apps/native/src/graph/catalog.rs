@@ -370,7 +370,7 @@ catalog! {
         ("save_wav", Activity, "语音合成",
          "选择一列中文或英文，按行合成为可试听的 WAV 音频",
          "文章标题 → 逐条朗读的语音文件",
-         "上游表格", "WAV 音频", "Kokoro 中文 英语 Maple Sol 女声 男声 绿豆 TTS lvdou 配音 朗读 语速 文本转语音 导出音频"),
+         "上游表格", "WAV 音频", "Kokoro 1.0 1.1 中文 英语 美式 英式 Maple Sol Michael Fenrir 女声 男声 绿豆 TTS lvdou 配音 朗读 语速 文本转语音 导出音频"),
         ("save_xlsx", FileSpreadsheet, "导出 Excel",
          "生成可编辑的工作簿，可冻结表头、首列或开启筛选",
          "词频表 → 带筛选按钮的 Excel 表格",

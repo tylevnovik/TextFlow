@@ -19,7 +19,8 @@ const NOTICES: [(&str, &[u8]); 4] = [
 ];
 
 // A new entry must be reviewed for redistribution before it can ship.
-const APPROVED: [&str; 10] = [
+const APPROVED: [&str; 11] = [
+    textflow_models::KOKORO_V1_ID,
     textflow_models::KOKORO_ID,
     textflow_models::SPEECH_ID,
     "bge-small-zh-v1.5",
@@ -102,7 +103,7 @@ pub(crate) fn stage(work: &Path, studio: &Path, compute: Option<&Path>) -> Resul
     }
     for m in approved()? {
         let local = source.as_ref().map(|root| root.join(&m.id)).or_else(|| {
-            (m.id == textflow_models::KOKORO_ID).then(|| {
+            m.offline_only().then(|| {
                 Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../models")
                     .join(&m.id)
@@ -204,7 +205,7 @@ mod tests {
     fn reviewed_models_only_and_no_local_paths() -> Result<()> {
         let manifest: Value = serde_json::from_slice(&manifest_bytes()?)?;
         let models = manifest["models"].as_array().unwrap();
-        assert_eq!(models.len(), 10);
+        assert_eq!(models.len(), 11);
         let text = std::str::from_utf8(NOTICES[0].1)?;
         for model in models {
             let id = model["id"].as_str().unwrap();
@@ -213,14 +214,18 @@ mod tests {
             assert_eq!(
                 files.len(),
                 if id == textflow_models::KOKORO_ID {
-                    5
+                    7
+                } else if id == textflow_models::KOKORO_V1_ID {
+                    6
                 } else {
                     3
                 }
             );
             for f in files {
                 assert!(f["url"].as_str().unwrap().starts_with(
-                    if id == textflow_models::KOKORO_ID {
+                    if textflow_models::model(id)?.offline_only()
+                        && !f["path"].as_str().unwrap().contains("/am_")
+                    {
                         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/"
                     } else if id == textflow_models::SPEECH_ID {
                         "https://raw.githubusercontent.com/di404/lvdou-tts/"

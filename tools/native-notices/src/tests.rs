@@ -49,8 +49,13 @@ fn inference_assets_include_each_source_and_license() {
             model["license"].as_str().unwrap()
         )));
         for f in model["files"].as_array().unwrap() {
-            if model["id"] == "kokoro-zh" {
-                assert!(report.contains("tts-models/kokoro-multi-lang-v1_1.tar.bz2"));
+            if model["id"] == "kokoro-zh" || model["id"] == "kokoro-v1" {
+                assert!(report.contains(if model["id"] == "kokoro-zh" {
+                    "tts-models/kokoro-multi-lang-v1_1.tar.bz2"
+                } else {
+                    "tts-models/kokoro-multi-lang-v1_0.tar.bz2"
+                }));
+                assert!(report.contains(f["remote"].as_str().unwrap()));
                 assert!(report.contains(f["sha256"].as_str().unwrap()));
                 assert!(report.contains(f["revision"].as_str().unwrap()));
                 continue;

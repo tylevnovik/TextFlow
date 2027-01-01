@@ -82,20 +82,24 @@ impl Host {
                 self.update(cx, |s, _, _| s.models.verified(voice))?,
                 "speech model verification failed"
             );
-            let id = textflow_models::KOKORO_ID;
-            ensure!(self.update(cx, |s, _, _| s.bundled_model(id)
-                && s.model_state(id) == State::Ready)?);
-            capture::checked_click(self.h, "kokoro-actions", 1, (12., 12.), cx)?;
-            for _ in 0..100 {
-                self.ready(cx).await?;
-                if self.update(cx, |s, _, _| s.models.verified(id))? {
-                    break;
+            for (id, marker) in [
+                (textflow_models::KOKORO_ID, "kokoro-actions"),
+                (textflow_models::KOKORO_V1_ID, "kokoro-v1-actions"),
+            ] {
+                ensure!(self.update(cx, |s, _, _| s.bundled_model(id)
+                    && s.model_state(id) == State::Ready)?);
+                capture::checked_click(self.h, marker, 1, (12., 12.), cx)?;
+                for _ in 0..100 {
+                    self.ready(cx).await?;
+                    if self.update(cx, |s, _, _| s.models.verified(id))? {
+                        break;
+                    }
                 }
+                ensure!(
+                    self.update(cx, |s, _, _| s.models.verified(id))?,
+                    "Kokoro verification failed {id}"
+                );
             }
-            ensure!(
-                self.update(cx, |s, _, _| s.models.verified(id))?,
-                "Kokoro verification failed"
-            );
         }
         capture::resize(self.h, (724., 501.), cx).await?;
         self.frame("compact-model-speech", cx).await?;

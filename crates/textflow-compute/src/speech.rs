@@ -8,14 +8,7 @@ use textflow_language::speech::{self, MAX_TEXT, RATE};
 
 pub use textflow_language::speech::Voice;
 pub fn parse_voice(name: &str) -> Result<Voice> {
-    match name {
-        "lvdou" => Ok(Voice::Lvdou),
-        "kokoro_female" => Ok(Voice::KokoroFemale),
-        "kokoro_male" => Ok(Voice::KokoroMale),
-        "kokoro_maple" => Ok(Voice::KokoroMaple),
-        "kokoro_sol" => Ok(Voice::KokoroSol),
-        _ => anyhow::bail!("未知语音音色，请选择绿豆、Kokoro 中文女声、男声、英语 Maple 或 Sol"),
-    }
+    Voice::parse(name).context("未知语音音色，请从绿豆、Kokoro 1.1 或 Kokoro 1.0 中选择")
 }
 pub fn stream(
     text: String,
@@ -123,7 +116,7 @@ pub fn save_voice(
         )
     })?;
     let mut receipt = json!({"model":model,"model_sha256":fingerprint,"engine":"lvdou-v1","sample_rate_hz":RATE,"samples":samples,"speed":speed});
-    if let Some(index) = voice.kokoro_index() {
+    if !voice.legacy() {
         receipt["engine"] = json!("kokoro-tfk1-v1");
         receipt["voice"] = json!(voice);
         let kernel = speech::kokoro_kernel();
@@ -133,7 +126,7 @@ pub fn save_voice(
         } else {
             "W8-F32"
         });
-        receipt["speaker"] = json!(speech::speaker(index)?);
+        receipt["speaker"] = json!(speech::speaker(voice)?);
     }
     Ok(receipt)
 }
