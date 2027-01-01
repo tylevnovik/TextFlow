@@ -272,6 +272,9 @@ pub fn persist(
         record["output_files"] = json!(e.files);
         record["output_checksums"] = json!(e.checksums);
         record["output_format"] = json!(e.format);
+        if let Some(speech) = &e.speech {
+            record["speech"] = speech.clone();
+        }
         record["output_keys"] = json!(e.table_keys);
         files.extend(e.files.iter().cloned());
     }

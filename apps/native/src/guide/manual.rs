@@ -325,6 +325,7 @@ pub(super) fn parameter_topic(kind: &str) -> &'static str {
         "join_results" | "manual_review_gate" | "result_gate" | "conditional_router" => {
             "连接结果与复核"
         }
+        "save_wav" => "语音合成",
         "save_csv" | "save_xlsx" | "save_png" | "save_svg" | "save_html_report" => "五种输出",
         _ => "先做一组能核对的对照",
     }

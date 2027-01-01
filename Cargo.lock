@@ -7946,6 +7946,7 @@ name = "textflow-infer"
 version = "0.4.6"
 dependencies = [
  "anyhow",
+ "cc",
  "ort",
  "rayon",
  "rten",
@@ -7959,6 +7960,7 @@ dependencies = [
  "textflow-models",
  "textflow-neural",
  "tokenizers",
+ "wasmi",
  "windows-sys 0.61.2",
 ]
 

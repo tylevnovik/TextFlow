@@ -5,11 +5,12 @@ use textflow_models::{BUNDLED_DIR, Model, ModelStore, Task, catalog};
 
 const MANIFEST: &str = "bundled-models.json";
 const LICENSE_DIR: &str = "model-licenses";
-const NOTICES: [(&str, &[u8]); 3] = [
+const NOTICES: [(&str, &[u8]); 4] = [
     (
         "MODEL-NOTICES.txt",
         include_bytes!("../licenses/MODEL-NOTICES.txt"),
     ),
+    ("LVDOU.txt", include_bytes!("../licenses/LVDOU.txt")),
     ("MIT.txt", include_bytes!("../licenses/MIT.txt")),
     (
         "Apache-2.0.txt",
@@ -18,7 +19,8 @@ const NOTICES: [(&str, &[u8]); 3] = [
 ];
 
 // A new entry must be reviewed for redistribution before it can ship.
-const APPROVED: [&str; 8] = [
+const APPROVED: [&str; 9] = [
+    textflow_models::SPEECH_ID,
     "bge-small-zh-v1.5",
     "bge-small-zh-v1.5-int8",
     "multilingual-e5-small",
@@ -195,7 +197,7 @@ mod tests {
     fn reviewed_models_only_and_no_local_paths() -> Result<()> {
         let manifest: Value = serde_json::from_slice(&manifest_bytes()?)?;
         let models = manifest["models"].as_array().unwrap();
-        assert_eq!(models.len(), 8);
+        assert_eq!(models.len(), 9);
         let text = std::str::from_utf8(NOTICES[0].1)?;
         for model in models {
             let id = model["id"].as_str().unwrap();
@@ -203,12 +205,13 @@ mod tests {
             let files = model["files"].as_array().unwrap();
             assert_eq!(files.len(), 3);
             for f in files {
-                assert!(
-                    f["url"]
-                        .as_str()
-                        .unwrap()
-                        .starts_with("https://huggingface.co/")
-                );
+                assert!(f["url"].as_str().unwrap().starts_with(
+                    if id == textflow_models::SPEECH_ID {
+                        "https://raw.githubusercontent.com/di404/lvdou-tts/"
+                    } else {
+                        "https://huggingface.co/"
+                    }
+                ));
                 assert!(
                     f["path"]
                         .as_str()

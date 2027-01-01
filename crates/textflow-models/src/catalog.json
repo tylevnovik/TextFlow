@@ -420,5 +420,55 @@
         "revision": "4de13258303883538bd53b696b452bf8099f0858"
       }
     ]
+  },
+  {
+    "id": "lvdou-tts",
+    "name": "绿豆 TTS",
+    "task": "speech",
+    "repository": "di404/lvdou-tts",
+    "revision": "385eb2d0e4ef8729466e5b89a149e0821aef1f89",
+    "license": "仅限非商业用途 · BZNSYP，见 MODEL_LICENSE.md",
+    "languages": "中文",
+    "description": "为开屏引导、操作精灵和语音合成节点朗读中文。含汉字转拼音，离线生成 24 kHz 单声道语音。",
+    "architecture": "lvdou",
+    "format": "lvd2",
+    "precision": "fp32",
+    "dimensions": 1,
+    "max_tokens": 0,
+    "pooling": "",
+    "query_prefix": "",
+    "document_prefix": "",
+    "inputs": [
+      "text",
+      "speed"
+    ],
+    "output": "pcm_s16le_24000",
+    "labels": [],
+    "files": [
+      {
+        "name": "lvdou.lvd",
+        "remote": "web/models/lvdou.lvd",
+        "size": 89163,
+        "sha256": "b7d9b5d5dad1d80b877dc22a794da64b4a0d1b809b554a6d5dfd866049e1a018",
+        "repository": "di404/lvdou-tts",
+        "revision": "385eb2d0e4ef8729466e5b89a149e0821aef1f89"
+      },
+      {
+        "name": "g2p.zg2u",
+        "remote": "web/models/g2p.zg2u",
+        "size": 10637,
+        "sha256": "658b21883e7e9b31b196688d7c2c5f774d021dbdcf56fc2cb88f034ad4d73c85",
+        "repository": "di404/lvdou-tts",
+        "revision": "385eb2d0e4ef8729466e5b89a149e0821aef1f89"
+      },
+      {
+        "name": "g2p.wasm",
+        "remote": "web/g2p.wasm",
+        "size": 16080,
+        "sha256": "c891cac3519a51fd2a7764414a7539b414329f32c3b1acce63524ea52becf31d",
+        "repository": "di404/lvdou-tts",
+        "revision": "385eb2d0e4ef8729466e5b89a149e0821aef1f89"
+      }
+    ]
   }
 ]

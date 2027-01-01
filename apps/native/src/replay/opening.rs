@@ -4,6 +4,23 @@ mod motion;
 mod scales;
 
 impl Host {
+    async fn packaged_narration(&self, cx: &mut AsyncApp) -> Result<()> {
+        // An unpackaged source replay has an empty user library. A staged
+        // worker beside the shipping models must finish the real PCM stream.
+        let packaged = std::env::var_os("TEXTFLOW_INFER_BIN")
+            .map(std::path::PathBuf::from)
+            .is_some_and(|p| p.with_file_name(textflow_models::BUNDLED_DIR).is_dir());
+        if packaged {
+            for _ in 0..400 {
+                self.ready(cx).await?;
+                if self.update(cx, |s, _, _| s.speech.rendered())?? {
+                    return Ok(());
+                }
+            }
+            anyhow::bail!("speech replay timed out");
+        }
+        Ok(())
+    }
     pub(super) async fn skip_to_choices(&self, cx: &mut AsyncApp) -> Result<()> {
         capture::checked_click(self.h, "opening-skip", 0, (24., 20.), cx)?;
         self.ready(cx).await?;
@@ -101,6 +118,17 @@ impl Host {
         {
             capture::resize(self.h, view, cx).await?;
             self.ready(cx).await?;
+            self.key("m", cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| s.prefs.narration_muted
+                && crate::preferences::load().narration_muted)?);
+            self.key("r", cx)?;
+            self.packaged_narration(cx).await?;
+            self.key("m", cx)?;
+            self.ready(cx).await?;
+            ensure!(self.update(cx, |s, _, _| !s.prefs.narration_muted
+                && !crate::preferences::load().narration_muted
+                && s.opening_snapshot().is_some_and(|(_, n, _, _)| n == 0))?);
             self.key("ctrl-n", cx)?;
             self.key("f5", cx)?;
             self.key("right", cx)?;
@@ -208,6 +236,7 @@ impl Host {
             self.ready(cx).await?;
         }
         self.visit_frame("00-create", None, cx).await?;
+        self.packaged_narration(cx).await?;
         self.click_project_entry(cx).await?;
         self.first_visit_case(before.1, cx).await
     }

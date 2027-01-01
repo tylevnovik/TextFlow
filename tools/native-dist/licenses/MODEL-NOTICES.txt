@@ -62,3 +62,12 @@ Apache License, Version 2.0
 These three repositories each declare Apache-2.0 and provide the quantized
 ONNX file alongside the tokenizer and configuration. Apache-2.0.txt contains
 the full license from https://www.apache.org/licenses/LICENSE-2.0.txt
+
+仅限非商业用途 / Non-commercial use only
+---------------------------------------
+
+* lvdou-tts
+  di404, 绿豆 TTS and 芝麻 G2P. The speech and pronunciation weights
+  are subject to the model terms in LVDOU.txt, including the BZNSYP
+  attribution and third-party rights. The source code is MIT licensed.
+  https://github.com/di404/lvdou-tts/blob/385eb2d0e4ef8729466e5b89a149e0821aef1f89/MODEL_LICENSE.md

@@ -28,6 +28,7 @@ const USAGE:&str="TextFlow Compute  ·  原生 Rust 文本统计
   --reports 在 CSV、JSON 之外生成 Excel 工作簿、离线 HTML 报告和 PNG 图表
   --plugin <插件.wasm> 允许本次计算或 --stdio 使用指定的表格插件，可多次指定
   --plugin-info <插件.wasm> 读取节点说明、参数与 SHA-256
+  --speech 输入.txt 输出.wav [语速倍数]  使用本机绿豆 TTS 合成中文语音
   --models 列出模型、版本、大小、状态、是否内置和实际路径
   --model-install <ID> 显式下载，--model-import <ID> <目录> 离线导入
   --model-verify <ID> 核验本机内容，--model-remove <ID> 移除用户安装的副本
@@ -224,6 +225,31 @@ fn model_command(flag: &str, mut args: impl Iterator<Item = std::ffi::OsString>)
 }
 
 fn run() -> Result<()> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--speech")) {
+        let mut args = env::args_os().skip(2);
+        let input = PathBuf::from(args.next().context("请提供 UTF-8 文本文件")?);
+        let path = PathBuf::from(args.next().context("请提供 WAV 输出路径")?);
+        let speed = args
+            .next()
+            .map(|s| s.to_string_lossy().parse::<f64>())
+            .transpose()?
+            .unwrap_or(1.);
+        ensure!(
+            args.next().is_none()
+                && path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("wav")),
+            "用法 --speech 输入.txt 输出.wav [语速倍数]"
+        );
+        use std::io::Read;
+        let mut text = String::new();
+        std::fs::File::open(input)?
+            .take(65537)
+            .read_to_string(&mut text)?;
+        let data = textflow_compute::speech::save(text, speed, &path, &RunControl::default())?;
+        println!("{data}");
+        return Ok(());
+    }
     if let Some(flag) = env::args_os().nth(1)
         && let Some(
             flag @ ("--models" | "--model-install" | "--model-verify" | "--model-remove"

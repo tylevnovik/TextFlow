@@ -121,6 +121,9 @@ impl Studio {
             }
         }
         head = head.child(gap());
+        if self.speech.has_caption() {
+            head = head.child(self.narration_tools(p, cx));
+        }
         if plain && scene.can_tour() {
             head = head.child(probe(
                 "orb-tour",

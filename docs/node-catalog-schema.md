@@ -10,7 +10,7 @@
 
 | 来源 | 数量 | 职责 |
 | --- | ---: | --- |
-| [resources/native-catalog.json](../resources/native-catalog.json) | 50 | 2 个输入、15 个处理、26 个分析、5 个输出和 2 个编排元素。 |
+| [resources/native-catalog.json](../resources/native-catalog.json) | 51 | 2 个输入、15 个处理、26 个分析、6 个输出和 2 个编排元素。 |
 | [语义参数](../crates/textflow-core/src/semantic_nodes.rs) | 14 | 按 [NODES](../crates/textflow-language/src/config.rs) 定义任务、模型选项与端口。 |
 | [文档节点](../crates/textflow-core/src/workflow/documents.rs) | 3 | 按分组回选、提取文档字段、按编号回选。 |
 | [视图](../crates/textflow-core/src/views.rs) | 5 | 表输入、词项映射、词云、排行与组合报告。 |
@@ -18,7 +18,7 @@
 | [表变换](../crates/textflow-compute/src/frame/steps.rs) | 14 | `Step` 提供稳定标识、名称、输入槽位、输出键和列推断方式。 |
 | [工作区插件](../crates/textflow-core/src/native/plugins.rs) | 随工作区变化 | 追加已启用且登记过的 Wasm 表格插件。 |
 
-[程序校验的清单](node-audit/current/README.md) 共 116 项内置定义，含 135 个输入、142 个输出和 659 个参数。去除编排用的 `group`、`note` 后有 114 种可执行节点。导入配置 `profiles` 和用户安装的插件单独计数。清单按工作台的 10 个用途分区展示，同一分区可以包含多个来源的节点。
+[程序校验的清单](node-audit/current/README.md) 共 117 项内置定义，含 136 个输入、143 个输出和 662 个参数。去除编排用的 `group`、`note` 后有 115 种可执行节点。导入配置 `profiles` 和用户安装的插件单独计数。清单按工作台的 10 个用途分区展示，同一分区可以包含多个来源的节点。
 
 静态目录顶层包含 `schema_version`、`product_version`、`builtin_samples_revision`、`node_definitions`、`port_compatibility`、`profiles` 和 `plugin_errors`。加载时检查模式版本 `1.0`、包版本、非空节点和配置列表。注册时移除旧复核门的 `on_missing` 参数，合并动态定义、标注参数层级并检查类型名非空且唯一。教学模板的 `builtin_samples_revision` 必须与目录匹配。资源位置和工作区初始化见[原生工作流运行时](workflow-runtime.md)。
 

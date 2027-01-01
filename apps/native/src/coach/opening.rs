@@ -362,6 +362,12 @@ impl Studio {
             handle.set_offset(point(px(0.), y.clamp(-max, px(0.))));
             cx.notify();
         } else if !e.is_held && !mods.control && !mods.platform && !mods.alt {
+            if matches!(key, "m" | "r") {
+                self.change_narration(key == "r", cx);
+                cx.stop_propagation();
+                w.prevent_default();
+                return;
+            }
             let buttons = self.coach.opening_buttons.as_ref();
             let action = match key {
                 "escape" => Some(Action::Dismiss),

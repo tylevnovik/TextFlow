@@ -7,6 +7,7 @@ pub mod frame;
 mod handshake;
 pub mod limits;
 mod request;
+pub mod speech;
 mod vectors;
 
 pub use handshake::{Handshake, HandshakeError};

@@ -40,7 +40,7 @@ pub fn prediction(model: &Model, raw: &[f32], row: &Encoded, text: &str) -> Resu
             prediction.entities = entities(text, row, raw, &model.labels)?;
         }
         Task::Sentiment | Task::ZeroShot | Task::Rerank => prediction.values = raw.to_vec(),
-        Task::Acceleration => bail!("加速包无法生成预测"),
+        Task::Speech | Task::Acceleration => bail!("此类型不能生成语义预测"),
     }
     Ok(prediction)
 }

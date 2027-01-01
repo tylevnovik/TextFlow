@@ -159,6 +159,7 @@ fn manuals(root: &Path, app: &Path, desktop: bool) -> Result<()> {
     fs::write(app.join(KEYWORD_CSV), summary)?;
     let mut names = BTreeMap::from([
         ("compute.md", "COMPUTE.md"),
+        ("tts.md", "TTS.md"),
         ("consumer-source.md", "CONSUMER-SOURCE.md"),
         ("workshop-sources.md", "WORKSHOP-SOURCES.md"),
         ("workflow-parameters.md", "WORKFLOW-PARAMETERS.md"),

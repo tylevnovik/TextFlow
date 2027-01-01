@@ -129,6 +129,7 @@ pub struct Studio {
     pub find: Option<find::Finder>,
     pub guide: Option<guide::Guide>,
     pub coach: coach::Coach,
+    pub(crate) speech: speech::Playback,
     pub pending: Option<Editor>,
     pub rejected: Option<String>,
     pub scroll: ScrollHandle,
@@ -195,6 +196,7 @@ impl Studio {
             find: None,
             guide: None,
             coach: Default::default(),
+            speech: Default::default(),
             pending: None,
             rejected: None,
             scroll: ScrollHandle::new(),
@@ -1190,6 +1192,9 @@ impl Studio {
                             ),
                     )
                 })
+                .when(self.has_voice(false), |d| {
+                    d.child(self.voice_results(false, p, cx))
+                })
                 .when(self.export.is_some(), |d| {
                     d.child(
                         tool("recent-export", Icon::FolderOpen, "最近导出", false, cx)
@@ -1412,7 +1417,9 @@ impl Render for Studio {
         // overlays. A pending hover on the opener can outlive its click.
         // An empty fallback immediately before each modal masks older requests
         // while letting controls in the topmost modal show their own tips.
+        self.speech.begin_frame();
         let orb = self.orb_layer(p, w, cx);
+        self.sync_speech(cx);
         let add_modal = |parent: Div, layer: Div| {
             let fallback = self.modal_tooltip.clone();
             parent

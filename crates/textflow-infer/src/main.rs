@@ -7,6 +7,7 @@ mod decode;
 mod encode;
 mod schedule;
 mod specialized;
+mod speech;
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod windows;
 
@@ -203,6 +204,10 @@ fn serve(input: &mut impl BufRead, output: &mut impl Write, mut worker: Worker) 
 
 fn run(output: &mut impl Write) -> Result<()> {
     let options = Options::parse(std::env::args().skip(1))?;
+    ensure!(
+        options.model_id != textflow_models::SPEECH_ID,
+        "请用语音合成接口调用绿豆 TTS"
+    );
     let mut input = io::stdin().lock();
     let gpu = (options.defer_gpu_weights && options.backend.specialized_gpu())
         .then(specialized::gpu::Device::open)
@@ -243,6 +248,12 @@ fn run(output: &mut impl Write) -> Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
+    if std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsStr::new("--speech-v1")])
+    {
+        return speech::run();
+    }
     let mut output = io::stdout().lock();
     match run(&mut output) {
         Ok(()) => std::process::ExitCode::SUCCESS,

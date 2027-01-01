@@ -6,7 +6,11 @@ version.workspace = true
 edition.workspace = true
 publish = false
 
+[build-dependencies]
+cc = "1"
+
 [dependencies]
+wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "std", "validate", "deterministic", "portable-dispatch"] }
 anyhow.workspace = true
 rayon = "1"
 rten = "=0.28.0"

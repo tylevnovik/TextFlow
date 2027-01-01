@@ -13,6 +13,7 @@ mod keyword_scopes;
 mod memo;
 pub use input::InputPreview;
 pub(super) mod outputs;
+pub use outputs::preview_voice;
 mod plan;
 mod recovery;
 mod session;
@@ -262,6 +263,10 @@ pub fn execute(
         control.check()?;
         let read = Instant::now();
         let mut control = control.clone();
+        if plan.ordered().any(|n| n.node_type == "save_wav") {
+            let store = super::models::store(&plugin_workspace)?;
+            control = control.with_model_store(store.root().to_owned(), !incremental);
+        }
         if plan.options.uses_models() {
             let models = super::models::store(&plugin_workspace)?;
             let inventory = models.inventory()?;

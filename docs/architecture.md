@@ -117,13 +117,13 @@ projects/
 
 发行程序从同目录的 `resources/` 加载 `native-catalog.json`、`coach/` 和 `bundled_sample_workspace/`。开始练习后，用户在“新建项目”中给空项目命名。练习进度按项目标识保存。导入文件、另存文件和选择目录共用应用内文件浏览器。导入语料时可在“示例数据”中选取 `coach/` 里的 CSV，核对映射并确认导入后才写入文档。开发构建可使用仓库根目录下的 `resources/`。`TEXTFLOW_NATIVE_RESOURCES` 可显式指定该资源目录。教学模板采用 `sqlite-delta-v1` 格式。仅当工作区不存在 `projects/` 时，程序才在暂存目录还原并检查教学项目，成功后整体发布。已有工作区不会重新填充示例。
 
-模型查找与教学模板恢复独立。`textflow-models` 优先检查用户模型库中对应编号的目录。该目录不存在时，从程序旁的 `bundled-models/<编号>/` 读取 `config.json`、`tokenizer.json` 与 `model.onnx`。程序只读这些内置文件，不向工作区复制或写入安装记录。推理时按固定清单校验载入的字节。`TEXTFLOW_MODEL_DIR` 与界面中的位置选择只改变用户库。
+模型查找与教学模板恢复独立。`textflow-models` 优先检查用户模型库中对应编号的目录。该目录不存在时，从程序旁的 `bundled-models/<编号>/` 读取清单列出的文件。语义模型需要 `config.json`、`tokenizer.json` 与 `model.onnx`，[语音模型](tts.md)需要 LVD、拼音权重与拼音转换模块。程序只读这些内置文件，不向工作区复制或写入安装记录。推理时按固定清单校验载入的字节。`TEXTFLOW_MODEL_DIR` 与界面中的位置选择只改变用户库。
 
 导入项目包时校验成员路径和项目结构，分配新项目标识。操作敏感语料前应检查备份、日志、快照和导出是否包含不应共享的内容。
 
 ## 构建与扩展
 
-- `textflow.config.json` 是版本来源。`cargo xtask build` 默认在 `dist/native/` 生成 Windows x64 Studio 便携 ZIP 和 `SHA256SUMS`。安装程序和独立 Compute ZIP 分别按明确请求生成。Studio 自带 Compute。每个包都提供推理程序、校验过的 8 个模型、`bundled-models.json` 和 `model-licenses/`。模型权重不入源码库。可选加速库由用户另行安装。
+- `textflow.config.json` 是版本来源。`cargo xtask build` 默认在 `dist/native/` 生成 Windows x64 Studio 便携 ZIP 和 `SHA256SUMS`。安装程序和独立 Compute ZIP 分别按明确请求生成。Studio 自带 Compute。每个包都提供推理程序、校验过的 9 个模型、`bundled-models.json` 和 `model-licenses/`。模型权重不入源码库。可选加速库由用户另行安装。
 - `graph/catalog.rs` 按用途组织节点。`forms/library.rs` 维护搜索、分组和当前选择，展示节点用途、输入输出和内置示例。浏览不改动草稿，点“添加到画布”或按 Enter、Ctrl+Enter 才会添加节点。新建语义方案和独立模型节点读取“设置 → 本机计算 → 推理引擎”的偏好，已有节点保留原配置。
 - `native_index::register_nodes` 合并静态目录、语义节点、文档节点和视图。经过分层参数和重复标识检查后，工作区再加入启用的 Wasm 插件。内置数量和逐项覆盖看[生成清单](node-audit/current/README.md)，修改方式看[节点目录](node-catalog-schema.md)和[工作流运行时](workflow-runtime.md)。
 - 运行 `cargo xtask test-workflows` 检查工作流。用 `cargo xtask smoke` 验证窗口操作与真实项目读写。安装验证和运行环境见[开发说明](development.md)。

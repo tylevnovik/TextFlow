@@ -5,6 +5,7 @@ const COMMON: &[&str] = &[
     "ENGINE.md",
     "RESOURCES.md",
     "COMPUTE.md",
+    "TTS.md",
     "CONSUMER-SOURCE.md",
     "WORKSHOP-SOURCES.md",
     "WORKFLOW-PARAMETERS.md",
@@ -87,6 +88,7 @@ fn expected_files(studio: bool, installed: bool) -> BTreeSet<PathBuf> {
         "bundled-models.json",
         "model-licenses/MODEL-NOTICES.txt",
         "model-licenses/MIT.txt",
+        "model-licenses/LVDOU.txt",
         "model-licenses/Apache-2.0.txt",
     ]
     .into_iter()
@@ -154,6 +156,8 @@ pub(super) fn check(env: &Sandbox<'_>, source: Option<&Path>, installed: bool) -
     ensure!(
         notice.contains("Apache License")
             && notice.contains("rten ")
+            && notice.contains("model-licenses/LVDOU.txt")
+            && notice.contains("https://github.com/di404/lvdou-tts/tree/")
             && notice.contains("ORT-LICENSE.txt")
             && notice.contains("ORT-ThirdPartyNotices.txt")
             && notice.contains(textflow_models::acceleration::ID)

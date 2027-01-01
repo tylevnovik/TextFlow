@@ -14,6 +14,7 @@ pub enum Task {
     Ner,
     ZeroShot,
     Rerank,
+    Speech,
     Acceleration,
 }
 
@@ -32,6 +33,12 @@ pub struct ModelFile {
 
 impl ModelFile {
     pub fn url(&self) -> String {
+        if self.repository == "di404/lvdou-tts" {
+            return format!(
+                "https://raw.githubusercontent.com/{}/{}/{}",
+                self.repository, self.revision, self.remote
+            );
+        }
         if self.repository.starts_with("Microsoft.") && !self.repository.contains('/') {
             let package = self.repository.to_ascii_lowercase();
             let version = &self.revision;
@@ -77,6 +84,12 @@ pub struct Model {
 
 impl Model {
     pub fn url(&self) -> String {
+        if self.task == Task::Speech {
+            return format!(
+                "https://github.com/{}/tree/{}",
+                self.repository, self.revision
+            );
+        }
         if self.task == Task::Acceleration {
             return format!(
                 "https://www.nuget.org/packages/{}/{}",
@@ -210,7 +223,15 @@ mod tests {
                     assert!(f.repository.split('/').all(safe));
                     assert_eq!(f.revision.len(), 40);
                     assert!(f.revision.bytes().all(|b| b.is_ascii_hexdigit()));
-                    assert!(f.url().starts_with("https://huggingface.co/"));
+                    if model.task == Task::Speech {
+                        assert!(
+                            f.url()
+                                .starts_with("https://raw.githubusercontent.com/di404/lvdou-tts/")
+                        );
+                        assert_eq!(f.revision, model.revision);
+                    } else {
+                        assert!(f.url().starts_with("https://huggingface.co/"));
+                    }
                 }
             }
             assert!(model.bytes() > 0 && model.download_bytes() > 0);
@@ -221,6 +242,15 @@ mod tests {
     fn model_contracts_include_tokenization_and_correct_labels() {
         for m in catalog().iter().filter(|m| m.task != Task::Acceleration) {
             assert!(m.archives.is_empty());
+            if m.task == Task::Speech {
+                assert_eq!(m.id, crate::SPEECH_ID);
+                assert_eq!(
+                    m.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+                    ["lvdou.lvd", "g2p.zg2u", "g2p.wasm"]
+                );
+                assert_eq!(m.output, "pcm_s16le_24000");
+                continue;
+            }
             assert_eq!(m.format, "onnx");
             assert_eq!(
                 m.files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),

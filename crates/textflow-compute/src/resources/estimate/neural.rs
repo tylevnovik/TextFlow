@@ -279,7 +279,7 @@ pub(super) fn analyze(input: InputSize, c: Corpus, plan: &Plan, threads: u64) ->
             Task::Ner => 3072,
             Task::ZeroShot => 1152 + plan.labels.len().min(64) as u64 * 96,
             // Acceleration files are not a second model.
-            Task::Embedding | Task::Rerank | Task::Acceleration => continue,
+            Task::Embedding | Task::Rerank | Task::Speech | Task::Acceleration => continue,
         };
         let window = (spec.max_tokens as u64).saturating_sub(16).clamp(32, 320);
         let chars = input.text_bytes.div_ceil(if input.cjk { 3 } else { 1 });

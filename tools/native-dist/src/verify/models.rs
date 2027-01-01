@@ -118,9 +118,31 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
         .filter(|m| m.task != Task::Acceleration)
         .count();
     ensure!(
-        count == 8 && catalog().len() == 9,
-        "Expected eight bundled models and optional acceleration"
+        count == 9 && catalog().len() == 10,
+        "Expected eight semantic models, speech and optional acceleration"
     );
+    let input = env.scratch.join("speech-input.txt");
+    let wav = env.scratch.join("speech-output.wav");
+    fs::write(&input, "你好，欢迎使用文本工作台。")?;
+    let voice = env.query(
+        &[
+            "--speech",
+            input.to_str().context("Speech input")?,
+            wav.to_str().context("Speech output")?,
+        ],
+        &[],
+    )?;
+    let audio = fs::read(&wav)?;
+    ensure!(
+        voice["model"] == textflow_models::SPEECH_ID
+            && voice["sample_rate_hz"] == 24000
+            && audio.starts_with(b"RIFF")
+            && audio.len() > 4800
+            && audio[44..].iter().any(|&x| x != 0),
+        "Packaged speech unavailable"
+    );
+    fs::remove_file(wav)?;
+    fs::remove_file(input)?;
     let query = json!({"documents":[
         {"doc_id":"metro","raw_text":"地铁站缩短换乘步行距离，乘客通勤时间明显减少。"},
         {"doc_id":"rain","raw_text":"雨水花园利用植物根系和土壤蓄水，缓解城市道路积水。"}
@@ -136,7 +158,7 @@ pub(super) fn check(env: &Sandbox<'_>) -> Result<Value> {
     let top = &example["tables"]["semantic_search"][0]["doc_id"];
     empty(&env.models())?;
     Ok(json!({
-        "bundled_models": count, "user_models_empty": true,
+        "speech":voice,"bundled_models": count, "user_models_empty": true,
         "model": DEFAULT, "backend": "rten", "dimensions": 512,
         "top": output["tables"]["semantic_search"][0]["doc_id"],
         "example_top": top

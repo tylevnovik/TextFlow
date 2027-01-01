@@ -2,7 +2,7 @@
 
 **[TextFlow Studio v0.4.6 · Windows x64](https://github.com/tylevnovik/TextFlow/releases/tag/v0.4.6)**　[下载 Studio 离线便携包](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.6/TextFlow-Studio-0.4.6-windows-x64-portable.zip) · [SHA256SUMS](https://github.com/tylevnovik/TextFlow/releases/download/v0.4.6/SHA256SUMS)
 
-完整解压到新文件夹后双击 `textflow-studio.exe`。包内包含计算引擎和 8 个离线模型。Studio 和 Compute 共用本机分析库，都可以按需调用同目录的 `textflow-infer.exe`。
+完整解压到新文件夹后双击 `textflow-studio.exe`。包内包含计算引擎和 9 个离线模型。Studio 和 Compute 共用本机分析库，都可以按需调用同目录的 `textflow-infer.exe`。
 
 [开屏导览](native-start.md#第一次做分析)先介绍本机文本分析和工作台各个入口，末页可选[查法条里的“退货”](first-analysis.md#查法条里的退货)。升级后可以从精灵球重看导览。新工作区自带三个 [NASA 参考项目](examples.md)，已有工作区保留原项目，不会自动加入或替换示例。四份 CSV 练习资料都可以从“选择文件”里的“示例数据”打开。
 
@@ -33,7 +33,7 @@ Windows 默认工作区为 `%LOCALAPPDATA%\com.textflow.studio`。避免同时�
 - “设置 → 本机计算 → 推理引擎”默认选 RTen CPU，只影响新建的语义方案和独立模型节点。要改已有流程，在画布上双击相应的模型节点。
 - 在主界面按 F2 打开精灵的“操作与练习”，可用常见中文问法查找操作、节点和参数。“全部”还会显示课程及可继续的练习。版本、插件和当前页面会影响列表，实际条数见搜索框下方。可以预填一个数字、开关或下拉选项，核对后再应用。表单内按 F2 则只查当前表单的字段。
 - 内置目录共 63 项，包括 47 种传统分析与处理节点、14 种语义节点、分组与注释。61 种可执行节点由 Rust 引擎支持。3 个教学项目和传统节点连接图验证基础流程，语义任务另用 9 个向导模板、模型推理与多分支测试验证。具体组合仍受下文限制。
-- [模型中心](model-center.md)管理 8 个模型与 1 个可选 Windows x64 加速包。安装版、便携版和独立 Compute 均提供 RTen 工作进程和完整模型文件。语义近邻、主题和立场等结果需要人工复核。
+- [模型中心](model-center.md)管理 9 个模型与 1 个可选 Windows x64 加速包。安装版、便携版和独立 Compute 均提供 RTen 工作进程和完整模型文件。语义近邻、主题和立场等结果需要人工复核。
 - 正式执行会保存输入、词表、工作流、参数、日志、表格与报告。运行完成前停止不会发布半份记录。快速统计保留独立预览，使用单独的导出操作。
 - 本版发布 Windows x64 便携 ZIP 和 SHA256SUMS。打包检查覆盖 Studio 自检、随包 Compute、空用户模型库下的离线推理和示例插件。图形回放另用启用 `capture` 的构建，发行程序本身包含无界面的 `--self-check` 检查。
 - 具体复现方法见[开发说明](development.md)、[执行与校验](native-engine.md)和[性能记录](benchmark.md)。

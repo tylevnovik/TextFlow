@@ -50,7 +50,12 @@ fn inference_assets_include_each_source_and_license() {
         )));
         for f in model["files"].as_array().unwrap() {
             let link = format!(
-                "https://huggingface.co/{}/tree/{}",
+                "https://{}/{}/tree/{}",
+                if model["id"] == "lvdou-tts" {
+                    "github.com"
+                } else {
+                    "huggingface.co"
+                },
                 f["repository"].as_str().unwrap(),
                 f["revision"].as_str().unwrap()
             );
@@ -58,6 +63,8 @@ fn inference_assets_include_each_source_and_license() {
             assert!(report.contains(f["sha256"].as_str().unwrap()));
         }
     }
+    assert!(report.contains("model-licenses/LVDOU.txt"));
+    assert!(!report.contains("huggingface.co/di404/"));
     for f in pack["archives"].as_array().unwrap() {
         let link = format!(
             "https://www.nuget.org/packages/{}/{}",

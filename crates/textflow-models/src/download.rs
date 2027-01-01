@@ -40,20 +40,23 @@ fn approved(location: &str, origin: &str) -> Result<Uri> {
     };
     let uri = url.parse::<Uri>().context("模型下载地址无效")?;
     let host = uri.authority().context("模型下载地址缺少域名")?.as_str();
-    let accept = matches!(
-        host,
-        "api.nuget.org"
-            | "globalcdn.nuget.org"
-            | "huggingface.co"
-            | "cdn-lfs.huggingface.co"
-            | "cdn-lfs.hf.co"
-            | "cas-bridge.xethub.hf.co"
-            | "cdn-lfs-us-1.hf.co"
-            | "cdn-lfs-eu-1.hf.co"
-    ) || (host.ends_with(".cdn.hf.co")
-        && host.split('.').all(|part| {
-            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-        }));
+    let accept = (host == "raw.githubusercontent.com"
+        && uri.path().starts_with("/di404/lvdou-tts/"))
+        || matches!(
+            host,
+            "api.nuget.org"
+                | "globalcdn.nuget.org"
+                | "huggingface.co"
+                | "cdn-lfs.huggingface.co"
+                | "cdn-lfs.hf.co"
+                | "cas-bridge.xethub.hf.co"
+                | "cdn-lfs-us-1.hf.co"
+                | "cdn-lfs-eu-1.hf.co"
+        )
+        || (host.ends_with(".cdn.hf.co")
+            && host.split('.').all(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            }));
     ensure!(
         uri.scheme_str() == Some("https") && accept,
         "模型下载被重定向到未批准的地址，已中止。"

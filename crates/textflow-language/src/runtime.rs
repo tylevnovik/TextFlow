@@ -542,7 +542,7 @@ fn encode_request(request: &Request) -> Result<Option<Vec<u8>>> {
     }
 }
 
-fn program() -> Result<PathBuf> {
+pub(super) fn program() -> Result<PathBuf> {
     let name = if cfg!(windows) {
         "textflow-infer.exe"
     } else {

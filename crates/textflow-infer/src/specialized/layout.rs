@@ -39,7 +39,7 @@ impl Profile {
             }
             Task::Ner => false,
             Task::Sentiment | Task::ZeroShot | Task::Rerank => true,
-            Task::Acceleration => bail!("加速包不是推理模型"),
+            Task::Speech | Task::Acceleration => bail!("此类型不支持语义推理"),
         };
         Ok(Self {
             width,
@@ -184,7 +184,7 @@ impl<L> Head<L> {
             Task::Ner => (None, "classifier"),
             Task::Sentiment => (Some("pooler.dense"), "classifier"),
             Task::Rerank | Task::ZeroShot => (Some("classifier.dense"), "classifier.out_proj"),
-            Task::Acceleration => bail!("无法加载分类头"),
+            Task::Speech | Task::Acceleration => bail!("无法加载分类头"),
         };
         let mut load = |name: &str, n| pack(Projection::load(w, name, d, n)?);
         Ok(Some(Self {

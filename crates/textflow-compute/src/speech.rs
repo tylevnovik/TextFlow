@@ -1,0 +1,103 @@
+//! Same renderer for narration, table sinks and the standalone CLI.
+use super::RunControl;
+use anyhow::{Context, Result, ensure};
+use serde_json::{Value, json};
+use std::path::Path;
+use textflow_files::{Sheet, audio};
+use textflow_language::speech::{self, MAX_TEXT, RATE};
+
+pub fn check_wave(wav: &[u8]) -> Result<()> {
+    ensure!(wav.len() <= speech::MAX_PCM + 44, "音频超过播放上限");
+    audio::check_wave(RATE, wav)
+}
+pub fn preview(text: String, speed: f64, control: &RunControl) -> Result<Vec<u8>> {
+    let mut samples = Vec::new();
+    speech::synthesize(
+        text,
+        speed,
+        control.model_root(),
+        || control.check(),
+        |frame| {
+            ensure!(
+                samples.len() + frame.len() <= 16 << 20,
+                "试听内容过长，请缩短文本"
+            );
+            samples.extend_from_slice(frame);
+            Ok(())
+        },
+    )?;
+    audio::wave(RATE, &samples)
+}
+
+pub fn save(text: String, speed: f64, path: &Path, control: &RunControl) -> Result<Value> {
+    let model = textflow_language::models::SPEECH_ID;
+    let fingerprint = speech::fingerprint()?;
+    let samples = audio::save(path, RATE, |out| {
+        speech::synthesize(
+            text,
+            speed,
+            control.model_root(),
+            || control.check(),
+            |data| Ok(out.write_all(data)?),
+        )
+    })?;
+    Ok(
+        json!({"model":model,"model_sha256":fingerprint,"engine":"lvdou-v1","sample_rate_hz":RATE,"samples":samples,"speed":speed}),
+    )
+}
+
+pub fn options(config: &Value) -> Result<(&str, f64)> {
+    let column = config["speech_column"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .context("请选择要朗读的文本列")?;
+    let speed = config
+        .get("speech_speed")
+        .map_or(Some(1.), Value::as_f64)
+        .context("请填写语速倍数")?;
+    ensure!((0.5..=2.).contains(&speed), "语速应为 0.5 至 2 倍");
+    Ok((column, speed))
+}
+
+pub fn export(
+    sheet: &Sheet<'_>,
+    config: &Value,
+    path: &Path,
+    control: &RunControl,
+) -> Result<Value> {
+    let (column, speed) = options(config)?;
+    ensure!(
+        sheet.fields.iter().any(|f| f == column),
+        "上游表没有「{column}」列"
+    );
+    let mut text = String::new();
+    let mut indices = Vec::new();
+    for i in 0..sheet.count {
+        control.check()?;
+        let row = sheet.row(i)?;
+        let cell = &row[column];
+        let value = match cell {
+            Value::Null => continue,
+            Value::String(v) => v.trim(),
+            _ => anyhow::bail!("「{column}」第 {} 行不是文本，请先转换为文本列", i + 1),
+        };
+        if value.is_empty() {
+            continue;
+        }
+        ensure!(
+            text.len() + value.len() + usize::from(!text.is_empty()) <= MAX_TEXT,
+            "语音输入超过 64 KiB，请分批处理"
+        );
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(value);
+        indices.push(i + 1);
+    }
+    ensure!(!text.is_empty(), "「{column}」列没有可朗读的内容");
+    let mut receipt = save(text, speed, path, control)?;
+    receipt["table"] = json!(sheet.key);
+    receipt["column"] = json!(column);
+    receipt["source_rows"] = json!(indices);
+    Ok(receipt)
+}

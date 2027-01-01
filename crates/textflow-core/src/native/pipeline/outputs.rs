@@ -32,6 +32,7 @@ pub struct Export {
     pub table_keys: Vec<String>,
     pub reused: usize,
     pub elapsed: f64,
+    pub(super) speech: Option<Value>,
     pub format: &'static str,
     tickets: Vec<textflow_files::ExportTicket>,
 }
@@ -102,6 +103,12 @@ pub(super) fn output_binding(run: &Value) -> Result<String> {
                 &a["output_files"],
             ),
         )?;
+        if let Some(speech) = a.get("speech") {
+            // Project serialization may reorder object keys.
+            let fields: std::collections::BTreeMap<_, _> =
+                speech.as_object().context("语音记录无效")?.iter().collect();
+            serde_json::to_writer(&mut digest, &fields)?;
+        }
         for item in rows(&a["output_checksums"]) {
             serde_json::to_writer(&mut digest, &(&item["size_bytes"], &item["sha256"]))?;
         }
@@ -112,6 +119,7 @@ pub(super) fn output_binding(run: &Value) -> Result<String> {
 fn sink(node: &Node) -> (&'static str, &'static str, &'static str, Formats) {
     let mut fmt = Formats::default();
     match node.node_type.as_str() {
+        "save_wav" => ("wav", "outputs", "speech", fmt),
         "save_csv" => {
             fmt.csv = node.config["export_csv"] != false;
             ("csv", "outputs", "tables", fmt)
@@ -159,7 +167,7 @@ pub(super) fn delivery_keys(plan: &Plan, node: &Node) -> std::collections::HashS
 }
 pub(super) fn enabled(n: &Node) -> bool {
     let fmt = sink(n).3;
-    fmt.csv || fmt.xlsx || fmt.html || fmt.images()
+    n.node_type == "save_wav" || fmt.csv || fmt.xlsx || fmt.html || fmt.images()
 }
 
 pub(super) fn validate_sink(node: &Node, inputs: crate::export::ImageInputs) -> Result<()> {
@@ -193,6 +201,9 @@ pub(super) fn validate_sink(node: &Node, inputs: crate::export::ImageInputs) -> 
             "「{}」图表分辨率应在 72 到 1200 DPI 之间",
             node.label
         )
+    }
+    if node.node_type == "save_wav" {
+        textflow_compute::speech::options(&node.config)?;
     }
     options::parse(node, inputs)?;
     Ok(())
@@ -415,8 +426,29 @@ pub(super) fn write<'a>(
         let mut tickets = vec![];
         let available = || Ok(delivery.control.memory_budget()?.usable_bytes);
         let check = || delivery.control.check();
-        let (mut paths, mut reused) =
-            view.write_configured(&target, formats, dpi, settings, Some(cache), &available)?;
+        let mut speech = None;
+        let (mut paths, mut reused) = if format == "wav" {
+            let [sheet] = view.sheets.as_slice() else {
+                anyhow::bail!("语音合成需要一张上游表")
+            };
+            let path = target.join("speech.wav");
+            speech = Some(textflow_compute::speech::export(
+                sheet,
+                &node.config,
+                &path,
+                delivery.control,
+            )?);
+            (
+                vec![textflow_files::OutputFile {
+                    path,
+                    ticket: None,
+                    chart_table: None,
+                }],
+                0,
+            )
+        } else {
+            view.write_configured(&target, formats, dpi, settings, Some(cache), &available)?
+        };
         if formats.images() {
             // Resolve a page's inputs from its actual edges. Only a separate
             // direct edge to the sink should also emit the standalone file.
@@ -493,6 +525,7 @@ pub(super) fn write<'a>(
             files.push(format!("runs/{run_id}/{folder}/{file}"));
         }
         Ok(Export {
+            speech,
             node: node.node_id.clone(),
             table_keys,
             files,
@@ -606,6 +639,50 @@ fn safe_member(root: &Path, relative: &str) -> Result<PathBuf> {
     Ok(dest)
 }
 
+fn archive_paths(run: &Value) -> Result<Vec<String>> {
+    rows(&run["artifacts"])
+        .iter()
+        .filter(|a| a["kind"] == "export")
+        .flat_map(|a| rows(&a["output_files"]))
+        .map(|name| Ok(name.as_str().context("运行文件名无效")?.to_owned()))
+        .collect()
+}
+
+/// Read a selected published WAV, checking exactly the bytes sent to the player.
+pub fn preview_voice(
+    root: &Path,
+    run: &Value,
+    relative: &str,
+    control: &RunControl,
+) -> Result<Vec<u8>> {
+    let paths = archive_paths(run)?;
+    let checks = original_checksums(run, &paths)?.context("缺少原始音频校验信息")?;
+    let id = field(run, "run_id");
+    ensure!(
+        !id.is_empty()
+            && relative.starts_with(&format!("runs/{id}/outputs/"))
+            && relative.ends_with(".wav"),
+        "音频与所选运行不匹配"
+    );
+    let index = paths
+        .iter()
+        .position(|p| p == relative)
+        .context("运行中没有此音频")?;
+    let check = &checks[index];
+    ensure!(
+        check.size_bytes <= 256 * 1024 * 1024 + 44,
+        "音频超过播放上限"
+    );
+    let mut bytes = Vec::new();
+    transfer(
+        &safe_member(root, relative)?,
+        &mut bytes,
+        control,
+        Some(check),
+    )?;
+    Ok(bytes)
+}
+
 fn published_paths(src: &ProjectSource) -> Result<Vec<String>> {
     let db = src.db()?;
     let mut published = db.prepare(
@@ -698,8 +775,13 @@ pub(in crate::native) fn export(
     let history = rows(&manifest["run_history"]);
     let scope = field(p, "scope");
     let legacy = p.get("scope").is_none();
+    let speech = scope == "speech";
     ensure!(
-        legacy || matches!(scope, "include" | "current" | "original" | "rebuild"),
+        !speech || (p["formats"] == json!(["wav"]) && !field(p, "run_id").is_empty()),
+        "请选择需要复制语音的运行"
+    );
+    ensure!(
+        legacy || speech || matches!(scope, "include" | "current" | "original" | "rebuild"),
         "请选择有效的导出范围"
     );
     let current = field(p, "current_table");
@@ -711,7 +793,7 @@ pub(in crate::native) fn export(
         || scope == "current"
         || (scope != "original" && p["from_snapshot"] == true);
     let run_id = field(p, "run_id");
-    let run = if from_snapshot {
+    let run = if from_snapshot || speech {
         crate::archive::lookup_run(&manifest, run_id)?
             .context("当前项目中已找不到所选运行，请重新载入")?
     } else {
@@ -723,7 +805,12 @@ pub(in crate::native) fn export(
         crate::archive::lookup_run(&manifest, field(latest, "run_id"))?
             .context("最近一次运行没有有效编号")?
     };
-    let formats = crate::export::parse_formats(p, false)?;
+    ensure!(!speech || !from_snapshot, "语音只能复制所选运行的原件");
+    let formats = if speech {
+        vec!["wav"]
+    } else {
+        crate::export::parse_formats(p, false)?
+    };
     let preview = p.get("panel_preview");
     if let Some(receipt) = preview {
         ensure!(
@@ -805,8 +892,16 @@ pub(in crate::native) fn export(
             return Ok(files);
         }
         const REBUILD: &str = "原文件清单无法核验，请从已保存的数据表重新生成。";
-        let paths = published_paths(src).context(REBUILD)?;
+        let paths = if speech {
+            archive_paths(run)?
+        } else {
+            published_paths(src).context(REBUILD)?
+        };
         let checksums = original_checksums(run, &paths).context(REBUILD)?;
+        ensure!(
+            !speech || (checksums.is_some() && inventory.published_files("wav") > 0),
+            "缺少可核验的语音原件"
+        );
         for (i, rel) in paths.iter().map(String::as_str).enumerate() {
             let fmt = Path::new(rel)
                 .extension()

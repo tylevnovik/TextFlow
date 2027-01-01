@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn every_catalog_node_and_visible_port_has_bounded_explanations() {
         let ws = workspace();
-        assert_eq!(ws.node_definitions.len(), 50);
+        assert_eq!(ws.node_definitions.len(), 51);
         for def in ws.node_definitions.iter() {
             let mut flow = Workflow::default();
             let id = flow.add(def, Position::default());

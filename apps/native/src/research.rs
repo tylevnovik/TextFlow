@@ -216,6 +216,9 @@ impl Studio {
                     .guided(self, p)
                     .on_click(cx.listener(|s, _, w, cx| s.export_history(w, cx))),
             )
+            .when(self.has_voice(true), |d| {
+                d.child(self.voice_results(true, p, cx))
+            })
             .when(runs.len() > 1, |d| {
                 d.child(overview::tutorial::probe(
                     "compare",

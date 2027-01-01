@@ -9,6 +9,7 @@ mod embeddings;
 mod runtime;
 mod scores;
 mod segments;
+pub mod speech;
 use anyhow::{Result, ensure};
 use batch::Batches;
 pub use cache::FreshVectors;

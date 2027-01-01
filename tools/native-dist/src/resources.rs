@@ -218,8 +218,8 @@ pub(super) fn validate(root: &Path) -> Result<BTreeSet<PathBuf>> {
         );
     }
     ensure!(
-        types.len() == 50 && types.contains("save_svg"),
-        "Expected 50 base entries including SVG export"
+        types.len() == 51 && types.contains("save_svg") && types.contains("save_wav"),
+        "Expected 51 base entries including SVG and WAV export"
     );
     ensure!(
         manifest["source_set"] == "nasa-ntrs-public"

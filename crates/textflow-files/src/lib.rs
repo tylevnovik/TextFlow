@@ -1,5 +1,6 @@
 //! Shared, offline file readers and reports for the standalone and project engines.
 #![forbid(unsafe_code)]
+pub mod audio;
 mod limited;
 pub use limited::LimitedCopy;
 mod instance;

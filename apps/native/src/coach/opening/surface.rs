@@ -297,6 +297,7 @@ impl Studio {
         )
         .absolute()
         .inset_0();
+        let audio = self.narration_tools(p, cx);
         let buttons = self
             .coach
             .opening_buttons
@@ -379,7 +380,7 @@ impl Studio {
                     ))
                 });
         }
-        head = head.child(make(
+        head = head.child(audio).child(make(
             "opening-skip",
             if last { "自己探索" } else { "跳过导览" },
             Action::Dismiss,
@@ -454,6 +455,14 @@ impl Studio {
         } else {
             slide.sentence
         };
+        self.speech.describe(
+            if first {
+                "欢迎使用 TextFlow Studio"
+            } else {
+                title_text
+            },
+            sentence,
+        );
         let content = if first {
             greeting(layout, tour, cx)
         } else {

@@ -13,7 +13,7 @@ use process::Sandbox;
 
 // Studio augments the base resource catalog with the native operations.
 // Check the complete approved inventory, not just the JSON definitions.
-const STUDIO_NODES: usize = 116;
+const STUDIO_NODES: usize = 117;
 const ANALYSIS_TABLES: [&str; 9] = [
     "document_group_summary",
     "institution_group_summary",

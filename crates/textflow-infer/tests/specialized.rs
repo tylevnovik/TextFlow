@@ -141,7 +141,7 @@ fn samples(m: &Model) -> Vec<Input> {
             pair("中国的首都是哪里？", "中国的首都是北京。"),
             pair("中国的首都是哪里？", "苹果是一种很甜的水果。"),
         ],
-        Task::Acceleration => unreachable!(),
+        Task::Speech | Task::Acceleration => unreachable!(),
     }
 }
 
@@ -213,7 +213,7 @@ fn check_semantics(m: &Model, inputs: &[Input], rows: &[Prediction]) {
                 }
             }
         }
-        Task::Acceleration => unreachable!(),
+        Task::Speech | Task::Acceleration => unreachable!(),
     }
 }
 

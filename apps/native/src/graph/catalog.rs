@@ -367,6 +367,10 @@ catalog! {
          "把表格存成纯文本，可选择逗号或制表符等分隔方式",
          "词频表 → 用逗号分隔各列的文本文件",
          "上游表格", "CSV 文件", "保存 CSV 导出CSV 下载表格 TSV 分隔符 BOM 逗号"),
+        ("save_wav", Activity, "语音合成",
+         "选择一列中文文本，按行合成为可试听的 WAV 音频",
+         "文章标题 → 逐条朗读的语音文件",
+         "上游表格", "WAV 音频", "绿豆 TTS lvdou 配音 朗读 语速 文本转语音 导出音频"),
         ("save_xlsx", FileSpreadsheet, "导出 Excel",
          "生成可编辑的工作簿，可冻结表头、首列或开启筛选",
          "词频表 → 带筛选按钮的 Excel 表格",
@@ -477,7 +481,9 @@ mod tests {
         }
         assert_eq!(
             kinds.len(),
-            64 + textflow_core::workflow::DOCUMENT_NODES.len() + textflow_core::views::NODES.len()
+            51 + textflow_core::semantic::NODES.len()
+                + textflow_core::workflow::DOCUMENT_NODES.len()
+                + textflow_core::views::NODES.len()
         );
         assert_eq!(ENTRIES.len(), kinds.len());
         assert!(entry("wasm_abc").is_none());
@@ -551,6 +557,7 @@ mod tests {
             ("命名实体识别", "semantic_ner", "semantic"),
             ("kEyBeRt", "semantic_keywords", "semantic"),
             ("复核状态", "manual_review_gate", "flow"),
+            ("绿豆 tts", "save_wav", "export"),
             ("excel 冻结", "save_xlsx", "export"),
         ] {
             let hits: Vec<_> = ENTRIES

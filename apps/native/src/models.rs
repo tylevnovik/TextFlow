@@ -14,6 +14,7 @@ pub(crate) enum Filter {
     All,
     Embedding,
     Analysis,
+    Speech,
     Runtime,
     Installed,
 }
@@ -23,6 +24,7 @@ pub(crate) fn filters() -> Vec<(&'static str, Filter)> {
         ("全部", Filter::All),
         ("文本向量", Filter::Embedding),
         ("分析模型", Filter::Analysis),
+        ("语音", Filter::Speech),
     ];
     if catalog().iter().any(|m| m.task == ModelTask::Acceleration) {
         groups.push(("加速包", Filter::Runtime));
@@ -37,7 +39,11 @@ impl Filter {
             Self::All => true,
             Self::Embedding => task == ModelTask::Embedding,
             Self::Runtime => task == ModelTask::Acceleration,
-            Self::Analysis => !matches!(task, ModelTask::Embedding | ModelTask::Acceleration),
+            Self::Speech => task == ModelTask::Speech,
+            Self::Analysis => !matches!(
+                task,
+                ModelTask::Embedding | ModelTask::Acceleration | ModelTask::Speech
+            ),
             Self::Installed => state != State::Missing,
         }
     }
@@ -48,6 +54,7 @@ impl Filter {
         }
         match task {
             ModelTask::Embedding => Self::Embedding,
+            ModelTask::Speech => Self::Speech,
             ModelTask::Acceleration => Self::Runtime,
             _ => Self::Analysis,
         }
@@ -93,6 +100,7 @@ impl Center {
 fn task_info(task: ModelTask) -> (&'static str, Icon) {
     match task {
         ModelTask::Embedding => ("文本向量", Icon::Network),
+        ModelTask::Speech => ("语音合成", Icon::Activity),
         ModelTask::Sentiment => ("情感分析", Icon::Activity),
         ModelTask::Ner => ("实体识别", Icon::TextSearch),
         ModelTask::ZeroShot => ("零样本分类", Icon::Layers),
@@ -197,6 +205,9 @@ fn location_note(status: &Status, state: State) -> Item {
 }
 
 fn contract(m: &Model) -> String {
+    if m.task == ModelTask::Speech {
+        return "中文 · 绿豆 LVD2 · 拼音转换 · 24 kHz 单声道".into();
+    }
     if m.task == ModelTask::Acceleration {
         return format!(
             "{}  ·  {}",
@@ -879,6 +890,8 @@ impl Studio {
         } else {
             let hosts = if !m.archives.is_empty() {
                 "NuGet"
+            } else if m.task == ModelTask::Speech {
+                "GitHub"
             } else {
                 "Hugging Face"
             };
@@ -1039,10 +1052,15 @@ mod tests {
         for m in catalog() {
             assert!(Filter::All.matches(m.task, State::Missing));
             assert_eq!(
-                [Filter::Embedding, Filter::Analysis, Filter::Runtime]
-                    .iter()
-                    .filter(|f| f.matches(m.task, State::Ready))
-                    .count(),
+                [
+                    Filter::Embedding,
+                    Filter::Analysis,
+                    Filter::Speech,
+                    Filter::Runtime
+                ]
+                .iter()
+                .filter(|f| f.matches(m.task, State::Ready))
+                .count(),
                 1
             );
             assert!(!Filter::Installed.matches(m.task, State::Missing));

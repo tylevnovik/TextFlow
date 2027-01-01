@@ -86,6 +86,7 @@ impl Host {
                 kind.as_str(),
                 "tokenize"
                     | "sample_corpus"
+                    | "save_wav"
                     | "save_xlsx"
                     | "filter_by_metadata"
                     | "semantic_embedding"

@@ -44,7 +44,8 @@ pub(crate) const VECTORS: [&str; 7] = [
     "document_clustering",
     "institution_topic_analysis",
 ];
-pub(crate) const SINKS: [&str; 5] = [
+pub(crate) const SINKS: [&str; 6] = [
+    "save_wav",
     "save_csv",
     "save_xlsx",
     "save_png",
@@ -427,6 +428,22 @@ impl Plan {
                         node.label
                     ),
                 ));
+            }
+            if node.node_type == "save_wav" && keys.len() == 1 {
+                let schema = crate::views::input_schema(&self.graph, &node.node_id, 0, |id| {
+                    self.project().schema(id).cloned().unwrap_or_default()
+                });
+                let (column, _) = textflow_compute::speech::options(&node.config)
+                    .context(super::check::At(node.node_id.clone()))?;
+                if !schema.columns.is_empty() && !schema.columns.iter().any(|key| key == column) {
+                    return Err(super::check::failure(
+                        node,
+                        format!("上游表没有「{column}」列，请重新选择文本列"),
+                    ));
+                }
+            }
+            if node.node_type == "save_wav" && keys.len() != 1 {
+                return Err(super::check::failure(node, "语音合成需要一张上游表".into()));
             }
             super::outputs::validate_sink(
                 node,

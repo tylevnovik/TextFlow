@@ -2,6 +2,7 @@
 //! program call the same library. Neither depends on CPython or the project DB.
 #![forbid(unsafe_code)]
 mod branches;
+pub mod speech;
 pub use branches::BranchCache;
 mod cancellation;
 pub use cancellation::{RunControl, Stopped};

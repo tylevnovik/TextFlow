@@ -1,5 +1,6 @@
 //! Project, workflow and analysis models shared by the native client and its tools.
 mod archive;
+pub use textflow_compute::speech;
 mod audit;
 mod materialize;
 pub use textflow_kernels::runtime::{limit as thread_limit, prefer_threads};
@@ -7,6 +8,7 @@ mod native;
 pub use native::concordance;
 pub use native::{
     BindingReport, InputPreview, Inspection, Issue, NodeBinding, TargetPreview, inspect_workflow,
+    preview_voice,
 };
 mod native_index;
 mod outcome;

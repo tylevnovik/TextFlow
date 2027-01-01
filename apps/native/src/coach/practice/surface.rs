@@ -110,6 +110,7 @@ impl Studio {
                         muted(p),
                     ))
                     .child(gap())
+                    .child(self.narration_tools(p, cx))
                     .child(probe(
                         "practice-exit",
                         link("practice-exit", "收起引导", p)

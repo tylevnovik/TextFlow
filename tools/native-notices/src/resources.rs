@@ -58,11 +58,33 @@ fn hex(s: &str, n: usize) -> bool {
 
 fn render_model(model: &Download, lines: &mut Vec<String>) -> Result<()> {
     let origin = (model.repository.as_str(), model.revision.as_str());
-    ensure!(
-        matches!(model.license.as_str(), "mit" | "apache-2.0") && !model.precision.is_empty(),
-        "Review original model license and precision for {}",
-        model.id
-    );
+    let speech = model.id == "lvdou-tts";
+    let (host, required) = if speech {
+        ensure!(
+            origin
+                == (
+                    "di404/lvdou-tts",
+                    "385eb2d0e4ef8729466e5b89a149e0821aef1f89"
+                )
+                && model.license == "仅限非商业用途 · BZNSYP，见 MODEL_LICENSE.md"
+                && model.precision == "fp32"
+                && model.files.len() == 3
+                && model.files.iter().all(|asset| asset.source() == origin),
+            "Review the pinned speech model, pronunciation module and license"
+        );
+        lines.push("Non-commercial weights only. See model-licenses/LVDOU.txt for model terms, MIT source code and dictionary notices.".into());
+        ("github.com", ["lvdou.lvd", "g2p.zg2u", "g2p.wasm"])
+    } else {
+        ensure!(
+            matches!(model.license.as_str(), "mit" | "apache-2.0") && !model.precision.is_empty(),
+            "Review original model license and precision for {}",
+            model.id
+        );
+        (
+            "huggingface.co",
+            ["model.onnx", "tokenizer.json", "config.json"],
+        )
+    };
     lines.push(format!(
         "{}   Original model card license: {}",
         model.id, model.license
@@ -80,9 +102,7 @@ fn render_model(model: &Download, lines: &mut Vec<String>) -> Result<()> {
         } else {
             "Conversion: "
         };
-        lines.push(format!(
-            "  {prefix}https://huggingface.co/{repo}/tree/{rev}"
-        ));
+        lines.push(format!("  {prefix}https://{host}/{repo}/tree/{rev}"));
     }
     lines.push(format!("  Precision {}", model.precision));
     let mut names = BTreeSet::new();
@@ -94,7 +114,7 @@ fn render_model(model: &Download, lines: &mut Vec<String>) -> Result<()> {
         );
         lines.push(asset.describe()?);
     }
-    for name in ["model.onnx", "tokenizer.json", "config.json"] {
+    for name in required {
         ensure!(names.contains(name), "Missing {name} for {}", model.id);
     }
     Ok(())
@@ -268,6 +288,20 @@ mod tests {
         pack.files[0].revision = "latest".to_owned();
         assert!(render_acceleration(&pack, &mut vec![]).is_err());
     }
+    #[test]
+    fn speech_requires_separate_license_and_frozen_assets() {
+        let mut models: Vec<Download> = serde_json::from_str(include_str!(
+            "../../../crates/textflow-models/src/catalog.json"
+        ))
+        .unwrap();
+        let model = models.iter_mut().find(|m| m.id == "lvdou-tts").unwrap();
+        let license = std::mem::replace(&mut model.license, "mit".into());
+        assert!(render_model(model, &mut vec![]).is_err());
+        model.license = license;
+        model.files[0].revision = "a".repeat(40);
+        assert!(render_model(model, &mut vec![]).is_err());
+    }
+
     #[test]
     fn rejects_unpinned_model_sources() {
         let original = include_str!("../../../crates/textflow-models/src/catalog.json");

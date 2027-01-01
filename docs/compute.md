@@ -2,6 +2,15 @@
 
 `textflow-compute.exe` 可在 Windows x64 独立运行，与 Studio 共用 Rust 分析库。中文分词和繁简转换词典编入程序。完整解压当前离线包，保留同目录的 `textflow-infer.exe` 和 `bundled-models`，即可离线运行统计和语义分析。Compute 仅处理显式传入的语料与词表，默认与 Studio 共用用户模型库设置。输出文件和目录必须使用新名称。
 
+## 朗读 UTF-8 文本
+
+使用 [绿豆 TTS](tts.md) 将 UTF-8 文本存为 WAV。输入文件最多 64 KiB，最后一个参数是 0.5 到 2 之间的语速倍数，省略时为 1。输出路径需未被占用。成功后返回模型指纹、采样率和采样数。模型仅限非商业用途。
+
+```powershell
+.\textflow-compute.exe --model-verify lvdou-tts
+.\textflow-compute.exe --speech .\文章.txt .\朗读.wav 1.1
+```
+
 ## 先试一份轨道交通文件
 
 随包的 `example.json` 和 `example.csv` 都取自同一批 18 条公开条文，包括《城市轨道交通运营管理规定》和《城市公共交通条例》各 9 条摘录。两份文件使用的正文范围和词表不同。先在解压目录打开 PowerShell，运行下面的命令。
@@ -42,7 +51,7 @@
 .\textflow-compute.exe --model-verify bge-small-zh-v1.5-int8
 ```
 
-第一条列出本机状态。全新用户库中，完整包有 8 个模型的 `state` 为 `ready`、`bundled` 为 `true`，`path` 指向各自的内置目录。可选的 `ort-cpu-x64` 加速包可以保持 `missing`。第二条核对实际文件的 SHA-256。旧版或直接编译的程序若缺少模型，可执行 `.\textflow-compute.exe --model-import bge-small-zh-v1.5-int8 "D:\离线模型\bge-small-zh-v1.5-int8"`，将目录替换成实际位置。
+第一条列出本机状态。全新用户库中，完整包有 9 个模型的 `state` 为 `ready`、`bundled` 为 `true`，`path` 指向各自的内置目录。可选的 `ort-cpu-x64` 加速包可以保持 `missing`。第二条核对实际文件的 SHA-256。旧版或直接编译的程序若缺少模型，可执行 `.\textflow-compute.exe --model-import bge-small-zh-v1.5-int8 "D:\离线模型\bge-small-zh-v1.5-int8"`，将目录替换成实际位置。
 
 校验通过后，连续运行两次同一份请求，观察哪些向量可以复用。
 

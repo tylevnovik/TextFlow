@@ -525,6 +525,12 @@ fn object_slot(kind: &str, key: &str) -> Option<usize> {
 }
 
 pub fn column_picker(kind: &str, key: &str) -> Option<ColumnPicker> {
+    if (kind, key) == ("save_wav", "speech_column") {
+        return Some(ColumnPicker {
+            required: true,
+            ..ColumnPicker::single(0)
+        });
+    }
     if let Some(field) = table_field(kind, key) {
         return field.picker;
     }

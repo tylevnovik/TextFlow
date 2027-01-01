@@ -1,0 +1,182 @@
+use anyhow::Result;
+use serde_json::{Value, json};
+use textflow_core::engine::{Action::*, Config, Session};
+
+#[test]
+#[ignore = "requires the verified lvdou-tts model and TEXTFLOW_INFER_BIN"]
+fn speech_archive_roundtrip() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut session = Session::new(Config::for_workspace(temp.path().join("workspace"))?);
+    session.execute(LoadWorkspace, &json!({}), |_| {})?;
+    let ws = session
+        .execute(
+            CreateProject,
+            &json!({"name":"语音测试","empty":true}),
+            |_| {},
+        )?
+        .workspace
+        .unwrap();
+    let project = ws.current_project.as_ref().unwrap();
+    let mut graph = ws.workflow().unwrap().clone();
+    let mut node = |kind: &str, config: Value| {
+        let id = graph.add(ws.definition(kind).unwrap(), Default::default());
+        for (k, v) in config.as_object().unwrap() {
+            graph.node_mut(&id).unwrap().config[k] = v.clone();
+        }
+        id
+    };
+    let a = node(
+        "table_input",
+        json!({"table_text":"id,text\n1,银行门口的行人。\n2,\n3,今天读了十二篇文章。"}),
+    );
+    let x = node("save_wav", json!({}));
+    let y = node("save_wav", json!({"speech_speed":1.5}));
+    for sink in [&x, &y] {
+        graph.connect(&a, "source_rows", sink, "table_in", &ws.port_compatibility)?;
+    }
+    let execute = |session: &mut Session,
+                   project: &textflow_core::model::Project,
+                   graph: &textflow_core::workflow::Workflow|
+     -> Result<()> {
+        session.execute(SaveProject, &project.workflow_patch(graph), |_| {})?;
+        session.execute(
+            RunWorkflow,
+            &json!({"project_id":project.id,"execution_mode":"rust","run_mode":"incremental"}),
+            |_| {},
+        )?;
+        Ok(())
+    };
+    execute(&mut session, project, &graph)?;
+    let reopened = session
+        .execute(OpenProject, &json!({"project_id":project.id}), |_| {})?
+        .workspace
+        .unwrap();
+    let run = reopened
+        .current_project
+        .as_ref()
+        .unwrap()
+        .latest()
+        .unwrap()
+        .clone();
+    let root = reopened.active_summary().unwrap().path.clone();
+    let sounds = run["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|a| a["output_format"] == "wav")
+        .collect::<Vec<_>>();
+    assert_eq!(sounds.len(), 2, "{:?}", run.get("errors"));
+    let sound = |i: usize| {
+        textflow_core::preview_voice(
+            &root,
+            &run,
+            sounds[i]["output_files"][0].as_str().unwrap(),
+            &Default::default(),
+        )
+    };
+    assert_eq!(sounds[0]["speech"]["source_rows"], json!([1, 3]));
+    let first = sound(0)?;
+    assert!(first.starts_with(b"RIFF") && first[44..].iter().any(|x| *x != 0));
+    assert!(sound(1)?.len() < first.len());
+    let preview = textflow_core::speech::preview(
+        "银行门口的行人。\n今天读了十二篇文章。".into(),
+        1.,
+        &Default::default(),
+    )?;
+    assert_eq!(preview.len(), first.len());
+    assert!(preview == first);
+    let mut edited = run.clone();
+    edited["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|a| a["output_format"] == "wav")
+        .unwrap()["speech"]["speed"] = json!(2.);
+    assert!(
+        textflow_core::preview_voice(
+            &root,
+            &edited,
+            sounds[0]["output_files"][0].as_str().unwrap(),
+            &Default::default()
+        )
+        .is_err()
+    );
+    graph.node_mut(&x).unwrap().config["speech_speed"] = json!(1.25);
+    execute(
+        &mut session,
+        reopened.current_project.as_ref().unwrap(),
+        &graph,
+    )?;
+    let latest = session
+        .execute(OpenProject, &json!({"project_id":project.id}), |_| {})?
+        .workspace
+        .unwrap();
+    let next = latest.current_project.as_ref().unwrap().latest().unwrap();
+    let changed = next["artifacts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["node_id"] == x && item["output_format"] == "wav")
+        .unwrap();
+    assert_eq!(changed["speech"]["speed"], 1.25);
+    assert!(
+        changed["speech"]["samples"].as_u64().unwrap()
+            < sounds[0]["speech"]["samples"].as_u64().unwrap()
+    );
+    let request =
+        json!({"scope":"speech","formats":["wav"],"run_id":run["run_id"],"project_id":project.id});
+    let copy = session.call(ExportProject, &request, |_| {})?;
+    assert_eq!(copy["files"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        std::fs::read(copy["files"][0]["path"].as_str().unwrap())?,
+        first
+    );
+    std::fs::write(
+        root.join(sounds[0]["output_files"][0].as_str().unwrap()),
+        vec![0; first.len()],
+    )?;
+    assert!(sound(0).is_err());
+    assert!(session.call(ExportProject, &request, |_| {}).is_err());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a user-only speech model library and debug worker without a bundle"]
+fn speech_incomplete_and_cancelled() -> Result<()> {
+    use std::{fs, path::PathBuf};
+    use textflow_core::engine::RunControl;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("lvdou-tts");
+    fs::create_dir(&dir)?;
+    let src = PathBuf::from(std::env::var_os("TEXTFLOW_MODEL_DIR").unwrap()).join("lvdou-tts");
+    let path = tmp.path().join("test.wav");
+    let control = RunControl::watched().with_model_store(tmp.path().to_owned(), false);
+    control.start();
+    for name in ["textflow-model.json", "lvdou.lvd", "g2p.wasm"] {
+        fs::copy(src.join(name), dir.join(name))?;
+    }
+    for corrupt in [false, true] {
+        if corrupt {
+            let mut truncated = fs::read(src.join("g2p.zg2u"))?;
+            truncated[0] ^= 1;
+            fs::write(dir.join("g2p.zg2u"), truncated)?;
+        }
+        let error = textflow_core::speech::save("你好".into(), 1., &path, &control).unwrap_err();
+        assert!(format!("{error:#}").contains("模型中心"), "{error:#}");
+        assert!(!path.exists());
+    }
+    fs::copy(src.join("g2p.zg2u"), dir.join("g2p.zg2u"))?;
+    let text = "2026 年第 3 期，分析记录".repeat(9);
+    let audio = textflow_core::speech::preview(text.clone(), 1.05, &control)?;
+    textflow_core::speech::check_wave(&audio)?;
+    let stop = control.clone();
+    let cancel = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        assert!(stop.request_stop());
+    });
+    let output = textflow_core::speech::save(text.repeat(70), 1., &path, &control);
+    cancel.join().unwrap();
+    assert!(output.is_err());
+    assert_eq!(tmp.path().read_dir()?.count(), 1);
+    Ok(())
+}

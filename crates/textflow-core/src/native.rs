@@ -20,6 +20,7 @@ pub(crate) mod plugins;
 pub(crate) use pipeline::Session as WorkflowSession;
 pub use pipeline::{
     BindingReport, InputPreview, Inspection, Issue, NodeBinding, TargetPreview, inspect_workflow,
+    preview_voice,
 };
 mod projects;
 mod resources;

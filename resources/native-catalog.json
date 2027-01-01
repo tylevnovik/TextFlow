@@ -4860,6 +4860,92 @@
       }
     },
     {
+      "type": "save_wav",
+      "title": "语音合成",
+      "category": "output",
+      "description": "使用本机绿豆 TTS，按原行序把一列中文文本朗读成 WAV，跳过空值。",
+      "inputs": [
+        {
+          "port_id": "table_in",
+          "port_type": "AnyTable",
+          "label": "表格输入",
+          "allow_multiple": false
+        }
+      ],
+      "outputs": [
+        {
+          "port_id": "artifact",
+          "port_type": "ExportArtifact",
+          "label": "WAV 音频",
+          "artifact_kind": "export"
+        }
+      ],
+      "params": [
+        {
+          "param_id": "speech_column",
+          "label": "文本列",
+          "kind": "string",
+          "default_value": "text",
+          "description": "选择一列中文文本，按行朗读，跳过空白和缺失值。合计不超过 64 KiB。"
+        },
+        {
+          "param_id": "speech_speed",
+          "label": "语速倍数",
+          "kind": "number",
+          "default_value": 1.0,
+          "description": "0.5 到 2 倍，1 为原速。"
+        },
+        {
+          "param_id": "file_prefix",
+          "label": "文件名前缀",
+          "kind": "string",
+          "default_value": "speech",
+          "description": "每个节点生成一份 24 kHz 单声道 WAV。"
+        }
+      ],
+      "runtime": {
+        "step_id": "export",
+        "executor": "export.save_wav",
+        "cacheable": false,
+        "previewable": true,
+        "output_node": true,
+        "parallel_safe": false
+      },
+      "graph": {
+        "size": {
+          "w": 280,
+          "h": 210
+        },
+        "default_position": {
+          "x": 5340,
+          "y": 40
+        },
+        "toolbox_order": 460,
+        "starter_roles": []
+      },
+      "ui": {
+        "schema_version": "1.0",
+        "layout": [
+          {
+            "widget": "text",
+            "config_key": "speech_column",
+            "label": "文本列"
+          },
+          {
+            "widget": "number",
+            "config_key": "speech_speed",
+            "label": "语速倍数"
+          },
+          {
+            "widget": "text",
+            "config_key": "file_prefix",
+            "label": "文件名前缀"
+          }
+        ],
+        "summary_template": "WAV · {speech_column} · {speech_speed} 倍"
+      }
+    },
+    {
       "type": "save_html_report",
       "title": "保存 HTML 报告",
       "category": "output",

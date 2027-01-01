@@ -130,6 +130,7 @@ impl Studio {
         problem: bool,
         p: Palette,
     ) -> Div {
+        self.speech.describe(&title, &details);
         let big = title.chars().count() > 19;
         let title = bold(title.clone(), if big { 14.5 } else { 16. }, ink(p)).line_height(px(22.));
         let color = if problem {

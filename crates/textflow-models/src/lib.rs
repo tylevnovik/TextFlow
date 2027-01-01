@@ -12,3 +12,5 @@ pub use location::{
     default_root, default_workspace, has_override, set_workspace_root, workspace_root,
 };
 pub use store::{BUNDLED_DIR, ModelStore, Progress, State, Status};
+
+pub const SPEECH_ID: &str = "lvdou-tts";

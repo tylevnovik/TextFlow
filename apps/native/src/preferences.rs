@@ -65,6 +65,7 @@ pub struct Preferences {
     pub compact: bool,
     pub nav_width: f32,
     pub welcome_seen: bool,
+    pub narration_muted: bool,
     /// This preference never goes in a project. Only stable interface IDs
     /// are recorded, without field values, project IDs or imported text.
     #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]

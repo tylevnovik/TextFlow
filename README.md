@@ -10,7 +10,7 @@ TextFlow Studio 是一款在本机运行的文本分析工作台。导入论文�
 
 > 从 [v0.2.0](https://github.com/tylevnovik/TextFlow/releases/tag/v0.2.0) 升级时，请先备份项目。打开原生版的“全部项目”，选择“迁移旧项目”，再核对[迁移报告](docs/migration.md)。
 
-> **开始使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 8 个模型已随包提供。升级后想看新导览，点精灵球里的“开屏导览”。隐藏了精灵球可以按 **F2** 找回。
+> **开始使用**　将 ZIP 完整解压到新文件夹，双击 `textflow-studio.exe`。计算引擎和 9 个模型已随包提供。升级后想看新导览，点精灵球里的“开屏导览”。隐藏了精灵球可以按 **F2** 找回。
 
 ## 选择使用方式
 
@@ -136,7 +136,7 @@ cargo xtask build
 cargo xtask test-package
 ```
 
-`cargo xtask build` 默认在 `dist/native` 只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包包含 Compute、推理程序和 8 个校验过的模型。只有明确需要时才用 `--installer` 加打 Windows 安装版或用 `--standalone-compute` 加打独立 Compute ZIP，详见[Windows 分发](docs/development.md#windows-分发)。模型权重不进入源码库，加速包、个人工作区和开发用归档目录不进入发行物。仅编译命令行和推理程序用 `cargo xtask build-compute`。直接开发运行或只编译时，可从模型中心离线导入所需模型。
+`cargo xtask build` 默认在 `dist/native` 只生成 Studio 便携 ZIP 和 `SHA256SUMS`。便携包包含 Compute、推理程序和 9 个校验过的模型。只有明确需要时才用 `--installer` 加打 Windows 安装版或用 `--standalone-compute` 加打独立 Compute ZIP，详见[Windows 分发](docs/development.md#windows-分发)。模型权重不进入源码库，加速包、个人工作区和开发用归档目录不进入发行物。仅编译命令行和推理程序用 `cargo xtask build-compute`。直接开发运行或只编译时，可从模型中心离线导入所需模型。
 
 版本由 [textflow.config.json](textflow.config.json) 管理。旧前端、Python 引擎和历史文档保存在 [deprecated/](deprecated/README.md)，已退出构建、测试和发行流程。
 

@@ -14,4 +14,5 @@ cargo test --locked --manifest-path tools/native-notices/Cargo.toml
 - Studio 的控件库和 Direct3D 渲染器直接来自 `tylevnovik/gpui-liquid-glass`。清单检查 Cargo 的 Git 来源与完整提交号，拒绝本地替换、浮动分支或两者修订不一致的构建。
 - Studio 从 `resources/dictionaries/manifest.json` 读取词典来源。上游地址指向 master，清单中的 Git blob ID 标识核对过的 LICENSE 文件，不能用作原始词典的版本。新增仓库须核对授权并更新 `src/resources.rs`。
 - `crates/textflow-models/src/{catalog,acceleration}.json` 决定按需下载项。报告列出固定版本、文件大小、SHA-256、模型转换来源、加速库随附的许可及声明。原作者模型卡的许可字段仅描述原始模型。
-- 本轮逐个核对 7 个原始模型仓库的固定版本与模型卡。另有 3 个转换仓库，`Xenova/bge-m3` 在该版本标注 MIT，`Xenova/bge-small-zh-v1.5` 和 `onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX` 的模型卡未单列 license 字段。更新来源时，请用 Hugging Face 的 `/api/models/{repository}/revision/{revision}` 元数据检查 `sha`、`cardData.license` 和 `cardData.base_model`，并复核相关仓库条款。
+- 绿豆 TTS 的 GitHub 修订、非商业模型条款和三个文件单独核对。更新时同步检查上游 MODEL_LICENSE.md、拼音资源和分发目录内的 LVDOU.txt。
+- 语义模型逐个核对 7 个原始模型仓库的固定版本与模型卡。另有 3 个转换仓库，`Xenova/bge-m3` 在该版本标注 MIT，`Xenova/bge-small-zh-v1.5` 和 `onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX` 的模型卡未单列 license 字段。更新来源时，请用 Hugging Face 的 `/api/models/{repository}/revision/{revision}` 元数据检查 `sha`、`cardData.license` 和 `cardData.base_model`，并复核相关仓库条款。

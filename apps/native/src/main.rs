@@ -24,6 +24,7 @@ mod replay;
 mod research;
 mod results;
 mod shell;
+mod speech;
 mod widgets;
 
 use coach::GuidedControl;

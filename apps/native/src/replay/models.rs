@@ -64,6 +64,32 @@ impl Host {
             "model center did not open"
         );
         let bundled = self.update(cx, |s, _, _| s.bundled_model(&small.id))?;
+        let voice = textflow_models::SPEECH_ID;
+        self.update(cx, |s, _, cx| {
+            s.models.filter = crate::models::Filter::Speech;
+            reset(&s.scroll);
+            cx.notify();
+        })?;
+        self.frame("model-speech", cx).await?;
+        if bundled {
+            ensure!(
+                self.update(cx, |s, _, _| s.model_state(voice) == State::Ready
+                    && s.bundled_model(voice))?
+            );
+            self.click("model-actions", 1, cx)?;
+            self.ready(cx).await?;
+            ensure!(
+                self.update(cx, |s, _, _| s.models.verified(voice))?,
+                "speech model verification failed"
+            );
+        }
+        capture::resize(self.h, (724., 501.), cx).await?;
+        self.frame("compact-model-speech", cx).await?;
+        self.update(cx, |s, _, cx| {
+            s.models.filter = crate::models::Filter::All;
+            reset(&s.scroll);
+            cx.notify();
+        })?;
         self.model_action_clearance(bundled, cx).await?;
         if bundled {
             ensure!(

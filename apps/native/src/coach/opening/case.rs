@@ -58,6 +58,7 @@ impl Studio {
         // navigation rail, which the user may have widened independently.
         let narrow = self.compact || self.height < 610. || (step == 3 && self.panel_width < 935.);
         let (hint, position) = self.short_panel();
+        self.speech.describe(&hint.title, &hint.copy);
         let reading = position.and_then(Position::reading);
         let finish = hint.cue == Cue::Finish;
         let band = narrow
@@ -105,6 +106,7 @@ impl Studio {
                 p.blue,
             ))
             .child(gap())
+            .child(self.narration_tools(p, cx))
             .when(!finish, |d| {
                 d.child(probe(
                     "short-leave",

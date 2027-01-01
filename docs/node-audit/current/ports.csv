@@ -181,6 +181,8 @@ manual_review_gate,输出,blocked_payload,待复核表格,AnyTable,—,是,是,{
 manual_review_gate,输出,review_gate_summary,复核门禁摘要,AnyTable,—,是,是,"{""result_bundle_key"":""review_gate_summary""}"
 save_csv,输入,table_in,表格输入,AnyTable,是,是,是,"{""allow_multiple"":true}"
 save_csv,输出,artifact,导出产物,ExportArtifact,—,是,否,"{""artifact_kind"":""export""}"
+save_wav,输入,table_in,表格输入,AnyTable,否,是,是,"{""allow_multiple"":false}"
+save_wav,输出,artifact,WAV 音频,ExportArtifact,—,是,否,"{""artifact_kind"":""export""}"
 save_xlsx,输入,table_in,表格输入,AnyTable,是,是,是,"{""allow_multiple"":true}"
 save_xlsx,输出,artifact,导出产物,ExportArtifact,—,是,否,"{""artifact_kind"":""export""}"
 save_png,输入,render_in,图像输入,AnyRenderable,是,是,是,"{""allow_multiple"":true}"
