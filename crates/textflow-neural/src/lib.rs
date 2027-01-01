@@ -134,9 +134,18 @@ impl Backend {
         match self.precision(model, source).0 {
             "int8" => matches!(
                 suffix,
-                "+int8-token+avx512vnni" | "+int8-token+rten-i8" | "+int8-token+rten-i8-split"
+                "+int8-token+avx512vnni"
+                    | "+int8-token+avxvnni"
+                    | "+int8-token+avx2i8"
+                    | "+int8-token+neondot"
+                    | "+int8-token+neoni8"
+                    | "+int8-token+rten-i8"
+                    | "+int8-token+rten-i8-split"
             ),
-            "fp32" => matches!(suffix, "+fp32+avx512f" | "+fp32+rten-f32"),
+            "fp32" => matches!(
+                suffix,
+                "+fp32+avx512f" | "+fp32+avx2fma" | "+fp32+neonf32" | "+fp32+rten-f32"
+            ),
             _ => false,
         }
     }
@@ -347,6 +356,16 @@ mod tests {
             "bge-small-zh-v1.5",
             "fp32"
         ));
+        for k in ["avx2fma", "neonf32"] {
+            assert!(Backend::Specialized.accepts_model(
+                &format!("{}+fp32+{k}", Backend::Specialized.cache_namespace()),
+                "bge-small-zh-v1.5",
+                "fp32"
+            ));
+        }
+        for k in ["avxvnni", "avx2i8", "neondot", "neoni8"] {
+            assert!(accept(&format!("{namespace}+int8-token+{k}")));
+        }
         assert!(!Backend::RtenParallel.accepts("rten_parallel/0.28.0"));
     }
 

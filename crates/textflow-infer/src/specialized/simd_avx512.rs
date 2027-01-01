@@ -622,37 +622,6 @@ pub(super) fn try_quantize_rows(
     Some(unsafe { quantize_rows_avx512(x, k, codes, zeros, scales) })
 }
 
-pub(super) fn try_gelu_quantize_rows(
-    ff: &[f32],
-    width: usize,
-    codes: &mut [u8],
-    zeros: &mut [u8],
-    scales: &mut [f32],
-    parallel: bool,
-) -> Option<Result<()>> {
-    if !avx512_base_supported() || width > 4096 {
-        return None;
-    }
-    if parallel && ff.len() >= 32_768 && rayon::current_num_threads() > 1 {
-        use rayon::prelude::*;
-        let chunk_rows = (ff.len() / width)
-            .div_ceil(rayon::current_num_threads())
-            .max(8);
-        return Some(
-            ff.par_chunks(chunk_rows * width)
-                .zip(codes.par_chunks_mut(chunk_rows * width))
-                .zip(zeros.par_chunks_mut(chunk_rows))
-                .zip(scales.par_chunks_mut(chunk_rows))
-                .try_for_each(|(((fc, cc), zc), sc)| {
-                    // SAFETY: avx512f/bw/vl verified and width <= 4096.
-                    unsafe { gelu_quantize_rows_avx512(fc, width, cc, zc, sc) }
-                }),
-        );
-    }
-    // SAFETY: avx512f/bw/vl verified and width <= 4096.
-    Some(unsafe { gelu_quantize_rows_avx512(ff, width, codes, zeros, scales) })
-}
-
 pub(super) fn quantize_weight_row(row: &[f32], dst: &mut [i8], scale: f32) {
     assert!(avx512_base_supported());
     // SAFETY: avx512f/bw/vl verified.
@@ -684,6 +653,35 @@ pub(super) fn embedding_layernorm_row(
     assert!(avx512_base_supported());
     // SAFETY: avx512f/bw/vl verified.
     unsafe { embedding_layernorm_row_avx512(y, pos_emb, kind_emb, weight, bias, eps, q_dst) }
+}
+
+/// Vectorized AVX-512 finite check (detects NaN and +/-Inf via unsigned bit max).
+#[target_feature(enable = "avx512f")]
+unsafe fn finite_avx512_inner(x: &[f32]) -> bool {
+    let abs_mask = _mm512_set1_epi32(0x7fff_ffff_u32 as i32);
+    let mut mx = _mm512_setzero_si512();
+    let mut i = 0;
+    let len = x.len();
+    unsafe {
+        let p = x.as_ptr().cast::<i32>();
+        while i + 16 <= len {
+            let b = _mm512_and_si512(_mm512_loadu_si512(p.add(i).cast()), abs_mask);
+            mx = _mm512_max_epu32(mx, b);
+            i += 16;
+        }
+    }
+    let mut best = _mm512_reduce_max_epu32(mx);
+    while i < len {
+        best = best.max(x[i].to_bits() & 0x7fff_ffff);
+        i += 1;
+    }
+    best < f32::INFINITY.to_bits()
+}
+
+pub(super) fn finite_avx512(x: &[f32]) -> bool {
+    assert!(avx512_base_supported());
+    // SAFETY: avx512f verified.
+    unsafe { finite_avx512_inner(x) }
 }
 
 pub(super) fn try_gelu_slice(data: &mut [f32]) -> bool {

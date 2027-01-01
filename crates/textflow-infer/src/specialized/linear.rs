@@ -14,7 +14,15 @@ use rten_vecmath::{Gelu, MinMax};
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+mod avx2_f32;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod avx2_i8;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 mod avx512_f32;
+#[cfg(target_arch = "aarch64")]
+mod neon;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod vnni;
@@ -120,9 +128,19 @@ enum Kernel {
     Float(PackedBMatrix<f32>),
     #[cfg(target_arch = "x86_64")]
     Avx512F32(avx512_f32::Packed),
+    #[cfg(target_arch = "x86_64")]
+    Avx2F32(avx2_f32::Packed),
+    #[cfg(target_arch = "aarch64")]
+    NeonF32(neon::PackedF32),
     Integer(Portable),
     #[cfg(target_arch = "x86_64")]
     Vnni(vnni::Packed),
+    #[cfg(target_arch = "x86_64")]
+    AvxVnni(avx2_i8::PackedVnni),
+    #[cfg(target_arch = "x86_64")]
+    Avx2I8(avx2_i8::PackedAvx2),
+    #[cfg(target_arch = "aarch64")]
+    NeonI8(neon::PackedI8),
 }
 
 impl Linear {
@@ -181,19 +199,38 @@ impl Linear {
             Kernel::Float(..) => "rten-f32",
             #[cfg(target_arch = "x86_64")]
             Kernel::Avx512F32(..) => "avx512f",
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2F32(..) => "avx2fma",
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonF32(..) => "neonf32",
             Kernel::Integer(k) if k.split => "rten-i8-split",
             Kernel::Integer(_) => "rten-i8",
             #[cfg(target_arch = "x86_64")]
             Kernel::Vnni(_) => "avx512vnni",
+            #[cfg(target_arch = "x86_64")]
+            Kernel::AvxVnni(_) => "avxvnni",
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2I8(_) => "avx2i8",
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonI8(k) if k.is_dotprod() => "neondot",
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonI8(_) => "neoni8",
         }
     }
 
     pub(super) fn is_vnni(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
         {
-            matches!(self.kernel, Kernel::Vnni(_))
+            matches!(
+                self.kernel,
+                Kernel::Vnni(_) | Kernel::AvxVnni(_) | Kernel::Avx2I8(_)
+            )
         }
-        #[cfg(not(target_arch = "x86_64"))]
+        #[cfg(target_arch = "aarch64")]
+        {
+            matches!(self.kernel, Kernel::NeonI8(_))
+        }
+        #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             false
         }
@@ -259,8 +296,15 @@ impl Linear {
             }
             #[cfg(target_arch = "x86_64")]
             Kernel::Avx512F32(k) => {
-                ensure!(finite(x), "投影层输入含非有限数值");
-                k.run_into(x, &self.bias, result, parallel);
+                k.run_into(x, &self.bias, result, parallel)?;
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2F32(k) => {
+                k.run_into(x, &self.bias, result, parallel)?;
+            }
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonF32(k) => {
+                k.run_into(x, &self.bias, result, parallel)?;
             }
             Kernel::Integer(k) => {
                 q.fill(x, self.input, parallel)?;
@@ -268,6 +312,21 @@ impl Linear {
             }
             #[cfg(target_arch = "x86_64")]
             Kernel::Vnni(k) => {
+                q.fill(x, self.input, parallel)?;
+                k.run(q, &self.bias, result, parallel);
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::AvxVnni(k) => {
+                q.fill(x, self.input, parallel)?;
+                k.run(q, &self.bias, result, parallel);
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2I8(k) => {
+                q.fill(x, self.input, parallel)?;
+                k.run(q, &self.bias, result, parallel);
+            }
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonI8(k) => {
                 q.fill(x, self.input, parallel)?;
                 k.run(q, &self.bias, result, parallel);
             }
@@ -293,6 +352,21 @@ impl Linear {
         match &self.kernel {
             #[cfg(target_arch = "x86_64")]
             Kernel::Vnni(k) => {
+                k.run(q, &self.bias, result, parallel);
+                Ok(())
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::AvxVnni(k) => {
+                k.run(q, &self.bias, result, parallel);
+                Ok(())
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2I8(k) => {
+                k.run(q, &self.bias, result, parallel);
+                Ok(())
+            }
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonI8(k) => {
                 k.run(q, &self.bias, result, parallel);
                 Ok(())
             }
@@ -352,27 +426,61 @@ impl Linear {
                     q_tmp.fill(x_f32, self.input, parallel)?;
                     &*q_tmp
                 };
+                k.run_gelu_quantize(q, &self.bias, ff_out, q_out, parallel)?;
+                Ok(true)
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::AvxVnni(k) => {
+                let q = if let Some(pre) = q_in {
+                    pre
+                } else {
+                    q_tmp.fill(x_f32, self.input, parallel)?;
+                    &*q_tmp
+                };
                 k.run(q, &self.bias, ff_out, parallel);
-                q_out.prepare(rows, width);
-                if let Some(res) = super::simd_avx512::try_gelu_quantize_rows(
-                    ff_out,
-                    width,
-                    &mut q_out.codes,
-                    &mut q_out.zeros,
-                    &mut q_out.scales,
-                    parallel,
-                ) {
-                    res?;
-                    return Ok(true);
-                }
+                apply_gelu(ff_out, parallel);
+                q_out.fill(ff_out, width, parallel)?;
+                Ok(true)
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2I8(k) => {
+                let q = if let Some(pre) = q_in {
+                    pre
+                } else {
+                    q_tmp.fill(x_f32, self.input, parallel)?;
+                    &*q_tmp
+                };
+                k.run(q, &self.bias, ff_out, parallel);
+                apply_gelu(ff_out, parallel);
+                q_out.fill(ff_out, width, parallel)?;
+                Ok(true)
+            }
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonI8(k) => {
+                let q = if let Some(pre) = q_in {
+                    pre
+                } else {
+                    q_tmp.fill(x_f32, self.input, parallel)?;
+                    &*q_tmp
+                };
+                k.run(q, &self.bias, ff_out, parallel);
                 apply_gelu(ff_out, parallel);
                 q_out.fill(ff_out, width, parallel)?;
                 Ok(true)
             }
             #[cfg(target_arch = "x86_64")]
             Kernel::Avx512F32(k) => {
-                ensure!(finite(x_f32), "投影层输入含非有限数值");
-                k.run_into_gelu(x_f32, &self.bias, ff_out, parallel);
+                k.run_into_gelu(x_f32, &self.bias, ff_out, parallel)?;
+                Ok(false)
+            }
+            #[cfg(target_arch = "x86_64")]
+            Kernel::Avx2F32(k) => {
+                k.run_into_gelu(x_f32, &self.bias, ff_out, parallel)?;
+                Ok(false)
+            }
+            #[cfg(target_arch = "aarch64")]
+            Kernel::NeonF32(k) => {
+                k.run_into_gelu(x_f32, &self.bias, ff_out, parallel)?;
                 Ok(false)
             }
             Kernel::Float(packed) => {
@@ -426,6 +534,14 @@ impl Kernel {
         if avx512_f32::Packed::supported(input, output) {
             return Self::Avx512F32(avx512_f32::Packed::new(input, data, output));
         }
+        #[cfg(target_arch = "x86_64")]
+        if avx2_f32::Packed::supported(input, output) {
+            return Self::Avx2F32(avx2_f32::Packed::new(input, data, output));
+        }
+        #[cfg(target_arch = "aarch64")]
+        if neon::PackedF32::supported(input, output) {
+            return Self::NeonF32(neon::PackedF32::new(input, data, output));
+        }
         let exec: Gemm = Gemm::new();
         let w = View::from_data([output, input], data);
         let packed = exec.prepack_b(w.transposed());
@@ -437,12 +553,37 @@ impl Kernel {
         if vnni::Packed::supported(input, scales.len()) {
             return Ok(Self::Vnni(vnni::Packed::new(input, codes, scales)));
         }
+        #[cfg(target_arch = "x86_64")]
+        if avx2_i8::PackedVnni::supported(input, scales.len()) {
+            return Ok(Self::AvxVnni(avx2_i8::PackedVnni::new(
+                input, codes, scales,
+            )));
+        }
+        #[cfg(target_arch = "x86_64")]
+        if avx2_i8::PackedAvx2::supported(input, scales.len()) {
+            return Ok(Self::Avx2I8(avx2_i8::PackedAvx2::new(
+                input, codes, scales,
+            )));
+        }
+        #[cfg(target_arch = "aarch64")]
+        if neon::PackedI8::supported(input, scales.len()) {
+            return Ok(Self::NeonI8(neon::PackedI8::new(input, codes, scales)));
+        }
         Ok(Self::Integer(Portable::new(input, codes, scales)?))
     }
 }
 
 // Integer reduction also detects NaN values that SIMD min/max may ignore.
 fn finite(x: &[f32]) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if super::simd_avx512::avx512_base_supported() {
+            return super::simd_avx512::finite_avx512(x);
+        }
+        if is_x86_feature_detected!("avx2") {
+            return avx2_f32::finite_avx2(x);
+        }
+    }
     x.iter()
         .map(|v| v.to_bits() & 0x7fff_ffff)
         .max()

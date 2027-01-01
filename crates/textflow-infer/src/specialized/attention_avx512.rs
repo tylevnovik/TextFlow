@@ -51,8 +51,6 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
     sc.qb.resize(n * HP, 0);
     sc.kb.resize(n_pad16 * HP, 0);
     sc.vb.resize(V_BLOCKS * half_n * 32, 0);
-    sc.scores.resize(6 * n_pad16, 0.0);
-    sc.p_bf16.resize(6 * n_pad2, 0);
 
     // SAFETY: caller verified avx512f, bw, vl, bf16 and slice bounds.
     unsafe {
@@ -169,120 +167,298 @@ pub(super) unsafe fn attn_bf16_head<const H: usize, const HP: usize, const V_BLO
             }
         }
 
-        // 4. Process 6 query rows at a time: QK^T -> Softmax -> PV
+        // 4. For n <= 512, scores fit in L1D (<= 12 KiB): use zero-spill 3-stage
+        // full-N attention so o[6][V_BLOCKS] (24 ZMMs) never crosses exp512_ps.
+        // For n > 512, use BC = 128 K/V-tiled online-softmax.
+        if n <= 512 {
+            sc.scores.resize(6 * n_pad16, 0.0);
+            sc.p_bf16.resize(6 * n_pad16, 0);
+            let mut r = 0;
+            while r < n {
+                let mr = (n - r).min(6);
+                let qp: [*const i32; 6] = std::array::from_fn(|u| {
+                    sc.qb.as_ptr().add((r + u.min(mr - 1)) * HP) as *const i32
+                });
+                let mut off = 0;
+                while off + 32 <= n_pad16 {
+                    let mut acc0 = [_mm512_setzero_ps(); 6];
+                    let mut acc1 = [_mm512_setzero_ps(); 6];
+                    let kp0 = sc.kb.as_ptr().add(off * HP);
+                    let kp1 = kp0.add(16 * HP);
+                    for c in 0..half_hp {
+                        let kv0: __m512bh =
+                            std::mem::transmute(_mm512_loadu_si512(kp0.add(c * 32).cast()));
+                        let kv1: __m512bh =
+                            std::mem::transmute(_mm512_loadu_si512(kp1.add(c * 32).cast()));
+                        for u in 0..6 {
+                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            acc0[u] = _mm512_dpbf16_ps(acc0[u], qv, kv0);
+                            acc1[u] = _mm512_dpbf16_ps(acc1[u], qv, kv1);
+                        }
+                    }
+                    for u in 0..mr {
+                        let sp = sc.scores.as_mut_ptr().add(u * n_pad16 + off);
+                        _mm512_storeu_ps(sp, acc0[u]);
+                        _mm512_storeu_ps(sp.add(16), acc1[u]);
+                    }
+                    off += 32;
+                }
+                if off < n_pad16 {
+                    let mut acc = [_mm512_setzero_ps(); 6];
+                    let kp = sc.kb.as_ptr().add(off * HP);
+                    for c in 0..half_hp {
+                        let kv: __m512bh =
+                            std::mem::transmute(_mm512_loadu_si512(kp.add(c * 32).cast()));
+                        for u in 0..6 {
+                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            acc[u] = _mm512_dpbf16_ps(acc[u], qv, kv);
+                        }
+                    }
+                    for (u, &val) in acc.iter().enumerate().take(mr) {
+                        _mm512_storeu_ps(sc.scores.as_mut_ptr().add(u * n_pad16 + off), val);
+                    }
+                }
+                for u in 0..mr {
+                    let srow = &mut sc.scores[u * n_pad16..(u + 1) * n_pad16];
+                    for s in &mut srow[n..n_pad16] {
+                        *s = f32::NEG_INFINITY;
+                    }
+                    let mut mx = neg_inf;
+                    for j in (0..n_pad16).step_by(16) {
+                        mx = _mm512_max_ps(mx, _mm512_loadu_ps(srow.as_ptr().add(j)));
+                    }
+                    let max_v = _mm512_set1_ps(_mm512_reduce_max_ps(mx));
+                    let mut sum_v = _mm512_setzero_ps();
+                    for j in (0..n_pad16).step_by(16) {
+                        let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
+                        _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
+                        sum_v = _mm512_add_ps(sum_v, e);
+                    }
+                    let inv = _mm512_set1_ps(1.0 / _mm512_reduce_add_ps(sum_v));
+                    let pdst = sc.p_bf16.as_mut_ptr().add(u * n_pad16);
+                    let mut j = 0;
+                    while j + 32 <= n_pad16 {
+                        let p0 = _mm512_mul_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), inv);
+                        let p1 = _mm512_mul_ps(_mm512_loadu_ps(srow.as_ptr().add(j + 16)), inv);
+                        _mm512_storeu_si512(
+                            pdst.add(j).cast(),
+                            std::mem::transmute::<__m512bh, __m512i>(_mm512_cvtne2ps_pbh(p1, p0)),
+                        );
+                        j += 32;
+                    }
+                    if j < n_pad16 {
+                        let p0 = _mm512_mul_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), inv);
+                        let b: __m256i = std::mem::transmute(_mm512_cvtneps_pbh(p0));
+                        _mm256_storeu_si256(pdst.add(j).cast(), b);
+                    }
+                    if n < n_pad2 {
+                        *pdst.add(n) = 0;
+                    }
+                }
+                let mut o = [[_mm512_setzero_ps(); V_BLOCKS]; 6];
+                let pp: [*const i32; 6] =
+                    std::array::from_fn(|u| sc.p_bf16.as_ptr().add(u * n_pad16) as *const i32);
+                let vb_ptrs: [*const u16; V_BLOCKS] =
+                    std::array::from_fn(|j| sc.vb.as_ptr().add(j * half_n * 32));
+                if mr == 6 {
+                    for t in 0..half_n {
+                        let v: [__m512bh; V_BLOCKS] = std::array::from_fn(|j| {
+                            std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
+                        });
+                        for u in 0..6 {
+                            let a: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
+                            }
+                        }
+                    }
+                } else {
+                    for t in 0..half_n {
+                        let v: [__m512bh; V_BLOCKS] = std::array::from_fn(|j| {
+                            std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
+                        });
+                        for u in 0..mr {
+                            let a: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
+                            }
+                        }
+                    }
+                }
+                for (u, row_o) in o.iter().enumerate().take(mr) {
+                    let op = dst_ptr.add((r + u) * width + head_offset);
+                    for (j, &val) in row_o.iter().enumerate().take(V_BLOCKS) {
+                        let c = j * 16;
+                        if c + 16 <= H {
+                            _mm512_storeu_ps(op.add(c), val);
+                        } else {
+                            _mm512_mask_storeu_ps(op.add(c), h_mask, val);
+                        }
+                    }
+                }
+                r += 6;
+            }
+            return;
+        }
+
+        // Long sequences (n > 512): Online-softmax FlashAttention with BC = 128 keys.
+        const BC: usize = 128;
+        let mut tile_scores = [0.0f32; 6 * BC];
+        let mut tile_p_bf16 = [0u16; 6 * BC];
+
         let mut r = 0;
         while r < n {
             let mr = (n - r).min(6);
             let qp: [*const i32; 6] =
                 std::array::from_fn(|u| sc.qb.as_ptr().add((r + u.min(mr - 1)) * HP) as *const i32);
-
-            // QK^T: 6x32 keys per iteration (two adjacent 16-key blocks)
-            let mut nb = 0;
-            while nb + 32 <= n_pad16 {
-                let mut acc0 = [_mm512_setzero_ps(); 6];
-                let mut acc1 = [_mm512_setzero_ps(); 6];
-                let kp0 = sc.kb.as_ptr().add(nb * HP);
-                let kp1 = kp0.add(16 * HP);
-                for c in 0..half_hp {
-                    let kv0: __m512bh =
-                        std::mem::transmute(_mm512_loadu_si512(kp0.add(c * 32).cast()));
-                    let kv1: __m512bh =
-                        std::mem::transmute(_mm512_loadu_si512(kp1.add(c * 32).cast()));
-                    for u in 0..6 {
-                        let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
-                        acc0[u] = _mm512_dpbf16_ps(acc0[u], qv, kv0);
-                        acc1[u] = _mm512_dpbf16_ps(acc1[u], qv, kv1);
-                    }
-                }
-                for u in 0..mr {
-                    let sp = sc.scores.as_mut_ptr().add(u * n_pad16 + nb);
-                    _mm512_storeu_ps(sp, acc0[u]);
-                    _mm512_storeu_ps(sp.add(16), acc1[u]);
-                }
-                nb += 32;
-            }
-            if nb < n_pad16 {
-                let mut acc = [_mm512_setzero_ps(); 6];
-                let kp = sc.kb.as_ptr().add(nb * HP);
-                for c in 0..half_hp {
-                    let kv: __m512bh =
-                        std::mem::transmute(_mm512_loadu_si512(kp.add(c * 32).cast()));
-                    for u in 0..6 {
-                        let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
-                        acc[u] = _mm512_dpbf16_ps(acc[u], qv, kv);
-                    }
-                }
-                for (u, &val) in acc.iter().enumerate().take(mr) {
-                    _mm512_storeu_ps(sc.scores.as_mut_ptr().add(u * n_pad16 + nb), val);
-                }
-            }
-
-            // Softmax -> BF16
-            for u in 0..mr {
-                let srow = &mut sc.scores[u * n_pad16..(u + 1) * n_pad16];
-                for s in &mut srow[n..n_pad16] {
-                    *s = f32::NEG_INFINITY;
-                }
-                let mut mx = neg_inf;
-                for j in (0..n_pad16).step_by(16) {
-                    mx = _mm512_max_ps(mx, _mm512_loadu_ps(srow.as_ptr().add(j)));
-                }
-                let max_v = _mm512_set1_ps(_mm512_reduce_max_ps(mx));
-                let mut sum = _mm512_setzero_ps();
-                for j in (0..n_pad16).step_by(16) {
-                    let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
-                    _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
-                    sum = _mm512_add_ps(sum, e);
-                }
-                let inv = _mm512_set1_ps(1.0 / _mm512_reduce_add_ps(sum));
-                let pdst = sc.p_bf16.as_mut_ptr().add(u * n_pad2);
-                let mut j = 0;
-                while j + 32 <= n_pad2 {
-                    let e0 = _mm512_mul_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), inv);
-                    let e1 = _mm512_mul_ps(_mm512_loadu_ps(srow.as_ptr().add(j + 16)), inv);
-                    _mm512_storeu_si512(
-                        pdst.add(j).cast(),
-                        std::mem::transmute::<__m512bh, __m512i>(_mm512_cvtne2ps_pbh(e1, e0)),
-                    );
-                    j += 32;
-                }
-                while j < n_pad2 {
-                    let rem = n_pad2 - j;
-                    let e0 = _mm512_mul_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), inv);
-                    let b: __m256i = std::mem::transmute(_mm512_cvtneps_pbh(e0));
-                    let mut tmp = [0u16; 16];
-                    _mm256_storeu_si256(tmp.as_mut_ptr().cast(), b);
-                    let take = rem.min(16);
-                    std::ptr::copy_nonoverlapping(tmp.as_ptr(), pdst.add(j), take);
-                    j += take;
-                }
-            }
-
-            // P * V: [mr, n_pad2] * [n_pad2, HP] -> [mr, HP]
+            let mut m_prev = [f32::NEG_INFINITY; 6];
+            let mut l_prev = [0.0f32; 6];
             let mut o = [[_mm512_setzero_ps(); V_BLOCKS]; 6];
-            let pp: [*const i32; 6] =
-                std::array::from_fn(|u| sc.p_bf16.as_ptr().add(u * n_pad2) as *const i32);
-            let vb_ptrs: [*const u16; V_BLOCKS] =
-                std::array::from_fn(|j| sc.vb.as_ptr().add(j * half_n * 32));
-            for t in 0..half_n {
-                let v: [__m512bh; V_BLOCKS] = std::array::from_fn(|j| {
-                    std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
-                });
-                for u in 0..mr {
-                    let a: __m512bh = std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
-                    for j in 0..V_BLOCKS {
-                        o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
+
+            let mut kb = 0;
+            while kb < n {
+                let valid = (n - kb).min(BC);
+                let bc_pad16 = valid.next_multiple_of(16);
+                let bc_pad2 = valid.next_multiple_of(2);
+                let bc_half = bc_pad2 / 2;
+
+                // QK^T for current K block [kb .. kb + bc_pad16]
+                let mut off = 0;
+                while off + 32 <= bc_pad16 {
+                    let mut acc0 = [_mm512_setzero_ps(); 6];
+                    let mut acc1 = [_mm512_setzero_ps(); 6];
+                    let kp0 = sc.kb.as_ptr().add((kb + off) * HP);
+                    let kp1 = kp0.add(16 * HP);
+                    for c in 0..half_hp {
+                        let kv0: __m512bh =
+                            std::mem::transmute(_mm512_loadu_si512(kp0.add(c * 32).cast()));
+                        let kv1: __m512bh =
+                            std::mem::transmute(_mm512_loadu_si512(kp1.add(c * 32).cast()));
+                        for u in 0..6 {
+                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            acc0[u] = _mm512_dpbf16_ps(acc0[u], qv, kv0);
+                            acc1[u] = _mm512_dpbf16_ps(acc1[u], qv, kv1);
+                        }
+                    }
+                    for u in 0..mr {
+                        let sp = tile_scores.as_mut_ptr().add(u * BC + off);
+                        _mm512_storeu_ps(sp, acc0[u]);
+                        _mm512_storeu_ps(sp.add(16), acc1[u]);
+                    }
+                    off += 32;
+                }
+                if off < bc_pad16 {
+                    let mut acc = [_mm512_setzero_ps(); 6];
+                    let kp = sc.kb.as_ptr().add((kb + off) * HP);
+                    for c in 0..half_hp {
+                        let kv: __m512bh =
+                            std::mem::transmute(_mm512_loadu_si512(kp.add(c * 32).cast()));
+                        for u in 0..6 {
+                            let qv: __m512bh = std::mem::transmute(_mm512_set1_epi32(*qp[u].add(c)));
+                            acc[u] = _mm512_dpbf16_ps(acc[u], qv, kv);
+                        }
+                    }
+                    for (u, &val) in acc.iter().enumerate().take(mr) {
+                        _mm512_storeu_ps(tile_scores.as_mut_ptr().add(u * BC + off), val);
                     }
                 }
+
+                // Online-softmax update + rescale O + pack unnormalized P into BF16
+                for u in 0..mr {
+                    let srow = &mut tile_scores[u * BC..u * BC + bc_pad16];
+                    for s in &mut srow[valid..bc_pad16] {
+                        *s = f32::NEG_INFINITY;
+                    }
+                    let mut mx = neg_inf;
+                    for j in (0..bc_pad16).step_by(16) {
+                        mx = _mm512_max_ps(mx, _mm512_loadu_ps(srow.as_ptr().add(j)));
+                    }
+                    let blk_max = _mm512_reduce_max_ps(mx);
+                    let m_new = m_prev[u].max(blk_max);
+                    if kb > 0 && m_new > m_prev[u] {
+                        let alpha = (m_prev[u] - m_new).exp();
+                        let alpha_v = _mm512_set1_ps(alpha);
+                        l_prev[u] *= alpha;
+                        for v_reg in &mut o[u] {
+                            *v_reg = _mm512_mul_ps(*v_reg, alpha_v);
+                        }
+                    }
+                    m_prev[u] = m_new;
+                    let m_new_v = _mm512_set1_ps(m_new);
+                    let mut sum_v = _mm512_setzero_ps();
+                    let pdst = tile_p_bf16.as_mut_ptr().add(u * BC);
+                    let mut j = 0;
+                    while j + 32 <= bc_pad16 {
+                        let e0 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), m_new_v));
+                        let e1 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j + 16)), m_new_v));
+                        sum_v = _mm512_add_ps(sum_v, _mm512_add_ps(e0, e1));
+                        _mm512_storeu_si512(
+                            pdst.add(j).cast(),
+                            std::mem::transmute::<__m512bh, __m512i>(_mm512_cvtne2ps_pbh(e1, e0)),
+                        );
+                        j += 32;
+                    }
+                    if j < bc_pad16 {
+                        let e0 = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), m_new_v));
+                        sum_v = _mm512_add_ps(sum_v, e0);
+                        let b: __m256i = std::mem::transmute(_mm512_cvtneps_pbh(e0));
+                        _mm256_storeu_si256(pdst.add(j).cast(), b);
+                    }
+                    if valid < bc_pad2 {
+                        *pdst.add(valid) = 0;
+                    }
+                    l_prev[u] += _mm512_reduce_add_ps(sum_v);
+                }
+
+                // Accumulate O += P_block * V_block (const 0..6 loop keeps 24 ZMMs in regs)
+                let pp: [*const i32; 6] =
+                    std::array::from_fn(|u| tile_p_bf16.as_ptr().add(u * BC) as *const i32);
+                let vb_start = kb / 2;
+                let vb_ptrs: [*const u16; V_BLOCKS] =
+                    std::array::from_fn(|j| sc.vb.as_ptr().add((j * half_n + vb_start) * 32));
+                if mr == 6 {
+                    for t in 0..bc_half {
+                        let v: [__m512bh; V_BLOCKS] = std::array::from_fn(|j| {
+                            std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
+                        });
+                        for u in 0..6 {
+                            let a: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
+                            }
+                        }
+                    }
+                } else {
+                    for t in 0..bc_half {
+                        let v: [__m512bh; V_BLOCKS] = std::array::from_fn(|j| {
+                            std::mem::transmute(_mm512_loadu_si512(vb_ptrs[j].add(t * 32).cast()))
+                        });
+                        for u in 0..mr {
+                            let a: __m512bh =
+                                std::mem::transmute(_mm512_set1_epi32(*pp[u].add(t)));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_dpbf16_ps(o[u][j], a, v[j]);
+                            }
+                        }
+                    }
+                }
+                kb += BC;
             }
+
+            // Final normalize & write
             for (u, row_o) in o.iter().enumerate().take(mr) {
+                let inv_l = _mm512_set1_ps(1.0 / l_prev[u]);
                 let op = dst_ptr.add((r + u) * width + head_offset);
                 for (j, &val) in row_o.iter().enumerate().take(V_BLOCKS) {
+                    let scaled = _mm512_mul_ps(val, inv_l);
                     let c = j * 16;
                     if c + 16 <= H {
-                        _mm512_storeu_ps(op.add(c), val);
+                        _mm512_storeu_ps(op.add(c), scaled);
                     } else {
-                        _mm512_mask_storeu_ps(op.add(c), h_mask, val);
+                        _mm512_mask_storeu_ps(op.add(c), h_mask, scaled);
                     }
                 }
             }
@@ -314,11 +490,11 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
     sc.qf.resize(n * H, 0.0);
     sc.kf.resize(n_pad16 * H, 0.0);
     sc.vf.resize(n * HP, 0.0);
-    sc.scores.resize(6 * n_pad16, 0.0);
 
     // SAFETY: caller verified avx512f, bw, vl and slice bounds.
     unsafe {
         let qs_v = _mm512_set1_ps(q_scale);
+        let ks_v = _mm512_set1_ps(k_scale);
         let neg_inf = _mm512_set1_ps(f32::NEG_INFINITY);
         let h_mask: u16 = if H == HP {
             0xffff
@@ -342,18 +518,32 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
             }
         }
 
-        // 2. Pack K[n, H] (scaled) -> kf[n_pad16/16, H, 16]
+        // 2. Pack K[n, H] (scaled) via L1D staging buffer to avoid 4 KiB strided conflicts.
         let k_base = src.as_ptr().add(head_offset);
+        let mut k_tmp = [0.0f32; 16 * 64]; // max H = 64
         for nb in (0..n).step_by(16) {
             let rows = (n - nb).min(16);
+            for r in 0..rows {
+                let kp = k_base.add((nb + r) * stride);
+                let rp = k_tmp.as_mut_ptr().add(r * H);
+                let mut c = 0;
+                while c + 16 <= H {
+                    _mm512_storeu_ps(rp.add(c), _mm512_mul_ps(_mm512_loadu_ps(kp.add(c)), ks_v));
+                    c += 16;
+                }
+                if c < H {
+                    let v = _mm512_mul_ps(_mm512_maskz_loadu_ps(h_mask, kp.add(c)), ks_v);
+                    _mm512_mask_storeu_ps(rp.add(c), h_mask, v);
+                }
+            }
+            for r in rows..16 {
+                std::ptr::write_bytes(k_tmp.as_mut_ptr().add(r * H), 0, H);
+            }
             let dp_block = sc.kf.as_mut_ptr().add(nb * H);
             for c in 0..H {
                 let dp = dp_block.add(c * 16);
-                for r in 0..rows {
-                    *dp.add(r) = *k_base.add((nb + r) * stride + c) * k_scale;
-                }
-                for r in rows..16 {
-                    *dp.add(r) = 0.0;
+                for r in 0..16 {
+                    *dp.add(r) = *k_tmp.as_ptr().add(r * H + c);
                 }
             }
         }
@@ -373,73 +563,245 @@ pub(super) unsafe fn attn_fp32_head<const H: usize, const HP: usize, const V_BLO
             }
         }
 
-        // 4. Process 6 queries at a time
+        // 4. For n <= 512, scores fit in L1D (<= 12 KiB): use zero-spill 3-stage
+        // full-N attention with 6x32 QK^T and const-6 P*V. For n > 512, use
+        // BC = 128 K/V-tiled online-softmax.
+        if n <= 512 {
+            sc.scores.resize(6 * n_pad16, 0.0);
+            let mut r = 0;
+            while r < n {
+                let mr = (n - r).min(6);
+                let qp: [*const f32; 6] =
+                    std::array::from_fn(|u| sc.qf.as_ptr().add((r + u.min(mr - 1)) * H));
+                let mut off = 0;
+                while off + 32 <= n_pad16 {
+                    let mut acc0 = [_mm512_setzero_ps(); 6];
+                    let mut acc1 = [_mm512_setzero_ps(); 6];
+                    let kp0 = sc.kf.as_ptr().add(off * H);
+                    let kp1 = kp0.add(16 * H);
+                    for c in 0..H {
+                        let kv0 = _mm512_loadu_ps(kp0.add(c * 16));
+                        let kv1 = _mm512_loadu_ps(kp1.add(c * 16));
+                        for u in 0..6 {
+                            let qv = _mm512_set1_ps(*qp[u].add(c));
+                            acc0[u] = _mm512_fmadd_ps(qv, kv0, acc0[u]);
+                            acc1[u] = _mm512_fmadd_ps(qv, kv1, acc1[u]);
+                        }
+                    }
+                    for u in 0..mr {
+                        let sp = sc.scores.as_mut_ptr().add(u * n_pad16 + off);
+                        _mm512_storeu_ps(sp, acc0[u]);
+                        _mm512_storeu_ps(sp.add(16), acc1[u]);
+                    }
+                    off += 32;
+                }
+                if off < n_pad16 {
+                    let mut acc = [_mm512_setzero_ps(); 6];
+                    let kp = sc.kf.as_ptr().add(off * H);
+                    for c in 0..H {
+                        let kv = _mm512_loadu_ps(kp.add(c * 16));
+                        for u in 0..6 {
+                            acc[u] = _mm512_fmadd_ps(_mm512_set1_ps(*qp[u].add(c)), kv, acc[u]);
+                        }
+                    }
+                    for (u, &val) in acc.iter().enumerate().take(mr) {
+                        _mm512_storeu_ps(sc.scores.as_mut_ptr().add(u * n_pad16 + off), val);
+                    }
+                }
+                for u in 0..mr {
+                    let srow = &mut sc.scores[u * n_pad16..(u + 1) * n_pad16];
+                    for s in &mut srow[n..n_pad16] {
+                        *s = f32::NEG_INFINITY;
+                    }
+                    let mut mx = neg_inf;
+                    for j in (0..n_pad16).step_by(16) {
+                        mx = _mm512_max_ps(mx, _mm512_loadu_ps(srow.as_ptr().add(j)));
+                    }
+                    let max_v = _mm512_set1_ps(_mm512_reduce_max_ps(mx));
+                    let mut sum_v = _mm512_setzero_ps();
+                    for j in (0..n_pad16).step_by(16) {
+                        let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
+                        _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
+                        sum_v = _mm512_add_ps(sum_v, e);
+                    }
+                    let inv = _mm512_set1_ps(1.0 / _mm512_reduce_add_ps(sum_v));
+                    for j in (0..n_pad16).step_by(16) {
+                        let sp = srow.as_mut_ptr().add(j);
+                        _mm512_storeu_ps(sp, _mm512_mul_ps(_mm512_loadu_ps(sp), inv));
+                    }
+                }
+                let mut o = [[_mm512_setzero_ps(); V_BLOCKS]; 6];
+                let sp_ptrs: [*const f32; 6] =
+                    std::array::from_fn(|u| sc.scores.as_ptr().add(u * n_pad16));
+                if mr == 6 {
+                    for t in 0..n {
+                        let vp = sc.vf.as_ptr().add(t * HP);
+                        let v: [__m512; V_BLOCKS] =
+                            std::array::from_fn(|j| _mm512_loadu_ps(vp.add(j * 16)));
+                        for u in 0..6 {
+                            let w = _mm512_set1_ps(*sp_ptrs[u].add(t));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_fmadd_ps(w, v[j], o[u][j]);
+                            }
+                        }
+                    }
+                } else {
+                    for t in 0..n {
+                        let vp = sc.vf.as_ptr().add(t * HP);
+                        let v: [__m512; V_BLOCKS] =
+                            std::array::from_fn(|j| _mm512_loadu_ps(vp.add(j * 16)));
+                        for u in 0..mr {
+                            let w = _mm512_set1_ps(*sp_ptrs[u].add(t));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_fmadd_ps(w, v[j], o[u][j]);
+                            }
+                        }
+                    }
+                }
+                for (u, row_o) in o.iter().enumerate().take(mr) {
+                    let op = dst_ptr.add((r + u) * width + head_offset);
+                    for (j, &val) in row_o.iter().enumerate().take(V_BLOCKS) {
+                        let c = j * 16;
+                        if c + 16 <= H {
+                            _mm512_storeu_ps(op.add(c), val);
+                        } else {
+                            _mm512_mask_storeu_ps(op.add(c), h_mask, val);
+                        }
+                    }
+                }
+                r += 6;
+            }
+            return;
+        }
+
+        // Long sequences (n > 512): Online-softmax FlashAttention with BC = 128 keys.
+        const BC: usize = 128;
+        let mut tile_scores = [0.0f32; 6 * BC];
+
         let mut r = 0;
         while r < n {
             let mr = (n - r).min(6);
             let qp: [*const f32; 6] =
                 std::array::from_fn(|u| sc.qf.as_ptr().add((r + u.min(mr - 1)) * H));
-            for nb in (0..n_pad16).step_by(16) {
-                let mut acc = [_mm512_setzero_ps(); 6];
-                let kp = sc.kf.as_ptr().add(nb * H);
-                for c in 0..H {
-                    let kv = _mm512_loadu_ps(kp.add(c * 16));
-                    for u in 0..6 {
-                        acc[u] = _mm512_fmadd_ps(_mm512_set1_ps(*qp[u].add(c)), kv, acc[u]);
-                    }
-                }
-                for (u, &val) in acc.iter().enumerate().take(mr) {
-                    _mm512_storeu_ps(sc.scores.as_mut_ptr().add(u * n_pad16 + nb), val);
-                }
-            }
-
-            // Softmax
-            for u in 0..mr {
-                let srow = &mut sc.scores[u * n_pad16..(u + 1) * n_pad16];
-                for s in &mut srow[n..n_pad16] {
-                    *s = f32::NEG_INFINITY;
-                }
-                let mut mx = neg_inf;
-                for j in (0..n_pad16).step_by(16) {
-                    mx = _mm512_max_ps(mx, _mm512_loadu_ps(srow.as_ptr().add(j)));
-                }
-                let max_v = _mm512_set1_ps(_mm512_reduce_max_ps(mx));
-                let mut sum = _mm512_setzero_ps();
-                for j in (0..n_pad16).step_by(16) {
-                    let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), max_v));
-                    _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
-                    sum = _mm512_add_ps(sum, e);
-                }
-                let inv = _mm512_set1_ps(1.0 / _mm512_reduce_add_ps(sum));
-                for j in (0..n_pad16).step_by(16) {
-                    let sp = srow.as_mut_ptr().add(j);
-                    _mm512_storeu_ps(sp, _mm512_mul_ps(_mm512_loadu_ps(sp), inv));
-                }
-            }
-
-            // P * V: [mr, n] * [n, HP] -> [mr, HP]
+            let mut m_prev = [f32::NEG_INFINITY; 6];
+            let mut l_prev = [0.0f32; 6];
             let mut o = [[_mm512_setzero_ps(); V_BLOCKS]; 6];
-            let sp_ptrs: [*const f32; 6] =
-                std::array::from_fn(|u| sc.scores.as_ptr().add(u * n_pad16));
-            for t in 0..n {
-                let vp = sc.vf.as_ptr().add(t * HP);
-                let v: [__m512; V_BLOCKS] =
-                    std::array::from_fn(|j| _mm512_loadu_ps(vp.add(j * 16)));
-                for u in 0..mr {
-                    let w = _mm512_set1_ps(*sp_ptrs[u].add(t));
-                    for j in 0..V_BLOCKS {
-                        o[u][j] = _mm512_fmadd_ps(w, v[j], o[u][j]);
+
+            let mut kb = 0;
+            while kb < n {
+                let valid = (n - kb).min(BC);
+                let bc_pad16 = valid.next_multiple_of(16);
+
+                // QK^T for current K block (6x32 dual accumulators, 16-col tail)
+                let mut off = 0;
+                while off + 32 <= bc_pad16 {
+                    let mut acc0 = [_mm512_setzero_ps(); 6];
+                    let mut acc1 = [_mm512_setzero_ps(); 6];
+                    let kp0 = sc.kf.as_ptr().add((kb + off) * H);
+                    let kp1 = kp0.add(16 * H);
+                    for c in 0..H {
+                        let kv0 = _mm512_loadu_ps(kp0.add(c * 16));
+                        let kv1 = _mm512_loadu_ps(kp1.add(c * 16));
+                        for u in 0..6 {
+                            let qv = _mm512_set1_ps(*qp[u].add(c));
+                            acc0[u] = _mm512_fmadd_ps(qv, kv0, acc0[u]);
+                            acc1[u] = _mm512_fmadd_ps(qv, kv1, acc1[u]);
+                        }
+                    }
+                    for u in 0..mr {
+                        let sp = tile_scores.as_mut_ptr().add(u * BC + off);
+                        _mm512_storeu_ps(sp, acc0[u]);
+                        _mm512_storeu_ps(sp.add(16), acc1[u]);
+                    }
+                    off += 32;
+                }
+                if off < bc_pad16 {
+                    let mut acc = [_mm512_setzero_ps(); 6];
+                    let kp = sc.kf.as_ptr().add((kb + off) * H);
+                    for c in 0..H {
+                        let kv = _mm512_loadu_ps(kp.add(c * 16));
+                        for u in 0..6 {
+                            acc[u] = _mm512_fmadd_ps(_mm512_set1_ps(*qp[u].add(c)), kv, acc[u]);
+                        }
+                    }
+                    for (u, &val) in acc.iter().enumerate().take(mr) {
+                        _mm512_storeu_ps(tile_scores.as_mut_ptr().add(u * BC + off), val);
                     }
                 }
+
+                // Online-softmax update + rescale O + unnormalized P
+                for u in 0..mr {
+                    let srow = &mut tile_scores[u * BC..u * BC + bc_pad16];
+                    for s in &mut srow[valid..bc_pad16] {
+                        *s = f32::NEG_INFINITY;
+                    }
+                    let mut mx = neg_inf;
+                    for j in (0..bc_pad16).step_by(16) {
+                        mx = _mm512_max_ps(mx, _mm512_loadu_ps(srow.as_ptr().add(j)));
+                    }
+                    let blk_max = _mm512_reduce_max_ps(mx);
+                    let m_new = m_prev[u].max(blk_max);
+                    if kb > 0 && m_new > m_prev[u] {
+                        let alpha = (m_prev[u] - m_new).exp();
+                        let alpha_v = _mm512_set1_ps(alpha);
+                        l_prev[u] *= alpha;
+                        for v_reg in &mut o[u] {
+                            *v_reg = _mm512_mul_ps(*v_reg, alpha_v);
+                        }
+                    }
+                    m_prev[u] = m_new;
+                    let m_new_v = _mm512_set1_ps(m_new);
+                    let mut sum_v = _mm512_setzero_ps();
+                    for j in (0..bc_pad16).step_by(16) {
+                        let e = exp512_ps(_mm512_sub_ps(_mm512_loadu_ps(srow.as_ptr().add(j)), m_new_v));
+                        _mm512_storeu_ps(srow.as_mut_ptr().add(j), e);
+                        sum_v = _mm512_add_ps(sum_v, e);
+                    }
+                    l_prev[u] += _mm512_reduce_add_ps(sum_v);
+                }
+
+                // O += P_block * V_block (const 0..6 loop keeps 24 ZMMs in regs)
+                let sp_ptrs: [*const f32; 6] =
+                    std::array::from_fn(|u| tile_scores.as_ptr().add(u * BC));
+                if mr == 6 {
+                    for t in 0..valid {
+                        let vp = sc.vf.as_ptr().add((kb + t) * HP);
+                        let v: [__m512; V_BLOCKS] =
+                            std::array::from_fn(|j| _mm512_loadu_ps(vp.add(j * 16)));
+                        for u in 0..6 {
+                            let w = _mm512_set1_ps(*sp_ptrs[u].add(t));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_fmadd_ps(w, v[j], o[u][j]);
+                            }
+                        }
+                    }
+                } else {
+                    for t in 0..valid {
+                        let vp = sc.vf.as_ptr().add((kb + t) * HP);
+                        let v: [__m512; V_BLOCKS] =
+                            std::array::from_fn(|j| _mm512_loadu_ps(vp.add(j * 16)));
+                        for u in 0..mr {
+                            let w = _mm512_set1_ps(*sp_ptrs[u].add(t));
+                            for j in 0..V_BLOCKS {
+                                o[u][j] = _mm512_fmadd_ps(w, v[j], o[u][j]);
+                            }
+                        }
+                    }
+                }
+                kb += BC;
             }
+
+            // Final normalize & write
             for (u, row_o) in o.iter().enumerate().take(mr) {
+                let inv_l = _mm512_set1_ps(1.0 / l_prev[u]);
                 let op = dst_ptr.add((r + u) * width + head_offset);
                 for (j, &val) in row_o.iter().enumerate().take(V_BLOCKS) {
+                    let scaled = _mm512_mul_ps(val, inv_l);
                     let c = j * 16;
                     if c + 16 <= H {
-                        _mm512_storeu_ps(op.add(c), val);
+                        _mm512_storeu_ps(op.add(c), scaled);
                     } else {
-                        _mm512_mask_storeu_ps(op.add(c), h_mask, val);
+                        _mm512_mask_storeu_ps(op.add(c), h_mask, scaled);
                     }
                 }
             }

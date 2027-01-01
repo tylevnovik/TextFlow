@@ -547,7 +547,7 @@ mod tests {
             (64, true),
         ] {
             let d = h * 2;
-            for &n in &[1usize, 3, 16, 33, 128] {
+            for &n in &[1usize, 3, 16, 33, 64, 128] {
                 let data: Vec<f32> = (0..n * 3 * d)
                     .map(|i| ((i * 23 % 127) as f32 - 63.) / 80.)
                     .collect();
@@ -575,6 +575,62 @@ mod tests {
                     );
                 }
             }
+        }
+        // Verify odd multi-block online-softmax (n=513 crosses 4 BC=128 blocks + tail 1).
+        let h = 64usize;
+        let d = h * 2;
+        let n = 513usize;
+        let data: Vec<f32> = (0..n * 3 * d)
+            .map(|i| ((i * 23 % 127) as f32 - 63.) / 80.)
+            .collect();
+        let sampled_rows = [0usize, 1, 5, 6, 256, 512];
+        let ref_rows: Vec<(usize, Vec<f32>)> = sampled_rows
+            .iter()
+            .map(|&r| {
+                let mut out = vec![0.0f32; d];
+                let scale = (h as f32).sqrt().recip();
+                for j in 0..d {
+                    let hoff = (j / h) * h;
+                    let mut exps = Vec::with_capacity(n);
+                    let mut mx = f32::NEG_INFINITY;
+                    for t in 0..n {
+                        let mut dot = 0.0f32;
+                        for c in 0..h {
+                            dot += data[r * 3 * d + 2 * d + hoff + c] * data[t * 3 * d + hoff + c];
+                        }
+                        let s = dot * scale;
+                        mx = mx.max(s);
+                        exps.push(s);
+                    }
+                    let sum: f32 = exps.iter().map(|s| (s - mx).exp()).sum();
+                    let mut acc = 0.0f32;
+                    for t in 0..n {
+                        acc += ((exps[t] - mx).exp() / sum) * data[t * 3 * d + d + hoff + (j - hoff)];
+                    }
+                    out[j] = acc;
+                }
+                (r, out)
+            })
+            .collect();
+        for quantize in [false, true] {
+            let attn = Attention::new(Profile {
+                width: d,
+                heads: 2,
+                depth: 1,
+                roberta: false,
+                scale_qk: false,
+                cls: false,
+                quantize,
+            });
+            let actual = attn.run(&[(0, n)], &data, None, n * d).unwrap();
+            let tol = if quantize { 1e-2 } else { 3e-6 };
+            let mut max_err = 0.0f32;
+            for (r, ref_row) in &ref_rows {
+                for (a, b) in actual[r * d..(r + 1) * d].iter().zip(ref_row) {
+                    max_err = max_err.max((a - b).abs());
+                }
+            }
+            assert!(max_err < tol, "n=513 q={quantize} max_err={max_err}");
         }
     }
 

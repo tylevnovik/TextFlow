@@ -353,3 +353,195 @@ fn vnni_fused_gelu_ranges_match_standalone_quantize() -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn avx2_fma_and_avx2_i8_single_pass_match_reference_with_extremes() -> Result<()> {
+    // Direct tests on AVX2+FMA and saturation-free single-pass AVX2 I8 (no 7-bit split).
+    if avx2_f32::Packed::supported(64, 64) {
+        for (k, n, m) in [(64, 64, 1), (128, 96, 13), (1024, 64, 49)] {
+            let weights: Vec<f32> = (0..k * n)
+                .map(|i| (((i * 37) % 211) as f32 - 105.0) * 0.005)
+                .collect();
+            let bias: Vec<f32> = (0..n).map(|i| (i as f32 * 0.01) - 0.5).collect();
+            let x: Vec<f32> = (0..m * k)
+                .map(|i| (((i * 53) % 199) as f32 - 99.0) * 0.02)
+                .collect();
+            let packed = avx2_f32::Packed::new(k, &weights, n);
+            let mut out = vec![f32::NAN; m * n];
+            packed.run_into(&x, &bias, &mut out, false)?;
+            let mut out_par = vec![f32::NAN; m * n];
+            pool(3).install(|| packed.run_into(&x, &bias, &mut out_par, true))?;
+            assert_eq!(out, out_par);
+            let mut out_gelu = vec![f32::NAN; m * n];
+            packed.run_into_gelu(&x, &bias, &mut out_gelu, false)?;
+            for r in [0, m - 1] {
+                for j in [0, 15, n - 1] {
+                    let mut acc = bias[j];
+                    for d in 0..k {
+                        acc += x[r * k + d] * weights[j * k + d];
+                    }
+                    assert!((out[r * n + j] - acc).abs() < 2e-4);
+                    let mut g = [acc];
+                    Gelu {}.map_mut(&mut g);
+                    assert!((out_gelu[r * n + j] - g[0]).abs() < 2e-4);
+                }
+            }
+            let mut bad = x.clone();
+            let last = bad.len() - 1;
+            bad[last] = f32::NAN;
+            assert!(packed.run_into(&bad, &bias, &mut out, false).is_err());
+        }
+    }
+
+    if avx2_i8::PackedAvx2::supported(64, 64) {
+        // Test worst-case saturation values (u8=255, i8=-128) across KC=128 pairs boundary.
+        for (k, n, m) in [(4, 32, 1), (36, 96, 7), (512, 64, 53)] {
+            let weights: Vec<i8> = (0..k * n)
+                .map(|i| match i / k {
+                    0 => 127i8,
+                    1 => -128,
+                    _ => ((17 * i + 13 * (i / k)) % 256) as i8,
+                })
+                .collect();
+            let scales: Vec<f32> = (0..n).map(|i| ((i % 13 + 1) as f32) / 391.).collect();
+            let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.01 - 0.1).collect();
+            let mut q = QuantBuf::default();
+            q.prepare(m, k);
+            for (i, v) in q.codes.iter_mut().enumerate() {
+                *v = match i % k {
+                    0 => 0,
+                    1..=5 => 255,
+                    _ => ((i * 23) % 256) as u8,
+                };
+            }
+            for (r, z) in q.zeros.iter_mut().enumerate() {
+                *z = [0u8, 137, 255, 128][r % 4];
+            }
+            for (r, s) in q.scales.iter_mut().enumerate() {
+                *s = [0.125f32, 1.0, 0.25, 0.5][r % 4];
+            }
+            let packed = avx2_i8::PackedAvx2::new(k, &weights, scales.clone());
+            let mut actual = vec![f32::NAN; m * n];
+            packed.run(&q, &bias, &mut actual, false);
+            let mut actual_par = vec![f32::NAN; m * n];
+            pool(3).install(|| packed.run(&q, &bias, &mut actual_par, true));
+            assert_eq!(actual, actual_par);
+            for r in 0..m {
+                for j in 0..n {
+                    let mut dot = 0i32;
+                    for d in 0..k {
+                        let a = i32::from(q.codes[r * k + d]) - i32::from(q.zeros[r]);
+                        dot += a * i32::from(weights[j * k + d]);
+                    }
+                    let exp = (dot as f32 * q.scales[r]) * scales[j] + bias[j];
+                    assert_eq!(
+                        actual[r * n + j].to_bits(),
+                        exp.to_bits(),
+                        "avx2i8 mismatch ({k},{n},{m}) at ({r},{j})"
+                    );
+                }
+            }
+        }
+    }
+
+    // Verify BLIS MC/KC blocking on BGE-M3 dimensions (k=1024, 4096) for AVX-512 FP32 & VNNI.
+    if avx512_f32::Packed::supported(1024, 1024) {
+        for (k, n, m) in [(1024, 64, 52), (4096, 64, 19), (1024, 96, 2)] {
+            let weights: Vec<f32> = (0..k * n)
+                .map(|i| (((i * 31) % 197) as f32 - 98.0) * 0.002)
+                .collect();
+            let bias: Vec<f32> = (0..n).map(|i| i as f32 * 0.01).collect();
+            let x: Vec<f32> = (0..m * k)
+                .map(|i| (((i * 19) % 193) as f32 - 96.0) * 0.01)
+                .collect();
+            let l = Linear::new(k, Matrix::F32(weights.clone()), bias.clone(), false)?;
+            let mut out = vec![f32::NAN; m * n];
+            l.run_into(&x, &mut out)?;
+            for r in [0, m - 1] {
+                for j in [0, n - 1] {
+                    let mut acc = bias[j];
+                    for d in 0..k {
+                        acc += x[r * k + d] * weights[j * k + d];
+                    }
+                    assert!((out[r * n + j] - acc).abs() < 1e-3);
+                }
+            }
+            let mut bad = x;
+            bad[k * (m / 2) + k - 1] = f32::INFINITY;
+            assert!(l.run_into(&bad, &mut out).is_err());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn non_avx512_dispatch_selects_avx2_kernels_without_split() -> Result<()> {
+    if !avx2_f32::avx2_fma_supported() || !avx2_i8::PackedAvx2::supported(64, 64) {
+        return Ok(());
+    }
+    let k = 64;
+    let n = 64;
+    let weights_f = vec![0.1f32; k * n];
+    let bias = vec![0.0f32; n];
+    let f_kernel = Kernel::Avx2F32(avx2_f32::Packed::new(k, &weights_f, n));
+    let f_lin = Linear {
+        input: k,
+        bias: bias.clone(),
+        kernel: f_kernel,
+    };
+    assert_eq!(f_lin.kernel_name(), "avx2fma");
+
+    let weights_i = vec![127i8; k * n];
+    let scales = vec![0.01f32; n];
+    let i_lin = Linear {
+        input: k,
+        bias,
+        kernel: Kernel::Avx2I8(avx2_i8::PackedAvx2::new(k, &weights_i, scales)),
+    };
+    assert_eq!(i_lin.kernel_name(), "avx2i8");
+    assert!(i_lin.is_vnni());
+    Ok(())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn vnni_fused_run_gelu_quantize_matches_separate_1t_and_3t() -> Result<()> {
+    let (k, n, m) = (1024usize, 4096usize, 53usize);
+    if !vnni::Packed::supported(k, n) {
+        return Ok(());
+    }
+    let weights: Vec<i8> = (0..k * n)
+        .map(|i| (((i * 29 + 7) % 200) as i32 - 100) as i8)
+        .collect();
+    let scales: Vec<f32> = (0..n).map(|i| ((i % 13 + 1) as f32) / 512.0).collect();
+    let bias: Vec<f32> = (0..n).map(|i| (i as f32 * 0.001) - 1.0).collect();
+    let x: Vec<f32> = (0..m * k)
+        .map(|i| (((i * 41) % 193) as f32 - 96.0) * 0.04)
+        .collect();
+    let mut q_in = QuantBuf::default();
+    q_in.fill(&x, k, false)?;
+    let packed = vnni::Packed::new(k, &weights, scales);
+
+    let mut ff_sep = vec![0.0f32; m * n];
+    packed.run(&q_in, &bias, &mut ff_sep, false);
+    apply_gelu(&mut ff_sep, false);
+    let mut q_sep = QuantBuf::default();
+    q_sep.fill(&ff_sep, n, false)?;
+
+    let mut ff_1t = vec![0.0f32; m * n];
+    let mut q_1t = QuantBuf::default();
+    packed.run_gelu_quantize(&q_in, &bias, &mut ff_1t, &mut q_1t, false)?;
+    assert_eq!(q_1t.zeros, q_sep.zeros);
+    assert_eq!(q_1t.scales, q_sep.scales);
+    assert_eq!(q_1t.codes, q_sep.codes);
+
+    let mut ff_3t = vec![0.0f32; m * n];
+    let mut q_3t = QuantBuf::default();
+    pool(3).install(|| packed.run_gelu_quantize(&q_in, &bias, &mut ff_3t, &mut q_3t, true))?;
+    assert_eq!(q_3t.zeros, q_sep.zeros);
+    assert_eq!(q_3t.scales, q_sep.scales);
+    assert_eq!(q_3t.codes, q_sep.codes);
+    Ok(())
+}

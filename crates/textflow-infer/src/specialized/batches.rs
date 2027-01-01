@@ -45,12 +45,24 @@ struct Bucket {
     cost: usize,
 }
 
-fn lpt_buckets(rows: &[Encoded], indices: &[usize], threads: usize) -> (Vec<Bucket>, bool) {
+const MAX_WIDE_T1_TOKENS: usize = 384;
+
+fn lpt_buckets(
+    rows: &[Encoded],
+    indices: &[usize],
+    threads: usize,
+    width: usize,
+) -> (Vec<Bucket>, bool) {
     if indices.is_empty() {
         return (Vec::new(), false);
     }
     let count = indices.len();
     if threads <= 1 || count == 1 {
+        let token_limit = if width >= 1024 {
+            MAX_WIDE_T1_TOKENS
+        } else {
+            PADDED_TOKENS
+        };
         let mut buckets = Vec::new();
         let mut cur = Bucket {
             indices: Vec::new(),
@@ -62,7 +74,7 @@ fn lpt_buckets(rows: &[Encoded], indices: &[usize], threads: usize) -> (Vec<Buck
             let n = rows[idx].len();
             let c = n * n;
             if !cur.indices.is_empty()
-                && (cur.tokens + n > PADDED_TOKENS || cur.cells + c > ATTENTION_CELLS)
+                && (cur.tokens + n > token_limit || cur.cells + c > ATTENTION_CELLS)
             {
                 buckets.push(cur);
                 cur = Bucket {
@@ -201,6 +213,7 @@ impl Encoder {
             rows,
             &valid,
             dispatch.map_or(1, rayon::ThreadPool::current_num_threads),
+            self.profile.width,
         );
         if intra_parallel {
             let run_one = |bucket: &Bucket| -> Result<Vec<(usize, Prediction)>> {
@@ -265,24 +278,51 @@ mod tests {
             .map(|n| row(n, false))
             .collect();
         let indices: Vec<_> = (0..rows.len()).collect();
-        let (buckets, intra) = lpt_buckets(&rows, &indices, 4);
+        let (buckets, intra) = lpt_buckets(&rows, &indices, 4, 384);
         assert!(!intra);
         assert_eq!(buckets.len(), 4);
         let covered: usize = buckets.iter().map(|b| b.indices.len()).sum();
         assert_eq!(covered, rows.len());
 
         let long_rows = [row(130, false), row(140, false)];
-        let (buckets, intra) = lpt_buckets(&long_rows, &[0, 1], 6);
+        let (buckets, intra) = lpt_buckets(&long_rows, &[0, 1], 6, 384);
         assert!(intra);
         assert_eq!(buckets.len(), 1);
         assert_eq!(buckets[0].indices.len(), 2);
     }
 
     #[test]
+    fn wide_model_bounds_single_thread_buckets_and_keeps_multithread_inter_parallel() {
+        let rows: Vec<_> = (0..32).map(|i| row(64 + (i % 7) * 20, false)).collect();
+        let indices: Vec<_> = (0..rows.len()).collect();
+        let (buckets, intra) = lpt_buckets(&rows, &indices, 6, 1024);
+        assert!(!intra);
+        assert!(buckets.len() >= 2 && buckets.len() <= rows.len());
+        let mut seen: Vec<usize> = buckets.iter().flat_map(|b| b.indices.iter().copied()).collect();
+        seen.sort_unstable();
+        assert_eq!(seen, indices);
+
+        let (t1_buckets, t1_intra) = lpt_buckets(&rows, &indices, 1, 1024);
+        assert!(!t1_intra);
+        assert!(t1_buckets.len() >= 2);
+        assert!(
+            t1_buckets
+                .iter()
+                .all(|b| b.tokens <= MAX_WIDE_T1_TOKENS && b.cells <= ATTENTION_CELLS)
+        );
+        let mut t1_seen: Vec<usize> = t1_buckets
+            .iter()
+            .flat_map(|b| b.indices.iter().copied())
+            .collect();
+        t1_seen.sort_unstable();
+        assert_eq!(t1_seen, indices);
+    }
+
+    #[test]
     fn single_thread_large_batch_splits_into_valid_buckets_and_terminates() {
         let rows: Vec<_> = (0..40).map(|_| row(300, false)).collect();
         let indices: Vec<_> = (0..rows.len()).collect();
-        let (buckets, intra) = lpt_buckets(&rows, &indices, 1);
+        let (buckets, intra) = lpt_buckets(&rows, &indices, 1, 384);
         assert!(!intra);
         assert!(buckets.len() >= 2);
         assert!(
