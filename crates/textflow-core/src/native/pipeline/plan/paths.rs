@@ -16,7 +16,7 @@ pub(super) const PREP: [&str; 5] = [
 ];
 const TOKEN: [&str; 3] = ["tokenize", "apply_dictionary_rules", "filter_terms"];
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Streams {
     pub source: HashMap<String, usize>,
     pub owners: Vec<(usize, usize)>,
@@ -194,7 +194,7 @@ impl Plan {
         self.streams.source.get(&node.node_id).copied().unwrap_or(1)
     }
 
-    pub(super) fn compile_routes(&mut self) -> Result<()> {
+    pub(super) fn compile_routes(&mut self, prefixes: &mut incremental::Prefixes) -> Result<()> {
         let paths = self.paths()?;
         let mut ordinals = HashMap::new();
         let mut chosen = HashMap::new();
@@ -224,7 +224,7 @@ impl Plan {
                 || endpoint_node.label.clone(),
                 |id| self.node_by_id(id).label.clone(),
             );
-            let child = Plan::compile(self.subgraph(&path))?;
+            let child = Plan::lower(CheckedGraph::new(self.subgraph(&path))?, prefixes)?;
             let mut bindings = vec![];
             let mut ordered = path.analytics.into_iter().collect::<Vec<_>>();
             ordered.sort_by_key(|&i| {

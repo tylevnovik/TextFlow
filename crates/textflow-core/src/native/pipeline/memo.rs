@@ -84,8 +84,7 @@ impl Analysis {
         // reissue cache already owns any independently packed output bytes.
         let tables = std::mem::take(&mut report.tables);
         let mut budget = Budget((8usize << 20).checked_sub(tables.group_index_bytes())?);
-        serde_json::to_writer(&mut budget, &tables.document_changes).ok()?;
-        serde_json::to_writer(&mut budget, &tables).ok()?;
+        budget.tables(&tables)?;
         serde_json::to_writer(&mut budget, &report).ok()?;
         let mut report = report.clone();
         report.tables = tables;
@@ -300,6 +299,154 @@ pub(super) fn annotate(trace: &mut Value, source: &str, plan: &Plan) {
 
 // Count serialized metadata without materializing a second representation.
 struct Budget(usize);
+
+pub(super) fn fits(value: &impl serde::Serialize, limit: usize) -> bool {
+    serde_json::to_writer(Budget(limit), value).is_ok()
+}
+impl Budget {
+    fn charge(&mut self, size: usize) -> Option<()> {
+        self.0 = self.0.checked_sub(size)?;
+        Some(())
+    }
+
+    fn allocation<T>(&mut self, rows: &Vec<T>) -> Option<()> {
+        self.charge(rows.capacity().checked_mul(size_of::<T>())?)
+    }
+
+    // Count typed buffers directly, including spare capacity. An Arc shared
+    // between rows is conservatively charged per reference. Keep the bounded
+    // writer for dynamic projections and opaque secondary instances.
+    fn tables(&mut self, t: &textflow_compute::Tables) -> Option<()> {
+        macro_rules! rows {
+            ($field:ident, $row:ident, $($cost:expr),+ $(,)?) => {{
+                self.allocation(&t.$field)?;
+                for $row in &t.$field {
+                    $(self.charge($cost)?;)+
+                }
+            }};
+        }
+        let optional = |s: &Option<std::sync::Arc<str>>| s.as_ref().map_or(0, |s| s.len());
+        rows!(frequency_table, r, r.term.capacity());
+        rows!(
+            term_document_table,
+            r,
+            r.term.len(),
+            r.doc_id.len(),
+            r.title.len(),
+            r.source.len()
+        );
+        rows!(term_year_table, r, r.term.len());
+        rows!(cooccurrence_table, r, r.term_a.len(), r.term_b.len());
+        rows!(
+            similarity_table,
+            r,
+            r.doc_id_a.len(),
+            r.doc_id_b.len(),
+            r.title_a.len(),
+            r.title_b.len(),
+            optional(&r.institution_a),
+            optional(&r.institution_b)
+        );
+        rows!(selected_feature_terms, r, r.term.capacity());
+        rows!(keyword_result, r, r.keyword.len(), optional(&r.doc_id));
+        rows!(
+            institution_keyword_cooccurrence,
+            r,
+            r.institution.len(),
+            r.keyword.len()
+        );
+        rows!(
+            clustering_result,
+            r,
+            r.doc_id.len(),
+            r.title.len(),
+            r.source.len(),
+            optional(&r.institution),
+            r.topic_label.len()
+        );
+        rows!(
+            keyword_cluster_result,
+            r,
+            r.term.capacity(),
+            r.topic_label.len()
+        );
+        rows!(
+            topic_summary_table,
+            r,
+            r.topic_label.len(),
+            r.top_terms.capacity()
+        );
+        for d in t
+            .topic_summary_table
+            .iter()
+            .filter_map(|r| r.diagnostics.as_ref())
+        {
+            self.charge(d.original_topic_label.len())?;
+            self.charge(d.topic_year_counts.capacity())?;
+        }
+        rows!(
+            institution_topic_cooccurrence,
+            r,
+            r.institution.len(),
+            r.topic_label.len()
+        );
+        for r in &t.institution_topic_cooccurrence {
+            self.allocation(&r.representative_terms)?;
+            for term in &r.representative_terms {
+                self.charge(term.len())?;
+            }
+        }
+        rows!(
+            audit_table,
+            r,
+            r.doc_id.len(),
+            r.source_term.capacity(),
+            r.target_term.as_ref().map_or(0, String::capacity),
+            r.rule_type.len(),
+            r.rule_key.capacity(),
+            r.rule_entry_id.capacity(),
+            r.action.len()
+        );
+        rows!(filtered_documents, r, r.doc_id.len());
+        for r in &t.filtered_documents {
+            for words in [&r.filtered_tokens, &r.phrase_hits] {
+                self.allocation(words)?;
+                for word in words {
+                    self.charge(word.capacity())?;
+                }
+            }
+        }
+        serde_json::to_writer(
+            self,
+            &(
+                &t.document_changes,
+                &t.extra,
+                &t.instances,
+                &t.declared_columns,
+            ),
+        )
+        .ok()
+    }
+}
+
+#[test]
+fn analysis_budget_counts_empty_reserved_buffers_and_nested_tokens() {
+    let tables = textflow_compute::Tables {
+        frequency_table: Vec::with_capacity(256),
+        ..Default::default()
+    };
+    assert!(Budget(512).tables(&tables).is_none());
+    let mut tables = textflow_compute::Tables::default();
+    tables.filtered_documents.push(textflow_compute::TokenRow {
+        doc_id: "one".into(),
+        year: None,
+        filtered_tokens: vec![String::with_capacity(4096)],
+        phrase_hits: vec![],
+    });
+    assert!(Budget(2048).tables(&tables).is_none());
+    assert!(Budget(8192).tables(&tables).is_some());
+}
+
 impl Write for Budget {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.0 = self

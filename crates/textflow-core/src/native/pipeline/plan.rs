@@ -4,6 +4,8 @@
 mod analysis;
 mod branches;
 mod checked;
+mod incremental;
+pub(super) use incremental::Compilation;
 pub(super) mod dictionary;
 #[cfg(test)]
 mod parameter_tests;
@@ -191,9 +193,58 @@ impl CompileState {
 pub(super) fn is_table_step(n: &Node) -> bool {
     paths::table(n)
 }
+impl CheckedGraph {
+    fn tuning_active(&self, node: &Node, key: &str) -> bool {
+        use crate::workflow::{ParameterState, parameter_state, registry};
+        let kind = node.node_type.as_str();
+        let get = |k: &str| {
+            if kind == "institution_topic_analysis" && k == "institution_topic_basis" {
+                if self
+                    .producer_of(node, "document_cluster_table_in")
+                    .is_some()
+                {
+                    return "document_members";
+                }
+                if node.early_analysis_input() {
+                    return "refit";
+                }
+            }
+            match node
+                .config
+                .get(k)
+                .or_else(|| registry().get(kind)?.parameter(k).map(|p| &p.default_value))
+            {
+                Some(Value::Bool(true)) => "true",
+                Some(Value::Bool(false)) => "false",
+                Some(Value::String(s)) => s.as_str(),
+                _ => "",
+            }
+        };
+        parameter_state(kind, key, get) == ParameterState::Shown
+    }
+}
+
+macro_rules! read_options {
+    ($plan:expr, $options:ident, $kind:literal, $($field:ident),+ $(,)?) => {{
+        let config = $plan.config($kind);
+        $(
+            if let Some(value) = config.get(stringify!($field)) {
+                $options.$field = serde_json::from_value(value.clone())
+                    .context(concat!("流程参数格式错误 · ", $kind, ".", stringify!($field)))?;
+            }
+        )+
+    }};
+}
+
 impl Plan {
     pub fn compile(graph: Workflow) -> Result<Self> {
-        let checked = CheckedGraph::new(graph)?;
+        Self::lower(
+            CheckedGraph::new(graph)?,
+            &mut incremental::Prefixes::default(),
+        )
+    }
+
+    fn lower(checked: CheckedGraph, prefixes: &mut incremental::Prefixes) -> Result<Self> {
         let CompileState {
             kinds,
             separate_passes,
@@ -235,12 +286,17 @@ impl Plan {
         // Sampling a token stream both before and after a filter creates two
         // paths even if each processing operator appears only once.
         if multiple_inputs || plan.endpoints().len() > 1 {
-            plan.compile_routes()?;
-        } else if separate_passes {
-            plan.compile_passes()?;
+            plan.compile_routes(prefixes)?;
         } else {
-            plan.validate()?;
-            plan.options = plan.configure()?;
+            if !separate_passes {
+                plan.validate()?;
+            }
+            let preparation = prefixes.prepare(&plan)?;
+            if separate_passes {
+                plan.compile_passes(&preparation)?;
+            } else {
+                plan.options = plan.configure(preparation)?;
+            }
         }
         plan.bind_tables()?;
         textflow_compute::validate_options(&plan.options)?;
@@ -553,41 +609,138 @@ impl Plan {
         Ok(())
     }
     fn tuning(&self) -> Result<textflow_compute::AnalysisTuning> {
-        use crate::workflow::{ParameterState, parameter_state, registry};
-        let documents = self
-            .producer("institution_topic_analysis", "document_cluster_table_in")
-            .is_some();
-        let early = self
-            .node("institution_topic_analysis")
-            .is_some_and(Node::early_analysis_input);
         textflow_compute::AnalysisTuning::from_active_nodes(
             |kind| self.config(kind),
-            |kind, key| {
-                let get =
-                    |k: &str| {
-                        if kind == "institution_topic_analysis" && k == "institution_topic_basis" {
-                            if documents {
-                                return "document_members";
-                            }
-                            if early {
-                                return "refit";
-                            }
-                        }
-                        match self.config(kind).get(k).or_else(|| {
-                            registry().get(kind)?.parameter(k).map(|p| &p.default_value)
-                        }) {
-                            Some(Value::Bool(true)) => "true",
-                            Some(Value::Bool(false)) => "false",
-                            Some(Value::String(s)) => s.as_str(),
-                            _ => "",
-                        }
-                    };
-                parameter_state(kind, key, get) == ParameterState::Shown
-            },
+            |kind, key| self.node(kind).is_some_and(|n| self.tuning_active(n, key)),
         )
     }
 
-    fn configure(&self) -> Result<Options> {
+    // Only copy fields owned by this node. Unknown project settings cannot
+    // switch on an operator or override a sibling's configuration.
+    fn preparation(&self) -> Result<Options> {
+        let mut o = Options::default();
+        // A dictionary veto takes precedence even over a malformed dormant
+        // value in an old draft. Do not parse disabled controls.
+        macro_rules! dictionary_options {
+            ($kind:literal, $($field:ident),+) => {{
+                let config = self.config($kind);
+                let dictionary = self.config("dictionary_input");
+                $(
+                    if !self.has($kind) || dictionary[stringify!($field)] == false {
+                        o.$field = false;
+                    } else if let Some(value) = config.get(stringify!($field)) {
+                        o.$field = serde_json::from_value(value.clone())
+                            .context(concat!("流程参数格式错误 · ", $kind, ".", stringify!($field)))?;
+                    }
+                )+
+            }};
+        }
+        // Preserve legacy snapshots and the old omitted-boolean defaults.
+        if self.has("tokenize") && self.config("tokenize").get("phrase_matching").is_none() {
+            o.phrase_matching = textflow_compute::PhraseMatching::Legacy;
+        }
+        read_options!(
+            self,
+            o,
+            "clean_text",
+            strip_html,
+            strip_urls,
+            strip_email,
+            strip_phone,
+            strip_control_chars,
+            lowercase_english,
+            full_half_width_normalize,
+            remove_emoji,
+            normalize_punctuation,
+            normalize_whitespace,
+            remove_special_chars
+        );
+        if !self.has("clean_text") {
+            o.strip_html = false;
+            o.strip_urls = false;
+            o.lowercase_english = false;
+            o.full_half_width_normalize = false;
+            o.normalize_punctuation = false;
+            o.normalize_whitespace = false;
+        }
+        read_options!(
+            self,
+            o,
+            "normalize_text",
+            convert_traditional_to_simplified,
+            normalize_numbers,
+            normalize_time_expr,
+            normalization_order
+        );
+        dictionary_options!("normalize_text", apply_regex_rules);
+        read_options!(
+            self,
+            o,
+            "tokenize",
+            preserve_domain_phrases,
+            phrase_matching,
+            protect_negations,
+            english_lemma,
+            lemma_exceptions_text,
+            language_mode,
+            tokenizer_backend,
+            preserve_english_case,
+            keep_original_order,
+            split_hyphenated_terms,
+            split_slash_terms,
+            normalize_camel_case,
+            min_token_length_before_filter,
+            enable_ngrams,
+            ngram_min,
+            ngram_max
+        );
+        dictionary_options!("tokenize", use_custom_lexicon, use_phrase_lexicon);
+        if !self.has("tokenize") {
+            o.preserve_domain_phrases = false;
+            o.split_hyphenated_terms = false;
+            o.normalize_camel_case = false;
+        }
+        read_options!(
+            self,
+            o,
+            "apply_dictionary_rules",
+            conflict_resolution,
+            check_rewritten_stopwords
+        );
+        dictionary_options!(
+            "apply_dictionary_rules",
+            apply_standard_terms,
+            apply_synonym_map,
+            apply_near_synonym_map,
+            apply_stopwords,
+            apply_exclusion_terms
+        );
+        read_options!(
+            self,
+            o,
+            "filter_terms",
+            min_token_length,
+            max_token_length,
+            min_term_frequency,
+            min_document_frequency,
+            filter_numeric_tokens,
+            filter_by_pos,
+            keep_single_char_important_terms
+        );
+        if !self.has("filter_terms") {
+            o.keep_single_char_important_terms = false;
+        }
+        self.compile_branches(&mut o)?;
+        o.first_match =
+            field(self.config("normalize_text"), "regex_rule_priority") == "first_match";
+        if !self.has("filter_terms") {
+            o.min_token_length = 1;
+            o.min_term_frequency = 1;
+        }
+        Ok(o)
+    }
+
+    fn configure(&self, mut o: Options) -> Result<Options> {
         fn limit(v: &Value) -> Result<Option<usize>> {
             if v.is_null() || v == "all" {
                 return Ok(None);
@@ -600,133 +753,28 @@ impl Plan {
             ensure!(size > 0, "特征词数量必须为正数");
             Ok(Some(size))
         }
-        let mut base = serde_json::to_value(Options::default())?;
-        // Old graph snapshots had substring protection and an ASCII word
-        // stream. New nodes explicitly store their profile in the catalog.
-        if self.has("tokenize") && self.config("tokenize").get("phrase_matching").is_none() {
-            base["phrase_matching"] = "legacy".into();
+        read_options!(
+            self,
+            o,
+            "cooccurrence_analysis",
+            cooccurrence_window,
+            min_cooccurrence
+        );
+        read_options!(self, o, "keyword_extraction", top_k_per_doc, top_k_project);
+        if let Some(method) = self.config("keyword_extraction").get("keyword_method")
+            && method != "engine"
+        {
+            o.keyword_method =
+                serde_json::from_value(method.clone()).context("流程参数格式错误")?;
         }
-        // Project parameters never get to turn an unrelated operator on.
-        for (kind, names) in [
-            (
-                "clean_text",
-                &[
-                    "strip_html",
-                    "strip_urls",
-                    "strip_email",
-                    "strip_phone",
-                    "strip_control_chars",
-                    "lowercase_english",
-                    "full_half_width_normalize",
-                    "remove_emoji",
-                    "normalize_punctuation",
-                    "normalize_whitespace",
-                    "remove_special_chars",
-                ][..],
-            ),
-            (
-                "normalize_text",
-                &[
-                    "convert_traditional_to_simplified",
-                    "normalize_numbers",
-                    "normalize_time_expr",
-                    "normalization_order",
-                    "apply_regex_rules",
-                ],
-            ),
-            (
-                "tokenize",
-                &[
-                    "use_custom_lexicon",
-                    "use_phrase_lexicon",
-                    "preserve_domain_phrases",
-                    "phrase_matching",
-                    "protect_negations",
-                    "english_lemma",
-                    "lemma_exceptions_text",
-                    "language_mode",
-                    "tokenizer_backend",
-                    "preserve_english_case",
-                    "keep_original_order",
-                    "split_hyphenated_terms",
-                    "split_slash_terms",
-                    "normalize_camel_case",
-                    "min_token_length_before_filter",
-                    "enable_ngrams",
-                    "ngram_min",
-                    "ngram_max",
-                ],
-            ),
-            (
-                "apply_dictionary_rules",
-                &[
-                    "conflict_resolution",
-                    "check_rewritten_stopwords",
-                    "apply_standard_terms",
-                    "apply_synonym_map",
-                    "apply_near_synonym_map",
-                    "apply_stopwords",
-                    "apply_exclusion_terms",
-                ],
-            ),
-            (
-                "filter_terms",
-                &[
-                    "min_token_length",
-                    "max_token_length",
-                    "min_term_frequency",
-                    "min_document_frequency",
-                    "filter_numeric_tokens",
-                    "filter_by_pos",
-                    "keep_single_char_important_terms",
-                ],
-            ),
-            (
-                "cooccurrence_analysis",
-                &["cooccurrence_window", "min_cooccurrence"],
-            ),
-            (
-                "keyword_extraction",
-                &["keyword_method", "top_k_per_doc", "top_k_project"],
-            ),
-            (
-                "similarity_analysis",
-                &["similarity_method", "min_similarity", "similarity_top_k"],
-            ),
-        ] {
-            for &name in names {
-                if let Some(v) = self.config(kind).get(name) {
-                    base[name] = v.clone();
-                } else if !self.has(kind) && base[name].is_boolean() {
-                    base[name] = false.into();
-                }
-            }
-        }
-        for name in [
-            "use_custom_lexicon",
-            "use_phrase_lexicon",
-            "apply_regex_rules",
-            "apply_standard_terms",
-            "apply_synonym_map",
-            "apply_near_synonym_map",
-            "apply_stopwords",
-            "apply_exclusion_terms",
-        ] {
-            if self.config("dictionary_input")[name] == false {
-                base[name] = false.into();
-            }
-        }
-        if base["keyword_method"] == "engine" {
-            base["keyword_method"] = "tfidf".into();
-        }
-        let mut o: Options = serde_json::from_value(base).context("流程参数格式错误")?;
-        self.compile_branches(&mut o)?;
-        o.first_match =
-            field(self.config("normalize_text"), "regex_rule_priority") == "first_match";
-        if !self.has("filter_terms") {
-            o.min_token_length = 1;
-            o.min_term_frequency = 1;
-        }
+        read_options!(
+            self,
+            o,
+            "similarity_analysis",
+            similarity_method,
+            min_similarity,
+            similarity_top_k
+        );
         o.tuning = self.tuning()?;
         o.frequency = self.has("frequency_statistics");
         o.term_document = self.has("term_document_analysis");

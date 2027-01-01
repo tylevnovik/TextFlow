@@ -16,6 +16,8 @@ pub struct CheckedGraph {
     pub(in crate::native::pipeline) batches: Vec<Vec<usize>>,
     pub(super) indices: HashMap<String, usize>,
     inputs: Vec<Vec<usize>>,
+    // Includes disabled vertices so fingerprints can cross transparent bypasses.
+    pub(super) order: Vec<usize>,
 }
 
 pub(super) fn enabled(node: &Node) -> bool {
@@ -78,9 +80,9 @@ impl CheckedGraph {
         let mut need: Vec<usize> = inputs.iter().map(Vec::len).collect();
         let mut ready: Vec<_> = (0..n).filter(|&i| need[i] == 0).collect();
         let mut batches = vec![];
-        let mut visited = 0;
+        let mut order = Vec::with_capacity(n);
         while !ready.is_empty() {
-            visited += ready.len();
+            order.extend_from_slice(&ready);
             let mut next = vec![];
             for &i in &ready {
                 for &to in &outgoing[i] {
@@ -97,7 +99,7 @@ impl CheckedGraph {
             next.sort_unstable();
             ready = next;
         }
-        ensure!(visited == n, "计算图存在环路，请检查连线");
+        ensure!(order.len() == n, "计算图存在环路，请检查连线");
         let rules = &crate::workflow::registry().compatibility;
         for (to, incoming) in inputs.iter().enumerate().filter(|(i, _)| active[*i]) {
             let b = &graph.nodes[to];
@@ -140,7 +142,18 @@ impl CheckedGraph {
             batches,
             indices,
             inputs,
+            order,
         })
+    }
+
+    pub(super) fn with_canvas(&self, graph: Workflow) -> Self {
+        Self {
+            graph,
+            batches: self.batches.clone(),
+            indices: self.indices.clone(),
+            inputs: self.inputs.clone(),
+            order: self.order.clone(),
+        }
     }
 
     pub fn ordered(&self) -> impl Iterator<Item = &Node> {

@@ -7,7 +7,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-#[derive(Default, Debug)]
+#[derive(Clone, Default, Debug)]
 pub(in crate::native::pipeline) struct Routing {
     sources: HashMap<String, Arc<[String]>>,
 }

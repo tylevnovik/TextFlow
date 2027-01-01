@@ -89,7 +89,7 @@ impl Plan {
         Ok(passes)
     }
 
-    pub(super) fn compile_passes(&mut self) -> Result<()> {
+    pub(super) fn compile_passes(&mut self, preparation: &Options) -> Result<()> {
         let passes = self.allocate()?;
         let mut ordinals = HashMap::new();
         let mut first = HashMap::new();
@@ -114,7 +114,7 @@ impl Plan {
             self.kinds.clone_from(&common);
             self.kinds.extend(pass.required);
             self.validate()?;
-            let mut options = self.configure()?;
+            let mut options = self.configure(preparation.clone())?;
             if index == 0 {
                 self.options = options;
                 continue;

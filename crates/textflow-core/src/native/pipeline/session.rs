@@ -36,6 +36,7 @@ impl Drop for Session {
 pub(super) struct Transaction<'a> {
     pub db: &'a Connection,
     pub m: &'a mut Value,
+    pub compilation: &'a mut super::plan::Compilation,
     pub rule_cache: &'a mut Rules,
     pub plugin_cache: &'a mut super::super::plugins::Programs,
     pub exports_cache: &'a mut ExportCache,
@@ -46,6 +47,7 @@ pub(super) struct Transaction<'a> {
 struct Active {
     db: Connection,
     file: Handle,
+    compilation: super::plan::Compilation,
     rules: Rules,
     plugins: super::super::plugins::Programs,
     saved: Option<Box<super::memo::Saved>>,
@@ -199,6 +201,7 @@ impl Session {
             self.active = Some(Active {
                 db,
                 file,
+                compilation: Default::default(),
                 rules: Rules::default(),
                 plugins: Default::default(),
                 saved: None,
@@ -213,6 +216,7 @@ impl Session {
                 edit(Transaction {
                     db: tx,
                     m,
+                    compilation: &mut active.compilation,
                     rule_cache: &mut active.rules,
                     plugin_cache: &mut active.plugins,
                     exports_cache: &mut self.exports,

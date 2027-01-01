@@ -53,7 +53,12 @@ pub(super) fn execution_mode(p: &Value) -> Result<ExecutionMode> {
     }
 }
 
-fn compile(m: &Value, variant: &Value, p: &Value) -> Result<Plan> {
+fn compile(
+    m: &Value,
+    variant: &Value,
+    p: &Value,
+    cache: Option<(&mut plan::Compilation, bool)>,
+) -> Result<Plan> {
     let workflow = graph(m, variant)?;
     // Check the exact graph read inside the transaction, including the
     // experiment's workflow, which may differ from the active workflow.
@@ -83,7 +88,10 @@ fn compile(m: &Value, variant: &Value, p: &Value) -> Result<Plan> {
         );
         return target::compile(workflow, targets, p.get("canvas_hash"));
     }
-    Plan::compile(workflow)
+    match cache {
+        Some((cache, incremental)) => cache.compile(workflow, incremental),
+        None => Plan::compile(workflow),
+    }
 }
 
 fn notify(emit: &mut dyn FnMut(Progress), progress: f32, message: &str, plan: &Plan) {
@@ -120,7 +128,7 @@ fn notify(emit: &mut dyn FnMut(Progress), progress: f32, message: &str, plan: &P
 }
 
 pub(super) fn validate(m: &Value, variant: &Value, p: &Value, grid: bool) -> Result<()> {
-    let plan = compile(m, variant, p)?;
+    let plan = compile(m, variant, p, None)?;
     if grid {
         plan.graph
             .check_grid(&variant["variant_overrides"], &plan.bindings())?;
@@ -196,6 +204,7 @@ pub fn execute(
         let session::Transaction {
             db,
             m,
+            compilation,
             rule_cache,
             plugin_cache,
             exports_cache,
@@ -204,12 +213,18 @@ pub fn execute(
         } = tx;
         let started = store::now()?;
         let clock = Instant::now();
-        let mut plan =
-            compile(m, variant, p)?.bind_ready(db, &plugin_workspace, plugin_cache, failed)?;
-        plan.bind_project_inputs(m, &plugin_workspace, key);
-        plan.verify_resume(db)?;
         let incremental = p["run_mode"] == "incremental"
             || variant["variant_index"].as_u64().is_some_and(|i| i > 0);
+        let whole = failed.is_empty() && p.get("resume").is_none() && p.get("targets").is_none();
+        let mut plan = compile(
+            m,
+            variant,
+            p,
+            whole.then_some((&mut *compilation, incremental)),
+        )?
+        .bind_ready(db, &plugin_workspace, plugin_cache, failed)?;
+        plan.bind_project_inputs(m, &plugin_workspace, key);
+        plan.verify_resume(db)?;
         if plan.table_only() {
             *saved = None;
             let title = field(m, "name").to_owned();
@@ -242,7 +257,7 @@ pub fn execute(
             )?;
         }
         let compile_ms = clock.elapsed().as_secs_f64() * 1000.;
-        let workflow_hash = plan.graph.snapshot_hash()?;
+        let (workflow_hash, execution_hash) = compilation.hashes(&plan.graph)?;
         notify(emit, 0.03, "读取工作流范围和规则", &plan);
         control.check()?;
         let read = Instant::now();
@@ -298,19 +313,23 @@ pub fn execute(
             snapshot_gate.run(|| input::snapshot(dir, query, &mut rule_cache.requests))?;
         let dictionary_hash = request.dictionary_hash().to_owned();
         check_dictionary_baseline(m, p, &dictionary_hash)?;
-        let mut params = json!({
-            "workflow_id": wf.workflow_id, "workflow_name": wf.name,
-            "workflow_definition": wf, "workflow_hash": workflow_hash,
-            "runtime_profile": {
-                "execution_mode": "rust", "version": env!("CARGO_PKG_VERSION"),
-                "confirmed_legacy_workflow": !wf.native_profile(),
-                "options": plan.options, "derived_steps":plan.after, "dictionary_hash": dictionary_hash,
-                "request": "request.json.gz"
-            }
-        });
-        plan.snapshot_scope(&mut params);
-        store::atomic(&dir.join("params_snapshot.json"), &params)?;
-        let snapshot_ms = save.elapsed().as_secs_f64() * 1000.;
+        let request_ms = save.elapsed().as_secs_f64() * 1000.;
+        let write_parameters = || -> Result<f64> {
+            let start = Instant::now();
+            let mut params = json!({
+                "workflow_id": wf.workflow_id, "workflow_name": wf.name,
+                "workflow_definition": wf, "workflow_hash": workflow_hash,
+                "runtime_profile": {
+                    "execution_mode": "rust", "version": env!("CARGO_PKG_VERSION"),
+                    "confirmed_legacy_workflow": !wf.native_profile(),
+                    "options": plan.options, "derived_steps":plan.after, "dictionary_hash": dictionary_hash,
+                    "request": "request.json.gz"
+                }
+            });
+            plan.snapshot_scope(&mut params);
+            store::atomic(&dir.join("params_snapshot.json"), &params)?;
+            Ok(start.elapsed().as_secs_f64() * 1000.)
+        };
 
         let previous = rows(&m["run_history"])
             .iter()
@@ -320,7 +339,6 @@ pub fn execute(
         let dictionary_changed =
             previous.is_some_and(|v| v["execution_plan"]["dictionary_hash"] != dictionary_hash);
         let title = field(m, "name");
-        let execution_hash = memo::layout_independent_hash(wf)?;
         let tag = memo::Identity::read(db, key, title, &execution_hash, &request)?;
         let last = rows(&m["run_history"])
             .last()
@@ -348,9 +366,30 @@ pub fn execute(
                 control: &control,
             },
         };
-        let result = job
-            .run(db, request, prior, archive, rule_cache, emit)
-            .map_err(|e| plan.identify(e))?;
+        // A complete hit reissues files into disjoint paths in the same
+        // private stage. The connection and callbacks stay on the owning
+        // thread. Join the snapshot writer before any publication or retry.
+        let overlap = prior.is_some() && !decision.tight() && decision.estimate.threads > 1;
+        let run = || {
+            job.run(db, request, prior, archive, rule_cache, emit)
+                .map_err(|e| plan.identify(e))
+        };
+        let (result, params_ms) = std::thread::scope(|scope| -> Result<_> {
+            if overlap
+                && let Ok(writer) = std::thread::Builder::new()
+                    .name("textflow-snapshot".into())
+                    .spawn_scoped(scope, write_parameters)
+            {
+                let result = run();
+                let ms = writer
+                    .join()
+                    .map_err(|_| anyhow::anyhow!("参数快照写入中断"))??;
+                return Ok((result?, ms));
+            }
+            let ms = write_parameters()?;
+            Ok((run()?, ms))
+        })?;
+        let snapshot_ms = request_ms + params_ms;
         let io = result.timings(input_ms, snapshot_ms, rules_reused, request_reused);
         let execution::Completed {
             mut product,
@@ -369,6 +408,9 @@ pub fn execute(
             keyword_previews,
         } = &product;
         let mut trace = history::trace(&plan, report, &workflow_hash, &dictionary_hash, compile_ms);
+        if whole && plan.partial.is_none() {
+            trace["compilation"] = compilation.receipt();
+        }
         trace["execution_hash"] = json!(execution_hash);
         trace["corpus_sha256"] = json!(scope.corpus_sha256);
         trace["project_name"] = json!(title);

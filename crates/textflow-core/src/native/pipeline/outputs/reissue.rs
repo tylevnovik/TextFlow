@@ -32,7 +32,9 @@ pub(in crate::native::pipeline) fn reissue(
         .tempdir_in(target.dir)?;
     const FOLDERS: [&str; 3] = ["outputs", "charts", "report"];
     for folder in FOLDERS {
-        store::directory(stage.path(), folder)?;
+        // Fresh private stage. Create a new directory or fail on any
+        // pre-existing entry, including a symlink.
+        fs::create_dir(stage.path().join(folder))?;
     }
     let mut meta = textflow_compute::exchange::analysis_report(report, target.title)?;
     meta.notes.push(run_note(target));
@@ -62,8 +64,9 @@ pub(in crate::native::pipeline) fn reissue(
                 header
             });
         let header = custom.as_ref().unwrap_or(&meta);
-        sink.checksums.clear();
-        for (name, ticket) in sink.files.iter_mut().zip(&sink.tickets) {
+        // One CSV sink can contain nearly all files. Divide those independent
+        // writes on the same pool and collect in the original ticket order.
+        let restore_file = |(name, ticket): (&mut String, &textflow_files::ExportTicket)| -> Result<Option<FileChecksum>> {
             target.control.check()?;
             // These paths were created in this process, never loaded from
             // project.json. Only the prefix with the new run id changes.
@@ -75,15 +78,37 @@ pub(in crate::native::pipeline) fn reissue(
                 "导出文件名无效"
             );
             let dest = stage.path().join(path);
-            fs::create_dir_all(dest.parent().context("无效的输出路径")?)?;
-            if !ticket.restore(target.cache, &dest, header)? {
-                return Ok(false);
+            let parent = path.parent().context("无效的输出路径")?;
+            if !FOLDERS.iter().any(|f| parent == Path::new(f)) {
+                fs::create_dir_all(stage.path().join(parent))?;
             }
-            // In particular, a restored HTML header belongs to this run.
-            sink.checksums
-                .push(transfer(&dest, io::sink(), target.control, None)?);
+            if !ticket.restore(target.cache, &dest, header)? {
+                return Ok(None);
+            }
+            // Check the final closed file, including the new HTML header.
+            let checksum = transfer(&dest, io::sink(), target.control, None)?;
             *name = format!("runs/{}/{relative}", target.run);
-        }
+            Ok(Some(checksum))
+        };
+        let restored: Vec<_> = if sink.files.len() >= 4 && runtime::threads() > 1 {
+            runtime::install(|| {
+                sink.files
+                    .par_iter_mut()
+                    .zip(&sink.tickets)
+                    .map(restore_file)
+                    .collect::<Result<_>>()
+            })?
+        } else {
+            sink.files
+                .iter_mut()
+                .zip(&sink.tickets)
+                .map(restore_file)
+                .collect::<Result<_>>()?
+        };
+        let Some(checksums) = restored.into_iter().collect() else {
+            return Ok(false);
+        };
+        sink.checksums = checksums;
         sink.reused = sink.files.len();
         sink.elapsed = start.elapsed().as_secs_f64() * 1000.;
         Ok(true)

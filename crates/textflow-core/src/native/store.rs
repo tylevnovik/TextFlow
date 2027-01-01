@@ -72,7 +72,7 @@ pub(super) fn atomic(path: &Path, data: &Value) -> Result<()> {
 }
 
 fn write_json(target: impl Write, data: &Value) -> Result<()> {
-    let mut writer = BufWriter::new(target);
+    let mut writer = BufWriter::with_capacity(64 << 10, target);
     serde_json::to_writer_pretty(&mut writer, data)?;
     writer.write_all(b"\n")?;
     writer.flush()?;
@@ -257,11 +257,26 @@ pub(super) fn metadata(root: &Path, m: &Value) -> Result<()> {
     Ok(())
 }
 
+// Encode the exact pretty-printed manifest while SQLite records the compact
+// journal. No project path or connection is available to this worker. A
+// capacity miss simply uses the ordinary streaming writer after commit.
+fn encode_manifest(manifest: &Value, capacity: usize) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(capacity).ok()?;
+    bytes.resize(capacity, 0);
+    let mut cursor = std::io::Cursor::new(bytes.as_mut_slice());
+    write_json(&mut cursor, manifest).ok()?;
+    let len = cursor.position() as usize;
+    bytes.truncate(len);
+    Some(bytes)
+}
+
 fn publish(
     root: &Path,
     db: &Connection,
     journal: &Value,
     checked: Option<&str>,
+    prepared: Option<&[u8]>,
 ) -> Result<[u8; 32]> {
     let path = child(root, "project.json")?;
     let m = &journal["manifest"];
@@ -293,7 +308,10 @@ fn publish(
     } else {
         write_atomic(&path, |file| {
             let mut writer = DigestIo::new(file);
-            write_json(&mut writer, m)?;
+            match prepared {
+                Some(bytes) => writer.write_all(bytes)?,
+                None => write_json(&mut writer, m)?,
+            }
             Ok(writer.finish())
         })?
     };
@@ -319,7 +337,7 @@ pub(super) fn recover_locked(root: &Path) -> Result<()> {
     let db = connect(root, true)?;
     if let Some(data) = pending(&db)? {
         let journal: Value = serde_json::from_str(&data).context("保存记录损坏")?;
-        publish(root, &db, &journal, None)?;
+        publish(root, &db, &journal, None, None)?;
     }
     Ok(())
 }
@@ -365,19 +383,42 @@ pub(super) fn mutate_on<T>(
     let mut journal = json!({"previous":previous,"previous_sha256":previous_sha256});
     journal["manifest"] = m;
     let encoded = serde_json::to_string(&journal)?;
-    tx.execute(
-        "INSERT INTO schema_meta (key,value) VALUES (?1,?2)",
-        [PENDING, &encoded],
-    )?;
-    // The complete journal and result tables are now staged. An error here
-    // rolls back both. After commit even a failed manifest write is instead
-    // a recoverable, committed operation and its files must be retained.
-    before_commit()?;
-    tx.commit()?;
+    let prepared = std::thread::scope(|scope| -> Result<_> {
+        let len = encoded.len();
+        let manifest = &journal["manifest"];
+        let worker =
+            if (128 << 10..=2 << 20).contains(&len) && textflow_kernels::runtime::threads() > 1 {
+                std::thread::Builder::new()
+                    .name("textflow-manifest".into())
+                    .spawn_scoped(scope, move || {
+                        encode_manifest(manifest, (len * 3).min(4 << 20))
+                    })
+                    .ok()
+            } else {
+                None
+            };
+        tx.execute(
+            "INSERT INTO schema_meta (key,value) VALUES (?1,?2)",
+            [PENDING, &encoded],
+        )?;
+        // The complete journal and result tables are now staged. An error here
+        // rolls back both. After commit even a failed manifest write is instead
+        // a recoverable, committed operation and its files must be retained.
+        before_commit()?;
+        tx.commit()?;
+        Ok(worker.and_then(|w| w.join().ok().flatten()))
+    })?;
     drop(encoded);
-    let stamp = publish(root, db, &journal, Some(&previous_sha256)).context(
-        crate::outcome::Committed("操作已提交，清单尚未发布。请重新打开工作区恢复，勿重复提交"),
-    )?;
+    let stamp = publish(
+        root,
+        db,
+        &journal,
+        Some(&previous_sha256),
+        prepared.as_deref(),
+    )
+    .context(crate::outcome::Committed(
+        "操作已提交，清单尚未发布。请重新打开工作区恢复，勿重复提交",
+    ))?;
     Ok((
         value,
         crate::repository::PublishedManifest {
@@ -390,6 +431,16 @@ pub(super) fn mutate_on<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_manifest_encoding_preserves_the_published_bytes() -> Result<()> {
+        let manifest = json!({"title":"中文\n测试", "rows":[null,0.125,18446744073709551615u64]});
+        let mut expected = Vec::new();
+        write_json(&mut expected, &manifest)?;
+        assert_eq!(encode_manifest(&manifest, expected.len() - 1), None);
+        assert_eq!(encode_manifest(&manifest, expected.len()), Some(expected));
+        Ok(())
+    }
     use anyhow::bail;
     #[cfg(windows)]
     #[test]

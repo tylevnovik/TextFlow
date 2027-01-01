@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use indexmap::IndexSet;
 use serde_json::Value;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::native::pipeline) enum Selection {
     All,
     Ids {

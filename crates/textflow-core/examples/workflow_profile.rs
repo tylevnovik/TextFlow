@@ -142,6 +142,7 @@ fn main() -> Result<()> {
     println!(
         "{}",
         json!({"mode":mode,"nodes":g.nodes.len(),"elapsed_ms":elapsed,
+        "compilation":r["execution_plan"]["compilation"],
         "compute_ms":r["execution_plan"]["total_compute_ms"],
         "io":&r["execution_plan"]["io"],
         "analysis_hit":r["execution_plan"]["analysis_reuse_source"].is_string(),

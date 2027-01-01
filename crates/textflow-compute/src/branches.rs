@@ -235,58 +235,6 @@ impl Group {
         };
         if joined { Focus } else { self }
     }
-    // Keep all unknown fields in the key. The fields below are only removed
-    // when their owner belongs to another, independent consumer.
-    fn knobs(self, o: &Options) -> &'static [&'static str] {
-        match self {
-            Frequency => &["frequency"],
-            Documents => &["term_document"],
-            Years if o.technology.is_none() => &["term_year"],
-            Years => &[],
-            Pairs if o.technology.is_some() => &[
-                "term_year",
-                "technology",
-                "network",
-                "cooccurrence",
-                "cooccurrence_window",
-                "min_cooccurrence",
-            ],
-            Pairs => &[
-                "technology",
-                "network",
-                "cooccurrence",
-                "cooccurrence_window",
-                "min_cooccurrence",
-            ],
-            Comparison => &["group_compare", "keyness"],
-            Keywords => &[
-                "keyword_method",
-                "keywords",
-                "top_k_per_doc",
-                "top_k_project",
-                "institution_keywords",
-            ],
-            Semantic => &["semantic"],
-            Vectors => &[
-                "similarity",
-                "similarity_method",
-                "min_similarity",
-                "similarity_top_k",
-                "feature_terms",
-                "feature_term_count",
-                "document_clusters",
-                "keyword_clusters",
-                "institution_topics",
-                "cluster_k",
-                "branches",
-                "cluster_evaluation",
-                "topic_model",
-                "institution_topic_k",
-                "institution_keyword_members",
-            ],
-            Focus => &["focus"],
-        }
-    }
     fn skip(self, o: &mut Options, original: &Options) {
         match self {
             Frequency => o.frequency = false,
@@ -332,6 +280,77 @@ impl Group {
     }
 }
 
+// The branch cache is private to this process. Hash only borrowed values,
+// never the entire recursive request (or independent passes' table payloads).
+// Exhaustive destructuring requires every new option to declare its owner.
+struct BranchInputs<'a> {
+    options: &'a Options,
+    group: Group,
+    tuning: std::collections::BTreeMap<&'a str, &'a serde_json::Value>,
+}
+
+impl serde::Serialize for BranchInputs<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let o = self.options;
+        let mut map = serializer.serialize_map(None)?;
+        macro_rules! fields {
+            ( $( $include:expr => [$($field:ident),+]),+ $(,)? ) => {
+                let Options {
+                    $($($field,)+)+
+                    // Covered by stream identity or outside this pass.
+                    corpus_graph:_, corpus_stages:_, table_steps:_, analysis_passes:_,
+                    text_routes:_, dictionary_spans:_, tuning:_,
+                } = o;
+                $(
+                    if $include {
+                        $(map.serialize_entry(stringify!($field), $field)?;)+
+                    }
+                )+
+            }
+        }
+        let reads = |group: Group| group.connected(o) == self.group;
+        fields! {
+            true => [
+                strip_html, strip_urls, strip_email, strip_phone, strip_control_chars,
+                lowercase_english, full_half_width_normalize, remove_emoji,
+                normalize_punctuation, normalize_whitespace, remove_special_chars,
+                convert_traditional_to_simplified, normalize_numbers, normalize_time_expr,
+                normalization_order, apply_regex_rules, first_match, language_mode,
+                tokenizer_backend, preserve_english_case, keep_original_order,
+                conflict_resolution, check_rewritten_stopwords, filter_by_pos,
+                use_custom_lexicon, use_phrase_lexicon, preserve_domain_phrases,
+                phrase_matching, english_lemma, lemma_exceptions_text, protect_negations,
+                split_hyphenated_terms, split_slash_terms, normalize_camel_case,
+                min_token_length_before_filter, enable_ngrams, ngram_min, ngram_max,
+                apply_standard_terms, apply_synonym_map, apply_near_synonym_map,
+                apply_stopwords, apply_exclusion_terms, min_token_length, max_token_length,
+                min_term_frequency, min_document_frequency, filter_numeric_tokens,
+                keep_single_char_important_terms, preview_stages, audit, include_tokens,
+                document_output
+            ],
+            reads(Frequency) => [frequency],
+            reads(Documents) => [term_document],
+            reads(if o.technology.is_some() { Pairs } else { Years }) => [term_year],
+            reads(Pairs) => [technology, network, cooccurrence, cooccurrence_window, min_cooccurrence],
+            reads(Comparison) => [group_compare, keyness],
+            reads(Keywords) => [
+                keyword_method, keywords, top_k_per_doc, top_k_project, institution_keywords
+            ],
+            reads(Semantic) => [semantic],
+            reads(Vectors) => [
+                similarity, similarity_method, min_similarity, similarity_top_k, feature_terms,
+                feature_term_count, document_clusters, keyword_clusters, institution_topics,
+                cluster_k, branches, cluster_evaluation, topic_model, institution_topic_k,
+                institution_keyword_members
+            ],
+            reads(Focus) => [focus],
+        }
+        map.serialize_entry("tuning", &self.tuning)?;
+        map.end()
+    }
+}
+
 struct Slice {
     group: Group,
     clusters: bool,
@@ -341,24 +360,8 @@ struct Slice {
 impl Slice {
     fn for_options(needs: PassNeeds<'_>, stream: &str) -> Result<Vec<Self>> {
         let o = needs.options;
-        let mut base = serde_json::to_value(o)?;
-        let all = base.as_object_mut().unwrap();
-        for key in [
-            "corpus_graph",
-            "corpus_stages",
-            "table_steps",
-            "analysis_passes",
-            "text_routes",
-            // The stream includes the selected rules in order. Pool offsets
-            // alone may have moved after a different branch was edited.
-            "dictionary_spans",
-        ] {
-            all.shift_remove(key);
-        }
-        // A default tuning struct is omitted on the wire. Normalize it
-        // before projecting parameters to prevent unrelated misses.
-        all.shift_remove("tuning");
-        all.insert("tuning".into(), serde_json::to_value(&o.tuning)?);
+        let tuning = serde_json::to_value(&o.tuning)?;
+        let tuning = tuning.as_object().expect("typed tuning is a struct");
         let mut slices = vec![];
         for g in GROUPS {
             let operators = passes::OPERATORS
@@ -369,24 +372,22 @@ impl Slice {
             if operators.is_empty() {
                 continue;
             }
-            let mut spec = base.clone();
-            let fields = spec.as_object_mut().unwrap();
-            let independent = |which: Group| which.connected(o) != g;
-            for other in GROUPS.into_iter().filter(|&which| independent(which)) {
-                for &name in other.knobs(o) {
-                    fields.shift_remove(name);
+            // Conservatively keep unknown tuning fields. Only remove controls
+            // whose declared owner is independent of this consumer.
+            let mut selected = tuning
+                .iter()
+                .map(|(k, v)| (k.as_str(), v))
+                .collect::<std::collections::BTreeMap<_, _>>();
+            for &kind in passes::OPERATORS.iter().filter(|k| group(k, o) != g) {
+                for &name in AnalysisTuning::parameters(kind) {
+                    selected.remove(name);
                 }
             }
-            if let Some(tuning) = fields.get_mut("tuning").and_then(|t| t.as_object_mut()) {
-                for &kind in passes::OPERATORS
-                    .iter()
-                    .filter(|k| independent(group(k, o)))
-                {
-                    for &name in AnalysisTuning::parameters(kind) {
-                        tuning.shift_remove(name);
-                    }
-                }
-            }
+            let spec = BranchInputs {
+                options: o,
+                group: g,
+                tuning: selected,
+            };
             // A legacy mask zeroes TF-IDF keyword weights before ranking.
             // Workflow axes and other keyword methods do not consume it.
             let mask = if g == Keywords.connected(o) {
