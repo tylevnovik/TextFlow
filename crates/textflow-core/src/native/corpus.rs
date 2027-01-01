@@ -616,7 +616,7 @@ mod year_tests {
             .workspace
             .context("edit workspace")?
             .corpus
-            .into_iter()
+            .iter()
             .find(|d| d["doc_id"] == "x1")
             .cloned()
             .context("x1 after edit")?;
@@ -627,7 +627,7 @@ mod year_tests {
                 .workspace
                 .context("edit workspace")?
                 .corpus
-                .into_iter()
+                .iter()
                 .find(|d| d["doc_id"] == "x1")
                 .cloned()
                 .context("x1 after edit")?;
@@ -641,7 +641,7 @@ mod year_tests {
             .workspace
             .context("reopened workspace")?
             .corpus
-            .into_iter()
+            .iter()
             .find(|d| d["doc_id"] == "x1")
             .cloned()
             .context("x1 after rejected edits")?;
@@ -652,7 +652,7 @@ mod year_tests {
             .workspace
             .context("clear workspace")?
             .corpus
-            .into_iter()
+            .iter()
             .find(|d| d["doc_id"] == "x1")
             .cloned()
             .context("x1 after clear")?;

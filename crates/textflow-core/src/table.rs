@@ -330,8 +330,8 @@ mod tests {
         for i in [5, 6, 7, 8, 9, 10] {
             assert!(missing(&rows[i], "year"), "row {i}");
         }
-        for i in 0..5 {
-            assert!(!missing(&rows[i], "year"), "row {i}");
+        for (i, row) in rows.iter().take(5).enumerate() {
+            assert!(!missing(row, "year"), "row {i}");
         }
         assert_eq!(year_value(&json!("2024.5")), YearValue::Unrecognized);
         assert_eq!(year_value(&json!("")), YearValue::Empty);
