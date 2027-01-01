@@ -236,6 +236,9 @@ pub(super) fn run(
         cache.changed = changes.into_iter().collect();
     }
     first.batches.push("text_routes");
+    if shared.used_prefix() {
+        first.batches.push("shared_normalization");
+    }
     if first.routes.iter().any(|r| r.shared_from.is_some()) {
         first.batches.push("shared_preparation");
     }

@@ -150,7 +150,7 @@ pub fn inspect_document(
         control.check()?;
         let row = if doc.doc_id == id {
             chosen = i;
-            let row = program.prepare_captured((i, doc), &mut trace)?;
+            let row = program.prepare_captured((i, doc), &mut trace, None)?;
             ensure!(
                 row.tokens.len() <= 200_000
                     && trace.segmented.len() <= 200_000
@@ -160,7 +160,7 @@ pub fn inspect_document(
             trace.applied = row.tokens.clone();
             row
         } else {
-            let mut row = program.prepare((i, doc))?;
+            let mut row = program.prepare((i, doc), None)?;
             row.audit = vec![];
             row
         };

@@ -40,7 +40,7 @@ fn main() -> Result<()> {
                         doc_id: "D000000".into(),
                         raw_text: Some(format!(
                             "沿海城市的绿色交通与可持续发展。长江流域治理、技术创新与知识传播。 case{i}"
-                        )),
+                        ).into()),
                         ..Default::default()
                     }],
                     rules: input.rules.clone(),

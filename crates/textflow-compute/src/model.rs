@@ -23,7 +23,7 @@ pub struct Document {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub institution: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_text: Option<String>,
+    pub raw_text: Option<Arc<str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tokens: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

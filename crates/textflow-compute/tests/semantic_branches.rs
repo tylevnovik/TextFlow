@@ -400,6 +400,20 @@ fn parallel_statistics_report_each_branch_on_the_callers_thread() -> Result<()> 
         "bindings":[{"node_id":"count","operator":"frequency_statistics","ordinal":2,"label":"词频"}]
     }]);
     let observer = std::thread::current().id();
+    let mut scans = 0;
+    let shared =
+        textflow_compute::analyze_with_progress(serde_json::from_value(v.clone())?, |_, msg| {
+            assert_eq!(observer, std::thread::current().id());
+            scans += usize::from(msg == "统计词频、文档、年份和共现");
+        })?;
+    assert_eq!(scans, 1);
+    assert!(shared.batches.contains(&"shared_operators"));
+    assert!(!shared.batches.contains(&"parallel_analysis"));
+    assert_eq!(
+        shared.tables.view("frequency_table", 10)?,
+        shared.tables.view("frequency_table__2", 10)?
+    );
+    v["options"]["analysis_passes"][0]["options"]["tuning"] = json!({"frequency_min_tf":2});
     let mut counts = Vec::new();
     let query: Query = serde_json::from_value(v.clone())?;
     let report = textflow_compute::analyze_with_progress(query, |p, msg| {

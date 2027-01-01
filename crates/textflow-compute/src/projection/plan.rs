@@ -114,10 +114,22 @@ pub(crate) fn shared_readers<'a>(passes: impl Iterator<Item = PassNeeds<'a>>) ->
     (readers >= 2).then_some(readers)
 }
 
-/// The admission budget allows overlap only for the first pair of classical
-/// passes. A cached neural stage must not widen a previously serial schedule.
+/// GPU inference only reads the original sources and prepared tokens.
+/// Never overlap two model workers or speculate on automatic backend choice.
+pub(crate) fn gpu(options: &Options) -> bool {
+    options
+        .semantic
+        .as_ref()
+        .is_some_and(|p| p.backend == crate::semantic::Backend::SpecializedGpu)
+}
+
 pub(crate) fn can_pair(first: &Options, second: &Options) -> bool {
-    first.semantic.is_none() && second.semantic.is_none()
+    match (&first.semantic, &second.semantic) {
+        (None, None) => true,
+        (Some(_), None) => gpu(first),
+        (None, Some(_)) => gpu(second),
+        _ => false,
+    }
 }
 
 #[cfg(test)]

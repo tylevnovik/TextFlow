@@ -65,7 +65,7 @@ impl Options {
 }
 #[derive(Default)]
 pub(super) struct Sources {
-    text: Vec<String>,
+    text: Vec<std::sync::Arc<str>>,
     field_breaks: HashMap<usize, serde_json::Value>,
     fields: BTreeMap<String, Vec<String>>,
     ordered: bool,
@@ -117,7 +117,7 @@ impl Sources {
     pub(super) fn raw_text(&self, i: usize) -> Option<&str> {
         self.text
             .get(i)
-            .map(String::as_str)
+            .map(AsRef::as_ref)
             .filter(|text| self.ordered && !text.is_empty())
     }
 
@@ -360,7 +360,7 @@ mod tests {
         options.semantic = Some(Box::default());
         let sources = Sources::read(&docs, &options);
         assert!(sources.raw_text(0).is_none());
-        assert_eq!(sources.text[0], "wind and power");
+        assert_eq!(&*sources.text[0], "wind and power");
     }
 
     #[test]

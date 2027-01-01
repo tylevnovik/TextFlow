@@ -154,6 +154,44 @@ enum Piece<'a> {
     Protected(&'a str, &'a Phrase),
 }
 
+/// Indexed after corpus selection. Only immutable raw bodies in the same
+/// request can match. A fixed per-row allowance keeps retention independent
+/// of worker completion order.
+pub(crate) struct Prefix {
+    rows: Vec<OnceLock<Normalized>>,
+    limit: usize,
+    used: std::sync::atomic::AtomicBool,
+}
+struct Normalized {
+    raw: Arc<str>,
+    id: Arc<str>,
+    text: String,
+    clean: Option<String>,
+    early: EarlyDrops,
+    audit: Vec<Audit>,
+}
+impl Prefix {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            rows: vec![],
+            limit,
+            used: false.into(),
+        }
+    }
+    pub fn allocate(&mut self, count: usize) {
+        if self.rows.is_empty()
+            && count > 0
+            && self.limit / count > size_of::<OnceLock<Normalized>>()
+        {
+            self.limit = self.limit / count - size_of::<OnceLock<Normalized>>();
+            self.rows.resize_with(count, OnceLock::new);
+        }
+    }
+    pub fn used(&self) -> bool {
+        self.used.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 pub(crate) struct Program<'a> {
     options: &'a Options,
     stage: Stage,
@@ -398,7 +436,7 @@ pub(super) fn project_text(
         if i.is_multiple_of(128) {
             control.check()?;
         }
-        let mut text = row.raw_text.take().context("逐篇文本需要正文")?;
+        let mut text = row.raw_text.take().context("逐篇文本需要正文")?.to_string();
         let excerpt = |s: &str| s.chars().take(350).collect::<String>();
         let mut preview = (query.preview_stages && i < 5).then(|| {
             serde_json::json!({
@@ -891,13 +929,14 @@ impl<'a> Program<'a> {
         doc.keyword_end = doc.keyword_end.map(|_| kept);
     }
 
-    pub fn prepare(&self, input: (usize, Document)) -> Result<Prepared> {
-        self.prepare_captured(input, &mut ())
+    pub fn prepare(&self, input: (usize, Document), prefix: Option<&Prefix>) -> Result<Prepared> {
+        self.prepare_captured(input, &mut (), prefix)
     }
     fn prepare_captured(
         &self,
         (index, row): (usize, Document),
         capture: &mut impl versions::Capture,
+        prefix: Option<&Prefix>,
     ) -> Result<Prepared> {
         let mut doc = Prepared {
             synthetic_title: row.synthetic_title(),
@@ -921,12 +960,54 @@ impl<'a> Program<'a> {
                 let raw = row.raw_text.unwrap_or_default();
                 doc.early.input_empty = raw.trim().is_empty();
                 let original = record.then(|| raw.chars().take(350).collect::<String>());
-                let text = clean(raw, self.options);
-                capture.clean(&text);
-                doc.early.clean_empty = text.trim().is_empty();
-                let clean = record.then(|| text.chars().take(350).collect::<String>());
-                let normalized = self.normalize(text, &mut doc)?;
-                doc.early.normalized_empty = normalized.is_empty();
+                let slot = prefix.and_then(|p| p.rows.get(index).map(|row| (p, row)));
+                let (clean, normalized) = if let Some((p, row)) = slot
+                    && let Some(saved) = row.get()
+                    && saved.id == doc.id
+                    && Arc::ptr_eq(&saved.raw, &raw)
+                {
+                    p.used.store(true, std::sync::atomic::Ordering::Relaxed);
+                    doc.audit.clone_from(&saved.audit);
+                    doc.early = saved.early;
+                    (saved.clean.clone(), Cow::Borrowed(saved.text.as_str()))
+                } else {
+                    let text = clean(raw.to_string(), self.options);
+                    capture.clean(&text);
+                    doc.early.clean_empty = text.trim().is_empty();
+                    let preview = record.then(|| text.chars().take(350).collect::<String>());
+                    let text = self.normalize(text, &mut doc)?;
+                    doc.early.normalized_empty = text.is_empty();
+                    if let Some((p, row)) = slot {
+                        let bytes = text.len()
+                            + preview.as_ref().map_or(0, String::len)
+                            + doc.id.len()
+                            + doc
+                                .audit
+                                .iter()
+                                .map(|a| {
+                                    size_of::<Audit>()
+                                        + 128
+                                        + a.source_term.len()
+                                        + a.target_term.as_ref().map_or(0, String::len)
+                                        + a.rule_type.len()
+                                        + a.rule_entry_id.len()
+                                        + a.rule_key.len()
+                                        + a.action.len()
+                                })
+                                .sum::<usize>();
+                        if bytes <= p.limit {
+                            let _ = row.set(Normalized {
+                                raw,
+                                id: doc.id.clone(),
+                                text: text.clone(),
+                                clean: preview.clone(),
+                                early: doc.early,
+                                audit: doc.audit.clone(),
+                            });
+                        }
+                    }
+                    (preview, Cow::Owned(text))
+                };
                 capture.normalized(&normalized);
                 let tokens = self.tokenize(&normalized, &mut doc, capture)?;
                 capture.tokens(&tokens);

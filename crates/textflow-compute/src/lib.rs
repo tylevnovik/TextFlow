@@ -457,7 +457,10 @@ fn run_impl(
             progress(0.32, "核对文档指纹与逐篇处理结果");
             control.check()?;
             let (before, summary) = incremental::prepare(
-                documents,
+                (
+                    documents,
+                    shared.as_deref().and_then(routes::Shared::prefix),
+                ),
                 &options,
                 &rules,
                 cjk,
@@ -485,6 +488,7 @@ fn run_impl(
             };
             progress(0.32, "处理文档与词项");
             control.check()?;
+            let prefix = shared.as_deref().and_then(routes::Shared::prefix);
             let docs = if parallelism > 1 {
                 runtime::install(|| {
                     documents
@@ -492,7 +496,7 @@ fn run_impl(
                         .enumerate()
                         .map(|row| {
                             control.check()?;
-                            program.prepare(row)
+                            program.prepare(row, prefix)
                         })
                         .collect::<Result<Vec<_>>>()
                 })
@@ -502,7 +506,7 @@ fn run_impl(
                     .enumerate()
                     .map(|row| {
                         control.check()?;
-                        program.prepare(row)
+                        program.prepare(row, prefix)
                     })
                     .collect::<Result<Vec<_>>>()
             }?;
@@ -587,6 +591,7 @@ fn run_impl(
         parallel_branches,
         statistics_ms,
         vectors_ms,
+        ..
     } = setup.analyze(&mut docs, &options, progress)?;
     batches.extend(analysis_steps);
     operations.extend(ops);

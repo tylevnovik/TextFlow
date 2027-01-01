@@ -351,6 +351,7 @@ impl serde::Serialize for BranchInputs<'_> {
     }
 }
 
+#[derive(Clone)]
 struct Slice {
     group: Group,
     clusters: bool,
@@ -485,14 +486,118 @@ pub(super) struct Pending<'a> {
     reduced: Option<Box<Options>>,
     hits: Vec<Hit>,
     missed: Vec<Slice>,
+    local: bool,
 }
 impl Pending<'_> {
     pub(super) fn needs(&self) -> Option<PassNeeds<'_>> {
-        if self.hits.is_empty() {
+        if self.hits.is_empty() && !self.local {
             Some(self.original)
         } else {
             self.reduced.as_deref().map(|o| self.original.remaining(o))
         }
+    }
+}
+
+/// A producer is evaluated at its first use. Consumers only need the value
+/// at publication, so unrelated misses in the same wave can still run together.
+#[derive(Default)]
+pub(super) struct Common {
+    outputs: Vec<Vec<(usize, Slice)>>,
+    inputs: Vec<Vec<usize>>,
+    values: Vec<(usize, Option<Box<Computed>>)>,
+}
+impl Common {
+    pub(super) fn factor(plans: &mut [Pending<'_>]) -> Result<Self> {
+        let mut common = Self::default();
+        let mut first = std::collections::HashMap::new();
+        for (index, plan) in plans.iter_mut().enumerate() {
+            common.outputs.push(Vec::new());
+            common.inputs.push(Vec::new());
+            let mut skipped = Vec::new();
+            // The input stream is identical within this call. Reuse the same
+            // complete dependency groups even when no session cache exists.
+            if plan.hits.is_empty() && plan.missed.is_empty() {
+                plan.missed = Slice::for_options(plan.original, "")?;
+            }
+            plan.missed.retain(|slice| {
+                let (producer, slot) = *first.entry(slice.key.clone()).or_insert_with(|| {
+                    let slot = common.values.len();
+                    common.values.push((0, None));
+                    (index, slot)
+                });
+                if producer == index {
+                    return true;
+                }
+                if common.values[slot].0 == 0 {
+                    common.outputs[producer].push((slot, slice.clone()));
+                }
+                common.values[slot].0 += 1;
+                common.inputs[index].push(slot);
+                skipped.push(slice.group);
+                false
+            });
+            if !skipped.is_empty() {
+                plan.local = true;
+                if plan.missed.is_empty() {
+                    plan.reduced = None;
+                } else {
+                    let original = plan.original.options;
+                    let reduced = plan
+                        .reduced
+                        .get_or_insert_with(|| Box::new(original.clone()));
+                    for group in skipped {
+                        group.skip(reduced, original);
+                    }
+                }
+            }
+        }
+        Ok(common)
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        index: usize,
+        options: &Options,
+        total: &mut Computed,
+        control: &RunControl,
+    ) -> Result<()> {
+        for &(slot, ref slice) in &self.outputs[index] {
+            control.check_memory_now()?;
+            let mut part = slice.split(total, options);
+            part.shared.clone_from(&slice.operators);
+            self.values[slot].1 = Some(Box::new(part.clone()));
+            part.tables.split_projection(&mut total.tables, |_| true);
+            total.operations.append(&mut part.operations);
+            if slice.clusters {
+                total.clusters = part.clusters;
+            }
+        }
+        for &slot in &self.inputs[index] {
+            control.check_memory_now()?;
+            let (left, value) = &mut self.values[slot];
+            *left -= 1;
+            let mut part = if *left == 0 {
+                value.take()
+            } else {
+                value.clone()
+            }
+            .expect("producer precedes its readers");
+            for op in part.operations.values_mut() {
+                op.reuse();
+            }
+            total.shared.append(&mut part.shared);
+            part.tables.split_projection(&mut total.tables, |_| true);
+            total.operations.append(&mut part.operations);
+            if part.clusters.documents.is_some() || part.clusters.terms.is_some() {
+                total.clusters = part.clusters;
+            }
+            for batch in part.batches {
+                if !total.batches.contains(&batch) {
+                    total.batches.push(batch);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -508,6 +613,7 @@ impl Execution<'_> {
             reduced: None,
             hits: Vec::new(),
             missed: Vec::new(),
+            local: false,
         };
         let Some((session, stream)) = self.control.branches.as_ref().zip(self.stream.as_deref())
         else {
@@ -560,6 +666,7 @@ impl Execution<'_> {
             Computed::default()
         };
         if !plan.missed.is_empty()
+            && self.stream.is_some()
             && let Some(session) = &self.control.branches
         {
             self.control.check_memory_now()?;

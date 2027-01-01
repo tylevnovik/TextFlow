@@ -183,3 +183,41 @@ fn shared_vectors_keep_feature_caps_clusters_and_similarity_separate() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn shared_raw_text_and_three_identical_consumers_keep_distinct_publications() -> Result<()> {
+    let doc = textflow_compute::Document {
+        raw_text: Some("原文".into()),
+        ..Default::default()
+    };
+    let copy = doc.clone();
+    assert!(std::sync::Arc::ptr_eq(
+        doc.raw_text.as_ref().unwrap(),
+        copy.raw_text.as_ref().unwrap()
+    ));
+    let mut input = fixture();
+    let opts = json!({"frequency":false,"cooccurrence":false,"term_document":false,"term_year":false,
+        "similarity":true,"similarity_top_k":12,"min_similarity":0.0});
+    input["options"] = opts.clone();
+    input["options"]["analysis_passes"] = Value::Array((2..=4).map(|n| json!({
+        "bindings":[{"operator":"similarity_analysis","ordinal":n,"node_id":format!("sim{n}"),"label":"独立输出"}],
+        "options":opts
+    })).collect());
+    let out = analyze(serde_json::from_value(input)?)?;
+    assert!(out.batches.contains(&"shared_operators"));
+    assert!(!out.batches.contains(&"shared_tfidf"));
+    assert!(out.checkpoints.is_empty());
+    let rows = out.tables.view("similarity_table", usize::MAX)?;
+    assert_ne!(rows.0, 0);
+    for n in 2..=4 {
+        assert_eq!(
+            rows,
+            out.tables
+                .view(&format!("similarity_table__{n}"), usize::MAX)?
+        );
+        let op = &out.operations[&format!("@sim{n}")];
+        assert_eq!(op.details["analysis_pass"], n);
+        assert_eq!(op.duration_ms, 0.);
+    }
+    Ok(())
+}

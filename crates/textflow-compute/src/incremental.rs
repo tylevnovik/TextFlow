@@ -214,7 +214,7 @@ fn restore(
 }
 
 pub(crate) fn prepare(
-    documents: Vec<Document>,
+    (documents, normalized): (Vec<Document>, Option<&crate::prepare::Prefix>),
     options: &Options,
     rules: &Arc<[Rule]>,
     cjk: bool,
@@ -288,7 +288,7 @@ pub(crate) fn prepare(
     reuse.program_reused = hit;
     let process = |(i, doc, key)| -> Result<_> {
         control.check()?;
-        let result = program.prepare((i, doc))?;
+        let result = program.prepare((i, doc), normalized)?;
         let mut payload = vec![0u8; 32];
         serde_json::to_writer(
             &mut payload,

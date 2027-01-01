@@ -57,7 +57,7 @@ pub(super) fn document(mut row: Value, expanded: bool, raw: bool) -> Document {
     Document {
         doc_id: take(&mut row["doc_id"]).unwrap_or_default(),
         title: Some(take(&mut row["title"]).unwrap_or_default()),
-        raw_text: Some(take(&mut row["raw_text"]).unwrap_or_default()),
+        raw_text: Some(take(&mut row["raw_text"]).unwrap_or_default().into()),
         source: take(&mut row["source"]),
         institution: take(&mut row["institution"]),
         year: row["year"].as_i64(),

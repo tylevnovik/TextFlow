@@ -107,7 +107,7 @@ fn documents(
                     title: r.get(1)?,
                     year: r.get(2)?,
                     source: r.get(3)?,
-                    raw_text: r.get(4)?,
+                    raw_text: r.get::<_, Option<String>>(4)?.map(Into::into),
                     institution: r.get(5)?,
                     metadata: r
                         .get::<_, Option<String>>(6)?

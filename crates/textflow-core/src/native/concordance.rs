@@ -258,7 +258,7 @@ where
                 .unwrap_or_else(|| id.to_owned()),
             year: doc.year,
             source: doc.source.unwrap_or_default(),
-            original: doc.raw_text.context("原文快照没有保存正文")?,
+            original: doc.raw_text.context("原文快照没有保存正文")?.to_string(),
             positions,
             widths,
             unit_ends,

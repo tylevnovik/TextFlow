@@ -11,6 +11,8 @@
 ## 算法与调度
 
 - 先在算法模块实现数学定义和参考用例。CPU 内核在 `textflow-kernels`，模型调用经 `textflow-language`。相似度方法、内核和审计名在 `src/features/similarity.rs` 一起声明。`src/projection/counts.rs` 为词频、逐篇、年度计数共用扫描，共现单独计算词对支持度和边际量。保留聚焦范围、阈值前分母、稳定并列次序和浮点归约顺序。
+- 多路原文使用 `Arc<str>`，JSON 仍为字符串。先查过滤前词项，分词不同的路径在同一 48 MiB 上限内按选择、清洗、规范化、规则和审计条件共享前缀。保留各路自己的过滤结果。请求内相同算子组在首个使用处执行，末次读取移交所有权，不冒充历史检查点。
+- 每两个相邻投影为一批，按原序发布。仅显式 Vulkan 且不同时发起第二次模型推理时允许与经典分析重叠。已在池内、词项不足或预算受限时依序执行。设置 `TEXTFLOW_THREADS=6`、`TEXTFLOW_MODEL_DIR` 和 `TEXTFLOW_INFER_BIN` 后用 `cargo run --release --locked -p textflow-compute --example mixed_probe` 在同一线程预算下比较预热后的串行和重叠执行，核对完整结果摘要。
 - `src/projection/plan.rs` 给预估和执行提供相同的算法依赖与矩阵资格。`src/resources/estimate/lexical.rs` 预估冷算峰值，执行以实际保留词项为准。`src/branches.rs` 先查带完整依赖的缓存，`src/passes/schedule.rs` 只为待算分支准备共享矩阵。旧请求没有 `branches` 时，特征掩码也会改变 TF-IDF 关键词。
 - `src/features/tasks.rs` 调度只读矩阵上的独立任务，串行和并行共用结果发布。沿用任务线程池和 `RunControl`，由协调线程发进度。保留分组依据、隐藏成员索引及取消原因。阶段耗时可能重叠，命中标明来源，不能累计成总墙钟时间。
 

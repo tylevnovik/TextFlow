@@ -37,7 +37,7 @@ fn metadata_is_part_of_the_loaded_request_estimate() {
     let raw: Vec<Document> = (0..4)
         .map(|_| Document {
             doc_id: "a".into(),
-            raw_text: Some("text".repeat(4)),
+            raw_text: Some("text".repeat(4).into()),
             ..Default::default()
         })
         .collect();

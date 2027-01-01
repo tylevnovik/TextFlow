@@ -35,6 +35,8 @@ pub(super) fn at(kind: &'static str) -> impl FnOnce(anyhow::Error) -> anyhow::Er
 
 #[derive(Default, Clone, serde::Serialize)]
 pub(super) struct Computed {
+    #[serde(skip)]
+    pub shared: Vec<&'static str>,
     pub checkpoints: std::collections::BTreeMap<String, String>,
     pub tables: Tables,
     pub operations: std::collections::BTreeMap<String, StageRun>,
@@ -66,7 +68,75 @@ pub(super) struct Execution<'a> {
     pub labels: &'a contrast::Labels,
     pub control: &'a RunControl,
 }
+/// Callbacks may borrow a SQLite transaction. Only the coordinator emits
+/// progress, and all spawned work is joined before returning any error.
+pub(super) fn pair<A: Send, B: Send>(
+    left: impl FnOnce(&mut dyn FnMut(f32, &'static str)) -> A + Send,
+    right: impl FnOnce(&mut dyn FnMut(f32, &'static str)) -> B + Send,
+    report: &mut dyn FnMut(f32, &'static str),
+) -> Result<(A, B)> {
+    std::thread::scope(|scope| {
+        let (send, recv) = std::sync::mpsc::channel();
+        let job = std::thread::Builder::new()
+            .name("textflow-projections".to_owned())
+            .spawn_scoped(
+                scope,
+                runtime::bind_pool(move || {
+                    runtime::install(|| {
+                        rayon::join(
+                            || {
+                                left(&mut |step, msg| {
+                                    let _ = send.send((0usize, step, msg));
+                                })
+                            },
+                            || {
+                                right(&mut |step, msg| {
+                                    let _ = send.send((1usize, step, msg));
+                                })
+                            },
+                        )
+                    })
+                }),
+            )?;
+        let mut work = [0f32; 2];
+        for (index, step, msg) in recv {
+            work[index] = work[index].max(((step - 0.50) / 0.42).clamp(0., 1.));
+            report(work[0] + work[1], msg);
+        }
+        job.join()
+            .map_err(|_| anyhow::anyhow!("分析分支工作线程异常退出"))
+    })
+}
+
 impl Execution<'_> {
+    fn inference(
+        &self,
+        spec: &semantic::Plan,
+        docs: &[prepare::Prepared],
+        emit: &mut dyn FnMut(f32, &'static str),
+    ) -> Result<Computed> {
+        let timer = Instant::now();
+        let mut out = Computed::default();
+        self.sources
+            .project(
+                spec,
+                docs,
+                self.control,
+                &mut out.tables,
+                &mut out.operations,
+                emit,
+            )
+            .map_err(|e| {
+                if let Some(failure) = e.downcast_ref::<crate::semantic::ConsumerFailure>() {
+                    at(failure.operator)(e)
+                } else {
+                    e
+                }
+            })?;
+        out.vectors_ms = timer.elapsed().as_secs_f64() * 1000.;
+        Ok(out)
+    }
+
     pub(super) fn fresh(
         &self,
         mut input: Rows<'_>,
@@ -83,6 +153,31 @@ impl Execution<'_> {
             labels,
             control,
         } = *self;
+        if let Some(spec) = options.semantic.as_deref()
+            && plan::gpu(options)
+            && (options.uses_vectors()
+                || counts::Plan::new(options).has_raw()
+                || options.group_compare.is_some()
+                || options.keyness.is_some())
+            && parallelism > 1
+            && rayon::current_thread_index().is_none()
+            && control.parallel_branches(token_count, 1_000_000)
+        {
+            let docs = input.view();
+            let mut classic = options.clone();
+            classic.semantic = None;
+            let (cpu, gpu) = pair(
+                |emit| self.fresh(Rows::Shared(docs), needs.remaining(&classic), matrix, emit),
+                |emit| self.inference(spec, docs, emit),
+                &mut |work, msg| report(0.50 + work * 0.21, msg),
+            )?;
+            control.check()?;
+            let mut out = cpu?;
+            out.attach_inference(gpu?);
+            out.parallel_branches = true;
+            out.batches.push("parallel_inference");
+            return Ok(out);
+        }
         // Keep the last 26 percentage points for language inference, which
         // follows *all* statistics, including late network/technology steps.
         // Some independent classical analyses have overlapping milestones.
@@ -158,7 +253,7 @@ impl Execution<'_> {
             mut operations,
             mut batches,
             clusters,
-            mut vectors_ms,
+            vectors_ms,
             parallel_branches,
             ..
         } = result;
@@ -232,21 +327,13 @@ impl Execution<'_> {
             batches.push("technology");
         }
 
-        if let Some(spec) = &options.semantic {
-            let timer = Instant::now();
-            sources
-                .project(spec, docs, control, &mut tables, &mut operations, &mut emit)
-                .map_err(|e| {
-                    if let Some(failure) = e.downcast_ref::<crate::semantic::ConsumerFailure>() {
-                        at(failure.operator)(e)
-                    } else {
-                        e
-                    }
-                })?;
-            batches.push("semantic_inference");
-            vectors_ms += timer.elapsed().as_secs_f64() * 1000.;
-        }
-        Ok(Computed {
+        let inference = options
+            .semantic
+            .as_deref()
+            .map(|spec| self.inference(spec, docs, &mut emit))
+            .transpose()?;
+        let mut out = Computed {
+            shared: Vec::new(),
             checkpoints: Default::default(),
             tables,
             operations,
@@ -255,6 +342,19 @@ impl Execution<'_> {
             parallel_branches,
             statistics_ms,
             vectors_ms,
-        })
+        };
+        if let Some(inference) = inference {
+            out.attach_inference(inference);
+        }
+        Ok(out)
+    }
+}
+
+impl Computed {
+    fn attach_inference(&mut self, mut result: Self) {
+        result.tables.split_projection(&mut self.tables, |_| true);
+        self.operations.append(&mut result.operations);
+        self.batches.push("semantic_inference");
+        self.vectors_ms += result.vectors_ms;
     }
 }

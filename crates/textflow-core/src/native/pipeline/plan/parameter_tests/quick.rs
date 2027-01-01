@@ -122,10 +122,8 @@ fn quick_draft_matches_tuned_tables_after_report_serialization() -> Result<()> {
                 doc.title = Some("仅供展示".into());
                 doc.institution = Some("甲校|甲大学|乙集团".into());
                 doc.metadata = json!({"keyword_field":"参考关键词"});
-                doc.raw_text
-                    .as_mut()
-                    .unwrap()
-                    .push_str("。不满意 Windows buses 2025年12月。");
+                let raw = doc.raw_text.as_deref().unwrap();
+                doc.raw_text = Some(format!("{raw}。不满意 Windows buses 2025年12月。").into());
             }
             Ok(data)
         };

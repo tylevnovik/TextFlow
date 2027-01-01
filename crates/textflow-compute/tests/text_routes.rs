@@ -58,6 +58,7 @@ fn routes_with_opposite_dictionary_switches_do_not_share_singletons() -> Result<
     route["use_custom_lexicon"] = false.into();
     let report = analyze(serde_json::from_value(value)?)?;
     assert_eq!(report.routes[1].shared_from, None);
+    assert!(report.batches.contains(&"shared_normalization"));
     for (key, expected) in [
         ("filtered_documents", json!(["x", "red"])),
         ("filtered_documents__2", json!(["red"])),

@@ -232,7 +232,7 @@ fn supporting_fields_union_without_counting_a_document_more_than_once() -> Resul
 #[test]
 fn unknown_replacements_cannot_bridge_a_known_column_break() -> Result<()> {
     let mut q = input("photovoltaic storage");
-    q.documents[0].raw_text = Some("sun battery".to_owned());
+    q.documents[0].raw_text = Some("sun battery".into());
     q.documents[0].metadata = json!({"extra_metadata":{"_body_breaks":[4]}});
     let report = analyze(q)?;
     assert!(

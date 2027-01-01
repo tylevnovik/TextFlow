@@ -182,7 +182,7 @@ fn sparse_documents(records: textflow_files::SparseTable, ext: &str) -> Result<V
             title,
             source,
             institution,
-            raw_text: Some(raw_text),
+            raw_text: Some(raw_text.into()),
             year,
             metadata: if metadata.is_empty() {
                 Value::Null
@@ -260,7 +260,7 @@ fn dense_documents(records: textflow_files::Table, ext: &str) -> Result<Vec<Docu
                 title,
                 source: get(source),
                 institution: get(institution),
-                raw_text: Some(raw_text),
+                raw_text: Some(raw_text.into()),
                 year,
                 metadata,
                 ..Default::default()

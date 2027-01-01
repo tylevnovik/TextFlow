@@ -23,18 +23,18 @@ fn json_heap(value: &Value) -> u64 {
 
 /// Both SQLite paths populate owned strings and metadata, never a token array.
 pub(crate) fn document_heap(d: &Document) -> u64 {
-    [
-        d.title.as_ref(),
-        d.source.as_ref(),
-        d.institution.as_ref(),
-        d.raw_text.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    .fold(d.doc_id.capacity() as u64, |n, s| {
-        n.saturating_add(s.capacity() as u64)
-    })
-    .saturating_add(json_heap(&d.metadata))
+    [d.title.as_ref(), d.source.as_ref(), d.institution.as_ref()]
+        .into_iter()
+        .flatten()
+        .fold(d.doc_id.capacity() as u64, |n, s| {
+            n.saturating_add(s.capacity() as u64)
+        })
+        .saturating_add(
+            d.raw_text
+                .as_ref()
+                .map_or(0, |s| s.len() as u64 + 2 * size_of::<usize>() as u64),
+        )
+        .saturating_add(json_heap(&d.metadata))
 }
 
 pub(crate) fn rule_heap(r: &Rule) -> u64 {

@@ -5,7 +5,7 @@ fn restored(q: &Query) -> Result<Query> {
 fn query() -> Query {
     let doc = |id: &str, text: &str| Document {
         doc_id: id.into(),
-        raw_text: Some(text.to_owned()),
+        raw_text: Some(text.into()),
         ..Default::default()
     };
     Query {

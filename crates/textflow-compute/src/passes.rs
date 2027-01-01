@@ -236,7 +236,7 @@ fn publish(
     for binding in &pass.bindings {
         let op = binding.operator.as_str();
         let checkpoint = src.checkpoints.remove(op);
-        let reused = checkpoint.is_some();
+        let reused = checkpoint.is_some() || src.shared.contains(&op);
         if let Some(source) = checkpoint {
             dest.checkpoints
                 .insert(format!("@{}", binding.node_id), source);

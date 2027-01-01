@@ -4,7 +4,7 @@ use crate::{
     KeywordCluster, KeywordMethod, Options, Similarity,
 };
 
-use crate::projection::plan::{MatrixUse, PassNeeds, can_pair, shared_readers};
+use crate::projection::plan::{MatrixUse, PassNeeds, can_pair, gpu, shared_readers};
 
 fn term_tables(c: Corpus, nc: bool) -> u64 {
     // Retained phrases, their scores and optional context weights. This is
@@ -246,6 +246,8 @@ pub(super) fn analyze(
     // can fall below BRANCH_MIN even if every token in each row is distinct.
     // Budget possible overlap from the full token count in that interval.
     let concurrent = overlap && threads > 1 && c.tokens >= super::super::BRANCH_MIN as u64;
+    let mut wave = Work::default();
+    let mut previous = o;
     for (index, pass) in passes.enumerate() {
         let parallel_keywords = concurrent && pass.keywords == Some(KeywordMethod::Tfidf);
         let mut work = keywords(c, pass, threads)
@@ -258,13 +260,21 @@ pub(super) fn analyze(
                 concurrent && pass.options.uses_vectors(),
             );
         if let Some(plan) = pass.options.semantic.as_deref() {
-            work = work.combine(neural::analyze(input, c, plan, threads), false);
+            work = work.combine(
+                neural::analyze(input, c, plan, threads),
+                concurrent && gpu(pass.options),
+            );
         }
-        // At most the first two projections overlap. Neural passes and
-        // later projections are sequential regardless of the CPU pool size.
-        let parallel = index == 1 && concurrent && can_pair(o, pass.options);
-        all = all.combine(work, parallel);
+        if index % 2 == 0 {
+            wave = work;
+            previous = pass.options;
+        } else {
+            let parallel = concurrent && can_pair(previous, pass.options);
+            all = all.combine(wave.combine(work, parallel), false);
+            wave = Work::default();
+        }
     }
+    all = all.combine(wave, false);
     if shared {
         all.peak.vectors = sum([all.peak.vectors, matrix(c)]);
     }
