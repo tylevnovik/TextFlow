@@ -70,7 +70,14 @@ fn inference_assets_include_each_source_and_license() {
         assert!(report.contains(f["name"].as_str().unwrap()));
         assert!(report.contains(f["sha256"].as_str().unwrap()));
     }
-    assert!(report.contains("data collection"));
+    assert_eq!(pack["archives"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        pack["archives"][0]["repository"],
+        "Microsoft.ML.OnnxRuntime"
+    );
+    assert!(report.contains("ort-cpu-x64   MIT"));
+    assert!(report.contains("ORT-LICENSE.txt") && report.contains("ORT-ThirdPartyNotices.txt"));
+    assert!(!report.to_ascii_lowercase().contains("directml"));
 }
 
 fn expected_labels(root: &Path, studio: bool) -> BTreeSet<String> {
