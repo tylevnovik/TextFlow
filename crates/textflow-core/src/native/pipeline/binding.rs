@@ -4,6 +4,7 @@ mod delta;
 mod parameters;
 use super::{Plan, outputs, plan::SINKS};
 use crate::workflow::Node;
+pub(super) use parameters::effective_config;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use textflow_compute::Options;
@@ -74,7 +75,8 @@ impl Plan {
             } else {
                 rounds[pass - 1]
             };
-            b.configuration = textflow_compute::fingerprint(&(kind, &n.config)).unwrap_or_default();
+            b.configuration =
+                textflow_compute::fingerprint(&(kind, effective_config(n))).unwrap_or_default();
             b.explain(n, opt);
             if kind == "table_input" {
                 let id = crate::model::field(&n.config, "artifact_id");

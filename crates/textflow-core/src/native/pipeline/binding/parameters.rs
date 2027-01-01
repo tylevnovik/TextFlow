@@ -20,6 +20,34 @@ pub struct Setting {
     pub active: bool,
 }
 
+/// Preserve the editable node, including dormant user choices. Only known
+/// table parameters whose catalog conditions are false leave the plan key.
+pub(in crate::native::pipeline) fn effective_config(node: &Node) -> std::borrow::Cow<'_, Value> {
+    use std::borrow::Cow;
+    let kind = node.node_type.as_str();
+    let mut config = Cow::Borrowed(&node.config);
+    if textflow_compute::frame::Step::from_kind(kind).is_some()
+        && let Some(def) = crate::workflow::registry().get(kind)
+    {
+        let get = |k: &str| {
+            node.config
+                .get(k)
+                .or_else(|| def.parameter(k).map(|p| &p.default_value))
+                .map_or("", simple)
+        };
+        for p in &def.params {
+            let key = p.param_id.as_str();
+            if node.config.get(key).is_some()
+                && parameter_state(kind, key, get) != ParameterState::Shown
+                && let Some(map) = config.to_mut().as_object_mut()
+            {
+                map.shift_remove(key);
+            }
+        }
+    }
+    config
+}
+
 fn active() -> bool {
     true
 }
@@ -337,6 +365,9 @@ impl NodeBinding {
                     _ => "编译后的参数",
                 }
                 .into();
+            }
+            if !entry.active && textflow_compute::frame::Step::from_kind(kind).is_some() {
+                entry.requested.clone_from(&entry.value);
             }
             self.parameters.push(entry);
         }

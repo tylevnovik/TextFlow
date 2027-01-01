@@ -931,25 +931,26 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
         .workspace
         .unwrap();
 
-    let workflow_states = [
-        "fill_flag",
-        "fill_fill",
-        "fill_mean",
-        "fill_drop",
-        "filter_missing",
-        "filter_present",
-        "derive_length",
-        "derive_add_other",
-        "derive_concat_other",
-        "aggregate_count",
-        "pivot_count",
-    ];
+    // Compare every public field of the inspected plan, including raw
+    // serialized bindings, without stripping individual differences.
+    fn plan_bytes(i: &textflow_core::Inspection) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            &i.bindings,
+            i.table_only,
+            &i.models,
+            &i.independent,
+            &i.levels,
+            &i.outputs,
+            &i.fused,
+            &i.analysis_passes,
+            &i.route_names,
+            &i.pass_routes,
+            &i.skipped,
+        ))?)
+    }
     let all_states = table_audit_states();
     let mut checks = 0usize;
     for (name, kind, base, variants) in &all_states {
-        if !workflow_states.contains(name) {
-            continue;
-        }
         let id = nodes[*kind].clone();
         let result_key = Step::ALL
             .iter()
@@ -970,6 +971,7 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
         let before_inspect = ws
             .inspect_workflow(&graph)
             .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+        let baseline_plan = plan_bytes(&before_inspect)?;
         let before_binding = &before_inspect.bindings.nodes[&id];
         assert!(before_binding.notices.is_empty(), "{name}");
         let before_active: BTreeMap<String, bool> = before_binding
@@ -995,7 +997,12 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
             &json!({"project_id":project,"key":result_key}),
             |_| {},
         )?;
-        let baseline_rows = baseline_value["rows"].clone();
+        let baseline_rows = serde_json::to_vec(&baseline_value["rows"])?;
+        let checkpoint = |ws: &textflow_core::model::Workspace| -> Result<String> {
+            Ok(ws.current_project.as_ref().unwrap().latest().unwrap()["execution_plan"]["operations"]
+                [format!("@{id}")]["details"]["checkpoint_key"].as_str().context("missing checkpoint")?.to_owned())
+        };
+        let baseline_key = checkpoint(&ws)?;
 
         for (key, alt) in variants {
             checks += 1;
@@ -1006,6 +1013,10 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
             let inspect = ws
                 .inspect_workflow(&graph)
                 .map_err(|e| anyhow::anyhow!("{}", e.message))?;
+            assert!(
+                baseline_plan == plan_bytes(&inspect)?,
+                "{name}/{key} changed serialized execution plan"
+            );
             let binding = &inspect.bindings.nodes[&id];
             assert!(binding.notices.is_empty(), "{name}/{key}");
             for p in &binding.parameters {
@@ -1064,17 +1075,20 @@ fn inactive_table_parameters_keep_workflow_plan_bindings_and_archived_results() 
                 &json!({"project_id":project,"key":result_key}),
                 |_| {},
             )?;
-            let actual_rows = actual_value["rows"].clone();
+            assert_eq!(
+                checkpoint(&ws)?,
+                baseline_key,
+                "{name}/{key} changed cache identity"
+            );
+            assert_eq!(&ws.workflow().unwrap().node(&id).unwrap().config[*key], alt);
+            let actual_rows = serde_json::to_vec(&actual_value["rows"])?;
             assert_eq!(
                 actual_rows, baseline_rows,
                 "{name}/{key} changed workflow result table"
             );
         }
     }
-    assert!(
-        checks >= 18,
-        "expected all inactive parameter checks, got {checks}"
-    );
+    assert_eq!(checks, 31);
     let reopened = session
         .execute(OpenProject, &json!({"project_id":project}), |_| {})?
         .workspace

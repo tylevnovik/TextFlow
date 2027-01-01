@@ -40,7 +40,10 @@ fn presentation_key(kind: &str, key: &str) -> bool {
 pub(super) fn signatures(n: &Node) -> Option<(String, Option<String>)> {
     let kind = n.node_type.as_str();
     if !mapped(kind) && !matches!(kind, "ranking_chart" | "word_cloud") {
-        return Some((textflow_compute::fingerprint(&n.config).ok()?, None));
+        return Some((
+            textflow_compute::fingerprint(&super::super::binding::effective_config(n)).ok()?,
+            None,
+        ));
     }
     let (display, logic) = n
         .config
