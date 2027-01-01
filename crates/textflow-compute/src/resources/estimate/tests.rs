@@ -64,7 +64,10 @@ fn metadata_is_part_of_the_loaded_request_estimate() {
     assert_eq!(with_meta.metadata_bytes, 4 * (64 + 4 + 64));
     let low = estimate(base, &options, 1);
     let high = estimate(with_meta, &options, 1);
-    assert_eq!(high.request_bytes - low.request_bytes, with_meta.metadata_bytes);
+    assert_eq!(
+        high.request_bytes - low.request_bytes,
+        with_meta.metadata_bytes
+    );
     assert_eq!(high.bytes() - low.bytes(), with_meta.metadata_bytes);
 }
 
