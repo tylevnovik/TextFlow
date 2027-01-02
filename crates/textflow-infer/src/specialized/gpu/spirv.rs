@@ -13,123 +13,129 @@
 #![allow(dead_code, clippy::too_many_arguments)]
 
 // SPIR-V opcodes
-const OP_EXTENSION: u32 = 10;
-const OP_EXT_INST_IMPORT: u32 = 11;
-const OP_EXT_INST: u32 = 12;
-const OP_MEMORY_MODEL: u32 = 14;
-const OP_ENTRY_POINT: u32 = 15;
-const OP_EXECUTION_MODE: u32 = 16;
-const OP_CAPABILITY: u32 = 17;
-const OP_TYPE_VOID: u32 = 19;
-const OP_TYPE_BOOL: u32 = 20;
-const OP_TYPE_INT: u32 = 21;
-const OP_TYPE_FLOAT: u32 = 22;
-const OP_TYPE_VECTOR: u32 = 23;
-const OP_TYPE_ARRAY: u32 = 28;
-const OP_TYPE_RUNTIME_ARRAY: u32 = 29;
-const OP_TYPE_STRUCT: u32 = 30;
-const OP_TYPE_POINTER: u32 = 32;
-const OP_TYPE_FUNCTION: u32 = 33;
-const OP_CONSTANT: u32 = 43;
-const OP_CONSTANT_NULL: u32 = 46;
-const OP_FUNCTION: u32 = 54;
-const OP_FUNCTION_END: u32 = 56;
-const OP_VARIABLE: u32 = 59;
-const OP_LOAD: u32 = 61;
-const OP_COPY_OBJECT: u32 = 83;
-const OP_STORE: u32 = 62;
-const OP_ACCESS_CHAIN: u32 = 65;
-const OP_DECORATE: u32 = 71;
-const OP_MEMBER_DECORATE: u32 = 72;
-const OP_COMPOSITE_CONSTRUCT: u32 = 80;
-const OP_COMPOSITE_EXTRACT: u32 = 81;
-const OP_CONVERT_UTOF: u32 = 112;
-const OP_FCONVERT: u32 = 115;
-const OP_BITCAST: u32 = 124;
-const OP_IADD: u32 = 128;
-const OP_FADD: u32 = 129;
-const OP_ISUB: u32 = 130;
-const OP_FSUB: u32 = 131;
-const OP_IMUL: u32 = 132;
-const OP_FMUL: u32 = 133;
-const OP_FDIV: u32 = 136;
-const OP_LOGICAL_AND: u32 = 167;
-const OP_SELECT: u32 = 169;
-const OP_ULESS_THAN: u32 = 176;
-const OP_F_ORD_GREATER_THAN: u32 = 186;
-const OP_SHIFT_RIGHT_LOGICAL: u32 = 194;
-const OP_SHIFT_LEFT_LOGICAL: u32 = 196;
-const OP_BITWISE_AND: u32 = 199;
-const OP_CONTROL_BARRIER: u32 = 224;
-const OP_PHI: u32 = 245;
-const OP_LOOP_MERGE: u32 = 246;
-const OP_SELECTION_MERGE: u32 = 247;
-const OP_LABEL: u32 = 248;
-const OP_BRANCH: u32 = 249;
-const OP_BRANCH_CONDITIONAL: u32 = 250;
-const OP_RETURN: u32 = 253;
-const OP_GROUP_NON_UNIFORM_FADD: u32 = 350;
-const OP_GROUP_NON_UNIFORM_FMAX: u32 = 358;
-const OP_TYPE_COOP_MAT_KHR: u32 = 4456;
-const OP_COOP_MAT_LOAD_KHR: u32 = 4457;
-const OP_COOP_MAT_STORE_KHR: u32 = 4458;
-const OP_COOP_MAT_MUL_ADD_KHR: u32 = 4459;
+pub(crate) const OP_EXTENSION: u32 = 10;
+pub(crate) const OP_EXT_INST_IMPORT: u32 = 11;
+pub(crate) const OP_EXT_INST: u32 = 12;
+pub(crate) const OP_MEMORY_MODEL: u32 = 14;
+pub(crate) const OP_ENTRY_POINT: u32 = 15;
+pub(crate) const OP_EXECUTION_MODE: u32 = 16;
+pub(crate) const OP_CAPABILITY: u32 = 17;
+pub(crate) const OP_TYPE_VOID: u32 = 19;
+pub(crate) const OP_TYPE_BOOL: u32 = 20;
+pub(crate) const OP_TYPE_INT: u32 = 21;
+pub(crate) const OP_TYPE_FLOAT: u32 = 22;
+pub(crate) const OP_TYPE_VECTOR: u32 = 23;
+pub(crate) const OP_TYPE_ARRAY: u32 = 28;
+pub(crate) const OP_TYPE_RUNTIME_ARRAY: u32 = 29;
+pub(crate) const OP_TYPE_STRUCT: u32 = 30;
+pub(crate) const OP_TYPE_POINTER: u32 = 32;
+pub(crate) const OP_TYPE_FUNCTION: u32 = 33;
+pub(crate) const OP_CONSTANT: u32 = 43;
+pub(crate) const OP_CONSTANT_NULL: u32 = 46;
+pub(crate) const OP_FUNCTION: u32 = 54;
+pub(crate) const OP_FUNCTION_END: u32 = 56;
+pub(crate) const OP_VARIABLE: u32 = 59;
+pub(crate) const OP_LOAD: u32 = 61;
+pub(crate) const OP_COPY_OBJECT: u32 = 83;
+pub(crate) const OP_STORE: u32 = 62;
+pub(crate) const OP_ACCESS_CHAIN: u32 = 65;
+pub(crate) const OP_DECORATE: u32 = 71;
+pub(crate) const OP_MEMBER_DECORATE: u32 = 72;
+pub(crate) const OP_COMPOSITE_CONSTRUCT: u32 = 80;
+pub(crate) const OP_COMPOSITE_EXTRACT: u32 = 81;
+pub(crate) const OP_CONVERT_UTOF: u32 = 112;
+pub(crate) const OP_FCONVERT: u32 = 115;
+pub(crate) const OP_BITCAST: u32 = 124;
+pub(crate) const OP_IADD: u32 = 128;
+pub(crate) const OP_FADD: u32 = 129;
+pub(crate) const OP_ISUB: u32 = 130;
+pub(crate) const OP_FSUB: u32 = 131;
+pub(crate) const OP_IMUL: u32 = 132;
+pub(crate) const OP_FMUL: u32 = 133;
+pub(crate) const OP_UDIV: u32 = 134;
+pub(crate) const OP_FDIV: u32 = 136;
+pub(crate) const OP_UMOD: u32 = 137;
+pub(crate) const OP_LOGICAL_AND: u32 = 167;
+pub(crate) const OP_SELECT: u32 = 169;
+pub(crate) const OP_IEQUAL: u32 = 170;
+pub(crate) const OP_UGREATER_THAN_EQUAL: u32 = 174;
+pub(crate) const OP_ULESS_THAN: u32 = 176;
+pub(crate) const OP_F_ORD_GREATER_THAN: u32 = 186;
+pub(crate) const OP_SHIFT_RIGHT_LOGICAL: u32 = 194;
+pub(crate) const OP_SHIFT_LEFT_LOGICAL: u32 = 196;
+pub(crate) const OP_BITWISE_AND: u32 = 199;
+pub(crate) const OP_CONTROL_BARRIER: u32 = 224;
+pub(crate) const OP_PHI: u32 = 245;
+pub(crate) const OP_LOOP_MERGE: u32 = 246;
+pub(crate) const OP_SELECTION_MERGE: u32 = 247;
+pub(crate) const OP_LABEL: u32 = 248;
+pub(crate) const OP_BRANCH: u32 = 249;
+pub(crate) const OP_BRANCH_CONDITIONAL: u32 = 250;
+pub(crate) const OP_RETURN: u32 = 253;
+pub(crate) const OP_GROUP_NON_UNIFORM_FADD: u32 = 350;
+pub(crate) const OP_GROUP_NON_UNIFORM_FMAX: u32 = 358;
+pub(crate) const OP_TYPE_COOP_MAT_KHR: u32 = 4456;
+pub(crate) const OP_COOP_MAT_LOAD_KHR: u32 = 4457;
+pub(crate) const OP_COOP_MAT_STORE_KHR: u32 = 4458;
+pub(crate) const OP_COOP_MAT_MUL_ADD_KHR: u32 = 4459;
 
 // Capabilities
-const CAP_SHADER: u32 = 1;
-const CAP_FLOAT16: u32 = 9;
-const CAP_GROUP_NON_UNIFORM: u32 = 61;
-const CAP_GROUP_NON_UNIFORM_ARITHMETIC: u32 = 64;
-const CAP_STORAGE_BUFFER_16BIT: u32 = 4447;
-const CAP_STORAGE_UNIFORM_16: u32 = 4448;
-const CAP_VULKAN_MEMORY_MODEL: u32 = 5309;
-const CAP_VULKAN_MEMORY_MODEL_DEV_SCOPE: u32 = 5318;
-const CAP_COOP_MAT_KHR: u32 = 6022;
+pub(crate) const CAP_SHADER: u32 = 1;
+pub(crate) const CAP_FLOAT16: u32 = 9;
+pub(crate) const CAP_GROUP_NON_UNIFORM: u32 = 61;
+pub(crate) const CAP_GROUP_NON_UNIFORM_ARITHMETIC: u32 = 64;
+pub(crate) const CAP_STORAGE_BUFFER_16BIT: u32 = 4447;
+pub(crate) const CAP_STORAGE_UNIFORM_16: u32 = 4448;
+pub(crate) const CAP_VULKAN_MEMORY_MODEL: u32 = 5309;
+pub(crate) const CAP_VULKAN_MEMORY_MODEL_DEV_SCOPE: u32 = 5318;
+pub(crate) const CAP_COOP_MAT_KHR: u32 = 6022;
 
 // Storage classes
-const SC_INPUT: u32 = 1;
-const SC_WORKGROUP: u32 = 4;
-const SC_PUSH_CONSTANT: u32 = 9;
-const SC_STORAGE_BUFFER: u32 = 12;
+pub(crate) const SC_INPUT: u32 = 1;
+pub(crate) const SC_WORKGROUP: u32 = 4;
+pub(crate) const SC_PUSH_CONSTANT: u32 = 9;
+pub(crate) const SC_STORAGE_BUFFER: u32 = 12;
 
 // Decorations
-const DEC_BLOCK: u32 = 2;
-const DEC_ARRAY_STRIDE: u32 = 6;
-const DEC_BUILTIN: u32 = 11;
-const DEC_BINDING: u32 = 33;
-const DEC_DESCRIPTOR_SET: u32 = 34;
-const DEC_OFFSET: u32 = 35;
+pub(crate) const DEC_BLOCK: u32 = 2;
+pub(crate) const DEC_ARRAY_STRIDE: u32 = 6;
+pub(crate) const DEC_BUILTIN: u32 = 11;
+pub(crate) const DEC_BINDING: u32 = 33;
+pub(crate) const DEC_DESCRIPTOR_SET: u32 = 34;
+pub(crate) const DEC_OFFSET: u32 = 35;
 
 // Builtins
-const BI_WORKGROUP_ID: u32 = 26;
-const BI_LOCAL_INVOCATION_ID: u32 = 27;
-const BI_LOCAL_INVOCATION_INDEX: u32 = 29;
+pub(crate) const BI_WORKGROUP_ID: u32 = 26;
+pub(crate) const BI_LOCAL_INVOCATION_ID: u32 = 27;
+pub(crate) const BI_LOCAL_INVOCATION_INDEX: u32 = 29;
+pub(crate) const BI_GLOBAL_INVOCATION_ID: u32 = 28;
 
 // GLSL.std.450 ext insts
-const GLSL_FABS: u32 = 4;
-const GLSL_EXP2: u32 = 29;
-const GLSL_INVERSE_SQRT: u32 = 32;
-const GLSL_FMAX: u32 = 40;
-const GLSL_FCLAMP: u32 = 43;
+pub(crate) const GLSL_FABS: u32 = 4;
+pub(crate) const GLSL_SIN: u32 = 13;
+pub(crate) const GLSL_EXP2: u32 = 29;
+pub(crate) const GLSL_INVERSE_SQRT: u32 = 32;
+pub(crate) const GLSL_FMAX: u32 = 40;
+pub(crate) const GLSL_FCLAMP: u32 = 43;
 
-const BARRIER_WORKGROUP_SEM: u32 = 0x108; // AcquireRelease | WorkgroupMemory
+pub(crate) const BARRIER_WORKGROUP_SEM: u32 = 0x108; // AcquireRelease | WorkgroupMemory
 
-struct Spv {
-    id: u32,
-    version: u32,
-    caps: Vec<u32>,
-    exts: Vec<u32>,
-    ext_imports: Vec<u32>,
-    mem_model: Vec<u32>,
-    entry_points: Vec<u32>,
-    exec_modes: Vec<u32>,
-    decos: Vec<u32>,
-    types: Vec<u32>,
-    funcs: Vec<u32>,
+pub(crate) struct Spv {
+    pub(crate) id: u32,
+    pub(crate) version: u32,
+    pub(crate) caps: Vec<u32>,
+    pub(crate) exts: Vec<u32>,
+    pub(crate) ext_imports: Vec<u32>,
+    pub(crate) mem_model: Vec<u32>,
+    pub(crate) entry_points: Vec<u32>,
+    pub(crate) exec_modes: Vec<u32>,
+    pub(crate) decos: Vec<u32>,
+    pub(crate) types: Vec<u32>,
+    pub(crate) funcs: Vec<u32>,
 }
 
 impl Spv {
-    fn new(version: u32) -> Self {
+    pub(crate) fn new(version: u32) -> Self {
         Self {
             id: 1,
             version,
@@ -145,13 +151,13 @@ impl Spv {
         }
     }
 
-    fn alloc(&mut self) -> u32 {
+    pub(crate) fn alloc(&mut self) -> u32 {
         let i = self.id;
         self.id += 1;
         i
     }
 
-    fn enc_str(s: &str) -> Vec<u32> {
+    pub(crate) fn enc_str(s: &str) -> Vec<u32> {
         let mut b = s.as_bytes().to_vec();
         b.push(0);
         while !b.len().is_multiple_of(4) {
@@ -164,21 +170,21 @@ impl Spv {
             .collect()
     }
 
-    fn emit(dst: &mut Vec<u32>, opcode: u32, args: &[u32]) {
+    pub(crate) fn emit(dst: &mut Vec<u32>, opcode: u32, args: &[u32]) {
         dst.push((((args.len() + 1) as u32) << 16) | opcode);
         dst.extend_from_slice(args);
     }
 
-    fn cap(&mut self, c: u32) {
+    pub(crate) fn cap(&mut self, c: u32) {
         Self::emit(&mut self.caps, OP_CAPABILITY, &[c]);
     }
 
-    fn ext(&mut self, name: &str) {
+    pub(crate) fn ext(&mut self, name: &str) {
         let s = Self::enc_str(name);
         Self::emit(&mut self.exts, OP_EXTENSION, &s);
     }
 
-    fn import_glsl(&mut self) -> u32 {
+    pub(crate) fn import_glsl(&mut self) -> u32 {
         let id = self.alloc();
         let mut args = vec![id];
         args.extend(Self::enc_str("GLSL.std.450"));
@@ -186,39 +192,39 @@ impl Spv {
         id
     }
 
-    fn mem_model(&mut self, model: u32) {
+    pub(crate) fn mem_model(&mut self, model: u32) {
         Self::emit(&mut self.mem_model, OP_MEMORY_MODEL, &[0, model]);
     }
 
-    fn deco(&mut self, target: u32, deco: u32, vals: &[u32]) {
+    pub(crate) fn deco(&mut self, target: u32, deco: u32, vals: &[u32]) {
         let mut args = vec![target, deco];
         args.extend_from_slice(vals);
         Self::emit(&mut self.decos, OP_DECORATE, &args);
     }
 
-    fn mdeco(&mut self, target: u32, member: u32, deco: u32, vals: &[u32]) {
+    pub(crate) fn mdeco(&mut self, target: u32, member: u32, deco: u32, vals: &[u32]) {
         let mut args = vec![target, member, deco];
         args.extend_from_slice(vals);
         Self::emit(&mut self.decos, OP_MEMBER_DECORATE, &args);
     }
 
-    fn cu32(&mut self, t_u32: u32, v: u32) -> u32 {
+    pub(crate) fn cu32(&mut self, t_u32: u32, v: u32) -> u32 {
         let id = self.alloc();
         Self::emit(&mut self.types, OP_CONSTANT, &[t_u32, id, v]);
         id
     }
 
-    fn cf32(&mut self, t_f32: u32, v: f32) -> u32 {
+    pub(crate) fn cf32(&mut self, t_f32: u32, v: f32) -> u32 {
         let id = self.alloc();
         Self::emit(&mut self.types, OP_CONSTANT, &[t_f32, id, v.to_bits()]);
         id
     }
 
-    fn op_f(&mut self, opcode: u32, args: &[u32]) {
+    pub(crate) fn op_f(&mut self, opcode: u32, args: &[u32]) {
         Self::emit(&mut self.funcs, opcode, args);
     }
 
-    fn res(&mut self, opcode: u32, ty: u32, operands: &[u32]) -> u32 {
+    pub(crate) fn res(&mut self, opcode: u32, ty: u32, operands: &[u32]) -> u32 {
         let id = self.alloc();
         let mut args = Vec::with_capacity(2 + operands.len());
         args.push(ty);
@@ -228,7 +234,7 @@ impl Spv {
         id
     }
 
-    fn ext_f(&mut self, glsl: u32, ty: u32, inst: u32, operands: &[u32]) -> u32 {
+    pub(crate) fn ext_f(&mut self, glsl: u32, ty: u32, inst: u32, operands: &[u32]) -> u32 {
         let id = self.alloc();
         let mut args = Vec::with_capacity(4 + operands.len());
         args.push(ty);
@@ -240,92 +246,104 @@ impl Spv {
         id
     }
 
-    fn ac(&mut self, ptr_ty: u32, chain: &[u32]) -> u32 {
+    pub(crate) fn ac(&mut self, ptr_ty: u32, chain: &[u32]) -> u32 {
         self.res(OP_ACCESS_CHAIN, ptr_ty, chain)
     }
 
-    fn ld(&mut self, ty: u32, ptr: u32) -> u32 {
+    pub(crate) fn ld(&mut self, ty: u32, ptr: u32) -> u32 {
         self.res(OP_LOAD, ty, &[ptr])
     }
 
-    fn st(&mut self, ptr: u32, val: u32) {
+    pub(crate) fn st(&mut self, ptr: u32, val: u32) {
         self.op_f(OP_STORE, &[ptr, val]);
     }
 
-    fn ld_sb(&mut self, ty: u32, ptr_ty: u32, buf: u32, c_0: u32, idx: u32) -> u32 {
+    pub(crate) fn ld_sb(&mut self, ty: u32, ptr_ty: u32, buf: u32, c_0: u32, idx: u32) -> u32 {
         let p = self.ac(ptr_ty, &[buf, c_0, idx]);
         self.ld(ty, p)
     }
 
-    fn st_sb(&mut self, ptr_ty: u32, buf: u32, c_0: u32, idx: u32, val: u32) {
+    pub(crate) fn st_sb(&mut self, ptr_ty: u32, buf: u32, c_0: u32, idx: u32, val: u32) {
         let p = self.ac(ptr_ty, &[buf, c_0, idx]);
         self.st(p, val);
     }
 
-    fn ld_wg(&mut self, ty: u32, ptr_ty: u32, arr: u32, idx: u32) -> u32 {
+    pub(crate) fn ld_wg(&mut self, ty: u32, ptr_ty: u32, arr: u32, idx: u32) -> u32 {
         let p = self.ac(ptr_ty, &[arr, idx]);
         self.ld(ty, p)
     }
 
-    fn st_wg(&mut self, ptr_ty: u32, arr: u32, idx: u32, val: u32) {
+    pub(crate) fn st_wg(&mut self, ptr_ty: u32, arr: u32, idx: u32, val: u32) {
         let p = self.ac(ptr_ty, &[arr, idx]);
         self.st(p, val);
     }
 
-    fn bin(&mut self, op: u32, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn bin(&mut self, op: u32, ty: u32, a: u32, b: u32) -> u32 {
         self.res(op, ty, &[a, b])
     }
 
-    fn iadd(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn iadd(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_IADD, ty, a, b)
     }
 
-    fn imul(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn isub(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+        self.bin(OP_ISUB, ty, a, b)
+    }
+
+    pub(crate) fn imul(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_IMUL, ty, a, b)
     }
 
-    fn fadd(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn udiv(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+        self.bin(OP_UDIV, ty, a, b)
+    }
+
+    pub(crate) fn umod(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+        self.bin(OP_UMOD, ty, a, b)
+    }
+
+    pub(crate) fn fadd(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_FADD, ty, a, b)
     }
 
-    fn fsub(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn fsub(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_FSUB, ty, a, b)
     }
 
-    fn fmul(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn fmul(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_FMUL, ty, a, b)
     }
 
-    fn fdiv(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn fdiv(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_FDIV, ty, a, b)
     }
 
-    fn shr(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn shr(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_SHIFT_RIGHT_LOGICAL, ty, a, b)
     }
 
-    fn shl(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn shl(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_SHIFT_LEFT_LOGICAL, ty, a, b)
     }
 
-    fn band(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn band(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_BITWISE_AND, ty, a, b)
     }
 
     /// Clamp finite/infinite FP32 values to `[-65504.0, 65504.0]` before
     /// narrowing to IEEE-754 FP16 so outliers never become `±Inf` / `NaN`.
-    fn f32_to_f16_clamped(&mut self, glsl: u32, t_f32: u32, t_f16: u32, v: u32) -> u32 {
+    pub(crate) fn f32_to_f16_clamped(&mut self, glsl: u32, t_f32: u32, t_f16: u32, v: u32) -> u32 {
         let lo = self.cf32(t_f32, -65504.0);
         let hi = self.cf32(t_f32, 65504.0);
         let clamped = self.ext_f(glsl, t_f32, GLSL_FCLAMP, &[v, lo, hi]);
         self.res(OP_FCONVERT, t_f16, &[clamped])
     }
 
-    fn ult(&mut self, t_bool: u32, a: u32, b: u32) -> u32 {
+    pub(crate) fn ult(&mut self, t_bool: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_ULESS_THAN, t_bool, a, b)
     }
 
-    fn storage_buf(&mut self, elem_ty: u32, stride: u32, binding: u32) -> (u32, u32) {
+    pub(crate) fn storage_buf(&mut self, elem_ty: u32, stride: u32, binding: u32) -> (u32, u32) {
         let t_arr = self.alloc();
         Self::emit(&mut self.types, OP_TYPE_RUNTIME_ARRAY, &[t_arr, elem_ty]);
         self.deco(t_arr, DEC_ARRAY_STRIDE, &[stride]);
@@ -356,7 +374,7 @@ impl Spv {
         (var, t_pelem)
     }
 
-    fn wg_array(&mut self, elem_ty: u32, len_c: u32) -> (u32, u32) {
+    pub(crate) fn wg_array(&mut self, elem_ty: u32, len_c: u32) -> (u32, u32) {
         let t_arr = self.alloc();
         Self::emit(&mut self.types, OP_TYPE_ARRAY, &[t_arr, elem_ty, len_c]);
         let t_parr = self.alloc();
@@ -376,7 +394,7 @@ impl Spv {
         (var, t_pelem)
     }
 
-    fn push_const_u32(&mut self, t_u32: u32, count: usize) -> (u32, u32) {
+    pub(crate) fn push_const_u32(&mut self, t_u32: u32, count: usize) -> (u32, u32) {
         let members = vec![t_u32; count];
         let t_pc = self.alloc();
         let mut args = vec![t_pc];
@@ -407,12 +425,12 @@ impl Spv {
         (var, t_pu32)
     }
 
-    fn ld_pc(&mut self, t_u32: u32, t_pu32: u32, var_pc: u32, idx_c: u32) -> u32 {
+    pub(crate) fn ld_pc(&mut self, t_u32: u32, t_pu32: u32, var_pc: u32, idx_c: u32) -> u32 {
         let p = self.ac(t_pu32, &[var_pc, idx_c]);
         self.ld(t_u32, p)
     }
 
-    fn build(self) -> Vec<u32> {
+    pub(crate) fn build(self) -> Vec<u32> {
         let mut words = Vec::with_capacity(
             5 + self.caps.len()
                 + self.exts.len()
@@ -503,7 +521,7 @@ impl Spv {
         self.res(OP_SELECT, t_f32, &[pos, r, nr])
     }
 
-    fn barrier_wg(&mut self, t_u32: u32) {
+    pub(crate) fn barrier_wg(&mut self, t_u32: u32) {
         let c_wg = self.cu32(t_u32, 2);
         let c_sem = self.cu32(t_u32, BARRIER_WORKGROUP_SEM);
         self.op_f(OP_CONTROL_BARRIER, &[c_wg, c_wg, c_sem]);

@@ -250,7 +250,7 @@ pub(super) fn decode(w: &Weights, asr: &Mat, h: &Mat, style: &Mat, s: &Mat) -> (
 
 // Generate the harmonic source at 24 kHz. Use a fixed noise sequence so
 // the same utterance can be reproduced after the worker has exited.
-fn harmonics(w: &Weights, f0: &Mat) -> Mat {
+pub(super) fn harmonics(w: &Weights, f0: &Mat) -> Mat {
     let weights = w.a("decoder/generator/m_source/l_linear.w");
     let bias = w.a("decoder.generator.m_source.l_linear.bias")[0];
     let mut phase = 0f64;
@@ -309,7 +309,7 @@ fn harmonics(w: &Weights, f0: &Mat) -> Mat {
     });
     spec
 }
-fn istft(w: &Weights, x: Mat) -> Vec<f32> {
+pub(super) fn istft(w: &Weights, x: Mat) -> Vec<f32> {
     let re = w.a("decoder.generator.stft.weight_backward_real");
     let im = w.a("decoder.generator.stft.weight_backward_imag");
     let frames: Vec<[f32; 20]> =

@@ -99,6 +99,11 @@ impl Studio {
             return;
         };
         let voice = self.prefs.voice.speaker;
+        let backend = if voice.legacy() {
+            textflow_core::speech::SpeechBackend::Cpu
+        } else {
+            self.prefs.voice.backend
+        };
         let text = if voice.english() {
             text
         } else {
@@ -108,17 +113,24 @@ impl Studio {
         let speed = f64::from(self.prefs.voice.speed) / 100.;
         self.play_audio(None, cx, move |control, volume| {
             let mut player = None;
-            let res = textflow_core::speech::stream(text, speed, voice, control, |wav| {
-                textflow_core::speech::check_wave(wav)?;
-                if verify_mode() {
-                    return control.check();
-                }
-                let p = match player.as_mut() {
-                    Some(existing) => existing,
-                    None => player.insert(Player::open(volume)?),
-                };
-                p.push(wav, control, volume)
-            });
+            let res = textflow_core::speech::stream_with_backend(
+                text,
+                speed,
+                voice,
+                backend,
+                control,
+                |wav| {
+                    textflow_core::speech::check_wave(wav)?;
+                    if verify_mode() {
+                        return control.check();
+                    }
+                    let p = match player.as_mut() {
+                        Some(existing) => existing,
+                        None => player.insert(Player::open(volume)?),
+                    };
+                    p.push(wav, control, volume)
+                },
+            );
             if let Some(p) = player
                 && res.is_ok()
             {
@@ -284,10 +296,45 @@ impl Studio {
             voice.automatic,
             cx.listener(|s, _, _, cx| s.change_narration(false, cx)),
         );
+        let device = Tabs::labels(
+            if inline {
+                "guide-voice-backend"
+            } else {
+                "settings-voice-backend"
+            },
+            p,
+            [
+                (
+                    "CPU",
+                    voice.backend == textflow_core::speech::SpeechBackend::Cpu,
+                    textflow_core::speech::SpeechBackend::Cpu,
+                ),
+                (
+                    "Vulkan GPU",
+                    voice.backend == textflow_core::speech::SpeechBackend::SpecializedGpu,
+                    textflow_core::speech::SpeechBackend::SpecializedGpu,
+                ),
+            ],
+            false,
+            cx.listener(|s, b: &textflow_core::speech::SpeechBackend, _, cx| {
+                if s.prefs.voice.backend != *b {
+                    s.prefs.voice.backend = *b;
+                    s.save_preferences(cx)
+                }
+            }),
+        );
         col()
             .gap(px(10.))
             .child(models)
             .when(!voice.speaker.legacy(), speaker)
+            .when(!voice.speaker.legacy(), |d| {
+                d.child(
+                    row()
+                        .justify_between()
+                        .child(text("计算设备", 14., ink(p)))
+                        .child(device),
+                )
+            })
             .child(
                 row()
                     .justify_between()

@@ -7,7 +7,7 @@ mod attention;
 mod attention_avx512;
 mod batches;
 mod block;
-pub(super) mod gpu;
+pub(crate) mod gpu;
 mod layout;
 mod linear;
 #[cfg(target_arch = "x86_64")]

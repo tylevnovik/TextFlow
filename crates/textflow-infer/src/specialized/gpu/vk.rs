@@ -15,11 +15,11 @@ use std::{
     },
 };
 
-pub(super) const VK_SUCCESS: i32 = 0;
-pub(super) const VK_BUFFER_USAGE_TRANSFER_SRC_BIT: u32 = 0x0000_0001;
-pub(super) const VK_BUFFER_USAGE_TRANSFER_DST_BIT: u32 = 0x0000_0002;
-pub(super) const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: u32 = 0x0000_0020;
-pub(super) const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: u32 = 0x0000_0100;
+pub(crate) const VK_SUCCESS: i32 = 0;
+pub(crate) const VK_BUFFER_USAGE_TRANSFER_SRC_BIT: u32 = 0x0000_0001;
+pub(crate) const VK_BUFFER_USAGE_TRANSFER_DST_BIT: u32 = 0x0000_0002;
+pub(crate) const VK_BUFFER_USAGE_STORAGE_BUFFER_BIT: u32 = 0x0000_0020;
+pub(crate) const VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT: u32 = 0x0000_0100;
 
 const VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT: u32 = 0x01;
 const VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT: u32 = 0x02;
@@ -37,6 +37,7 @@ const VK_PIPELINE_STAGE_TRANSFER_BIT: u32 = 0x0000_1000;
 const VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT: u32 = 0x0000_0800;
 const VK_ACCESS_INDIRECT_COMMAND_READ_BIT: u32 = 0x0000_0001;
 const VK_ACCESS_TRANSFER_READ_BIT: u32 = 0x0000_0800;
+const VK_ACCESS_TRANSFER_WRITE_BIT: u32 = 0x0000_1000;
 const VK_ACCESS_SHADER_READ_BIT: u32 = 0x0000_0020;
 const VK_ACCESS_SHADER_WRITE_BIT: u32 = 0x0000_0040;
 
@@ -85,7 +86,7 @@ const VK_COMPONENT_TYPE_FLOAT32_KHR: u32 = 1;
 const VK_SCOPE_SUBGROUP_KHR: u32 = 3;
 
 const NUM_BINDINGS: usize = 7;
-pub(super) const PUSH_CONST_BYTES: u32 = 64;
+pub(crate) const PUSH_CONST_BYTES: u32 = 64;
 
 #[repr(C)]
 struct VkApplicationInfo {
@@ -807,7 +808,7 @@ impl DevFns {
     }
 }
 
-pub(super) struct Buffer {
+pub(crate) struct Buffer {
     pub(super) handle: u64,
     pub(super) mem: u64,
     pub(super) size: u64,
@@ -819,13 +820,13 @@ pub(super) struct Buffer {
 unsafe impl Send for Buffer {}
 
 impl Buffer {
-    pub(super) fn mapped_slice_mut(&mut self) -> &mut [u8] {
+    pub(crate) fn mapped_slice_mut(&mut self) -> &mut [u8] {
         assert!(!self.mapped.is_null(), "buffer is not host-mapped");
         // SAFETY: buffer memory stays mapped for the lifetime of `Buffer`.
         unsafe { std::slice::from_raw_parts_mut(self.mapped, self.size as usize) }
     }
 
-    pub(super) fn mapped_slice(&self) -> &[u8] {
+    pub(crate) fn mapped_slice(&self) -> &[u8] {
         assert!(!self.mapped.is_null(), "buffer is not host-mapped");
         unsafe { std::slice::from_raw_parts(self.mapped, self.size as usize) }
     }
@@ -896,7 +897,7 @@ impl Drop for ContextInner {
 }
 
 #[derive(Clone)]
-pub(super) struct VkContext {
+pub(crate) struct VkContext {
     inner: Arc<ContextInner>,
 }
 
@@ -904,7 +905,7 @@ pub(super) struct VkContext {
 // once across `thread::scope::join` to the single inference worker thread.
 unsafe impl Send for VkContext {}
 
-pub(super) struct Pipeline {
+pub(crate) struct Pipeline {
     pub(super) handle: u64,
     ctx: Arc<ContextInner>,
 }
@@ -977,7 +978,7 @@ fn vk_make_version(major: u32, minor: u32, patch: u32) -> u32 {
 }
 
 impl VkContext {
-    pub(super) fn create() -> Result<Self> {
+    pub(crate) fn create() -> Result<Self> {
         let lib = Library::open()?;
         let create_instance: FnCreateInstance =
             unsafe { lib.inst_fn(ptr::null_mut(), c"vkCreateInstance")? };
@@ -1590,39 +1591,39 @@ impl VkContext {
         Ok(Self { inner })
     }
 
-    pub(super) fn coop_mat(&self) -> bool {
+    pub(crate) fn coop_mat(&self) -> bool {
         self.inner.coop_mat
     }
 
-    pub(super) fn subgroup_arith(&self) -> bool {
+    pub(crate) fn subgroup_arith(&self) -> bool {
         self.inner.subgroup_arith
     }
 
-    pub(super) fn max_storage_buffer_range(&self) -> u64 {
+    pub(crate) fn max_storage_buffer_range(&self) -> u64 {
         self.inner.max_storage_buffer_range
     }
 
-    pub(super) fn device_local_bytes(&self) -> u64 {
+    pub(crate) fn device_local_bytes(&self) -> u64 {
         self.inner.device_local_bytes
     }
 
-    pub(super) fn cache_profile(&self) -> &str {
+    pub(crate) fn cache_profile(&self) -> &str {
         &self.inner.cache_profile
     }
 
-    pub(super) fn vendor_id(&self) -> u32 {
+    pub(crate) fn vendor_id(&self) -> u32 {
         self.inner.vendor_id
     }
 
-    pub(super) fn device_id(&self) -> u32 {
+    pub(crate) fn device_id(&self) -> u32 {
         self.inner.device_id
     }
 
-    pub(super) fn pipeline_cache_uuid(&self) -> [u8; 16] {
+    pub(crate) fn pipeline_cache_uuid(&self) -> [u8; 16] {
         self.inner.pipeline_cache_uuid
     }
 
-    pub(super) fn device_name(&self) -> &str {
+    pub(crate) fn device_name(&self) -> &str {
         &self.inner.device_name
     }
 
@@ -1713,7 +1714,7 @@ impl VkContext {
         })
     }
 
-    pub(super) fn alloc_device_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
+    pub(crate) fn alloc_device_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
         self.alloc_buffer(
             size,
             usage,
@@ -1727,7 +1728,7 @@ impl VkContext {
     /// Allocate a host-mapped `DEVICE_LOCAL` buffer when the GPU exposes a large
     /// ReBAR heap (>= 1 GiB); returns `Ok(None)` if unavailable or allocation
     /// fails so the caller falls back to staged async upload.
-    pub(super) fn try_alloc_rebar_buffer(&self, size: u64, usage: u32) -> Option<Buffer> {
+    pub(crate) fn try_alloc_rebar_buffer(&self, size: u64, usage: u32) -> Option<Buffer> {
         let count = self.inner.mem_props.memory_type_count.min(32) as usize;
         let has_large_rebar = self.inner.mem_props.memory_types[..count].iter().any(|mt| {
             let req = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT
@@ -1754,7 +1755,7 @@ impl VkContext {
 
     /// Allocate a system-memory staging buffer (`avoid DEVICE_LOCAL`) so DMA
     /// uploads get full CPU write bandwidth and never consume BAR space.
-    pub(super) fn alloc_host_staging_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
+    pub(crate) fn alloc_host_staging_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
         self.alloc_buffer(
             size,
             usage,
@@ -1768,7 +1769,7 @@ impl VkContext {
     /// Allocate small per-slot `Meta_u32` (used by `vkCmdDispatchIndirect` and
     /// shader headers). Prefer a large ReBAR heap (>= 1 GiB) when present so
     /// indirect dispatches read local GDDR6 instead of stalling over PCIe GTT.
-    pub(super) fn alloc_host_meta_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
+    pub(crate) fn alloc_host_meta_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
         if let Some(buf) = self.try_alloc_rebar_buffer(size, usage) {
             return Ok(buf);
         }
@@ -1813,7 +1814,7 @@ impl VkContext {
         self.submit_upload_slot(slot)
     }
 
-    pub(super) fn alloc_host_readback_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
+    pub(crate) fn alloc_host_readback_buffer(&self, size: u64, usage: u32) -> Result<Buffer> {
         self.alloc_buffer(
             size,
             usage,
@@ -1824,7 +1825,7 @@ impl VkContext {
         )
     }
 
-    pub(super) fn upload_to_device(
+    pub(crate) fn upload_to_device(
         &self,
         src: &[u8],
         dst: &Buffer,
@@ -1857,7 +1858,7 @@ impl VkContext {
         Ok(())
     }
 
-    pub(super) fn create_pipelines_batch(
+    pub(crate) fn create_pipelines_batch(
         &self,
         specs: &[(&[u32], Option<u32>)],
         initial_cache: &[u8],
@@ -2014,7 +2015,7 @@ impl VkContext {
         Ok(pipes.pop().unwrap())
     }
 
-    pub(super) fn update_bindings_slot(&self, slot: usize, buffers: [&Buffer; NUM_BINDINGS]) {
+    pub(crate) fn update_bindings_slot(&self, slot: usize, buffers: [&Buffer; NUM_BINDINGS]) {
         let infos: [VkDescriptorBufferInfo; NUM_BINDINGS] =
             std::array::from_fn(|i| VkDescriptorBufferInfo {
                 buffer: buffers[i].handle,
@@ -2060,7 +2061,7 @@ impl VkContext {
         Ok(())
     }
 
-    pub(super) fn begin_slot(&self, slot: usize) -> Result<()> {
+    pub(crate) fn begin_slot(&self, slot: usize) -> Result<()> {
         self.begin_slot_flags(slot, true)
     }
 
@@ -2068,7 +2069,7 @@ impl VkContext {
         self.begin_slot_flags(0, true)
     }
 
-    pub(super) fn end_slot(&self, slot: usize) -> Result<()> {
+    pub(crate) fn end_slot(&self, slot: usize) -> Result<()> {
         let rc = unsafe { (self.inner.fns.end_cmd_buf)(self.inner.cmd_bufs[slot]) };
         ensure!(rc == VK_SUCCESS, "vkEndCommandBuffer 失败 ({rc})");
         Ok(())
@@ -2175,7 +2176,7 @@ impl VkContext {
         Ok(())
     }
 
-    pub(super) fn bind_descriptors_slot(&self, slot: usize) {
+    pub(crate) fn bind_descriptors_slot(&self, slot: usize) {
         unsafe {
             (self.inner.fns.cmd_bind_desc_sets)(
                 self.inner.cmd_bufs[slot],
@@ -2190,7 +2191,7 @@ impl VkContext {
         }
     }
 
-    pub(super) fn dispatch_slot(
+    pub(crate) fn dispatch_slot(
         &self,
         slot: usize,
         pipe: &Pipeline,
@@ -2215,7 +2216,7 @@ impl VkContext {
         }
     }
 
-    pub(super) fn compute_barrier_slot(&self, slot: usize) {
+    pub(crate) fn compute_barrier_slot(&self, slot: usize) {
         let b = VkMemoryBarrier {
             s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             p_next: ptr::null(),
@@ -2238,7 +2239,7 @@ impl VkContext {
         }
     }
 
-    pub(super) fn transfer_read_barrier_slot(&self, slot: usize) {
+    pub(crate) fn transfer_read_barrier_slot(&self, slot: usize) {
         let b = VkMemoryBarrier {
             s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             p_next: ptr::null(),
@@ -2261,7 +2262,30 @@ impl VkContext {
         }
     }
 
-    pub(super) fn copy_buffer_slot(
+    pub(crate) fn transfer_to_compute_barrier_slot(&self, slot: usize) {
+        let b = VkMemoryBarrier {
+            s_type: VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            p_next: ptr::null(),
+            src_access_mask: VK_ACCESS_TRANSFER_WRITE_BIT,
+            dst_access_mask: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
+        };
+        unsafe {
+            (self.inner.fns.cmd_barrier)(
+                self.inner.cmd_bufs[slot],
+                VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                0,
+                1,
+                &b,
+                0,
+                ptr::null(),
+                0,
+                ptr::null(),
+            );
+        }
+    }
+
+    pub(crate) fn copy_buffer_slot(
         &self,
         slot: usize,
         src: &Buffer,
@@ -2297,7 +2321,7 @@ impl VkContext {
         self.copy_buffer_slot(0, src, src_off, dst, dst_off, size);
     }
 
-    pub(super) fn submit_and_wait_slot(&self, slot: usize) -> Result<()> {
+    pub(crate) fn submit_and_wait_slot(&self, slot: usize) -> Result<()> {
         self.submit_upload_slot(slot)?.wait(slot)
     }
 

@@ -134,6 +134,44 @@ impl Voice {
         }
     }
 }
+/// Execution backend for Kokoro TTS. Lvdou TTS runs exclusively on CPU.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeechBackend {
+    #[default]
+    Cpu,
+    SpecializedGpu,
+}
+
+impl SpeechBackend {
+    pub fn is_default(&self) -> bool {
+        *self == Self::Cpu
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cpu => "cpu",
+            Self::SpecializedGpu => "specialized_gpu",
+        }
+    }
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim() {
+            "cpu" => Some(Self::Cpu),
+            "specialized_gpu" | "vulkan" => Some(Self::SpecializedGpu),
+            _ => None,
+        }
+    }
+}
+
+/// Optional execution receipt emitted after the terminating zero-length frame
+/// when the worker is started with `--speech-meta`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SpeechMeta {
+    pub kernel: String,
+    pub precision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
@@ -145,6 +183,8 @@ pub struct Request {
     /// for the original wire format used by the CLI and saved workflows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub narration: bool,
+    #[serde(default, skip_serializing_if = "SpeechBackend::is_default")]
+    pub backend: SpeechBackend,
 }
 impl Request {
     pub fn valid(&self) -> bool {

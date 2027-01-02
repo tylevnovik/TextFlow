@@ -4,6 +4,14 @@ use anyhow::{Result, ensure};
 use rayon::prelude::*;
 use std::{collections::HashMap, sync::Mutex};
 
+pub(super) struct RawConvWeight {
+    pub(super) rows: usize,
+    pub(super) cols: usize,
+    pub(super) scales: Vec<f32>,
+    pub(super) codes: Option<Vec<i8>>,
+    pub(super) f32_data: Option<Vec<f32>>,
+}
+
 pub struct Weights {
     arrays: HashMap<String, Vec<f32>>,
     filters: HashMap<String, Filter>,
@@ -57,11 +65,25 @@ pub struct Filter {
 }
 impl Weights {
     // The fixed catalog hash has already been checked against these bytes.
-    pub fn read(mut b: &[u8]) -> Result<Self> {
+    #[allow(dead_code)]
+    pub fn read(b: &[u8]) -> Result<Self> {
+        Self::read_with_gpu(b, false).map(|(w, _)| w)
+    }
+    pub(super) fn read_with_gpu(
+        mut b: &[u8],
+        skip_cpu_vocoder: bool,
+    ) -> Result<(Self, HashMap<String, RawConvWeight>)> {
         ensure!(b.starts_with(b"TFK1"), "Kokoro 权重格式错误");
         b = &b[4..];
         let mut arrays = HashMap::new();
         let mut pending = Vec::new();
+        let mut raw_convs = HashMap::new();
+        let is_vocoder_conv = |key: &str| {
+            key.starts_with("decoder/generator/")
+                && key.ends_with(".w")
+                && !key.contains("/adain")
+                && !key.contains("m_source/")
+        };
         while !b.is_empty() {
             ensure!(b.len() >= 11, "Kokoro 权重头不完整");
             let n = u16::from_le_bytes(b[..2].try_into()?) as usize;
@@ -105,9 +127,48 @@ impl Weights {
                         }
                         // The second half of a kernel multiplies the preceding frame.
                         w = transposed;
-                        pending.push((key, rows * stride, 2 * c, Source::Owned(w)));
+                        if skip_cpu_vocoder {
+                            raw_convs.insert(
+                                key,
+                                RawConvWeight {
+                                    rows: rows * stride,
+                                    cols: 2 * c,
+                                    scales: vec![1.0; rows * stride],
+                                    codes: None,
+                                    f32_data: Some(w),
+                                },
+                            );
+                        } else {
+                            pending.push((key, rows * stride, 2 * c, Source::Owned(w)));
+                        }
                     } else {
                         arrays.insert(key, w);
+                    }
+                } else if skip_cpu_vocoder && is_vocoder_conv(&key) {
+                    if quant {
+                        let scales = floats(&x[..rows * 4]);
+                        let codes = x[rows * 4..].iter().map(|&v| v as i8).collect();
+                        raw_convs.insert(
+                            key,
+                            RawConvWeight {
+                                rows,
+                                cols,
+                                scales,
+                                codes: Some(codes),
+                                f32_data: None,
+                            },
+                        );
+                    } else {
+                        raw_convs.insert(
+                            key,
+                            RawConvWeight {
+                                rows,
+                                cols,
+                                scales: vec![1.0; rows],
+                                codes: None,
+                                f32_data: Some(floats(x)),
+                            },
+                        );
                     }
                 } else {
                     pending.push((key, rows, cols, Source::Raw(x, quant)));
@@ -131,7 +192,10 @@ impl Weights {
                 (name, Filter::pack(r, c, src))
             })
             .collect();
-        Ok(Self { arrays, filters })
+        Ok((Self { arrays, filters }, raw_convs))
+    }
+    pub(super) fn get_a(&self, key: &str) -> Option<&[f32]> {
+        self.arrays.get(key).map(Vec::as_slice)
     }
     pub fn a(&self, key: &str) -> &[f32] {
         &self.arrays[key]

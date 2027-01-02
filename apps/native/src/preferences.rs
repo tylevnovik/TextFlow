@@ -63,6 +63,11 @@ pub struct VoicePreferences {
     pub speaker: textflow_core::speech::Voice,
     pub volume: u8,
     pub speed: u8,
+    #[serde(
+        default,
+        skip_serializing_if = "textflow_core::speech::SpeechBackend::is_default"
+    )]
+    pub backend: textflow_core::speech::SpeechBackend,
 }
 impl Default for VoicePreferences {
     fn default() -> Self {
@@ -71,6 +76,7 @@ impl Default for VoicePreferences {
             speaker: textflow_core::speech::Voice::KokoroFemale,
             volume: 25,
             speed: 120,
+            backend: textflow_core::speech::SpeechBackend::Cpu,
         }
     }
 }
@@ -561,6 +567,19 @@ mod tests {
             let restored: Preferences = serde_json::from_value(saved).unwrap();
             assert_eq!(restored.inference_backend.selected().unwrap(), engine);
         }
+        let default_voice = serde_json::to_value(super::VoicePreferences::default()).unwrap();
+        assert!(default_voice.get("backend").is_none());
+        let gpu_voice = super::VoicePreferences {
+            backend: textflow_core::speech::SpeechBackend::SpecializedGpu,
+            ..Default::default()
+        };
+        let saved_gpu = serde_json::to_value(gpu_voice).unwrap();
+        assert_eq!(saved_gpu["backend"], "specialized_gpu");
+        let restored_gpu: super::VoicePreferences = serde_json::from_value(saved_gpu).unwrap();
+        assert_eq!(
+            restored_gpu.backend,
+            textflow_core::speech::SpeechBackend::SpecializedGpu
+        );
         for raw in [
             r#"{"threads":6}"#,
             r#"{"threads":6,"inference_backend":"future"}"#,

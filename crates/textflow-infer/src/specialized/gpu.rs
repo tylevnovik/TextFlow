@@ -7,9 +7,9 @@
 
 mod queue;
 mod scratch;
-mod spirv;
+pub(crate) mod spirv;
 #[allow(unsafe_code)]
-mod vk;
+pub(crate) mod vk;
 mod waves;
 
 use super::{
@@ -28,7 +28,7 @@ use vk::{
 
 /// Convert IEEE-754 `f32` to `f16` (round-to-nearest-even, clamped to finite range).
 #[inline]
-fn f32_to_f16(x: f32) -> u16 {
+pub(crate) fn f32_to_f16(x: f32) -> u16 {
     let bits = x.to_bits();
     let sign = ((bits >> 16) & 0x8000) as u16;
     let exp = ((bits >> 23) & 0xff) as i32;
@@ -84,12 +84,12 @@ const I8_TO_F16_LUT: [u16; 256] = {
 };
 
 #[inline]
-fn i8_to_f16(c: i8) -> u16 {
+pub(crate) fn i8_to_f16(c: i8) -> u16 {
     I8_TO_F16_LUT[c as u8 as usize]
 }
 
 #[allow(unsafe_code)]
-fn convert_f32_to_f16_batch(src: &[f32], dst: &mut [u16]) {
+pub(crate) fn convert_f32_to_f16_batch(src: &[f32], dst: &mut [u16]) {
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx") && std::is_x86_feature_detected!("f16c") {
@@ -106,7 +106,7 @@ fn convert_f32_to_f16_batch(src: &[f32], dst: &mut [u16]) {
 }
 
 #[allow(unsafe_code)]
-fn convert_i8_to_f16_batch(src: &[i8], dst: &mut [u16]) {
+pub(crate) fn convert_i8_to_f16_batch(src: &[i8], dst: &mut [u16]) {
     #[cfg(target_arch = "x86_64")]
     {
         if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("f16c") {
@@ -176,7 +176,7 @@ mod f16c {
 }
 
 #[allow(unsafe_code)]
-fn write_u16_le(dst: &mut [u8], src: &[u16]) {
+pub(crate) fn write_u16_le(dst: &mut [u8], src: &[u16]) {
     let bytes = std::mem::size_of_val(src);
     assert!(dst.len() >= bytes);
     #[cfg(target_endian = "little")]
@@ -190,7 +190,7 @@ fn write_u16_le(dst: &mut [u8], src: &[u16]) {
 }
 
 #[allow(unsafe_code)]
-fn write_f32_le(dst: &mut [u8], src: &[f32]) {
+pub(crate) fn write_f32_le(dst: &mut [u8], src: &[f32]) {
     let bytes = std::mem::size_of_val(src);
     assert!(dst.len() >= bytes);
     #[cfg(target_endian = "little")]
@@ -252,6 +252,33 @@ fn vk_pipeline_cache_path(ctx: &VkContext, hash: u64) -> Option<std::path::PathB
         ctx.vendor_id(),
         ctx.device_id()
     )))
+}
+
+pub(crate) fn create_pipelines_cached(
+    ctx: &VkContext,
+    specs: &[(&[u32], Option<u32>)],
+) -> Result<Vec<Pipeline>> {
+    let hash = spirv_bundle_hash(specs);
+    let cache_path = vk_pipeline_cache_path(ctx, hash);
+    let initial_cache = cache_path
+        .as_ref()
+        .and_then(|p| std::fs::read(p).ok())
+        .unwrap_or_default();
+    let (pipes, exported) = ctx.create_pipelines_batch(specs, &initial_cache)?;
+    if let (Some(path), Some(bytes)) = (cache_path, exported) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+        if std::fs::write(&tmp, &bytes).is_ok() {
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        } else {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    Ok(pipes)
 }
 
 struct GpuLinear {
@@ -386,26 +413,7 @@ impl Pipelines {
 
         let specs: Vec<(&[u32], Option<u32>)> =
             spirvs.iter().map(|(c, r)| (c.as_slice(), *r)).collect();
-        let hash = spirv_bundle_hash(&specs);
-        let cache_path = vk_pipeline_cache_path(ctx, hash);
-        let initial_cache = cache_path
-            .as_ref()
-            .and_then(|p| std::fs::read(p).ok())
-            .unwrap_or_default();
-        let (pipes, exported) = ctx.create_pipelines_batch(&specs, &initial_cache)?;
-        if let (Some(path), Some(bytes)) = (cache_path, exported) {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                if std::fs::rename(&tmp, &path).is_err() {
-                    let _ = std::fs::remove_file(&tmp);
-                }
-            } else {
-                let _ = std::fs::remove_file(&tmp);
-            }
-        }
+        let pipes = create_pipelines_cached(ctx, &specs)?;
 
         let mut slots: Vec<Option<Pipeline>> = pipes.into_iter().map(Some).collect();
         let mut take = |idx: usize| slots[idx].take().unwrap();

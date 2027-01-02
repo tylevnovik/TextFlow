@@ -184,7 +184,7 @@ fn pause_ms(sentence: &str, speed: f64) -> usize {
     (ms / speed).round() as usize
 }
 
-fn synthesize() -> Result<()> {
+fn synthesize(emit_meta: bool) -> Result<()> {
     let mut input = Vec::new();
     io::stdin()
         .lock()
@@ -194,8 +194,12 @@ fn synthesize() -> Result<()> {
     let req: Request = serde_json::from_slice(&input)?;
     ensure!(req.valid(), "语音文本或语速无效");
     if !req.voice.legacy() {
-        return kokoro::synthesize(&req);
+        return kokoro::synthesize(&req, emit_meta);
     }
+    ensure!(
+        req.backend == SpeechBackend::Cpu,
+        "绿豆 TTS 仅支持 CPU，Vulkan GPU 加速适用于 Kokoro 1.1 和 Kokoro 1.0"
+    );
     let files = ModelStore::new(textflow_models::default_root()?)
         .load_verified(SPEECH_ID)
         .context("请在模型中心安装或校验绿豆 TTS")?;
@@ -229,13 +233,23 @@ fn synthesize() -> Result<()> {
     }
     ensure!(written > 0, "没有可朗读的文字");
     out.write_all(&0u32.to_le_bytes())?;
+    if emit_meta {
+        let meta = serde_json::to_vec(&SpeechMeta {
+            kernel: "lvdou-cpu".to_owned(),
+            precision: "F32".to_owned(),
+            device: None,
+        })?;
+        out.write_all(&(meta.len() as u32).to_le_bytes())?;
+        out.write_all(&meta)?;
+        out.flush()?;
+    }
     Ok(())
 }
-pub(super) fn run(live: bool) -> ExitCode {
+pub(super) fn run(live: bool, emit_meta: bool) -> ExitCode {
     match if live {
-        kokoro::session()
+        kokoro::session(emit_meta)
     } else {
-        synthesize()
+        synthesize(emit_meta)
     } {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

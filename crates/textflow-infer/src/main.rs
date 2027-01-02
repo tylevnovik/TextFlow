@@ -250,17 +250,18 @@ fn run(output: &mut impl Write) -> Result<()> {
 }
 
 fn main() -> std::process::ExitCode {
-    if std::env::args_os()
-        .skip(1)
-        .eq([std::ffi::OsStr::new("--speech-v1")])
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    match args
+        .iter()
+        .map(|s| s.to_str())
+        .collect::<Vec<_>>()
+        .as_slice()
     {
-        return speech::run(false);
-    }
-    if std::env::args_os()
-        .skip(1)
-        .eq([std::ffi::OsStr::new("--speech-live-v1")])
-    {
-        return speech::run(true);
+        [Some("--speech-v1")] => return speech::run(false, false),
+        [Some("--speech-v1"), Some("--speech-meta")] => return speech::run(false, true),
+        [Some("--speech-live-v1")] => return speech::run(true, false),
+        [Some("--speech-live-v1"), Some("--speech-meta")] => return speech::run(true, true),
+        _ => {}
     }
     let mut output = io::stdout().lock();
     match run(&mut output) {

@@ -5077,6 +5077,23 @@
           "description": "0.5 到 2 倍，1 为原速。"
         },
         {
+          "param_id": "speech_backend",
+          "label": "计算设备",
+          "kind": "enum",
+          "default_value": "cpu",
+          "description": "Kokoro 1.1 与 1.0 可选 Vulkan GPU 声码器加速（需 Windows x64 与兼容驱动，不可用时明确报错）；绿豆 TTS 仅支持 CPU。",
+          "options": [
+            {
+              "value": "cpu",
+              "label": "CPU（默认）"
+            },
+            {
+              "value": "specialized_gpu",
+              "label": "Vulkan GPU（Kokoro）"
+            }
+          ]
+        },
+        {
           "param_id": "file_prefix",
           "label": "文件名前缀",
           "kind": "string",
@@ -5121,6 +5138,11 @@
             "widget": "number",
             "config_key": "speech_speed",
             "label": "语速倍数"
+          },
+          {
+            "widget": "select",
+            "config_key": "speech_backend",
+            "label": "计算设备"
           },
           {
             "widget": "text",

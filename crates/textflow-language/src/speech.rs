@@ -11,7 +11,8 @@ use std::{
 use textflow_models::{SPEECH_ID, model};
 use textflow_neural::speech::*;
 pub use textflow_neural::speech::{
-    MAX_PCM, MAX_TEXT, RATE, Request, Voice, kokoro_kernel, kokoro_vocoder_w8a8,
+    MAX_PCM, MAX_TEXT, RATE, Request, SpeechBackend, SpeechMeta, Voice, kokoro_kernel,
+    kokoro_vocoder_w8a8,
 };
 
 pub fn model_id(voice: Voice) -> &'static str {
@@ -41,9 +42,10 @@ pub fn fingerprint() -> Result<String> {
 fn receive(
     voice: Voice,
     live: bool,
+    expect_meta: bool,
     mut stream: impl Read,
     mut emit: impl FnMut(Vec<u8>) -> Result<()>,
-) -> Result<()> {
+) -> Result<SpeechMeta> {
     let mut id = [0u8; 64];
     stream.read_exact(&mut id)?;
     ensure!(
@@ -67,11 +69,22 @@ fn receive(
         emit(buf)?;
         total += len;
     }
+    let meta = if expect_meta {
+        let mut size = [0; 4];
+        stream.read_exact(&mut size)?;
+        let len = u32::from_le_bytes(size) as usize;
+        ensure!((1..=8192).contains(&len), "语音元数据长度异常");
+        let mut buf = vec![0; len];
+        stream.read_exact(&mut buf)?;
+        serde_json::from_slice(&buf).context("语音元数据格式异常")?
+    } else {
+        SpeechMeta::default()
+    };
     ensure!(
         total > 0 && (live || stream.read(&mut [0])? == 0),
         "语音输出为空或未正常结束"
     );
-    Ok(())
+    Ok(meta)
 }
 
 pub fn synthesize(
@@ -79,15 +92,19 @@ pub fn synthesize(
     root: Option<&Path>,
     check: impl Fn() -> Result<()>,
     mut emit: impl FnMut(&[u8]) -> Result<()>,
-) -> Result<()> {
+) -> Result<SpeechMeta> {
     check()?;
     ensure!(
         req.valid(),
         "请输入 1 至 65536 字节的有效文本，语速为 0.5 至 2 倍"
     );
+    ensure!(
+        !(req.voice.legacy() && req.backend == SpeechBackend::SpecializedGpu),
+        "绿豆 TTS 仅支持 CPU，Vulkan GPU 加速适用于 Kokoro 1.1 和 Kokoro 1.0"
+    );
     let live = !req.voice.legacy();
     let key = if live {
-        Some(Identity::read(root, req.voice)?)
+        Some(Identity::read(root, req.voice, req.backend)?)
     } else {
         None
     };
@@ -113,10 +130,10 @@ pub fn synthesize(
         input.write_all(&bytes)?;
         input.flush()?;
         let input = live.then_some(input);
-        receive(voice, live, &mut output, |bytes| {
+        let meta = receive(voice, live, true, &mut output, |bytes| {
             send.send(bytes).context("停止接收语音")
         })?;
-        Ok((input, output))
+        Ok((input, output, meta))
     });
     let result = (|| {
         let mut last = Instant::now();
@@ -159,7 +176,7 @@ pub fn synthesize(
             message.trim()
         );
     }
-    let (input, output) = response?;
+    let (input, output, meta) = response?;
     check()?;
     if live {
         worker.child.stdin = input;
@@ -167,7 +184,7 @@ pub fn synthesize(
         worker.since = Instant::now();
         park_idle(worker);
     }
-    Ok(())
+    Ok(meta)
 }
 
 const TTL: Duration = Duration::from_secs(35);
@@ -267,12 +284,13 @@ pub fn release_warm_worker() {
 #[derive(PartialEq)]
 struct Identity {
     id: &'static str,
+    backend: SpeechBackend,
     root: std::path::PathBuf,
     source: std::path::PathBuf,
     files: Vec<Option<(u64, std::time::SystemTime)>>,
 }
 impl Identity {
-    fn read(root: Option<&Path>, voice: Voice) -> Result<Self> {
+    fn read(root: Option<&Path>, voice: Voice, backend: SpeechBackend) -> Result<Self> {
         let id = model_id(voice);
         let root = match root {
             Some(p) => p.to_owned(),
@@ -291,6 +309,7 @@ impl Identity {
             .collect();
         Ok(Self {
             id,
+            backend,
             root,
             source,
             files,
@@ -317,6 +336,7 @@ fn spawn(root: Option<&Path>, key: Option<Identity>) -> Result<Worker> {
     } else {
         "--speech-v1"
     })
+    .arg("--speech-meta")
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
     .stderr(Stdio::piped());
@@ -357,7 +377,7 @@ fn rejects_truncated_or_invalid_audio() -> Result<()> {
     for size in [0, 3, 4, u32::MAX] {
         let mut data = id.clone().into_bytes();
         data.extend(size.to_le_bytes());
-        assert!(receive(Voice::Lvdou, false, &data[..], |_| Ok(())).is_err());
+        assert!(receive(Voice::Lvdou, false, false, &data[..], |_| Ok(())).is_err());
     }
     Ok(())
 }
@@ -371,6 +391,23 @@ fn legacy_speech_stays_neutral() {
     assert!(
         serde_json::from_str::<Request>(r#"{"text":"继续","speed":1,"narration":"yes"}"#).is_err()
     );
+    let gpu = Request {
+        text: "继续".into(),
+        speed: 1.0,
+        voice: Voice::KokoroFemale,
+        narration: false,
+        backend: SpeechBackend::SpecializedGpu,
+    };
+    let json = serde_json::to_string(&gpu).unwrap();
+    assert!(json.contains("\"backend\":\"specialized_gpu\""));
+    let parsed: Request = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed.backend, SpeechBackend::SpecializedGpu);
+    assert_eq!(
+        SpeechBackend::parse("vulkan"),
+        Some(SpeechBackend::SpecializedGpu)
+    );
+    assert_eq!(SpeechBackend::parse("cpu"), Some(SpeechBackend::Cpu));
+    assert_eq!(SpeechBackend::parse("invalid"), None);
 }
 
 #[test]
