@@ -44,6 +44,7 @@ pub(crate) const OP_MEMBER_DECORATE: u32 = 72;
 pub(crate) const OP_COMPOSITE_CONSTRUCT: u32 = 80;
 pub(crate) const OP_COMPOSITE_EXTRACT: u32 = 81;
 pub(crate) const OP_CONVERT_FTOU: u32 = 109;
+pub(crate) const OP_CONVERT_STOF: u32 = 111;
 pub(crate) const OP_CONVERT_UTOF: u32 = 112;
 pub(crate) const OP_FCONVERT: u32 = 115;
 pub(crate) const OP_BITCAST: u32 = 124;
@@ -69,6 +70,7 @@ pub(crate) const OP_SHIFT_RIGHT_LOGICAL: u32 = 194;
 pub(crate) const OP_SHIFT_LEFT_LOGICAL: u32 = 196;
 pub(crate) const OP_BITWISE_AND: u32 = 199;
 pub(crate) const OP_BITWISE_XOR: u32 = 200;
+pub(crate) const OP_BITFIELD_S_EXTRACT: u32 = 202;
 pub(crate) const OP_CONTROL_BARRIER: u32 = 224;
 pub(crate) const OP_PHI: u32 = 245;
 pub(crate) const OP_LOOP_MERGE: u32 = 246;
@@ -549,10 +551,18 @@ impl Spv {
 
 /// Emit `VK_KHR_cooperative_matrix` 64×64×32 FP16×FP16+FP32→FP32 GEMM with
 /// single-barrier `Cs[64*64]` epilogue (26 KB LDS).
-/// Push constants (10 × u32):
-/// `[0]=M_pad, [1]=real_M, [2]=N, [3]=K, [4]=off_a16_v4, [5]=off_b16_v4,
-///  [6]=off_scale, [7]=off_bias, [8]=off_out_f32, [9]=off_out_f16_v4`.
-pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
+/// When `w8_packed == true`, binding 0 holds `u32[]` (4 signed `i8` bytes per
+/// word) and weights are sign-extended to `vec4<f16>` in registers before LDS store.
+/// Push constants (10 or 11 × u32):
+/// `[0]=M_pad, [1]=real_M, [2]=N, [3]=K, [4]=off_a16_v4, [5]=off_b,
+///  [6]=off_scale, [7]=off_bias, [8]=off_out_f32, [9]=off_out_f16_v4,
+///  [10]=off_res_f32 (only when `fuse_residual`)`.
+pub(super) fn emit_gemm_coop_f16(
+    fuse_gelu: bool,
+    fuse_residual: bool,
+    out_f16: bool,
+    w8_packed: bool,
+) -> Vec<u32> {
     let mut s = Spv::new(0x0001_0600);
     for c in [
         CAP_SHADER,
@@ -579,6 +589,13 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     Spv::emit(&mut s.types, OP_TYPE_BOOL, &[t_bool]);
     let t_u32 = s.alloc();
     Spv::emit(&mut s.types, OP_TYPE_INT, &[t_u32, 32, 0]);
+    let t_i32 = if w8_packed {
+        let id = s.alloc();
+        Spv::emit(&mut s.types, OP_TYPE_INT, &[id, 32, 1]);
+        id
+    } else {
+        0
+    };
     let t_f16 = s.alloc();
     Spv::emit(&mut s.types, OP_TYPE_FLOAT, &[t_f16, 16]);
     let t_f32 = s.alloc();
@@ -601,6 +618,7 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     let c_10 = s.cu32(t_u32, 10);
     let c_15 = s.cu32(t_u32, 15);
     let c_16 = s.cu32(t_u32, 16);
+    let c_24 = if w8_packed { s.cu32(t_u32, 24) } else { 0 };
     let c_64 = s.cu32(t_u32, 64);
     let c_f0 = s.cf32(t_f32, 0.0);
     let c_lds_a_len = s.cu32(t_u32, 64 * 10);
@@ -628,12 +646,17 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     let c_mat_c0 = s.alloc();
     Spv::emit(&mut s.types, OP_CONSTANT_NULL, &[t_mat_c, c_mat_c0]);
 
-    let (v_w, t_pv4_sb) = s.storage_buf(t_vf16_4, 8, 0);
+    let (v_w, t_pw_sb) = if w8_packed {
+        s.storage_buf(t_u32, 4, 0)
+    } else {
+        s.storage_buf(t_vf16_4, 8, 0)
+    };
     let (v_params, t_pf32_sb) = s.storage_buf(t_f32, 4, 1);
     let (v_act32, _) = s.storage_buf(t_f32, 4, 3);
-    let (v_act16, _) = s.storage_buf(t_vf16_4, 8, 4);
+    let (v_act16, t_pv4_sb) = s.storage_buf(t_vf16_4, 8, 4);
     let (v_meta, t_pu32_sb) = s.storage_buf(t_u32, 4, 5);
-    let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, 10);
+    let pc_count = if fuse_residual { 11 } else { 10 };
+    let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, pc_count);
 
     // Single-barrier LDS:
     //   As[64*10] (5 KB) + Bs[64*10] (5 KB) + Cs[64*64] (16 KB) = 26 KB
@@ -677,6 +700,11 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     let r_off_bias = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_7);
     let r_off_out32 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_8);
     let r_off_out16 = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_9);
+    let r_off_res = if fuse_residual {
+        s.ld_pc(t_u32, t_pu32_pc, v_pc, c_10)
+    } else {
+        0
+    };
 
     let r_k4 = s.shr(t_u32, r_k, c_2);
     let r_n4 = s.shr(t_u32, r_n, c_2);
@@ -699,7 +727,8 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
 
     // K is a positive multiple of 32. Prime one tile, then carry the next
     // panel in registers while the subgroups multiply the current one.
-    // All offsets below count groups of four halves, not bytes.
+    // All offsets below count groups of four elements (4xf16 or 4xi8).
+    let b_reg_ty = if w8_packed { t_u32 } else { t_vf16_4 };
     let load = |s: &mut Spv, k4| {
         let mut panel = [(0, 0, 0); 4];
         for (r, item) in panel.iter_mut().enumerate() {
@@ -719,7 +748,7 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
             let gb1 = s.iadd(t_u32, gb0, k4);
             let gb2 = s.iadd(t_u32, gb1, col4);
             let gb_idx = s.iadd(t_u32, gb2, r_off_b);
-            let val_b = s.ld_sb(t_vf16_4, t_pv4_sb, v_w, c_0, gb_idx);
+            let val_b = s.ld_sb(b_reg_ty, t_pw_sb, v_w, c_0, gb_idx);
             *item = (lds_off, val_a, val_b);
         }
         panel
@@ -756,19 +785,28 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
         }
     }
     for r in 0..4 {
-        for (i, v) in [first[r].1, first[r].2].into_iter().enumerate() {
-            s.op_f(
-                OP_PHI,
-                &[
-                    t_vf16_4,
-                    regs[r][i],
-                    v,
-                    lbl_entry,
-                    next_regs[r][i],
-                    lbl_cont,
-                ],
-            );
-        }
+        s.op_f(
+            OP_PHI,
+            &[
+                t_vf16_4,
+                regs[r][0],
+                first[r].1,
+                lbl_entry,
+                next_regs[r][0],
+                lbl_cont,
+            ],
+        );
+        s.op_f(
+            OP_PHI,
+            &[
+                b_reg_ty,
+                regs[r][1],
+                first[r].2,
+                lbl_entry,
+                next_regs[r][1],
+                lbl_cont,
+            ],
+        );
     }
     let cond = s.ult(t_bool, phi_k4, r_k4);
     s.op_f(OP_LOOP_MERGE, &[lbl_end, lbl_cont, 0]);
@@ -778,7 +816,21 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     for (r, [av, bv]) in regs.into_iter().enumerate() {
         let off = first[r].0;
         s.st_wg(t_pv4_wg, v_as, off, av);
-        s.st_wg(t_pv4_wg, v_bs, off, bv);
+        let bv_f16 = if w8_packed {
+            let word_i = s.res(OP_BITCAST, t_i32, &[bv]);
+            let b0 = s.res(OP_BITFIELD_S_EXTRACT, t_i32, &[word_i, c_0, c_8]);
+            let b1 = s.res(OP_BITFIELD_S_EXTRACT, t_i32, &[word_i, c_8, c_8]);
+            let b2 = s.res(OP_BITFIELD_S_EXTRACT, t_i32, &[word_i, c_16, c_8]);
+            let b3 = s.res(OP_BITFIELD_S_EXTRACT, t_i32, &[word_i, c_24, c_8]);
+            let h0 = s.res(OP_CONVERT_STOF, t_f16, &[b0]);
+            let h1 = s.res(OP_CONVERT_STOF, t_f16, &[b1]);
+            let h2 = s.res(OP_CONVERT_STOF, t_f16, &[b2]);
+            let h3 = s.res(OP_CONVERT_STOF, t_f16, &[b3]);
+            s.res(OP_COMPOSITE_CONSTRUCT, t_vf16_4, &[h0, h1, h2, h3])
+        } else {
+            bv
+        };
+        s.st_wg(t_pv4_wg, v_bs, off, bv_f16);
     }
     s.barrier_wg(t_u32);
     // The unused prefetch on the last iteration must also be in bounds.
@@ -788,7 +840,7 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
     let safe = s.res(OP_SELECT, t_u32, &[valid, next, c_0]);
     for (r, (_, a, b)) in load(&mut s, safe).into_iter().enumerate() {
         s.op_f(OP_COPY_OBJECT, &[t_vf16_4, next_regs[r][0], a]);
-        s.op_f(OP_COPY_OBJECT, &[t_vf16_4, next_regs[r][1], b]);
+        s.op_f(OP_COPY_OBJECT, &[b_reg_ty, next_regs[r][1], b]);
     }
     let mut cur_c = phi_c;
     for ki in 0..2 {
@@ -968,6 +1020,11 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
             let dst_r = s.imul(t_u32, row, r_n);
             let rcol = s.iadd(t_u32, dst_r, base_col0);
             let dst_base = s.iadd(t_u32, r_off_out32, rcol);
+            let res_base = if fuse_residual {
+                s.iadd(t_u32, r_off_res, rcol)
+            } else {
+                0
+            };
             for k in 0..4u32 {
                 let ck = if k == 0 {
                     cs_base
@@ -980,6 +1037,16 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
                 let mut v = s.fadd(t_f32, scaled, biases_hoisted[k as usize]);
                 if fuse_gelu {
                     v = s.gelu(glsl, t_f32, t_bool, v);
+                }
+                if fuse_residual {
+                    let ri = if k == 0 {
+                        res_base
+                    } else {
+                        let kc = s.cu32(t_u32, k);
+                        s.iadd(t_u32, res_base, kc)
+                    };
+                    let rv = s.ld_sb(t_f32, t_pf32_sb, v_act32, c_0, ri);
+                    v = s.fadd(t_f32, v, rv);
                 }
                 let off = if k == 0 {
                     dst_base
@@ -1002,9 +1069,15 @@ pub(super) fn emit_gemm_coop_f16(fuse_gelu: bool, out_f16: bool) -> Vec<u32> {
 }
 
 /// Universal Vulkan 1.1 FP32 tiled GEMM (`BM=64, BN=64, BK=16`, workgroup `(16,16,1)`).
-/// Push constants (8 × u32):
-/// `[0]=M, [1]=N, [2]=K, [3]=off_a_f32, [4]=off_b_f32, [5]=off_scale, [6]=off_bias, [7]=off_out_f32`.
-pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: bool) -> Vec<u32> {
+/// Push constants (8 or 9 × u32):
+/// `[0]=M, [1]=N, [2]=K, [3]=off_a_f32, [4]=off_b_f32, [5]=off_scale, [6]=off_bias,
+///  [7]=off_out_f32, [8]=off_res_f32 (only when `fuse_residual`)`.
+pub(super) fn emit_gemm_f32_tiled(
+    fuse_gelu: bool,
+    fuse_residual: bool,
+    fuse_tanh: bool,
+    out_to_d2h: bool,
+) -> Vec<u32> {
     let mut s = Spv::new(0x0001_0300);
     s.cap(CAP_SHADER);
     let glsl = s.import_glsl();
@@ -1031,6 +1104,7 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
     let c_5 = s.cu32(t_u32, 5);
     let c_6 = s.cu32(t_u32, 6);
     let c_7 = s.cu32(t_u32, 7);
+    let c_8 = if fuse_residual { s.cu32(t_u32, 8) } else { 0 };
     let c_15 = s.cu32(t_u32, 15);
     let c_16 = s.cu32(t_u32, 16);
     let c_64 = s.cu32(t_u32, 64);
@@ -1042,7 +1116,8 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
     let (v_meta, t_pu32_sb) = s.storage_buf(t_u32, 4, 5);
     let (v_out, _) = s.storage_buf(t_f32, 4, 6);
     let v_dst = if out_to_d2h { v_out } else { v_act32 };
-    let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, 8);
+    let pc_count = if fuse_residual { 9 } else { 8 };
+    let (v_pc, t_pu32_pc) = s.push_const_u32(t_u32, pc_count);
 
     let (v_as, t_pf32_wg) = s.wg_array(t_f32, c_lds_len);
     let (v_bs, _) = s.wg_array(t_f32, c_lds_len);
@@ -1085,6 +1160,11 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
     let r_off_scale = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_5);
     let r_off_bias = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_6);
     let r_off_out = s.ld_pc(t_u32, t_pu32_pc, v_pc, c_7);
+    let r_off_res = if fuse_residual {
+        s.ld_pc(t_u32, t_pu32_pc, v_pc, c_8)
+    } else {
+        0
+    };
 
     let wg = s.ld(t_vu3, v_wg);
     let wg_x = s.res(OP_COMPOSITE_EXTRACT, t_u32, &[wg, 0]);
@@ -1251,6 +1331,11 @@ pub(super) fn emit_gemm_f32_tiled(fuse_gelu: bool, fuse_tanh: bool, out_to_d2h: 
             }
             let rn = s.imul(t_u32, row, r_n);
             let rnc = s.iadd(t_u32, rn, col);
+            if fuse_residual {
+                let ri = s.iadd(t_u32, r_off_res, rnc);
+                let rv = s.ld_sb(t_f32, t_pf32_sb, v_act32, c_0, ri);
+                v = s.fadd(t_f32, v, rv);
+            }
             let out_off = s.iadd(t_u32, r_off_out, rnc);
             s.st_sb(t_pf32_sb, v_dst, c_0, out_off, v);
             s.op_f(OP_BRANCH, &[lbl_af]);
@@ -1564,7 +1649,11 @@ pub(super) fn emit_embed_layernorm(
 /// Push constants (10 × u32):
 /// `[0]=real_M, [1]=M_pad, [2]=D, [3]=off_y, [4]=off_x, [5]=off_dst, [6]=off_dst16_v4,
 ///  [7]=off_ln_w, [8]=off_ln_b, [9]=eps_bits`.
-pub(super) fn emit_residual_layernorm(write_f16: bool, subgroup_reduce: bool) -> Vec<u32> {
+pub(super) fn emit_residual_layernorm(
+    write_f16: bool,
+    subgroup_reduce: bool,
+    has_residual: bool,
+) -> Vec<u32> {
     let mut s = Spv::new(if write_f16 || subgroup_reduce {
         0x0001_0600
     } else {
@@ -1708,9 +1797,13 @@ pub(super) fn emit_residual_layernorm(write_f16: bool, subgroup_reduce: bool) ->
         |s, j, acc| {
             let yi = s.iadd(t_u32, yb, j);
             let yv = s.ld_sb(t_f32, t_pf32_sb, v_act32, c_0, yi);
-            let xi = s.iadd(t_u32, xb, j);
-            let xv = s.ld_sb(t_f32, t_pf32_sb, v_act32, c_0, xi);
-            let v = s.fadd(t_f32, yv, xv);
+            let v = if has_residual {
+                let xi = s.iadd(t_u32, xb, j);
+                let xv = s.ld_sb(t_f32, t_pf32_sb, v_act32, c_0, xi);
+                s.fadd(t_f32, yv, xv)
+            } else {
+                yv
+            };
             s.st_wg(t_pf32_wg, v_lds, j, v);
             s.fadd(t_f32, acc, v)
         },

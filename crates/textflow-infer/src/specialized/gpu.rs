@@ -311,14 +311,17 @@ struct PipelineNeeds {
     has_head_dense: bool,
     pool_mean: bool,
     head_dim: usize,
+    w8_packed: bool,
 }
 
 struct Pipelines {
     embed: Pipeline,
     gemm_f32: Option<Pipeline>,
+    gemm_f32_res: Option<Pipeline>,
     gemm_f32_tanh: Option<Pipeline>,
     gemm_f32_out: Option<Pipeline>,
     gemm_coop: Option<Pipeline>,
+    gemm_coop_res: Option<Pipeline>,
     gemm_coop_f16: Option<Pipeline>,
     gemm_coop_gelu_f16: Option<Pipeline>,
     gemm_f32_gelu: Option<Pipeline>,
@@ -336,8 +339,9 @@ impl Pipelines {
         let coop = ctx.coop_mat();
         let sg_reduce = ctx.subgroup_arith();
         let sg_req = sg_reduce.then_some(32);
+        let w8 = needs.w8_packed;
 
-        let mut spirvs: Vec<(Vec<u32>, Option<u32>)> = Vec::with_capacity(10);
+        let mut spirvs: Vec<(Vec<u32>, Option<u32>)> = Vec::with_capacity(12);
         let mut push = |code: Vec<u32>, req: Option<u32>| -> usize {
             let idx = spirvs.len();
             spirvs.push((code, req));
@@ -348,22 +352,56 @@ impl Pipelines {
             spirv::emit_embed_layernorm(needs.quantized_word, coop, sg_reduce),
             sg_req,
         );
-        let (i_gf32, i_gf32_gelu, i_gcoop, i_gcoop_f16, i_gcoop_gelu, i_res16) = if coop {
+        let (
+            i_gf32,
+            i_gf32_res,
+            i_gf32_gelu,
+            i_gcoop,
+            i_gcoop_res,
+            i_gcoop_f16,
+            i_gcoop_gelu,
+            i_res16,
+        ) = if coop {
             (
                 None,
                 None,
-                Some(push(spirv::emit_gemm_coop_f16(false, false), Some(32))),
-                Some(push(spirv::emit_gemm_coop_f16(false, true), Some(32))),
-                Some(push(spirv::emit_gemm_coop_f16(true, true), Some(32))),
+                None,
                 Some(push(
-                    spirv::emit_residual_layernorm(true, sg_reduce),
+                    spirv::emit_gemm_coop_f16(false, false, false, w8),
+                    Some(32),
+                )),
+                Some(push(
+                    spirv::emit_gemm_coop_f16(false, true, false, w8),
+                    Some(32),
+                )),
+                Some(push(
+                    spirv::emit_gemm_coop_f16(false, false, true, w8),
+                    Some(32),
+                )),
+                Some(push(
+                    spirv::emit_gemm_coop_f16(true, false, true, w8),
+                    Some(32),
+                )),
+                Some(push(
+                    spirv::emit_residual_layernorm(true, sg_reduce, false),
                     sg_req,
                 )),
             )
         } else {
             (
-                Some(push(spirv::emit_gemm_f32_tiled(false, false, false), None)),
-                Some(push(spirv::emit_gemm_f32_tiled(true, false, false), None)),
+                Some(push(
+                    spirv::emit_gemm_f32_tiled(false, false, false, false),
+                    None,
+                )),
+                Some(push(
+                    spirv::emit_gemm_f32_tiled(false, true, false, false),
+                    None,
+                )),
+                Some(push(
+                    spirv::emit_gemm_f32_tiled(true, false, false, false),
+                    None,
+                )),
+                None,
                 None,
                 None,
                 None,
@@ -372,10 +410,10 @@ impl Pipelines {
         };
         let i_gf32_tanh = needs
             .has_head_dense
-            .then(|| push(spirv::emit_gemm_f32_tiled(false, true, false), None));
+            .then(|| push(spirv::emit_gemm_f32_tiled(false, false, true, false), None));
         let i_gf32_out = needs
             .has_head
-            .then(|| push(spirv::emit_gemm_f32_tiled(false, false, true), None));
+            .then(|| push(spirv::emit_gemm_f32_tiled(false, false, false, true), None));
         let (i_attn_all, i_attn_tiled) = if coop && sg_reduce {
             let hd_tiles = needs.head_dim.div_ceil(16);
             (
@@ -407,7 +445,10 @@ impl Pipelines {
         } else {
             (None, None)
         };
-        let i_res32 = push(spirv::emit_residual_layernorm(false, sg_reduce), sg_req);
+        let i_res32 = push(
+            spirv::emit_residual_layernorm(false, sg_reduce, false),
+            sg_req,
+        );
         let i_pool = (!needs.has_head)
             .then(|| push(spirv::emit_pool_l2(needs.pool_mean, sg_reduce), sg_req));
 
@@ -420,9 +461,11 @@ impl Pipelines {
         Ok(Self {
             embed: take(i_embed),
             gemm_f32: i_gf32.map(&mut take),
+            gemm_f32_res: i_gf32_res.map(&mut take),
             gemm_f32_tanh: i_gf32_tanh.map(&mut take),
             gemm_f32_out: i_gf32_out.map(&mut take),
             gemm_coop: i_gcoop.map(&mut take),
+            gemm_coop_res: i_gcoop_res.map(&mut take),
             gemm_coop_f16: i_gcoop_f16.map(&mut take),
             gemm_coop_gelu_f16: i_gcoop_gelu.map(&mut take),
             gemm_f32_gelu: i_gf32_gelu.map(&mut take),
@@ -440,10 +483,29 @@ impl Pipelines {
 struct PackedLinear {
     in_dim: usize,
     out_dim: usize,
+    w8: Vec<u32>,
     w16: Vec<u16>,
     w32: Vec<f32>,
     scales: Vec<f32>,
     bias: Vec<f32>,
+}
+
+impl PackedLinear {
+    fn expand_w8_to_w16(&mut self) {
+        if self.w8.is_empty() {
+            return;
+        }
+        let mut w16 = vec![0u16; self.w8.len() * 4];
+        for (i, &word) in self.w8.iter().enumerate() {
+            let bytes = word.to_le_bytes();
+            for k in 0..4 {
+                w16[i * 4 + k] = i8_to_f16(bytes[k] as i8);
+            }
+        }
+        self.w8.clear();
+        self.w8.shrink_to_fit();
+        self.w16 = w16;
+    }
 }
 
 fn pack_matrix(projection: Projection, want_f16: bool) -> Result<PackedLinear> {
@@ -464,16 +526,16 @@ fn pack_matrix(projection: Projection, want_f16: bool) -> Result<PackedLinear> {
     } else {
         out_dim
     };
-    let (w16, w32, scales) = match mat {
+    let (w8, w16, w32, scales) = match mat {
         Matrix::F32(data) => {
             ensure!(data.len() == out_dim * in_dim, "权重维度不匹配");
             let scales = vec![1.0f32; n_pad];
             if want_f16 {
                 let mut w16 = vec![0u16; n_pad * in_dim];
                 convert_f32_to_f16_batch(&data, &mut w16);
-                (w16, Vec::new(), scales)
+                (Vec::new(), w16, Vec::new(), scales)
             } else {
-                (Vec::new(), data, scales)
+                (Vec::new(), Vec::new(), data, scales)
             }
         }
         Matrix::I8 { codes, scales } => {
@@ -484,12 +546,20 @@ fn pack_matrix(projection: Projection, want_f16: bool) -> Result<PackedLinear> {
             let mut s_pad = vec![1.0f32; n_pad];
             s_pad[..out_dim].copy_from_slice(&scales);
             if want_f16 {
-                let mut w16 = vec![0u16; n_pad * in_dim];
-                convert_i8_to_f16_batch(&codes, &mut w16);
-                (w16, Vec::new(), s_pad)
+                let total_u32 = (n_pad * in_dim) / 4;
+                let mut w8 = vec![0u32; total_u32];
+                for (dst, src) in w8.iter_mut().zip(codes.as_chunks::<4>().0) {
+                    *dst = u32::from_le_bytes([
+                        src[0] as u8,
+                        src[1] as u8,
+                        src[2] as u8,
+                        src[3] as u8,
+                    ]);
+                }
+                (w8, Vec::new(), Vec::new(), s_pad)
             } else {
                 let w32: Vec<f32> = codes.iter().map(|&c| f32::from(c)).collect();
-                (Vec::new(), w32, s_pad)
+                (Vec::new(), Vec::new(), w32, s_pad)
             }
         }
     };
@@ -498,6 +568,7 @@ fn pack_matrix(projection: Projection, want_f16: bool) -> Result<PackedLinear> {
     Ok(PackedLinear {
         in_dim,
         out_dim,
+        w8,
         w16,
         w32,
         scales,
@@ -505,18 +576,21 @@ fn pack_matrix(projection: Projection, want_f16: bool) -> Result<PackedLinear> {
     })
 }
 
-/// Count actual packed rows, including cooperative-matrix padding and FP32
-/// classifier heads. Growing slabs geometrically temporarily copies up to a
-/// whole large model during startup.
+/// Count actual packed weight bytes and parameter floats, including
+/// cooperative-matrix padding, W8A16 compression, and FP32 classifier heads.
 fn slab_lengths(
     layers: &[Layer<PackedLinear>],
     head: Option<&Head<PackedLinear>>,
     embedding_params: usize,
 ) -> (usize, usize) {
-    let mut half = 0;
+    let mut w_units = 0;
     let mut params = embedding_params;
     let mut count = |linear: &PackedLinear| {
-        half += linear.w16.len();
+        w_units += if !linear.w8.is_empty() {
+            linear.w8.len() * 2
+        } else {
+            linear.w16.len()
+        };
         params += linear.w32.len() + linear.scales.len() + linear.bias.len();
     };
     for layer in layers {
@@ -538,7 +612,7 @@ fn slab_lengths(
         params += layer.norm1.weight.len() + layer.norm1.bias.len();
         params += layer.norm2.weight.len() + layer.norm2.bias.len();
     }
-    (half, params)
+    (w_units, params)
 }
 
 /// Keep the selected Vulkan device alive between cache lookup and the first
@@ -629,7 +703,7 @@ impl GpuEncoder {
         // Graph::take hands each independent tensor to one worker. Collecting
         // in index order preserves device offsets regardless of scheduling.
         let pack_layer = |i| Layer::load(&w, profile, i, |p| pack_matrix(p, coop));
-        let packed_layers = if let Some(pool) = dispatch {
+        let mut packed_layers = if let Some(pool) = dispatch {
             pool.install(|| {
                 (0..profile.depth)
                     .into_par_iter()
@@ -641,6 +715,27 @@ impl GpuEncoder {
                 .map(pack_layer)
                 .collect::<Result<Vec<_>>>()?
         };
+
+        let is_w8 = |pl: &PackedLinear| !pl.w8.is_empty();
+        let all_enc_i8 = packed_layers.iter().all(|l| {
+            l.query.as_ref().is_none_or(is_w8)
+                && is_w8(&l.projection)
+                && is_w8(&l.attention_out)
+                && is_w8(&l.up)
+                && is_w8(&l.down)
+        });
+        let w8_packed = coop && all_enc_i8;
+        if coop && !w8_packed {
+            for layer in &mut packed_layers {
+                if let Some(q) = &mut layer.query {
+                    q.expand_w8_to_w16();
+                }
+                layer.projection.expand_w8_to_w16();
+                layer.attention_out.expand_w8_to_w16();
+                layer.up.expand_w8_to_w16();
+                layer.down.expand_w8_to_w16();
+            }
+        }
 
         let packed_head = Head::load(&w, model, d, |p| pack_matrix(p, false))?;
         let pos_vals = pos_emb.decode_all_f32();
@@ -671,6 +766,7 @@ impl GpuEncoder {
             has_head_dense: packed_head.as_ref().is_some_and(|h| h.dense.is_some()),
             pool_mean: model.task == Task::Embedding && model.pooling == "mean",
             head_dim,
+            w8_packed,
         };
         let pipes = Pipelines::compile(&ctx, needs)?;
 
@@ -829,6 +925,42 @@ impl GpuEncoder {
                 Ok(())
             }
 
+            fn write_u32(&mut self, dst: &Buffer, vals: &[u32]) -> Result<()> {
+                if vals.is_empty() {
+                    return Ok(());
+                }
+                let mut off = 0usize;
+                let cap_elems = (self.stagings[0].size as usize) / 4;
+                while off < vals.len() {
+                    let avail_elems = (self.stagings[0].size as usize - self.cursor) / 4;
+                    if avail_elems == 0 {
+                        self.flush(dst)?;
+                        continue;
+                    }
+                    let take = (vals.len() - off).min(avail_elems).min(cap_elems);
+                    if self
+                        .pending
+                        .as_ref()
+                        .is_some_and(|(ps, _)| *ps == self.active)
+                    {
+                        let (ps, sub) = self.pending.take().unwrap();
+                        sub.wait(ps)?;
+                    }
+                    let c = self.cursor;
+                    let bytes = take * 4;
+                    write_u32_le(
+                        &mut self.stagings[self.active].mapped_slice_mut()[c..c + bytes],
+                        &vals[off..off + take],
+                    );
+                    self.cursor += bytes;
+                    off += take;
+                    if self.cursor == self.stagings[0].size as usize {
+                        self.flush(dst)?;
+                    }
+                }
+                Ok(())
+            }
+
             fn finish(mut self) -> Result<()> {
                 if let Some((ps, sub)) = self.pending.take() {
                     sub.wait(ps)?;
@@ -860,15 +992,22 @@ impl GpuEncoder {
                           p_cur: &mut usize,
                           pl: PackedLinear|
              -> GpuLinear {
-                let w16_off_v4 = if pl.w16.is_empty() {
-                    0
-                } else {
+                let w16_off_v4 = if !pl.w8.is_empty() {
+                    let off = (*w16_cur / 2) as u32;
+                    let byte_off = *w16_cur * 2;
+                    let bytes = pl.w8.len() * 4;
+                    write_u32_le(&mut dst[byte_off..byte_off + bytes], &pl.w8);
+                    *w16_cur += pl.w8.len() * 2;
+                    off
+                } else if !pl.w16.is_empty() {
                     let off = (*w16_cur / 4) as u32;
                     let byte_off = *w16_cur * 2;
                     let bytes = pl.w16.len() * 2;
                     write_u16_le(&mut dst[byte_off..byte_off + bytes], &pl.w16);
                     *w16_cur += pl.w16.len();
                     off
+                } else {
+                    0
                 };
                 let w32_off = if pl.w32.is_empty() {
                     0
@@ -954,13 +1093,19 @@ impl GpuEncoder {
             let mut w16_offs_layers = Vec::with_capacity(packed_layers.len());
             for layer in &packed_layers {
                 let mut stream_w16 = |pl: &PackedLinear| -> Result<u32> {
-                    if pl.w16.is_empty() {
-                        return Ok(0);
+                    if !pl.w8.is_empty() {
+                        let off = (w16_cur / 2) as u32;
+                        up.write_u32(&w16_buf, &pl.w8)?;
+                        w16_cur += pl.w8.len() * 2;
+                        Ok(off)
+                    } else if !pl.w16.is_empty() {
+                        let off = (w16_cur / 4) as u32;
+                        up.write_u16(&w16_buf, &pl.w16)?;
+                        w16_cur += pl.w16.len();
+                        Ok(off)
+                    } else {
+                        Ok(0)
                     }
-                    let off = (w16_cur / 4) as u32;
-                    up.write_u16(&w16_buf, &pl.w16)?;
-                    w16_cur += pl.w16.len();
-                    Ok(off)
                 };
                 let q = layer.query.as_ref().map(&mut stream_w16).transpose()?;
                 let p = stream_w16(&layer.projection)?;
@@ -971,13 +1116,19 @@ impl GpuEncoder {
             }
             let head_w16_offs = if let Some(head) = &packed_head {
                 let mut stream_w16 = |pl: &PackedLinear| -> Result<u32> {
-                    if pl.w16.is_empty() {
-                        return Ok(0);
+                    if !pl.w8.is_empty() {
+                        let off = (w16_cur / 2) as u32;
+                        up.write_u32(&w16_buf, &pl.w8)?;
+                        w16_cur += pl.w8.len() * 2;
+                        Ok(off)
+                    } else if !pl.w16.is_empty() {
+                        let off = (w16_cur / 4) as u32;
+                        up.write_u16(&w16_buf, &pl.w16)?;
+                        w16_cur += pl.w16.len();
+                        Ok(off)
+                    } else {
+                        Ok(0)
                     }
-                    let off = (w16_cur / 4) as u32;
-                    up.write_u16(&w16_buf, &pl.w16)?;
-                    w16_cur += pl.w16.len();
-                    Ok(off)
                 };
                 (
                     head.dense.as_ref().map(&mut stream_w16).transpose()?,
@@ -1251,6 +1402,7 @@ impl GpuEncoder {
                             off_proj,
                             off_proj16_v4,
                             false,
+                            None,
                             coop,
                             meta_buf,
                             ind(10),
@@ -1281,6 +1433,7 @@ impl GpuEncoder {
                             off_qcls,
                             off_qcls16_v4,
                             false,
+                            None,
                             coop,
                             meta_buf,
                             ind(9),
@@ -1321,6 +1474,7 @@ impl GpuEncoder {
                             off_proj,
                             off_proj16_v4,
                             false,
+                            None,
                             coop,
                             meta_buf,
                             ind(6),
@@ -1395,6 +1549,7 @@ impl GpuEncoder {
                     off_residual,
                     0,
                     false,
+                    Some(cur_x_off),
                     false,
                     meta_buf,
                     ind_d,
@@ -1436,6 +1591,7 @@ impl GpuEncoder {
                     off_ff,
                     off_ff16_v4,
                     true,
+                    None,
                     coop,
                     meta_buf,
                     if is_cls_layer {
@@ -1458,6 +1614,7 @@ impl GpuEncoder {
                     cur_x_off,
                     0,
                     false,
+                    Some(off_residual),
                     false,
                     meta_buf,
                     ind_d,
@@ -1775,57 +1932,102 @@ impl GpuEncoder {
         off_out32: u32,
         off_out16_v4: u32,
         fuse_gelu: bool,
+        off_res: Option<u32>,
         out_f16: bool,
         meta_buf: &Buffer,
         indirect_byte_offset: u64,
     ) {
         if self.ctx.coop_mat() {
-            let pipe = match (fuse_gelu, out_f16) {
-                (true, true) => self.pipes.gemm_coop_gelu_f16.as_ref().unwrap(),
-                (false, true) => self.pipes.gemm_coop_f16.as_ref().unwrap(),
-                (false, false) => self.pipes.gemm_coop.as_ref().unwrap(),
-                (true, false) => unreachable!(),
+            let pipe = match (fuse_gelu, off_res.is_some(), out_f16) {
+                (true, false, true) => self.pipes.gemm_coop_gelu_f16.as_ref().unwrap(),
+                (false, false, true) => self.pipes.gemm_coop_f16.as_ref().unwrap(),
+                (false, true, false) => self.pipes.gemm_coop_res.as_ref().unwrap(),
+                (false, false, false) => self.pipes.gemm_coop.as_ref().unwrap(),
+                _ => unreachable!(),
             };
-            self.ctx.dispatch_indirect_slot(
-                slot,
-                pipe,
-                &[
-                    m_pad as u32,
-                    real_m_idx,
-                    lin.out_dim as u32,
-                    lin.in_dim as u32,
-                    off_a16_v4,
-                    lin.w16_off_v4,
-                    lin.scale_off,
-                    lin.bias_off,
-                    off_out32,
-                    off_out16_v4,
-                ],
-                meta_buf,
-                indirect_byte_offset,
-            );
-        } else {
-            let pipe = if fuse_gelu {
-                self.pipes.gemm_f32_gelu.as_ref().unwrap()
+            if let Some(res_off) = off_res {
+                self.ctx.dispatch_indirect_slot(
+                    slot,
+                    pipe,
+                    &[
+                        m_pad as u32,
+                        real_m_idx,
+                        lin.out_dim as u32,
+                        lin.in_dim as u32,
+                        off_a16_v4,
+                        lin.w16_off_v4,
+                        lin.scale_off,
+                        lin.bias_off,
+                        off_out32,
+                        off_out16_v4,
+                        res_off,
+                    ],
+                    meta_buf,
+                    indirect_byte_offset,
+                );
             } else {
-                self.pipes.gemm_f32.as_ref().unwrap()
+                self.ctx.dispatch_indirect_slot(
+                    slot,
+                    pipe,
+                    &[
+                        m_pad as u32,
+                        real_m_idx,
+                        lin.out_dim as u32,
+                        lin.in_dim as u32,
+                        off_a16_v4,
+                        lin.w16_off_v4,
+                        lin.scale_off,
+                        lin.bias_off,
+                        off_out32,
+                        off_out16_v4,
+                    ],
+                    meta_buf,
+                    indirect_byte_offset,
+                );
+            }
+        } else {
+            let pipe = match (fuse_gelu, off_res.is_some()) {
+                (true, false) => self.pipes.gemm_f32_gelu.as_ref().unwrap(),
+                (false, true) => self.pipes.gemm_f32_res.as_ref().unwrap(),
+                (false, false) => self.pipes.gemm_f32.as_ref().unwrap(),
+                _ => unreachable!(),
             };
-            self.ctx.dispatch_indirect_slot(
-                slot,
-                pipe,
-                &[
-                    real_m_idx,
-                    lin.out_dim as u32,
-                    lin.in_dim as u32,
-                    off_a32,
-                    lin.w32_off,
-                    lin.scale_off,
-                    lin.bias_off,
-                    off_out32,
-                ],
-                meta_buf,
-                indirect_byte_offset,
-            );
+            if let Some(res_off) = off_res {
+                self.ctx.dispatch_indirect_slot(
+                    slot,
+                    pipe,
+                    &[
+                        real_m_idx,
+                        lin.out_dim as u32,
+                        lin.in_dim as u32,
+                        off_a32,
+                        lin.w32_off,
+                        lin.scale_off,
+                        lin.bias_off,
+                        off_out32,
+                        res_off,
+                    ],
+                    meta_buf,
+                    indirect_byte_offset,
+                );
+            } else {
+                self.ctx.dispatch_indirect_slot(
+                    slot,
+                    pipe,
+                    &[
+                        real_m_idx,
+                        lin.out_dim as u32,
+                        lin.in_dim as u32,
+                        off_a32,
+                        lin.w32_off,
+                        lin.scale_off,
+                        lin.bias_off,
+                        off_out32,
+                    ],
+                    meta_buf,
+                    indirect_byte_offset,
+                );
+            }
         }
     }
 }
@@ -1990,21 +2192,32 @@ mod tests {
                 )
                 .expect("compile embed pipeline");
         }
-        for (gelu, tanh, d2h) in [
-            (false, false, false),
-            (true, false, false),
-            (false, true, false),
-            (false, false, true),
+        for (gelu, res, tanh, d2h) in [
+            (false, false, false, false),
+            (false, true, false, false),
+            (true, false, false, false),
+            (false, false, true, false),
+            (false, false, false, true),
         ] {
             let _ = ctx
-                .create_pipeline(&spirv::emit_gemm_f32_tiled(gelu, tanh, d2h), None)
+                .create_pipeline(&spirv::emit_gemm_f32_tiled(gelu, res, tanh, d2h), None)
                 .expect("compile fp32 tiled gemm");
         }
         if coop {
-            for (gelu, out_f16) in [(false, false), (false, true), (true, true)] {
-                let _ = ctx
-                    .create_pipeline(&spirv::emit_gemm_coop_f16(gelu, out_f16), Some(32))
-                    .expect("compile coop 64x64 gemm");
+            for w8 in [false, true] {
+                for (gelu, res, out_f16) in [
+                    (false, false, false),
+                    (false, true, false),
+                    (false, false, true),
+                    (true, false, true),
+                ] {
+                    let _ = ctx
+                        .create_pipeline(
+                            &spirv::emit_gemm_coop_f16(gelu, res, out_f16, w8),
+                            Some(32),
+                        )
+                        .expect("compile coop 64x64 gemm");
+                }
             }
             if sg_reduce {
                 for hd_tiles in 2..=4 {
@@ -2014,7 +2227,10 @@ mod tests {
                 }
             }
             let _ = ctx
-                .create_pipeline(&spirv::emit_residual_layernorm(true, sg_reduce), sg_req)
+                .create_pipeline(
+                    &spirv::emit_residual_layernorm(true, sg_reduce, false),
+                    sg_req,
+                )
                 .expect("compile res_ln_f16");
         }
         let _ = ctx
@@ -2035,7 +2251,10 @@ mod tests {
             )
             .expect("compile attn_cls");
         let _ = ctx
-            .create_pipeline(&spirv::emit_residual_layernorm(false, sg_reduce), sg_req)
+            .create_pipeline(
+                &spirv::emit_residual_layernorm(false, sg_reduce, false),
+                sg_req,
+            )
             .expect("compile res_ln_f32");
         let _ = ctx
             .create_pipeline(&spirv::emit_gather_cls(coop), None)
