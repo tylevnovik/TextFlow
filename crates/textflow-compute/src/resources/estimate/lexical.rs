@@ -4,7 +4,7 @@ use crate::{
     KeywordCluster, KeywordMethod, Options, Similarity,
 };
 
-use crate::projection::plan::{MatrixUse, PassNeeds, can_pair, gpu, shared_readers};
+use crate::projection::plan::{MatrixUse, PassNeeds, gpu, plan_pairs, shared_readers};
 
 fn term_tables(c: Corpus, nc: bool) -> u64 {
     // Retained phrases, their scores and optional context weights. This is
@@ -246,9 +246,9 @@ pub(super) fn analyze(
     // can fall below BRANCH_MIN even if every token in each row is distinct.
     // Budget possible overlap from the full token count in that interval.
     let concurrent = overlap && threads > 1 && c.tokens >= super::super::BRANCH_MIN as u64;
-    let mut wave = Work::default();
-    let mut previous = o;
-    for (index, pass) in passes.enumerate() {
+    let mut pass_opts = Vec::new();
+    let mut pass_works = Vec::new();
+    for pass in passes {
         let parallel_keywords = concurrent && pass.keywords == Some(KeywordMethod::Tfidf);
         let mut work = keywords(c, pass, threads)
             .combine(
@@ -265,16 +265,17 @@ pub(super) fn analyze(
                 concurrent && gpu(pass.options),
             );
         }
-        if index % 2 == 0 {
-            wave = work;
-            previous = pass.options;
-        } else {
-            let parallel = concurrent && can_pair(previous, pass.options);
-            all = all.combine(wave.combine(work, parallel), false);
-            wave = Work::default();
-        }
+        pass_opts.push(pass.options);
+        pass_works.push(work);
     }
-    all = all.combine(wave, false);
+    let eligible = vec![concurrent; pass_opts.len()];
+    for (i, partner) in plan_pairs(&pass_opts, &eligible) {
+        let wave = match partner {
+            Some(j) => pass_works[i].combine(pass_works[j], true),
+            None => pass_works[i],
+        };
+        all = all.combine(wave, false);
+    }
     if shared {
         all.peak.vectors = sum([all.peak.vectors, matrix(c)]);
     }

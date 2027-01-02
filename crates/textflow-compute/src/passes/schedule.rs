@@ -5,7 +5,7 @@ use crate::{
     Options, StageRun,
     branches::{Common, Pending},
     features, prepare,
-    projection::{Computed, Execution, Rows, plan::can_pair},
+    projection::{Computed, Execution, Rows, plan::plan_pairs},
 };
 use anyhow::Result;
 use std::time::Instant;
@@ -59,39 +59,52 @@ impl Execution<'_> {
         let concurrent = self.parallelism > 1
             && rayon::current_thread_index().is_none()
             && self.control.parallel_branches(self.token_count, 1_000_000);
-        let weight = 0.38 / plans.len() as f32;
+        let eligible: Vec<bool> = plans
+            .iter()
+            .map(|p| concurrent && p.needs().is_some())
+            .collect();
+        let waves = plan_pairs(&requests, &eligible);
+        let mut slots: Vec<Option<Pending<'_>>> = plans.into_iter().map(Some).collect();
+        let mut results: Vec<Option<Computed>> = (0..slots.len()).map(|_| None).collect();
+        let mut next_publish = 0usize;
+        let mut done_count = 0usize;
+        let mut any_parallel = false;
+        let weight = 0.38 / slots.len() as f32;
         let mut primary = Computed::default();
-        let mut plans = plans.into_iter().enumerate().peekable();
-        while let Some((i, plan)) = plans.next() {
+        for (i, partner) in waves {
             self.control.check()?;
-            let parallel = concurrent
-                && i % 2 == 0
-                && plan.needs().is_some()
-                && plans.peek().is_some_and(|(j, next)| {
-                    next.needs().is_some() && can_pair(requests[i], requests[*j])
-                });
+            let plan = slots[i].take().expect("wave index visited once");
+            let start = done_count;
             let mut relay =
-                |work: f32, msg| progress((0.54 + weight * (i as f32 + work)).min(0.92), msg);
-            let (left, right) = if parallel {
-                let (j, next) = plans.next().unwrap();
+                |work: f32, msg| progress((0.54 + weight * (start as f32 + work)).min(0.92), msg);
+            if let Some(j) = partner {
+                let next = slots[j].take().expect("partner index visited once");
                 relay(0., "并行计算独立分析分支");
                 let (a, b) = crate::projection::pair(
                     |emit| self.project_at(i + 1, Rows::Shared(docs), plan, matrix, emit),
                     |emit| self.project_at(j + 1, Rows::Shared(docs), next, matrix, emit),
                     &mut relay,
                 )?;
-                (a, Some(b))
+                results[i] = Some(a?);
+                results[j] = Some(b?);
+                any_parallel = true;
+                done_count += 2;
+                relay(2., "并行分析分支已完成");
             } else {
                 relay(0., "分析共用语料上的各条分支");
                 let result =
                     self.project_at(i + 1, Rows::Shared(docs), plan, matrix, &mut |step, msg| {
                         relay(((step - 0.50) / 0.42).clamp(0., 1.), msg)
-                    });
-                (result, None)
-            };
+                    })?;
+                results[i] = Some(result);
+                done_count += 1;
+            }
             self.control.check()?;
-            for (index, result) in (i..).zip(std::iter::once(left).chain(right)) {
-                let mut output = result?;
+            while next_publish < results.len()
+                && let Some(mut output) = results[next_publish].take()
+            {
+                let index = next_publish;
+                next_publish += 1;
                 common.publish(index, requests[index], &mut output, self.control)?;
                 let local = !output.shared.is_empty();
                 if index == 0 {
@@ -109,12 +122,11 @@ impl Execution<'_> {
                     primary.batches.push("shared_operators");
                 }
             }
-            if parallel {
-                primary.parallel_branches = true;
-                if !primary.batches.contains(&"parallel_analysis") {
-                    primary.batches.push("parallel_analysis");
-                }
-                relay(2., "并行分析分支已完成");
+        }
+        if any_parallel {
+            primary.parallel_branches = true;
+            if !primary.batches.contains(&"parallel_analysis") {
+                primary.batches.push("parallel_analysis");
             }
         }
         if let Some(matrix) = matrix {

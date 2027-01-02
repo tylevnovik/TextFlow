@@ -132,6 +132,45 @@ pub(crate) fn can_pair(first: &Options, second: &Options) -> bool {
     }
 }
 
+/// Pair eligible passes greedily, preferring heterogeneous (explicit Vulkan +
+/// classic CPU) overlaps across non-adjacent positions before pairing two
+/// classic passes. Callers still publish results in original request order.
+pub(crate) fn plan_pairs(options: &[&Options], eligible: &[bool]) -> Vec<(usize, Option<usize>)> {
+    assert_eq!(options.len(), eligible.len());
+    let mut used = vec![false; options.len()];
+    let mut waves = Vec::with_capacity(options.len());
+    for i in 0..options.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        if !eligible[i] {
+            waves.push((i, None));
+            continue;
+        }
+        let mut hetero = None;
+        let mut same = None;
+        for j in (i + 1)..options.len() {
+            if used[j] || !eligible[j] || !can_pair(options[i], options[j]) {
+                continue;
+            }
+            if gpu(options[i]) != gpu(options[j]) {
+                hetero = Some(j);
+                break;
+            }
+            if same.is_none() {
+                same = Some(j);
+            }
+        }
+        let partner = hetero.or(same);
+        if let Some(j) = partner {
+            used[j] = true;
+        }
+        waves.push((i, partner));
+    }
+    waves
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,5 +195,43 @@ mod tests {
         o.feature_term_count = None;
         let pass = PassNeeds::estimate(&o, 2_000, 1);
         assert_eq!(shared_readers([pass, pass].into_iter()), Some(2));
+    }
+
+    #[test]
+    fn plan_pairs_prefers_non_adjacent_heterogeneous_overlap() {
+        let classic = Options::default();
+        let make_sem = |backend| Options {
+            semantic: Some(Box::new(crate::semantic::Plan {
+                backend,
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let vulkan = make_sem(crate::semantic::Backend::SpecializedGpu);
+        let cpu_sem = make_sem(crate::semantic::Backend::Rten);
+
+        assert_eq!(
+            plan_pairs(&[&classic, &classic, &vulkan], &[true, true, true]),
+            vec![(0, Some(2)), (1, None)]
+        );
+        assert_eq!(
+            plan_pairs(
+                &[&classic, &classic, &classic, &vulkan],
+                &[true, true, true, true]
+            ),
+            vec![(0, Some(3)), (1, Some(2))]
+        );
+        assert_eq!(
+            plan_pairs(&[&cpu_sem, &classic], &[true, true]),
+            vec![(0, None), (1, None)]
+        );
+        assert_eq!(
+            plan_pairs(&[&vulkan, &vulkan], &[true, true]),
+            vec![(0, None), (1, None)]
+        );
+        assert_eq!(
+            plan_pairs(&[&classic, &classic, &vulkan], &[true, false, true]),
+            vec![(0, Some(2)), (1, None)]
+        );
     }
 }

@@ -572,3 +572,46 @@ fn saturated_semantic_workers_complete_and_can_cancel() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn non_adjacent_classic_and_semantic_passes_publish_in_request_order() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let control = setup(temp.path())?;
+    let mut v = data();
+    let sem = semantic_plan();
+    v["options"]["frequency"] = true.into();
+    v["options"]["keywords"] = false.into();
+    v["options"]["analysis_passes"] = json!([
+        {
+            "options": {
+                "include_tokens": true,
+                "preview_stages": true,
+                "frequency": false,
+                "keywords": true,
+                "keyword_method": "yake"
+            },
+            "bindings": [
+                {"node_id": "kw_mid", "operator": "keyword_extraction", "ordinal": 1, "label": "关键词"}
+            ]
+        },
+        {
+            "options": {
+                "include_tokens": true,
+                "preview_stages": true,
+                "frequency": false,
+                "keywords": false,
+                "semantic": sem
+            },
+            "bindings": [
+                {"node_id": "sem_last", "operator": "semantic_projection", "ordinal": 1, "label": "语义地图"}
+            ]
+        }
+    ]);
+    let report = run(&v, &mut Memory::default(), &control)?;
+    assert_eq!(report.tables.view("semantic_projection", 10)?.0, 4);
+    assert!(report.tables.view("keyword_result", 10)?.0 > 0);
+    assert!(report.operations.contains_key("@kw_mid"));
+    assert!(report.operations.contains_key("@sem_last"));
+    assert!(report.batches.contains(&"shared_token_stream"));
+    Ok(())
+}
