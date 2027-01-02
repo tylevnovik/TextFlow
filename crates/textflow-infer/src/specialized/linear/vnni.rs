@@ -13,8 +13,8 @@ use std::cell::RefCell;
 const ROWS: usize = 6;
 const COLS: usize = 64;
 const WIDE_COLS: usize = 128;
-const MC_4096: usize = 144; // 144 * 4160 B = 585 KiB + 256 KiB B panel < 1 MiB L2
-const MC_1024: usize = 192; // 192 * 1088 B = 204 KiB + 64 KiB B panel << 1 MiB L2
+const MC_4096: usize = 512; // <= 2.03 MiB A pack/thread; reads each 288 MiB BGE-M3 layer once for <= 512 tok docs
+const MC_1024: usize = 512; // single weight pass for <= 512 tok docs and 1T 384-tok buckets, avoiding 6T L3/DRAM re-reads
 
 thread_local! {
     static A_PACK_VNNI: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
