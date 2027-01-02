@@ -148,6 +148,16 @@ impl Weights {
         w.apply(x, 1, 1, 0, x.t(), b.map_or(&[], Vec::as_slice))
     }
     pub fn conv(&self, key: &str, x: &Mat, d: usize, s: usize) -> Mat {
+        self.conv_with_max(key, x, d, s, None)
+    }
+    pub fn conv_with_max(
+        &self,
+        key: &str,
+        x: &Mat,
+        d: usize,
+        s: usize,
+        max_abs: Option<f32>,
+    ) -> Mat {
         let w = self.f(&format!("{key}.w"));
         let k = w.cols / x.c;
         let pad = if s == 1 {
@@ -157,7 +167,7 @@ impl Weights {
         } else {
             1
         };
-        w.apply(
+        w.apply_with_max(
             x,
             d,
             s,
@@ -166,6 +176,7 @@ impl Weights {
             self.arrays
                 .get(&format!("{key}.b"))
                 .map_or(&[], Vec::as_slice),
+            max_abs,
         )
     }
 }
@@ -236,6 +247,19 @@ impl Filter {
         self.apply(x, 1, 1, 0, x.t(), bias)
     }
     fn apply(&self, x: &Mat, d: usize, s: usize, pad: usize, t: usize, bias: &[f32]) -> Mat {
+        self.apply_with_max(x, d, s, pad, t, bias, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn apply_with_max(
+        &self,
+        x: &Mat,
+        d: usize,
+        s: usize,
+        pad: usize,
+        t: usize,
+        bias: &[f32],
+        pre_max_abs: Option<f32>,
+    ) -> Mat {
         let c = self.rows;
         assert!(self.cols.is_multiple_of(x.c));
         let k = self.cols / x.c;
@@ -245,7 +269,8 @@ impl Filter {
             None
         } else {
             assert_eq!(x.c, self.rows);
-            gain = max_abs_parallel(&x.v).max(1e-8) / 127.;
+            let peak = pre_max_abs.unwrap_or_else(|| max_abs_parallel(&x.v));
+            gain = peak.max(1e-8) / 127.;
             let fac = 1. / gain;
             let mut packed = PooledShort::take(x.v.len() / 4);
             quantize_u8_pack_parallel(&x.v, fac, &mut packed.0);

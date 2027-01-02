@@ -5,41 +5,51 @@ use anyhow::{Result, ensure};
 use rayon::prelude::*;
 
 fn norm(x: &mut Mat, g: &[f32], b: &[f32], eps: f32, delta: f32) {
-    for row in x.rows() {
+    let c = x.c;
+    let apply = |row: &mut [f32]| {
         let mu = row.iter().sum::<f32>() / row.len() as f32;
         let var = row.iter().map(|v| (v - mu) * (v - mu)).sum::<f32>() / row.len() as f32;
         let inv = 1. / (var + eps).sqrt();
         for (i, y) in row.iter_mut().enumerate() {
             *y = (*y - mu) * inv * (g[i] + delta) + b[i];
         }
+    };
+    if x.t() >= 32 {
+        x.v.par_chunks_mut(c).for_each(apply);
+    } else {
+        for row in x.rows() {
+            apply(row);
+        }
     }
 }
 fn attention(q: &Mat, k: &Mat, v: &Mat) -> Mat {
     let mut z = Mat::zeros(q.t(), 768);
-    z.v.par_chunks_mut(768).enumerate().for_each(|(t, row)| {
-        let mut logits = vec![0.; q.t()];
-        for h in (0..768).step_by(64) {
-            let query = &q.row(t)[h..h + 64];
-            let mut max = f32::NEG_INFINITY;
-            for (i, l) in logits.iter_mut().enumerate() {
-                let key = &k.row(i)[h..h + 64];
-                *l = query.iter().zip(key).map(|(a, b)| a * b).sum::<f32>() * 0.125;
-                max = max.max(*l);
-            }
-            let mut sum = 0.;
-            for a in &mut logits {
-                *a = (*a - max).exp();
-                sum += *a;
-            }
-            for (i, a) in logits.iter().enumerate() {
-                let value = &v.row(i)[h..h + 64];
-                let p = a / sum;
-                for (y, b) in row[h..h + 64].iter_mut().zip(value) {
-                    *y += p * b;
+    z.v.par_chunks_mut(768).enumerate().for_each_init(
+        || vec![0.; q.t()],
+        |logits, (t, row)| {
+            for h in (0..768).step_by(64) {
+                let query = &q.row(t)[h..h + 64];
+                let mut max = f32::NEG_INFINITY;
+                for (i, l) in logits.iter_mut().enumerate() {
+                    let key = &k.row(i)[h..h + 64];
+                    *l = query.iter().zip(key).map(|(a, b)| a * b).sum::<f32>() * 0.125;
+                    max = max.max(*l);
+                }
+                let mut sum = 0.;
+                for a in logits.iter_mut() {
+                    *a = (*a - max).exp();
+                    sum += *a;
+                }
+                for (i, a) in logits.iter().enumerate() {
+                    let value = &v.row(i)[h..h + 64];
+                    let p = a / sum;
+                    for (y, b) in row[h..h + 64].iter_mut().zip(value) {
+                        *y += p * b;
+                    }
                 }
             }
-        }
-    });
+        },
+    );
     z
 }
 const L: &str = "bert/encoder/albert_layer_groups.0/albert_layers.0";
@@ -67,16 +77,29 @@ fn language(w: &Weights, ids: &[usize]) -> Mat {
     let path = L.replace('/', ".");
     let linear = |name: &str, m: &Mat| w.linear(&format!("{L}/{name}"), m);
     for _ in 0..12 {
-        let ctx = attention(
-            &linear("attention/query", &x),
-            &linear("attention/key", &x),
-            &linear("attention/value", &x),
+        let (q, (k, v)) = rayon::join(
+            || linear("attention/query", &x),
+            || {
+                rayon::join(
+                    || linear("attention/key", &x),
+                    || linear("attention/value", &x),
+                )
+            },
         );
+        let ctx = attention(&q, &k, &v);
         x = linear("attention/dense", &ctx).plus(&x);
         normalize(&mut x, &format!("{path}.attention.LayerNorm"));
         let mut f = linear("ffn", &x);
-        for v in &mut f.v {
-            *v *= 0.5 * (1. + (0.7978846 * (*v + 0.044715 * *v * *v * *v)).tanh());
+        if f.v.len() >= 16384 {
+            f.v.par_chunks_mut(4096).for_each(|chunk| {
+                for v in chunk {
+                    *v *= 0.5 * (1. + (0.7978846 * (*v + 0.044715 * *v * *v * *v)).tanh());
+                }
+            });
+        } else {
+            for v in &mut f.v {
+                *v *= 0.5 * (1. + (0.7978846 * (*v + 0.044715 * *v * *v * *v)).tanh());
+            }
         }
         x = linear("ffn_output", &f).plus(&x);
         normalize(&mut x, &format!("{path}.full_layer_layer_norm"));
