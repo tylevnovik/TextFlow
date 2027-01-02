@@ -121,7 +121,7 @@ pub fn save_voice(
         receipt["voice"] = json!(voice);
         let kernel = speech::kokoro_kernel();
         receipt["kernel"] = json!(kernel);
-        receipt["precision"] = json!(if kernel == "avx512vnni" {
+        receipt["precision"] = json!(if speech::kokoro_vocoder_w8a8(kernel) {
             "W8-F32+vocoder-W8A8"
         } else {
             "W8-F32"

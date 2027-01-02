@@ -2,7 +2,7 @@
 //! contiguous runs of input frames without a whole-utterance im2col buffer.
 use anyhow::{Result, ensure};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Mutex};
 
 pub struct Weights {
     arrays: HashMap<String, Vec<f32>>,
@@ -18,6 +18,35 @@ pub fn floats(b: &[u8]) -> Vec<f32> {
 
 const N: usize = 32;
 const M: usize = 12;
+
+static SHORT_POOL: Mutex<Vec<Vec<u32>>> = Mutex::new(Vec::new());
+
+struct PooledShort(Vec<u32>);
+
+impl PooledShort {
+    fn take(len: usize) -> Self {
+        let mut v = SHORT_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .unwrap_or_default();
+        v.resize(len, 0);
+        Self(v)
+    }
+}
+
+impl Drop for PooledShort {
+    fn drop(&mut self) {
+        let v = std::mem::take(&mut self.0);
+        if v.capacity() <= 8 * 1024 * 1024 {
+            let mut pool = SHORT_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.len() < 4 {
+                pool.push(v);
+            }
+        }
+    }
+}
+
 pub struct Filter {
     pub rows: usize,
     cols: usize,
@@ -87,13 +116,15 @@ impl Weights {
                 arrays.insert(key, floats(x));
             }
         }
+        let use_w8a8 =
+            textflow_neural::speech::kokoro_vocoder_w8a8(textflow_neural::speech::kokoro_kernel());
         let filters = pending
             .into_par_iter()
             .map(|(name, r, c, src)| {
                 if let Source::Raw(bytes, true) = &src
                     && name.starts_with("decoder/generator/")
                     && name.contains("/convs")
-                    && textflow_neural::speech::kokoro_kernel() == "avx512vnni"
+                    && use_w8a8
                 {
                     return (name, Filter::vnni(r, c, bytes));
                 }
@@ -209,35 +240,18 @@ impl Filter {
         assert!(self.cols.is_multiple_of(x.c));
         let k = self.cols / x.c;
         let mut y = Mat::zeros(t, c);
-        #[cfg(target_arch = "x86_64")]
         let mut gain = 1.;
-        #[cfg(target_arch = "x86_64")]
-        let short = if self.packed8.is_empty() {
-            vec![]
+        let pooled_short = if self.packed8.is_empty() {
+            None
         } else {
             assert_eq!(x.c, self.rows);
-            gain =
-                x.v.par_chunks(4096)
-                    .map(|ch| ch.iter().map(|v| v.abs()).fold(0f32, f32::max))
-                    .reduce(|| 0., f32::max)
-                    .max(1e-8)
-                    / 127.;
+            gain = max_abs_parallel(&x.v).max(1e-8) / 127.;
             let fac = 1. / gain;
-            let mut packed = vec![0; x.v.len() / 4];
-            packed
-                .par_chunks_mut(4096)
-                .zip(x.v.par_chunks(4096 * 4))
-                .for_each(|(dest, src)| {
-                    for (o, v) in dest.iter_mut().zip(src.as_chunks::<4>().0) {
-                        // Adding 1.5 * 2^23 rounds [-127,127] to integer mantissa
-                        // units. Flip the low byte sign bit for the unsigned operand.
-                        *o = u32::from_le_bytes(
-                            v.map(|f| ((f * fac + 12_582_912.).to_bits() as u8) ^ 128),
-                        )
-                    }
-                });
-            packed
+            let mut packed = PooledShort::take(x.v.len() / 4);
+            quantize_u8_pack_parallel(&x.v, fac, &mut packed.0);
+            Some(packed)
         };
+        let short: &[u32] = pooled_short.as_ref().map_or(&[], |p| p.0.as_slice());
         let block = if t < 640 { M } else { M * 8 };
         let run = |(start, out): (usize, &mut [f32])| {
             let mut scratch = [0.; M * N];
@@ -267,7 +281,6 @@ impl Filter {
                         let count = (len - skip).min((x.t() - off).div_ceil(s));
                         let input = &x.v[off * x.c..];
 
-                        #[cfg(target_arch = "x86_64")]
                         if !short.is_empty() {
                             let st = (b * self.cols + j * x.c) * N / 4;
                             let slice = &self.packed8[st..st + x.c * N / 4];
@@ -282,33 +295,7 @@ impl Filter {
                             );
                             let scale = &self.scales[col..col + N];
                             let fix = &self.fix[j * c + col..j * c + col + N];
-                            // SAFETY: only the VNNI dispatch packs this format. Slices
-                            // bound both 16-lane loads. The check above bounds every
-                            // strided read, and all count * N scratch stores.
-                            #[allow(unsafe_code)]
-                            unsafe {
-                                if count == M {
-                                    quant::<true>(
-                                        active,
-                                        step,
-                                        slice,
-                                        out,
-                                        count,
-                                        gain,
-                                        (scale, fix),
-                                    )
-                                } else {
-                                    quant::<false>(
-                                        active,
-                                        step,
-                                        slice,
-                                        out,
-                                        count,
-                                        gain,
-                                        (scale, fix),
-                                    )
-                                }
-                            };
+                            dispatch_quant(active, step, slice, out, count, gain, scale, fix);
                             continue;
                         }
                         let base = (b * self.cols + j * x.c) * N;
@@ -387,6 +374,239 @@ impl Mat {
     }
 }
 
+fn max_abs_chunk(ch: &[f32]) -> f32 {
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    if is_x86_feature_detected!("avx512f") {
+        // SAFETY: feature flag checked above.
+        return unsafe { max_abs_avx512(ch) };
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: feature flag checked above.
+        return unsafe { max_abs_avx2(ch) };
+    }
+    #[cfg(target_arch = "aarch64")]
+    #[allow(unsafe_code)]
+    {
+        // SAFETY: NEON is mandatory on aarch64.
+        return unsafe { max_abs_neon(ch) };
+    }
+    #[allow(unreachable_code)]
+    ch.iter().map(|v| v.abs()).fold(0f32, f32::max)
+}
+
+fn max_abs_parallel(x: &[f32]) -> f32 {
+    if x.len() < 16384 {
+        return max_abs_chunk(x);
+    }
+    x.par_chunks(16384)
+        .map(max_abs_chunk)
+        .reduce(|| 0., f32::max)
+}
+
+fn quantize_u8_pack_chunk(src: &[f32], fac: f32, dest: &mut [u32]) {
+    assert_eq!(src.len(), dest.len() * 4);
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    if is_x86_feature_detected!("avx512f") {
+        // SAFETY: length invariant asserted above and avx512f detected.
+        unsafe { quantize_u8_pack_avx512(src, fac, dest) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: length invariant asserted above and avx2 detected.
+        unsafe { quantize_u8_pack_avx2(src, fac, dest) };
+        return;
+    }
+    quantize_u8_pack_scalar(src, fac, dest);
+}
+
+fn quantize_u8_pack_scalar(src: &[f32], fac: f32, dest: &mut [u32]) {
+    for (o, v) in dest.iter_mut().zip(src.as_chunks::<4>().0) {
+        // Adding 1.5 * 2^23 rounds [-127,127] to integer mantissa units.
+        // Flip the low byte sign bit for the unsigned operand.
+        *o = u32::from_le_bytes(v.map(|f| {
+            let clamped = (f * fac).clamp(-127., 127.);
+            ((clamped + 12_582_912.).to_bits() as u8) ^ 128
+        }));
+    }
+}
+
+fn quantize_u8_pack_parallel(src: &[f32], fac: f32, dest: &mut [u32]) {
+    if dest.len() < 4096 {
+        quantize_u8_pack_chunk(src, fac, dest);
+        return;
+    }
+    dest.par_chunks_mut(4096)
+        .zip(src.par_chunks(4096 * 4))
+        .for_each(|(d, s)| quantize_u8_pack_chunk(s, fac, d));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx512f")]
+unsafe fn max_abs_avx512(x: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+    let abs_mask = _mm512_set1_epi32(0x7fff_ffff_u32 as i32);
+    let mut mx = _mm512_setzero_ps();
+    let mut i = 0;
+    let len = x.len();
+    unsafe {
+        let p = x.as_ptr();
+        while i + 16 <= len {
+            let v = _mm512_loadu_ps(p.add(i));
+            let a = _mm512_castsi512_ps(_mm512_and_si512(_mm512_castps_si512(v), abs_mask));
+            mx = _mm512_max_ps(mx, a);
+            i += 16;
+        }
+    }
+    let mut best = _mm512_reduce_max_ps(mx);
+    while i < len {
+        best = best.max(x[i].abs());
+        i += 1;
+    }
+    best
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx2")]
+unsafe fn max_abs_avx2(x: &[f32]) -> f32 {
+    use std::arch::x86_64::*;
+    let abs_mask = _mm256_set1_epi32(0x7fff_ffff_u32 as i32);
+    let mut mx = _mm256_setzero_ps();
+    let mut i = 0;
+    let len = x.len();
+    unsafe {
+        let p = x.as_ptr();
+        while i + 8 <= len {
+            let v = _mm256_loadu_ps(p.add(i));
+            let a = _mm256_castsi256_ps(_mm256_and_si256(_mm256_castps_si256(v), abs_mask));
+            mx = _mm256_max_ps(mx, a);
+            i += 8;
+        }
+        let mut buf = [0.0f32; 8];
+        _mm256_storeu_ps(buf.as_mut_ptr(), mx);
+        let mut best = buf.into_iter().fold(0f32, f32::max);
+        while i < len {
+            best = best.max(x[i].abs());
+            i += 1;
+        }
+        best
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx512f")]
+unsafe fn quantize_u8_pack_avx512(src: &[f32], fac: f32, dest: &mut [u32]) {
+    use std::arch::x86_64::*;
+    let scale = _mm512_set1_ps(fac);
+    let lo = _mm512_set1_ps(-127.0);
+    let hi = _mm512_set1_ps(127.0);
+    let bias = _mm512_set1_ps(12_582_912.0);
+    let sign = _mm512_set1_epi32(0x8080_8080_u32 as i32);
+    let mut i = 0;
+    let n = dest.len();
+    unsafe {
+        let sp = src.as_ptr();
+        let dp = dest.as_mut_ptr().cast::<u8>();
+        while i + 4 <= n {
+            let v = _mm512_loadu_ps(sp.add(i * 4));
+            let clamped = _mm512_max_ps(lo, _mm512_min_ps(hi, _mm512_mul_ps(v, scale)));
+            let magic = _mm512_castps_si512(_mm512_add_ps(clamped, bias));
+            let bytes = _mm512_cvtepi32_epi8(magic);
+            let u = _mm_xor_si128(bytes, _mm512_castsi512_si128(sign));
+            _mm_storeu_si128(dp.add(i * 4).cast(), u);
+            i += 4;
+        }
+    }
+    if i < n {
+        quantize_u8_pack_scalar(&src[i * 4..], fac, &mut dest[i..]);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx2")]
+unsafe fn quantize_u8_pack_avx2(src: &[f32], fac: f32, dest: &mut [u32]) {
+    use std::arch::x86_64::*;
+    let scale = _mm256_set1_ps(fac);
+    let lo = _mm256_set1_ps(-127.0);
+    let hi = _mm256_set1_ps(127.0);
+    let bias = _mm256_set1_ps(12_582_912.0);
+    let mask_lo8 = _mm256_set1_epi32(0xff);
+    let sign = _mm_set1_epi8(0x80_u8 as i8);
+    let mut i = 0;
+    let n = dest.len();
+    unsafe {
+        let sp = src.as_ptr();
+        let dp = dest.as_mut_ptr().cast::<u8>();
+        while i + 4 <= n {
+            let v0 = _mm256_loadu_ps(sp.add(i * 4));
+            let v1 = _mm256_loadu_ps(sp.add(i * 4 + 8));
+            let c0 = _mm256_max_ps(lo, _mm256_min_ps(hi, _mm256_mul_ps(v0, scale)));
+            let c1 = _mm256_max_ps(lo, _mm256_min_ps(hi, _mm256_mul_ps(v1, scale)));
+            let m0 = _mm256_castps_si256(_mm256_add_ps(c0, bias));
+            let m1 = _mm256_castps_si256(_mm256_add_ps(c1, bias));
+            // Sign-extend low byte to i16 safely before saturating packs.
+            let b0 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_and_si256(m0, mask_lo8), 24), 24);
+            let b1 = _mm256_srai_epi32(_mm256_slli_epi32(_mm256_and_si256(m1, mask_lo8), 24), 24);
+            let p16 = _mm256_packs_epi32(b0, b1);
+            let p16 = _mm256_permute4x64_epi64::<0xD8>(p16);
+            let lo128 = _mm256_castsi256_si128(p16);
+            let hi128 = _mm256_extracti128_si256::<1>(p16);
+            let bytes = _mm_packs_epi16(lo128, hi128);
+            let u = _mm_xor_si128(bytes, sign);
+            _mm_storeu_si128(dp.add(i * 4).cast(), u);
+            i += 4;
+        }
+    }
+    if i < n {
+        quantize_u8_pack_scalar(&src[i * 4..], fac, &mut dest[i..]);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_quant(
+    active: &[u32],
+    step: usize,
+    slice: &[u32],
+    out: &mut [f32],
+    count: usize,
+    gain: f32,
+    scale: &[f32],
+    fix: &[i32],
+) {
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni") {
+        // SAFETY: caller verified active/slice/out bounds and feature flags detected.
+        unsafe { quant_avx512(active, step, slice, out, count, gain, scale, fix) };
+        return;
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[allow(unsafe_code)]
+    if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+        // SAFETY: caller verified active/slice/out bounds and feature flags detected.
+        unsafe { quant_avx2(active, step, slice, out, count, gain, scale) };
+        return;
+    }
+    #[cfg(target_arch = "aarch64")]
+    #[allow(unsafe_code)]
+    if std::arch::is_aarch64_feature_detected!("dotprod") {
+        // SAFETY: caller verified active/slice/out bounds and dotprod detected.
+        unsafe { quant_neon_dotprod(active, step, slice, out, count, gain, scale) };
+        return;
+    }
+    let _ = (active, step, slice, out, count, gain, scale, fix);
+    unreachable!("Filter::vnni is only constructed when W8A8 is supported")
+}
+
 #[inline]
 #[allow(unsafe_code)]
 fn dot(x: &[f32], step: usize, w: &[f32], out: &mut [f32], count: usize) {
@@ -406,6 +626,13 @@ fn dot(x: &[f32], step: usize, w: &[f32], out: &mut [f32], count: usize) {
         unsafe { narrow(x, step, w, out, count) };
         return;
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: bounds checked above; NEON is mandatory on aarch64.
+        unsafe { dot_neon(x, step, w, out, count) };
+        return;
+    }
+    #[allow(unreachable_code)]
     for (r, y) in out
         .as_chunks_mut::<N>()
         .0
@@ -420,82 +647,123 @@ fn dot(x: &[f32], step: usize, w: &[f32], out: &mut [f32], count: usize) {
         }
     }
 }
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx512f")]
+unsafe fn wide_tile<const R: usize>(x: &[f32], step: usize, w: &[f32], out: &mut [f32]) {
+    use std::arch::x86_64::*;
+    let cols = w.len() / N;
+    let mut a = [_mm512_setzero_ps(); R];
+    let mut b = [_mm512_setzero_ps(); R];
+    unsafe {
+        for r in 0..R {
+            let p = out.as_ptr().add(r * N);
+            a[r] = _mm512_loadu_ps(p);
+            b[r] = _mm512_loadu_ps(p.add(16));
+        }
+        let wp = w.as_ptr();
+        for i in 0..cols {
+            let wi = wp.add(i * N);
+            _mm_prefetch::<_MM_HINT_T0>(wi.wrapping_add(4 * N).cast());
+            let u = _mm512_loadu_ps(wi);
+            let v = _mm512_loadu_ps(wi.add(16));
+            for r in 0..R {
+                let p = _mm512_set1_ps(*x.get_unchecked(r * step + i));
+                a[r] = _mm512_fmadd_ps(p, u, a[r]);
+                b[r] = _mm512_fmadd_ps(p, v, b[r]);
+            }
+        }
+        for r in 0..R {
+            let p = out.as_mut_ptr().add(r * N);
+            _mm512_storeu_ps(p, a[r]);
+            _mm512_storeu_ps(p.add(16), b[r]);
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 #[target_feature(enable = "avx512f")]
 unsafe fn wide(x: &[f32], step: usize, w: &[f32], out: &mut [f32], n: usize) {
-    use std::arch::x86_64::*;
-    // SAFETY: dot verified the whole tile and hardware support. No aligned access.
+    // SAFETY: dot verified the whole tile and hardware support.
     unsafe {
         if n == M {
-            let mut a = [_mm512_setzero_ps(); M];
-            let mut b = a;
-            for r in 0..M {
-                a[r] = _mm512_loadu_ps(out.as_ptr().add(r * N));
-                b[r] = _mm512_loadu_ps(out.as_ptr().add(r * N + 16));
-            }
-            for i in 0..w.len() / N {
-                let u = _mm512_loadu_ps(w.as_ptr().add(i * N));
-                let v = _mm512_loadu_ps(w.as_ptr().add(i * N + 16));
-                for r in 0..M {
-                    let p = _mm512_set1_ps(*x.get_unchecked(r * step + i));
-                    a[r] = _mm512_fmadd_ps(p, u, a[r]);
-                    b[r] = _mm512_fmadd_ps(p, v, b[r]);
+            wide_tile::<M>(x, step, w, out);
+            return;
+        }
+        let mut r = 0;
+        while r < n {
+            let rem = n - r;
+            let xs = &x[r * step..];
+            let ys = &mut out[r * N..];
+            let take = match rem {
+                6.. => {
+                    wide_tile::<6>(xs, step, w, ys);
+                    6
                 }
-            }
-            for r in 0..M {
-                _mm512_storeu_ps(out.as_mut_ptr().add(r * N), a[r]);
-                _mm512_storeu_ps(out.as_mut_ptr().add(r * N + 16), b[r]);
-            }
-        } else {
-            for r in 0..n {
-                let o = out.as_mut_ptr().add(r * N);
-                let mut a = _mm512_loadu_ps(o);
-                let mut b = _mm512_loadu_ps(o.add(16));
-                for i in 0..w.len() / N {
-                    let p = _mm512_set1_ps(*x.get_unchecked(r * step + i));
-                    a = _mm512_fmadd_ps(p, _mm512_loadu_ps(w.as_ptr().add(i * N)), a);
-                    b = _mm512_fmadd_ps(p, _mm512_loadu_ps(w.as_ptr().add(i * N + 16)), b);
+                5 => {
+                    wide_tile::<5>(xs, step, w, ys);
+                    5
                 }
-                _mm512_storeu_ps(o, a);
-                _mm512_storeu_ps(o.add(16), b);
-            }
+                4 => {
+                    wide_tile::<4>(xs, step, w, ys);
+                    4
+                }
+                3 => {
+                    wide_tile::<3>(xs, step, w, ys);
+                    3
+                }
+                2 => {
+                    wide_tile::<2>(xs, step, w, ys);
+                    2
+                }
+                1 => {
+                    wide_tile::<1>(xs, step, w, ys);
+                    1
+                }
+                _ => unreachable!(),
+            };
+            r += take;
         }
     }
 }
+
 #[cfg(target_arch = "x86_64")]
-#[allow(unsafe_code)]
-#[target_feature(enable = "avx512vnni")]
-unsafe fn quant<const FULL: bool>(
+#[inline(always)]
+#[allow(unsafe_code, clippy::too_many_arguments)]
+#[target_feature(enable = "avx512f,avx512vnni")]
+unsafe fn quant_tile<const R: usize>(
     x: &[u32],
     step: usize,
     w: &[u32],
     out: &mut [f32],
-    n: usize,
     gain: f32,
-    (scale, fix): (&[f32], &[i32]),
+    scale: &[f32],
+    fix: &[i32],
 ) {
     use std::arch::x86_64::*;
-    let n = if FULL { M } else { n };
-    // SAFETY: Filter::apply verifies the input, output and weight tile spans.
+    let cols = w.len() / N;
     unsafe {
-        let mut a = [_mm512_loadu_si512(fix.as_ptr().cast()); M];
-        let mut b = [_mm512_loadu_si512(fix.as_ptr().add(16).cast()); M];
-        for i in 0..w.len() / N {
-            let u = _mm512_loadu_si512(w.as_ptr().add(i * N).cast());
-            let v = _mm512_loadu_si512(w.as_ptr().add(i * N + 16).cast());
-            for r in 0..M {
-                if FULL || r < n {
-                    let p = _mm512_set1_epi32(*x.get_unchecked(r * step + i) as i32);
-                    a[r] = _mm512_dpbusd_epi32(a[r], p, u);
-                    b[r] = _mm512_dpbusd_epi32(b[r], p, v);
-                }
+        let mut a = [_mm512_loadu_si512(fix.as_ptr().cast()); R];
+        let mut b = [_mm512_loadu_si512(fix.as_ptr().add(16).cast()); R];
+        let wp = w.as_ptr();
+        for i in 0..cols {
+            let wi = wp.add(i * N);
+            _mm_prefetch::<_MM_HINT_T0>(wi.wrapping_add(4 * N).cast());
+            let u = _mm512_loadu_si512(wi.cast());
+            let v = _mm512_loadu_si512(wi.add(16).cast());
+            for r in 0..R {
+                let p = _mm512_set1_epi32(*x.get_unchecked(r * step + i) as i32);
+                a[r] = _mm512_dpbusd_epi32(a[r], p, u);
+                b[r] = _mm512_dpbusd_epi32(b[r], p, v);
             }
         }
         let g = _mm512_set1_ps(gain);
         let s = _mm512_mul_ps(g, _mm512_loadu_ps(scale.as_ptr()));
         let t = _mm512_mul_ps(g, _mm512_loadu_ps(scale.as_ptr().add(16)));
-        for r in 0..n {
+        for r in 0..R {
             let y = out.as_mut_ptr().add(r * N);
             _mm512_storeu_ps(
                 y,
@@ -505,6 +773,111 @@ unsafe fn quant<const FULL: bool>(
                 y.add(16),
                 _mm512_fmadd_ps(t, _mm512_cvtepi32_ps(b[r]), _mm512_loadu_ps(y.add(16))),
             );
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code, clippy::too_many_arguments)]
+#[target_feature(enable = "avx512f,avx512vnni")]
+unsafe fn quant_avx512(
+    x: &[u32],
+    step: usize,
+    w: &[u32],
+    out: &mut [f32],
+    n: usize,
+    gain: f32,
+    scale: &[f32],
+    fix: &[i32],
+) {
+    // SAFETY: Filter::apply verifies the input, output and weight tile spans.
+    unsafe {
+        if n == M {
+            quant_tile::<M>(x, step, w, out, gain, scale, fix);
+            return;
+        }
+        let mut r = 0;
+        while r < n {
+            let rem = n - r;
+            let xs = &x[r * step..];
+            let ys = &mut out[r * N..];
+            let take = match rem {
+                6.. => {
+                    quant_tile::<6>(xs, step, w, ys, gain, scale, fix);
+                    6
+                }
+                5 => {
+                    quant_tile::<5>(xs, step, w, ys, gain, scale, fix);
+                    5
+                }
+                4 => {
+                    quant_tile::<4>(xs, step, w, ys, gain, scale, fix);
+                    4
+                }
+                3 => {
+                    quant_tile::<3>(xs, step, w, ys, gain, scale, fix);
+                    3
+                }
+                2 => {
+                    quant_tile::<2>(xs, step, w, ys, gain, scale, fix);
+                    2
+                }
+                1 => {
+                    quant_tile::<1>(xs, step, w, ys, gain, scale, fix);
+                    1
+                }
+                _ => unreachable!(),
+            };
+            r += take;
+        }
+    }
+}
+
+/// Exact signed INT8xINT8 accumulation via AVX2 `vpmaddwd` (no 7-bit split,
+/// no `fix` offset needed because activations are clamped to `[-127, 127]`,
+/// so each pair sum `|a0*w0 + a1*w1| <= 2 * 127 * 128 = 32512 < i16::MAX`).
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn quant_avx2(
+    x: &[u32],
+    step: usize,
+    w: &[u32],
+    out: &mut [f32],
+    n: usize,
+    gain: f32,
+    scale: &[f32],
+) {
+    use std::arch::x86_64::*;
+    let cols = w.len() / N;
+    unsafe {
+        let g = _mm256_set1_ps(gain);
+        for base in (0..n).step_by(4) {
+            let len = (n - base).min(4);
+            for grp in (0..N).step_by(8) {
+                let mut acc0 = [_mm256_setzero_si256(); 4];
+                let mut acc1 = [_mm256_setzero_si256(); 4];
+                for i in 0..cols {
+                    let wp = w.as_ptr().add(i * N + grp).cast::<__m128i>();
+                    let w0 = _mm256_cvtepi8_epi16(_mm_loadu_si128(wp));
+                    let w1 = _mm256_cvtepi8_epi16(_mm_loadu_si128(wp.add(1)));
+                    for r in 0..len {
+                        let signed = (*x.get_unchecked((base + r) * step + i) ^ 0x8080_8080) as i32;
+                        let av = _mm256_cvtepi8_epi16(_mm_set1_epi32(signed));
+                        acc0[r] = _mm256_add_epi32(acc0[r], _mm256_madd_epi16(av, w0));
+                        acc1[r] = _mm256_add_epi32(acc1[r], _mm256_madd_epi16(av, w1));
+                    }
+                }
+                let s = _mm256_mul_ps(g, _mm256_loadu_ps(scale.as_ptr().add(grp)));
+                for r in 0..len {
+                    let sum = _mm256_permute4x64_epi64::<0xD8>(_mm256_hadd_epi32(acc0[r], acc1[r]));
+                    let y = out.as_mut_ptr().add((base + r) * N + grp);
+                    _mm256_storeu_ps(
+                        y,
+                        _mm256_fmadd_ps(s, _mm256_cvtepi32_ps(sum), _mm256_loadu_ps(y)),
+                    );
+                }
+            }
         }
     }
 }
@@ -547,6 +920,111 @@ unsafe fn narrow(x: &[f32], step: usize, w: &[f32], out: &mut [f32], n: usize) {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+unsafe fn max_abs_neon(x: &[f32]) -> f32 {
+    use std::arch::aarch64::*;
+    let mut mx = vdupq_n_f32(0.0);
+    let mut i = 0;
+    let len = x.len();
+    unsafe {
+        let p = x.as_ptr();
+        while i + 4 <= len {
+            mx = vmaxq_f32(mx, vabsq_f32(vld1q_f32(p.add(i))));
+            i += 4;
+        }
+        let mut best = vmaxvq_f32(mx);
+        while i < len {
+            best = best.max(x[i].abs());
+            i += 1;
+        }
+        best
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+unsafe fn dot_neon(x: &[f32], step: usize, w: &[f32], out: &mut [f32], n: usize) {
+    use std::arch::aarch64::*;
+    let cols = w.len() / N;
+    unsafe {
+        for base in (0..n).step_by(4) {
+            let len = (n - base).min(4);
+            for grp in (0..N).step_by(8) {
+                let mut a0 = [vdupq_n_f32(0.0); 4];
+                let mut a1 = [vdupq_n_f32(0.0); 4];
+                for r in 0..len {
+                    let p = out.as_ptr().add((base + r) * N + grp);
+                    a0[r] = vld1q_f32(p);
+                    a1[r] = vld1q_f32(p.add(4));
+                }
+                for i in 0..cols {
+                    let p = w.as_ptr().add(i * N + grp);
+                    let w0 = vld1q_f32(p);
+                    let w1 = vld1q_f32(p.add(4));
+                    for r in 0..len {
+                        let s = *x.get_unchecked((base + r) * step + i);
+                        a0[r] = vfmaq_n_f32(a0[r], w0, s);
+                        a1[r] = vfmaq_n_f32(a1[r], w1, s);
+                    }
+                }
+                for r in 0..len {
+                    let p = out.as_mut_ptr().add((base + r) * N + grp);
+                    vst1q_f32(p, a0[r]);
+                    vst1q_f32(p.add(4), a1[r]);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(unsafe_code)]
+#[target_feature(enable = "dotprod")]
+unsafe fn quant_neon_dotprod(
+    x: &[u32],
+    step: usize,
+    w: &[u32],
+    out: &mut [f32],
+    n: usize,
+    gain: f32,
+    scale: &[f32],
+) {
+    use std::arch::aarch64::*;
+    let cols = w.len() / N;
+    unsafe {
+        let g = vdupq_n_f32(gain);
+        for base in (0..n).step_by(4) {
+            let len = (n - base).min(4);
+            for grp in (0..N).step_by(8) {
+                let mut acc0 = [vdupq_n_s32(0); 4];
+                let mut acc1 = [vdupq_n_s32(0); 4];
+                for i in 0..cols {
+                    let wp = w.as_ptr().add(i * N + grp).cast::<i8>();
+                    let w0 = vld1q_s8(wp);
+                    let w1 = vld1q_s8(wp.add(16));
+                    for r in 0..len {
+                        let signed = (*x.get_unchecked((base + r) * step + i) ^ 0x8080_8080) as i32;
+                        let av = vreinterpretq_s8_s32(vdupq_n_s32(signed));
+                        acc0[r] = vdotq_s32(acc0[r], av, w0);
+                        acc1[r] = vdotq_s32(acc1[r], av, w1);
+                    }
+                }
+                let s0 = vmulq_f32(g, vld1q_f32(scale.as_ptr().add(grp)));
+                let s1 = vmulq_f32(g, vld1q_f32(scale.as_ptr().add(grp + 4)));
+                for r in 0..len {
+                    let p = out.as_mut_ptr().add((base + r) * N + grp);
+                    vst1q_f32(p, vfmaq_f32(vld1q_f32(p), s0, vcvtq_f32_s32(acc0[r])));
+                    vst1q_f32(
+                        p.add(4),
+                        vfmaq_f32(vld1q_f32(p.add(4)), s1, vcvtq_f32_s32(acc1[r])),
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -574,11 +1052,46 @@ mod tests {
                 unsafe { narrow(&x, 41, &w, &mut y, n) };
                 assert_eq!(expected, y);
             }
+            #[cfg(target_arch = "x86_64")]
+            if is_x86_feature_detected!("avx512f") {
+                y.fill(4.);
+                // SAFETY: same full tile bounds as in dot.
+                unsafe { wide(&x, 41, &w, &mut y, n) };
+                assert_eq!(expected, y);
+            }
         }
     }
+
     #[test]
+    #[allow(unsafe_code)]
+    fn simd_quantize_and_max_abs_match_scalar() {
+        let src: Vec<f32> = (0..37 * 4)
+            .map(|i| ((i as i32 * 37) % 500 - 250) as f32 * 0.75)
+            .collect();
+        let expected_max = src.iter().map(|v| v.abs()).fold(0f32, f32::max);
+        assert_eq!(max_abs_chunk(&src), expected_max);
+        let fac = 127.0 / expected_max;
+        let mut expected = vec![0u32; 37];
+        quantize_u8_pack_scalar(&src, fac, &mut expected);
+        let mut got = vec![0u32; 37];
+        quantize_u8_pack_chunk(&src, fac, &mut got);
+        assert_eq!(expected, got);
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") {
+            let mut got_avx2 = vec![0u32; 37];
+            // SAFETY: lengths match and avx2 detected.
+            unsafe { quantize_u8_pack_avx2(&src, fac, &mut got_avx2) };
+            assert_eq!(expected, got_avx2);
+            // SAFETY: avx2 detected.
+            assert_eq!(unsafe { max_abs_avx2(&src) }, expected_max);
+        }
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
     fn quantized_dilated_conv_preserves_edges_and_zero() {
-        if textflow_neural::speech::kokoro_kernel() != "avx512vnni" {
+        let kernel = textflow_neural::speech::kokoro_kernel();
+        if !textflow_neural::speech::kokoro_vocoder_w8a8(kernel) {
             return;
         }
         let rows = N * 2;
@@ -600,6 +1113,65 @@ mod tests {
                         .v
                 };
                 assert_eq!(eval(&reference), eval(&packed));
+            }
+        }
+
+        // Cross-check quant_avx2 directly against quant_avx512 and exact i32 reference.
+        #[cfg(target_arch = "x86_64")]
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            let mut active = vec![0u32; M * 16];
+            for (i, v) in active.iter_mut().enumerate() {
+                let bytes = [
+                    (((i * 13) % 255) as u8).clamp(1, 255),
+                    (((i * 29 + 7) % 255) as u8).clamp(1, 255),
+                    (((i * 43 + 3) % 255) as u8).clamp(1, 255),
+                    (((i * 61 + 11) % 255) as u8).clamp(1, 255),
+                ];
+                *v = u32::from_le_bytes(bytes);
+            }
+            let mut w = vec![0u32; N * 16];
+            let mut fix = vec![0i32; N];
+            for col in 0..N {
+                for i in 0..16 {
+                    let b = [
+                        ((col * 7 + i * 3) % 255) as i16 - 128,
+                        ((col * 11 + i * 5) % 255) as i16 - 128,
+                        ((col * 17 + i * 9) % 255) as i16 - 128,
+                        ((col * 23 + i * 13) % 255) as i16 - 128,
+                    ]
+                    .map(|q| q as i8);
+                    w[i * N + col] = u32::from_le_bytes(b.map(|q| q as u8));
+                    fix[col] -= 128 * b.iter().map(|&q| i32::from(q)).sum::<i32>();
+                }
+            }
+            let scale: Vec<f32> = (0..N).map(|i| 0.01 * (i + 1) as f32).collect();
+            for n in 1..=M {
+                let mut ref_out = vec![3.5f32; n * N];
+                for r in 0..n {
+                    for col in 0..N {
+                        let mut acc = 0i32;
+                        for i in 0..16 {
+                            let ab = active[r * 16 + i].to_le_bytes();
+                            let wb = w[i * N + col].to_le_bytes();
+                            for lane in 0..4 {
+                                acc +=
+                                    i32::from((ab[lane] ^ 128) as i8) * i32::from(wb[lane] as i8);
+                            }
+                        }
+                        ref_out[r * N + col] =
+                            (0.25 * scale[col]).mul_add(acc as f32, ref_out[r * N + col]);
+                    }
+                }
+                let mut avx2_out = vec![3.5f32; n * N];
+                // SAFETY: bounds match and avx2+fma detected.
+                unsafe { quant_avx2(&active, 16, &w, &mut avx2_out, n, 0.25, &scale) };
+                assert_eq!(ref_out, avx2_out, "quant_avx2 mismatch at n={n}");
+                if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vnni") {
+                    let mut v_out = vec![3.5f32; n * N];
+                    // SAFETY: bounds match and avx512f+avx512vnni detected.
+                    unsafe { quant_avx512(&active, 16, &w, &mut v_out, n, 0.25, &scale, &fix) };
+                    assert_eq!(ref_out, v_out, "quant_avx512 mismatch at n={n}");
+                }
             }
         }
     }

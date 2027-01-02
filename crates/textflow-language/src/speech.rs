@@ -10,7 +10,9 @@ use std::{
 };
 use textflow_models::{SPEECH_ID, model};
 use textflow_neural::speech::*;
-pub use textflow_neural::speech::{MAX_PCM, MAX_TEXT, RATE, Request, Voice, kokoro_kernel};
+pub use textflow_neural::speech::{
+    MAX_PCM, MAX_TEXT, RATE, Request, Voice, kokoro_kernel, kokoro_vocoder_w8a8,
+};
 
 pub fn model_id(voice: Voice) -> &'static str {
     if voice.legacy() {

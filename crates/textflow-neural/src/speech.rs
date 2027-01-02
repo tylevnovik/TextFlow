@@ -167,8 +167,20 @@ pub fn kokoro_kernel() -> &'static str {
             };
         }
         if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-            return "avx2-fma";
+            return "avx2-i8";
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            return "neon-dotprod";
+        }
+        return "neon-f32";
+    }
     "portable"
+}
+
+/// Whether `kernel` runs the residual vocoder convolutions with W8A8 integer math.
+pub fn kokoro_vocoder_w8a8(kernel: &str) -> bool {
+    matches!(kernel, "avx512vnni" | "avx2-i8" | "neon-dotprod")
 }
