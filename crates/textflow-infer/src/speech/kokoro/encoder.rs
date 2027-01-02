@@ -5,13 +5,23 @@ use anyhow::{Result, ensure};
 use rayon::prelude::*;
 
 fn norm(x: &mut Mat, g: &[f32], b: &[f32], eps: f32, delta: f32) {
+    norm_leaky(x, g, b, eps, delta, None);
+}
+fn norm_leaky(x: &mut Mat, g: &[f32], b: &[f32], eps: f32, delta: f32, slope: Option<f32>) {
     let c = x.c;
     let apply = |row: &mut [f32]| {
         let mu = row.iter().sum::<f32>() / row.len() as f32;
         let var = row.iter().map(|v| (v - mu) * (v - mu)).sum::<f32>() / row.len() as f32;
         let inv = 1. / (var + eps).sqrt();
-        for (i, y) in row.iter_mut().enumerate() {
-            *y = (*y - mu) * inv * (g[i] + delta) + b[i];
+        if let Some(sl) = slope {
+            for (i, y) in row.iter_mut().enumerate() {
+                let v = (*y - mu) * inv * (g[i] + delta) + b[i];
+                *y = v.max(sl * v);
+            }
+        } else {
+            for (i, y) in row.iter_mut().enumerate() {
+                *y = (*y - mu) * inv * (g[i] + delta) + b[i];
+            }
         }
     };
     if x.t() >= 32 {
@@ -87,7 +97,7 @@ fn language(w: &Weights, ids: &[usize]) -> Mat {
             },
         );
         let ctx = attention(&q, &k, &v);
-        x = linear("attention/dense", &ctx).plus(&x);
+        x = w.linear_fused(&format!("{L}/attention/dense"), &ctx, Some(&x.v), 1.0);
         normalize(&mut x, &format!("{path}.attention.LayerNorm"));
         let mut f = linear("ffn", &x);
         if f.v.len() >= 16384 {
@@ -101,7 +111,7 @@ fn language(w: &Weights, ids: &[usize]) -> Mat {
                 *v *= 0.5 * (1. + (0.7978846 * (*v + 0.044715 * *v * *v * *v)).tanh());
             }
         }
-        x = linear("ffn_output", &f).plus(&x);
+        x = w.linear_fused(&format!("{L}/ffn_output"), &f, Some(&x.v), 1.0);
         normalize(&mut x, &format!("{path}.full_layer_layer_norm"));
     }
     w.linear("bert_encoder", &x)
@@ -143,16 +153,14 @@ fn phones(w: &Weights, ids: &[usize]) -> Mat {
     for j in 0..3 {
         x = w.conv(&format!("text_encoder/cnn.{j}/cnn.{j}.0"), &x, 1, 1);
         let p = format!("text_encoder.cnn.{j}.1");
-        norm(
+        norm_leaky(
             &mut x,
             w.a(&format!("{p}.gamma")),
             w.a(&format!("{p}.beta")),
             1e-5,
             0.,
+            Some(0.2),
         );
-        for a in &mut x.v {
-            *a = a.max(0.2 * *a);
-        }
     }
     lstm(w, "text_encoder/lstm", &x)
 }

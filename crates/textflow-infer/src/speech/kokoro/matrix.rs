@@ -28,8 +28,39 @@ const N: usize = 32;
 const M: usize = 12;
 
 static SHORT_POOL: Mutex<Vec<Vec<u32>>> = Mutex::new(Vec::new());
+static F32_POOL: Mutex<Vec<Vec<f32>>> = Mutex::new(Vec::new());
 
 struct PooledShort(Vec<u32>);
+
+pub(super) struct PooledF32(pub(super) Vec<f32>);
+
+impl PooledF32 {
+    pub(super) fn take(len: usize) -> Self {
+        let mut v = F32_POOL
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop()
+            .unwrap_or_default();
+        if v.len() < len {
+            v.resize(len, 0.0);
+        } else {
+            v.truncate(len);
+        }
+        Self(v)
+    }
+}
+
+impl Drop for PooledF32 {
+    fn drop(&mut self) {
+        let v = std::mem::take(&mut self.0);
+        if v.capacity() <= 16 * 1024 * 1024 {
+            let mut pool = F32_POOL.lock().unwrap_or_else(|e| e.into_inner());
+            if pool.len() < 8 {
+                pool.push(v);
+            }
+        }
+    }
+}
 
 impl PooledShort {
     fn take(len: usize) -> Self {
@@ -211,6 +242,34 @@ impl Weights {
             .or_else(|| self.arrays.get(&format!("{}.bias", key.replace('/', "."))));
         w.apply(x, 1, 1, 0, x.t(), b.map_or(&[], Vec::as_slice))
     }
+    pub(super) fn linear_fused(
+        &self,
+        key: &str,
+        x: &Mat,
+        residual: Option<&[f32]>,
+        post_scale: f32,
+    ) -> Mat {
+        let w = self.f(&format!("{key}.w"));
+        let b = self
+            .arrays
+            .get(&format!("{key}.b"))
+            .or_else(|| self.arrays.get(&format!("{}.bias", key.replace('/', "."))));
+        let mut y = Mat::zeros(x.t(), w.rows);
+        w.apply_into(
+            &x.v,
+            x.c,
+            1,
+            1,
+            0,
+            x.t(),
+            b.map_or(&[], Vec::as_slice),
+            None,
+            residual,
+            post_scale,
+            &mut y.v,
+        );
+        y
+    }
     pub fn conv(&self, key: &str, x: &Mat, d: usize, s: usize) -> Mat {
         self.conv_with_max(key, x, d, s, None)
     }
@@ -242,6 +301,47 @@ impl Weights {
                 .map_or(&[], Vec::as_slice),
             max_abs,
         )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn conv_fused_into(
+        &self,
+        key: &str,
+        x_data: &[f32],
+        x_c: usize,
+        d: usize,
+        s: usize,
+        max_abs: Option<f32>,
+        residual: Option<&[f32]>,
+        post_scale: f32,
+        dst: &mut [f32],
+    ) {
+        let w = self.f(&format!("{key}.w"));
+        let k = w.cols / x_c;
+        let pad = if s == 1 {
+            k / 2 * d
+        } else if k == 12 {
+            3
+        } else {
+            1
+        };
+        let x_t = x_data.len() / x_c;
+        let t_out = (x_t + 2 * pad - 1 - (k - 1) * d) / s + 1;
+        debug_assert_eq!(dst.len(), t_out * w.rows);
+        w.apply_into(
+            x_data,
+            x_c,
+            d,
+            s,
+            pad,
+            t_out,
+            self.arrays
+                .get(&format!("{key}.b"))
+                .map_or(&[], Vec::as_slice),
+            max_abs,
+            residual,
+            post_scale,
+            dst,
+        );
     }
 }
 enum Source<'a> {
@@ -324,20 +424,55 @@ impl Filter {
         bias: &[f32],
         pre_max_abs: Option<f32>,
     ) -> Mat {
+        let mut y = Mat::zeros(t, self.rows);
+        self.apply_into(
+            &x.v,
+            x.c,
+            d,
+            s,
+            pad,
+            t,
+            bias,
+            pre_max_abs,
+            None,
+            1.0,
+            &mut y.v,
+        );
+        y
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn apply_into(
+        &self,
+        x_data: &[f32],
+        x_c: usize,
+        d: usize,
+        s: usize,
+        pad: usize,
+        t: usize,
+        bias: &[f32],
+        pre_max_abs: Option<f32>,
+        residual: Option<&[f32]>,
+        post_scale: f32,
+        dst: &mut [f32],
+    ) {
         let c = self.rows;
-        assert!(self.cols.is_multiple_of(x.c));
-        let k = self.cols / x.c;
-        let mut y = Mat::zeros(t, c);
+        let x_t = x_data.len() / x_c;
+        assert!(self.cols.is_multiple_of(x_c));
+        assert_eq!(dst.len(), t * c);
+        if let Some(res) = residual {
+            assert_eq!(res.len(), t * c);
+        }
+        let k = self.cols / x_c;
         let mut gain = 1.;
         let pooled_short = if self.packed8.is_empty() {
             None
         } else {
-            assert_eq!(x.c, self.rows);
-            let peak = pre_max_abs.unwrap_or_else(|| max_abs_parallel(&x.v));
+            assert_eq!(x_c, self.rows);
+            let peak = pre_max_abs.unwrap_or_else(|| max_abs_parallel(x_data));
             gain = peak.max(1e-8) / 127.;
             let fac = 1. / gain;
-            let mut packed = PooledShort::take(x.v.len() / 4);
-            quantize_u8_pack_parallel(&x.v, fac, &mut packed.0);
+            let mut packed = PooledShort::take(x_data.len() / 4);
+            quantize_u8_pack_parallel(x_data, fac, &mut packed.0);
             Some(packed)
         };
         let short: &[u32] = pooled_short.as_ref().map_or(&[], |p| p.0.as_slice());
@@ -364,50 +499,86 @@ impl Filter {
                             continue;
                         }
                         let off = origin + skip * s - pad;
-                        if off >= x.t() {
+                        if off >= x_t {
                             continue;
                         }
-                        let count = (len - skip).min((x.t() - off).div_ceil(s));
-                        let input = &x.v[off * x.c..];
+                        let count = (len - skip).min((x_t - off).div_ceil(s));
+                        let input = &x_data[off * x_c..];
 
                         if !short.is_empty() {
-                            let st = (b * self.cols + j * x.c) * N / 4;
-                            let slice = &self.packed8[st..st + x.c * N / 4];
-                            let active = &short[off * x.c / 4..];
-                            let step = x.c * s / 4;
+                            let st = (b * self.cols + j * x_c) * N / 4;
+                            let slice = &self.packed8[st..st + x_c * N / 4];
+                            let active = &short[off * x_c / 4..];
+                            let step = x_c * s / 4;
                             let out = &mut scratch[skip * N..];
                             assert!(
                                 count > 0
                                     && count <= M
                                     && out.len() >= count * N
-                                    && active.len() >= (count - 1) * step + x.c / 4
+                                    && active.len() >= (count - 1) * step + x_c / 4
                             );
                             let scale = &self.scales[col..col + N];
                             let fix = &self.fix[j * c + col..j * c + col + N];
                             dispatch_quant(active, step, slice, out, count, gain, scale, fix);
                             continue;
                         }
-                        let base = (b * self.cols + j * x.c) * N;
+                        let base = (b * self.cols + j * x_c) * N;
                         dot(
                             input,
-                            x.c * s,
-                            &self.data[base..base + x.c * N],
+                            x_c * s,
+                            &self.data[base..base + x_c * N],
                             &mut scratch[skip * N..],
                             count,
                         );
                     }
-                    for (r, row) in chunk.chunks_exact_mut(c).enumerate() {
-                        row[col..col + nc].copy_from_slice(&scratch[r * N..r * N + nc]);
+                    match (residual, post_scale == 1.0) {
+                        (None, true) => {
+                            for (r, row) in chunk.chunks_exact_mut(c).enumerate() {
+                                row[col..col + nc].copy_from_slice(&scratch[r * N..r * N + nc]);
+                            }
+                        }
+                        (Some(res), true) => {
+                            let base_row = start * block + i * M;
+                            for (r, row) in chunk.chunks_exact_mut(c).enumerate() {
+                                let ro = (base_row + r) * c + col;
+                                let rslice = &res[ro..ro + nc];
+                                let dst_s = &mut row[col..col + nc];
+                                let src_s = &scratch[r * N..r * N + nc];
+                                for q in 0..nc {
+                                    dst_s[q] = src_s[q] + rslice[q];
+                                }
+                            }
+                        }
+                        (Some(res), false) => {
+                            let base_row = start * block + i * M;
+                            for (r, row) in chunk.chunks_exact_mut(c).enumerate() {
+                                let ro = (base_row + r) * c + col;
+                                let rslice = &res[ro..ro + nc];
+                                let dst_s = &mut row[col..col + nc];
+                                let src_s = &scratch[r * N..r * N + nc];
+                                for q in 0..nc {
+                                    dst_s[q] = (src_s[q] + rslice[q]) * post_scale;
+                                }
+                            }
+                        }
+                        (None, false) => {
+                            for (r, row) in chunk.chunks_exact_mut(c).enumerate() {
+                                let dst_s = &mut row[col..col + nc];
+                                let src_s = &scratch[r * N..r * N + nc];
+                                for q in 0..nc {
+                                    dst_s[q] = src_s[q] * post_scale;
+                                }
+                            }
+                        }
                     }
                 }
             }
         };
         if t <= block || t * self.cols * c < 180_000 {
-            y.v.chunks_mut(block * c).enumerate().for_each(run);
+            dst.chunks_mut(block * c).enumerate().for_each(run);
         } else {
-            y.v.par_chunks_mut(block * c).enumerate().for_each(run);
+            dst.par_chunks_mut(block * c).enumerate().for_each(run);
         }
-        y
     }
     pub fn accumulate(&self, x: &[f32], y: &mut [f32]) {
         assert_eq!(x.len(), self.cols);
@@ -446,8 +617,19 @@ impl Mat {
     }
     pub fn plus(mut self, rhs: &Self) -> Self {
         assert_eq!(self.v.len(), rhs.v.len());
-        for (v, r) in self.v.iter_mut().zip(&rhs.v) {
-            *v += r;
+        if self.v.len() >= 16384 {
+            self.v
+                .par_chunks_mut(4096)
+                .zip(rhs.v.par_chunks(4096))
+                .for_each(|(a, b)| {
+                    for i in 0..a.len() {
+                        a[i] += b[i];
+                    }
+                });
+        } else {
+            for (v, r) in self.v.iter_mut().zip(&rhs.v) {
+                *v += r;
+            }
         }
         self
     }
