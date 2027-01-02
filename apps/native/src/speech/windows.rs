@@ -110,32 +110,74 @@ impl Drop for Device {
     }
 }
 
+/// Keep one `HWAVEOUT` device open across consecutive sentences so phrase
+/// boundaries never incur device close/reopen gaps.
+pub(super) struct Player {
+    device: Device,
+    previous: u8,
+    progress: Instant,
+}
+
+impl Player {
+    pub(super) fn open(volume: &AtomicU8) -> Result<Self> {
+        Ok(Self {
+            device: Device::open()?,
+            previous: volume.load(Ordering::Relaxed),
+            progress: Instant::now(),
+        })
+    }
+
+    pub(super) fn push(
+        &mut self,
+        wav: &[u8],
+        control: &RunControl,
+        volume: &AtomicU8,
+    ) -> Result<()> {
+        let mut chunks = wav[44..].chunks(BYTES);
+        while !control.is_stopping() {
+            if self.device.pending.len() < 3 {
+                if let Some(pcm) = chunks.next() {
+                    let next = volume.load(Ordering::Relaxed);
+                    self.device.push(scale(pcm, self.previous, next))?;
+                    self.previous = next;
+                    continue;
+                }
+                break;
+            }
+            if self.device.release()? {
+                self.progress = Instant::now();
+            } else {
+                ensure!(
+                    self.progress.elapsed() < Duration::from_secs(5),
+                    "音频设备没有响应"
+                );
+                std::thread::sleep(Duration::from_millis(6));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(mut self, control: &RunControl) -> Result<()> {
+        while !control.is_stopping() && !self.device.pending.is_empty() {
+            if self.device.release()? {
+                self.progress = Instant::now();
+            } else {
+                ensure!(
+                    self.progress.elapsed() < Duration::from_secs(5),
+                    "音频设备没有响应"
+                );
+                std::thread::sleep(Duration::from_millis(6));
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn output(wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
     control.check()?;
-    let mut device = Device::open()?;
-    let mut chunks = wav[44..].chunks(BYTES);
-    let mut previous = volume.load(Ordering::Relaxed);
-    let mut progress = Instant::now();
-    while !control.is_stopping() {
-        if device.pending.len() < 3
-            && let Some(pcm) = chunks.next()
-        {
-            let next = volume.load(Ordering::Relaxed);
-            device.push(scale(pcm, previous, next))?;
-            previous = next;
-        } else if device.pending.is_empty() {
-            break;
-        } else if device.release()? {
-            progress = Instant::now();
-        } else {
-            ensure!(
-                progress.elapsed() < Duration::from_secs(5),
-                "音频设备没有响应"
-            );
-            std::thread::sleep(Duration::from_millis(6));
-        }
-    }
-    Ok(())
+    let mut player = Player::open(volume)?;
+    player.push(wav, control, volume)?;
+    player.finish(control)
 }
 
 #[test]

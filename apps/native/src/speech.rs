@@ -107,9 +107,24 @@ impl Studio {
         };
         let speed = f64::from(self.prefs.voice.speed) / 100.;
         self.play_audio(None, cx, move |control, volume| {
-            textflow_core::speech::stream(text, speed, voice, control, |wav| {
-                play(wav, control, volume)
-            })
+            let mut player = None;
+            let res = textflow_core::speech::stream(text, speed, voice, control, |wav| {
+                textflow_core::speech::check_wave(wav)?;
+                if verify_mode() {
+                    return control.check();
+                }
+                let p = match player.as_mut() {
+                    Some(existing) => existing,
+                    None => player.insert(Player::open(volume)?),
+                };
+                p.push(wav, control, volume)
+            });
+            if let Some(p) = player {
+                if res.is_ok() {
+                    p.finish(control)?;
+                }
+            }
+            res
         });
     }
     pub(crate) fn change_narration(&mut self, once: bool, cx: &mut Context<Self>) {
@@ -553,11 +568,21 @@ impl Studio {
     }
 }
 
+fn verify_mode() -> bool {
+    #[cfg(feature = "capture")]
+    {
+        return std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify"));
+    }
+    #[cfg(not(feature = "capture"))]
+    {
+        false
+    }
+}
+
 fn play(wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
     // The platform player only sees the canonical, bounded PCM layout.
     textflow_core::speech::check_wave(wav)?;
-    #[cfg(feature = "capture")]
-    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify")) {
+    if verify_mode() {
         // Replays run unattended. Exercise real synthesis without filling the room.
         return control.check();
     }
@@ -567,7 +592,21 @@ fn play(wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-use windows::output;
+use windows::{Player, output};
+#[cfg(target_os = "macos")]
+struct Player;
+#[cfg(target_os = "macos")]
+impl Player {
+    fn open(_volume: &AtomicU8) -> Result<Self> {
+        Ok(Self)
+    }
+    fn push(&mut self, wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
+        output(wav, control, volume)
+    }
+    fn finish(self, _control: &RunControl) -> Result<()> {
+        Ok(())
+    }
+}
 #[cfg(target_os = "macos")]
 fn output(wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
     use std::io::Write;
@@ -587,6 +626,20 @@ fn output(wav: &[u8], control: &RunControl, volume: &AtomicU8) -> Result<()> {
     }
     ensure!(child.wait()?.success(), "无法播放，请检查默认音频设备");
     Ok(())
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+struct Player;
+#[cfg(not(any(windows, target_os = "macos")))]
+impl Player {
+    fn open(_volume: &AtomicU8) -> Result<Self> {
+        anyhow::bail!("当前系统不支持本机播放")
+    }
+    fn push(&mut self, _wav: &[u8], _control: &RunControl, _volume: &AtomicU8) -> Result<()> {
+        anyhow::bail!("当前系统不支持本机播放")
+    }
+    fn finish(self, _control: &RunControl) -> Result<()> {
+        Ok(())
+    }
 }
 #[cfg(not(any(windows, target_os = "macos")))]
 fn output(_wav: &[u8], _control: &RunControl, _volume: &AtomicU8) -> Result<()> {

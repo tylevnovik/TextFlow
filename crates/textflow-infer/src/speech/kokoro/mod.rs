@@ -52,10 +52,7 @@ pub(super) fn session() -> Result<()> {
         let mut data = vec![0; len];
         input.read_exact(&mut data)?;
         let req: Request = serde_json::from_slice(&data)?;
-        ensure!(
-            req.valid() && req.narration && !req.voice.legacy(),
-            "无效的 Kokoro 引导请求"
-        );
+        ensure!(req.valid() && !req.voice.legacy(), "无效的 Kokoro 语音请求");
         if engine.is_none() {
             engine = Some(pool.install(|| Engine::load(model_id(&req)))?);
         }
@@ -74,9 +71,10 @@ impl Engine {
         let mut files = ModelStore::new(textflow_models::default_root()?)
             .load_verified(id)
             .with_context(|| format!("请在模型中心校验 {id}"))?;
+        let zh_lex = files.remove("lexicon-zh.txt").context("缺少中文词典")?;
         let (model, lex) = rayon::join(
             || Weights::read(&files["kokoro.tfk"]),
-            || Lexicon::new(&files["tokens.txt"], &files["lexicon-zh.txt"]),
+            || Lexicon::from_owned(&files["tokens.txt"], zh_lex),
         );
         let w = model?;
         let lex = lex?.with_english(files.remove("lexicon-us-en.tfe").context("缺少英语词典")?)?;

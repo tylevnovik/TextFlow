@@ -5,7 +5,7 @@ use std::{
     io::{Read, Write},
     path::Path,
     process::{Command, Stdio},
-    sync::{Mutex, mpsc},
+    sync::{Condvar, Mutex, OnceLock, mpsc},
     time::{Duration, Instant},
 };
 use textflow_models::{SPEECH_ID, model};
@@ -85,20 +85,13 @@ pub fn synthesize(
         req.valid(),
         "请输入 1 至 65536 字节的有效文本，语速为 0.5 至 2 倍"
     );
-    let live = req.narration && !req.voice.legacy();
+    let live = !req.voice.legacy();
     let key = if live {
         Some(Identity::read(root, req.voice)?)
     } else {
         None
     };
-    let worker = if live {
-        IDLE.lock()
-            .unwrap()
-            .take()
-            .filter(|p| p.key == key && p.since.elapsed() < TTL)
-    } else {
-        None
-    };
+    let worker = if live { take_idle(&key) } else { None };
     let mut worker = if let Some(mut p) = worker {
         if p.child.try_wait()?.is_none() {
             p
@@ -111,7 +104,7 @@ pub fn synthesize(
     let mut input = worker.child.stdin.take().unwrap();
     let mut output = worker.child.stdout.take().unwrap();
     let voice = req.voice;
-    let (send, rx) = mpsc::sync_channel(2);
+    let (send, rx) = mpsc::sync_channel(4);
     let reader = std::thread::spawn(move || -> Result<_> {
         let bytes = serde_json::to_vec(&req)?;
         if live {
@@ -172,21 +165,108 @@ pub fn synthesize(
         worker.child.stdin = input;
         worker.child.stdout = Some(output);
         worker.since = Instant::now();
-        let since = worker.since;
-        *IDLE.lock().unwrap() = Some(worker);
-        std::thread::spawn(move || {
-            std::thread::sleep(TTL);
-            let mut slot = IDLE.lock().unwrap();
-            if slot.as_ref().is_some_and(|w| w.since == since) {
-                slot.take();
-            }
-        });
+        park_idle(worker);
     }
     Ok(())
 }
 
 const TTL: Duration = Duration::from_secs(35);
-static IDLE: Mutex<Option<Worker>> = Mutex::new(None);
+
+#[derive(Default)]
+struct IdleSlot {
+    worker: Option<Worker>,
+}
+
+struct IdlePool {
+    slot: Mutex<IdleSlot>,
+    wake: Condvar,
+}
+
+fn idle_pool() -> &'static IdlePool {
+    static POOL: OnceLock<IdlePool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        let pool = IdlePool {
+            slot: Mutex::new(IdleSlot::default()),
+            wake: Condvar::new(),
+        };
+        pool
+    })
+}
+
+fn ensure_reaper() {
+    static REAPER: OnceLock<()> = OnceLock::new();
+    REAPER.get_or_init(|| {
+        let _ = std::thread::Builder::new()
+            .name("textflow-speech-reaper".into())
+            .spawn(|| {
+                let pool = idle_pool();
+                let mut guard = pool.slot.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    let wait = guard
+                        .worker
+                        .as_ref()
+                        .map(|w| TTL.saturating_sub(w.since.elapsed()));
+                    match wait {
+                        None => {
+                            guard = pool.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+                        }
+                        Some(d) if d.is_zero() => {
+                            let stale = guard.worker.take();
+                            drop(guard);
+                            drop(stale);
+                            guard = pool.slot.lock().unwrap_or_else(|e| e.into_inner());
+                        }
+                        Some(d) => {
+                            let (next, _) = pool
+                                .wake
+                                .wait_timeout(guard, d)
+                                .unwrap_or_else(|e| e.into_inner());
+                            guard = next;
+                        }
+                    }
+                }
+            });
+    });
+}
+
+fn take_idle(key: &Option<Identity>) -> Option<Worker> {
+    let mut guard = idle_pool().slot.lock().unwrap_or_else(|e| e.into_inner());
+    let matched = guard
+        .worker
+        .as_ref()
+        .is_some_and(|w| w.key == *key && w.since.elapsed() < TTL);
+    if matched {
+        guard.worker.take()
+    } else {
+        let old = guard.worker.take();
+        drop(guard);
+        drop(old);
+        None
+    }
+}
+
+fn park_idle(worker: Worker) {
+    ensure_reaper();
+    let pool = idle_pool();
+    let old = {
+        let mut guard = pool.slot.lock().unwrap_or_else(|e| e.into_inner());
+        guard.worker.replace(worker)
+    };
+    pool.wake.notify_one();
+    drop(old);
+}
+
+/// Immediately stop and release any parked Kokoro speech worker.
+pub fn release_warm_worker() {
+    let old = idle_pool()
+        .slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .worker
+        .take();
+    idle_pool().wake.notify_one();
+    drop(old);
+}
 #[derive(PartialEq)]
 struct Identity {
     id: &'static str,
@@ -322,4 +402,12 @@ fn speech_voice_ids_follow_catalog_order() -> Result<()> {
         fingerprint_for(Voice::parse("kokoro_v1_am_michael").unwrap())?
     );
     Ok(())
+}
+
+#[test]
+fn release_warm_worker_is_idempotent_and_safe() {
+    ensure_reaper();
+    release_warm_worker();
+    release_warm_worker();
+    assert!(idle_pool().slot.lock().unwrap().worker.is_none());
 }

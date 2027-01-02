@@ -1,31 +1,123 @@
 use anyhow::{Result, ensure};
 use std::collections::HashMap;
 
-pub struct Lexicon {
-    english: Vec<u8>,
-    words: std::sync::Arc<HashMap<String, Vec<usize>>>,
+struct ZhEntry {
+    key_off: u32,
+    key_len: u16,
+    phone_off: u32,
+    phone_len: u16,
 }
-impl Lexicon {
-    pub fn new(tokens: &[u8], lex: &[u8]) -> Result<Self> {
+
+struct ZhLexicon {
+    raw: Vec<u8>,
+    phones: Vec<u8>,
+    entries: Vec<ZhEntry>,
+}
+
+impl ZhLexicon {
+    fn build(tokens: &[u8], raw: Vec<u8>) -> Result<Self> {
         let symbols = std::str::from_utf8(tokens)?
             .lines()
             .filter_map(|s| s.rsplit_once(' '))
-            .filter_map(|(k, v)| v.parse::<usize>().ok().map(|id| (k, id)))
+            .filter_map(|(k, v)| v.parse::<u8>().ok().map(|id| (k, id)))
             .collect::<HashMap<_, _>>();
-        let mut words = HashMap::new();
-        for line in std::str::from_utf8(lex)?.lines() {
+        let text = std::str::from_utf8(&raw)?;
+        let base = text.as_ptr() as usize;
+        let mut entries = Vec::with_capacity(text.lines().count());
+        let mut phones = Vec::with_capacity(raw.len() / 2);
+        for line in text.lines() {
             let mut fields = line.split_whitespace();
-            if let Some(word) = fields.next() {
-                let ids = fields
-                    .map(|p| symbols.get(p).copied())
-                    .collect::<Option<Vec<_>>>();
-                if let Some(ids) = ids.filter(|v| !v.is_empty()) {
-                    words.insert(word.into(), ids);
+            let Some(word) = fields.next() else {
+                continue;
+            };
+            let start = phones.len();
+            let mut valid = true;
+            for p in fields {
+                if let Some(&id) = symbols.get(p) {
+                    phones.push(id);
+                } else {
+                    valid = false;
+                    break;
                 }
             }
+            if !valid || phones.len() == start {
+                phones.truncate(start);
+                continue;
+            }
+            let (Ok(key_off), Ok(key_len), Ok(phone_off), Ok(phone_len)) = (
+                u32::try_from(word.as_ptr() as usize - base),
+                u16::try_from(word.len()),
+                u32::try_from(start),
+                u16::try_from(phones.len() - start),
+            ) else {
+                phones.truncate(start);
+                continue;
+            };
+            entries.push(ZhEntry {
+                key_off,
+                key_len,
+                phone_off,
+                phone_len,
+            });
         }
+        // Sort by key bytes, breaking ties by original order (keep last match
+        // to preserve HashMap::insert overwrite semantics for duplicate words).
+        entries.sort_by(|a, b| {
+            let ka = &raw[a.key_off as usize..a.key_off as usize + a.key_len as usize];
+            let kb = &raw[b.key_off as usize..b.key_off as usize + b.key_len as usize];
+            ka.cmp(kb).then_with(|| a.phone_off.cmp(&b.phone_off))
+        });
+        entries.dedup_by(|later, earlier| {
+            let ka = &raw[later.key_off as usize..later.key_off as usize + later.key_len as usize];
+            let kb =
+                &raw[earlier.key_off as usize..earlier.key_off as usize + earlier.key_len as usize];
+            if ka == kb {
+                *earlier = ZhEntry {
+                    key_off: later.key_off,
+                    key_len: later.key_len,
+                    phone_off: later.phone_off,
+                    phone_len: later.phone_len,
+                };
+                true
+            } else {
+                false
+            }
+        });
+        entries.shrink_to_fit();
+        phones.shrink_to_fit();
         Ok(Self {
-            words: words.into(),
+            raw,
+            phones,
+            entries,
+        })
+    }
+
+    fn get(&self, key: &str) -> Option<&[u8]> {
+        let kb = key.as_bytes();
+        let idx = self
+            .entries
+            .binary_search_by(|e| {
+                let s = &self.raw[e.key_off as usize..e.key_off as usize + e.key_len as usize];
+                s.cmp(kb)
+            })
+            .ok()?;
+        let e = &self.entries[idx];
+        Some(&self.phones[e.phone_off as usize..e.phone_off as usize + e.phone_len as usize])
+    }
+}
+
+pub struct Lexicon {
+    english: Vec<u8>,
+    words: std::sync::Arc<ZhLexicon>,
+}
+impl Lexicon {
+    #[cfg(test)]
+    pub fn new(tokens: &[u8], lex: &[u8]) -> Result<Self> {
+        Self::from_owned(tokens, lex.to_vec())
+    }
+    pub fn from_owned(tokens: &[u8], lex: Vec<u8>) -> Result<Self> {
+        Ok(Self {
+            words: ZhLexicon::build(tokens, lex)?.into(),
             english: vec![],
         })
     }
@@ -172,7 +264,7 @@ impl Lexicon {
                     }
                 }
                 if let Some(word) = best {
-                    ids.extend_from_slice(word);
+                    ids.extend(word.iter().copied().map(usize::from));
                 }
             }
             if ids.len() > 1 && ((mark != 0 && (mark != 3 || ids.len() >= 11)) || ids.len() >= 96) {
