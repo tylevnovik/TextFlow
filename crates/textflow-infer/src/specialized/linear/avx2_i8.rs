@@ -99,6 +99,71 @@ impl PackedVnni {
         }
     }
 
+    /// Fused FFN up-projection + same-thread GELU & INT8 quantization on AVX-VNNI.
+    pub(super) fn run_gelu_quantize(
+        &self,
+        x: &QuantBuf,
+        bias: &[f32],
+        ff_out: &mut [f32],
+        q_out: &mut QuantBuf,
+        parallel: bool,
+    ) -> anyhow::Result<()> {
+        let m = x.zeros.len();
+        let n = self.output;
+        assert!(m <= MAX_ROWS && n <= 4096);
+        q_out.prepare(m, n);
+        let use_avx2 = super::super::simd_avx2::avx2_fma_supported();
+        let threads = if parallel {
+            rayon::current_num_threads()
+        } else {
+            1
+        };
+        let quant_slice = |dst: &[f32], codes: &mut [u8], zeros: &mut [u8], scales: &mut [f32]| {
+            if use_avx2 {
+                unsafe {
+                    super::super::simd_avx2::gelu_quantize_rows_avx2(dst, n, codes, zeros, scales)
+                }
+            } else {
+                let mut tmp = dst.to_vec();
+                super::apply_gelu(&mut tmp, false);
+                let mut q = QuantBuf::default();
+                q.fill(&tmp, n, false)?;
+                codes.copy_from_slice(&q.codes);
+                zeros.copy_from_slice(&q.zeros);
+                scales.copy_from_slice(&q.scales);
+                Ok(())
+            }
+        };
+        if threads > 1 && m >= 2 * ROWS {
+            let rows = m.div_ceil(threads).next_multiple_of(ROWS);
+            ff_out
+                .par_chunks_mut(rows * n)
+                .zip(q_out.codes.par_chunks_mut(rows * n))
+                .zip(q_out.zeros.par_chunks_mut(rows))
+                .zip(q_out.scales.par_chunks_mut(rows))
+                .enumerate()
+                .try_for_each(|(i, (((dst, codes), zeros), scales))| {
+                    unsafe { self.project(x, bias, i * rows, dst) };
+                    quant_slice(dst, codes, zeros, scales)
+                })
+        } else {
+            let mut sub = 0;
+            while sub < m {
+                let sub_m = (m - sub).min(MC);
+                let slice = sub * n..(sub + sub_m) * n;
+                unsafe { self.project(x, bias, sub, &mut ff_out[slice.clone()]) };
+                quant_slice(
+                    &ff_out[slice.clone()],
+                    &mut q_out.codes[slice],
+                    &mut q_out.zeros[sub..sub + sub_m],
+                    &mut q_out.scales[sub..sub + sub_m],
+                )?;
+                sub += sub_m;
+            }
+            Ok(())
+        }
+    }
+
     #[target_feature(enable = "avx2,avxvnni")]
     unsafe fn project(&self, x: &QuantBuf, bias: &[f32], start: usize, out: &mut [f32]) {
         let n = bias.len();
@@ -419,6 +484,71 @@ impl PackedAvx2 {
         }
     }
 
+    /// Fused FFN up-projection + same-thread GELU & INT8 quantization on baseline AVX2.
+    pub(super) fn run_gelu_quantize(
+        &self,
+        x: &QuantBuf,
+        bias: &[f32],
+        ff_out: &mut [f32],
+        q_out: &mut QuantBuf,
+        parallel: bool,
+    ) -> anyhow::Result<()> {
+        let m = x.zeros.len();
+        let n = self.output;
+        assert!(m <= MAX_ROWS && n <= 4096);
+        q_out.prepare(m, n);
+        let use_avx2 = super::super::simd_avx2::avx2_fma_supported();
+        let threads = if parallel {
+            rayon::current_num_threads()
+        } else {
+            1
+        };
+        let quant_slice = |dst: &[f32], codes: &mut [u8], zeros: &mut [u8], scales: &mut [f32]| {
+            if use_avx2 {
+                unsafe {
+                    super::super::simd_avx2::gelu_quantize_rows_avx2(dst, n, codes, zeros, scales)
+                }
+            } else {
+                let mut tmp = dst.to_vec();
+                super::apply_gelu(&mut tmp, false);
+                let mut q = QuantBuf::default();
+                q.fill(&tmp, n, false)?;
+                codes.copy_from_slice(&q.codes);
+                zeros.copy_from_slice(&q.zeros);
+                scales.copy_from_slice(&q.scales);
+                Ok(())
+            }
+        };
+        if threads > 1 && m >= 2 * ROWS {
+            let rows = m.div_ceil(threads).next_multiple_of(ROWS);
+            ff_out
+                .par_chunks_mut(rows * n)
+                .zip(q_out.codes.par_chunks_mut(rows * n))
+                .zip(q_out.zeros.par_chunks_mut(rows))
+                .zip(q_out.scales.par_chunks_mut(rows))
+                .enumerate()
+                .try_for_each(|(i, (((dst, codes), zeros), scales))| {
+                    unsafe { self.project(x, bias, i * rows, dst) };
+                    quant_slice(dst, codes, zeros, scales)
+                })
+        } else {
+            let mut sub = 0;
+            while sub < m {
+                let sub_m = (m - sub).min(MC);
+                let slice = sub * n..(sub + sub_m) * n;
+                unsafe { self.project(x, bias, sub, &mut ff_out[slice.clone()]) };
+                quant_slice(
+                    &ff_out[slice.clone()],
+                    &mut q_out.codes[slice],
+                    &mut q_out.zeros[sub..sub + sub_m],
+                    &mut q_out.scales[sub..sub + sub_m],
+                )?;
+                sub += sub_m;
+            }
+            Ok(())
+        }
+    }
+
     #[target_feature(enable = "avx2")]
     unsafe fn project(&self, x: &QuantBuf, bias: &[f32], start: usize, out: &mut [f32]) {
         let n = bias.len();
@@ -658,6 +788,60 @@ impl PackedAvx2 {
                     _mm256_storeu_si256(c_ptr.add(u * COLS).cast(), row_acc[0]);
                     _mm256_storeu_si256(c_ptr.add(u * COLS + 8).cast(), row_acc[1]);
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rten_simd::SimdUnaryOp;
+    use rten_vecmath::Gelu;
+
+    #[test]
+    fn avx2_i8_fused_gelu_quantize_matches_separate() {
+        if !avx2_supported() {
+            return;
+        }
+        let k = 64usize;
+        let n = 64usize;
+        let m = 13usize;
+        let w: Vec<i8> = (0..n * k).map(|i| ((i % 27) as i8) - 13).collect();
+        let scales: Vec<f32> = (0..n).map(|i| 0.01 + (i % 5) as f32 * 0.005).collect();
+        let bias: Vec<f32> = (0..n).map(|i| ((i % 9) as f32 - 4.0) * 0.05).collect();
+        let x = QuantBuf {
+            codes: (0..m * k).map(|i| ((i * 7 + 3) % 256) as u8).collect(),
+            zeros: (0..m).map(|i| 100 + (i % 20) as u8).collect(),
+            scales: (0..m).map(|i| 0.02 + (i % 4) as f32 * 0.005).collect(),
+            ..QuantBuf::default()
+        };
+        let p = PackedAvx2::new(k, &w, scales.clone());
+        let mut ff_sep = vec![0.0f32; m * n];
+        p.run(&x, &bias, &mut ff_sep, false);
+        Gelu {}.map_mut(&mut ff_sep);
+        let mut q_sep = QuantBuf::default();
+        q_sep.fill(&ff_sep, n, false).unwrap();
+
+        let mut ff_fused = vec![0.0f32; m * n];
+        let mut q_fused = QuantBuf::default();
+        p.run_gelu_quantize(&x, &bias, &mut ff_fused, &mut q_fused, false)
+            .unwrap();
+        for i in 0..m {
+            assert!((q_fused.scales[i] - q_sep.scales[i]).abs() < 1e-5);
+            assert!(q_fused.zeros[i].abs_diff(q_sep.zeros[i]) <= 1);
+        }
+        for i in 0..m * n {
+            assert!(q_fused.codes[i].abs_diff(q_sep.codes[i]) <= 1, "i={i}");
+        }
+        if avxvnni_supported() {
+            let pv = PackedVnni::new(k, &w, scales);
+            let mut ff_v = vec![0.0f32; m * n];
+            let mut q_v = QuantBuf::default();
+            pv.run_gelu_quantize(&x, &bias, &mut ff_v, &mut q_v, true)
+                .unwrap();
+            for i in 0..m * n {
+                assert!(q_v.codes[i].abs_diff(q_sep.codes[i]) <= 1, "vnni i={i}");
             }
         }
     }

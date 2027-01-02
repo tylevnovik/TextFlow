@@ -53,6 +53,22 @@ impl Norm {
                 *s_slot = scale;
             }
             return Ok(());
+        } else if super::simd_avx2::avx2_fma_supported() {
+            let mut q_dst = q_row;
+            let res = super::simd_avx2::embedding_layernorm_row(
+                y,
+                pos,
+                kind,
+                &self.weight,
+                &self.bias,
+                self.eps,
+                q_dst.as_mut().map(|(dst, ..)| &mut **dst),
+            )?;
+            if let (Some((zero, scale)), Some((_, z_slot, s_slot))) = (res, q_dst) {
+                *z_slot = zero;
+                *s_slot = scale;
+            }
+            return Ok(());
         }
         let d = self.weight.len();
         for j in 0..d {
@@ -75,10 +91,22 @@ impl Norm {
         let apply = |(dst, src): (&mut [f32], &[f32])| -> Result<()> {
             #[cfg(target_arch = "x86_64")]
             let use_avx512 = super::simd_avx512::avx512_base_supported();
+            #[cfg(target_arch = "x86_64")]
+            let use_avx2 = !use_avx512 && super::simd_avx2::avx2_fma_supported();
             for (row, other) in dst.chunks_exact_mut(d).zip(src.chunks_exact(d)) {
                 #[cfg(target_arch = "x86_64")]
                 if use_avx512 {
                     super::simd_avx512::residual_layernorm_row(
+                        row,
+                        other,
+                        &self.weight,
+                        &self.bias,
+                        self.eps,
+                        None,
+                    )?;
+                    continue;
+                } else if use_avx2 {
+                    super::simd_avx2::residual_layernorm_row(
                         row,
                         other,
                         &self.weight,
@@ -116,21 +144,33 @@ impl Norm {
         let rows = y.len() / d;
         q_out.prepare(rows, d);
         #[cfg(target_arch = "x86_64")]
-        if super::simd_avx512::avx512_base_supported() {
+        if super::simd_avx512::avx512_base_supported() || super::simd_avx2::avx2_fma_supported() {
+            let use_avx512 = super::simd_avx512::avx512_base_supported();
             #[allow(clippy::type_complexity)]
             let apply = |(((dst, src), q_dst), (z_slot, s_slot)): (
                 ((&mut [f32], &[f32]), &mut [u8]),
                 (&mut u8, &mut f32),
             )|
              -> Result<()> {
-                let res = super::simd_avx512::residual_layernorm_row(
-                    dst,
-                    src,
-                    &self.weight,
-                    &self.bias,
-                    self.eps,
-                    Some(q_dst),
-                )?;
+                let res = if use_avx512 {
+                    super::simd_avx512::residual_layernorm_row(
+                        dst,
+                        src,
+                        &self.weight,
+                        &self.bias,
+                        self.eps,
+                        Some(q_dst),
+                    )?
+                } else {
+                    super::simd_avx2::residual_layernorm_row(
+                        dst,
+                        src,
+                        &self.weight,
+                        &self.bias,
+                        self.eps,
+                        Some(q_dst),
+                    )?
+                };
                 if let Some((z, s)) = res {
                     *z_slot = z;
                     *s_slot = s;
@@ -155,8 +195,48 @@ impl Norm {
             }
             return Ok(());
         }
-        self.residual(y, x, parallel)?;
-        q_out.fill(y, d, false)
+        #[cfg(target_arch = "aarch64")]
+        {
+            // Keep each row hot in L1 across residual add, LayerNorm and INT8 quant.
+            let apply_row = |(((dst, src), q_dst), (z_slot, s_slot)): (
+                ((&mut [f32], &[f32]), &mut [u8]),
+                (&mut u8, &mut f32),
+            )|
+             -> Result<()> {
+                for (v, b) in dst.iter_mut().zip(src) {
+                    *v += *b;
+                }
+                self.step(dst);
+                let mut q = QuantBuf::default();
+                q.fill(dst, d, false)?;
+                q_dst.copy_from_slice(&q.codes);
+                *z_slot = q.zeros[0];
+                *s_slot = q.scales[0];
+                Ok(())
+            };
+            if parallel && rows >= 128 && rayon::current_num_threads() > 1 {
+                y.par_chunks_mut(d)
+                    .zip(x.par_chunks(d))
+                    .zip(q_out.codes.par_chunks_mut(d))
+                    .zip(q_out.zeros.par_iter_mut().zip(q_out.scales.par_iter_mut()))
+                    .try_for_each(apply_row)?;
+            } else {
+                for (((dst, src), q_dst), (z_slot, s_slot)) in y
+                    .chunks_exact_mut(d)
+                    .zip(x.chunks_exact(d))
+                    .zip(q_out.codes.chunks_exact_mut(d))
+                    .zip(q_out.zeros.iter_mut().zip(q_out.scales.iter_mut()))
+                {
+                    apply_row((((dst, src), q_dst), (z_slot, s_slot)))?;
+                }
+            }
+            return Ok(());
+        }
+        #[allow(unreachable_code)]
+        {
+            self.residual(y, x, parallel)?;
+            q_out.fill(y, d, false)
+        }
     }
 }
 

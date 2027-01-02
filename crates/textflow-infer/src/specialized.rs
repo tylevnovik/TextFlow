@@ -4,12 +4,18 @@
 mod attention;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
+mod attention_avx2;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
 mod attention_avx512;
 mod batches;
 mod block;
 pub(crate) mod gpu;
 mod layout;
 mod linear;
+#[cfg(target_arch = "x86_64")]
+#[allow(unsafe_code)]
+mod simd_avx2;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod simd_avx512;

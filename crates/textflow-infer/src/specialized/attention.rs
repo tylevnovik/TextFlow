@@ -124,22 +124,30 @@ impl Attention {
             1
         };
         #[cfg(target_arch = "x86_64")]
-        if threads > 1
-            && jobs.len() < threads
-            && matches!(self.head, 32 | 36 | 64)
-            && super::simd_avx512::avx512_base_supported()
-        {
-            super::attention_avx512::run_heads_parallel(
-                jobs,
-                d,
-                self.heads,
-                self.head,
-                self.use_bf16,
-                self.input_scale,
-                self.score_scale,
-                &HEAD_SCRATCH,
-            );
-            return Ok(());
+        if threads > 1 && jobs.len() < threads && matches!(self.head, 32 | 36 | 64) {
+            if super::simd_avx512::avx512_base_supported() {
+                super::attention_avx512::run_heads_parallel(
+                    jobs,
+                    d,
+                    self.heads,
+                    self.head,
+                    self.use_bf16,
+                    self.input_scale,
+                    self.score_scale,
+                    &HEAD_SCRATCH,
+                );
+                return Ok(());
+            } else if super::simd_avx2::avx2_fma_supported() {
+                super::attention_avx2::run_heads_parallel(
+                    jobs,
+                    d,
+                    self.heads,
+                    self.head,
+                    self.input_scale,
+                    self.score_scale,
+                );
+                return Ok(());
+            }
         }
 
         if threads > 1 && jobs.len() > 1 {
@@ -282,11 +290,30 @@ impl Attention {
         parallel: bool,
     ) -> Result<()> {
         #[cfg(target_arch = "x86_64")]
-        if matches!(self.head, 32 | 36 | 64) && super::simd_avx512::avx512_base_supported() {
-            for hi in 0..self.heads {
-                self.run_head_avx512(src, cls, dst, n, hi * self.head, _scratch);
+        if matches!(self.head, 32 | 36 | 64) {
+            if super::simd_avx512::avx512_base_supported() {
+                for hi in 0..self.heads {
+                    self.run_head_avx512(src, cls, dst, n, hi * self.head, _scratch);
+                }
+                return Ok(());
+            } else if super::simd_avx2::avx2_fma_supported() {
+                let stride = src.len() / n;
+                for hi in 0..self.heads {
+                    super::attention_avx2::run_head(
+                        self.head,
+                        n,
+                        self.width,
+                        stride,
+                        hi * self.head,
+                        self.input_scale,
+                        self.score_scale,
+                        src,
+                        cls,
+                        dst,
+                    );
+                }
+                return Ok(());
             }
-            return Ok(());
         }
 
         if (cls.is_some() || n <= DIRECT_LIMIT) && matches!(self.head, 32 | 36 | 64) {

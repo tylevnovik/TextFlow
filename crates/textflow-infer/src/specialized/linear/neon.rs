@@ -310,4 +310,102 @@ impl PackedI8 {
             work((0, out));
         }
     }
+
+    /// Fused FFN up-projection + same-thread GELU & INT8 quantization on NEON.
+    pub(super) fn run_gelu_quantize(
+        &self,
+        x: &QuantBuf,
+        bias: &[f32],
+        ff_out: &mut [f32],
+        q_out: &mut QuantBuf,
+        parallel: bool,
+    ) -> Result<()> {
+        let m = x.zeros.len();
+        let n = self.output;
+        q_out.prepare(m, n);
+        let run_chunk = |(i, (((dst, codes), zeros), scales)): (
+            usize,
+            (((&mut [f32], &mut [u8]), &mut [u8]), &mut [f32]),
+        )|
+         -> Result<()> {
+            let start = i * rows_per_chunk(m, parallel);
+            let rows = dst.len() / n;
+            let k = self.input;
+            if self.dotprod {
+                unsafe {
+                    self.dot_row_block(&x.codes, &x.zeros, &x.scales, bias, start, dst);
+                }
+            } else {
+                let groups = k / 4;
+                for r in 0..rows {
+                    let row = &x.codes[(start + r) * k..(start + r + 1) * k];
+                    let z = i32::from(x.zeros[start + r]);
+                    let factor = x.scales[start + r];
+                    let mut col = 0;
+                    while col < n {
+                        let p = unsafe { self.panel.as_ptr().add(col * k) };
+                        let mut acc = [0i32; COLS];
+                        for g in 0..groups {
+                            let wp = unsafe { p.add(g * COLS * 4) };
+                            let mut a_arr = [0u8; 8];
+                            a_arr[0..4].copy_from_slice(&row[g * 4..g * 4 + 4]);
+                            let au =
+                                unsafe { vreinterpretq_s16_u16(vmovl_u8(vld1_u8(a_arr.as_ptr()))) };
+                            for j in 0..COLS {
+                                let w0 = unsafe { *wp.add(j * 4) };
+                                let w1 = unsafe { *wp.add(j * 4 + 1) };
+                                let w2 = unsafe { *wp.add(j * 4 + 2) };
+                                let w3 = unsafe { *wp.add(j * 4 + 3) };
+                                let w_arr = [w0, w1, w2, w3, 0, 0, 0, 0];
+                                let ws = unsafe { vmovl_s8(vld1_s8(w_arr.as_ptr())) };
+                                let prod =
+                                    vmlal_s16(vdupq_n_s32(0), vget_low_s16(au), vget_low_s16(ws));
+                                acc[j] += vaddvq_s32(prod);
+                            }
+                        }
+                        for j in 0..COLS {
+                            let c = col + j;
+                            let raw = acc[j] - z * self.sums[c];
+                            dst[r * n + c] = (raw as f32 * factor) * self.scales[c] + bias[c];
+                        }
+                        col += COLS;
+                    }
+                }
+            }
+            Gelu {}.map_mut(dst);
+            let mut q = QuantBuf::default();
+            q.fill(dst, n, false)?;
+            codes.copy_from_slice(&q.codes);
+            zeros.copy_from_slice(&q.zeros);
+            scales.copy_from_slice(&q.scales);
+            Ok(())
+        };
+        let rows_per = rows_per_chunk(m, parallel);
+        if parallel && m >= 2 * ROWS && rayon::current_num_threads() > 1 {
+            ff_out
+                .par_chunks_mut(rows_per * n)
+                .zip(q_out.codes.par_chunks_mut(rows_per * n))
+                .zip(q_out.zeros.par_chunks_mut(rows_per))
+                .zip(q_out.scales.par_chunks_mut(rows_per))
+                .enumerate()
+                .try_for_each(run_chunk)
+        } else {
+            run_chunk((
+                0,
+                (
+                    ((ff_out, &mut q_out.codes), &mut q_out.zeros),
+                    &mut q_out.scales,
+                ),
+            ))
+        }
+    }
+}
+
+fn rows_per_chunk(m: usize, parallel: bool) -> usize {
+    if parallel && m >= 2 * ROWS && rayon::current_num_threads() > 1 {
+        m.div_ceil(rayon::current_num_threads())
+            .next_multiple_of(ROWS)
+    } else {
+        m.max(1)
+    }
 }

@@ -32,7 +32,7 @@ pub(super) fn avx2_fma_supported() -> bool {
 /// Fast Cody-Waite expf on AVX2 (< 1e-6 rel error).
 #[inline(always)]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn exp256_ps(x_orig: __m256) -> __m256 {
+pub(in crate::specialized) unsafe fn exp256_ps(x_orig: __m256) -> __m256 {
     let hi = _mm256_set1_ps(88.376_26_f32);
     let lo = _mm256_set1_ps(-87.336_55_f32);
     let x = _mm256_min_ps(_mm256_max_ps(x_orig, lo), hi);
@@ -66,7 +66,7 @@ unsafe fn exp256_ps(x_orig: __m256) -> __m256 {
 /// Exact-erf GELU on AVX2 (Abramowitz & Stegun 7.1.26, < 5e-7 abs error).
 #[inline(always)]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn gelu256_ps(x: __m256) -> __m256 {
+pub(in crate::specialized) unsafe fn gelu256_ps(x: __m256) -> __m256 {
     let inv_sqrt2 = _mm256_set1_ps(std::f32::consts::FRAC_1_SQRT_2);
     let sign_mask = _mm256_set1_epi32(0x7fff_ffff_u32 as i32);
     let u = _mm256_mul_ps(x, inv_sqrt2);

@@ -14,7 +14,7 @@ use rten_vecmath::{Gelu, MinMax};
 
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
-mod avx2_f32;
+pub(super) mod avx2_f32;
 #[cfg(target_arch = "x86_64")]
 #[allow(unsafe_code)]
 mod avx2_i8;
@@ -437,9 +437,7 @@ impl Linear {
                     q_tmp.fill(x_f32, self.input, parallel)?;
                     &*q_tmp
                 };
-                k.run(q, &self.bias, ff_out, parallel);
-                apply_gelu(ff_out, parallel);
-                q_out.fill(ff_out, width, parallel)?;
+                k.run_gelu_quantize(q, &self.bias, ff_out, q_out, parallel)?;
                 Ok(true)
             }
             #[cfg(target_arch = "x86_64")]
@@ -450,9 +448,7 @@ impl Linear {
                     q_tmp.fill(x_f32, self.input, parallel)?;
                     &*q_tmp
                 };
-                k.run(q, &self.bias, ff_out, parallel);
-                apply_gelu(ff_out, parallel);
-                q_out.fill(ff_out, width, parallel)?;
+                k.run_gelu_quantize(q, &self.bias, ff_out, q_out, parallel)?;
                 Ok(true)
             }
             #[cfg(target_arch = "aarch64")]
@@ -463,9 +459,7 @@ impl Linear {
                     q_tmp.fill(x_f32, self.input, parallel)?;
                     &*q_tmp
                 };
-                k.run(q, &self.bias, ff_out, parallel);
-                apply_gelu(ff_out, parallel);
-                q_out.fill(ff_out, width, parallel)?;
+                k.run_gelu_quantize(q, &self.bias, ff_out, q_out, parallel)?;
                 Ok(true)
             }
             #[cfg(target_arch = "x86_64")]
@@ -516,7 +510,7 @@ impl Linear {
 pub(super) fn apply_gelu(data: &mut [f32], parallel: bool) {
     let apply = |chunk: &mut [f32]| {
         #[cfg(target_arch = "x86_64")]
-        if super::simd_avx512::try_gelu_slice(chunk) {
+        if super::simd_avx512::try_gelu_slice(chunk) || super::simd_avx2::try_gelu_slice(chunk) {
             return;
         }
         Gelu {}.map_mut(chunk);
