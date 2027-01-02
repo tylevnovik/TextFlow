@@ -109,11 +109,37 @@ impl Weights {
         let mut arrays = HashMap::new();
         let mut pending = Vec::new();
         let mut raw_convs = HashMap::new();
-        let is_vocoder_conv = |key: &str| {
-            key.starts_with("decoder/generator/")
-                && key.ends_with(".w")
-                && !key.contains("/adain")
-                && !key.contains("m_source/")
+        let is_gpu_weight = |key: &str| {
+            if !key.ends_with(".w") || key.contains("/adain") || key.contains("/norm") {
+                return false;
+            }
+            if key.starts_with("decoder/generator/") && !key.contains("m_source/") {
+                return true;
+            }
+            if key.starts_with("decoder/decode.")
+                || key.starts_with("decoder/encode/")
+                || key.starts_with("decoder/asr_res/")
+                || matches!(key, "decoder/F0_conv.w" | "decoder/N_conv.w")
+            {
+                return !key.ends_with("/pool.w");
+            }
+            if key.starts_with("F0.")
+                || key.starts_with("N.")
+                || matches!(key, "F0_proj.w" | "N_proj.w")
+            {
+                return !key.ends_with("/pool.w");
+            }
+            matches!(
+                key,
+                "bert/encoder/embedding_hidden_mapping_in.w"
+                    | "bert/encoder/albert_layer_groups.0/albert_layers.0/attention/query.w"
+                    | "bert/encoder/albert_layer_groups.0/albert_layers.0/attention/key.w"
+                    | "bert/encoder/albert_layer_groups.0/albert_layers.0/attention/value.w"
+                    | "bert/encoder/albert_layer_groups.0/albert_layers.0/attention/dense.w"
+                    | "bert/encoder/albert_layer_groups.0/albert_layers.0/ffn.w"
+                    | "bert/encoder/albert_layer_groups.0/albert_layers.0/ffn_output.w"
+                    | "bert_encoder.w"
+            )
         };
         while !b.is_empty() {
             ensure!(b.len() >= 11, "Kokoro 权重头不完整");
@@ -175,7 +201,7 @@ impl Weights {
                     } else {
                         arrays.insert(key, w);
                     }
-                } else if skip_cpu_vocoder && is_vocoder_conv(&key) {
+                } else if skip_cpu_vocoder && is_gpu_weight(&key) {
                     if quant {
                         let scales = floats(&x[..rows * 4]);
                         let codes = x[rows * 4..].iter().map(|&v| v as i8).collect();

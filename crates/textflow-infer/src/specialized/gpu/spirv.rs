@@ -43,6 +43,7 @@ pub(crate) const OP_DECORATE: u32 = 71;
 pub(crate) const OP_MEMBER_DECORATE: u32 = 72;
 pub(crate) const OP_COMPOSITE_CONSTRUCT: u32 = 80;
 pub(crate) const OP_COMPOSITE_EXTRACT: u32 = 81;
+pub(crate) const OP_CONVERT_FTOU: u32 = 109;
 pub(crate) const OP_CONVERT_UTOF: u32 = 112;
 pub(crate) const OP_FCONVERT: u32 = 115;
 pub(crate) const OP_BITCAST: u32 = 124;
@@ -58,12 +59,16 @@ pub(crate) const OP_UMOD: u32 = 137;
 pub(crate) const OP_LOGICAL_AND: u32 = 167;
 pub(crate) const OP_SELECT: u32 = 169;
 pub(crate) const OP_IEQUAL: u32 = 170;
+pub(crate) const OP_INOT_EQUAL: u32 = 171;
 pub(crate) const OP_UGREATER_THAN_EQUAL: u32 = 174;
 pub(crate) const OP_ULESS_THAN: u32 = 176;
+pub(crate) const OP_F_ORD_LESS_THAN: u32 = 184;
 pub(crate) const OP_F_ORD_GREATER_THAN: u32 = 186;
+pub(crate) const OP_F_ORD_GREATER_THAN_EQUAL: u32 = 190;
 pub(crate) const OP_SHIFT_RIGHT_LOGICAL: u32 = 194;
 pub(crate) const OP_SHIFT_LEFT_LOGICAL: u32 = 196;
 pub(crate) const OP_BITWISE_AND: u32 = 199;
+pub(crate) const OP_BITWISE_XOR: u32 = 200;
 pub(crate) const OP_CONTROL_BARRIER: u32 = 224;
 pub(crate) const OP_PHI: u32 = 245;
 pub(crate) const OP_LOOP_MERGE: u32 = 246;
@@ -112,10 +117,16 @@ pub(crate) const BI_GLOBAL_INVOCATION_ID: u32 = 28;
 
 // GLSL.std.450 ext insts
 pub(crate) const GLSL_FABS: u32 = 4;
+pub(crate) const GLSL_FLOOR: u32 = 8;
 pub(crate) const GLSL_SIN: u32 = 13;
+pub(crate) const GLSL_COS: u32 = 14;
+pub(crate) const GLSL_ATAN2: u32 = 25;
+pub(crate) const GLSL_EXP: u32 = 27;
 pub(crate) const GLSL_EXP2: u32 = 29;
 pub(crate) const GLSL_INVERSE_SQRT: u32 = 32;
+pub(crate) const GLSL_SQRT: u32 = 31;
 pub(crate) const GLSL_FMAX: u32 = 40;
+pub(crate) const GLSL_FMIN: u32 = 37;
 pub(crate) const GLSL_FCLAMP: u32 = 43;
 
 pub(crate) const BARRIER_WORKGROUP_SEM: u32 = 0x108; // AcquireRelease | WorkgroupMemory
@@ -328,6 +339,14 @@ impl Spv {
 
     pub(crate) fn band(&mut self, ty: u32, a: u32, b: u32) -> u32 {
         self.bin(OP_BITWISE_AND, ty, a, b)
+    }
+
+    pub(crate) fn bxor(&mut self, ty: u32, a: u32, b: u32) -> u32 {
+        self.bin(OP_BITWISE_XOR, ty, a, b)
+    }
+
+    pub(crate) fn tanh_pub(&mut self, glsl: u32, t_f32: u32, t_bool: u32, x: u32) -> u32 {
+        self.tanh(glsl, t_f32, t_bool, x)
     }
 
     /// Clamp finite/infinite FP32 values to `[-65504.0, 65504.0]` before

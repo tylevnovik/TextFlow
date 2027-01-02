@@ -52,7 +52,7 @@
 
 ### 两版的合成记录
 
-Kokoro 的合成记录还包含音色、内核和计算精度。CPU 模式下，在支持 AVX-512 VNNI、AVX2 或 ARM DotProd 的机器上，声码器的部分卷积采用动态八位计算。Vulkan GPU 模式（Windows x64）在兼容显卡上自动选择 `vk-coop-f16`（`VK_KHR_cooperative_matrix` FP16 协作矩阵，`W8-F32+vocoder-FP16`）或 `vk-tiled-f32`（Vulkan 1.1 FP32 分块回退，`W8-F32+vocoder-FP32`），并在回执中记录 `backend` 与 `device`。显式选择 Vulkan GPU 但驱动或显卡不可用（或选择绿豆 TTS）时直接报错，不静默回退 CPU。不同内核可能产生细微音色差异，精确重听时请用历史原件。
+Kokoro 的合成记录还包含音色、内核和计算精度。CPU 模式下，在支持 AVX-512 VNNI、AVX2 或 ARM DotProd 的机器上，声码器的部分卷积采用动态八位计算。Vulkan GPU 模式（Windows x64）采用全链路显卡加速：12 层 ALBERT 与 CPU `phones`（TextCNN + BiLSTM）并行执行，随后 `F0 / N / encode / decode.0..3 → 零拷贝裁剪 → 谐波源 / 正向 STFT → 两级 iSTFTNet 声码器 → 反向 STFT` 在单次命令提交内常驻显存，仅回读最终 24 kHz 波形。在兼容显卡上自动选择 `vk-coop-f16`（`VK_KHR_cooperative_matrix` FP16 协作矩阵，`W8-F32+gpu-FP16`）或 `vk-tiled-f32`（Vulkan 1.1 FP32 分块回退，`W8-F32+gpu-FP32`），并在回执中记录 `backend` 与 `device`。显式选择 Vulkan GPU 但驱动或显卡不可用（或选择绿豆 TTS）时直接报错，不静默回退 CPU。不同内核可能产生细微音色差异，精确重听时请用历史原件。
 
 ### 绿豆 TTS
 

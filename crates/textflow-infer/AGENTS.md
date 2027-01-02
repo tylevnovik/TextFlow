@@ -9,7 +9,7 @@
 - `src/specialized/weights/` 读取已核验的 ONNX 张量，每个张量只取一次。`src/specialized/layout.rs` 统一层形状、K/V/Q 顺序、末层 CLS 和分类头。装包按投影交给各后端，保持层序，避免另存整套权重。
 - CPU 在 `src/specialized/batches.rs` 分桶和复用线程工作区。在 `block.rs`、`linear.rs`、`attention.rs` 修改算子。保留可移植路径、硬件检测、尾块和标量参考对照。
 - Vulkan 在 `src/specialized/gpu/waves.rs` 分波，`scratch.rs` 分配整组工作缓冲并更新两个槽的绑定，`queue.rs` 管理提交和等待。共用激活与输出缓冲，只有主机读回、元数据和命令槽轮换。提交后出错必须排空队列，未能排空时禁止重用。着色器在 `spirv.rs`，设备探测和不安全调用集中在 `vk.rs`。
-- Kokoro Vulkan GPU 声码器位于 `src/speech/kokoro/gpu.rs` 与 `src/speech/kokoro/gpu_spirv.rs`，复用 `specialized::gpu::vk` 的设备、描述符、命令缓冲和管线缓存，不新增外部依赖或 `unsafe`。声码器全流程在单次命令提交内常驻显存，仅回读 `[T_1, 22]` 频谱给 CPU `istft`。通过 `--speech-meta` 在零长度结束帧后可选返回内核、精度与设备名。
+- Kokoro Vulkan GPU 全链路位于 `src/speech/kokoro/gpu.rs` 与 `src/speech/kokoro/gpu_spirv.rs`，复用 `specialized::gpu::vk` 的设备、描述符、命令缓冲和管线缓存，不新增外部依赖或 `unsafe`。12 层 ALBERT 在 GPU 上与 CPU `phones`（TextCNN + BiLSTM）并行执行，`F0/N/encode/decode.0..3 → 零拷贝裁剪 → 谐波/STFT → 两级 iSTFTNet 声码器 → iSTFT` 在单次命令提交内常驻显存，仅回读最终 24 kHz 波形。通过 `--speech-meta` 在零长度结束帧后可选返回内核（`vk-coop-f16`/`vk-tiled-f32`）、精度（`W8-F32+gpu-FP16`/`W8-F32+gpu-FP32`）与设备名。
 
 - Vulkan 冷启动时，设备建立和权重校验完成后即可装包，发出 `ready` 前仍须等分词器和网络都成功。协作矩阵按 K 维每次预读 32 个值，最后一次预读取首块。调整时保留工作组同步，检查所有线程的读写边界，并逐帧对照分波前后的向量字节和原始行序。
 

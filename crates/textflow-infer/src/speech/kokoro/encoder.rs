@@ -63,7 +63,7 @@ fn attention(q: &Mat, k: &Mat, v: &Mat) -> Mat {
     z
 }
 const L: &str = "bert/encoder/albert_layer_groups.0/albert_layers.0";
-fn language(w: &Weights, ids: &[usize]) -> Mat {
+pub(super) fn language(w: &Weights, ids: &[usize]) -> Mat {
     let word = w.a("bert.embeddings.word_embeddings.weight");
     let pos = w.a("bert.embeddings.position_embeddings.weight");
     let tok = w.a("bert.embeddings.token_type_embeddings.weight");
@@ -170,7 +170,21 @@ pub(super) fn encode(
     style: &Mat,
     speed: f32,
 ) -> Result<(Mat, Mat, usize, usize)> {
-    let (ling, phon) = rayon::join(|| language(w, ids), || phones(w, ids));
+    encode_with_gpu(w, ids, style, speed, None)
+}
+pub(super) fn encode_with_gpu(
+    w: &Weights,
+    ids: &[usize],
+    style: &Mat,
+    speed: f32,
+    gpu: Option<&mut super::gpu::GpuVocoder>,
+) -> Result<(Mat, Mat, usize, usize)> {
+    let (ling, phon) = if let Some(gpu) = gpu {
+        let (l, p) = rayon::join(|| gpu.run_albert(w, ids), || phones(w, ids));
+        (l?, p)
+    } else {
+        rayon::join(|| language(w, ids), || phones(w, ids))
+    };
     let s = Mat {
         v: style.v.repeat(ids.len()),
         c: 128,

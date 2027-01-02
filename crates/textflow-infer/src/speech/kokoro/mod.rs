@@ -186,17 +186,29 @@ impl Engine {
                 v: self.styles[offset + 128..offset + 256].to_vec(),
                 c: 128,
             };
-            let (phon, h, lead, tail) = encoder::encode(&self.w, &ids, &prosody, req.speed as f32)?;
-            let (x, f0) = decoder::decode(&self.w, &phon, &h, &prosody, &style);
-            let crop = |x: &Mat| Mat {
-                v: x.v[lead * 2 * x.c..(x.t() - tail * 2) * x.c].to_vec(),
-                c: x.c,
-            };
-            let x = crop(&x);
-            let f0 = crop(&f0);
             let audio = match self.gpu.as_mut() {
-                Some(gpu) => gpu.generate(&self.w, &x, &f0, &style)?,
-                None => decoder::generate(&self.w, x, &f0, &style),
+                Some(gpu) => {
+                    let (phon, h, lead, tail) = encoder::encode_with_gpu(
+                        &self.w,
+                        &ids,
+                        &prosody,
+                        req.speed as f32,
+                        Some(gpu),
+                    )?;
+                    gpu.decode_and_generate(&self.w, &phon, &h, &prosody, &style, lead, tail)?
+                }
+                None => {
+                    let (phon, h, lead, tail) =
+                        encoder::encode(&self.w, &ids, &prosody, req.speed as f32)?;
+                    let (x, f0) = decoder::decode(&self.w, &phon, &h, &prosody, &style);
+                    let crop = |x: &Mat| Mat {
+                        v: x.v[lead * 2 * x.c..(x.t() - tail * 2) * x.c].to_vec(),
+                        c: x.c,
+                    };
+                    let x = crop(&x);
+                    let f0 = crop(&f0);
+                    decoder::generate(&self.w, x, &f0, &style)
+                }
             };
             ensure!(audio.iter().all(|v| v.is_finite()), "Kokoro 合成异常");
             let first = audio
