@@ -119,10 +119,10 @@ impl Studio {
                 };
                 p.push(wav, control, volume)
             });
-            if let Some(p) = player {
-                if res.is_ok() {
-                    p.finish(control)?;
-                }
+            if let Some(p) = player
+                && res.is_ok()
+            {
+                p.finish(control)?;
             }
             res
         });
@@ -571,7 +571,7 @@ impl Studio {
 fn verify_mode() -> bool {
     #[cfg(feature = "capture")]
     {
-        return std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify"));
+        std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--verify"))
     }
     #[cfg(not(feature = "capture"))]
     {

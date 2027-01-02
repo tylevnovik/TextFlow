@@ -184,12 +184,9 @@ struct IdlePool {
 
 fn idle_pool() -> &'static IdlePool {
     static POOL: OnceLock<IdlePool> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let pool = IdlePool {
-            slot: Mutex::new(IdleSlot::default()),
-            wake: Condvar::new(),
-        };
-        pool
+    POOL.get_or_init(|| IdlePool {
+        slot: Mutex::new(IdleSlot::default()),
+        wake: Condvar::new(),
     })
 }
 

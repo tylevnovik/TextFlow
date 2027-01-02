@@ -1091,7 +1091,7 @@ mod tests {
     #[allow(unsafe_code)]
     fn simd_quantize_and_max_abs_match_scalar() {
         let src: Vec<f32> = (0..37 * 4)
-            .map(|i| ((i as i32 * 37) % 500 - 250) as f32 * 0.75)
+            .map(|i| ((i * 37) % 500 - 250) as f32 * 0.75)
             .collect();
         let expected_max = src.iter().map(|v| v.abs()).fold(0f32, f32::max);
         assert_eq!(max_abs_chunk(&src), expected_max);
