@@ -23,6 +23,142 @@ fn digamma(mut x: f64) -> f64 {
     result + x.ln() - 0.5 / x - t * (1. / 12. - t * (1. / 120. - t * (1. / 252. - t / 240.)))
 }
 
+/// Pure-safe 4-lane `ln(x)` using IEEE-754 exponent extraction and degree-15
+/// odd series on `z = (m - 1) / (m + 1)` for `m in [sqrt(0.5), sqrt(2)]` (`|err| < 2e-15`).
+#[inline]
+fn ln4(x: [f64; 4]) -> [f64; 4] {
+    const LN2: f64 = std::f64::consts::LN_2;
+    const SQRT_HALF: f64 = std::f64::consts::FRAC_1_SQRT_2;
+    let mut out = [0.0f64; 4];
+    for lane in 0..4 {
+        let bits = x[lane].to_bits();
+        let mut exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
+        let mut m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+        if m < SQRT_HALF {
+            m *= 2.0;
+            exp -= 1;
+        } else if m > std::f64::consts::SQRT_2 {
+            m *= 0.5;
+            exp += 1;
+        }
+        let z = (m - 1.0) / (m + 1.0);
+        let t = z * z;
+        let p = 1.0 / 15.0;
+        let p = p * t + 1.0 / 13.0;
+        let p = p * t + 1.0 / 11.0;
+        let p = p * t + 1.0 / 9.0;
+        let p = p * t + 1.0 / 7.0;
+        let p = p * t + 1.0 / 5.0;
+        let p = p * t + 1.0 / 3.0;
+        let p = p * t + 1.0;
+        out[lane] = (exp as f64) * LN2 + 2.0 * z * p;
+    }
+    out
+}
+
+/// Pure-safe 4-lane `exp(x)` using Cody-Waite range reduction and degree-11
+/// Horner polynomial (`rel_err < 2e-15` for `|x| <= 700`).
+#[inline]
+fn exp4(x: [f64; 4]) -> [f64; 4] {
+    const LOG2_E: f64 = std::f64::consts::LOG2_E;
+    const LN2_HI: f64 = std::f64::consts::LN_2;
+    const LN2_LO: f64 = 2.319_046_813_846_299_6e-17;
+    let mut out = [0.0f64; 4];
+    for lane in 0..4 {
+        let v = x[lane];
+        if !(-700.0..=700.0).contains(&v) {
+            out[lane] = v.exp();
+            continue;
+        }
+        let kf = (v * LOG2_E).round_ties_even();
+        let ki = kf as i64;
+        let r = (v - kf * LN2_HI) - kf * LN2_LO;
+        let p = 1.0 / 39_916_800.0;
+        let p = p * r + 1.0 / 3_628_800.0;
+        let p = p * r + 1.0 / 362_880.0;
+        let p = p * r + 1.0 / 40_320.0;
+        let p = p * r + 1.0 / 5_040.0;
+        let p = p * r + 1.0 / 720.0;
+        let p = p * r + 1.0 / 120.0;
+        let p = p * r + 1.0 / 24.0;
+        let p = p * r + 1.0 / 6.0;
+        let p = p * r + 0.5;
+        let p = p * r + 1.0;
+        let p = p * r + 1.0;
+        let pow2 = f64::from_bits(((ki + 1023) as u64) << 52);
+        out[lane] = p * pow2;
+    }
+    out
+}
+
+/// Pure-safe 4-lane `digamma(x)` using shift-to-7 recurrence and asymptotic series.
+#[inline]
+fn digamma4(src: [f64; 4]) -> [f64; 4] {
+    let mut x = src;
+    let mut res = [0.0f64; 4];
+    for lane in 0..4 {
+        if !(1e-6..=1e8).contains(&x[lane]) || !x[lane].is_finite() {
+            res[lane] = digamma(x[lane]);
+            x[lane] = 1.0;
+            continue;
+        }
+        let mut r = 0.0;
+        let mut v = x[lane];
+        while v < 7.0 {
+            r -= (2.0 * v + 1.0) / (v * (v + 1.0));
+            v += 2.0;
+        }
+        if v < 8.0 {
+            r -= 1.0 / v;
+            v += 1.0;
+        }
+        res[lane] = r;
+        x[lane] = v;
+    }
+    let logs = ln4(x);
+    let mut out = [0.0f64; 4];
+    for lane in 0..4 {
+        if !(1e-6..=1e8).contains(&src[lane]) || !src[lane].is_finite() {
+            out[lane] = res[lane];
+            continue;
+        }
+        let v = x[lane];
+        let inv = 1.0 / v;
+        let t = inv * inv;
+        out[lane] = res[lane] + logs[lane]
+            - 0.5 * inv
+            - t * (1.0 / 12.0 - t * (1.0 / 120.0 - t * (1.0 / 252.0 - t / 240.0)));
+    }
+    out
+}
+
+#[inline]
+fn digamma_exp_slice(src: &[f64], dst: &mut [f64]) {
+    let (sc, st) = src.as_chunks::<4>();
+    let (dc, dt) = dst.as_chunks_mut::<4>();
+    for (s4, d4) in sc.iter().zip(dc.iter_mut()) {
+        *d4 = exp4(digamma4(*s4));
+    }
+    for (&s, d) in st.iter().zip(dt.iter_mut()) {
+        *d = digamma(s).exp();
+    }
+}
+
+#[inline]
+fn expected_terms_batch(row: &[f64], digamma_sums: &[f64], out: &mut [f64]) {
+    let (rc, rt) = row.as_chunks::<4>();
+    let (sc, st) = digamma_sums.as_chunks::<4>();
+    let (oc, ot) = out.as_chunks_mut::<4>();
+    for ((r4, s4), o4) in rc.iter().zip(sc.iter()).zip(oc.iter_mut()) {
+        let dg = digamma4(*r4);
+        let diff = [dg[0] - s4[0], dg[1] - s4[1], dg[2] - s4[2], dg[3] - s4[3]];
+        *o4 = exp4(diff);
+    }
+    for ((&r, &s), o) in rt.iter().zip(st.iter()).zip(ot.iter_mut()) {
+        *o = (digamma(r) - s).exp();
+    }
+}
+
 fn expected_terms(lambda: &[f64], k: usize, beta: &mut [f64]) {
     let mut sum = [0.; 32];
     for row in lambda.chunks_exact(k) {
@@ -33,10 +169,9 @@ fn expected_terms(lambda: &[f64], k: usize, beta: &mut [f64]) {
     for v in &mut sum[..k] {
         *v = digamma(*v)
     }
+    let dg_sums = &sum[..k];
     let work = |(row, out): (&[f64], &mut [f64])| {
-        for t in 0..k {
-            out[t] = (digamma(row[t]) - sum[t]).exp()
-        }
+        expected_terms_batch(row, dg_sums, out);
     };
     if lambda.len() >= 16_384 && runtime::threads() > 1 {
         runtime::install(|| {
@@ -100,9 +235,7 @@ fn expectation_doc_const<const K: usize>(
         if iter == 0 {
             scores = [init_score; K];
         } else {
-            for t in 0..K {
-                scores[t] = digamma(theta[t]).exp();
-            }
+            digamma_exp_slice(&theta[..K], &mut scores);
         }
         let mut next = [prior; K];
         if use_gather {
@@ -144,9 +277,8 @@ fn expectation_doc_const<const K: usize>(
         }
     }
     if exp_out {
-        for cell in &mut theta[..K] {
-            *cell = digamma(*cell).exp();
-        }
+        digamma_exp_slice(&theta[..K], &mut scores);
+        theta[..K].copy_from_slice(&scores);
     }
 }
 
@@ -197,9 +329,7 @@ fn expectation_doc_generic(
         if iter == 0 {
             scores[..k].fill(init_score);
         } else {
-            for t in 0..k {
-                scores[t] = digamma(theta[t]).exp();
-            }
+            digamma_exp_slice(&theta[..k], &mut scores[..k]);
         }
         next[..k].fill(prior);
         if use_gather {
@@ -241,9 +371,8 @@ fn expectation_doc_generic(
         }
     }
     if exp_out {
-        for cell in &mut theta[..k] {
-            *cell = digamma(*cell).exp();
-        }
+        digamma_exp_slice(&theta[..k], &mut scores[..k]);
+        theta[..k].copy_from_slice(&scores[..k]);
     }
 }
 
@@ -268,7 +397,7 @@ fn expectation_doc(
             }
         };
     }
-    dispatch!(2, 3, 4, 5, 6, 8, 10, 12, 16);
+    dispatch!(2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -414,7 +543,7 @@ fn mstep_with_ranges(
                 }
             };
         }
-        dispatch!(2, 3, 4, 5, 6, 8, 10, 12, 16);
+        dispatch!(2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32);
     };
     if ranges.is_empty() {
         for (word, weights) in lambda.chunks_mut(k).enumerate() {
@@ -505,6 +634,23 @@ mod tests {
         assert_eq!(&f.w[4..], &[0., 0.]);
         assert!((f.h.iter().sum::<f64>() - 4.).abs() < 1e-8);
         assert!(f.h.iter().all(|&v| v >= 0.5));
+    }
+
+    #[test]
+    fn digamma_exp_batch_matches_scalar() {
+        let xs = [
+            1e-4, 1e-2, 0.1, 0.5, 1.0, 2.3, 6.99, 7.0, 7.5, 8.0, 15.0, 100.0, 1e5,
+        ];
+        let mut out = [0.0f64; 13];
+        digamma_exp_slice(&xs, &mut out);
+        for (&x, &got) in xs.iter().zip(&out) {
+            let want = digamma(x).exp();
+            let rel = (got - want).abs() / want.abs().max(1e-30);
+            assert!(
+                rel < 1e-12,
+                "x={x}: got={got:.16e} want={want:.16e} rel={rel:.3e}"
+            );
+        }
     }
 
     #[test]

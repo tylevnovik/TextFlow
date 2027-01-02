@@ -161,20 +161,24 @@ impl Vectors {
             }
             let dense: &[f64] = &buf[..self.width * bn];
             type AssignChunk<'a> = (&'a [Row], (&'a mut [f64], &'a mut [Option<usize>]));
-            let scan_chunk = |(rows, (b_chunk, l_chunk)): AssignChunk<'_>| {
-                let mut acc = [0.0f64; 8];
+            fn scan_chunk_const<const BN: usize>(
+                (rows, (b_chunk, l_chunk)): AssignChunk<'_>,
+                dense: &[f64],
+                block_start: usize,
+            ) {
                 for ((row, b), l) in rows.iter().zip(b_chunk).zip(l_chunk) {
                     if row.is_empty() {
                         continue;
                     }
-                    acc[..bn].fill(0.0);
+                    let mut acc = [0.0f64; BN];
                     for &(col, w) in row {
-                        let base = col * bn;
-                        for (a, &cv) in acc[..bn].iter_mut().zip(&dense[base..base + bn]) {
+                        let base = col * BN;
+                        let slice = &dense[base..base + BN];
+                        for (a, &cv) in acc.iter_mut().zip(slice) {
                             *a += w * cv;
                         }
                     }
-                    for (k, &raw) in acc[..bn].iter().enumerate() {
+                    for (k, &raw) in acc.iter().enumerate() {
                         let s = raw.clamp(-1., 1.);
                         if s > *b {
                             *b = s;
@@ -182,6 +186,17 @@ impl Vectors {
                         }
                     }
                 }
+            }
+            let scan_chunk = |pair: AssignChunk<'_>| match bn {
+                1 => scan_chunk_const::<1>(pair, dense, block_start),
+                2 => scan_chunk_const::<2>(pair, dense, block_start),
+                3 => scan_chunk_const::<3>(pair, dense, block_start),
+                4 => scan_chunk_const::<4>(pair, dense, block_start),
+                5 => scan_chunk_const::<5>(pair, dense, block_start),
+                6 => scan_chunk_const::<6>(pair, dense, block_start),
+                7 => scan_chunk_const::<7>(pair, dense, block_start),
+                8 => scan_chunk_const::<8>(pair, dense, block_start),
+                _ => unreachable!("bn bounded to 1..=8"),
             };
             if parallel {
                 runtime::install(|| {
@@ -286,31 +301,47 @@ impl Vectors {
         }
         medoids.clear();
         let mut members = vec![Vec::<usize>::new(); count];
+        let mut total_nnz = 0usize;
         for (i, label) in assignments.iter().enumerate() {
             if let Some(g) = label {
                 members[*g].push(i);
+                total_nnz += self.rows[i].len();
             }
         }
-        for ids in members.into_iter().filter(|ids| !ids.is_empty()) {
+        let nonempty: Vec<Vec<usize>> = members.into_iter().filter(|ids| !ids.is_empty()).collect();
+        let width = self.width;
+        let find_medoid = |ids: Vec<usize>, buf: &mut [f64]| -> usize {
             for &i in &ids {
                 for &(j, v) in &self.rows[i] {
-                    scratch[j] += v;
+                    buf[j] += v;
                 }
             }
             let mut best = ids[0];
             let mut score = f64::NEG_INFINITY;
             for &i in &ids {
-                let s = dot(&self.rows[i], scratch);
+                let s = dot(&self.rows[i], buf);
                 if s > score {
                     score = s;
                     best = i;
                 }
             }
-            medoids.push(best);
             for i in ids {
                 for &(j, _) in &self.rows[i] {
-                    scratch[j] = 0.;
+                    buf[j] = 0.;
                 }
+            }
+            best
+        };
+        if nonempty.len() >= 2 && total_nnz >= 16_384 && runtime::threads() > 1 {
+            medoids.extend(runtime::install(|| {
+                nonempty
+                    .into_par_iter()
+                    .map_init(|| vec![0.0f64; width], |buf, ids| find_medoid(ids, buf))
+                    .collect::<Vec<_>>()
+            }));
+        } else {
+            for ids in nonempty {
+                medoids.push(find_medoid(ids, scratch));
             }
         }
         medoids.iter().map(|&i| self.rows[i].clone()).collect()
@@ -700,5 +731,52 @@ mod tests {
                 .map(|&(a, b)| (a.to_bits(), b.to_bits()))
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn assign_all_const_matches_sequential_offer_bitwise() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (s >> 32) as usize
+        };
+        let width = 128;
+        let make_row = |next: &mut dyn FnMut() -> usize| {
+            let mut r: Row = (0..10)
+                .map(|_| (next() % width, 0.5 + (next() % 7) as f64 * 0.25))
+                .collect();
+            r.sort_unstable_by_key(|x| x.0);
+            r.dedup_by_key(|x| x.0);
+            unit(&mut r);
+            r
+        };
+        let rows: Vec<Row> = (0..260).map(|_| make_row(&mut next)).collect();
+        let all_centers: Vec<Row> = (0..12).map(|_| make_row(&mut next)).collect();
+        let vecs = Vectors {
+            control: crate::RunControl::default(),
+            rows,
+            width,
+        };
+        let mut scratch_ref = vec![0.0; width];
+        let mut scratch_fast = Vec::new();
+        for k in 1..=12 {
+            let centers = &all_centers[..k];
+            let mut best_ref = vec![-2.0; vecs.rows.len()];
+            let mut labels_ref = vec![None; vecs.rows.len()];
+            for (id, c) in centers.iter().enumerate() {
+                vecs.offer(c, id, &mut best_ref, &mut labels_ref, &mut scratch_ref);
+            }
+            let mut best_fast = vec![-2.0; vecs.rows.len()];
+            let mut labels_fast = vec![None; vecs.rows.len()];
+            vecs.assign_all(centers, &mut best_fast, &mut labels_fast, &mut scratch_fast);
+            assert_eq!(labels_ref, labels_fast, "labels mismatch k={k}");
+            assert_eq!(
+                best_ref.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                best_fast.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+                "best mismatch k={k}"
+            );
+        }
     }
 }
